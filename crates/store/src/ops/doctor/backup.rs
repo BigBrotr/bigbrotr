@@ -9,10 +9,11 @@ use super::{BackupState, Finding, Severity, VerifyState};
 use crate::ops::backup::manifests;
 use crate::ops::backup::target::Target;
 use crate::ops::backup::verify::{cycle_of, late};
+use crate::pg::rows::job::Cycle;
 use crate::{Error, Store, pg_error};
 
 /// What `doctor` read of the backup: the section, and a problem when a proof failed or the target cannot be read, or
-/// else a warning when a proof is late.
+/// else when a proof is late.
 pub(super) struct Read {
     pub(super) state: BackupState,
     pub(super) finding: Option<Finding>,
@@ -51,11 +52,11 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
                 "then bigbrotr backup verify proves it again".to_owned(),
             ],
         }),
-        Ok((None, oldest_ms)) => oldest_ms
-            .and_then(|at| late(unix_ms(SystemTime::now()).saturating_sub(at)))
+        Ok((None, cycle)) => cycle
+            .and_then(|cycle| late(&cycle, unix_ms(SystemTime::now())))
             .map(|detail| Finding {
                 key: "backup.proven".to_owned(),
-                severity: Severity::Warning,
+                severity: Severity::Problem,
                 detail,
                 fix: vec![
                     "bigbrotr status backup says what the last verify waited for, or why it failed"
@@ -76,12 +77,12 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
     Read { state, finding }
 }
 
-/// Fills `state`; returns the detail of the failed proofs of the newest backup, if any, and `Cycle::oldest_ms`.
+/// Fills `state`; returns the detail of the failed proofs of the newest backup, if any, and what the proofs say of it.
 async fn fill(
     store: &Store,
     target: &Target,
     state: &mut BackupState,
-) -> Result<(Option<String>, Option<i64>), Error> {
+) -> Result<(Option<String>, Option<Cycle>), Error> {
     let pg = store.postgres();
     state.verify.last_failure_ms = pg
         .query_one(
@@ -136,5 +137,5 @@ async fn fill(
             failed.join(", ")
         )
     });
-    Ok((failed, now.map(|now| now.oldest_ms)))
+    Ok((failed, now))
 }

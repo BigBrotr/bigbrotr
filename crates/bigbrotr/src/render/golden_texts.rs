@@ -1226,7 +1226,7 @@ fn prune_import_of_cli_md() {
 #[test]
 fn stop_line_of_each_long_command() {
     use bigbrotr_store::ops::Plan;
-    use bigbrotr_store::ops::backup::verify;
+    use bigbrotr_store::ops::backup::verify::{self, Scope};
     use bigbrotr_store::ops::doctor::{EngineState, Engines};
     use bigbrotr_store::ops::restore::{PlanDoc, PlanFormat};
     use bigbrotr_store::ops::stop::Stop;
@@ -1268,10 +1268,17 @@ fn stop_line_of_each_long_command() {
             "a restore starts again at zero: run it in tmux",
         ),
         (
-            Plan::Stop(verify::stop()),
+            Plan::Stop(verify::stop(Scope::All)),
             "safe",
             "safe",
             "the proofs of the partitions done stay; run again, it proves the others first",
+        ),
+        (
+            Plan::Stop(verify::stop(Scope::Next)),
+            "safe",
+            "safe",
+            "it proves the partitions whose turn it is today, then those with no passed proof, for up to 1 h; the \
+             proofs done stay, and the next run goes on with the others",
         ),
         (
             Plan::Stop(Stop::read_only()),

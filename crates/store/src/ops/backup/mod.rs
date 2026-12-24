@@ -130,17 +130,15 @@ impl BackupCmd {
                     daily: facts.daily,
                 };
                 let target = facts.target()?;
-                let stop = all.then(verify::stop);
-                if let Some(stop) = &stop {
-                    begin(&Plan::Stop(stop.clone()));
-                }
+                let stop = verify::stop(scope);
+                begin(&Plan::Stop(stop.clone()));
                 let hooks = Hooks::default();
                 let ctrl_c = interrupt::ctrl_c();
                 let mut doc =
                     verify::run_until(store, &target, id.as_deref(), scope, &v, hooks, ctrl_c)
                         .await?
                         .into_doc()?;
-                doc.stop = stop;
+                doc.stop = Some(stop);
                 Ok(Report::Verify(doc))
             }
             // One page: `--all` is the walk of the binary, which runs this command once a page.

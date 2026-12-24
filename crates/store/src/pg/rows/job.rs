@@ -492,6 +492,8 @@ pub struct Cycle {
     /// the backups that proved them last. A partition with none counts from the oldest backup that names it, or from
     /// its failed proof.
     pub oldest_ms: i64,
+    /// How many of the partitions were late then (`verify::late`).
+    pub late: u64,
 }
 
 impl Cycle {
@@ -590,8 +592,8 @@ pub struct BackupFacts {
     pub target_at: Option<SystemTime>,
     /// The partitions and PostgreSQL files that a failed verify marked bad, until the next backup.
     pub bad_chains: u64,
-    /// `Cycle::oldest_ms` of the newest backup; `None` before one.
-    pub oldest_proof_ms: Option<i64>,
+    /// What the proofs say of the newest backup, as the last run that knew it left it; `None` before one.
+    pub cycle: Option<Cycle>,
 }
 
 /// Writes the `queued` row of `Coordination::backup_target_seen`.
@@ -619,7 +621,7 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
             "SELECT max(ended) FILTER (WHERE state = 'done' AND args ->> 'by' = $2 AND ended <= $3), \
                     max(started) FILTER (WHERE state = 'queued'), \
                     (SELECT count(*) FROM backup_proof WHERE chain_bad), \
-                    (SELECT (checkpoint #>> '{cycle,oldest_ms}')::bigint FROM job WHERE name = $1 \
+                    (SELECT checkpoint -> 'cycle' FROM job WHERE name = $1 \
                        AND jsonb_typeof(checkpoint -> 'cycle') = 'object' ORDER BY id DESC LIMIT 1) \
              FROM job WHERE name = $1",
             &[&BACKUP, &BACKUP_RUN, &now],
@@ -631,7 +633,7 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
         target_at: get(&row, 1, at)?,
         // A count is never below 0.
         bad_chains: u64::try_from(get::<i64>(&row, 2, at)?).unwrap_or(0),
-        oldest_proof_ms: get(&row, 3, at)?,
+        cycle: json(&row, 3, at)?.and_then(|v| serde_json::from_value(v).ok()),
     })
 }
 

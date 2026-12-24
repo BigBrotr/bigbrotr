@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use bigbrotr_core::doc::Health;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
-use bigbrotr_store::ops::backup::verify;
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
@@ -151,8 +150,8 @@ pub(crate) struct Backup {
     pub(crate) none_done: bool,
     /// The partitions whose backup chain a failed verify marked bad; `None` while not read.
     pub(crate) chain_bad: Option<u64>,
-    /// The age of the oldest proof of the newest backup, ms (`Cycle::oldest_ms`); `None` before a backup is done.
-    pub(crate) proof_age_ms: Option<i64>,
+    /// How many partitions of the newest backup have no proof of the last 33 days (`verify::late`); `None` with none.
+    pub(crate) late_proof: Option<String>,
 }
 
 /// The values that the conditions read, from the status rows: `None` where the rows hold no value, and no condition
@@ -424,7 +423,7 @@ pub(crate) const RULES: &[Rule] = &[
         condition: |i| {
             let b = i.backup.as_ref()?;
             let Some(age_ms) = b.age_ms.filter(|a| *a > BACKUP_LATE_MS) else {
-                return verify::late(b.proof_age_ms?);
+                return b.late_proof.clone();
             };
             let hours = age_ms / 3_600_000;
             Some(if b.none_done {

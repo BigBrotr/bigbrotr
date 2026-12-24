@@ -17,6 +17,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor;
 use bigbrotr_store::migrations::{self, SchemaLock};
+use bigbrotr_store::ops::backup::verify;
 use bigbrotr_store::ops::{doctor, repair};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
@@ -321,9 +322,9 @@ impl Maintain<'_> {
                 .map(|t| unix_ms(now).saturating_sub(unix_ms(t))),
             none_done: facts.done_at.is_none(),
             chain_bad: Some(facts.bad_chains),
-            proof_age_ms: facts
-                .oldest_proof_ms
-                .map(|at| unix_ms(now).saturating_sub(at)),
+            late_proof: facts
+                .cycle
+                .and_then(|cycle| verify::late(&cycle, unix_ms(now))),
         }))
     }
 

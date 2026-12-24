@@ -1624,7 +1624,7 @@ fn alerts_of_the_rows() {
             "bigbrotr status backup"
         ]
     );
-    let value = "a partition of the backup has had no passed proof for 40 days";
+    let value = "1 partition of the backup has had no passed proof for 40 days";
     let proof = of(vec![firing("BackupLate", NOW - hour, value)]);
     assert_eq!(proof.verdict.fix, ["bigbrotr status backup"]);
     let text = text::status(&late, &PIPE);
@@ -1838,6 +1838,7 @@ fn backup_of_the_rows() {
             total: 112,
             unproven: 0,
             oldest_ms: NOW - 12 * 86_400_000,
+            late: 0,
         }),
         ..BackupStatus::default()
     };

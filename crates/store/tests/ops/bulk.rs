@@ -276,8 +276,10 @@ async fn a_long_backup_beside_inserts_is_one_copy() {
     random_rows(&db, 150_000, 0).await;
     let store = slow.store(&db).await;
     let writer = async {
-        for n in 1_000_000.. {
-            insert(&db, DEC, 1, n).await;
+        let mut second = 1_000_000;
+        loop {
+            insert(&db, DEC, 1, second).await;
+            second += 1;
         }
     };
     let done = tokio::select! {

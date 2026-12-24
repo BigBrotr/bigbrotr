@@ -348,6 +348,7 @@ async fn backup_status_of_the_rows() {
             total: 5,
             unproven: 5 - done,
             oldest_ms: 1_796_774_410_000,
+            late: 0,
         })
     };
     let first = start("backup run", "a", 10).await;

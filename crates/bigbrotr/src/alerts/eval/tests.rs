@@ -215,7 +215,7 @@ async fn state_rows_follow_rules() {
                 age_ms: Some(age_h * 3_600_000),
                 none_done: false,
                 chain_bad: None,
-                proof_age_ms: None,
+                late_proof: None,
             }),
             ..Beside::default()
         };
@@ -456,7 +456,7 @@ fn verdict_and_a_rule_that_goes() {
         age_ms: Some(30 * 3_600_000),
         none_done: false,
         chain_bad: None,
-        proof_age_ms: None,
+        late_proof: None,
     });
     let mut prev = Previous::default();
     for k in 0..=30 {
@@ -626,7 +626,7 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
         age_ms,
         none_done: false,
         chain_bad,
-        proof_age_ms: None,
+        late_proof: None,
     })
 }
 

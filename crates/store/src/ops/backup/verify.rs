@@ -41,15 +41,26 @@ pub const CYCLE_DAYS: usize = 30;
 /// The days after which a partition with no new passed proof is late (start value): a cycle, and three days for a run that
 /// waits and for the turns that new partitions take. Fewer than those of expiry, so the backup that proved it is there.
 const LATE_DAYS: i64 = 33;
+const DAY_MS: i64 = 86_400_000;
 
-/// What `BackupLate` and `doctor` say when the oldest proof of the newest backup (`Cycle::oldest_ms`) is late.
-pub fn late(age_ms: i64) -> Option<String> {
-    let days = age_ms / 86_400_000;
-    (days >= LATE_DAYS)
-        .then(|| format!("a partition of the backup has had no passed proof for {days} days"))
+/// What `BackupLate` and `doctor` say when the oldest proof of the newest backup is late. The count is of the last run:
+/// 0 when none was late then, or only a PostgreSQL file.
+pub fn late(cycle: &Cycle, now_ms: i64) -> Option<String> {
+    let days = now_ms.saturating_sub(cycle.oldest_ms) / DAY_MS;
+    (days >= LATE_DAYS).then(|| match cycle.late {
+        0 => format!(
+            "a partition or a PostgreSQL file of the backup has had no passed proof for {days} days"
+        ),
+        1 => format!("1 partition of the backup has had no passed proof for {days} days"),
+        n => format!(
+            "{} partitions of the backup have had no passed proof for {LATE_DAYS} days, the first of them for {days}",
+            thousands(n)
+        ),
+    })
 }
 
-/// The time in which a daily run starts the proof of more partitions than its part (start value).
+/// The time in which a daily run starts the proof of partitions beyond its part (start value): those with no passed
+/// proof. One with a passed proof waits for its turn, since each proof downloads the whole partition.
 pub const TIME: Duration = Duration::from_secs(3_600);
 
 /// The PostgreSQL schema that a step loads the files into, in the database of the store.
@@ -104,7 +115,7 @@ pub struct Verify {
 /// Which partitions a run proves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// Those of one day (docs/spec/deploy.md#backup-verify, step 2).
+    /// Those of one day (docs/spec/deploy.md#backup-verify, step 2): their part, then those with no passed proof.
     Next,
     /// Every partition of the backup, one at a time, in that order.
     All,
@@ -116,7 +127,7 @@ pub struct VerifyDoc {
     pub format: VerifyFormat,
     /// Every proof of this run passed, and the target holds every config file of the backup.
     pub ok: bool,
-    /// Whether a person may stop the run, and what a stop leaves; only with `--all`, which runs long (v0.3).
+    /// Whether a person may stop the run, and what a stop leaves; what the run of one day does (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
     /// The backup id.
@@ -249,10 +260,18 @@ pub enum Point {
     Proven(usize),
 }
 
-/// The `stop` of `backup verify <id> --all`: each proof is a row of `backup_proof`, and `queues` puts the partitions
-/// with none first, then the oldest proof.
-pub fn stop() -> Stop {
-    Stop::safe("the proofs of the partitions done stay; run again, it proves the others first")
+/// The `stop` of `backup verify`, with what the run of one day does: each proof is a row of `backup_proof`, and `queues`
+/// puts the partitions with none first, then the oldest proof.
+pub fn stop(scope: Scope) -> Stop {
+    Stop::safe(match scope {
+        Scope::Next => {
+            "it proves the partitions whose turn it is today, then those with no passed proof, for up to 1 h; the proofs \
+             done stay, and the next run goes on with the others"
+        }
+        Scope::All => {
+            "the proofs of the partitions done stay; run again, it proves the others first"
+        }
+    })
 }
 
 /// One run on the backup `id` (the newest with `None`) at `target`.
@@ -342,10 +361,13 @@ async fn act(
         let scratch = Scratch::clean(store, lock.pg()).await?;
         let started = Instant::now();
         let mut wait = None;
-        'queues: for (queue, least) in queues(&m.tables, &proofs(lock.pg()).await?, scope) {
+        let before = proofs(lock.pg()).await?;
+        'queues: for (queue, least) in queues(&m.tables, &before, scope) {
             let mut proven = 0;
             for e in queue {
-                if proven >= least && started.elapsed() >= v.time {
+                let last = before.get(&(e.table.clone(), e.partition.clone()));
+                let has_passed = last.is_some_and(|p| p.ok);
+                if proven >= least && (started.elapsed() >= v.time || has_passed) {
                     break;
                 }
                 let bulk = governor::go_ahead(store, v.disk_free_min).await;
@@ -463,7 +485,8 @@ fn stopped(doc: &VerifyDoc) -> Error {
     }
 }
 
-/// The last proof of a partition of a record table, or of a PostgreSQL file: its piece, its time and its cycle.
+/// The last proof of a partition of a record table, or of a PostgreSQL file: its piece, its time and its cycle. A time
+/// later than now is of a clock that was ahead, and reads as the oldest: its partition would else wait until that date.
 struct LastProof {
     piece: String,
     at: SystemTime,
@@ -478,7 +501,8 @@ type Proofs = BTreeMap<Name, LastProof>;
 async fn proofs(pg: &tokio_postgres::Client) -> Result<Proofs, Error> {
     let rows = pg
         .query(
-            "SELECT tbl, partition, piece, proven_at, cycle, result = 'ok', ok_backup FROM backup_proof",
+            "SELECT tbl, partition, piece, CASE WHEN proven_at <= now() THEN proven_at ELSE to_timestamp(0) END, cycle, \
+               result = 'ok', ok_backup FROM backup_proof",
             &[],
         )
         .await
@@ -558,14 +582,18 @@ pub(crate) async fn cycle_of(
     pg: &tokio_postgres::Client,
     all: &[Manifest],
 ) -> Result<Option<Cycle>, Error> {
-    Ok(standing(all, &proofs(pg).await?))
+    Ok(standing(
+        all,
+        &proofs(pg).await?,
+        unix_ms(SystemTime::now()),
+    ))
 }
 
 /// `cycle_of` on `proofs`. The cycle is the newest one of the proofs of record partitions (0 with none), and `done` the
 /// partitions with a passed proof of it, whichever backup it proved: a partition that changes each day would else hold
 /// the cycle open for ever. A failed partition holds it open until a new base of it passes. A proof on a backup older
 /// than each one of `all` counts for none: it can be of another target.
-fn standing(all: &[Manifest], proofs: &Proofs) -> Option<Cycle> {
+fn standing(all: &[Manifest], proofs: &Proofs, now_ms: i64) -> Option<Cycle> {
     let (oldest, m) = (all.first()?, all.last()?);
     let mut named_since = BTreeMap::new();
     for m in all {
@@ -574,7 +602,7 @@ fn standing(all: &[Manifest], proofs: &Proofs) -> Option<Cycle> {
         }
     }
     let current = proofs.values().map(|p| p.cycle).max().unwrap_or(0);
-    let (mut done, mut unproven) = (0, 0);
+    let (mut done, mut unproven, mut late) = (0, 0, 0);
     let mut oldest_ms = i64::MAX;
     for (name, _) in m.pieces() {
         let proof = proofs.get(&name);
@@ -583,9 +611,10 @@ fn standing(all: &[Manifest], proofs: &Proofs) -> Option<Cycle> {
             .filter(|id| *id >= oldest.id.as_str())
             .and_then(started_ms);
         let failed = proof.filter(|p| !p.ok).map(|p| unix_ms(p.at));
-        let since = passed.or(named_since[&name].max(failed));
-        oldest_ms = oldest_ms.min(since.unwrap_or(i64::MAX));
+        let since = passed.or(named_since[&name].max(failed)).unwrap_or(now_ms);
+        oldest_ms = oldest_ms.min(since);
         if !name.0.starts_with("pg:") {
+            late += u64::from(now_ms.saturating_sub(since) / DAY_MS >= LATE_DAYS);
             done += u64::from(proof.is_some_and(|p| p.cycle == current && p.ok));
             unproven += u64::from(passed.is_none());
         }
@@ -596,6 +625,7 @@ fn standing(all: &[Manifest], proofs: &Proofs) -> Option<Cycle> {
         total: u64::try_from(m.tables.len()).unwrap_or(u64::MAX),
         unproven,
         oldest_ms,
+        late,
     })
 }
 
@@ -1174,6 +1204,7 @@ mod tests {
         room_on, scratch_schema, standing,
     };
     use crate::disk::{DiskFreeMin, PartitionSize, Volume};
+    use crate::pg::rows::job::Cycle;
     use crate::testkit::TempDb;
 
     // Property (docs/spec/deploy.md#upgrade): in the scratch schema of the PostgreSQL proof only the trigger
@@ -1313,8 +1344,10 @@ mod tests {
                 .into_iter()
                 .map(|(p, proof)| (("events".to_owned(), p.to_owned()), proof))
                 .collect();
-            let now = standing(&all, &proofs).unwrap();
+            let now = standing(&all, &proofs, at(5) + 40 * 86_400_000).unwrap();
             assert_eq!(now.total, 2);
+            // 33 days before that time is the 12th.
+            assert_eq!(now.late > 0, now.oldest_ms <= at(12), "{now:?}");
             (now.done, now.unproven, now.oldest_ms, now.proven_ms())
         };
         let (new, old) = (proof(20, true, Some(20)), proof(12, true, Some(12)));
@@ -1337,18 +1370,38 @@ mod tests {
         let (gone, new) = (proof(6, false, None), || proof(20, true, Some(20)));
         let rows = vec![("a", new()), ("b", new()), ("gone", gone)];
         assert_eq!(of(rows), (2, 0, at(20), Some(at(20))));
-        assert_eq!(standing(&[], &BTreeMap::new()), None);
+        assert_eq!(standing(&[], &BTreeMap::new(), 0), None);
     }
 
-    // Property (docs/spec/flow.md#alerts, `BackupLate`): a proof is late from its 33rd whole day. Hostile: a clock that
-    // was ahead gives a negative age, which is not late. Source of truth: the 33 days of that rule.
+    // Property (docs/spec/flow.md#alerts, `BackupLate`): a proof is late from its 33rd whole day, by the clock of the
+    // read, with the count of the last run. Hostile: a clock that was ahead gives a negative age, which is not late.
+    // Source of truth: the 33 days of that rule.
     #[test]
     fn late_after_33_days() {
         const DAY: i64 = 86_400_000;
-        assert_eq!((late(33 * DAY - 1), late(-DAY)), (None, None));
+        let of = |age: i64, n: u64| {
+            let cycle = Cycle {
+                cycle: 1,
+                done: 0,
+                total: 9,
+                unproven: 0,
+                oldest_ms: 1_000 * DAY,
+                late: n,
+            };
+            late(&cycle, 1_000 * DAY + age)
+        };
+        assert_eq!((of(33 * DAY - 1, 0), of(-DAY, 0)), (None, None));
         assert_eq!(
-            late(33 * DAY).unwrap(),
-            "a partition of the backup has had no passed proof for 33 days"
+            of(33 * DAY, 0).unwrap(),
+            "a partition or a PostgreSQL file of the backup has had no passed proof for 33 days"
+        );
+        assert_eq!(
+            of(33 * DAY, 1).unwrap(),
+            "1 partition of the backup has had no passed proof for 33 days"
+        );
+        assert_eq!(
+            of(40 * DAY, 3).unwrap(),
+            "3 partitions of the backup have had no passed proof for 33 days, the first of them for 40"
         );
     }
 
