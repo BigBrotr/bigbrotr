@@ -9,6 +9,7 @@ events      202611, 202612 · 145,323,022 rows as written ✓
 sightings   202611 · not restored: 640,118,904 rows were written ✗
             restore: the piece 2027-04-01T0910Z of sightings/202611 is not at
             the target
+no room     sightings/202612 needs 96.00 GB above the history guard
 postgres    1 table · 21,604 rows as written ✓
             cursor · none of 3,604 rows loaded
             blake3: the file is not the one of the manifest ✗

@@ -13,7 +13,7 @@ history   stopped: the disk is almost full !
 disk      412 GB used · 41 GB free of 466 GB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
 backup    s3 · last ok 31 h ago !
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused · critical · since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow · warn · since 2027-07-06 11:20 UTC · 41 GB free, below 62 GB

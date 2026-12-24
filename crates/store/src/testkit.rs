@@ -1009,7 +1009,7 @@ async fn in_use(ch: &clickhouse::Client, pair: &str, since: u64) -> Result<bool,
 /// The pair of a database: the database itself, or the one that it is a companion of (`backup verify` and `backup run`
 /// make them).
 fn pair_of_database(name: &str) -> Option<&str> {
-    pair(name, &["", "_verify", "_piece"])
+    pair(name, &["", "_verify"])
 }
 
 /// The pair of a user that a pair has for itself.

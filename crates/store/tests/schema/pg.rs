@@ -1196,6 +1196,31 @@ async fn checkpoint_rows() {
     assert_eq!(marks().await, None);
     assert_eq!(dump(pg, "backup_proof").await.len(), 2);
 
+    // The newest backup with a passed proof stays through a proof of an older backup and through a failed one of another
+    // piece; a failed proof of the piece that passed, on whatever backup, leaves none.
+    for (backup, piece, result, want) in [
+        ("b1", "p1", backup_proof::Outcome::Fail, None),
+        ("b2", "p2", backup_proof::Outcome::Ok, Some("b2")),
+        ("b1", "p1", backup_proof::Outcome::Ok, Some("b2")),
+        ("b3", "p3", backup_proof::Outcome::Fail, Some("b2")),
+        ("b3", "p3", backup_proof::Outcome::Fail, Some("b2")),
+        ("b2", "p2", backup_proof::Outcome::Fail, None),
+        ("b4", "p4", backup_proof::Outcome::Ok, Some("b4")),
+        ("b5", "p4", backup_proof::Outcome::Fail, None),
+    ] {
+        let next = Proof {
+            partition: s("202501"),
+            backup: s(backup),
+            piece: s(piece),
+            result,
+            ..proof.clone()
+        };
+        backup_proof::put(pg, &next).await.unwrap();
+        let read = "SELECT ok_backup FROM backup_proof WHERE partition = '202501'";
+        let row = pg.query_one(read, &[]).await.unwrap();
+        assert_eq!(row.get::<_, Option<&str>>(0), want, "{backup} {piece}");
+    }
+
     // Hostile: a partition id of 10,000 bytes that do not compress is past the largest key that the index takes.
     let before = dump(pg, "backup_proof").await;
     let mut x: u32 = 1;

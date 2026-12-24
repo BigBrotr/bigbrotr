@@ -669,6 +669,7 @@ async fn child() {
             store: &store,
             postgres_url: &postgres_url,
             disk_free_min: DiskFreeMin::Bytes(1),
+            turns: None,
         },
         NOON,
     );
@@ -1251,6 +1252,7 @@ async fn two_exports_one_target() {
             store: db.store(),
             postgres_url: &postgres_url,
             disk_free_min: DiskFreeMin::Bytes(1),
+            turns: None,
         },
         NOON,
     );
@@ -1469,6 +1471,7 @@ async fn a_day_closes_while_it_runs() {
             store: db.store(),
             postgres_url: &postgres_url,
             disk_free_min: DiskFreeMin::Bytes(1),
+            turns: None,
         },
         NOON,
     );
@@ -1606,6 +1609,7 @@ async fn waits_for_the_go_ahead() {
             store: db.store(),
             postgres_url: &postgres_url,
             disk_free_min: DiskFreeMin::Bytes(1),
+            turns: None,
         },
         NOON,
     );

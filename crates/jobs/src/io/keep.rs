@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::unix_ms;
-use bigbrotr_store::governor::{self, Bulk, Disk};
+use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::LOCATORS;
 use bigbrotr_store::ops::prune::{self, History, Kept, Month};
 use bigbrotr_store::pg::rows::job;
@@ -156,19 +156,11 @@ impl Plan {
 /// way out of a full disk (docs/spec/flow.md#disk).
 async fn may_drop(job: Job<'_>) -> Result<(), Error> {
     while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart
-        && !disk_guard(job).await?
+        && !governor::disk_guarded(job.store, job.disk_free_min).await?
     {
         tokio::time::sleep(POLL).await;
     }
     Ok(())
-}
-
-async fn disk_guard(job: Job<'_>) -> Result<bool, Error> {
-    let volume = disk::volume(job.store).await?;
-    let partitions = disk::partitions(job.store).await?;
-    let guards = disk::thresholds(job.disk_free_min.value(volume, &partitions));
-    // With a guard as the last state, so that it ends where it ends for the governor.
-    Ok(guards.disk(volume.free, Disk::History) != Disk::None)
 }
 
 async fn read(
@@ -307,11 +299,12 @@ async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, 
     let locators = Locators::read(job).await?;
     // Under a disk guard no rebuild starts (docs/spec/flow.md#disk): with these bytes as gone no month would go, and the
     // guard would stay.
-    let waiting = if locators.dead > 0 && disk_guard(job).await? {
-        0
-    } else {
-        locators.dead
-    };
+    let waiting =
+        if locators.dead > 0 && governor::disk_guarded(job.store, job.disk_free_min).await? {
+            0
+        } else {
+            locators.dead
+        };
     let mut left = record.bytes.saturating_sub(waiting);
     let mut go = Vec::new();
     if left > size && newest <= size {

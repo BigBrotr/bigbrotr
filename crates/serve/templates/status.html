@@ -104,6 +104,7 @@
 <dt>target</dt><dd class="w">{% if let Some(target) = b.target %}<code>{{ fmt::visible(target) }}</code>{% else %}{{ crate::web::state::lens(Lens::Off, "none") }}{% endif %}</dd>
 {%- if b.target.is_some() -%}
 <dt>last backup</dt><dd class="w">{% if let Some(at) = b.last_ok_ms %}ok {{ self.at(at) }}{% else %}none yet{% endif %}</dd>
+<dt>proven</dt><dd class="w">{% if b.verify.unproven > 0 %}{{ fmt::number(b.verify.unproven) }} of {{ fmt::number(b.verify.cycle_total) }} partitions not proven{% else if let Some(at) = b.verify.last_proven_ms %}last proven {{ self.at(at) }}{% else %}none yet{% endif %}</dd>
 <dt>verify</dt><dd class="w">{{ fmt::number(b.verify.cycle_done) }} of {{ fmt::number(b.verify.cycle_total) }} partitions of this cycle<span class="note">last failure {% if let Some(at) = b.verify.last_failure_ms %}{{ self.at(at) }}{% else %}none{% endif %}</span></dd>
 {%- endif -%}
 {%- else -%}

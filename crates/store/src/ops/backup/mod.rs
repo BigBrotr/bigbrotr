@@ -24,11 +24,10 @@ use serde::{Deserialize, Serialize};
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
 use self::target::{Target, failed, safe_segment};
-use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc, space};
-use super::bulk::{self, Ids};
+use self::verify::{Scope, Verify, VerifyDoc};
+use super::bulk::Ids;
 use super::page::Page;
 use super::{APPLY, Begin, Facts, Hooks, Plan, restore};
-use crate::disk::DiskFreeMin;
 use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::{backup_proof, job};
@@ -72,7 +71,7 @@ pub enum BackupCmd {
         #[arg(skip)]
         facts: Facts,
     },
-    /// Prove a backup now: the next partition of the newest one, or of <ID>; every partition with --all
+    /// Prove a backup now: the partitions of the newest one, or of <ID>, whose turn it is; every one with --all
     Verify {
         /// The backup id or its tag; the newest backup when absent
         id: Option<String>,
@@ -107,15 +106,13 @@ pub struct Run {
     pub tag: Option<String>,
     pub config: Vec<ConfigFile>,
     pub lock_wait: Duration,
-    /// `[resources] disk_free_min`: the history guard of the room check before each piece read.
-    pub disk_free_min: DiskFreeMin,
     /// The daily run of maintain, which the busy message of another command names.
     pub daily: bool,
 }
 
 impl BackupCmd {
-    /// The command of the binary: the target and the checked configuration of `Facts`; for `run` also the copies of the
-    /// files of the installation (`install_files`).
+    /// The command of the binary: the target of `Facts`; for `run` also the copies of the files of the installation
+    /// (`install_files`), and for `verify` the checked configuration.
     pub async fn run(self, store: &Store, begin: Begin<'_>) -> Result<Report, Error> {
         match self {
             BackupCmd::Run { tag, facts } => {
@@ -128,20 +125,19 @@ impl BackupCmd {
                     disk_free_min: facts.config("backup verify")?.disk_free_min,
                     lock_wait: LOCK_WAIT,
                     sample: verify::SAMPLE,
+                    time: verify::TIME,
                     daily: facts.daily,
                 };
                 let target = facts.target()?;
-                let stop = all.then(verify::stop);
-                if let Some(stop) = &stop {
-                    begin(&Plan::Stop(stop.clone()));
-                }
+                let stop = verify::stop(scope);
+                begin(&Plan::Stop(stop.clone()));
                 let hooks = Hooks::default();
                 let ctrl_c = interrupt::ctrl_c();
                 let mut doc =
                     verify::run_until(store, &target, id.as_deref(), scope, &v, hooks, ctrl_c)
                         .await?
                         .into_doc()?;
-                doc.stop = stop;
+                doc.stop = Some(stop);
                 Ok(Report::Verify(doc))
             }
             // One page: `--all` is the walk of the binary, which runs this command once a page.
@@ -155,9 +151,8 @@ impl BackupCmd {
     }
 }
 
-/// The target and the run of `backup run`, from the checked file, the target and the copies of `facts`.
+/// The target and the run of `backup run`, from the target and the copies of `facts`.
 fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
-    let checked = facts.config("backup run")?;
     let target = facts.target()?;
     let config = install_files(&facts.copies)?;
     let at = SystemTime::now()
@@ -168,7 +163,6 @@ fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
         tag,
         config,
         lock_wait: LOCK_WAIT,
-        disk_free_min: checked.disk_free_min,
         daily: facts.daily,
     };
     Ok((target, plan))
@@ -384,11 +378,8 @@ pub async fn run_with(
 pub enum Point {
     /// After the `count()` of this table, before the first `BACKUP` of its partitions.
     Counted(&'static str),
-    /// After the first `BACKUP` of a partition of this table, before the rows of its piece are read.
+    /// After a `BACKUP` of a partition of this table, before the parts of its piece are read.
     Copied(&'static str),
-    /// After the first `RESTORE` of a piece of this table into the scratch database, before its `count()` and the
-    /// drop.
-    Restored(&'static str),
     /// After the second read of the partitions, before the manifest.
     Checked,
 }
@@ -415,7 +406,11 @@ async fn act(
     .await?;
     let result = backup(store, target, &run, &id, &cutoff, &lock, &mut hooks).await;
     let ended = lock
-        .end(result.as_ref().err(), result.as_ref().ok().map(|(_, m)| m))
+        .end(
+            result.as_ref().err(),
+            None,
+            result.as_ref().map_or(&[], |(_, all)| all),
+        )
         .await;
     let (mut doc, _) = result.map_err(|e| match e {
         // A failure after the first write says what is left at the target.
@@ -547,30 +542,22 @@ impl Lock {
         &self.lock.pg
     }
 
-    /// The `job` row of the run gets its end with what `status` shows of it, from PostgreSQL alone: the `error`, and the
-    /// verify cycle on `newest`, the newest complete backup, which only a holder of this lock changes. The lock ends
-    /// with the session.
+    /// The `job` row of the run gets its end with what `status` shows of it, from PostgreSQL alone: the `error`, what a
+    /// verify `waits` for, and what the proofs say of the newest backup of `all`, the complete ones, newest last, which
+    /// only a holder of this lock changes. The lock ends with the session.
     pub(crate) async fn end(
         self,
         error: Option<&Error>,
-        newest: Option<&Manifest>,
+        waits: Option<&str>,
+        all: &[Manifest],
     ) -> Result<(), Error> {
         let Some(id) = self.job else {
             return Ok(());
         };
-        let cycle = match newest {
-            None => None,
-            Some(m) => {
-                let (cycle, done) = verify::cycle_of(self.pg(), m).await?;
-                Some(job::Cycle {
-                    cycle,
-                    done,
-                    total: u64::try_from(m.tables.len()).unwrap_or(u64::MAX),
-                })
-            }
-        };
+        let cycle = verify::cycle_of(self.pg(), all).await?;
         let error = error.map(Error::to_string);
-        job::end_backup(self.pg(), id, SystemTime::now(), cycle, error.as_deref()).await
+        let now = SystemTime::now();
+        job::end_backup(self.pg(), id, now, cycle, waits, error.as_deref()).await
     }
 }
 
@@ -690,9 +677,9 @@ async fn drain(store: &Store, target: &Target) -> Result<(), Error> {
 
 /// Retention (docs/spec/deploy.md#backup): the manifests outside the kept set first, then the folders of backups that
 /// never wrote their manifest, then every piece that no kept manifest names.
-async fn expire(target: &Target, cutoff: &str) -> Result<Expired, Error> {
+async fn expire(target: &Target, cutoff: &str, lock: &Lock) -> Result<Expired, Error> {
     let (all, incomplete) = manifests(target).await?;
-    let kept = manifest::kept(&all, cutoff);
+    let kept = manifest::kept(&all, cutoff, &verify::passed(lock.pg()).await?);
     let mut done = Expired::default();
     for m in all.iter().filter(|m| !kept.contains(&m.id)) {
         remove_backup(target, &m.id).await?;
@@ -735,13 +722,17 @@ async fn backup(
     cutoff: &str,
     lock: &Lock,
     hooks: &mut Hooks<'_, Point>,
-) -> Result<(RunDoc, Manifest), Error> {
+) -> Result<(RunDoc, Vec<Manifest>), Error> {
     let ch = store.clickhouse();
     target.write_collection(ch).await?;
     drain(store, target).await?;
-    let reader = PieceReader::open(store, run.disk_free_min).await?;
-    let expiry_before = expire(target, cutoff).await?;
-    let (existing, _) = manifests(target).await?;
+    let record: String = ch
+        .query("SELECT currentDatabase()")
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the name of the database"))?;
+    let expiry_before = expire(target, cutoff, lock).await?;
+    let (mut existing, _) = manifests(target).await?;
     if existing.iter().any(|m| m.id == id) {
         return Err(Error::BackupFailed {
             detail: format!(
@@ -758,7 +749,7 @@ async fn backup(
         tables,
         entries,
         written,
-    } = copy_clickhouse(store, target, &reader, id, newest, hooks).await?;
+    } = copy_clickhouse(store, target, &Ids::new(&record), id, newest, hooks).await?;
 
     let mut config = Vec::new();
     let mut config_bytes = 0;
@@ -790,7 +781,7 @@ async fn backup(
         id: id.to_owned(),
         tag: run.tag.clone(),
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
-        database: reader.record.clone(),
+        database: record,
         bytes_written: written + postgres.bytes + config_bytes,
         schema: manifest::SchemaVersions {
             clickhouse: ch_schema,
@@ -813,7 +804,7 @@ async fn backup(
 
     // After the manifest: a run that stops before it leaves the marks, and the next one starts the new bases again.
     backup_proof::end_marks(lock.pg()).await?;
-    let expiry_after = expire(target, cutoff).await?;
+    let expiry_after = expire(target, cutoff, lock).await?;
     let doc = RunDoc {
         format: RunFormat::V1,
         ok: true,
@@ -830,7 +821,8 @@ async fn backup(
         expiry_after,
         elapsed_s: 0,
     };
-    Ok((doc, manifest))
+    existing.push(manifest);
+    Ok((doc, existing))
 }
 
 /// The PostgreSQL table that no backup holds: its block ranges are those of this ClickHouse, and `RESTORE` gives each
@@ -972,8 +964,9 @@ const RECORD_PARTS: &str = "FROM system.parts \
 /// Each partition of each record table: the same piece as the newest complete manifest, or a `BACKUP` as a base or an
 /// increment on that manifest's piece.
 ///
-/// `rows` of a copied partition is read from its piece after its `BACKUP` (`PieceReader`), never from the table: the
-/// table changes under the run, in both directions. An uncopied partition keeps the `rows` of the entry it names again.
+/// `rows` of a copied partition is the rows of the parts that its piece holds (`copy_piece`), never a count of the
+/// table: the table changes under the run, in both directions. An uncopied partition keeps the `rows` of the entry it
+/// names again.
 ///
 /// `prune` and `keep` hold another lock, so a partition can go while the run copies: after its `count()` (its `BACKUP`
 /// then passes and copies nothing, measured) or, unchanged, after the first read (its old piece then holds a pruned
@@ -985,7 +978,7 @@ const RECORD_PARTS: &str = "FROM system.parts \
 async fn copy_clickhouse(
     store: &Store,
     target: &Target,
-    reader: &PieceReader,
+    ids: &Ids,
     id: &str,
     newest: Option<&Manifest>,
     hooks: &mut Hooks<'_, Point>,
@@ -1063,69 +1056,44 @@ async fn copy_clickhouse(
             let now = counts.get(&p.partition_id).copied().unwrap_or(0);
             let named = last.get(&key);
             let choice = manifest::choose(named, now, p.changed != 0, chain_bad);
-            let (piece, mut chain, mut sizes) = match choice {
+            let (base, chain) = match choice {
                 // Not copied: the entry of the newest manifest again, with the rows of its piece.
                 Choice::Same => {
                     entries.extend(named.cloned());
                     continue;
                 }
-                Choice::Increment { base, chain } => {
-                    match backup_piece(store, target, &reader.ids, &p, &piece, Some(&base)).await {
-                        Ok(sizes) => {
-                            done.increments.push(p.partition_id.clone());
-                            (piece, chain, sizes)
-                        }
-                        // The named base is gone at the target: a piece that cannot chain starts a new base.
-                        Err(Error::ClickHouse { source, .. })
-                            if source.to_string().contains("BACKUP_NOT_FOUND") =>
-                        {
-                            target.remove(&piece).await?;
-                            let sizes =
-                                backup_piece(store, target, &reader.ids, &p, &piece, None).await?;
-                            done.bases.push(p.partition_id.clone());
-                            (piece, Vec::new(), sizes)
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                Choice::Base => {
-                    let sizes = backup_piece(store, target, &reader.ids, &p, &piece, None).await?;
-                    done.bases.push(p.partition_id.clone());
-                    (piece, Vec::new(), sizes)
-                }
+                Choice::Increment { base, chain } => (Some(base), chain),
+                Choice::Base => (None, Vec::new()),
             };
-            written += sizes.compressed_size;
-            hooks
-                .reached(|at| matches!(at, Point::Copied(t) if *t == table))
-                .await;
-            let rows = loop {
-                match reader
-                    .rows(store, target, &p.table, &piece, sizes.total_size, hooks)
-                    .await?
-                {
-                    Ok(rows) => break rows,
-                    // The chain under the increment is damaged at the target: a piece that does not restore
-                    // starts a new base, as one that cannot chain does.
-                    Err(_) if !chain.is_empty() => {
+            let copied =
+                match copy_piece(store, target, ids, &p, &piece, base.as_deref(), hooks).await {
+                    // The named base is gone at the target: a piece that cannot chain starts a new base.
+                    Err(Error::ClickHouse { source, .. })
+                        if base.is_some() && source.to_string().contains("BACKUP_NOT_FOUND") =>
+                    {
                         target.remove(&piece).await?;
-                        sizes = backup_piece(store, target, &reader.ids, &p, &piece, None).await?;
-                        written += sizes.compressed_size;
-                        done.increments.retain(|i| *i != p.partition_id);
-                        done.bases.push(p.partition_id.clone());
-                        chain.clear();
+                        None
                     }
-                    Err(e) => {
-                        return Err(ch_error(format!(
-                            "restore the piece {piece} to count its rows"
-                        ))(e));
-                    }
+                    copied => Some(copied?),
+                };
+            let (copied, chain) = match copied {
+                Some(copied) => (copied, chain),
+                None => {
+                    let base = copy_piece(store, target, ids, &p, &piece, None, hooks).await?;
+                    (base, Vec::new())
                 }
             };
+            if chain.is_empty() {
+                done.bases.push(p.partition_id.clone());
+            } else {
+                done.increments.push(p.partition_id.clone());
+            }
+            written += copied.written;
             entries.push(TableEntry {
                 table: p.table,
                 partition: p.partition_id,
-                rows,
-                bytes: sizes.total_size,
+                rows: copied.rows,
+                bytes: copied.bytes,
                 piece,
                 chain,
             });
@@ -1183,168 +1151,152 @@ async fn counts(store: &Store, table: &str) -> Result<BTreeMap<String, u64>, Err
     Ok(rows.into_iter().collect())
 }
 
-/// The scratch table of `PieceReader` is dropped after its count, so no part of it waits for the disk as a part of
-/// the record does. Measured on 26.8.59.11 for a piece of 4 small parts: the `RESTORE` of the data 0.85 to 2.0 s with
-/// the settings of the record table, 0.02 s without.
-const NO_FSYNC: &str = "fsync_after_insert = 0, fsync_part_directory = 0";
+/// How often a partition is copied before the run gives up, when its parts change so fast that the rows of one part
+/// of the piece are not known (`Parts`).
+const COPY_TRIES: usize = 3;
 
-/// The comment of the scratch database of `PieceReader`: only a database with it is this command's.
-const PIECE_MARK: &str = "bigbrotr backup run: the rows of one piece";
+/// How often the parts are read while a `BACKUP` runs (start value): far below the time that a replaced part stays in
+/// `system.parts`, the `old_parts_lifetime` of the engine (8 min).
+const PARTS_EVERY: Duration = Duration::from_secs(2);
 
-/// Reads the rows of a piece from the piece itself, by a restore of it with its chain into a scratch database,
-/// `<record database>_piece`, which exists only while one piece is read: the empty table first, then its merges
-/// stopped, then the data, as `backup verify` restores a partition. The count is what `RESTORE` gives, before any
-/// merge of repeat rows (`events`, `sightings`) and without the rows that a lightweight `DELETE` hid. No other
-/// source is exact: `system.backups` has no row count, and `count.txt` of a part counts the hidden rows too. A
-/// database of the engine `Backup` on the piece gives the same count without a copy, but ClickHouse keeps a storage
-/// policy with the opened piece, its chain and their S3 clients for each one until it restarts (#1772: 1.1 MiB per
-/// backup of the chain, measured on 26.8.59.11), so no run opens one. The cost, measured:
-/// docs/spec/deploy.md#backup, "The rows of a piece".
-struct PieceReader {
-    record: String,
-    /// The bulk ids of `record`: of each `BACKUP` and `RESTORE` of the run.
-    ids: Ids,
-    database: String,
-    /// The history guard of the room check before each restore.
-    disk_free_min: DiskFreeMin,
+/// What one partition gave.
+struct Piece {
+    /// The rows that a restore of the piece with its chain gives.
+    rows: u64,
+    /// The bytes of the partition, its chain included.
+    bytes: u64,
+    /// The bytes that its `BACKUP`s wrote at the target.
+    written: u64,
 }
 
-impl PieceReader {
-    /// Drops the database that a killed run left: it has the comment `PIECE_MARK`. A database of that name without
-    /// it is not this command's and is never dropped: the run stops before its first write. The drop waits for a
-    /// `RESTORE` of the killed run that ClickHouse still runs (measured on 26.8.59.11).
-    async fn open(store: &Store, disk_free_min: DiskFreeMin) -> Result<PieceReader, Error> {
-        let ch = store.clickhouse();
-        let record: String = ch
-            .query("SELECT currentDatabase()")
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the name of the database"))?;
-        if !safe_segment(&record) {
-            return Err(failed(format!(
-                "the database {record:?} has a name no piece reader can take; nothing was written"
-            )));
-        }
-        let reader = PieceReader {
-            database: format!("{record}_piece"),
-            ids: Ids::new(&record),
-            record,
-            disk_free_min,
-        };
-        let comment: Option<String> = ch
-            .query("SELECT comment FROM system.databases WHERE name = ?")
-            .bind(&reader.database)
-            .fetch_optional()
-            .await
-            .map_err(ch_error("read system.databases"))?;
-        match comment.as_deref() {
-            None => {}
-            Some(PIECE_MARK) => reader.drop_scratch(store).await?,
-            Some(_) => {
-                let database = &reader.database;
-                return Err(Error::BackupFailed {
-                    detail: format!(
-                        "the database {database} exists and backup run did not make it: backup run restores each \
-                         piece into a database of that name and does not drop one it did not make; nothing was written"
-                    ),
-                    fix: format!(
-                        "rename or drop the database {database} as the admin user, then run it again"
-                    ),
-                });
+/// One partition copied to `piece`, chained on `base`, with the rows of the piece, and nothing of it restored
+/// (docs/spec/deploy.md#backup, "The rows of a piece"): `.backup` of the piece names its parts, and a part never
+/// changes, so its rows are those that ClickHouse gives for that part before, during or after the `BACKUP`. A part that
+/// is in no read was written and replaced between two of them: the partition is copied again.
+async fn copy_piece(
+    store: &Store,
+    target: &Target,
+    ids: &Ids,
+    p: &Partition,
+    piece: &str,
+    base: Option<&str>,
+    hooks: &mut Hooks<'_, Point>,
+) -> Result<Piece, Error> {
+    let mut written = 0;
+    for _ in 0..COPY_TRIES {
+        let mut parts = Parts::default();
+        parts.read(store, ids, p).await?;
+        let mut copy = Box::pin(backup_piece(store, target, ids, p, piece, base));
+        let sizes = loop {
+            match tokio::time::timeout(PARTS_EVERY, &mut copy).await {
+                Ok(sizes) => break sizes?,
+                // A read that fails ends no copy: the next one, or the one after the copy, gives the same parts.
+                Err(_) => drop(parts.read(store, ids, p).await),
             }
+        };
+        written += sizes.compressed_size;
+        hooks
+            .reached(|at| matches!(at, Point::Copied(t) if *t == p.table))
+            .await;
+        let named = parts_of(target, piece).await?;
+        let mut rows = parts.rows_of(&named);
+        if rows.is_none() {
+            parts.read(store, ids, p).await?;
+            rows = parts.rows_of(&named);
         }
-        Ok(reader)
-    }
-
-    /// `count()` of `table` in the piece at `piece`, which this run wrote, of `bytes` with its chain; the inner error
-    /// is what ClickHouse said when the piece did not restore with its chain. The scratch database goes in both cases.
-    /// The restore takes up to `bytes` on the disk of the record until the drop, so it starts only while free space
-    /// minus `bytes` stays above the history guard, as a verify step (docs/spec/deploy.md#backup-verify, step 4);
-    /// else the run stops before it, exit 1. A restore that fails anyway (a damaged chain, or room that other writes
-    /// took meanwhile) takes the path of a damaged chain, and the room is asked again before the read of the new base.
-    /// A cancelled restore (`bulk::cancel`) is the outer error: the run stops there.
-    async fn rows(
-        &self,
-        store: &Store,
-        target: &Target,
-        table: &str,
-        piece: &str,
-        bytes: u64,
-        hooks: &mut Hooks<'_, Point>,
-    ) -> Result<Result<u64, clickhouse::error::Error>, Error> {
-        if let Some(wait) = space(store, bytes, self.disk_free_min).await? {
-            return Err(Error::BackupFailed {
-                detail: format!(
-                    "backup run stops before it restores the piece {piece} to read its rows: the restore {wait}"
-                ),
-                fix: "free space on the disk of the ClickHouse data (bigbrotr status disk), then bigbrotr \
-                      backup run"
-                    .to_owned(),
+        if let Some(rows) = rows {
+            return Ok(Piece {
+                rows,
+                bytes: sizes.total_size,
+                written,
             });
         }
+        target.remove(piece).await?;
+    }
+    Err(failed(format!(
+        "the partition {} of {} was copied {COPY_TRIES} times, and each time a part of it was replaced before its rows \
+         were read",
+        p.partition_id, p.table
+    )))
+}
+
+/// The names of the parts that the piece at `piece` holds with its chain, from the list of files in its `.backup`: the
+/// path of a file is `data/<database>/<table>/<part>/<file>`. A mutation that waits is there too, in the place of a
+/// part, and has no rows.
+async fn parts_of(target: &Target, piece: &str) -> Result<BTreeSet<String>, Error> {
+    let rel = format!("{piece}/.backup");
+    let Some(bytes) = target.get(&rel).await? else {
+        return Err(failed(format!(
+            "the piece {piece} has no .backup at the target"
+        )));
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let names = text.split("<name>data/").skip(1);
+    Ok(names
+        .filter_map(|rest| rest.split('<').next()?.split('/').nth(2))
+        .filter(|part| *part != "mutations")
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The rows that a query sees of each part of a partition, by the name of the part. The name of a part is that of one
+/// content for ever: a merge, a mutation and a lightweight `DELETE` write a part of another name.
+#[derive(Default)]
+struct Parts(BTreeMap<String, u64>);
+
+impl Parts {
+    /// Adds the parts of `p` that `system.parts` has now. An inactive part counts too: ClickHouse keeps a part that a
+    /// `BACKUP` reads until it has copied that part, and any for `old_parts_lifetime`. The rows of a part under a
+    /// lightweight `DELETE` still count the hidden ones, so its mask is read, which only an active part allows.
+    async fn read(&mut self, store: &Store, ids: &Ids, p: &Partition) -> Result<(), Error> {
         let ch = store.clickhouse();
-        let at = || ch_error(format!("count the rows of the piece {piece}"));
-        ch.query(&format!(
-            "CREATE DATABASE `{}` COMMENT '{PIECE_MARK}'",
-            self.database
-        ))
-        .execute()
-        .await
-        .map_err(at())?;
-        let source = format!("`{}`.`{table}`", self.record);
-        let into = format!("`{}`.`{table}`", self.database);
-        let from = target.clickhouse(piece);
-        let restore = async {
-            for sql in [
-                format!("RESTORE TABLE {source} AS {into} FROM {from} SETTINGS structure_only = 1"),
-                format!("ALTER TABLE {into} MODIFY SETTING {NO_FSYNC}"),
-                format!("SYSTEM STOP MERGES {into}"),
-                // The table differs from the one in the piece by the two settings only.
-                format!(
-                    "RESTORE TABLE {source} AS {into} FROM {from} SETTINGS allow_different_table_def = 1"
-                ),
-            ] {
-                let query = ch.query(&sql);
-                let query = if sql.starts_with("RESTORE") {
-                    self.ids.tag(query, "restore")
-                } else {
-                    query
-                };
-                query.execute().await?;
-            }
-            Ok(())
+        let at = || {
+            ch_error(format!(
+                "read the parts of {} partition {}",
+                p.table, p.partition_id
+            ))
         };
-        if let Err(e) = restore.await {
-            self.drop_scratch(store).await?;
-            // A cancel is no damage of the chain: the run stops, and starts no new base after it.
-            if bulk::cancelled(&e) {
-                return Err(ch_error(format!(
-                    "restore the piece {piece} to count its rows"
-                ))(e));
+        let parts: Vec<(String, u64, bool, bool)> = ch
+            .query(
+                "SELECT name, rows, active = 1, has_lightweight_delete = 1 FROM system.parts \
+                 WHERE database = currentDatabase() AND table = ? AND partition_id = ?",
+            )
+            .bind(&p.table)
+            .bind(&p.partition_id)
+            .fetch_all()
+            .await
+            .map_err(at())?;
+        let mut masked = Vec::new();
+        for (name, rows, active, hides) in parts {
+            if !hides {
+                self.0.insert(name, rows);
+            } else if active && !self.0.contains_key(&name) {
+                masked.push(name);
             }
-            return Ok(Err(e));
         }
-        hooks
-            .reached(|at| matches!(at, Point::Restored(t) if *t == table))
-            .await;
-        let rows = ch
-            .query(&format!("SELECT count() FROM {into}"))
-            .fetch_one()
-            .await;
-        self.drop_scratch(store).await?;
-        rows.map(Ok).map_err(at())
+        if masked.is_empty() {
+            return Ok(());
+        }
+        // The mask is a column of the part. Without `apply_deleted_mask = 0` a part whose every row is hidden gives no
+        // row here, as a part that is gone.
+        let mask = ch.query(&format!(
+            "SELECT _part, countIf(_row_exists) FROM {} WHERE _part IN ? GROUP BY _part \
+             SETTINGS apply_deleted_mask = 0",
+            p.table
+        ));
+        let seen: Vec<(String, u64)> = ids
+            .tag(mask, "backup")
+            .bind(&masked)
+            .fetch_all()
+            .await
+            .map_err(at())?;
+        self.0.extend(seen);
+        Ok(())
     }
 
-    async fn drop_scratch(&self, store: &Store) -> Result<(), Error> {
-        store
-            .clickhouse()
-            .query(&format!(
-                "DROP DATABASE IF EXISTS `{}` SYNC {NO_DROP_LIMIT}",
-                self.database
-            ))
-            .execute()
-            .await
-            .map_err(ch_error(format!("drop the database {}", self.database)))
+    /// The rows of the parts `named` together; `None` when one of them was not read.
+    fn rows_of(&self, named: &BTreeSet<String>) -> Option<u64> {
+        named.iter().map(|name| self.0.get(name).copied()).sum()
     }
 }
 

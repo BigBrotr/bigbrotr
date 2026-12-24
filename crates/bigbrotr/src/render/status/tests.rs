@@ -469,7 +469,7 @@ fn good_backup(first: bool) -> BackupDoc {
     doc.fix.clear();
     if first {
         (doc.run, doc.verify_run, doc.last_ok, doc.last_ok_ms) = (None, None, None, None);
-        doc.cycle = None;
+        (doc.cycle, doc.last_proven_ms) = (None, None);
     }
     doc
 }
@@ -477,7 +477,22 @@ fn good_backup(first: bool) -> BackupDoc {
 /// The last backup was good, and none came after it.
 fn late_backup() -> BackupDoc {
     let mut doc = failed_backup();
-    doc.run.clone_from(&doc.verify_run);
+    let verify = doc.verify_run.as_mut().unwrap();
+    verify.waits = None;
+    doc.run = Some(verify.clone());
+    doc.fix.truncate(1);
+    doc
+}
+
+/// A partition that never had room for its proof, in a backup that is made each day.
+fn late_proof() -> BackupDoc {
+    let mut doc = good_backup(false);
+    (doc.last_proven_ms, doc.late_proof_ms) = (None, Some(NOW - 34 * 86_400_000));
+    doc.cycle.as_mut().unwrap().unproven = 1;
+    doc.verify_run = failed_backup().verify_run;
+    doc.fix = ["bigbrotr status disk", "bigbrotr backup verify"]
+        .map(str::to_owned)
+        .into();
     doc
 }
 
@@ -505,17 +520,20 @@ pub(in crate::render) fn failed_backup() -> BackupDoc {
     let hour = 3_600_000;
     serde_json::from_value(json!({
         "format": "bigbrotr.status.backup/1", "ok": true, "as_of_ms": NOW, "target": "s3",
-        "last_ok_ms": NOW - 31 * hour, "last_ok": "2027-05-11T0140Z", "running": null,
+        "last_ok_ms": NOW - 31 * hour, "last_ok": "2027-05-11T0140Z", "last_proven_ms": 1_809_049_200_000_i64,
+        "late_proof_ms": null, "running": null,
         "run": {
             "state": "failed", "backup": "2027-05-12T0140Z", "started_ms": NOW - 7 * hour, "ended_ms": NOW - 7 * hour,
-            "error": "clickhouse: BACKUP of events/202705: the target answered HTTP 403 AccessDenied; the last complete backup stays"
+            "error": "clickhouse: BACKUP of events/202705: the target answered HTTP 403 AccessDenied; the last complete backup stays",
+            "waits": null
         },
         "verify_run": {
             "state": "done", "backup": "2027-05-11T0140Z", "started_ms": NOW - 30 * hour,
-            "ended_ms": NOW - 30 * hour, "error": null
+            "ended_ms": NOW - 30 * hour, "error": null,
+            "waits": "events/202704 needs 26.0 GB above the history guard (100.0 GB free, history stops at 86.0 GB)"
         },
-        "cycle": { "cycle": 3, "done": 41, "total": 112 }, "last_failure_ms": null, "failures": 0, "failed": [],
-        "fix": ["bigbrotr backup run"]
+        "cycle": { "cycle": 3, "done": 41, "total": 112, "unproven": 0 }, "last_failure_ms": null, "failures": 0, "failed": [],
+        "fix": ["bigbrotr backup run", "bigbrotr status disk"]
     }))
     .unwrap()
 }
@@ -618,6 +636,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/backup-first", good_backup(true)),
         ("status/backup-none", no_backup()),
         ("status/backup-late", late_backup()),
+        ("status/backup-late-proof", late_proof()),
         ("status/backup-failed", failed_backup()),
         ("status/backup-largest", largest_backup()),
     ] {
@@ -795,7 +814,7 @@ fn largest_first_screen() -> StatusDoc {
     memory.used_bytes = Some(memory.limit_bytes);
     let backup = doc.backup.as_mut().unwrap();
     backup.verify.last_failure_ms = Some(1);
-    (backup.verify.cycle_done, backup.verify.cycle_total) = (u32s, u32s);
+    (backup.verify.unproven, backup.verify.cycle_total) = (u32s, u32s);
     for d in [&mut doc.notify, &mut doc.heartbeat] {
         *d = Some(Delivery {
             on: true,

@@ -42,5 +42,5 @@ $ bigbrotr doctor
               history stops at 10 TB · live stops at 10 TB
               inserts refused at 10 TB
 ✗ backup      file · last 2027-05-18 07:10 UTC
-              verified 4,000 of 4,000 partitions
+              4,000 of 4,000 partitions not proven
               last failed proof 2027-05-18 07:10 UTC

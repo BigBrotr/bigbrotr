@@ -701,7 +701,7 @@ async fn write(
         .iter()
         .fold(query, |query, (name, value)| query.param(name, value))
         .with_setting("wait_end_of_query", "1");
-    run::may_start(job).await;
+    let _turn = run::may_start(job).await;
     let mut answer = query.fetch_bytes(format).map_err(failed)?;
     while let Some(bytes) = answer.next().await.map_err(failed)? {
         out.write_all(&bytes)?;

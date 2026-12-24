@@ -1561,6 +1561,7 @@ fn status_keeps_the_keys_of_v02() {
         "roles.maintain.rank",
         "memory.clickhouse.limit_bytes",
         "backup.verify.cycle_done",
+        "backup.verify.last_proven_ms",
         "notify.on",
         "heartbeat.last_error",
     ] {

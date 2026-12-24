@@ -170,7 +170,7 @@ pub(crate) async fn run(store: &Store, sample: Option<u64>) -> Result<ScrubDoc, 
     }
 }
 
-/// maintain's daily scrub sample, `scrub --sample n` with no bar (docs/spec/code.md#roles): `bad` of the document is
+/// maintain's weekly scrub sample, `scrub --sample n` with no bar (docs/spec/code.md#roles): `bad` of the document is
 /// the count of rows whose id or signature does not verify, which raises `ScrubFailed` (docs/spec/flow.md#alerts).
 /// Its reads carry bulk ids, so `bulk::cancel` stops it.
 pub async fn sample(store: &Store, n: NonZeroU64) -> Result<ScrubDoc, Error> {

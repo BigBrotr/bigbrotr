@@ -591,6 +591,11 @@ pub struct VerifyCycle {
     pub cycle_total: u32,
     /// The newest failed proof, in Unix milliseconds; null with none.
     pub last_failure_ms: Option<i64>,
+    /// The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on
+    /// a later one. Null while a partition has no passed proof.
+    pub last_proven_ms: Option<i64>,
+    /// The partitions of the newest backup with no passed proof.
+    pub unproven: u32,
 }
 
 // docs/spec/deploy.md#monitoring.

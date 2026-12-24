@@ -28,7 +28,7 @@ use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{Governor, Live};
-use bigbrotr_store::pg::rows::job::BackupStatus;
+use bigbrotr_store::pg::rows::job::{self, BackupStatus};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
@@ -628,11 +628,15 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// The fix of its firing row: that of a rule of the roles names the role that its value names first.
+    /// The fix of its firing row: that of a rule of the roles names the role that its value names first, and a
+    /// `BackupLate` of a proof has its own one, since a new backup does not prove one.
     pub fn fix_of(&self, row: &Alert) -> Vec<String> {
         match &row.value {
             Some(value) if [ROLE_DOWN, ROLE_LATE].contains(&self.name) => {
                 role_fix(std::slice::from_ref(self), self.name, value)
+            }
+            Some(value) if self.name == "BackupLate" && value.contains("proof") => {
+                vec!["bigbrotr status backup".to_owned()]
             }
             _ => self.fix.clone(),
         }
@@ -887,7 +891,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         fired,
         now_ms,
     );
-    let cycle = rows.backup.cycle;
+    let cycle = rows.backup.cycle.as_ref();
     let part = |n: Option<u64>| u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX);
     let backup = maintain_row.and_then(|r| field::<Option<String>>(r, BACKUP_TARGET));
     let backup = backup.map(|target| BackupStatusDoc {
@@ -897,6 +901,8 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             cycle_done: part(cycle.map(|c| c.done)),
             cycle_total: part(cycle.map(|c| c.total)),
             last_failure_ms: rows.backup.last_failure.map(unix_ms),
+            last_proven_ms: cycle.and_then(job::Cycle::proven_ms),
+            unproven: part(cycle.map(|c| c.unproven)),
         },
     });
     let doc = StatusDoc {

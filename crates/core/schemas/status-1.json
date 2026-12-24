@@ -1800,12 +1800,30 @@
             "null"
           ],
           "format": "int64"
+        },
+        "last_proven_ms": {
+          "title": "Last proven",
+          "description": "The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on a later one. Null while a partition has no passed proof.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "unproven": {
+          "title": "Unproven",
+          "description": "The partitions of the newest backup with no passed proof.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
         "cycle_done",
         "cycle_total",
-        "last_failure_ms"
+        "last_failure_ms",
+        "last_proven_ms",
+        "unproven"
       ]
     }
   }

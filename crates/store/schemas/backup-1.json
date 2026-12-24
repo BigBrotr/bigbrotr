@@ -246,7 +246,7 @@
         },
         "rows": {
           "title": "Rows",
-          "description": "`count()` of the piece, read from the piece after its `BACKUP`: the rows that a restore of the piece with its chain gives, without the rows that a lightweight `DELETE` hid.",
+          "description": "The rows that a restore of the piece with its chain gives, without those that a lightweight `DELETE` hid.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

@@ -213,6 +213,22 @@ fn each_number_is_a_field() {
     assert!(seen > 100, "{seen}");
 }
 
+// Property: the part of the backup says when the last proven backup began, how many partitions have no passed proof while
+// one has none, and `none yet` before a proof. Source of truth: docs/spec/deploy.md#backup-verify ("How far it is").
+#[test]
+fn the_backup_says_its_proof() {
+    let mut doc = documents().remove(0).1;
+    let mut proof = |last_proven_ms, unproven| {
+        let verify = &mut doc.backup.as_mut().unwrap().verify;
+        (verify.last_proven_ms, verify.unproven) = (last_proven_ms, unproven);
+        let page = page(&doc, true);
+        said(within(&page, "backup"))
+    };
+    assert!(proof(Some(1_809_589_200_000), 0).contains("last proven 2027-05-06 07:40:00\u{a0}UTC"));
+    assert!(proof(None, 1).contains("1 of 112 partitions not proven"));
+    assert!(proof(None, 0).contains("provennone yet"));
+}
+
 // Property (`web::status_pause`, `web::status_without_script`): `refresh=off` is the same page without its script,
 // block for block, and each of the two leads to the other. Source of truth: docs/spec/web.md#status.
 #[test]
