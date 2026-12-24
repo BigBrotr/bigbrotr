@@ -113,6 +113,106 @@ async fn author_with_3000_versions() {
     }
 }
 
+// Property: an addressable event of an author with 300,000 other addresses of its kind, as a key that signs an assertion
+// for each user, costs no read of them, by its id and by its address; its versions are those of its whole `d` tag: one
+// of 201 bytes, not the one that differs in the last byte. While an insert day of `tags` is marked, and for the empty
+// `d`, which can have no tag, all of the kind is read and the answer is the same. Source of truth: the rows below, and
+// `read_rows` of ClickHouse's own `system.query_log`.
+#[tokio::test]
+async fn other_addresses_cost_nothing() {
+    let db = fixture::database().await;
+    let author = hex_of(2, 1);
+    let long = |last: &str| format!("{}{last}", "k".repeat(200));
+    let of = |n: u64, created_at: u64, tags: &[&str]| {
+        let mut e = Ev::new(&hex_of(1, n), &author, 30_382, created_at);
+        e.tags = tags
+            .iter()
+            .map(|d| vec!["d".to_owned(), (*d).to_owned()])
+            .collect();
+        e
+    };
+    let (one, two) = (long("1"), long("2"));
+    let events = [
+        of(1, C0, &["user"]),
+        of(2, C0 + 9_000, &["user", "x"]),
+        of(3, C0 + 1, &[&one]),
+        of(4, C0 + 9_001, &[&one]),
+        of(5, C0 + 9_002, &[&two]),
+        // the first tag is the address
+        of(6, C0 + 9_003, &["x", "user"]),
+        of(7, C0 + 2, &[]),
+        of(8, C0 + 9_004, &[""]),
+    ];
+    let rec = Rec {
+        relays: vec![super::relay(1)],
+        sightings: events.iter().map(|e| Sg::of(e, 1, "live", S0)).collect(),
+        events: events.to_vec(),
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 30382, unhex('{author}'), {C0} + number % 9000, SHA256(toString(number)), \
+                    toFixedString('', 64), [['d', lower(hex(SHA256(concat('d', toString(number)))))]], '', 0, 'full', 20000 \
+             FROM numbers(300000)"
+        ),
+        "INSERT INTO tags SELECT 'd', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
+         FROM events WHERE ins = 20000"
+            .to_owned(),
+        "OPTIMIZE TABLE events FINAL".to_owned(),
+        "OPTIMIZE TABLE tags FINAL".to_owned(),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let store = db.store_as(&db.reader().await).await;
+    let ask = async |n: usize, input: &Input, count, replaced| {
+        let doc = event(&store, input).await.unwrap();
+        let want = (events[n].id.as_str(), Some(count), replaced);
+        assert_eq!(facts(&doc), want, "{input:?}");
+    };
+    let named = async || {
+        for (n, d, count, replaced) in [
+            (0, "user", 2, true),
+            (1, "user", 2, false),
+            (2, &one, 2, true),
+            (3, &one, 2, false),
+            (4, &two, 1, false),
+            (5, "x", 1, false),
+        ] {
+            let by_id = Input::Event(id(&events[n].id));
+            ask(n, &by_id, count, replaced).await;
+            if !replaced {
+                ask(n, &address(30_382, &author, d), count, false).await;
+            }
+        }
+    };
+    named().await;
+    let asked = "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+                 AND query_kind = 'Select' AND query LIKE '%count() OVER ()%kind = 30382%' AND query NOT LIKE '%query_log%'";
+    // each address reads its versions twice: to find the winner, and as the lookup by id does
+    let read: Vec<u64> = db.query_log(asked, 14).await;
+    assert_eq!(read.len(), 14, "{read:?}");
+    assert!(read.iter().all(|rows| *rows < 60_000), "{read:?}");
+
+    ask(6, &Input::Event(id(&events[6].id)), 2, true).await;
+    ask(7, &Input::Event(id(&events[7].id)), 2, false).await;
+    ask(7, &address(30_382, &author, ""), 2, false).await;
+    db.postgres()
+        .execute(
+            "INSERT INTO marked_day (tbl, ins, since) VALUES ('tags', 20000, now())",
+            &[],
+        )
+        .await
+        .unwrap();
+    db.clickhouse()
+        .query("TRUNCATE TABLE tags")
+        .execute()
+        .await
+        .unwrap();
+    named().await;
+}
+
 // Property: with as many versions as one read of arrivals takes (500), one less, one more and two more, every version
 // has its own arrival: all but the oldest two do not compete, and one that missed its arrival would win. The two are a
 // tie, so the winner, the lower id, is the last version of a read or the first of the next. With no version that
