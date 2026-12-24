@@ -95,6 +95,7 @@ impl Query {
     ) -> Result<RelaysDoc, ReadError> {
         costed(self, budget, async {
             let limit = rows(limit)?;
+            answerable(filter)?;
             let rest = Rest::of(budget);
             let mut all = collections(self, None, rest).await?;
             match reach(self, rest).await? {
@@ -136,6 +137,7 @@ impl Query {
         by: RelaysBy,
         budget: Budget,
     ) -> Result<RelayCountsDoc, ReadError> {
+        answerable(filter)?;
         let door = self.door(Rest::of(budget));
         lookup::relay_counts(door, &self.collect, filter, by, Wall.now_ms())
             .await
@@ -389,6 +391,22 @@ pub(crate) fn unread(what: &str, source: clickhouse::error::Error) -> LookupErro
         at: format!("read {what}"),
         source,
     })
+}
+
+/// Refuses the filters that the relay list cannot answer (`RelayFilter::of_the_document`).
+fn answerable(filter: &RelayFilter) -> Result<(), ReadError> {
+    let fields = filter.of_the_document();
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let why = "this list does not read the NIP-11 documents of the relays, so it cannot say which relay states this; \
+               the page of one relay has its document";
+    let fields = fields.into_iter();
+    Err(invalid(
+        fields
+            .map(|name| ProblemField::new(name, why.to_owned()))
+            .collect(),
+    ))
 }
 
 /// The page size of a relay list. A page of these lists holds at least one row, so its cursor always moves.

@@ -42,6 +42,7 @@ use bigbrotr_net::dial::Guard;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::status::Limits;
 use bigbrotr_serve::settings::Settings;
+use bigbrotr_store::ops::backup::manifest::KEEP_DAYS;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -137,6 +138,8 @@ pub(crate) struct Config {
     pub(crate) quiet_hour: QuietHour,
     /// The days that the walk by arrival goes back (docs/spec/data.md#arrival-window).
     pub(crate) arrivals: u32,
+    /// `backups`: the days that a backup is kept at the target.
+    pub(crate) backups: u32,
 }
 
 impl Default for Config {
@@ -165,6 +168,7 @@ impl Default for Config {
             search: Search::default(),
             quiet_hour: QuietHour::default(),
             arrivals: ARRIVALS,
+            backups: KEEP_DAYS,
         }
     }
 }
@@ -1672,19 +1676,20 @@ impl File {
         None
     }
 
-    /// `arrivals`: whole days, from a week, which is a partition, to ten years.
-    fn arrivals(&mut self, item: &Item<'_>) -> Option<u32> {
+    /// The whole days of `name` in `[resources]`, from `least` to ten years; `what`: what they count.
+    fn days(&mut self, item: &Item<'_>, name: &str, least: u32, what: &str) -> Option<u32> {
         if let DeValue::String(text) = item.get_ref()
             && let Some(Since::Back(days, Unit::Days)) = duration(text)
-            && (7..=3_650).contains(&days)
+            && (least..=3_650).contains(&days)
         {
             return Some(days);
         }
         let message = format!(
-            "arrivals = {}: write how many days sort=arrived_ms goes back, from \"7 days\" to \"3650 days\"",
+            "{name} = {}: write how many days {what}, from \"{least} days\" to \"3650 days\"",
             self.written(item)
         );
-        self.error_at("resources.arrivals", item.span().start, "type", message);
+        let key = format!("resources.{name}");
+        self.error_at(&key, item.span().start, "type", message);
         None
     }
 

@@ -744,7 +744,7 @@ Release: v0.4 (core, CLI `query`, `marks`, `skipped_kinds`); v0.6 (HTTP); v0.9 (
 
 `GET /v1/relays` also takes `url=<relay URL>` (v0.6): the page then holds the one relay of that URL, or no item, with its `links.self`; it looks in the whole registry, unless `scope` is given too. A client that will not build a relay path by hand ([Relay paths](#relay-path)) asks the list; for a relay with no `%`, no IPv6 literal and no path segment `-`, the path is the URL with `://` written as `/`. For the full URL of a relay with `secret_path` it gives no item to a caller that is no `ops` token ([Access modes](#access)).
 
-`GET /v1/relays` filters: `scope` (`collected`, default: the relays with `collected` true; or `known`: every relay of the registry, the collected ones included; with collect off `collected` holds no relay, [web.md#relay-list](web.md#relay-list)), `state`, `health`, `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software`, `requires` (`auth`, `payment`), `q` (a part of the host, never of the path), `sort` (`events_30d`, `relay`, `open_p50_ms`, `last_check_ms`, from v0.5 `unexplained_share`: `removals.unexplained / removals.audited` of the last complete month, highest first, relays that are not audited last; and from v0.10 `reachable_share`: `reach.reachable_share`, highest first, relays not measured last), `limit`, `cursor`, `format=csv`.
+`GET /v1/relays` filters: `scope` (`collected`, default: the relays with `collected` true; or `known`: every relay of the registry, the collected ones included; with collect off `collected` holds no relay, [web.md#relay-list](web.md#relay-list)), `state`, `health`, `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software`, `requires` (`auth`, `payment`; `payment`, `software` and a declared NIP are read from the NIP-11 document of a relay, and while the list does not read it (#2259), such a filter is refused with `400 invalid-filter` and the reason, never answered with an empty list), `q` (a part of the host, never of the path), `sort` (`events_30d`, `relay`, `open_p50_ms`, `last_check_ms`, from v0.5 `unexplained_share`: `removals.unexplained / removals.audited` of the last complete month, highest first, relays that are not audited last; and from v0.10 `reachable_share`: `reach.reachable_share`, highest first, relays not measured last), `limit`, `cursor`, `format=csv`.
 
 ```text
 $ curl -s 'http://localhost:7070/v1/relays?scope=known&network=tor&limit=2'
@@ -1913,7 +1913,7 @@ CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.tags, bigbrotr.by_author, bi
   USING restricted = 0 TO reader_public;
 -- Ids and authors of every kind with no column that tells the kind. No answer to a visitor reads them.
 CREATE ROW POLICY OR REPLACE closed ON
-    bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_kept
+    bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_kept, bigbrotr.prune_stats
   USING 0 TO reader_public;
 ```
 

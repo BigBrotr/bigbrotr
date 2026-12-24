@@ -179,7 +179,7 @@ async fn id_checks_equals_direct() {
 // Property: a month of `samples` that a prune removed keeps its rows in a rebuild, also when the prune found no event to
 // remove and wrote no row of `prune_log`, and a sample of the month that comes after it is added; the relay map that such
 // rows were built with stays named. An address that a decision makes an alias counts for its canonical relay from the
-// next trigger on, in the kept months by the view. A rebuild with `--drop-removed` takes the rows of these months out but
+// next trigger on, in the kept rows by the view. A rebuild with `--drop-removed` takes the rows of these months out but
 // for what came again, and its plan names the months and as many rows as then leave the table; after it nothing is left
 // to take out. Source of truth: the rows before and after each run and docs/spec/statistics.md#rebuild, step 5.
 #[tokio::test]
@@ -239,7 +239,9 @@ async fn id_checks_keep_removed_months() {
     let report = trigger(&rig, D + 1).await.unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     let merged = format!("1 202612 announced {D} 5 0 0");
-    assert_eq!(rig.read(ROWS).await, [&merged[..], &october, &kept, &again]);
+    // The record has what came again, so it counts by the new map as every other row of the record.
+    let again = format!("1 202611 announced {} 0 2 0", D + 1);
+    assert_eq!(rig.read(ROWS).await, [&again[..], &merged, &october, &kept]);
     assert_eq!(rig.read(map).await, [format!("{version} 0")]);
     let of_a = [
         "wss://a.example 2026-10-01 0 0 0 \\N 0 1 0 0",
@@ -258,7 +260,6 @@ async fn id_checks_keep_removed_months() {
     let before = rig.read(ROWS).await.len();
     let report = rebuilt(&rig, &["id_checks"], Removed::Drop(&plan.months), D + 1).await;
     assert_eq!(report.ended[0].not_counted, plan.months);
-    let again = format!("1 202611 announced {} 0 2 0", D + 1);
     let left = rig.read(ROWS).await;
     assert_eq!(left, [&again[..], &merged]);
     assert_eq!(plan.rows, u64::try_from(before - left.len()).unwrap());

@@ -48,7 +48,7 @@ use super::{W_MS, clean_stop, copy, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 9] = [
+const RANDOM: [&str; 10] = [
     "checks",
     "rounds",
     "relay_state_log",
@@ -58,6 +58,7 @@ const RANDOM: [&str; 9] = [
     "headline_log",
     "kind_lists",
     "prune_kept",
+    "prune_stats",
 ];
 
 /// A folder of the test under the target folder of cargo, removed when the test ends.
@@ -475,6 +476,7 @@ async fn backup_verify_restores_counts() {
         "config_log",
         "prune_kept",
         "prune_log",
+        "prune_stats",
         "retention",
         "imports",
         "headline_log",
@@ -871,7 +873,7 @@ async fn rows_written_during_the_backup() {
         a.store(),
         &target,
         plan(start()),
-        Hooks::awaiting(Point::Counted("sessions"), plant),
+        Hooks::awaiting(Point::Listed("sessions"), plant),
     )
     .await
     .unwrap();

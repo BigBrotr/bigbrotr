@@ -611,9 +611,9 @@ SELECT value, events, keys_min, keys_max FROM bb.facet_day WHERE facet = 'hashta
 
 | Column | Type | Comment |
 |---|---|---|
-| facet | String | What value says of an event: hashtag (kind 1), client, bridge, or note (kind 1: reply, quote or note). |
+| facet | String | What value says of an event: hashtag (kind 1), client and bridge (every kind but 4, 78, 445, 1059 and 30078), or note (kind 1: reply, quote or note). |
 | day | Date | Day of created_at, UTC. |
-| value | Nullable(String) | The value of the facet, as the publisher states it; NULL: the values left out, which fewer than 3 keys used or which are not among the 1,000 with the most keys. |
+| value | Nullable(String) | The value of the facet, as the publisher states it; NULL: the values left out, which are not among the 1,000 with the most keys. |
 | events | Nullable(UInt64) | Distinct events seen with the value; NULL in the row of the values left out. |
 | uses | UInt64 | The same number, also of the values left out, where one event counts once for each of its values. |
 | keys_min | Nullable(UInt64) | At least so many keys signed them: the most keys of one insert day; NULL in the row of the values left out. |
@@ -637,10 +637,10 @@ SELECT value, sum(events) AS events FROM bb.facet_month WHERE facet = 'client' A
 
 | Column | Type | Comment |
 |---|---|---|
-| facet | String | What value says of an event. Of every event: size, hour (of the week of created_at, UTC, 0 = Monday 00:00) and level. Of those stored at lean or full: tag (a tag name), client, bridge, media_host, report_type and note. Of those at full: reaction and nsec. |
+| facet | String | What value says of an event. Of every event: size, hour (of the week of created_at, UTC, 0 = Monday 00:00) and level. Of those stored at lean or full, but for the kinds 4, 78, 445, 1059 and 30078: tag (a tag name), client, bridge, media_host, report_type and note. Of those at full: reaction and nsec. |
 | month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
 | kind | UInt16 | Event kind. |
-| value | Nullable(String) | The value of the facet, as the publisher states it; for size the number of its bucket; NULL: the values left out, which fewer than 3 keys used or which are not among the 1,000 with the most keys. |
+| value | Nullable(String) | The value of the facet, as the publisher states it; for size the number of its bucket; NULL: the values left out, which are not among the 1,000 with the most keys. |
 | received_bytes_min | Nullable(UInt64) | Facet size: the smallest number of content bytes of the bucket; else NULL. |
 | received_bytes_max | Nullable(UInt64) | Facet size: the largest number of content bytes of the bucket; else NULL. |
 | events | Nullable(UInt64) | Distinct events seen of the kind with the value; NULL in the row of the values left out. |
