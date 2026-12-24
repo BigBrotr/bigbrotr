@@ -265,7 +265,12 @@ fn config_env_golden() {
     assert_eq!(doc["format"], "bigbrotr.config.env/1");
     assert_eq!(
         names(&doc, "folders"),
-        ["./data/clickhouse", "./data/postgres", backups]
+        [
+            "./data/clickhouse",
+            "./data/postgres",
+            "./data/disk",
+            backups
+        ]
     );
     assert_eq!(names(&doc, "then"), ["docker compose up -d"]);
     assert_eq!(doc["project"], "bigbrotr");
@@ -1291,6 +1296,7 @@ fn config_env_bind_folders() {
     for (path, mode) in [
         (install.path("data/clickhouse"), 0o700),
         (install.path("data/postgres"), 0o700),
+        (install.path("data/disk"), 0o755),
         (install.path("data/prometheus"), 0o700),
         (backups, 0o700),
         (install.path("data/caddy"), 0o700),
