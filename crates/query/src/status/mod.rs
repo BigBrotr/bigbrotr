@@ -171,7 +171,8 @@ pub fn setup_gaps(backup: bool, notify: bool, heartbeat: bool, ranking: bool) ->
         (!heartbeat).then(|| gap(SetupId::Heartbeat, SetupState::Off, secret("heartbeat_url"))),
         (!ranking).then(|| {
             let fix = [
-                "set [rank] seeds in bigbrotr.toml, for example your own key",
+                "set [rank] seeds in bigbrotr.toml, for example your own key: the ranking takes 1/8 of memory",
+                "bigbrotr config check",
                 "bigbrotr config env",
                 "docker compose up -d",
             ];

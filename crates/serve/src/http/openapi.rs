@@ -8,7 +8,7 @@ use utoipa::openapi::path::{HttpMethod, Operation, Paths};
 use utoipa::openapi::response::{Response, ResponseBuilder};
 use utoipa::openapi::schema::Type;
 use utoipa::openapi::security::SecurityRequirement;
-use utoipa::openapi::{AllOfBuilder, ObjectBuilder};
+use utoipa::openapi::{AllOfBuilder, ObjectBuilder, OneOfBuilder};
 use utoipa::openapi::{ContentBuilder, InfoBuilder, OpenApi, Ref, RefOr, Schema};
 
 use super::routes::name;
@@ -31,6 +31,26 @@ pub(super) fn answer(format: &str) -> Response {
     }
 }
 
+/// The answer `200` with one of two documents, which the parameters choose. The first gives the name.
+pub(super) fn either(formats: [String; 2]) -> Response {
+    let names: Vec<&str> = formats
+        .iter()
+        .filter_map(|format| name_of(format))
+        .collect();
+    let one = names.iter().fold(OneOfBuilder::new(), |one, name| {
+        one.item(Ref::from_schema_name(*name))
+    });
+    let example = names.iter().find_map(|name| example(name));
+    let example = example.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let content = ContentBuilder::new()
+        .schema(Some(Schema::from(one)))
+        .example(example);
+    ResponseBuilder::new()
+        .description(formats.join(" or "))
+        .content("application/json", content.build())
+        .build()
+}
+
 /// An answer with this document: the golden file of its type, which a test holds equal to it.
 fn example(name: &str) -> Option<&'static str> {
     macro_rules! golden {
@@ -43,7 +63,7 @@ fn example(name: &str) -> Option<&'static str> {
         };
     }
     golden! {
-        "author" "checks" "count" "coverage" "event" "event_relays" "events" "index" "kinds" "meta" "nip11" "nip11_doc" "relay"
+        "author" "checks" "count" "coverage" "event" "event_relays" "events" "index" "kinds" "meta" "nip11" "nip11_doc" "rank" "rank_estimate" "relay"
         "relay_counts" "relays" "resolve" "sessions" "stats" "stats.arrival_spread" "stats.author_volume" "stats.authors" "stats.cited" "stats.delay"
         "stats.deletion_compliance" "stats.deletions" "stats.events" "stats.no_holder_left" "stats.overlap" "stats.relay" "stats.relay_reach"
         "stats.replication" "stats.selective_absence" "stats.spot_checks" "stats.summary" "status"
@@ -154,7 +174,7 @@ fn problems(
         (
             path.contains('{')
                 || takes("relay")
-                || group == "resolve"
+                || matches!(group, "resolve" | "rank")
                 || *method == HttpMethod::Post,
             ProblemType::NotFound,
         ),
@@ -169,6 +189,7 @@ fn problems(
         (names_event, ProblemType::IndexIncomplete),
         (searches, ProblemType::SearchBuilding),
         (group == "stats", ProblemType::StatisticsUnavailable),
+        (group == "rank", ProblemType::RankUnavailable),
         (access == RouteAccess::Public, ProblemType::Busy),
         (
             group != "config" && !group.is_empty(),

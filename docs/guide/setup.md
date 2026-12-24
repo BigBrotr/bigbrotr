@@ -122,10 +122,12 @@ write the keys:
 seeds = ["npub1…"]
 ```
 
-The ranking takes a sixteenth of `memory`: with `memory = "6GB"`, the smallest, write `"7GB"` too.
+The ranking takes an eighth of `memory`: with `memory = "6GB"`, the smallest, write `"7GB"` too.
 
 Apply it as [every change of the file](operate.md#change-what-is-collected). The ranking is made once a day, after midnight
-UTC, from the follow lists that you have by then. The first 20 of it, and no row before the first run:
+UTC, from the follow lists that you have by then. `./bigbrotr rank` prints it, `./bigbrotr rank npub1…` the place of one
+key, and `./bigbrotr rank --from npub1…` the keys closest to any key, your seeds or not. Until the first run they say that
+there is none yet. The first 20 in SQL:
 
 <!-- test: run:install -->
 ```sh

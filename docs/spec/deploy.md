@@ -535,9 +535,9 @@ A new container for each command costs 1.3 to 2.3 s, and 3 to 6 s on a host with
 
 | The command | Where it runs |
 |---|---|
-| `status`, `sql`, `query`, `event`, `author`, `kinds`, `stats`, `coverage`, `meta`, `relay list`, `relay show`, `relay normalize`, `schema`, `completions`; `health` with no role; `--version` and the `--help` of every command | the service `reader`, by `docker exec` |
+| `status`, `sql`, `query`, `event`, `author`, `kinds`, `stats`, `rank`, `coverage`, `meta`, `relay list`, `relay show`, `relay normalize`, `schema`, `completions`; `health` with no role; `--version` and the `--help` of every command | the service `reader`, by `docker exec` |
 | every other one: it writes, or it needs a secret of `admin` or a file of the install folder (`config check` reads your edit) | a container of its own, `docker compose run --rm cli` |
-| one of the first row with `-c`, `--out` or `--watch` | a container of its own: it needs a file, or runs until Ctrl-C |
+| one of the first row with `-c`, `--out` or `--watch`, and `rank --from` | a container of its own: it needs a file, runs until Ctrl-C, or reads the whole graph into its memory, `memory` / 16 at most, more than `reader` has |
 | one of the first row while `reader` does not run, or while a file that `config env` reads or wrote is another one now (`sha256sum -c deploy/made`, and the presence of the files that count by their name) | a container of its own, which sees the install folder as it is now |
 
 A command that the wrapper cannot place has a container of its own; a wrong choice for the service `reader` writes nothing, because that service cannot.

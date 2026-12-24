@@ -25,7 +25,7 @@ pub(crate) const ROLE_HASHES: &str = "BIGBROTR_ROLES";
 
 /// The commands that run in the service `reader`: they write nothing, need no file of the install folder but
 /// `bigbrotr.toml`, and log in as the readers of the two engines. Every other one has a container of its own.
-pub(crate) const READS: [&str; 14] = [
+pub(crate) const READS: [&str; 15] = [
     "author",
     "completions",
     "coverage",
@@ -33,6 +33,7 @@ pub(crate) const READS: [&str; 14] = [
     "kinds",
     "meta",
     "query",
+    "rank",
     "relay list",
     "relay normalize",
     "relay show",
@@ -43,9 +44,10 @@ pub(crate) const READS: [&str; 14] = [
 ];
 /// The one that runs there only with no word after it: `health` of a role logs in as that role.
 pub(crate) const READS_ALONE: &str = "health";
-/// The options with which one of `READS` needs a container of its own: a file of the install folder, and a command that
-/// runs until Ctrl-C.
-pub(crate) const NOT_WITH: [&str; 4] = ["-c", "--config", "--out", "--watch"];
+/// The options with which one of `READS` needs a container of its own: a file of the install folder; a command that runs
+/// until Ctrl-C; and `rank --from`, which reads the whole graph into its memory, up to the share that `serve` has for it,
+/// more than the service `reader` has.
+pub(crate) const NOT_WITH: [&str; 5] = ["-c", "--config", "--from", "--out", "--watch"];
 
 /// The longest read: the most that a statement of the ClickHouse user `reader` can ask for (`max_execution_time`).
 const LONGEST: Duration = Duration::from_secs(3600);

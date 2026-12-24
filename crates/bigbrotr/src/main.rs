@@ -256,6 +256,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // #702: the documents of the query core.
         Command::Author(args) => read::author(&args, global, out),
         Command::Coverage(args) => read::coverage(&args, global, out),
+        Command::Rank(args) => read::rank(&args, global, out),
         Command::Query(args) => read::query(&args, global, out),
         Command::Meta => read::meta(global, out),
         Command::Kinds(args) => read::kinds(&args, global, out),

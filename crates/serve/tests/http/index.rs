@@ -39,7 +39,9 @@ async fn index_lists_every_route() {
     let db = world().await;
     let sha256 = crate::world::fetched(&db, 1, b"{}", &[1_796_774_400_000]).await;
     governor::upsert(db.postgres(), &tick()).await.unwrap();
-    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let rank = crate::rank_from::wheel(41, 3);
+    rank.write(&db).await;
+    let addr = crate::rank_from::direct(&db, 1 << 20).await;
 
     let described = document();
     let index = asked(addr, "/v1", OPS).await.ok();
