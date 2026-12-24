@@ -6,7 +6,7 @@ mod chain_common;
 
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Event, RelayId};
-use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::{Manual, TempDb};
@@ -22,7 +22,7 @@ mod chain {
     use bigbrotr_store::dedupe::{Hold, Map};
     use bigbrotr_store::metrics::StoreMetrics;
     use bigbrotr_store::pg::rows::open_epoch;
-    use bigbrotr_store::writer::Writer;
+    use bigbrotr_store::writer::{Hot, Writer};
     use tokio::sync::watch;
 
     use super::*;
@@ -39,10 +39,16 @@ mod chain {
     impl Both {
         /// The clocks start at `at_ms`.
         fn start(writers: Lanes<Writer>, at_ms: i64) -> Both {
+            Both::start_with(writers, at_ms, Hot::Every)
+        }
+
+        fn start_with(writers: Lanes<Writer>, at_ms: i64, hot: Hot) -> Both {
+            let hot = watch::channel(hot).1;
             let clocks = Lanes::each(|_| Manual::new(at_ms));
             let metrics = StoreMetrics::default();
             let of = |w: Writer, clock: &Manual| {
                 w.with_metrics(metrics.clone()).with_inputs(Inputs {
+                    hot: hot.clone(),
                     clock: Arc::new(clock.clone()),
                     ..Inputs::default()
                 })
@@ -399,6 +405,46 @@ mod chain {
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
         assert_eq!(wanted_keys(&db).await, BTreeSet::new());
         assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: the rows of 24 old months that have waited 300 s go out at the same pace in both lanes, 2 parts a second: 4
+    // months in each epoch of 2 s of live, 20 in one of 10 s of history, and not one before the 300 s. Source of truth: the
+    // months of the stored bodies by SQL, docs/spec/flow.md#cold-wait.
+    #[tokio::test]
+    async fn cold_parts_follow_the_length_of_the_epoch() {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        // 31 days apart: each in a month of its own.
+        let old: Vec<Event> = (0..24)
+            .map(|i| synthetic_at(1, 1_609_459_200 + i * 31 * 86_400).remove(0))
+            .collect();
+        let months = "SELECT uniqExact(toYYYYMM(toDateTime(created_at, 'UTC'))) FROM events";
+        for (lane, parts) in [(Lane::Live, 4), (Lane::Bulk, 20)] {
+            let cold = Hot::History(BTreeSet::new());
+            let mut both = Both::start_with(db.writers().await, SEAL_MS, cold);
+            for e in &old {
+                both.send(
+                    lane,
+                    Item::Copy(copy(e, relay, SEAL_MS), Seen::New, permit()),
+                );
+            }
+            both.epoch(lane).await;
+            assert_eq!(ch_count(&db, months).await, 0, "{lane:?}");
+            let mut acks = both.acks.of(lane).clone();
+            acks.mark_unchanged();
+            both.clocks.of(lane).set(SEAL_MS + 300_000);
+            acks.changed().await.unwrap();
+            assert_eq!(ch_count(&db, months).await, parts, "{lane:?}");
+            both.epoch(lane).await;
+            let more = 24.min(2 * parts);
+            assert_eq!(ch_count(&db, months).await, more, "{lane:?}");
+            both.kill().await;
+            db.clickhouse()
+                .query("TRUNCATE TABLE events")
+                .execute()
+                .await
+                .unwrap();
+        }
     }
 
     // Property: at a close of both queues each lane writes the rows that wait for a body of the other lane, also when each

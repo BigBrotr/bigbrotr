@@ -45,6 +45,15 @@ impl Lane {
         }
     }
 
+    /// The cold parts of an epoch: 2 a second in each lane (start value), so a longer epoch does not keep the old months
+    /// waiting (docs/spec/flow.md#cold-wait).
+    pub(super) const fn cold_parts(self) -> usize {
+        match self {
+            Lane::Live => 4,
+            Lane::Bulk => 20,
+        }
+    }
+
     /// The part of this lane of `total` bytes or rows that the two share.
     pub fn part(self, total: u64) -> u64 {
         let live = total / LIVE_PART;

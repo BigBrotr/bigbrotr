@@ -30,8 +30,6 @@ use crate::dedupe::{KnownId, Seen};
 const COLD_ROWS: usize = 8_192;
 /// Or when its first row has waited this long.
 const COLD_AGE_MS: i64 = 300_000;
-/// The cold parts of one epoch.
-const COLD_PARTS: usize = 4;
 /// The hot months of history windows, besides the current and the previous month.
 const HISTORY_HOT: usize = 4;
 
@@ -452,7 +450,7 @@ impl Cold {
 
     /// Fills `open`, the epoch about to be sealed at `now_ms`: the waiting sightings whose body is stored now; every
     /// buffer of a month that is hot now; then at most
-    /// 4 cold buffers, the longest waiting first, among those at 8,192 rows or 300 s old, or all of them while the
+    /// `Lane::cold_parts` cold buffers, the longest waiting first, among those at 8,192 rows or 300 s old, or all of them while the
     /// total holds or when `drain` (a stop writes every cold row); then the held rows that may go, and the `pinned`
     /// moves of what stays.
     pub fn fill(&mut self, open: &mut Epoch, now_ms: i64, drain: bool) {
@@ -478,7 +476,7 @@ impl Cold {
             .map(|(&m, b)| (b.since_ms, m))
             .collect();
         due.sort_unstable();
-        for (_, month) in due.into_iter().take(COLD_PARTS) {
+        for (_, month) in due.into_iter().take(self.lane.cold_parts()) {
             self.take(open, month);
         }
         if self.total < self.quota / 4 * 3 {
