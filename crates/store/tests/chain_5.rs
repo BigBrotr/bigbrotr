@@ -5,7 +5,7 @@
 mod chain_common;
 
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Event, RelayId};
+use bigbrotr_core::{Event, Level, RelayId};
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::pg::rows::wanted;
@@ -534,6 +534,7 @@ mod chain {
                 entries.extend(relay.0.to_le_bytes());
                 entries.push(1);
                 entries.extend((1_796_860_000_000 + i).to_le_bytes());
+                entries.push(10);
             }
             let n = i32::try_from(ROWS).unwrap();
             let journal =
@@ -576,6 +577,56 @@ mod chain {
             assert_eq!(events_without_sighting(&db).await, 0, "{lane:?}");
             let arrived = "SELECT uniqExact(id8) FROM by_arrival";
             assert_eq!(ch_count(&db, arrived).await, landed, "{lane:?}");
+        }
+    }
+
+    // Property: the completion of a cut epoch gives an arrival to each body that the epoch brought, and none to one that
+    // the store held before it: an `Unsure` copy at the stored level, and a richer one that did not land. The epoch is cut
+    // before its bodies land, and after. Source of truth: `by_arrival` by SQL; docs/spec/api.md#arrival ("What an arrival
+    // is": the first body of an id, and a richer body of a stored id).
+    #[tokio::test]
+    async fn completion_gives_a_stored_body_no_second_arrival() {
+        for landed in [false, true] {
+            let db = TempDb::without_fsync().await;
+            let relay = relays(&db, 1).await[0];
+            let events = synthetic(3);
+            let [same, richer, new] = &events[..] else {
+                panic!("three events");
+            };
+            let mut both = Both::start(db.writers().await, SEAL_MS);
+            for (e, level) in [(same, Level::Full), (richer, Level::Meta)] {
+                let first = Item::Copy(copy_at(e, relay, level), Seen::New, permit());
+                both.send(Lane::Live, first);
+            }
+            both.epoch(Lane::Live).await;
+
+            refuse(&db, "by_arrival").await;
+            if !landed {
+                refuse(&db, "events").await;
+            }
+            for e in &events {
+                let again = Item::Copy(copy_at(e, relay, Level::Full), Seen::Unsure, permit());
+                both.send(Lane::Live, again);
+            }
+            both.fails(Lane::Live, "by_arrival").await;
+            let full = "SELECT uniqExact(id) FROM events WHERE level = 'full'";
+            while landed && ch_count(&db, full).await < 3 {}
+            both.kill().await;
+            allow(&db, "by_arrival").await;
+            allow(&db, "events").await;
+
+            let mut live = db.writers().await.live;
+            assert_eq!(live.complete_journal().await.unwrap().len(), 1);
+            let mut arrivals = Vec::new();
+            for e in [same, richer, new] {
+                let id = hex::encode(e.id.0);
+                let of = format!(
+                    "SELECT uniqExact(epoch) FROM by_arrival WHERE id8 = unhex(left('{id}', 16))"
+                );
+                arrivals.push(ch_count(&db, &of).await);
+            }
+            let want = if landed { [1, 2, 1] } else { [1, 1, 0] };
+            assert_eq!(arrivals, want, "landed: {landed}");
         }
     }
 

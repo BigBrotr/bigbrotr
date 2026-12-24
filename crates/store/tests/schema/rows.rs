@@ -1346,6 +1346,7 @@ pub(crate) fn entry(b: u8, relay: u32) -> Entry {
         relay,
         method: 7,
         first_seen: -1 - i64::from(b),
+        level: 30,
     }
 }
 

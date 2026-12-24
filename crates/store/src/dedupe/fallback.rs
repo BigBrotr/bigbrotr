@@ -86,6 +86,11 @@ impl Stored {
         self.raised_by_value(crate::writer::level_value(level)?)
     }
 
+    /// Whether the row is at `level`, as `events.level`, or a richer one.
+    pub(crate) fn holds(&self, level: i8) -> bool {
+        self.level >= level
+    }
+
     /// `raised_by` a body whose level is `level` as `events.level`.
     pub(crate) fn raised_by_value(&self, level: i8) -> Option<u16> {
         (level > self.level && !self.is_lowered()).then_some(self.ins)

@@ -35,8 +35,8 @@ mod chain {
     use super::*;
 
     /// One journal entry as docs/spec/data.md#postgresql lays out `epoch_journal.rows`: kind, pubkey, created_at, id,
-    /// relay, method, first_seen (ms).
-    type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64);
+    /// relay, method, first_seen (ms), the level at which the body arrives (0: it does not).
+    type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64, i8);
 
     /// The rows of `epoch_journal`, read with SQL: epoch, ins, n, and the entries cut from the bytes here.
     async fn journal(db: &TempDb) -> Vec<(i64, i32, i32, Vec<Journaled>)> {
@@ -51,9 +51,9 @@ mod chain {
         rows.iter()
             .map(|r| {
                 let bytes: Vec<u8> = r.get(3);
-                assert_eq!(bytes.len() % 87, 0, "a row of {} bytes", bytes.len());
+                assert_eq!(bytes.len() % 88, 0, "a row of {} bytes", bytes.len());
                 let entries = bytes
-                    .chunks(87)
+                    .chunks(88)
                     .map(|b| {
                         (
                             u16::from_le_bytes(b[0..2].try_into().unwrap()),
@@ -63,6 +63,7 @@ mod chain {
                             u32::from_le_bytes(b[74..78].try_into().unwrap()),
                             i8::from_le_bytes(b[78..79].try_into().unwrap()),
                             i64::from_le_bytes(b[79..87].try_into().unwrap()),
+                            i8::from_le_bytes(b[87..88].try_into().unwrap()),
                         )
                     })
                     .collect();
@@ -74,7 +75,7 @@ mod chain {
     /// The bytes of `entries` in the layout of docs/spec/data.md#postgresql, written here.
     fn journal_bytes(entries: &[Journaled]) -> Vec<u8> {
         let mut out = Vec::new();
-        for (kind, pubkey, created_at, id, relay, method, first_seen) in entries {
+        for (kind, pubkey, created_at, id, relay, method, first_seen, level) in entries {
             out.extend_from_slice(&kind.to_le_bytes());
             out.extend_from_slice(pubkey);
             out.extend_from_slice(&created_at.to_le_bytes());
@@ -82,6 +83,7 @@ mod chain {
             out.extend_from_slice(&relay.to_le_bytes());
             out.extend_from_slice(&method.to_le_bytes());
             out.extend_from_slice(&first_seen.to_le_bytes());
+            out.extend_from_slice(&level.to_le_bytes());
         }
         out
     }
@@ -98,13 +100,14 @@ mod chain {
             .unwrap();
     }
 
-    /// The sightings that `walk` gives `events` from `relays`: method `req` (2), received at its receive time.
+    /// The sightings that `walk` gives `events` from `relays`: method `req` (2), received at its receive time, of new
+    /// bodies at the level `full` (30).
     fn walked(events: &[Event], relays: &[RelayId]) -> BTreeSet<Journaled> {
         let mut out = BTreeSet::new();
         for (i, e) in events.iter().enumerate() {
             for (k, r) in relays.iter().enumerate() {
                 let recv = 1_796_860_000_000 + i64::try_from(i * 10 + k).unwrap();
-                out.insert((e.kind.0, e.pubkey.0, e.created_at, e.id.0, r.0, 2, recv));
+                out.insert((e.kind.0, e.pubkey.0, e.created_at, e.id.0, r.0, 2, recv, 30));
             }
         }
         out
@@ -135,7 +138,7 @@ mod chain {
         }
         let mut out: Vec<_> = first
             .values()
-            .map(|(kind, _, created_at, id, relay, method, seen)| {
+            .map(|(kind, _, created_at, id, relay, method, seen, _)| {
                 (
                     *created_at,
                     hex::encode_upper(id),
@@ -154,7 +157,7 @@ mod chain {
 
     // Property: with the writer held after its `events` step (INSERT on `sightings` refused), `epoch_journal` holds one
     // row of the epoch with one entry per sighting whose id has a body row in the epoch: the `events` key of the body,
-    // relay, method, first_seen, and the epoch's `ins`; a sighting of an id stored by an earlier epoch is not in it. A
+    // relay, method, first_seen, the level of the body, and the epoch's `ins`; a sighting of an id stored by an earlier epoch is not in it. A
     // second try of the same epoch leaves the same one row. After the transaction no row is left, and none after the
     // epoch is sent again after its ack. An epoch with no body row, held after the same step, writes none; that of an
     // epoch with provenance `off` (bodies, no sighting) names each body once with relay 0, for its `by_arrival` row.
@@ -218,7 +221,7 @@ mod chain {
         assert_eq!(named, [(4, 20)]);
         let bodies: BTreeSet<Journaled> = more[60..]
             .iter()
-            .map(|e| (e.kind.0, e.pubkey.0, e.created_at, e.id.0, 0, 0, 0))
+            .map(|e| (e.kind.0, e.pubkey.0, e.created_at, e.id.0, 0, 0, 0, 30))
             .collect();
         assert_eq!(rows[0].3.iter().copied().collect::<BTreeSet<_>>(), bodies);
         assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM events").await, 80);
@@ -458,7 +461,7 @@ mod chain {
                 12,
                 i32::from(SEAL_DAY),
                 2,
-                bytes[..170].to_vec(),
+                bytes[..171].to_vec(),
                 "epoch 12",
             ),
             (-5, i32::from(SEAL_DAY), 2, bytes.clone(), "epoch -5"),
@@ -582,7 +585,7 @@ mod chain {
             .map(|i| {
                 let id: [u8; 32] = Sha256::digest(i.to_string()).into();
                 let seen = 1_796_860_000_000 + i64::try_from(i).unwrap();
-                (1, pubkey, 1_700_000_000 + i, id, relays[0].0, 1, seen)
+                (1, pubkey, 1_700_000_000 + i, id, relays[0].0, 1, seen, 10)
             })
             .collect();
         put_journal(&db, 4, i32::from(SEAL_DAY), &entries).await;

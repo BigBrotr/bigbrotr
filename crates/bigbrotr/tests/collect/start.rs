@@ -476,8 +476,8 @@ async fn repair_stopped_midway_runs_again() {
 }
 
 /// One journal entry as docs/spec/data.md#postgresql lays out `epoch_journal.rows`: kind, pubkey, created_at, id,
-/// relay, method, first_seen (ms).
-type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64);
+/// relay, method, first_seen (ms), the level at which the body arrives (0: it does not).
+type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64, i8);
 
 /// The rows of `epoch_journal`, read with SQL: epoch, ins, and the entries cut from the bytes here; `n` is checked.
 async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
@@ -493,9 +493,9 @@ async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
         .map(|r| {
             let bytes: Vec<u8> = r.get(3);
             let n: i32 = r.get(2);
-            assert_eq!(bytes.len(), usize::try_from(n).unwrap() * 87);
+            assert_eq!(bytes.len(), usize::try_from(n).unwrap() * 88);
             let entries = bytes
-                .chunks(87)
+                .chunks(88)
                 .map(|b| {
                     (
                         u16::from_le_bytes(b[0..2].try_into().unwrap()),
@@ -505,6 +505,7 @@ async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
                         u32::from_le_bytes(b[74..78].try_into().unwrap()),
                         i8::from_le_bytes(b[78..79].try_into().unwrap()),
                         i64::from_le_bytes(b[79..87].try_into().unwrap()),
+                        i8::from_le_bytes(b[87..88].try_into().unwrap()),
                     )
                 })
                 .collect();
@@ -517,7 +518,7 @@ async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
 /// crash leaves it.
 async fn put_journal(db: &TempDb, epoch: i64, ins: i32, entries: &[Journaled]) {
     let mut bytes = Vec::new();
-    for (kind, pubkey, created_at, id, relay, method, first_seen) in entries {
+    for (kind, pubkey, created_at, id, relay, method, first_seen, level) in entries {
         bytes.extend_from_slice(&kind.to_le_bytes());
         bytes.extend_from_slice(pubkey);
         bytes.extend_from_slice(&created_at.to_le_bytes());
@@ -525,6 +526,7 @@ async fn put_journal(db: &TempDb, epoch: i64, ins: i32, entries: &[Journaled]) {
         bytes.extend_from_slice(&relay.to_le_bytes());
         bytes.extend_from_slice(&method.to_le_bytes());
         bytes.extend_from_slice(&first_seen.to_le_bytes());
+        bytes.extend_from_slice(&level.to_le_bytes());
     }
     let n = i32::try_from(entries.len()).unwrap();
     db.postgres()
@@ -572,7 +574,7 @@ async fn body_entries(db: &TempDb, from: u64, n: u64, relay: u32, method: i8) ->
         .map(|((pubkey, id, created_at), i)| {
             let pubkey: [u8; 32] = hex::decode(pubkey).unwrap().try_into().unwrap();
             let id: [u8; 32] = hex::decode(id).unwrap().try_into().unwrap();
-            (1, pubkey, *created_at, id, relay, method, seen + i)
+            (1, pubkey, *created_at, id, relay, method, seen + i, 10)
         })
         .collect()
 }

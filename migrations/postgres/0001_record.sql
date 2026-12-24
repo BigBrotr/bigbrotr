@@ -330,8 +330,8 @@ INSERT INTO chain_token (id) VALUES (1) ON CONFLICT DO NOTHING;
 CREATE TABLE epoch_journal (             -- v0.2: one row per epoch of collect whose bodies are written and that is not acknowledged (flow.md#epoch); collect only: an import (v0.4) writes none
   epoch    bigint PRIMARY KEY,           -- the number of the epoch; a retry writes the row again; a writer numbers its next epoch above every batch and journal row
   ins      integer NOT NULL,             -- insert day of the epoch's sightings
-  n        integer NOT NULL,             -- sightings in rows
-  rows     bytea NOT NULL,                -- n sightings of 87 B: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, first_seen 8 (ms); little-endian
+  n        integer NOT NULL,             -- entries in rows
+  rows     bytea NOT NULL,                -- n entries of 88 B, one for each sighting of a body of the epoch: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, first_seen 8 (ms), level 1 (the stored number at which the body arrives, 0 when the store held it before the epoch: api.md#arrival); little-endian; relay, method and first_seen 0 for a body with no sighting (provenance off)
   m        integer NOT NULL DEFAULT 0,   -- v0.3: samples rows in samples
   samples  bytea NOT NULL DEFAULT ''     -- v0.3: m `samples` rows of the epoch's final session rows, 64 B each in the column order of data.md#samples: relay 4, session 8, id 32, created_at 8, kind 2, claim 1, outcome 1 (the stored numbers), asked_at 8 (ms); little-endian; their ins is the row's ins
 );

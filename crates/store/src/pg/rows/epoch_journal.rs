@@ -9,8 +9,9 @@ use tokio_postgres::types::{FromSql, Type};
 use super::{BoxError, get};
 use crate::{Error, pg_error};
 
-/// A body row of the epoch with one sighting of it: the `events` key of the body, and `relay`, `method` and
-/// `first_seen` of the sighting. A body with no sighting in the epoch (provenance `off`) has one entry with `NO_RELAY`.
+/// A body row of the epoch with one sighting of it: the `events` key of the body, `relay`, `method` and `first_seen` of
+/// the sighting, and the `level` at which the body arrives. A body with no sighting in the epoch (provenance `off`) has
+/// one entry with `NO_RELAY`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Entry {
     pub kind: u16,
@@ -22,7 +23,13 @@ pub struct Entry {
     pub method: i8,
     /// Milliseconds.
     pub first_seen: i64,
+    /// The `events.level` of the body when it is the first one of its id or a richer one: once `events` holds that level,
+    /// the body has arrived (docs/spec/api.md#arrival). `NO_ARRIVAL` for a body that the store held before the epoch.
+    pub level: i8,
 }
+
+/// The `level` of an entry whose body is no arrival: the stored levels start at 10.
+pub const NO_ARRIVAL: i8 = 0;
 
 /// The `relay` of an entry with no sighting: the ids of the registry start at 1.
 pub const NO_RELAY: u32 = 0;
@@ -99,7 +106,7 @@ trait Packed: Sized {
 }
 
 impl Packed for Entry {
-    const BYTES: usize = 2 + 32 + 8 + 32 + 4 + 1 + 8;
+    const BYTES: usize = 2 + 32 + 8 + 32 + 4 + 1 + 8 + 1;
 
     fn put(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.kind.to_le_bytes());
@@ -109,6 +116,7 @@ impl Packed for Entry {
         out.extend_from_slice(&self.relay.to_le_bytes());
         out.extend_from_slice(&self.method.to_le_bytes());
         out.extend_from_slice(&self.first_seen.to_le_bytes());
+        out.extend_from_slice(&self.level.to_le_bytes());
     }
 
     fn take(c: &mut Cut<'_>) -> Entry {
@@ -120,6 +128,7 @@ impl Packed for Entry {
             relay: u32::from_le_bytes(c.next()),
             method: i8::from_le_bytes(c.next()),
             first_seen: i64::from_le_bytes(c.next()),
+            level: i8::from_le_bytes(c.next()),
         }
     }
 }

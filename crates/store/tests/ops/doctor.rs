@@ -2902,6 +2902,7 @@ fn entry(created_at: u64, id: [u8; 32], relay: RelayId, first_seen: i64) -> Entr
         relay: relay.0,
         method: 1,
         first_seen,
+        level: 30,
     }
 }
 

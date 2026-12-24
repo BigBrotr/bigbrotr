@@ -145,6 +145,13 @@ struct Body {
 type Found = HashMap<[u8; 32], Stored>;
 
 impl Body {
+    /// Whether the store holds it already, at its level or a richer one: a copy that came `Unsure` of an event that is
+    /// no new one.
+    fn repeats(&self, found: &Found) -> bool {
+        let stored = found.get(&self.row.id);
+        stored.is_some_and(|s| s.raised_by_value(self.row.level).is_none())
+    }
+
     /// Whether it replaces a poorer row of a stored id.
     fn raises(&self, found: &Found) -> bool {
         found.get(&self.row.id).map_or(self.stored.is_some(), |s| {
@@ -565,15 +572,23 @@ impl Epoch {
     }
 
     /// Its `epoch_journal` row (docs/spec/flow.md#epoch, step 1): every body row of this epoch with each sighting of its
-    /// id, and every `samples` row. `None` for an epoch with neither. The epoch
-    /// does not change between its tries, so each try gives the same rows in the same order: the bytes that the
-    /// transaction deletes are the bytes that step 1 wrote.
-    pub(crate) fn journal(&self) -> Option<Journal> {
+    /// id, and every `samples` row. `None` for an epoch with neither. `found` tells the bodies that are no arrival. The
+    /// epoch does not change between its tries, and `found` is read once, so each try gives the same rows in the same
+    /// order: the bytes that the transaction deletes are the bytes that step 1 wrote.
+    fn journal(&self, found: &Found) -> Option<Journal> {
+        let level = |b: &Body| {
+            if b.repeats(found) {
+                epoch_journal::NO_ARRIVAL
+            } else {
+                b.row.level
+            }
+        };
         let mut entries: Vec<Entry> = self
             .sightings
             .values()
             .filter_map(|s| {
-                let b = &self.bodies[*self.body_at.get(&s.id)?].row;
+                let body = &self.bodies[*self.body_at.get(&s.id)?];
+                let b = &body.row;
                 Some(Entry {
                     kind: b.kind,
                     pubkey: b.pubkey,
@@ -582,23 +597,21 @@ impl Epoch {
                     relay: s.relay,
                     method: s.method,
                     first_seen: s.first_seen,
+                    level: level(body),
                 })
             })
             .collect();
         let sighted: HashSet<[u8; 32]> = entries.iter().map(|e| e.id).collect();
-        let bare = self
-            .bodies
-            .iter()
-            .map(|b| &b.row)
-            .filter(|b| !sighted.contains(&b.id));
+        let bare = self.bodies.iter().filter(|b| !sighted.contains(&b.row.id));
         entries.extend(bare.map(|b| Entry {
-            kind: b.kind,
-            pubkey: b.pubkey,
-            created_at: b.created_at,
-            id: b.id,
+            kind: b.row.kind,
+            pubkey: b.row.pubkey,
+            created_at: b.row.created_at,
+            id: b.row.id,
             relay: epoch_journal::NO_RELAY,
             method: 0,
             first_seen: 0,
+            level: level(b),
         }));
         let samples: Vec<Sample> = self.samples.iter().map(SampleRecord::journaled).collect();
         if entries.is_empty() && samples.is_empty() {
@@ -1116,19 +1129,27 @@ impl Writer {
         }
         let keys: BTreeSet<Key> = row.entries.iter().map(entry_key).collect();
         let keys: Vec<Key> = keys.into_iter().collect();
-        let stored: HashSet<Key> = fallback::read(&self.ch, &keys)
+        let stored: Found = fallback::stored(&self.ch, &keys)
             .await?
             .into_iter()
-            .map(|f| f.key)
+            .map(|s| (s.id, s))
             .collect();
-        let arrived: Vec<ByArrivalRow> = stored
+        // An event that the store held before the epoch has its arrival. A richer body that did not land is none.
+        let arrives: HashMap<[u8; 32], &Entry> = row
+            .entries
             .iter()
-            .map(|k| by_arrival_row(row.epoch, &k.id.0, k.kind.0, k.created_at, &k.pubkey.0))
+            .filter(|e| e.level != epoch_journal::NO_ARRIVAL)
+            .filter(|e| stored.get(&e.id).is_some_and(|s| s.holds(e.level)))
+            .map(|e| (e.id, e))
+            .collect();
+        let arrived: Vec<ByArrivalRow> = arrives
+            .into_values()
+            .map(|e| by_arrival_row(row.epoch, &e.id, e.kind, e.created_at, &e.pubkey))
             .collect();
         self.insert_chain("by_arrival", arrived.iter()).await?;
         let rows: Vec<SightingRow> = sightings
             .into_values()
-            .filter(|e| stored.contains(&entry_key(e)))
+            .filter(|e| stored.contains_key(&e.id))
             .map(|e| SightingRow {
                 created_at: e.created_at,
                 id: e.id,
@@ -1250,16 +1271,18 @@ impl Writer {
         self
     }
 
-    /// Takes the number of `epoch`, sealed and not sent yet, and writes its journal row, in one transaction on the
-    /// connection of the collect lock (`open_epoch::take_with_journal`). Its time is in the chain time of the epoch. An
+    /// Reads the keys of the `Unsure` bodies of `epoch`, sealed and not sent yet, as its journal row says which of them
+    /// arrive; then takes its number and writes that row, in one transaction on the connection of the collect lock
+    /// (`open_epoch::take_with_journal`). Its time is in the chain time of the epoch. An
     /// error leaves the epoch with no number: nothing of it was sent, and the next take first deletes the rows that a
     /// lost answer can have left. `CollectLocked` when another writer has a journal row under the number.
     pub(crate) async fn take_number(&mut self, epoch: &mut Epoch) -> Result<(), Error> {
         epoch.check()?;
         let start = Instant::now();
+        let found = self.unsure_found(epoch, &self.metrics).await?;
+        let journal = epoch.journal(&found);
         let mut connection = self.pg.lock().await;
         let pg = connection.client().await?;
-        let journal = epoch.journal();
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
         let (number, own) = timed(
             &self.metrics,
@@ -1276,12 +1299,14 @@ impl Writer {
         self.written = Some(Written {
             steps: start.elapsed(),
             journaled: true,
+            found,
+            asked: true,
             ..Written::new(number)
         });
         Ok(())
     }
 
-    /// hosts and relays copies, the `epoch_journal` row and the read of the `Unsure` keys in parallel -> events
+    /// The read of the `Unsure` keys -> hosts and relays copies and the `epoch_journal` row in parallel -> events
     /// (one INSERT) beside by_arrival -> sightings, transitions, retention, checks, id_index, tags, by_time and
     /// by_author in parallel -> sessions -> samples, each step acknowledged before the next; then the `batch` row, the
     /// cursors, the repeated rows, the marks of the skipped locators and the delete of the journal row and of the open
@@ -1330,6 +1355,7 @@ impl Writer {
         w.steps += start.elapsed();
         let marks = w.marks(epoch);
         let repeated = w.repeated(epoch);
+        let journal = epoch.journal(&w.found);
         let added = self.added(epoch, &w.found);
         let richer = epoch.richer_kinds(&w.found);
         let found = w.found.len();
@@ -1369,6 +1395,7 @@ impl Writer {
                     self.lane,
                     &ack,
                     epoch,
+                    journal.as_ref(),
                     &wanted,
                     &marks,
                     &repeated,
@@ -1449,8 +1476,8 @@ impl Writer {
     }
 
     /// The ClickHouse steps of the chain that no earlier attempt of `epoch` had acknowledged, each step after the one
-    /// before (docs/spec/flow.md#epoch, steps 1 to 4): the copies, the journal row and the read of the `Unsure` keys
-    /// (`unsure_found`), once per epoch; `by_arrival` and `events` in parallel; `sightings`, `transitions`, `retention`, `checks` and
+    /// before (docs/spec/flow.md#epoch, steps 1 to 4): the read of the `Unsure` keys (`unsure_found`), once per epoch and
+    /// most often with its number (`take_number`); the copies and the journal row in parallel; `by_arrival` and `events` in parallel; `sightings`, `transitions`, `retention`, `checks` and
     /// the four locators in parallel; `sessions`; `samples`.
     async fn ch_steps(
         &mut self,
@@ -1468,8 +1495,12 @@ impl Writer {
         // the epoch. The same row again changes nothing. The copies are skipped by the copied sets.
         let journaled = std::mem::take(&mut w.journaled);
         let lane = self.lane.as_str();
+        if !w.asked {
+            w.found = self.unsure_found(epoch, m).await?;
+            w.asked = true;
+        }
         let mut copies = Copies::default();
-        let (copied, journal, found) = tokio::join!(
+        let (copied, journal) = tokio::join!(
             timed(
                 m,
                 lane,
@@ -1478,9 +1509,8 @@ impl Writer {
             ),
             maybe(
                 !journaled,
-                timed(m, lane, "journal", self.write_journal(epoch))
-            ),
-            maybe(!w.asked, self.unsure_found(epoch, m))
+                timed(m, lane, "journal", self.write_journal(epoch, &w.found))
+            )
         );
         self.copied.extend(&copies.relays);
         self.hosts.extend(&copies.hosts);
@@ -1492,10 +1522,6 @@ impl Writer {
         }
         copied?;
         journal.unwrap_or(Ok(()))?;
-        if let Some(found) = found {
-            w.found = found?;
-            w.asked = true;
-        }
         // A body with no `by_arrival` row would never be on the walk by arrival (docs/spec/data.md#locators). Neither
         // waits for the other: the number is open until both are synced, and after a crash the journal row gives the
         // rows of the stored bodies before the number is released.
@@ -1765,8 +1791,8 @@ impl Writer {
     /// None for an epoch with no body row and no sample. A row of another writer with this epoch number, also for an
     /// epoch that writes none, is `CollectLocked`, before any body: that writer took the lock after this one opened,
     /// and replacing or deleting its row would lose the sightings and samples it holds.
-    async fn write_journal(&self, epoch: &Epoch) -> Result<(), Error> {
-        let journal = epoch.journal();
+    async fn write_journal(&self, epoch: &Epoch, found: &Found) -> Result<(), Error> {
+        let journal = epoch.journal(found);
         let mut connection = self.pg.lock().await;
         let pg = connection.client().await?;
         let own = match journal {
@@ -1782,8 +1808,8 @@ impl Writer {
         }
     }
 
-    /// Step 1, beside the relay copies: what the store holds of the `events` keys of the `Unsure` bodies of the epoch, by
-    /// the fallback read as this writer. No body of the epoch is sent yet, so a key that the read finds was written
+    /// Before the number and its journal row: what the store holds of the `events` keys of the `Unsure` bodies of the epoch,
+    /// by the fallback read as this writer. No body of the epoch is sent yet, so a key that the read finds was written
     /// before it: the body repeats that key. A lane runs one epoch at a time, so the epoch before has written its
     /// bodies, also those of a copy that came first; the dedupe map gives a body to one lane alone. No read, and no
     /// time in the step `unsure` of `bb_store_chain_seconds`, for an epoch with no `Unsure` body.

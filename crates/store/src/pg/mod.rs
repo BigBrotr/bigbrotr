@@ -1380,6 +1380,7 @@ pub(crate) async fn commit_epoch(
     lane: Lane,
     ack: &Ack,
     epoch: &Epoch,
+    journal: Option<&epoch_journal::Journal>,
     wanted: &[wanted::Key],
     marks: &[(Locator, u16)],
     repeated: &[(repeats::Table, i32, u64)],
@@ -1398,7 +1399,7 @@ pub(crate) async fn commit_epoch(
             .get(0);
         if status.as_deref() == Some("committed") {
             let deleted = last.deleted;
-            return end_journal(pg, epoch).await.map(|()| deleted);
+            return end_journal(pg, epoch, journal).await.map(|()| deleted);
         }
     }
     let begun = clock.now_ms();
@@ -1476,18 +1477,22 @@ pub(crate) async fn commit_epoch(
     seen::add(pg, lane, added).await?;
     level_raise::add_late(pg, richer).await?;
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
-    end_journal(pg, epoch).await?;
+    end_journal(pg, epoch, journal).await?;
     open_epoch::acknowledged(pg, ack.epoch).await?;
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))?;
     Ok(deleted)
 }
 
-/// Deletes the journal row that this writer wrote for `epoch`: the row with the entries and samples of the epoch, none
+/// Deletes `journal`, the row that this writer wrote for `epoch`: the row with the entries and samples of the epoch, none
 /// for an epoch with neither. Any other row of that epoch number is `CollectLocked` and stays: another writer took the
 /// lock after this one opened, or while the connection of this one was down between two tries, and only the completion
 /// of collect may take its row (the caller ends the transaction that is open).
-async fn end_journal(pg: &tokio_postgres::Client, epoch: &Epoch) -> Result<(), Error> {
-    let own = match epoch.journal() {
+async fn end_journal(
+    pg: &tokio_postgres::Client,
+    epoch: &Epoch,
+    journal: Option<&epoch_journal::Journal>,
+) -> Result<(), Error> {
+    let own = match journal {
         None => epoch_journal::absent(pg, epoch.number()).await?,
         Some(j) => epoch_journal::delete(pg, j.epoch, j.ins, &j.entries, &j.samples).await?,
     };
