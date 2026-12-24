@@ -118,6 +118,10 @@ async fn sorted(db: &TempDb, view: &str, columns: &str, order: &str) -> Vec<Stri
         .await
         .unwrap_or_else(|e| panic!("{view} as reader_public: {e}"));
     assert_eq!(public, rows, "{view} as reader_public");
+    // The engine compiles the expressions of a statement that it saw some times, and a compiled one can differ: a shift
+    // by 64 gives 0 in the one form and every bit in the other.
+    let compiled = format!("{sql} SETTINGS min_count_to_compile_expression = 0");
+    assert_eq!(fixture::rows(db, &compiled).await, rows, "{view}, compiled");
     rows
 }
 

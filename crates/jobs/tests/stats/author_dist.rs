@@ -148,7 +148,11 @@ async fn counted(rig: &Rig, events: &[Ev]) {
 /// mutes 8. Reports: two of 2 and one of 3 name 7, one of 3 names 1, and one of 7 names 7.
 fn graph() -> Vec<Ev> {
     let report = |author: u8, n: u64, named: u8| {
-        Ev::new(1984, &key(author), T, &hex32(author, 2_000 + n), D).tag(&["p", &key(named), "spam"])
+        Ev::new(1984, &key(author), T, &hex32(author, 2_000 + n), D).tag(&[
+            "p",
+            &key(named),
+            "spam",
+        ])
     };
     let mut older = list(3, 2, T - DAY, &[5]);
     older.id = hex32(2, 9);
@@ -199,10 +203,10 @@ async fn graph_metrics_equal_direct() {
             "muted_by 1 1",  // 2
             "muted_by 2 1",  // 8
             "mutual 0 7",
-            "mutual 1 2",         // 1 and 2
-            "reports_recd 0 4",   // 2, 3, 5, 6
-            "reports_recd 1 1",   // 1
-            "reports_recd 2 1",   // 7
+            "mutual 1 2",       // 1 and 2
+            "reports_recd 0 4", // 2, 3, 5, 6
+            "reports_recd 1 1", // 1
+            "reports_recd 2 1", // 7
         ]
     );
 }
@@ -274,8 +278,10 @@ async fn counts_not_keys() {
     let metrics = "SELECT arraySort(groupUniqArray(metric)) FROM bb_author_dist";
     assert_eq!(
         rig.read(metrics).await,
-        ["['events','first_ins','followers','follows','kinds','lifetime','list_age','muted_by','mutual','one_time_keys',\
-          'reports_recd','seen_on_relays']"]
+        [
+            "['events','first_ins','followers','follows','kinds','lifetime','list_age','muted_by','mutual','one_time_keys',\
+          'reports_recd','seen_on_relays']"
+        ]
     );
     let of_keys = "SELECT * FROM bb_author_dist WHERE metric IN ('muted_by', 'reports_recd') ORDER BY metric, value_min";
     assert_eq!(

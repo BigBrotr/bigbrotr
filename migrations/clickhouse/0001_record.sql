@@ -2432,8 +2432,9 @@ SELECT t.facet AS facet, t.month AS month, t.kind AS kind, nullIf(t.value, '') A
        if(t.facet = 'size', bitXor(t.high, bitShiftRight(t.high, 1)), NULL) AS content_bytes_min,
        if(t.facet = 'size', t.high, NULL) AS content_bytes_max,
        if(t.value = '', NULL, t.n) AS events, t.n AS uses, toDate(nullIf(done, 0)) AS as_of
-FROM (SELECT facet, month, kind, value, sum(events) AS n,
-             bitShiftRight(18446744073709551615, toUInt8(64 - least(toUInt8OrZero(value), 64))) AS high
+FROM (SELECT facet, month, kind, value, sum(events) AS n, least(toUInt8OrZero(value), 64) AS bits,
+             -- 0 apart: a shift by 64 gives 0, and every bit once the engine has compiled the expression
+             if(bits = 0, 0, bitShiftRight(18446744073709551615, toUInt8(64 - bits))) AS high
       FROM bigbrotr.facet_month FINAL WHERE ins <= done
       GROUP BY facet, month, kind, value) AS t
 COMMENT 'The events of each month of created_at and kind by a property of the event itself. Compare a facet of tags with the events at the levels lean and full, and one of content with those at full: the rows of the facet level.';
@@ -2538,7 +2539,7 @@ SELECT toString(t.metric) AS metric,
        if(t.metric = 'first_ins', toDateOrNull(toString(t.b * 100 + 1)), NULL) AS insert_month,
        t.n AS authors, toDate(t.run) AS as_of
 FROM (SELECT metric, b, sum(authors) AS n, max(as_of) AS run,
-             bitShiftRight(18446744073709551615, toUInt8(64 - least(b, 64))) AS high
+             if(b = 0, 0, bitShiftRight(18446744073709551615, toUInt8(64 - least(b, 64)))) AS high   -- as in bb.facet_month
       FROM bigbrotr.author_dist
       GROUP BY metric, b) AS t
 COMMENT 'How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays, and the keys of the lists over their follows, mutes and reports. The authors in all are the sum of one of the first four. A metric with no row: the record names no key for it, as when the kind (3 follows, 10000 mutes, 1984 reports) is not stored or is stored at meta. A removed month leaves it at the next run.';
