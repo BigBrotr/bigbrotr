@@ -1513,6 +1513,7 @@ fn due_times() {
             started_ms: at_ms,
             again_at_ms: None,
             bad: None,
+            no_room: None,
         })
     };
     for (every, last, now, expected) in [
@@ -1641,6 +1642,7 @@ fn due_times() {
             started_ms: minute(1),
             again_at_ms: Some(minute(7)),
             bad: None,
+            no_room: None,
         });
         assert_eq!(due(every, last, minute(500), QUIET_MS), minute(7));
         // A run that began at the right time and failed while the clock was ahead.

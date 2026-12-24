@@ -173,6 +173,15 @@ pub async fn volume(store: &Store) -> Result<Volume, Error> {
     Ok(Volume { free, total })
 }
 
+/// The free space that a job which writes `bytes` misses now, so that the disk stays above the history guard; `None` when
+/// there is room.
+pub async fn missing(store: &Store, min: DiskFreeMin, bytes: u64) -> Result<Option<u64>, Error> {
+    let volume = volume(store).await?;
+    let guard = thresholds(min.value(volume, &partitions(store).await?)).history;
+    let missing = guard.saturating_add(bytes).saturating_sub(volume.free);
+    Ok((missing > 0).then_some(missing))
+}
+
 /// The active partitions of every table of the database, from `system.parts`, with the parts and the bytes of each.
 pub async fn partitions(store: &Store) -> Result<Vec<PartitionSize>, Error> {
     let rows: Vec<(String, String, u64, u64, bool)> = store

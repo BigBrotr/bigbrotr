@@ -128,6 +128,8 @@ pub const SETUP: &str = "setup";
 pub const BACKUP_TARGET: &str = "backup_target";
 /// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
 pub const MIGRATION: &str = "migration";
+/// The key of `roles.maintain.waits_for_space` in the fields of the status row of maintain.
+pub const WAITS_FOR_SPACE: &str = "waits_for_space";
 /// The key of the removal that `keep` has announced, in the same `fields`.
 pub const KEEP: &str = "keep";
 /// The key of the state of the ranking, in the same `fields`: null with no seeds.
@@ -271,6 +273,7 @@ fn maintain(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> MaintainSt
         text_index: field(row, TEXT_INDEX),
         rank: field(row, RANK),
         migration: field(row, MIGRATION),
+        waits_for_space: field(row, WAITS_FOR_SPACE),
     }
 }
 

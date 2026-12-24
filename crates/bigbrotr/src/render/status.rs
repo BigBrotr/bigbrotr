@@ -516,7 +516,7 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
 /// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four daily jobs that a user plans around.
 /// The others end in a moment or run only when there is work for them; the document has every job
 /// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced,
-/// and the share of the text index while it is built, or why it stopped.
+/// the share of the text index while it is built, or why it stopped, and the run that waits for space.
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs: Vec<String> = m
         .next
@@ -561,7 +561,21 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         }
         None => None,
     });
-    std::iter::once(jobs).chain(keep).chain(index).collect()
+    let space = m.waits_for_space.as_ref().map(|w| {
+        let table = inert_line(&w.table);
+        vec![
+            format!(
+                "{table} waits for {} of free space",
+                disk_size(w.need_bytes)
+            ),
+            format!("{} more than the disk has", disk_size(w.missing_free_bytes)),
+        ]
+    });
+    std::iter::once(jobs)
+        .chain(keep)
+        .chain(index)
+        .chain(space)
+        .collect()
 }
 
 /// `0014_tags_codec running · 12 of 88 partitions · 310 GB`: the heavy migration whose rewrite has not ended, the space
