@@ -8,7 +8,7 @@ FROM (
   SELECT kind, pubkey, created_at, id FROM events
   WHERE multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                 toYYYYMM(toDateTime(least(created_at, 4294967295)))) = {m:UInt32}
-    AND kind BETWEEN {first:UInt16} AND {last:UInt16} AND kind != 1059
+    AND kind BETWEEN {first:UInt16} AND {last:UInt16} AND kind NOT IN one_time_kinds
     AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
     AND ins <= {d:UInt16}
   GROUP BY kind, pubkey, created_at, id)

@@ -669,7 +669,7 @@ mod tests {
     }
 
     // Property (`web::author_answer_lines`, `web::author_outbox`): the first line names each relay of the list with its
-    // counts or its reason, a key of gift wraps and a key with no list have their sentence, and a kind stored without
+    // counts or its reason, a one-time key and a key with no list have their sentence, and a kind stored without
     // its content says that its count is exact. Source of truth: the document of the core and docs/spec/web.md#author.
     #[test]
     fn the_answer_stands_first() {
@@ -712,10 +712,10 @@ mod tests {
         assert!(
             page.contains("No relay list of this key is stored here. The outbox check needs one.")
         );
-        doc.gift_wrap_key = true;
+        doc.one_time_key = true;
         let page = text(&doc, None, Operator::default());
         assert!(page.contains(
-            "Every event of this key is a kind 1059 gift wrap: it is in no author statistic"
+            "Every event of this key is of a kind that a fresh key signs each time: it is in no author statistic"
         ));
     }
 

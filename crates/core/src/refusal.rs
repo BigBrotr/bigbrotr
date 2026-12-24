@@ -16,11 +16,23 @@ pub enum Refusal {
     /// `CLOSED` with the prefix `rate-limited:`.
     ClosedRateLimited,
     /// A `NOTICE` with a rate word and no other answer to the request.
-    Notice,
+    Notice(RateWord),
 }
 
-/// A `NOTICE` that contains one of these, in any ASCII case, is a refusal.
-const NOTICE_WORDS: [&str; 3] = ["rate", "limit", "slow"];
+/// A word that makes a `NOTICE` a refusal, in any ASCII case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RateWord {
+    Rate,
+    Limit,
+    Slow,
+}
+
+/// Each word as a `NOTICE` writes it: the first of this order that the text contains names the refusal.
+const RATE_WORDS: [(&str, RateWord); 3] = [
+    ("rate", RateWord::Rate),
+    ("limit", RateWord::Limit),
+    ("slow", RateWord::Slow),
+];
 
 /// The HTTP statuses by which a server that is alive says no to this installation, whatever its rate: a login, a
 /// payment, a block, a legal reason.
@@ -51,11 +63,11 @@ impl Refusal {
             return None;
         }
         let text = text.as_bytes();
-        let found = NOTICE_WORDS.iter().any(|word| {
+        let found = RATE_WORDS.iter().find(|(word, _)| {
             text.windows(word.len())
                 .any(|w| w.eq_ignore_ascii_case(word.as_bytes()))
         });
-        found.then_some(Refusal::Notice)
+        found.map(|&(_, word)| Refusal::Notice(word))
     }
 
     /// A flat no: a run of 7 days of nothing else puts the relay under the 403 rule (docs/spec/census.md#refusals).
@@ -75,7 +87,9 @@ impl Refusal {
             // The class holds one more status (`from_upgrade`).
             Refusal::Http(_) => "503",
             Refusal::ClosedRateLimited => "rate-limited",
-            Refusal::Notice => "notice",
+            Refusal::Notice(RateWord::Rate) => "notice_rate",
+            Refusal::Notice(RateWord::Limit) => "notice_limit",
+            Refusal::Notice(RateWord::Slow) => "notice_slow",
         }
     }
 
@@ -85,7 +99,7 @@ impl Refusal {
             Refusal::Http(_) | Refusal::ClosedRateLimited => {
                 own_value_s.unwrap_or(0).min(OWN_MAX_S)
             }
-            Refusal::Notice => 0,
+            Refusal::Notice(_) => 0,
         }
     }
 }
