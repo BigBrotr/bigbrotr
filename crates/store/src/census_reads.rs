@@ -204,7 +204,7 @@ impl Store {
                 // the URL text is data, so only the id is logged.
                 _ => {
                     tracing::warn!(
-                        relay = id.0,
+                        relay_id = id.0,
                         "a stored relay URL that the URL rules refuse: not read"
                     );
                     out.refused.push(id);

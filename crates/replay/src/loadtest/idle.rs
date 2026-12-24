@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use super::stack::{self, Stack};
 
-/// The pools of `bb_core_permits_bytes`, in the order of the report.
+/// The pools of `bb_permits_bytes`, in the order of the report.
 pub const POOLS: [&str; 3] = ["live", "history", "message"];
 /// The family of the pool bytes.
-const PERMITS: &str = "bb_core_permits_bytes";
+const PERMITS: &str = "bb_permits_bytes";
 /// The gauge of the cold rows that still hold their permits (docs/spec/flow.md#cold-quota).
 const COLD: &str = "bb_store_cold_bytes";
 /// Idle: the cold bytes are 0 for this long.

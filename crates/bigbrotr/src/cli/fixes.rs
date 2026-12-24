@@ -31,7 +31,7 @@ const VALUES: [&str; 14] = [
 
 /// The subcommands of Compose that the texts name, with the options that take no value and those that take one
 /// (docs.docker.com/reference/cli/docker/compose).
-const COMPOSE: [(&str, &[&str], &[&str]); 10] = [
+const COMPOSE: [(&str, &[&str], &[&str]); 11] = [
     (
         "up",
         &["-d", "--wait", "--force-recreate", "--no-recreate"],
@@ -46,10 +46,11 @@ const COMPOSE: [(&str, &[&str], &[&str]); 10] = [
     ("pull", &[], &[]),
     ("down", &[], &[]),
     ("exec", &["-T"], &[]),
+    ("run", &["--rm"], &["-v"]),
 ];
 
 /// The services of the release `compose.yaml` (docs/spec/deploy.md#compose-yaml).
-const SERVICES: [&str; 9] = [
+const SERVICES: [&str; 10] = [
     "clickhouse",
     "postgres",
     "migrate",
@@ -59,6 +60,7 @@ const SERVICES: [&str; 9] = [
     "maintain",
     "prometheus",
     "caddy",
+    "cli",
 ];
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
@@ -163,6 +165,11 @@ fn refused(command: &str) -> Option<String> {
                     // After the service of `exec`: the command in the container.
                     if *sub == "exec" {
                         break;
+                    }
+                    // After the service of `run`: the arguments of its entrypoint, this binary.
+                    if *sub == "run" {
+                        let own: Vec<&str> = args.copied().collect();
+                        return refused(&format!("bigbrotr {}", own.join(" ")));
                     }
                 } else if !flags.contains(arg) {
                     return Some(format!("{arg} is no option and no service"));

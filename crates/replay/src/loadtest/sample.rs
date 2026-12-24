@@ -15,7 +15,7 @@ use super::stack::{self, read_cgroup};
 pub(super) const METRICS: [&str; 3] = [
     "bb_net_read_pause_seconds_total",
     "bb_store_governor_credit_ratio",
-    "bb_bigbrotr_admitted_total",
+    "bb_collect_admitted_total",
 ];
 
 /// The series of `bb_net_received_bytes_total` of every method but `live`: the history bytes of load test row 3.
