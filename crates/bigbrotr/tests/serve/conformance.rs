@@ -182,7 +182,8 @@ async fn ranking(db: &TempDb, author: &str, day: u16) {
     let spans = format!(
         "list_span VALUES (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), \
              (3, {to}, {}, {}, {}, {}, {day}, 1, {day}, 0), \
-             (3, toFixedString('', 32), {}, {}, {}, {}, {day}, 1, {day}, 0)",
+             (3, toFixedString('', 32), {}, {}, {}, {}, {day}, 1, {day}, 0), \
+             (3, toFixedString('', 32), {}, {}, {}, {now}, {day}, 1, {day}, 0)",
         key(1),
         at(90),
         key(0x21),
@@ -197,7 +198,11 @@ async fn ranking(db: &TempDb, author: &str, day: u16) {
         key(2),
         at(60),
         key(0x24),
-        at(7)
+        at(7),
+        // the list of the key 3 that names the author no more
+        key(3),
+        at(9),
+        key(0x25)
     );
     record::ch(db, &format!("INSERT INTO {spans}")).await;
 }

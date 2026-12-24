@@ -175,13 +175,14 @@ async fn author_rank_blocks_equal_document() {
         format!("({kind}, unhex('{AUTHOR}'), {by}, {from}, {list}, {to}, {D}, 1, {D}, 0)")
     };
     // The row of a list itself. A first list gains nobody a follower: the key 2 had one, of nobody, before the one that
-    // names the author. The list of mutes is the current one of the key 4.
+    // names the author. The key 3 has one of nobody after it. The list of mutes is the current one of the key 4.
     let list = |kind: u16, by: u8, from: u64, id: u8, to: u64| {
         let (by, id) = (key(by), key(id));
         format!("({kind}, toFixedString('', 32), {by}, {from}, {id}, {to}, {D}, 1, {D}, 0)")
     };
     let spans = [
         list(3, 2, at(60), 50, at(7)),
+        list(3, 3, at(9), 51, u64::MAX),
         list(10_000, 4, at(60), 36, u64::MAX),
         span(3, 1, at(90), u64::MAX),
         span(3, 2, at(7), u64::MAX),
