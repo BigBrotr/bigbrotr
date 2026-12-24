@@ -1,6 +1,7 @@
 name: site
 # The one site (docs/spec/product.md#smaller-outputs): docs/guide/build turns docs/guide/, the binary of a green push run
-# of ci.yml and design/ into /, /operators/, /docs/dev/, /docs/X.Y/ for each tag vX.Y.0, and /design/.
+# of ci.yml and design/ into /, /operators/, /docs/dev/, /docs/X.Y/ for each tag vX.Y.0, and /design/; docs/guide/demo adds
+# /demo/ from the newest published release that has the asset demo.tar.gz, and nothing with none.
 # - After each green push run of ci.yml on dev (workflow_run), from the commit of that run and its artefact
 #   bigbrotr-linux-amd64: the guide and the references come from one commit, never from two.
 # - A tag vX.Y.0: the environment github-pages deploys only from dev, so the job "tag" starts this workflow on dev
@@ -144,6 +145,7 @@ jobs:
         run: |
           mapfile -t args < "$RUNNER_TEMP/tag-args"
           docs/guide/build "$RUNNER_TEMP/site" --bin "$RUNNER_TEMP/dev/bigbrotr" "${args[@]}"
+          docs/guide/demo "$RUNNER_TEMP/site"
           ls "$RUNNER_TEMP/site" "$RUNNER_TEMP/site/docs"
       - uses: actions/configure-pages@v6
         if: inputs.test_tag == ''
