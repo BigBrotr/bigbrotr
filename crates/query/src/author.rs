@@ -61,6 +61,9 @@ struct Checked {
     declared_since: Option<u64>,
 }
 
+/// The kinds that a key has stored events of, each with the level of the newest one up to the last closed day.
+type StoredKinds = BTreeMap<u16, Option<Stored>>;
+
 /// So many versions of a kind are looked at together for the current one: the newest one is, but for a version that is
 /// dated ahead.
 const VERSIONS: usize = 64;
@@ -168,12 +171,12 @@ impl<'a> Author<'a> {
         as_of_ms: i64,
     ) -> Result<(AuthorDoc, Option<u16>), LookupError> {
         let stored = self.stored().await?;
-        let one_time_key = stored.iter().all(|kind| Kind(*kind).has_one_time_key());
+        let one_time_key = stored.keys().all(|kind| Kind(*kind).has_one_time_key());
         let day = self.q.last_day(&TABLES, self.rest).await?.ok();
         let off = self.q.unrecorded_days(self.rest).await?;
         let mut missing = Vec::new();
 
-        let kinds = self.kinds(one_time_key).await?;
+        let kinds = self.kinds(one_time_key, &stored).await?;
         let events = kinds.iter().map(|(k, first, last)| AuthorEvents {
             total: k.events,
             first_created_at: *first,
@@ -244,6 +247,7 @@ impl<'a> Author<'a> {
             events,
             marked: None,
             follows,
+            restricted_kinds: self.q.left_out(&[]),
             one_time_key,
             last: "90d".to_owned(),
             relay_list,
@@ -270,11 +274,11 @@ impl<'a> Author<'a> {
         &self,
         field: &'static str,
         kind: u16,
-        stored: &BTreeSet<u16>,
+        stored: &StoredKinds,
     ) -> Option<(&'static str, MissingWord)> {
         // with a stored one, each is dated ahead, and such a version is not the current one
         let is_skipped = self.q.kinds.level(Kind(kind)) == Level::Skip;
-        (is_skipped && !stored.contains(&kind)).then_some((field, MissingWord::NotCollected))
+        (is_skipped && !stored.contains_key(&kind)).then_some((field, MissingWord::NotCollected))
     }
 
     async fn look(&self) -> Result<Look, LookupError> {
@@ -289,23 +293,32 @@ impl<'a> Author<'a> {
     }
 
     /// Kinds of the stored events, by the full key: 0, 3 and 10002 whenever one is stored, and enough of the others to
-    /// tell a one-time key from every other one. `NotFound` for a key with no stored event.
-    async fn stored(&self) -> Result<BTreeSet<u16>, LookupError> {
+    /// tell a one-time key from every other one. `NotFound` for a key with no stored event. The newest event of a kind is
+    /// read here and nowhere else: each read of its granule is a granule more or less by where a merge ended one.
+    async fn stored(&self) -> Result<StoredKinds, LookupError> {
         let (key, pk8) = (&self.key, &self.pk8);
         // The newest event of each kind up to the last closed day: few rows, however many events the author has.
         let newest = format!(
-            "SELECT DISTINCT kind FROM bigbrotr.events \
+            "SELECT DISTINCT kind, '' AS level FROM bigbrotr.events \
              WHERE pubkey = {key} AND kind IN ({PROFILE}, {FOLLOWS}, {RELAY_LIST}) \
-             UNION DISTINCT SELECT DISTINCT kind FROM bigbrotr.events \
+             UNION ALL SELECT kind, toString(argMax(level, (ver, id))) AS level FROM bigbrotr.events \
              WHERE pubkey = {key} AND (kind, created_at) IN ( \
-               SELECT kind, max(last_ca) FROM bigbrotr.author_kind WHERE pubkey = {key} GROUP BY kind)"
+               SELECT kind, max(last_ca) FROM bigbrotr.author_kind WHERE pubkey = {key} GROUP BY kind) \
+             GROUP BY kind"
         );
-        let kinds: Vec<u16> = self
+        let rows: Vec<(u16, String)> = self
             .q
             .read(&newest, "newest kinds of the author", self.rest)
             .await?;
-        if kinds.iter().any(|kind| !Kind(*kind).has_one_time_key()) {
-            return Ok(kinds.into_iter().collect());
+        let mut stored = StoredKinds::new();
+        for (kind, level) in rows {
+            let known = stored.entry(kind).or_default();
+            if !level.is_empty() {
+                *known = Some(level_of(&level)?);
+            }
+        }
+        if stored.keys().any(|kind| !Kind(*kind).has_one_time_key()) {
+            return Ok(stored);
         }
         // Nothing yet, or events of one-time keys alone: every event of the key decides.
         let before = self.look().await?;
@@ -322,41 +335,38 @@ impl<'a> Author<'a> {
             before.proves_miss(&self.look().await?)?;
             return Err(LookupError::NotFound);
         }
-        Ok(kinds.into_iter().collect())
+        for kind in kinds {
+            stored.entry(kind).or_default();
+        }
+        Ok(stored)
     }
 
-    /// The events per kind, the most first, with the first and the last `created_at` of each. A key that has other
-    /// kinds is counted without its events of those kinds (docs/spec/README.md#vocabulary).
-    async fn kinds(&self, one_time_key: bool) -> Result<Vec<(KindEvents, u64, u64)>, LookupError> {
-        let key = &self.key;
+    /// The events per kind, the most first, with the first and the last `created_at` of each, and the level of its newest
+    /// event from `stored`. A key that has other kinds is counted without its events of those kinds
+    /// (docs/spec/README.md#vocabulary).
+    async fn kinds(
+        &self,
+        one_time_key: bool,
+        stored: &StoredKinds,
+    ) -> Result<Vec<(KindEvents, u64, u64)>, LookupError> {
         let sql = format!(
-            "WITH counts AS ( \
-               SELECT kind, sum(n) AS events, min(first_ca) AS first, max(last_ca) AS last \
-               FROM bigbrotr.author_kind WHERE pubkey = {key} AND (kind NOT IN bigbrotr.one_time_kinds OR {one_time_key}) \
-               GROUP BY kind HAVING events > 0), \
-             newest AS ( \
-               SELECT kind, toString(argMax(level, (ver, id))) AS level FROM bigbrotr.events \
-               WHERE pubkey = {key} AND (kind, created_at) IN (SELECT kind, last FROM counts) GROUP BY kind) \
-             SELECT c.kind, c.events, n.level, c.first, c.last \
-             FROM counts AS c LEFT JOIN newest AS n ON n.kind = c.kind ORDER BY c.events DESC, c.kind"
+            "SELECT kind, sum(n) AS events, min(first_ca), max(last_ca) FROM bigbrotr.author_kind \
+             WHERE pubkey = {} AND (kind NOT IN bigbrotr.one_time_kinds OR {one_time_key}) \
+             GROUP BY kind HAVING events > 0 ORDER BY events DESC, kind",
+            self.key
         );
-        // no body of the kind: the empty text, as the join fills a column with no row
-        let rows: Vec<(u16, u64, String, u64, u64)> =
+        let rows: Vec<(u16, u64, u64, u64)> =
             self.q.read(&sql, "kinds of the author", self.rest).await?;
-        let rows = rows.into_iter().map(|(kind, events, level, first, last)| {
-            let level = Some(level).filter(|level| !level.is_empty());
-            let level = level.map(|level| level_of(&level)).transpose()?;
-            Ok((
-                KindEvents {
-                    kind,
-                    events,
-                    level,
-                },
-                first,
-                last,
-            ))
+        let rows = rows.into_iter().map(|(kind, events, first, last)| {
+            let level = stored.get(&kind).copied().flatten();
+            let of = KindEvents {
+                kind,
+                events,
+                level,
+            };
+            (of, first, last)
         });
-        rows.collect()
+        Ok(rows.collect())
     }
 
     /// The current version of each of `kinds`, replaceable ones, by the rule of docs/spec/data.md#current-state, with the

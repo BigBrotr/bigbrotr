@@ -131,7 +131,7 @@ pub async fn relay_reach(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<RelayReachDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
         if !(1..=MAX_REACH_DAYS.into()).contains(&ask.days) {
             return Err(bad("days", "not a number of days from 1 to 366"));
         }

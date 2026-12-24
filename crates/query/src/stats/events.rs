@@ -6,6 +6,7 @@ use bigbrotr_core::doc::{
     Cost, Cut, EventsMeaning, EventsParams, EventsPerPeriod, GroupBy, Missing, MissingWord, Period,
     Question, StatsEventsDoc, StatsEventsFormat, StatsPage,
 };
+use bigbrotr_core::kinds::RESTRICTED;
 
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, of_months};
@@ -41,7 +42,7 @@ pub async fn events(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<StatsEventsDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
         ask.range.check()?;
         let groups = Groups::read(&ask.groups)?;
         let period = ask.period.unwrap_or(Period::Day);
@@ -160,7 +161,8 @@ fn bytes_of(read: &OnDisk, e: &PerGroup) -> Option<u64> {
 
 /// The compressed bytes that the events of each (month, group) of `found` take in `events`, whatever day they came.
 /// `None` when the read leaves the budget. The table is sorted by kind and has a partition for each month, so the
-/// places of the marks of a part say it: a granule, 1,024 rows, is of the kind that it starts with. No body is read.
+/// places of the marks of a part say it: a granule, 1,024 rows, is of the kind that it starts with. No body is read. The
+/// engine refuses the marks to the user of a caller without a token; the bytes of a kind name nobody.
 async fn on_disk(
     r: Reads<'_>,
     groups: &Groups,
@@ -197,6 +199,7 @@ async fn on_disk(
         of = groups.condition(),
     );
     match r
+        .whole()
         .rows::<(u16, Option<u16>, u64)>("bytes on disk by kind", &sql, &[])
         .await
     {
@@ -296,6 +299,7 @@ const LAST_DAY: u64 = 49_710;
 /// Whole UTC days of `created_at` and their kinds.
 pub(crate) struct Whole {
     kinds: Vec<u16>,
+    without_restricted: bool,
     /// Days since 1970-01-01, both included; `None`: no end.
     from: u64,
     to: Option<u64>,
@@ -317,6 +321,7 @@ impl Whole {
         let is_known = from <= LAST_DAY && to.is_none_or(|to| to < LAST_DAY);
         (is_of_kinds && is_whole && is_known).then(|| Whole {
             kinds: f.kinds.clone(),
+            without_restricted: f.without_restricted,
             from,
             to,
         })
@@ -348,6 +353,11 @@ pub(crate) async fn whole_days(
         frame => frame?,
     };
     let to = whole.to.map(|to| format!(" AND day <= toDate({to})"));
+    let without = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
+    let of = match whole.without_restricted {
+        true => format!(" AND kind NOT IN ({without})"),
+        false => of_kinds(&whole.kinds),
+    };
     let sql = format!(
         "SELECT {key} AS g, sum(n) AS events, toUInt64(max(toUInt16(day))) FROM bigbrotr.kind_day FINAL \
          WHERE ins <= {cut} AND day >= toDate({from}){to}{of} \
@@ -355,7 +365,6 @@ pub(crate) async fn whole_days(
         cut = frame.day,
         from = whole.from,
         to = to.unwrap_or_default(),
-        of = of_kinds(&whole.kinds),
     );
     let rows: Vec<(u64, u64, u64)> = r.rows("events per group", &sql, &[]).await?;
     let is_of_days = matches!(by, Some(GroupBy::Day | GroupBy::Month));

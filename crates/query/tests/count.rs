@@ -12,10 +12,10 @@ use bigbrotr_core::doc::{CountBasis, CountCoverage, CountGroup, GroupBy, Missing
 use bigbrotr_query::{KindsSoFar, ReadError};
 use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::testkit::TempDb;
-use common::fixture::{A2, A4, fixture};
+use common::fixture::{A2, A4, Ev, fixture, insert_events};
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, done, filter,
-    query, rebuild, run, too_broad,
+    A1, ALL, ANSWER, INS, Reads, T0, anonymous, bodies, budget, by, counted, database, direct,
+    done, filter, query, rebuild, run, too_broad,
 };
 
 const DAY: u64 = 86_400;
@@ -355,12 +355,13 @@ async fn how_complete_reads_no_check_of_the_census() {
     ] {
         run(&db, &sql).await;
     }
-    let q = query(&db).await;
-    for (since, collected) in [(NOV, 2), (NOV + 10 * DAY, 1), (NOV + 21 * DAY, 0)] {
-        let f = filter(&format!(r#"{{"kinds": [1], "since": {since}}}"#));
-        let doc = q.count(&f, None, budget(200_000)).await.unwrap();
-        let read = doc.coverage.map(|c| c.relays_collected);
-        assert_eq!(read, Some(collected), "{since}: {:?}", doc.missing);
+    for q in [query(&db).await, anonymous(&db).await] {
+        for (since, collected) in [(NOV, 2), (NOV + 10 * DAY, 1), (NOV + 21 * DAY, 0)] {
+            let f = filter(&format!(r#"{{"kinds": [1], "since": {since}}}"#));
+            let doc = q.count(&f, None, budget(200_000)).await.unwrap();
+            let read = doc.coverage.map(|c| c.relays_collected);
+            assert_eq!(read, Some(collected), "{since}: {:?}", doc.missing);
+        }
     }
 }
 
@@ -370,13 +371,16 @@ async fn how_complete_reads_no_check_of_the_census() {
 // whose oldest event is younger than the month could not hold any of it. History asks for nothing before its first day,
 // so a count of that time has a word in place of 0 relays, and one of a longer time names the part that is asked. A
 // filter of ids asks for no time. A coverage over the budget is left out and the number stays. Source of truth: the
-// sessions and the spans written here, by hand; docs/spec/statistics.md#coverage.
+// sessions and the spans written here, by hand; docs/spec/statistics.md#coverage. A visitor learns the same of a kind that
+// he gets; a number over every kind names in its line those that it leaves out, and of a private message alone he gets a
+// word and nothing beside it.
 #[tokio::test]
 async fn says_how_complete() {
     let db = database().await;
     let author = format!("unhex('{A1}')");
     let at = format!("{NOV} + number");
     bodies(&db, "a", 3, ["1", &author, &at, "[]"]).await;
+    bodies(&db, "b", 2, ["4", &author, &at, "[]"]).await;
     rebuild(&db, &ALL).await;
     let (first, end) = (NOV - 10 * DAY, NOV + 30 * DAY);
     for sql in [
@@ -394,9 +398,23 @@ async fn says_how_complete() {
     session(&db, 1, end, 3, "ok").await;
     session(&db, 2, NOV + 15 * DAY, 1, "refused_age").await;
     session(&db, 3, end, 0, "open").await;
-    let q = query(&db).await;
+    let (q, visitor) = (query(&db).await, anonymous(&db).await);
     let month = format!(r#"{{"kinds": [1], "since": {NOV}, "until": {}}}"#, end - 1);
-    let of = async |json: &str, by| q.count(&filter(json), by, ANSWER).await.unwrap();
+    let shown = async |json: &str, by| visitor.count(&filter(json), by, ANSWER).await.unwrap();
+    let of = async |json: &str, by| {
+        let f = filter(json);
+        let doc = q.count(&f, by, ANSWER).await.unwrap();
+        let shown = shown(json, by).await;
+        assert_eq!(
+            (shown.coverage, &shown.missing),
+            (doc.coverage, &doc.missing)
+        );
+        assert!(doc.cost.rows.is_some() && shown.cost.rows.is_none());
+        if !f.kinds.is_empty() {
+            assert_eq!((shown.count, &shown.cite), (doc.count, &doc.cite));
+        }
+        doc
+    };
     let coverage = |since, (relays_covered, relays_collected), low_coverage| CountCoverage {
         since,
         until: Some(end - 1),
@@ -446,6 +464,23 @@ async fn says_how_complete() {
             .said()
             .ends_with("0 of 3 relays read for this time (low coverage)")
     );
+    // of the restricted kinds: 2 events of this record, which the number of a visitor does not have
+    let all = format!(r#"{{"until": {}}}"#, end - 1);
+    let less = shown(&all, None).await;
+    assert_eq!((longer.count, less.count), (Some(5), Some(3)));
+    let words = " · count ..2026-11-30, kinds all but 4, 78, 1059, 30078 · ";
+    let (said, whole) = (less.cite.unwrap(), longer.cite.unwrap());
+    assert!(said.contains(words) && !whole.contains("all but"), "{said}");
+    let both = shown(&month.replace("[1]", "[1, 4]"), None).await;
+    assert_eq!(
+        (both.count, &both.restricted_kinds[..]),
+        (Some(3), &[4][..])
+    );
+    assert_eq!(both.cite, of(&month, None).await.cite);
+    let hidden = shown(&month.replace("[1]", "[4]"), None).await;
+    let word = vec![("count".to_owned(), MissingWord::RestrictedKind)];
+    assert_eq!((hidden.count, hidden.coverage), (None, None));
+    assert_eq!((hidden.cite, hidden.missing.0), (None, word));
     // up to the request: no second of a clock
     let open = of(&month.replace(&(end - 1).to_string(), "4000000000"), None).await;
     assert_eq!(open.coverage.unwrap().until, None);
@@ -573,6 +608,31 @@ async fn a_bounded_count_equals_the_count() {
         whole = whole.max(n);
     }
     assert!(whole > 10, "{whole}");
+    // a caller without a token: the number of the events that it gets, and none for kinds of which it gets no event
+    let hidden = Ev {
+        id: "4e".repeat(32),
+        pubkey: A1,
+        kind: 1059,
+        created_at: T0 + 1,
+        level: "full",
+        tags: vec![],
+    };
+    run(&db, &insert_events(&[hidden])).await;
+    rebuild(&db, &ALL).await;
+    let visitor = common::anonymous(&db).await;
+    for (json, less) in [
+        ("{}", 1),
+        (r#"{"kinds": [1, 1059]}"#, 1),
+        (r#"{"kinds": [1]}"#, 0),
+    ] {
+        let f = filter(json);
+        let n = q.count(&f, None, ANSWER).await.unwrap().count.unwrap();
+        let seen = visitor.count_to(&f, n, ANSWER).await.unwrap();
+        assert_eq!(seen, Some(n - less), "{json}");
+    }
+    let of_hidden = filter(r#"{"kinds": [1059, 4]}"#);
+    let seen = visitor.count_to(&of_hidden, 9, ANSWER).await.unwrap();
+    assert_eq!(seen, None);
 }
 
 // Property (`largest_kinds`): the largest kinds of a small record are its counts; those of a large one come from the
@@ -627,4 +687,13 @@ async fn the_largest_kinds() {
     let kinds = |k: &KindsSoFar| k.kinds.iter().map(|k| k.kind).collect::<Vec<_>>();
     assert!(seen.is_about, "{seen:?}");
     assert_eq!(kinds(&seen), kinds(&many));
+    // it hears of no hidden kind, by the count and by the index, also when most events are of one
+    run(&db, &insert(200_000, 100_000, "1059")).await;
+    rebuild(&db, &ALL).await;
+    for budget in [ANSWER, budget(10_000)] {
+        let seen = visitor.largest_kinds(3, budget).await.unwrap();
+        assert_eq!(kinds(&seen), [1, 7, 0], "{seen:?}");
+        let all = q.largest_kinds(1, budget).await.unwrap();
+        assert_eq!(kinds(&all), [1059], "{all:?}");
+    }
 }

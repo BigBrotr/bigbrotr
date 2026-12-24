@@ -93,7 +93,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<RelaysDoc, ReadError> {
-        costed(budget, async {
+        costed(self, budget, async {
             let limit = rows(limit)?;
             let rest = Rest::of(budget);
             let mut all = collections(self, None, rest).await?;
@@ -151,7 +151,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<Nip11VersionsDoc, ReadError> {
-        costed(budget, async {
+        costed(self, budget, async {
             let limit = rows(limit)?;
             let door = self.door(Rest::of(budget));
             let doc = lookup::nip11(door, url, limit, after, Wall.now_ms())
@@ -189,7 +189,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<ChecksDoc, ReadError> {
-        costed(budget, async {
+        costed(self, budget, async {
             let limit = rows(limit)?;
             in_order(filter.since, filter.until, after)?;
             let door = self.door(Rest::of(budget));
@@ -215,7 +215,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<SessionsDoc, ReadError> {
-        costed(budget, async {
+        costed(self, budget, async {
             let limit = rows(limit)?;
             in_order(filter.since, filter.until, after)?;
             let door = self.door(Rest::of(budget));

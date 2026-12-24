@@ -56,7 +56,7 @@ pub async fn no_holder_left(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<NoHolderLeftDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
     ask.range.check()?;
     let kinds = unrestricted(&ask.kinds)?;
     let mut filter = Filter::default();

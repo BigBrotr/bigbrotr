@@ -43,7 +43,7 @@ pub async fn delay(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<StatsDelayDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
         ask.range.check()?;
         let kinds = kinds(&ask.kinds)?;
         if kinds.contains(&GIFT_WRAP) {

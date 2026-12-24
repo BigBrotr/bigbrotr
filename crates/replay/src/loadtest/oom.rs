@@ -1,7 +1,7 @@
 //! The OOM kills of a container in a run (docs/spec/code.md#load-report, `oom_kill`): the larger of the `oom` events
 //! on the Docker event stream and a count over the starts of the container, from a sample of its cgroup and its state
 //! each second and once more at `ended_ms`. A restart policy starts a new cgroup that reads `oom_kill 0`, so the end
-//! of each start that no step of the harness made counts as a kill (#1429).
+//! of each start that no step of the harness made counts as a kill.
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -179,7 +179,7 @@ impl Watch {
     /// read, and the count with the starts of `made` of this service. A follower that has ended is an error.
     pub fn end(mut self, ended_ms: u64, made: &[Restart]) -> io::Result<u64> {
         // The sample of `ended_ms` comes after every other: a sample taken while it runs can name the start that its
-        // failed cgroup read was the gap before, and that start would count as killed a second time (#1635).
+        // failed cgroup read was the gap before, and that start would count as killed a second time.
         self.stop_sampler();
         let first = probe(self.service, &self.id, &self.cgroup);
         let again = read_oom_kill(&self.cgroup);

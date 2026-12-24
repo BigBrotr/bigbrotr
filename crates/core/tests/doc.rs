@@ -746,6 +746,7 @@ fn no_value_absent_zero() {
                 "matching_at_most",
                 "not_found",
                 "relays",
+                "restricted",
             ],
         ),
         ("count", vec!["by", "complete_to", "cut", "items"]),
@@ -2213,7 +2214,7 @@ const CHECKS_BEFORE: &[(&str, &str)] = &[
     ("next", "null|string"),
     ("cost", "object"),
     ("cost.ms", "integer"),
-    ("cost.rows", "integer"),
+    ("cost.rows", "integer|null"),
     ("plan", "string"),
     ("relay", "string"),
 ];

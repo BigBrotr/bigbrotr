@@ -6,9 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{CountDoc, Instead, Sought};
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::nip19::decode;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, Newest, ReadError};
 use bigbrotr_serve::http::{
@@ -85,13 +84,9 @@ async fn event(
     caller: Caller,
     Path(id): Path<String>,
 ) -> Result<Document<bigbrotr_core::doc::EventDoc>, Problem> {
-    let id = EventId(hex::decode(id).unwrap().try_into().unwrap());
-    Ok(Document(
-        caller
-            .query()
-            .event(&Input::Hex(id), None, Budget::OPERATOR)
-            .await?,
-    ))
+    let input = decode(&id).unwrap();
+    let doc = caller.query().event(&input, None, Budget::OPERATOR).await?;
+    Ok(Document(doc))
 }
 
 /// The filter as the extractor read it, with no read of an engine.
@@ -339,6 +334,7 @@ async fn problem_types() {
         get(addr, "/v1/probe/ops").await,
         send(addr, "GET", "/v1/probe/ops", &[&read], "").await,
         get(addr, &format!("/v1/probe/events/{MISSING}")).await,
+        get(addr, &format!("/v1/probe/events/30078:{MISSING}:")).await,
         send(addr, "POST", "/v1/probe/events", &[], &body).await,
         get(addr, "/v1/probe/broad?kinds=1").await,
         refusing(Limits {
@@ -421,7 +417,7 @@ async fn problem_types() {
         assert_eq!(doc.get("quota").is_some(), name == "rate-limited", "{doc}");
         assert_eq!(
             answer.header("www-authenticate").is_some(),
-            name == "token-required"
+            ["token-required", "restricted-kind"].contains(&name)
         );
         assert_eq!(doc.get("what").is_some(), name == "not-found", "{doc}");
         assert!(!answer.text().contains("secret-of-the-record"));
@@ -687,8 +683,10 @@ async fn post_equals_get() {
         items.map(|item| item["event"]["id"].clone()).collect()
     };
     let id = |i: u8| json!(format!("{i:064x}"));
+    // the token of `answer`
+    let token = format!("authorization: Bearer {OPS}");
     let post = async |target: &str, body: &str| {
-        in_time(async || send(addr, "POST", target, &[], body).await).await
+        in_time(async || send(addr, "POST", target, &[&token], body).await).await
     };
 
     // with an end of its own: the one that a list gets without it moves with each minute, between two answers too

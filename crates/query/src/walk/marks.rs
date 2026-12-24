@@ -10,7 +10,7 @@ use bigbrotr_core::Kind;
 use bigbrotr_core::doc::Marks;
 use bigbrotr_core::policy::KindClass;
 
-use super::{Beside, Body, FINAL, Group, Reads, TERMS, join, now, seen};
+use super::{Beside, Body, FINAL, Group, Item, Reads, TERMS, join, now, seen};
 use crate::ReadError;
 use crate::filter::Filter;
 use crate::presence::{DELETION, Periods, VANISH};
@@ -44,23 +44,91 @@ enum Term {
     Condition(String),
 }
 
+/// One version of a replaceable or addressable event.
+pub(crate) struct Versioned<'b> {
+    kind: u16,
+    pub(super) pubkey: &'b str,
+    /// `''` for a replaceable one.
+    d: &'b str,
+    pub(super) created_at: u64,
+    pub(super) id: &'b str,
+}
+
+impl<'b> Versioned<'b> {
+    /// `None` for an event of another class. `d`: the value of its first `d` tag, `''` with none.
+    pub(super) fn new(
+        kind: u16,
+        pubkey: &'b str,
+        d: impl FnOnce() -> &'b str,
+        created_at: u64,
+        id: &'b str,
+    ) -> Option<Versioned<'b>> {
+        let d = match Kind(kind).class() {
+            Some(KindClass::Replaceable) => "",
+            Some(KindClass::Addressable) => d(),
+            _ => return None,
+        };
+        Some(Versioned {
+            kind,
+            pubkey,
+            d,
+            created_at,
+            id,
+        })
+    }
+
+    /// The address as `own_events` has it.
+    pub(super) fn address(&self) -> String {
+        format!("{}:{}", self.kind, self.d)
+    }
+
+    /// The key of `current`.
+    fn winner(&self) -> Term {
+        let Versioned {
+            kind, pubkey, d, ..
+        } = self;
+        if d.len() <= WHOLE_D {
+            Term::Tuple(format!(
+                "({kind}, unhex('{pubkey}'), unhex('{}'))",
+                hex::encode(d)
+            ))
+        } else {
+            Term::Condition(format!(
+                "(kind = {kind} AND pubkey = unhex('{pubkey}') AND {})",
+                long("d", d, 0)
+            ))
+        }
+    }
+
+    /// Whether `winners` holds another version that comes before this one.
+    fn is_replaced(&self, winners: &Winners) -> bool {
+        let key = (self.kind, self.pubkey.to_owned(), hash(self.d.as_bytes()));
+        winners.get(&key).is_some_and(|(at, id)| {
+            (*at, Reverse(id.as_str())) > (self.created_at, Reverse(self.id))
+        })
+    }
+}
+
 /// What the marks of one body read.
 struct Of<'b> {
     body: &'b Body,
-    /// The coordinate of a replaceable or addressable body: its `d`, `''` for a replaceable one.
-    d: Option<&'b str>,
+    /// `None` for an event of which every version stands.
+    version: Option<Versioned<'b>>,
 }
 
 fn of(body: &Body) -> Of<'_> {
-    let d = match Kind(body.kind).class() {
-        Some(KindClass::Replaceable) => Some(""),
-        Some(KindClass::Addressable) => Some(body.first_tag("d").unwrap_or_default()),
-        _ => None,
-    };
-    Of { body, d }
+    Of {
+        body,
+        version: body.version(),
+    }
 }
 
 impl Of<'_> {
+    /// The `d` of its coordinate.
+    fn d(&self) -> Option<&str> {
+        self.version.as_ref().map(|v| v.d)
+    }
+
     /// The coordinate as an `a` tag writes it, from its `d`.
     fn address(&self, d: &str) -> String {
         format!("{}:{}:{d}", self.body.kind, self.body.pubkey)
@@ -76,7 +144,7 @@ impl Of<'_> {
         if self.body.kind != DELETION {
             terms.push(bytes("e", id));
         }
-        match self.d {
+        match self.d() {
             Some(d) if d.len() <= WHOLE_D => {
                 terms.push(bytes("a", &hex::encode(self.address(d))));
             }
@@ -91,49 +159,32 @@ impl Of<'_> {
         terms
     }
 
-    /// The key of `current`.
-    fn winner(&self) -> Option<Term> {
-        let (kind, pubkey, d) = (self.body.kind, &self.body.pubkey, self.d?);
-        Some(if d.len() <= WHOLE_D {
-            Term::Tuple(format!(
-                "({kind}, unhex('{pubkey}'), unhex('{}'))",
-                hex::encode(d)
-            ))
-        } else {
-            Term::Condition(format!(
-                "(kind = {kind} AND pubkey = unhex('{pubkey}') AND {})",
-                long("d", d, 0)
-            ))
-        })
-    }
-
     /// `requests`: `None` while the statistics job has closed no day of `deletion`, so nothing is known of them.
     fn marks(&self, now: u64, requests: Option<&Requests>, winners: &Winners) -> Marks {
         let b = self.body;
         let bytes = |text: &str| hex::decode(text).unwrap_or_default();
         let is_after = |at: Option<u64>| at.is_some_and(|at| at >= b.created_at);
-        let winner = self
-            .d
-            .and_then(|d| winners.get(&(b.kind, b.pubkey.clone(), hash(d.as_bytes()))));
         let is_deleted = |requests: &Requests| {
             at(requests, "e", &bytes(&b.id)).is_some()
                 || self
-                    .d
+                    .d()
                     .is_some_and(|d| is_after(at(requests, "a", self.address(d).as_bytes())))
         };
         Marks {
             deletion_requested: requests.map(is_deleted),
             expired: Some(b.expiration().is_some_and(|at| at <= now)),
             vanish_requested: requests.map(|r| is_after(at(r, "v", &bytes(&b.pubkey)))),
-            replaced: winner
-                .is_some_and(|(at, id)| (*at, Reverse(id)) > (b.created_at, Reverse(&b.id))),
+            replaced: self
+                .version
+                .as_ref()
+                .is_some_and(|v| v.is_replaced(winners)),
         }
     }
 }
 
 impl Body {
     /// The value of the first tag of this name, `''` for a tag with none.
-    fn first_tag(&self, name: &str) -> Option<&str> {
+    pub(super) fn first_tag(&self, name: &str) -> Option<&str> {
         let tag = self
             .tags
             .iter()
@@ -205,7 +256,7 @@ fn conditions(columns: &str, mut terms: Vec<Term>) -> Vec<String> {
 /// the table and the rows of `Periods`, then those of `current`.
 fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
     let requests = rows.iter().flat_map(|b| of(b).requests()).collect();
-    let winners = rows.iter().filter_map(|b| of(b).winner()).collect();
+    let winners = winners(rows.iter().filter_map(|b| b.version()));
     let periods = Periods::sql();
     let requests = conditions("tk, target, author", requests)
         .into_iter()
@@ -218,13 +269,19 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
                  UNION ALL {periods}"
             )
         });
-    let winners = conditions("kind, pubkey, d", winners).into_iter().map(|c| {
+    (requests.collect(), winners)
+}
+
+/// The reads of the winners of `versions` from `current`.
+fn winners<'b>(versions: impl Iterator<Item = Versioned<'b>>) -> Vec<String> {
+    let terms = versions.map(|v| v.winner()).collect();
+    let reads = conditions("kind, pubkey, d", terms).into_iter().map(|c| {
         format!(
             "SELECT kind, lower(hex(pubkey)), lower(hex(BLAKE3(d))), max(w).1, lower(hex(bitNot(max(w).2))) \
              FROM bigbrotr.current WHERE {c} GROUP BY kind, pubkey, d"
         )
     });
-    (requests.collect(), winners.collect())
+    reads.collect()
 }
 
 impl Reads<'_> {
@@ -252,6 +309,46 @@ impl Reads<'_> {
         let beside = self.beside_of(f, rows).await;
         self.kept = kept;
         beside
+    }
+
+    /// What the `reads` of `winners` find.
+    async fn winners(&self, f: &Filter, reads: &[String]) -> Result<Winners, ReadError> {
+        let mut winners = Winners::new();
+        for sql in reads {
+            let rows = self.fetch::<(u16, String, String, u64, String)>(sql, f);
+            for (kind, pubkey, d, at, id) in rows.await? {
+                winners.insert((kind, pubkey, d), (at, id));
+            }
+        }
+        Ok(winners)
+    }
+
+    /// `rows` without the versions that another one has replaced, for a read of what a relay serves (`served`).
+    pub(super) async fn standing<T: Item>(
+        &mut self,
+        f: &Filter,
+        rows: Vec<T>,
+    ) -> Result<Vec<T>, ReadError> {
+        match self.is_served {
+            true => self.not_replaced(f, rows, Item::version).await,
+            false => Ok(rows),
+        }
+    }
+
+    /// `rows` without those whose `version` is older than the one of `current`.
+    pub(super) async fn not_replaced<T>(
+        &mut self,
+        f: &Filter,
+        mut rows: Vec<T>,
+        version: impl for<'b> Fn(&'b T) -> Option<Versioned<'b>>,
+    ) -> Result<Vec<T>, ReadError> {
+        let reads = winners(rows.iter().filter_map(&version));
+        for sql in &reads {
+            self.estimate(sql, f).await?;
+        }
+        let winners = self.winners(f, &reads).await?;
+        rows.retain(|row| version(row).is_none_or(|v| !v.is_replaced(&winners)));
+        Ok(rows)
     }
 
     async fn beside_of(&mut self, f: &Filter, rows: &[&Body]) -> Result<Vec<Beside>, ReadError> {
@@ -283,18 +380,12 @@ impl Reads<'_> {
         }
         let requests = (to > 0).then_some(&requests);
         let periods = self.q.periods_of(periods).await?;
-        self.asked = Some(Asked {
+        self.marked = Some(Asked {
             // an earlier part of the page can have met a day less
-            to: self.asked.map_or(to, |asked| asked.to.min(to)),
+            to: self.marked.map_or(to, |marked| marked.to.min(to)),
             has: [DELETION, VANISH].map(|kind| self.q.has_requests(kind, &periods)),
         });
-        let mut winners = Winners::new();
-        for sql in of_winners {
-            let rows = self.fetch::<(u16, String, String, u64, String)>(&sql, f);
-            for (kind, pubkey, d, at, id) in rows.await? {
-                winners.insert((kind, pubkey, d), (at, id));
-            }
-        }
+        let winners = self.winners(f, &of_winners).await?;
         let relays = match sightings(rows) {
             Some(sql) => Some(self.relays_of(f, rows, (&sql, most)).await?),
             None => None,

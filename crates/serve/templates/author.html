@@ -69,6 +69,9 @@
   </tbody></table>
 </section>
 {%- endif %}
+{%- if !doc.restricted_kinds.is_empty() %}
+<p class="cap" id="restricted">Private messages and the data of applications are in no number of this page, stored or not: this installation shows them only with a token.</p>
+{%- endif %}
 {%- if let Some(a) = activity %}
 <section class="block" id="activity" aria-labelledby="h-activity">
   <div class="head"><h2 id="h-activity">Activity</h2><span class="aside">events per month in which they were created&nbsp;· <span class="d nowrap">{{ a.from }}</span> to <span class="d nowrap">{{ a.to }}</span>, so far</span></div>

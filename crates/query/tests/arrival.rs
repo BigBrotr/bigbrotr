@@ -180,7 +180,8 @@ async fn sliced_from_start() {
     assert_eq!(got.next, end);
 }
 
-// Property and source of truth: those of `sliced_from_start`, from its last cursor to the end of the data.
+// Property and source of truth: those of `sliced_from_start`, from its last cursor to the end of the data. The start of
+// the walk fits the budget of a visitor too, for whom the engine does not take the first epoch from the keys.
 #[tokio::test]
 async fn sliced_from_middle() {
     let db = rising().await;
@@ -191,6 +192,12 @@ async fn sliced_from_middle() {
         .events(&f, Newest::OfAnyDate, None, budget(20_000))
         .await
         .unwrap();
+    let visitor = common::anonymous(&db).await;
+    let of_visitor = visitor
+        .events(&f, Newest::OfAnyDate, None, budget(20_000))
+        .await
+        .unwrap();
+    assert_eq!(arrived(&of_visitor), arrived(&first));
     let middle = moved(&db, &next_of(&first).unwrap(), MIDDLE, &"ff".repeat(32)).await;
     let got = walk(&db, &q, &f, Some(middle), 20_000).await;
     assert_eq!(got.items, expected);
@@ -1053,6 +1060,62 @@ async fn a_position_before_the_window_is_refused() {
             doc["fix"][0].as_str().unwrap().contains("bigbrotr export"),
             "{doc}"
         );
+    }
+}
+
+// Property: the tail of the relay gives each event of the epochs of collect once and in their order, in pages of any size,
+// and none of an import; an epoch that an import holds open below them delays nothing, though the walk of `events` waits
+// for it; a tail whose position is older than the arrivals that are kept goes on at the first one. Source of truth:
+// docs/spec/api.md#archive-relay ("The live tail"), and the epochs written here.
+#[tokio::test]
+async fn the_tail_waits_for_no_import() {
+    const WEEK: u64 = 604_800_000;
+    let db = database().await;
+    let q = query(&db).await;
+    let start = E0 / WEEK * WEEK;
+    let empty = q.arrivals_end().await.unwrap();
+    epoch_of(&db, "collect", start - 5, 3).await;
+    let old = q.arrivals_end().await.unwrap();
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO open_epoch VALUES ({start}, 'import:7')"
+        ))
+        .await
+        .unwrap();
+    epoch_of(&db, "import:8", start + 1, 2).await;
+    for number in [start + 2, start + 3] {
+        epoch_of(&db, "collect", number, 3).await;
+    }
+    let tail = async |mut at, bytes| {
+        let mut ids = Vec::new();
+        loop {
+            let read = q.arrived(at, bytes, budget(1_000_000)).await.unwrap();
+            ids.extend(read.events.iter().map(|e| hex::encode(e.id().0)));
+            if read.at == at {
+                return ids;
+            }
+            at = read.at;
+        }
+    };
+    let ids = async |of: String| -> Vec<String> {
+        let rows = stored(&db, &of).await;
+        rows.into_iter().map(|(_, id)| id).collect()
+    };
+    let new = ids(format!("epoch >= {}", start + 2)).await;
+    assert_eq!(new.len(), 6);
+    for bytes in [1, 1 << 20] {
+        assert_eq!(tail(old, bytes).await, new);
+    }
+    let all = [ids(format!("epoch = {}", start - 5)).await, new.clone()].concat();
+    assert_eq!(tail(empty, 1).await, all);
+    // the walk of `events` ends below the open epoch
+    let (items, _) = to_its_end(&q, &by_arrival("", 500)).await;
+    assert_eq!(items.len(), 3);
+
+    let today = std::time::UNIX_EPOCH + Duration::from_millis(start + WEEK);
+    assert_eq!(trim_arrivals(db.store(), 7, today).await.unwrap(), 1);
+    for at in [empty, old] {
+        assert_eq!(tail(at, 1).await, new);
     }
 }
 

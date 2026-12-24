@@ -151,8 +151,7 @@ mod tests {
     const GOOD: &str = "104.16.0.0/13 cloudflare https://www.cloudflare.com/ips-v4\n";
 
     /// Property: only a missing file ships as no range; a file that cannot be read, is not UTF-8 or has a bad line
-    /// fails the build, and a good file ships as it is. Source of truth: the review of #1528, where a non-UTF-8 byte
-    /// in the date comment of a file with one good line shipped zero ranges.
+    /// fails the build, and a good file ships as it is. Source of truth: the files written here.
     #[test]
     fn bad_shipped_file_fails() {
         assert_eq!(

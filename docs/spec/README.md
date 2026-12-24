@@ -358,7 +358,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | cost | what one answer took: the rows that ClickHouse read for it and the time of its reads | `cost {rows, ms}` | — | `-v` | A C | "budget" (the limit), "price" |
 | budget | the read limit of one request: rows, time, memory | `budget {max_rows_to_read, max_time_ms}` | "over the budget of one request" | exit 2 | A C W | "quota" (per minute), "timeout" |
 | quota | the rows that a token or an address may read in a minute | the third field of a token; the RateLimit headers | "rate limit" | `token new --rows-per-minute` | A C | "budget", "throttle" |
-| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget` | `missing.<path>` | the token with spaces ("not recorded"); `not_measured` reads "not measured by this installation", `not_yet` "not yet: after the next closed day" | the same | A C W | a sentence as a value; a page that works the case out |
+| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget`, `restricted_kind` | `missing.<path>` | the token with spaces ("not recorded"); `not_measured` reads "not measured by this installation", `not_yet` "not yet: after the next closed day" | the same | A C W | a sentence as a value; a page that works the case out |
 | links | paths to the documents that a client would else build by hand | `links {self, …}` | "JSON" | — | A W | "hrefs", `_links` |
 | problem | an error, as one document with a stable type | `bigbrotr.problem/1`; `type`, `title`, `status`, `detail`, `fix`, `request_id` | the title, then the ways forward | `error:` on stderr; the exit code | A C W | "error" as the document name, "exception" |
 | fix | the commands or steps to go on, the most likely first | `fix[]` | after `fix:`, on its own line | the same | A C W L | "hint", "suggestion", "remediation" |
@@ -454,7 +454,7 @@ client accepts a value that it does not know.
 | refusal words | `refused.words` | `paused`, `refuses`, `refuses_daily`, `bot_protection` | yes |
 | candidate | — | `waiting`, `expired` | no |
 | outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_recorded`, `removed`, `not_covered`, `below_retention`, `not_yet` | yes |
-| missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget` | yes |
+| missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget`, `restricted_kind` | yes |
 | statistics theme | `theme` of `bigbrotr.stats/1` | the list of themes of [web.md#stats-index](web.md#stats-index), its one home | yes |
 | route access | `access` of a route in `bigbrotr.index/1` | `public`, `ops` | no |
 | period | `params.period` | `day`, `week`, `month` | no |

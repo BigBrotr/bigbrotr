@@ -180,10 +180,13 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
-  id4        FixedString(4) CODEC(ZSTD(3))
+  id4        FixedString(4) CODEC(ZSTD(3)),
+  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})   -- 1: hidden from a reader without a token
 ) ENGINE = ReplacingMergeTree
+PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS storage_policy = 'derived';
+SETTINGS storage_policy = 'derived',
+         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
 -- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_canon with its
 -- dictionary canon, samples, the prune log, the import runs, and the checkpoint of the derived tables
@@ -202,10 +205,13 @@ CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author
   pk8        FixedString(8) CODEC(ZSTD(3)),
   created_at UInt64         CODEC(Delta, ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
-  id8        FixedString(8) CODEC(ZSTD(3))
+  id8        FixedString(8) CODEC(ZSTD(3)),
+  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})
 ) ENGINE = ReplacingMergeTree
+PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, storage_policy = 'derived',
+         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 
 -- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
 -- of epoch numbers, which are milliseconds: maintain drops those that the window of the walk left behind.
@@ -811,8 +817,9 @@ CREATE TABLE IF NOT EXISTS author_relay (
   pk8   FixedString(8) COMMENT 'First 8 bytes of the author.',
   relay UInt32         COMMENT 'Canonical relay.',
   ins   UInt16         COMMENT 'Insert day.',
+  restricted UInt8     COMMENT '1: the pairs of the restricted kinds, which a reader without a token does not get.',
   n     UInt64         COMMENT 'New (event, relay) pairs of this author, no event of one_time_kinds.'
-) ENGINE = ReplacingMergeTree ORDER BY (pk8, relay, ins)
+) ENGINE = ReplacingMergeTree PARTITION BY restricted ORDER BY (pk8, relay, ins, restricted)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -1017,7 +1024,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS author_dist (
-  metric  LowCardinality(String) COMMENT 'What b measures, such as events, kinds, lifetime or seen_on_relays.',
+  metric  LowCardinality(String) COMMENT 'What b measures, such as events, seen_on_relays or followers.',
   b       UInt32                 COMMENT 'The value of the metric, or its bucket.',
   authors UInt64                 COMMENT 'Keys with this value: authors, but the keys of the row one_time_keys, and edges in the rows of mutual.',
   as_of   UInt16                 COMMENT 'Insert day of the run.'
@@ -1204,7 +1211,7 @@ CREATE TABLE IF NOT EXISTS month_bodies (
   created_at  UInt64               COMMENT 'created_at of the event.',
   id          FixedString(32)      COMMENT 'Event id.',
   content_len UInt32               COMMENT 'Bytes of content as received.',
-  tags        Array(Array(String)) COMMENT 'The d and expiration tags, and the p tags of a gift wrap.',
+  tags        Array(Array(String)) COMMENT 'The d and expiration tags.',
   ver         UInt32               COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
   ins         UInt16               COMMENT 'Insert day of the row.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
@@ -1218,7 +1225,6 @@ CREATE TABLE IF NOT EXISTS month_events (
   pubkey     FixedString(32) COMMENT 'The author; 32 zero bytes: no body row.',
   size       UInt32 COMMENT 'Bytes of the content.',
   d          String COMMENT 'The d tag of an addressable event.',
-  named      Array(FixedString(32)) COMMENT 'The keys in the p tags of a gift wrap.',
   restricted UInt8 COMMENT '1: a relay serves the kind only to a party.',
   superseded UInt8 COMMENT '1: a version that is not the current one.',
   deleted    UInt8 COMMENT '1: its author asked to delete it, or it is a request to vanish.',
@@ -1270,7 +1276,7 @@ WHERE class != 'out'
 CREATE TABLE IF NOT EXISTS author_counts (
   pubkey         FixedString(32) COMMENT 'The key.',
   ins            UInt16 COMMENT 'Insert day.',
-  first_ca       UInt64 COMMENT 'Smallest created_at of the new events of the key, those of one_time_kinds left out; 18446744073709551615: none.',
+  first_ca       UInt64 COMMENT 'Smallest created_at of the new events of the key, those of one_time_kinds and of the restricted kinds left out; 18446744073709551615: none.',
   posts          UInt64 COMMENT 'New kind 1 events of the key that are no reply.',
   replies        UInt64 COMMENT 'New kind 1 events of the key that are a reply.',
   reactions_recd UInt64 COMMENT 'New kind 7 events of other authors whose last p tag is the key.',
@@ -1613,6 +1619,26 @@ ALTER USER reader_public SETTINGS PROFILE 'bb_public';
 GRANT SELECT ON bigbrotr.* TO reader_public;
 GRANT SELECT ON bb.* TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
+
+-- The events of the restricted kinds are not for a reader without a token (docs/spec/security.md#public-mode). The engine
+-- adds the condition to each read of this user, also through a view, so no route can forget it. A user with no policy
+-- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A table
+-- with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
+CREATE ROW POLICY OR REPLACE restricted ON
+    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.samples,
+    bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions, bigbrotr.list_span, bigbrotr.day_bodies,
+    bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new, bigbrotr.day_tags, bigbrotr.month_bodies,
+    bigbrotr.month_events, bigbrotr.absence_pairs, bigbrotr.author_month_work, bigbrotr.selective_absence_author,
+    bigbrotr.prune_keys
+  USING kind NOT IN ({restricted_kinds}) TO reader_public;
+-- The tables whose key starts with a person: the hidden rows are a partition, so that the rows of a read do not tell how
+-- many this person has (docs/spec/api.md#restricted-cost).
+CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay
+  USING restricted = 0 TO reader_public;
+-- Ids and authors of every kind with no column that tells the kind. No answer to a visitor reads them.
+CREATE ROW POLICY OR REPLACE closed ON
+    bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_kept
+  USING 0 TO reader_public;
 
 -- Scan views. Each merges with FINAL per partition, so its memory is bounded by the largest month
 -- (docs/spec/data.md#exact-counts). A filter on a hex column reads every row the view covers: give a kind and a
@@ -2434,8 +2460,9 @@ SELECT t.facet AS facet, t.month AS month, t.kind AS kind, nullIf(t.value, '') A
        if(t.facet = 'size', bitXor(t.high, bitShiftRight(t.high, 1)), NULL) AS received_bytes_min,
        if(t.facet = 'size', t.high, NULL) AS received_bytes_max,
        if(t.value = '', NULL, t.n) AS events, t.n AS uses, toDate(nullIf(done, 0)) AS as_of
-FROM (SELECT facet, month, kind, value, sum(events) AS n,
-             bitShiftRight(18446744073709551615, toUInt8(64 - least(toUInt8OrZero(value), 64))) AS high
+FROM (SELECT facet, month, kind, value, sum(events) AS n, least(toUInt8OrZero(value), 64) AS bits,
+             -- 0 apart: a shift by 64 gives 0, but every bit in some rows once the engine has compiled the expression
+             if(bits = 0, 0, bitShiftRight(18446744073709551615, toUInt8(64 - bits))) AS high
       FROM bigbrotr.facet_month FINAL WHERE ins <= done
       GROUP BY facet, month, kind, value) AS t
 COMMENT 'The events of each month of created_at and kind by a property of the event itself. Compare a facet of tags with the events at the levels lean and full, and one of content with those at full: the rows of the facet level.';
@@ -2524,25 +2551,26 @@ GROUP BY t.class, t.month, t.key
 COMMENT 'What the authors of each ended month did before and after it. An author whose relays were not covered in a month reads as left: compare a month with bb.coverage_month.';
 
 CREATE OR REPLACE VIEW bb.author_dist (
-  metric       String           COMMENT 'What is measured of an author: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in no other row.',
+  metric       String           COMMENT 'What is measured. Of the authors: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on; list_age, whole years since the current follow list. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in none of these rows. Of the keys in bb.follows: followers; follows, 0 also for a key with no list in the record. mutual: the follows with (1) and without (0) the follow back. muted_by: of the keys in bb.mutes, the lists that name the key. reports_recd: of the keys in bb.author_counts, the reports of others that name the key.',
   value_min    Nullable(UInt64) COMMENT 'The row counts the authors whose metric has this value or more; NULL for first_ins and one_time_keys.',
   value_max    Nullable(UInt64) COMMENT 'And this value or less; NULL: no upper bound, and for first_ins and one_time_keys.',
   insert_month Nullable(Date)   COMMENT 'Metric first_ins: the month of the insert day, as its first day; else NULL.',
-  authors      UInt64           COMMENT 'Authors; keys in the row one_time_keys.',
+  authors      UInt64           COMMENT 'Authors; keys in the rows of one_time_keys, followers, follows, muted_by and reports_recd; follows in those of mutual.',
   as_of        Nullable(Date)   COMMENT 'The insert day of the run that counted the table, UTC.'
 ) AS
+WITH ['events', 'lifetime', 'followers', 'follows', 'muted_by', 'reports_recd'] AS by_bits     -- b: the bits of the number
 SELECT toString(t.metric) AS metric,
        multiIf(t.metric IN ('first_ins', 'one_time_keys'), NULL,
-               t.metric IN ('events', 'lifetime'), bitXor(t.high, bitShiftRight(t.high, 1)), toUInt64(t.b)) AS value_min,
-       multiIf(t.metric IN ('first_ins', 'one_time_keys'), NULL, t.metric IN ('events', 'lifetime'), t.high,
-               t.b = if(t.metric = 'kinds', 50, 100), NULL, toUInt64(t.b)) AS value_max,
+               has(by_bits, t.metric), bitXor(t.high, bitShiftRight(t.high, 1)), toUInt64(t.b)) AS value_min,
+       multiIf(t.metric IN ('first_ins', 'one_time_keys'), NULL, has(by_bits, t.metric), t.high,
+               (t.metric, t.b) IN (('kinds', 50), ('seen_on_relays', 100)), NULL, toUInt64(t.b)) AS value_max,
        if(t.metric = 'first_ins', toDateOrNull(toString(t.b * 100 + 1)), NULL) AS insert_month,
        t.n AS authors, toDate(t.run) AS as_of
 FROM (SELECT metric, b, sum(authors) AS n, max(as_of) AS run,
-             bitShiftRight(18446744073709551615, toUInt8(64 - least(b, 64))) AS high
+             if(b = 0, 0, bitShiftRight(18446744073709551615, toUInt8(64 - least(b, 64)))) AS high   -- as in bb.facet_month
       FROM bigbrotr.author_dist
       GROUP BY metric, b) AS t
-COMMENT 'How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays. The authors in all are the sum of one of the first four. A removed month leaves it at the next run.';
+COMMENT 'How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays, and the keys of the current lists over their follows, mutes and reports. The authors in all are the sum of one of the first four, the keys of the follow graph that of followers, and the follows that of mutual. A metric with no row: the record has nothing to count, as when the kind (3 follows, 10000 mutes, 1984 reports) is not stored, or for all but list_age stored at meta. A removed month leaves it at the next run.';
 
 CREATE OR REPLACE VIEW bb.holder_month (
   month            Date              COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
@@ -2968,7 +2996,7 @@ CREATE OR REPLACE VIEW bb.deletion_compliance (
   still_served    UInt64         COMMENT 'Targets that it served to a spot check after the request.',
   still_announced UInt64         COMMENT 'Targets that an audit after the request found in its NIP-77 set.',
   removed         UInt64         COMMENT 'Targets that it no longer has.',
-  unknown         UInt64         COMMENT 'The rest of told: no check and no audit after the request says what the relay did. Every target of a restricted kind is here.',
+  unknown         UInt64         COMMENT 'The rest of told: no check and no audit after the request says what the relay did.',
   as_of           Nullable(Date) COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
@@ -2979,7 +3007,7 @@ FROM bigbrotr.deletion_compliance AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.deletion_compliance GROUP BY month)
 GROUP BY t.month, r.url, t.kind
-COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here.';
+COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.';
 
 CREATE OR REPLACE VIEW bb.no_holder_left (
   month       Date           COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020.',
@@ -3080,7 +3108,7 @@ CREATE OR REPLACE VIEW bb.author_counts (
   reactions_recd   UInt64           COMMENT 'Kind 7 events of other authors whose last p tag is the key.',
   reports_recd     UInt64           COMMENT 'Kind 1984 events of other authors that name the key.',
   reports_sent     UInt64           COMMENT 'Kind 1984 events of the key.',
-  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored.',
+  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, those of kind 445 and of the restricted kinds left out; NULL when none is stored.',
   as_of            Nullable(Date)   COMMENT 'The last insert day in the counts, UTC.'
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'author_counts') AS done
@@ -3132,7 +3160,7 @@ CREATE OR REPLACE VIEW bb.rank (
   reactions_recd   UInt64           COMMENT 'Kind 7 events of other authors whose last p tag is the key.',
   reports_recd     UInt64           COMMENT 'Kind 1984 events of other authors that name the key.',
   reports_sent     UInt64           COMMENT 'Kind 1984 events of the key.',
-  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored.',
+  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, those of the restricted kinds and of the kinds that one-time keys sign left out; NULL when no other is stored.',
   run              UInt32           COMMENT 'The run, and with the columns after it what bb.rank_runs says of it.',
   as_of            Nullable(Date)   COMMENT 'The cut of the graph and of the counts: the last insert day in them, UTC.',
   started          DateTime64(3)    COMMENT 'Start of the computation, UTC milliseconds.',
@@ -3660,7 +3688,7 @@ WHERE if(w.hit = 0, f.t_to = 18446744073709551615,
 -- a range of the key of `events`: whether it is a version that is not the current one, whether its author asked to delete
 -- it, the canonical relays that its author vanished from at or after it (0: every relay), and when it expires (0: never).
 -- unplaced: `current` has neither this version nor a newer one, so it is superseded when it arrived more than a day before
--- its created_at, which its sightings say. d: the d tag of an addressable event. named: the keys that a gift wrap is for.
+-- its created_at, which its sightings say. d: the d tag of an addressable event.
 -- {gone} = 1: only the events with a `gone` row whose `at` is in [since, until). {source}: the bodies, `events` or the copy
 -- of a month that is read in the order of its slices, month_bodies, as a pattern of `merge`. The flags
 -- `hit` say that a joined row is there, so the result is the same with join_use_nulls on and off. event_presence says
@@ -3676,9 +3704,6 @@ WITH
            min(e.ins) AS ins, (e.created_at, bitNot(e.id)) AS version,
            argMax(if(e.kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', e.tags)[2], ''), e.ver) AS d,
            argMax(toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]), e.ver) AS expires,
-           argMax(if(e.kind = 1059, arrayDistinct(arrayMap(t -> toFixedString(unhex(t[2]), 32),
-                                                           arrayFilter(t -> t[1] = 'p' AND match(t[2], '^[0-9a-f]{64}$'), e.tags))),
-                     []), e.ver) AS named,
            kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS repl,
            concat(toString(kind), ':', lower(hex(pubkey)), ':', d) AS coord
     FROM merge(currentDatabase(), {source:String}) AS e
@@ -3706,7 +3731,7 @@ WITH
           WHERE s.scope != '' AND has(splitByChar(' ', s.scope), r.url))
     GROUP BY author)
 SELECT ev.created_at AS created_at, ev.id AS id, ev.kind AS kind, ev.pubkey AS pubkey, ev.content_len AS content_len,
-       ev.expires AS expires, ev.d AS d, ev.named AS named,
+       ev.expires AS expires, ev.d AS d,
        ev.repl AND NOT ifNull(newest.hit = 1 AND newest.w >= ev.version, 0) AS unplaced,
        -- `current` also lacks a version that no day pass has read yet, so one that never wins is found by its arrival,
        -- which is the end of its insert day at the latest
@@ -4159,7 +4184,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'ms: some thousand rows',
    'SELECT month, key, authors FROM bb.author_cohort WHERE class = ''flow'' ORDER BY month DESC, key LIMIT 48'),
   ('bb.author_dist', 'statistics', NULL,
-   'How many authors are there in all, and how many events, kinds and relays does each have?',
+   'How many authors are there in all, and how many events, kinds, relays, followers and follows does each have?',
    'ms: some hundred rows',
    'SELECT value_min, value_max, authors FROM bb.author_dist WHERE metric = ''events'' ORDER BY value_min'),
   ('bb.holder_month', 'statistics', NULL,

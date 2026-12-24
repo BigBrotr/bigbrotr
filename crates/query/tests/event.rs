@@ -9,15 +9,15 @@ use bigbrotr_core::doc::{EventDoc, EventRequest, GroupBy, Marks, MissingWord, Re
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
-use bigbrotr_query::{Newest, Query, in_a_slot};
+use bigbrotr_query::{Newest, Query, ReadError, in_a_slot};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use std::time::SystemTime;
 
 use common::{
-    A1, ALL, ANSWER, INS, T0, acknowledge, bodies, budget, database, done, filter, query,
-    query_storing, rebuild, run,
+    A1, ALL, ANSWER, INS, T0, acknowledge, anonymous, bodies, budget, database, done, filter,
+    query, query_storing, rebuild, run,
 };
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -657,8 +657,9 @@ async fn one_slot_has_one_statement() {
 // has closed a day, and after it closed one that does not have the request; the document names the request, and says up to
 // when no request found is none. One of another author changes nothing, also where the two public keys begin alike, nor
 // one whose address begins as that of the event or names another kind, author or `d`. The view of one event in SQL says
-// the same; where it finds none it is null before the first closed day. An author of 60,000 requests costs the rows of
-// one. Source of truth: docs/spec/data.md#current-state, the requests written here, and `system.query_log`.
+// the same; where it finds none it is null before the first closed day. A visitor gets the same document of each, and of
+// a private message whose deletion was asked the answer of an id that nothing has. An author of 60,000 requests costs
+// the rows of one. Source of truth: docs/spec/data.md#current-state, the requests written here, and `system.query_log`.
 #[tokio::test]
 async fn deletion_of_today() {
     let db = database().await;
@@ -672,6 +673,8 @@ async fn deletion_of_today() {
         (4, 30_023, A1, AT, d("ab")),
         (5, 0, A1, AT, "[]".to_owned()),
         (6, 1, A2, AT, "[]".to_owned()),
+        (7, 4, A1, AT, of("p", A2)),
+        (19, 5, A1, AT + 98, of("e", &id(7))),
         // the requests: of the author, of another one, of one whose key begins as that of the author
         (10, 5, A1, AT + 98, of("e", &id(1))),
         (11, 5, A2, AT + 98, of("e", &id(2))),
@@ -684,7 +687,7 @@ async fn deletion_of_today() {
         (18, 62, A1, AT - 1, of("relay", "ALL_RELAYS")),
     ];
     events(&db, &rows).await;
-    let q = query(&db).await;
+    let (q, visitor) = (query(&db).await, anonymous(&db).await);
     let target = Target::of(db.clickhouse()).await.unwrap();
     assert_eq!(get(&q, 1).await.marks_as_of_ms, None);
     let w = T0 * 1_000 + 7;
@@ -703,6 +706,7 @@ async fn deletion_of_today() {
             (6, None, Some((17, AT))),
         ] {
             let doc = get(&q, n).await;
+            assert_eq!(get(&visitor, n).await, doc, "{n}");
             let of = |request: Option<EventRequest>| request.map(|r| (r.id, r.created_at));
             let want = |request: Option<(u8, u64)>| request.map(|(n, at)| (id(n), at));
             let marks = [doc.marks.deletion_requested, doc.marks.vanish_requested];
@@ -734,6 +738,11 @@ async fn deletion_of_today() {
                 "{n}"
             );
         }
+    }
+    assert!(get(&q, 7).await.deletion_request.is_some());
+    for hidden_or_none in [7, 99] {
+        let refused = visitor.event(&input(hidden_or_none), None, ANSWER).await;
+        assert!(matches!(refused, Err(ReadError::NotShown)), "{refused:?}");
     }
     let asked = get(&q, 1).await.asked();
     let said = format!(
@@ -843,10 +852,10 @@ mod lookup {
         )
         .await;
         requests(&db).await;
-        let q = query(&db).await;
+        let (q, visitor) = (query(&db).await, anonymous(&db).await);
         let check = async |n: u8, deletion: Option<EventRequest>, vanish: Option<EventRequest>| {
             let scan = q.event_scan(&EventId(bytes(&id(n))), AT).await.unwrap();
-            for doc in [get(&q, n).await, scan] {
+            for doc in [get(&q, n).await, get(&visitor, n).await, scan] {
                 let marks = (doc.marks.deletion_requested, doc.marks.vanish_requested);
                 assert_eq!(
                     marks,

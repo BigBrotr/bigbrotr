@@ -58,7 +58,7 @@ pub async fn author_volume(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<AuthorVolumeDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
         ask.range.check()?;
         let groups = Groups::read(&ask.groups)?;
         if groups.by != By::Kind && !groups.kinds.is_empty() {

@@ -284,8 +284,8 @@ pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u
     if store {
         return Failure::unbuilt("relay check --store").print(out);
     }
-    let identity = match crate::config::identity(&global.config) {
-        Ok(identity) => identity,
+    let identity = match crate::config::alone(&global.config) {
+        Ok(config) => config.identity,
         Err(errors) => {
             return crate::file_error(global, &errors, "no relay is tested").print(out);
         }

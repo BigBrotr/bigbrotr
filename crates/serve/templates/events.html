@@ -25,9 +25,11 @@
   {%- if let Some(later) = later %}
   <p class="say">{{ fmt::said(later.words().as_str()) }} dated later than {{ later.end }}, and a date in the future is wrong or on purpose: <a href="{{ later.href }}">{{ later.link() }}</a>.</p>
   {%- endif %}
-  {%- if !not_found.is_empty() %}
-  <p class="say">Not stored here: {% for text in self.not_found_shown() %}{% if !loop.first %}, {% endif %}<span class="id">{{ text }}</span>{% endfor %}{% if self.not_found_left() > 0 %} and {{ fmt::number(self.not_found_left()) }} more{% endif %}.</p>
+  {%- for (words, shown, left) in self.names() %}
+  {%- if !shown.is_empty() %}
+  <p class="say">{{ words }}: {% for text in shown %}{% if !loop.first %}, {% endif %}<span class="id">{{ text }}</span>{% endfor %}{% if left > 0 %} and {{ fmt::number(left) }} more{% endif %}.</p>
   {%- endif %}
+  {%- endfor %}
   {%- if *rows == 0 %}
   <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page. The list goes on.{% else if is_first && !is_filtered %}No {% if later.is_some() %}other {% endif %}event is stored here.{% else %}No stored event{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
   {%- else %}
@@ -35,6 +37,9 @@
   {%- endif %}
   {%- if let Some(read_to) = self.read_to() %}
   <p class="cap">This page ends here, at the most that one request may read: every event of the filter that was created after {{ read_to }} is on this page or on one before it.</p>
+  {%- endif %}
+  {%- if !list.restricted_kinds.is_empty() %}
+  <p class="cap">The kinds {{ self.left_out() }} (private messages and the data of applications) are left out, stored or not: this installation shows them only with a token.</p>
   {%- endif %}
   <div class="pager"><span>{% if is_at_end %}the end of the data at {{ self.at() }}{% else %}{{ fmt::number(rows) }} on this page{% if next.is_none() %}&nbsp;· the end of the list{% endif %}{% endif %}</span><span class="pager-r"><span class="sizes">{% for (n, href) in sizes %}{% if !loop.first %}&nbsp;· {% endif %}<a href="{{ href }}"><span class="d">{{ n }}</span></a>{% endfor %} rows</span>
   {%- if !is_first %}<a class="btn" href="{{ first }}">First page</a>{% endif %}

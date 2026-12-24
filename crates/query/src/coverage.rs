@@ -183,7 +183,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<CoverageDoc, ReadError> {
-        costed(budget, async {
+        costed(self, budget, async {
             f.check(by)?;
             let (limit, rest, fields) = (rows(limit)?, Rest::of(budget), f.fields(by));
             let as_of_ms = self.as_of().await?;

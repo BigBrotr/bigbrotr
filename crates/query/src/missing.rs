@@ -74,6 +74,11 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
         (MissingWord::OverBudget, _) => {
             ("it does not fit the budget of one request".to_owned(), None)
         }
+        (MissingWord::RestrictedKind, _) => (
+            "events of these kinds (private messages and the data of applications) are shown only with a token"
+                .to_owned(),
+            None,
+        ),
     };
     Reason { text, fix }
 }

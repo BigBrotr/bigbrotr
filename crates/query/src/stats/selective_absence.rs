@@ -119,7 +119,7 @@ pub async fn selective_absence(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<SelectiveAbsenceDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
         ask.range.check()?;
         let kinds = unrestricted(&ask.kinds)?;
         for (name, share) in [

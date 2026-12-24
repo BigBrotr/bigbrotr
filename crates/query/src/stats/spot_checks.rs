@@ -86,7 +86,7 @@ pub async fn spot_checks(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<SpotChecksDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
         ask.range.check()?;
         let mut filter = Filter::default();
         filter.range(&ask.range);

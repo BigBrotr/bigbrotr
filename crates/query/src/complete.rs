@@ -46,6 +46,7 @@ impl Query {
 
     /// `behind` in what is left of the time of a request.
     pub(crate) async fn behind_in(&self, f: &Filter, rest: Rest) -> Result<Behind, ReadError> {
+        let f = &self.open_part(f);
         match rest.within(self.covered(f, rest)).await {
             Ok(coverage) => Ok(Behind(coverage)),
             Err(e) if e.limit().is_some() => Ok(Behind(Err(Some(MissingWord::OverBudget)))),

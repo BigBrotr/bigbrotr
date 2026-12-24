@@ -48,6 +48,7 @@
     }
   ],
   "skipped_kinds": [],
+  "restricted_kinds": [],
   "missing": {},
   "marks_to": "2026-12-09",
   "until": 1796813837,

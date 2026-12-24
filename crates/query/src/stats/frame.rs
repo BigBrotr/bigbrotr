@@ -63,6 +63,15 @@ impl<'q> Reads<'q> {
         }
     }
 
+    /// The same reads over every stored event, also of the kinds that a reader without a token does not get: only for a
+    /// number over all events, which names nobody.
+    pub(super) fn whole(self) -> Reads<'q> {
+        Reads {
+            q: self.q.whole(),
+            ..self
+        }
+    }
+
     /// The same reads, of an answer in which a client changes `fix` when it does not fit the budget.
     pub(super) fn with_fix(self, fix: &'static [&'static str]) -> Reads<'q> {
         Reads { fix, ..self }

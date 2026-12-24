@@ -72,7 +72,7 @@ pub async fn replication(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<ReplicationDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
         ask.range.check()?;
         let kinds = kinds(&ask.kinds)?;
         let mut filter = Filter::default();

@@ -1205,7 +1205,7 @@ async fn old_parts(db: &TempDb, p: i32) -> (u64, u64) {
         .unwrap()
 }
 
-// Property (#2136): with two partitions to rewrite, the `OPTIMIZE` of the second starts only after the engine removed
+// Property: with two partitions to rewrite, the `OPTIMIZE` of the second starts only after the engine removed
 // the last part that the rewrite of the first replaced, so the old parts of one rewrite and the new part of the next
 // are never on disk together: when the wait is over, no old part is on disk and the second partition is as it was. The
 // hard moment is the removal itself, so the run that waits starts in it: the run before it ends as by a kill after the
@@ -1264,15 +1264,15 @@ async fn waits_for_replaced_parts() {
     );
 }
 
-// Property (#2136, restricted: a read holds the old parts): a read that started before the run holds the parts that
-// the first rewrite replaces. With a wait of 0 the run finds them at its first read and ends there with
-// `replaced_left` (that partition and the bytes of its old parts); the second partition waits and is not rewritten,
-// and the part snapshot is still written. A checkpoint whose end is as old as the wait is not waited for: the next run,
-// with the read still on, rewrites the second partition at once and ends on its own replaced parts. No verdict comes
-// from a clock: a wait of 0 is over at the first read. Source of truth: docs/spec/data.md#replaced-parts (at the
-// limit the run ends and its partitions wait), the Design of #2136 (a run first waits for the partition of the
-// checkpoint when its end is less than the wait old), the bytes of the active parts in `system.parts` before the runs,
-// `system.parts` of the second partition.
+// Property (restricted: a read holds the old parts): a read that started before the run holds the parts that the first
+// rewrite replaces. With a wait of 0 the run finds them at its first read and ends there with `replaced_left` (that
+// partition and the bytes of its old parts); the second partition waits and is not rewritten, and the part snapshot is
+// still written. A checkpoint whose end is as old as the wait is not waited for: the next run, with the read still on,
+// rewrites the second partition at once and ends on its own replaced parts. No verdict comes from a clock: a wait of 0
+// is over at the first read. Source of truth: docs/spec/data.md#replaced-parts (at the limit the run ends and its
+// partitions wait; a later run waits for the partition of the checkpoint the same way, so not past that limit after the
+// end of its rewrite), the bytes of the active parts in `system.parts` before the runs, `system.parts` of the second
+// partition.
 #[tokio::test]
 async fn replaced_wait_limit() {
     let db = setup().await;
@@ -1322,14 +1322,14 @@ async fn replaced_wait_limit() {
     assert!(second.waiting.is_empty());
 }
 
-// Property (#2136, race: a pause during the wait): a `governor` row with `bulk = pause` written while the run waits
-// for the replaced parts of its first rewrite ends the run with `stopped`, the second partition waiting and not
-// rewritten, and the job lock free: a second run is not busy. The next run with the go-ahead first waits for the old
-// parts of the partition of the checkpoint: when its wait finds them, the second partition is not rewritten yet; the
-// test then ends the read, and the run rewrites the second partition. A read holds the old parts, so each wait finds
-// them. Source of truth: docs/spec/data.md#replaced-parts (a pause in the wait stops the run; a run after a kill first
-// waits for the partition of the checkpoint) and the Design of #2136 (a run first waits for it), the governor rows
-// written here, the job lock of docs/spec/data.md#postgresql, `system.parts`.
+// Property (race: a pause during the wait): a `governor` row with `bulk = pause` written while the run waits for the
+// replaced parts of its first rewrite ends the run with `stopped`, the second partition waiting and not rewritten, and
+// the job lock free: a second run is not busy. The next run with the go-ahead first waits for the old parts of the
+// partition of the checkpoint: when its wait finds them, the second partition is not rewritten yet; the test then ends
+// the read, and the run rewrites the second partition. A read holds the old parts, so each wait finds them. Source of
+// truth: docs/spec/data.md#replaced-parts (a pause in the wait stops the run; a run after a kill first waits for the
+// partition of the checkpoint), the governor rows written here, the job lock of docs/spec/data.md#postgresql,
+// `system.parts`.
 #[tokio::test]
 async fn pause_in_replaced_wait() {
     let db = setup().await;
@@ -1382,15 +1382,14 @@ async fn pause_in_replaced_wait() {
     assert_eq!(report.replaced_left, None);
 }
 
-// Property (#2136, hostile: a merge in the partition during the wait): parts of the rewritten partition that a later
-// merge replaces do not count, even when a read keeps them on disk: the run waits only for the parts that its own
-// rewrite replaced and ends with no `replaced_left`, while the 3 later parts are on disk all along: the read that holds
-// them still runs when the test counts them and kills it. With a wait of 0 a counted part ends the run at the first
-// read, so the verdict is the filter, not a clock. The later merge is an
-// `OPTIMIZE` of the test, once the parts that the rewrite replaced are gone and the clock of the engine is past the
-// end of the rewrite, while a read holds the parts that it replaces. Source of truth: docs/spec/data.md#replaced-parts
-// (`remove_time` at or before the end of the rewrite), the names of the parts listed before the run, `system.parts`
-// after the run.
+// Property (hostile: a merge in the partition during the wait): parts of the rewritten partition that a later merge
+// replaces do not count, even when a read keeps them on disk: the run waits only for the parts that its own rewrite
+// replaced and ends with no `replaced_left`, while the 3 later parts are on disk all along: the read that holds them
+// still runs when the test counts them and kills it. With a wait of 0 a counted part ends the run at the first read, so
+// the verdict is the filter, not a clock. The later merge is an `OPTIMIZE` of the test, once the parts that the rewrite
+// replaced are gone and the clock of the engine is past the end of the rewrite, while a read holds the parts that it
+// replaces. Source of truth: docs/spec/data.md#replaced-parts (`remove_time` at or before the end of the rewrite), the
+// names of the parts listed before the run, `system.parts` after the run.
 #[tokio::test]
 async fn later_merge_not_waited() {
     let db = setup().await;

@@ -441,6 +441,8 @@ pub enum MissingWord {
     NotKeptPerInsertDay,
     /// The count does not fit the budget of the request.
     OverBudget,
+    /// Every kind of the filter is one that a public installation shows only with a token.
+    RestrictedKind,
 }
 
 impl MissingWord {
@@ -454,6 +456,7 @@ impl MissingWord {
             MissingWord::NotYet => "not yet: after the next closed day",
             MissingWord::NotKeptPerInsertDay => "not kept per insert day",
             MissingWord::OverBudget => "over budget",
+            MissingWord::RestrictedKind => "restricted kind",
         }
     }
 }

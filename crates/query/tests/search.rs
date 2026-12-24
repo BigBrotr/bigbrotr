@@ -6,10 +6,11 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::{CountBasis, EventsDoc, GroupBy, ProblemDoc};
+use bigbrotr_core::doc::{CountBasis, EventBody, EventsDoc, GroupBy, ProblemDoc};
 use bigbrotr_core::{Kind, KindRuns};
+use bigbrotr_query::live::{Arrived, Watch};
 use bigbrotr_query::search::analyzer::v1;
-use bigbrotr_query::{Budget, Filter, Newest, Query, ReadError};
+use bigbrotr_query::{Budget, Filter, Newest, Party, Query, ReadError};
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
@@ -264,6 +265,26 @@ fn numbers(page: &EventsDoc) -> Vec<u64> {
     items.iter().map(|i| i.event.created_at - T0).collect()
 }
 
+/// The events of `db` as a live tail takes them, all under one epoch.
+async fn arrived(db: &TempDb, q: &Query) -> Vec<Arrived> {
+    let start = q.arrivals_end().await.unwrap();
+    common::arrive(db, "1795000000000", "1").await;
+    let page = q.arrived(start, 1 << 20, ANSWER).await.unwrap();
+    assert_eq!(page.at, q.arrivals_end().await.unwrap());
+    page.events
+}
+
+/// The numbers of the events of `tail` that a live search of `text` takes, newest first.
+fn taken(tail: &[Arrived], text: &str) -> Vec<u64> {
+    let watch = Watch::new(filter(&searches(text)), Party::default()).unwrap();
+    let numbers = tail.iter().filter(|e| watch.takes(e)).map(|e| {
+        let event: EventBody = serde_json::from_str(&e.json).unwrap();
+        event.created_at - T0
+    });
+    let numbers: BTreeSet<u64> = numbers.collect();
+    numbers.into_iter().rev().collect()
+}
+
 fn refusal<T: std::fmt::Debug>(answer: Result<T, ReadError>) -> ProblemDoc {
     answer.unwrap_err().problem()
 }
@@ -280,7 +301,7 @@ async fn statements(db: &TempDb, n: usize) -> Vec<String> {
 // a query with no token is refused. Source of truth: docs/spec/api.md#search, applied by hand to seven texts.
 #[tokio::test]
 async fn grammar() {
-    let (_db, q) = searching(&array(&[
+    let (db, q) = searching(&array(&[
         "Nostr relays are fast",
         "fast relays for Nostr",
         "e-mail me",
@@ -290,6 +311,7 @@ async fn grammar() {
         "see https://nostr.example",
     ]))
     .await;
+    let tail = arrived(&db, &q).await;
     for (text, found) in [
         ("nostr relays", &[2, 1][..]),
         ("nostr relays nostr", &[2, 1]),
@@ -311,6 +333,7 @@ async fn grammar() {
         assert_eq!((page.page.next, page.read_to), (None, None));
         let counted = q.count(&f, None, ANSWER).await.unwrap();
         assert_eq!(counted.count, Some(count(found)), "{text}");
+        assert_eq!(taken(&tail, text), found, "{text}");
     }
     for text in ["", "  ", "\"\"", "!!! —", "language:en"] {
         let refused = refusal(
@@ -327,7 +350,7 @@ async fn grammar() {
 // and an emoji with a skin tone or a variation selector by the emoji alone. Source of truth: docs/spec/api.md#search.
 #[tokio::test]
 async fn cjk_phrase() {
-    let (_db, q) = searching(&array(&[
+    let (db, q) = searching(&array(&[
         "我爱比特币",
         "比特 币",
         "比特，币",
@@ -336,6 +359,7 @@ async fn cjk_phrase() {
         "👍",
     ]))
     .await;
+    let tail = arrived(&db, &q).await;
     for (text, found) in [
         ("比特币", &[1][..]),
         ("爱比", &[1]),
@@ -349,6 +373,7 @@ async fn cjk_phrase() {
         let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(numbers(&page), found, "{text}");
         assert_eq!(page.matching_at_most, Some(count(found)), "{text}");
+        assert_eq!(taken(&tail, text), found, "{text}");
     }
 }
 
@@ -901,13 +926,15 @@ async fn search_with_fields() {
     ];
     for (fields, found) in cases {
         let f = filter(&format!(r#"{{"search": "nostr", {fields}}}"#));
-        for q in [&q, &visitor] {
+        for (q, is_visitor) in [(&q, false), (&visitor, true)] {
             let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
             assert_eq!(numbers(&page), found, "{fields}");
             // no row of `events` says these fields
             let is_of_others = !f.ids.is_empty() || !f.coordinates.is_empty() || f.relay.is_some();
             let matching = if f.limit == 0 { 4 } else { count(&found) };
-            let matching = (!is_of_others).then_some(matching);
+            // a page of no event reads nothing, and the policy of a visitor reads the kind of each match
+            let is_left_out = is_of_others || is_visitor && f.limit == 0;
+            let matching = (!is_left_out).then_some(matching);
             assert_eq!(page.matching_at_most, matching, "{fields}");
             let absent = (!f.ids.is_empty()).then(|| vec![id9.clone()]);
             let absent = absent.or((!f.coordinates.is_empty()).then(Vec::new));

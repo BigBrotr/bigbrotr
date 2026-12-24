@@ -309,6 +309,9 @@ pub(crate) struct PublishPlan {
     pub(crate) key_mode: Option<String>,
     /// The npub that signs the events.
     pub(crate) key: String,
+    /// The access mode of the relay interface that serves them; `null`: `[serve] surfaces` has no `"relay"`.
+    pub(crate) served: Option<String>,
+    /// The relays that the census pushes to; `[]`: the relay interface alone serves them.
     pub(crate) relays: Vec<PublishRelay>,
     /// The tags of the smallest 30166 of a relay that answered every check.
     pub(crate) smallest_tags: usize,

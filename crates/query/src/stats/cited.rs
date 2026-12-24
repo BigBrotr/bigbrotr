@@ -57,7 +57,7 @@ pub async fn cited(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<CitedDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
     let word = ask.reference.word();
     let mut filter = Filter::default();
     filter.arg("--reference", word);

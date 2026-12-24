@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
+use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::rank::{Graph, NotConverged, Scores, Stop, power, scale};
 use bigbrotr_core::sign::{RANK_ALGORITHM, seeds_hash};
 use bigbrotr_core::{PubKey, unix_ms};
@@ -336,11 +337,13 @@ impl Run<'_> {
         let seeds: Vec<u8> = self.view.seeds.iter().flat_map(|key| key.0).collect();
         self.send(SEEDS, "(pubkey)", [seeds].into_iter()).await?;
 
-        const ROWS: &str = "rank_rows";
-        let rows: Vec<u64> = self.rows(ROWS, &[]).await?;
+        const ROWS: &str = "list_rows";
+        let rows: Vec<u64> = self.rows(ROWS, &[("kind", 3.into())]).await?;
         let parts = parts(rows.iter().sum(), self.k);
         let cut = [("cut", self.cut.into())];
-        self.fill(TARGETS, &parts, &cut).await?;
+        let restricted = RESTRICTED.map(|kind| kind.0).to_vec();
+        let of_targets = [("cut", self.cut.into()), ("restricted", restricted.into())];
+        self.fill(TARGETS, &parts, &of_targets).await?;
         self.fill(FOLLOWS, &parts, &cut).await?;
         self.fill(NODES, &parts, &cut).await?;
         const COUNTS: &str = "rank_counts";

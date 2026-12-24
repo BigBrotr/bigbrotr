@@ -39,7 +39,7 @@ pub async fn authors(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<AuthorsDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
     ask.range.check()?;
     let period = ask.period.unwrap_or(Period::Day);
     let word = match period {

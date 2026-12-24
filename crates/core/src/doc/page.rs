@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 /// What an answer cost, beside the path of its read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Cost {
-    /// The rows that ClickHouse read for it. An event whose copies no merge has joined yet is a row for each copy.
-    pub rows: u64,
+    /// The rows that ClickHouse read for it. An event whose copies no merge has joined yet is a row for each copy. Null for
+    /// a request without a token on a public installation: the rows are also those of the events that it does not get.
+    pub rows: Option<u64>,
     /// The time of the read, in milliseconds.
     pub ms: u64,
 }

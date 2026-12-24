@@ -54,18 +54,23 @@ impl Query {
         }
     }
 
-    /// The rows between two marks are of the kind of the one or of the other: each gets a half.
+    /// The rows between two marks are of the kind of the one or of the other: each gets a half. The engine refuses the
+    /// index to the user of a caller without a token, so the core of `reader` reads it, and the answer has no kind that
+    /// is hidden from the caller, as the count has none.
     async fn kinds_of_marks(&self, n: usize, budget: Budget) -> Result<KindsSoFar, ReadError> {
+        let hidden: Vec<String> = self.left_out(&[]).iter().map(u16::to_string).collect();
         let sql = format!(
             "SELECT k, toUInt64(sum(n) / 2) AS events FROM ( \
                SELECT rows_in_granule AS n, kind, leadInFrame(kind, 1, kind) OVER ( \
                  PARTITION BY part_name ORDER BY mark_number ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS next \
                FROM mergeTreeIndex('{}', 'events')) \
-             ARRAY JOIN [kind, next] AS k GROUP BY k HAVING events > 0 ORDER BY events DESC, k LIMIT {n}",
-            self.target.database
+             ARRAY JOIN [kind, next] AS k GROUP BY k \
+             HAVING events > 0 AND NOT has(CAST([{}], 'Array(UInt16)'), k) ORDER BY events DESC, k LIMIT {n}",
+            self.target.database,
+            hidden.join(", ")
         );
         let rest = Rest::of(budget);
-        let read = self.read::<(u16, u64)>(&sql, "largest kinds", rest);
+        let read = self.whole().read::<(u16, u64)>(&sql, "largest kinds", rest);
         let rows = rest.within(read).await;
         let rows =
             rows.map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))?;

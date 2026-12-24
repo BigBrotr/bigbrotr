@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bigbrotr_core::doc::thousands;
+use bigbrotr_core::time::Date;
 use bigbrotr_core::{Event, Kind};
 use secp256k1::Keypair;
 use serde_json::{Value, json};
@@ -24,8 +25,8 @@ use super::report::Measure;
 use super::row0::Completeness;
 use super::stack::{GOVERNOR, RELAY_STATUS, Shape, Stack};
 use super::{
-    Args, CORPUS_R, DURING, HARNESS, LIVE_BUDGET, NORMAL, RECORD, RELAYS, Relays, Run, civil,
-    float, idle, now_ms, sample, watch,
+    Args, CORPUS_R, DURING, HARNESS, LIVE_BUDGET, NORMAL, RECORD, RELAYS, Relays, Run, float, idle,
+    now_ms, sample, watch,
 };
 use crate::fixtures::{self, splitmix64};
 
@@ -329,22 +330,11 @@ pub fn gaps_not_req(ch: &Ch, record: &str, from_ms: u64, to_ms: u64) -> io::Resu
 
 /// The first second (UTC) of the month `k` months before the month of `now_s`, and the month as `YYYY-MM`.
 pub fn month_before(now_s: u64, k: u32) -> (u64, String) {
-    let (date, _) = civil(now_s * 1000);
-    let year: i64 = date[..4].parse().unwrap_or(1970);
-    let month: i64 = date[5..7].parse().unwrap_or(1);
-    let index = year * 12 + (month - 1) - i64::from(k);
-    let (y, m) = (index.div_euclid(12), index.rem_euclid(12) + 1);
-    // Days from 1970-01-01 to the first of the month (H. Hinnant's days_from_civil).
-    let yy = if m <= 2 { y - 1 } else { y };
-    let era = yy.div_euclid(400);
-    let yoe = yy - era * 400;
-    let doy = (153 * ((m + 9) % 12) + 2) / 5;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    (
-        u64::try_from(days * 86_400).unwrap_or(0),
-        format!("{y:04}-{m:02}"),
-    )
+    let today = Date::from_days(i64::try_from(now_s / 86_400).unwrap_or(0));
+    let first = today.month_start().months_ago(k);
+    let mut month = first.to_string();
+    month.truncate("YYYY-MM".len());
+    (u64::try_from(first.start_ms() / 1000).unwrap_or(0), month)
 }
 
 /// What row 7 gave on its stack.
@@ -1040,8 +1030,7 @@ mod tests {
     // the one before it and 15.5 s after the start of the guard); a tick of before the guard read after its start
     // does not count; with no tick read before the guard the count runs from its start, one too many when the
     // governor ticked unread 5 ms before it. Source of truth: the tick times written here, the 10 s tick with
-    // `MissedTickBehavior::Delay` of crates/store/src/governor.rs, the failing input of the finding on #669, and the
-    // three inputs of the reviews of #2145 with their counts by hand.
+    // `MissedTickBehavior::Delay` of crates/store/src/governor.rs, and the counts by hand.
     #[test]
     fn a_tick_that_no_reading_saw_counts() {
         let g = guards(3_000_000_000);
@@ -1049,7 +1038,7 @@ mod tests {
             let j = judge(rs, &g);
             (j.credit_zero_tick, j.credit_zero_ticks)
         };
-        // The finding on #669: the readings from 6 s to 24 s are missing; the governor wrote 4 s, 14 s and 24 s.
+        // The readings from 6 s to 24 s are missing; the governor wrote 4 s, 14 s and 24 s.
         let finding = [
             r(0, 6_000_000_000, 0, 0, 10, 1),
             r(1_000, 4_900_000_000, 500, 7, 10, 1),
@@ -1123,10 +1112,10 @@ mod tests {
                 })
                 .collect()
         };
-        // The inputs of the first two reviews of #2145: the guard starts at 1 s; the governor ticks at 0.5 s and at
-        // 10.5 s, that tick takes 20 s or 30 s, so the next fires at once, at `third`, with credit 0. It wrote 2
-        // ticks after the guard; the count by hand is 1 for the 10 s from 0.5 s, and for the gap from 10.5 s one for
-        // each whole 9.99 s: 2 for 20 s and 3 for 30 s. So 3 and 4, too high with every reading present.
+        // The guard starts at 1 s; the governor ticks at 0.5 s and at 10.5 s, that tick takes 20 s or 30 s, so the next
+        // fires at once, at `third`, with credit 0. It wrote 2 ticks after the guard; the count by hand is 1 for the 10
+        // s from 0.5 s, and for the gap from 10.5 s one for each whole 9.99 s: 2 for 20 s and 3 for 30 s. So 3 and 4,
+        // too high with every reading present.
         let stalled = |third: u64| every_second(1, &[500, 10_500, third]);
         assert_eq!(ticks(&stalled(30_500)), (Some(30_500), Some(3)));
         assert_eq!(ticks(&stalled(40_500)), (Some(40_500), Some(4)));
@@ -1135,10 +1124,9 @@ mod tests {
         assert_eq!(ticks(&stalled(30_480)), (Some(30_480), Some(3)));
         assert_eq!(ticks(&stalled(40_469)), (Some(40_469), Some(3)));
         assert_eq!(ticks(&stalled(40_470)), (Some(40_470), Some(4)));
-        // The input of the third review of #2145: the guard starts at 15 s, more than 9.989 s after the tick at
-        // 0.5 s, which takes 30 s, so the next tick is at 30.5 s. The governor wrote 1 tick after the guard; the
-        // count by hand runs from 9.989 s before the start of the guard, 5.011 s: 25.489 s hold 2 whole 9.99 s. So
-        // 2, not the 3 of the 30 s since the tick at 0.5 s.
+        // The guard starts at 15 s, more than 9.989 s after the tick at 0.5 s, which takes 30 s, so the next tick is at
+        // 30.5 s. The governor wrote 1 tick after the guard; the count by hand runs from 9.989 s before the start of
+        // the guard, 5.011 s: 25.489 s hold 2 whole 9.99 s. So 2, not the 3 of the 30 s since the tick at 0.5 s.
         let late_start = |guard_s: u64, tick: u64| every_second(guard_s, &[500, tick]);
         assert_eq!(ticks(&late_start(15, 30_500)), (Some(30_500), Some(2)));
         // The limit of that count: 2 from 19.98 s after 5.011 s.

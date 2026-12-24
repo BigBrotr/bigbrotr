@@ -536,6 +536,11 @@
           "description": "The count does not fit the budget of the request.",
           "type": "string",
           "const": "over_budget"
+        },
+        {
+          "description": "Every kind of the filter is one that a public installation shows only with a token.",
+          "type": "string",
+          "const": "restricted_kind"
         }
       ]
     },

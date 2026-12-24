@@ -48,7 +48,7 @@ pub async fn summary(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<StatsSummaryDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
         ask.range.check()?;
         let limit = rows(page.limit)?;
         let mut names = ask.names.clone();

@@ -2,6 +2,7 @@
 //! same.
 
 use bigbrotr_core::doc::GroupBy;
+use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{shell_word, visible_json};
@@ -19,12 +20,17 @@ const LAST: u64 = DAY - 1;
 
 impl Filter {
     /// `2026-11, kinds 1, 7, 3 authors`: its time, its kinds, and how many values each other field has; empty for the
-    /// whole record. A text of the filter is in the command alone.
+    /// whole record. A text of the filter is in the command alone, and that the restricted kinds are left out in the words
+    /// alone: no command asks so.
     pub(crate) fn words(&self) -> String {
         let mut words: Vec<String> = self.time().into_iter().collect();
         if (1..=NAMED).contains(&self.kinds.len()) {
             let kinds: Vec<String> = self.kinds.iter().map(u16::to_string).collect();
             words.push(format!("kinds {}", kinds.join(", ")));
+        }
+        if self.without_restricted {
+            let kinds = RESTRICTED.map(|kind| kind.0.to_string());
+            words.push(format!("kinds all but {}", kinds.join(", ")));
         }
         if let [author] = self.authors.as_slice() {
             words.push(format!("author {}", nip19::encode(&Input::Author(*author))));

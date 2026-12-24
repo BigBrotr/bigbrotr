@@ -269,6 +269,12 @@ pub(crate) async fn run<R: Resolve + Send + Sync + 'static>(
                     ..item(input, None, AddResult::Rejected)
                 });
             }
+            Ok(url) if net.is_own(&url) => {
+                items[i] = Some(AddItem {
+                    reason: Some("the archive relay of this installation, [serve] url".into()),
+                    ..item(input, Some(&url), AddResult::Rejected)
+                });
+            }
             Ok(url) if !seen.insert(url.as_str().to_owned()) => {
                 items[i] = Some(item(input, Some(&url), AddResult::Repeated));
             }

@@ -52,7 +52,7 @@ pub async fn arrival_spread(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<ArrivalSpreadDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
         ask.range.check()?;
         let kinds = kinds(&ask.kinds)?;
         let mut filter = Filter::default();

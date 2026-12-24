@@ -41,7 +41,7 @@ pub struct RelayAsk {
 
 /// The statistics of one relay.
 pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRelayDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
     ask.range.check()?;
     let r = Reads::new(q, budget);
     let relay = canonical(r, &ask.url).await?;

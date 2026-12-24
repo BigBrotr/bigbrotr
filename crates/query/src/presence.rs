@@ -187,10 +187,11 @@ impl Query {
         at_ms: Option<i64>,
         budget: Budget,
     ) -> Result<FoundEvent, ReadError> {
+        self.is_open(input)?;
         let rest = Rest::of(budget);
         let head = lookup::event_head(self.door(rest), input, at_ms, Wall.now_ms()).await;
-        let head =
-            head.map_err(|e| refused(e, sought(input), Some(budget), vec![USE_SQL.to_owned()]))?;
+        let refused = |e| refused(e, sought(input), Some(budget), vec![USE_SQL.to_owned()]);
+        let head = head.map_err(|e| self.of_id(refused(e)))?;
         Ok(FoundEvent { head, rest })
     }
 
@@ -198,7 +199,7 @@ impl Query {
     pub async fn event_seen(&self, found: &FoundEvent, limit: u16) -> Result<SeenEvent, ReadError> {
         let FoundEvent { head, rest } = found;
         let seen = lookup::event_seen(self.door(*rest), head, rows(limit)?).await;
-        let (parts, relays) = seen.map_err(|e| found.refused(e))?;
+        let (parts, relays) = seen.map_err(|e| self.of_id(found.refused(e)))?;
         Ok(SeenEvent {
             parts,
             relays: self.give(relays),
@@ -209,7 +210,7 @@ impl Query {
     pub async fn event_marked(&self, found: &FoundEvent) -> Result<EventDoc, ReadError> {
         let mut doc = found.head.doc().clone();
         let whole = Box::pin(self.complete(&mut doc, found.rest)).await;
-        whole.map_err(|e| found.refused(e))?;
+        whole.map_err(|e| self.of_id(found.refused(e)))?;
         Ok(doc)
     }
 
@@ -224,7 +225,15 @@ impl Query {
         budget: Budget,
     ) -> Result<EventDoc, ReadError> {
         let rest = Rest::of(budget);
-        let refused = |e| refused(e, sought(input), Some(budget), vec![USE_SQL.to_owned()]);
+        self.is_open(input)?;
+        let refused = |e| {
+            self.of_id(refused(
+                e,
+                sought(input),
+                Some(budget),
+                vec![USE_SQL.to_owned()],
+            ))
+        };
         let mut doc = lookup::event(self.door(rest), input, at_ms, Wall.now_ms())
             .await
             .map_err(refused)?
@@ -252,6 +261,9 @@ impl Query {
         coordinate: &Coordinate,
         rest: Rest,
     ) -> Result<EventId, ReadError> {
+        if self.hides(coordinate.kind) {
+            return Err(ReadError::RestrictedKind);
+        }
         let found = lookup::current(self.door(rest), coordinate).await;
         let fix = || vec![USE_SQL.to_owned()];
         found.map_err(|e| refused(e, Sought::Coordinate, Some(rest.budget), fix()))
@@ -329,7 +341,7 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<EventRelaysDoc, ReadError> {
-        costed(budget, async {
+        costed(self, budget, async {
             let limit = rows(limit)?;
             let (door, now_ms) = (self.door(Rest::of(budget)), Wall.now_ms());
             let read = lookup::event_relays(door, id, at, now_ms, filter, limit, after).await;
@@ -338,8 +350,9 @@ impl Query {
             {
                 return Err(ReadError::RelayWaits { url: url.clone() });
             }
+            let refused = |e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]);
             read.map(|doc| self.give(doc))
-                .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
+                .map_err(|e| self.of_id(refused(e)))
         })
         .await
     }

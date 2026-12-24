@@ -118,7 +118,7 @@ pub async fn overlap(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<OverlapDoc, ReadError> {
-    costed(budget, async {
+    costed(q, budget, async {
         ask.range.check()?;
         if !(0.0..=1.0).contains(&ask.group_containment) {
             return Err(bad("group_containment", "not a share from 0 to 1"));
@@ -335,7 +335,7 @@ pub(super) async fn pairs(
         let left = end.pairs.saturating_sub(found.len()).saturating_add(1);
         found.extend(match relay {
             Some(relay) if outside.contains(&month) => {
-                match direct(part, relay, month, after.1, left).await {
+                match direct(part.whole(), relay, month, after.1, left).await {
                     Err(ReadError::QueryTooBroad { .. }) => {
                         not_counted.push(month);
                         continue;
