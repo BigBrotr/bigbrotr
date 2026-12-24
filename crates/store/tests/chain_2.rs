@@ -538,6 +538,7 @@ mod chain {
         // No deadline passes: the close alone makes the epoch due, so one transaction runs.
         let w = db.writer().await.with_inputs(Inputs {
             clock: Arc::new(Gated {
+                lane: Lane::Live,
                 now: std::sync::atomic::AtomicI64::new(SEAL_MS),
                 released: tokio::sync::watch::Sender::new(0),
             }),
@@ -559,6 +560,7 @@ mod chain {
     /// The clock of `Ticking`, whose deadlines pass only when the test says: `release` lets the open epoch be due.
     /// `TICK_MS` is the length of an epoch, so a read after a release asks a deadline that it does not pass.
     struct Gated {
+        lane: Lane,
         now: std::sync::atomic::AtomicI64,
         released: tokio::sync::watch::Sender<i64>,
     }
@@ -568,7 +570,7 @@ mod chain {
         /// the length of an epoch after a read of the clock, at most the time now before this call and at least one tick later
         /// after it.
         fn release(&self) {
-            let epoch = i64::try_from(Lane::Live.epoch().as_millis()).unwrap();
+            let epoch = i64::try_from(self.lane.epoch().as_millis()).unwrap();
             self.released
                 .send_replace(self.now.load(std::sync::atomic::Ordering::SeqCst) + epoch);
         }
@@ -676,6 +678,7 @@ mod chain {
         let db = TempDb::without_fsync().await;
         let a = relays(&db, 1).await[0];
         let clock = Arc::new(Gated {
+            lane: Lane::Bulk,
             now: std::sync::atomic::AtomicI64::new(SEAL_MS),
             released: tokio::sync::watch::Sender::new(0),
         });
@@ -740,6 +743,7 @@ mod chain {
         .await
         .unwrap();
         let clock = Arc::new(Gated {
+            lane: Lane::Live,
             now: std::sync::atomic::AtomicI64::new(SEAL_MS),
             released: tokio::sync::watch::Sender::new(0),
         });
