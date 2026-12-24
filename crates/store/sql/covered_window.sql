@@ -11,8 +11,9 @@ WITH
     SELECT DISTINCT dictGetOrDefault('canon', 'canonical', toUInt64(address), address) AS r
     FROM (SELECT relay AS address FROM sessions WHERE started >= start
           UNION ALL
+          -- the projection `last_check` answers this: the rows of the census, the most of `checks`, are not read
           SELECT relay AS address FROM checks
-          WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at >= start)
+          WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay HAVING max(at) >= start)
     WHERE {relay:UInt32} = 0 OR r = {relay:UInt32}),
   windows AS (
     SELECT relay AS r, access, method, s.1 AS t_from, s.2 AS t_to, s.3 AS skipped, 0 AS found

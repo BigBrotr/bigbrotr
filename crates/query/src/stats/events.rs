@@ -97,9 +97,9 @@ pub async fn events(
         let mut missing = Missing::default();
         let disk = if period == Period::Month && !found.is_empty() {
             let read = on_disk(r, &groups, &found).await?;
-            let word = match read {
+            let word = match &read {
                 None => Some(MissingWord::OverBudget),
-                Some(_) if found.iter().all(|e| has_partition(e.start)) => None,
+                Some(read) if found.iter().all(|e| bytes_of(read, e).is_some()) => None,
                 Some(_) => Some(MissingWord::NotMeasured),
             };
             missing
@@ -114,12 +114,7 @@ pub async fn events(
             group: groups.group(e.group),
             events: e.events,
             received_bytes: e.bytes,
-            // a month of its own has no part before its first event is written, and none after a prune
-            disk_bytes: disk.as_ref().map(|read| {
-                let of = |read: &BTreeMap<_, _>| read.get(&(e.start, e.group)).copied();
-                let read = read.as_ref().filter(|_| has_partition(e.start))?;
-                Some(of(read).unwrap_or(0))
-            }),
+            disk_bytes: disk.as_ref().map(|read| bytes_of(read.as_ref()?, &e)),
         });
         missing.0.extend(coverage.missing("coverage"));
         Ok(StatsEventsDoc {
@@ -150,6 +145,19 @@ fn has_partition(start: u16) -> bool {
     (202_001..=203_912).contains(&month_of(start))
 }
 
+/// The bytes by month and group, `None` for the kinds that were not asked for.
+type OnDisk = BTreeMap<(u16, Option<u16>), u64>;
+
+/// The bytes of the events of `e`; `None`: no granule starts with one of its kinds, so what they take is not known, or
+/// its month has no partition of its own. A month without a part, before its first event is written or after a prune,
+/// takes nothing.
+fn bytes_of(read: &OnDisk, e: &PerGroup) -> Option<u64> {
+    let found = read.get(&(e.start, Some(e.group))).copied();
+    let is_empty = || read.keys().all(|(start, _)| *start != e.start);
+    let found = found.or_else(|| is_empty().then_some(0));
+    found.filter(|_| has_partition(e.start))
+}
+
 /// The compressed bytes that the events of each (month, group) of `found` take in `events`, whatever day they came.
 /// `None` when the read leaves the budget. The table is sorted by kind and has a partition for each month, so the
 /// places of the marks of a part say it: a granule, 1,024 rows, is of the kind that it starts with. No body is read.
@@ -157,7 +165,7 @@ async fn on_disk(
     r: Reads<'_>,
     groups: &Groups,
     found: &[PerGroup],
-) -> Result<Option<BTreeMap<(u16, u16), u64>>, ReadError> {
+) -> Result<Option<OnDisk>, ReadError> {
     let months: BTreeSet<u32> = found
         .iter()
         .filter(|e| has_partition(e.start))
@@ -172,7 +180,7 @@ async fn on_disk(
     // its first column does.
     let sql = format!(
         "SELECT toUInt16(toDate(concat(substring(part_name, 1, 4), '-', substring(part_name, 5, 2), '-01'))) AS start, \
-                {group} AS g, toUInt64(ifNull(sum(next - at), 0)) \
+                if(1{of}, toNullable({group}), NULL) AS g, toUInt64(ifNull(sum(next - at), 0)) \
          FROM (SELECT part_name, kind, at, leadInFrame(at, 1, at) OVER \
                  (PARTITION BY part_name ORDER BY mark_number ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS next \
                FROM (SELECT part_name, mark_number, kind, \
@@ -182,14 +190,14 @@ async fn on_disk(
                              arrayMap(m -> ifNull(m.1, 0), [COLUMNS('[.]mark$')]) AS marks \
                            FROM mergeTreeIndex({database}, events, with_marks = true) \
                            WHERE substring(part_name, 1, 6) IN ({months})))) \
-         WHERE 1{of} GROUP BY start, g",
+         GROUP BY start, g",
         group = groups.of_kind(),
         database = r.database(),
         months = months.join(", "),
         of = groups.condition(),
     );
     match r
-        .rows::<(u16, u16, u64)>("bytes on disk by kind", &sql, &[])
+        .rows::<(u16, Option<u16>, u64)>("bytes on disk by kind", &sql, &[])
         .await
     {
         Ok(rows) => Ok(Some(

@@ -55,7 +55,8 @@ pub struct EventDoc {
 
 impl EventDoc {
     /// What the marks say, the same by every door, one sentence each: `its author asked for its deletion 2026-12-24
-    /// 06:36:53 UTC, request 867a18da…fefc; 6 relays still serve it`. With no mark, up to when that holds.
+    /// 06:36:53 UTC, request 867a18da…fefc; 6 relays served it, and no removal is known`. With no mark, up to when that
+    /// holds.
     pub fn asked(&self) -> Vec<String> {
         let mut said = Vec::new();
         let marks = &self.marks;
@@ -89,14 +90,21 @@ impl EventDoc {
                 _ => {}
             }
         }
-        let served = self.presence.as_ref().map(|p| p.counts.served);
-        if let (Some(first), Some(n)) = (said.first_mut(), served) {
-            let still = match n {
-                0 => "no relay is known to serve it still".to_owned(),
-                1 => "1 relay still serves it".to_owned(),
-                n => format!("{} relays still serve it", thousands(n)),
+        // `served` counts a relay from its first copy on: it is no answer that came after the request, and the presence
+        // of an instant before the request says nothing of what followed
+        let request = self.deletion_request.as_ref();
+        let request = request.or(self.vanish_request.as_ref());
+        let follows = |at_ms: i64| {
+            request.is_none_or(|r| u64::try_from(at_ms / 1_000).is_ok_and(|at| at >= r.created_at))
+        };
+        let presence = self.presence.as_ref().filter(|p| follows(p.at_ms));
+        if let (Some(first), Some(p)) = (said.first_mut(), presence) {
+            let served = match p.counts.served {
+                0 => "no relay is known to have it".to_owned(),
+                1 => "1 relay served it, and no removal is known".to_owned(),
+                n => format!("{} relays served it, and no removal is known", thousands(n)),
             };
-            *first = format!("{first}; {still}");
+            *first = format!("{first}; {served}");
         }
         if marks.expired == Some(true) {
             said.push("its own expiration time has passed".to_owned());

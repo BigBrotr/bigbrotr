@@ -1750,19 +1750,17 @@ mod stats_by {
             let of = |kind: u16| {
                 let item = |i: &&Value| i["kind"] == kind;
                 let mut found = doc["items"].as_array().unwrap().iter().filter(item);
-                found.next().unwrap()["disk_bytes"].as_u64().unwrap()
+                found.next().unwrap()["disk_bytes"].as_u64()
             };
-            assert_eq!(doc["missing"].get("items.disk_bytes"), None, "{doc}");
             // the index of a sparse column has a file with no marks of its own
             for (kind, bytes) in [(1, compact.1), (7, wide.1)] {
                 let (low, high) = (bytes - bytes / 50, bytes);
-                assert!(
-                    (low..=high).contains(&of(kind)),
-                    "{kind}: {} of {bytes}",
-                    of(kind)
-                );
+                let of = of(kind).unwrap();
+                assert!((low..=high).contains(&of), "{kind}: {of} of {bytes}");
             }
-            assert_eq!(of(30023), 0);
+            // no block of a part starts with an event of it
+            assert_eq!(of(30023), None);
+            assert_eq!(doc["missing"]["items.disk_bytes"], "not_measured");
             let old = whole(&db, &q, "events --period month --month 2019-04").await;
             assert_eq!(
                 items(&old, &["kind", "events", "disk_bytes"]),

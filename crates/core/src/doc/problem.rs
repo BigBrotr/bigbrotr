@@ -639,12 +639,15 @@ const KEY_DIGITS: usize = 16;
 /// address with a user or with a path.
 pub fn quoted(value: &str) -> Option<String> {
     let mut run = 0;
-    let has_key = value.to_ascii_lowercase().contains("nsec")
+    let lower = value.to_ascii_lowercase();
+    let has_key = lower.contains("nsec")
         || value.bytes().any(|b| {
             run = if b.is_ascii_hexdigit() { run + 1 } else { 0 };
             run >= KEY_DIGITS
         });
-    let is_address = value.contains('@') || value.contains('.') && value.contains('/');
+    let is_address = value.contains('@')
+        || ["://", "%2f"].iter().any(|slash| lower.contains(slash))
+        || value.contains('.') && value.contains('/');
     let is_short = !value.is_empty() && value.chars().count() <= QUOTED_CHARS;
     (is_short && !has_key && !is_address)
         .then(|| visible_json(&serde_json::Value::from(value).to_string()))

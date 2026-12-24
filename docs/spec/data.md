@@ -837,7 +837,9 @@ CREATE TABLE bigbrotr.checks (
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
   probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
   conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted (v0.5)
-  rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows (v0.5)
+  rule_version UInt8 DEFAULT 0 CODEC(LZ4),       -- nip11: the version of those rules; 0 on other rows (v0.5)
+  PROJECTION last_check (SELECT type, method, relay, max(at) GROUP BY type, method, relay)
+                                                 -- the last check of each address (api.md#counts)
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)
@@ -910,6 +912,7 @@ Rules that the columns carry:
 - NIP-11 change detection uses `doc_norm`, which drops `created_at_lower_limit` and `created_at_upper_limit`: 3,784 distinct documents in the test corpus become 2,230 (measured).
 - The write probe writes up to three rows a day: `retained` (the event of the day before is still there, with `probe_age_s`), `write` (the relay's answer to the new one) and `stored` (that one read back on another connection). A `write` that is `ok` carries the reason `after-auth` when the write succeeded only after NIP-42 AUTH with the probe key ([census.md#write-probe](census.md#write-probe)).
 - **Rows of collect.** collect writes the outcome of each new connection it opens as a `checks` row through its writer, in its own epoch: type `open`, and `read` when it read, `method` = 128 (`collect-v1`), `round = 0`, the reason of [census.md#check-result](census.md#check-result) and `ms`; and one `live` row per relay and 5-min bucket in which its sockets delivered, with `at`, `last_at` and `events`. The census judges these rows by time, so a round that failed the canary discards the rows of its time ([census.md#health-evidence](census.md#health-evidence)). collect never writes relay state; `relay_status.failed_run` and `live_event_at` are only counters for `status`.
+- <a id="last-check"></a>**The last check.** The projection `last_check` holds the newest `at` by type, method and relay. How complete a count is ([api.md#counts](api.md#counts)) asks for the relays that collect tried since a time, and the rows of the census lie between those of collect: 77,200 more each day ([census.md#costs](census.md#costs)), so that after 130 days the read left the budget of a page for good. Measured on 26.8.73 with the 20.5 M rows of 265 days: 0.1 M rows read in place of 20.5 M; 40 inserts of 300 rows took 2.1 s with it and 2.6 s without. A maximum is right for a row that came twice too, so the reason against a projection for a count ([statistics.md#rejected](statistics.md#rejected)) does not hold here.
 - **The open clock.** `open.ms` starts at the TCP connect of the attempt that won and ends at the 101: `tcp_ms + tls_ms + upgrade_ms`. `dns_ms` is apart, so a cold or a cached resolution does not change a latency. `tcp_v4` and `tcp_v6` are written by the census only; collect writes `family` and leaves them `''`.
 - **Kept headers.** `retry_after`, `server`, `cf_mitigated` and `via` are kept only from an upgrade answer other than 101; they tell an nginx limit from an upstream that is gone, and a CDN bot challenge from an operator who refuses ([census.md#refusals](census.md#refusals)).
 - The key starts with `type`, the order of [census.md#check-result](census.md#check-result): the derived tables and publication read one check type over all relays of a round. The history of one relay reads one range per type.
@@ -2077,7 +2080,7 @@ Two formats, one rule: the provenance never lies. Every import run takes an id f
 
 - *The manifest* needs `format` and `files`, each file with `path`, `bytes`, `rows` and `sha256`. Every other key can be absent: with no `cut` a sighting can have any time from 1970 to now; with no `source` the folder is `unnamed`.
 - *The tables.* `events` alone. A folder with `sightings` and no `relays` names its relays by the `url` of the sightings, each `dormant`. A folder with `relays` and no `state` in it is the same.
-- *The columns* of a Parquet file, by name, whatever the width of a number: `events` has `id`, `pubkey`, `kind`, `created_at`, `tags`, `content` and `sig`, and may have `level` (else `full`) and `received_bytes`; `sightings` has `id`, `created_at`, `kind`, `url`, `method`, `access` and `first_seen`. A column that an import does not read can be there.
+- *The columns* of a Parquet file, by name, whatever the width of a number: `events` has `id`, `pubkey`, `kind`, `created_at`, `tags`, `content` and `sig`, and may have `level` (else `full`) and `received_bytes`, which a row below `full` must have; `sightings` has `id`, `created_at`, `kind`, `url`, `method`, `access` and `first_seen`. A column that an import does not read can be there.
 
 Before a number is taken, the folder is proven: each path is a path below the folder, once, and no link; each file has its bytes and its SHA-256; the engine reads the footer of each Parquet file, and it has the columns, values of their kind, the rows of its entry, and at most 1 GB before compression; and each of its pages can be unpacked ([#parquet-pages](#parquet-pages)). Else exit 2 with the file and what is wrong with it. A value that does not fit its column in the record is wrong; it is never cut to fit.
 

@@ -326,6 +326,44 @@ async fn session(db: &TempDb, relay: u32, to: u64, found: u64, status: &str) {
     .await;
 }
 
+// Property: how complete a number is costs no more in a record with a long past of the census: its checks, the most rows
+// of `checks`, are not read, and a relay that collect tried without a session is among the read ones from its last try
+// on. Source of truth: the rows written here, 259,200 of the census in the month over a budget of 200,000.
+#[tokio::test]
+async fn how_complete_reads_no_check_of_the_census() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{NOV} + number");
+    bodies(&db, "a", 3, ["1", &author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    let checks = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status)";
+    for sql in [
+        "TRUNCATE TABLE config_log".to_owned(),
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)"
+            .to_owned(),
+        format!(
+            "{checks} SELECT if(number % 2 = 0, 'open', 'read'), number % 9000, number % 9000, {NOV} + number * 10, 1, 1, 1, \
+             'ok' FROM numbers(400000)"
+        ),
+        format!(
+            "{checks} VALUES ('open', 2, 2, {}, 0, 1, 128, 'fail'), ('open', 3, 3, {}, 0, 1, 128, 'fail')",
+            NOV + DAY,
+            NOV + 20 * DAY
+        ),
+        // the engine leaves out a part that has no row of collect, and a merged one has both
+        "OPTIMIZE TABLE checks FINAL".to_owned(),
+    ] {
+        run(&db, &sql).await;
+    }
+    let q = query(&db).await;
+    for (since, collected) in [(NOV, 2), (NOV + 10 * DAY, 1), (NOV + 21 * DAY, 0)] {
+        let f = filter(&format!(r#"{{"kinds": [1], "since": {since}}}"#));
+        let doc = q.count(&f, None, budget(200_000)).await.unwrap();
+        let read = doc.coverage.map(|c| c.relays_collected);
+        assert_eq!(read, Some(collected), "{since}: {:?}", doc.missing);
+    }
+}
+
 // Property: a count says for its own time how many relays were read and how many gave all of it: a relay that gave the
 // half of the month, and one whose session is still open, are among the read ones and gave none; so says the line to cite
 // it with. It is so before the first closed day of the statistics and after it, when the closed spans say it; a relay

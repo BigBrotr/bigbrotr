@@ -1346,6 +1346,45 @@ fn value_without_source_is_null() {
     assert_eq!(schema_errors("problem", &value), Vec::<String>::new());
 }
 
+// Property: the sentence of a request says of the relays what `presence.served` counts, the ones that gave the event with
+// no removal known, and nothing where the presence is of an instant before the request. Source of truth:
+// docs/spec/api.md#res-event, the definition of `served` in docs/spec/api.md#presence.
+#[test]
+fn a_request_says_what_presence_knows() {
+    let said = |served: u64, at_ms: i64| {
+        let mut doc: Value = serde_json::from_str(&golden("event")).unwrap();
+        doc["marks"]["deletion_requested"] = json!(true);
+        doc["deletion_request"] = json!({"id": "5e".repeat(32), "created_at": 1_796_799_600});
+        // the words add up to the relays, and the reasons to the unknown ones
+        let empty = |counts: &mut Value| {
+            let of = counts.as_object_mut().unwrap().values_mut();
+            of.for_each(|n| *n = json!(0));
+        };
+        let presence = &mut doc["presence"];
+        empty(&mut presence["gone_by_cause"]);
+        empty(&mut presence["unknown_by_reason"]);
+        for key in ["announced", "absent", "gone", "unknown"] {
+            presence[key] = json!(0);
+        }
+        presence["served"] = json!(served);
+        presence["relays"] = json!(served);
+        doc["presence"]["at_ms"] = json!(at_ms);
+        let doc: EventDoc = serde_json::from_value(doc).unwrap();
+        doc.asked().remove(0)
+    };
+    let request =
+        "its author asked for its deletion 2026-12-09 07:00:00 UTC, request 5e5e5e5e…5e5e";
+    let at = 1_796_799_600_000;
+    for (served, known) in [
+        (0, "no relay is known to have it"),
+        (1, "1 relay served it, and no removal is known"),
+        (2, "2 relays served it, and no removal is known"),
+    ] {
+        assert_eq!(said(served, at), format!("{request}; {known}"));
+    }
+    assert_eq!(said(2, at - 1), request);
+}
+
 // Property: an error shows a short wrong value as a JSON string before its reason, and never one that can be a secret or
 // an address with a path or a user; a value that a person did not type whole is not shown. Source of truth:
 // docs/spec/api.md#errors and docs/spec/security.md#secrets, the values written by hand.
@@ -1369,6 +1408,8 @@ fn a_wrong_value_is_shown() {
         "user:pw@relay.example",
         "relay.example/secret",
         "https://relay.example/inbox",
+        "wss%3A%2F%2Frelay.example%2Finbox",
+        "ws://localhost:7777/inbox",
     ] {
         assert_eq!(quoted(hidden), None, "{hidden}");
         assert_eq!(said(hidden, "not a day"), "not a day");

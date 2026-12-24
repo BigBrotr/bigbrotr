@@ -50,7 +50,8 @@ pub struct EventsPerPeriod {
     /// The bytes of `content` of these events as they came. A kind that is stored without its content has them here too.
     pub received_bytes: u64,
     /// Only with the period `month`: the bytes on disk that these events and those of the open days take now in the table
-    /// of the events, compressed, without the indexes. Null when the read of it left the budget (`over_budget`).
+    /// of the events, compressed, without the indexes. Null when the read of it left the budget (`over_budget`), and
+    /// where the events start no block of the table or their month shares its partition (`not_measured`).
     #[serde(
         default,
         deserialize_with = "present",
