@@ -4,8 +4,9 @@
 The SBOM of a release file as SPDX 2.3 JSON (docs/spec/deploy.md#signed-releases), into OUT: of one binary, or, with
 --image, of the images that hold these binaries. A BINARY is TARGET=PATH, for example x86_64-linux-musl=out/bigbrotr.
 It lists every crate of Cargo.lock at its version, with the checksum that the build compared (--locked) and what it
-depends on. That is more than a binary holds: also the crates of the tests and of other systems. The standard library
-alone does this, so no other program runs in the job that can sign.
+depends on. That is more than a binary holds: also the crates of the tests and of other systems. It also names the image
+of the toolchain (Dockerfile), whose standard library and musl C library are in each binary and in no lock. The standard
+library of Python alone does this, so no other program runs in the job that can sign.
 """
 
 import argparse
@@ -70,6 +71,17 @@ def crates(lock):
     return packages, relations
 
 
+def toolchain(dockerfile):
+    """The image of the build stage: what is in a binary and in no lock comes from it."""
+    found = re.search(r"^FROM rust:(\S+)@sha256:([0-9a-f]{64}) AS build$", dockerfile, re.M)
+    if not found:
+        raise SystemExit("release-sbom: the Dockerfile names no toolchain by its digest")
+    tag, digest = found.groups()
+    return package("toolchain", "docker.io/library/rust", tag, primaryPackagePurpose="CONTAINER", checksums=sha256(digest),
+                   externalRefs=purl(f"pkg:oci/rust@sha256%3A{digest}?repository_url=docker.io/library/rust&tag={tag}"),
+                   comment="The Rust standard library and the musl C library of this image are linked into each binary.")
+
+
 def main():
     parse = argparse.ArgumentParser(usage=__doc__)
     parse.add_argument("out", type=Path)
@@ -86,7 +98,7 @@ def main():
         ident = f"binary-{target.replace('_', '-')}"
         binaries.append(package(ident, f"bigbrotr ({target})", args.version, primaryPackagePurpose="APPLICATION",
                                 checksums=sha256(hashlib.sha256(Path(path).read_bytes()).hexdigest())))
-        relations.append((ident, "GENERATED_FROM", workspace.removeprefix("SPDXRef-")))
+        relations += [(ident, "GENERATED_FROM", workspace.removeprefix("SPDXRef-")), ("toolchain", "BUILD_TOOL_OF", ident)]
     for number, given in enumerate(args.image):
         found = re.fullmatch(r"([a-z0-9.:/_-]+?)(?::([A-Za-z0-9._-]+))?@sha256:([0-9a-f]{64})", given)
         if not found:
@@ -108,8 +120,10 @@ def main():
         "name": args.out.name.removesuffix(".spdx.json"), "documentNamespace": f"{HOME}/spdx/{key}",
         "creationInfo": {"created": datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                          "creators": ["Organization: BigBrotr", f"Tool: release-sbom-{COMMIT[:12]}"]},
-        "comment": "Every crate of the Cargo.lock of the build, also those that only its tests or another system use.",
-        "packages": images + binaries + packages,
+        "comment": "Every crate of the Cargo.lock of the build, also those that only its tests or another system use, and the "
+                   "image of the toolchain, whose standard library and musl C library are in each binary. Not listed: the "
+                   "fonts of the web pages (design/study/system/fonts).",
+        "packages": images + binaries + [toolchain((ROOT / "Dockerfile").read_text())] + packages,
         "relationships": [{"spdxElementId": f"SPDXRef-{a}", "relationshipType": kind, "relatedSpdxElement": f"SPDXRef-{b}"}
                           for a, kind, b in relations],
     }

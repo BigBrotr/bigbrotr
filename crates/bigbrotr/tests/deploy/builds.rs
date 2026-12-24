@@ -229,10 +229,11 @@ fn program(target: &str, rest: &str) -> Vec<u8> {
 
 /// Property: `release-verify` passes for the files that the scripts of a release write, and names what does not hold in
 /// each wrong release: a file that is missing or that SHA256SUMS does not name, one byte of a binary changed, also when
-/// SHA256SUMS was written again after it, a program of the other machine, a crate that an SBOM lacks or has at another version, another image; and, with
-/// a commit, a file and an image that release.yml did not sign for it. Sources of truth:
-/// docs/spec/deploy.md#signed-releases and the Cargo.lock of this checkout, which release-verify reads by itself. GitHub
-/// is a program of the test, `gh` on the PATH of the script.
+/// SHA256SUMS was written again after it, a program of the other machine, a crate that an SBOM lacks or has at another
+/// version, an SBOM without the toolchain, another image; and, with a commit, a file and an image that release.yml did
+/// not sign for it. The demo, attached by hand after the run, changes nothing. Sources of truth:
+/// docs/spec/deploy.md#signed-releases and the Cargo.lock and the Dockerfile of this checkout, which release-verify reads
+/// by itself. GitHub is a program of the test, `gh` on the PATH of the script.
 #[test]
 fn release_verify_names_each_fault() {
     const COMMIT: &str = "8ecf9941e561488f8b8ace105184317f44249643";
@@ -304,6 +305,13 @@ fn release_verify_names_each_fault() {
     };
     text(&verify(&whole, "", &[]), "the files of a release");
     text(&verify(&whole, "", &[COMMIT]), "a signed release");
+    let demo = whole.join("demo.tar.gz");
+    fs::write(&demo, "pages").unwrap();
+    text(
+        &verify(&whole, "demo.tar.gz", &[COMMIT]),
+        "a release with its demo, which nobody signed",
+    );
+    fs::remove_file(demo).unwrap();
 
     let first = format!("bigbrotr-{VERSION}-{}.tar.gz", TARGETS[0]);
     let of_first = format!("bigbrotr-{VERSION}-{}.spdx.json", TARGETS[0]);
@@ -321,6 +329,8 @@ fn release_verify_names_each_fault() {
     let crate_line =
         |version: &str| format!("\"name\": \"serde\",\n   \"versionInfo\": \"{version}\"");
     let without = format!("does not list: serde {serde}");
+    let dockerfile = read("Dockerfile");
+    let toolchain = &dockerfile.split("@sha256:").nth(1).unwrap()[..64];
     type Fault<'a> = Box<dyn Fn(&Path) + 'a>;
     let cases: Vec<(&str, bool, Fault, String)> = vec![
         (
@@ -356,6 +366,12 @@ fn release_verify_names_each_fault() {
             true,
             Box::new(change(&of_image, &crate_line(serde), &crate_line("0.0.0"))),
             format!("{of_image} {without}"),
+        ),
+        (
+            "no toolchain in the SBOM of a binary",
+            true,
+            Box::new(change(&of_first, toolchain, &"0".repeat(64))),
+            format!("{of_first} does not name the toolchain of the Dockerfile"),
         ),
         (
             "an SBOM that is no document",
