@@ -8,7 +8,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status::{self, Tick};
-use bigbrotr_store::pg::rows::role_status::State;
+use bigbrotr_store::pg::rows::role_status::{RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 
 use super::*;

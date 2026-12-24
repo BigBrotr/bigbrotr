@@ -29,8 +29,6 @@ pub struct Collect {
     /// The hash of what it runs (`bigbrotr_store::applied`, which reads it).
     #[serde(default)]
     pub config_loaded: String,
-    #[serde(default)]
-    pub maintain: MaintainSeen,
     /// The sample of the seen-on-no-other shares; `None` in a part that does not say it.
     #[serde(default)]
     pub no_other: Option<NoOther>,
@@ -41,17 +39,6 @@ pub struct Collect {
     pub memory: Memory,
     pub history: History,
     pub stages: Stages,
-}
-
-/// What collect says of maintain, for which it evaluates `RoleDown` (docs/spec/flow.md#alerts).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MaintainSeen {
-    /// The value of the rule; `None` while maintain is not down.
-    pub down: Option<String>,
-    /// The starts of maintain in the last 10 min, which maintain cannot count itself; `None` while collect can have
-    /// missed one.
-    pub restarts: Option<usize>,
 }
 
 /// The sample that gives each relay its seen-on-no-other share (docs/spec/flow.md#seen-on-no-other). With neither

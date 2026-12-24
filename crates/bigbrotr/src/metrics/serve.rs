@@ -149,9 +149,6 @@ const fn user(role: Role) -> User {
 /// the one rule of every role (docs/spec/deploy.md#ready). It asks for no work that the role has done, so a start waits
 /// for no relay; a role that lives and does nothing is a matter of the verdict. Each check connects anew.
 async fn readiness(role: Role, ch: &str, pg: &str) -> Result<(), String> {
-    if role == Role::Collect {
-        return crate::collect::readiness(ch, pg).await;
-    }
     let read = async {
         let store = Store::connect_once(ch, pg).await?;
         let pending = migrations::migrate(&store, Mode::Check).await?;

@@ -2052,12 +2052,12 @@ fn not_ready(out: &Output) -> (Option<i32>, Vec<String>) {
     )
 }
 
-// Property: before collect starts, `health collect` exits 1; beside a running collect it exits 0, with nothing on
-// stdout and stderr, once an epoch has W.
+// Property: before collect starts, `health collect` exits 1 with one line; beside a running collect it exits 0, with
+// nothing on stdout and stderr.
 // Source of truth: docs/spec/cli.md#short-commands (`health <role>`: nothing when ready, one line when not; 0 ready,
-// 1 not ready); the `batch` rows that collect writes.
+// 1 not ready); docs/spec/deploy.md#ready.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn health_ready_once_an_epoch_has_w() {
+async fn health_ready_while_collect_runs() {
     let db = TempDb::new().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let env = env(&db, &urls(&net));
@@ -2076,40 +2076,8 @@ async fn health_ready_once_an_epoch_has_w() {
     .await;
     let out = last.unwrap();
     assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
-    assert!(epochs(&db).await > 0);
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
-}
-
-// Property: with no collect, no `batch` row gives exit 1 and one line at once; a `batch` row whose `w` is 31 s old
-// gives exit 1 and one line with its age in ms, at least 31,000.
-// Source of truth: docs/spec/collect.md#start-stop-crash (ready: the last epoch acknowledged in the last 30 s); the
-// `batch` row written by this SQL with the clock of PostgreSQL, which is the clock of this host.
-#[tokio::test]
-async fn health_old_w_is_not_ready() {
-    let db = TempDb::new().await;
-    let env = env(&db, &[]);
-    let (code, lines) = not_ready(&health(&env));
-    assert_eq!(code, Some(1), "{lines:?}");
-    assert_eq!(lines.len(), 1, "{lines:?}");
-
-    db.postgres()
-        .execute(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-             VALUES (1, 'collect', now() - interval '31 s', 0, 0, 0)",
-            &[],
-        )
-        .await
-        .unwrap();
-    let (code, lines) = not_ready(&health(&env));
-    assert_eq!(code, Some(1), "{lines:?}");
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    let age: u64 = lines[0]
-        .split_once("W is ")
-        .and_then(|(_, rest)| rest.split_once(" ms old"))
-        .map(|(ms, _)| ms.replace(',', "").parse().unwrap())
-        .unwrap_or_else(|| panic!("no age: {lines:?}"));
-    assert!(age >= 31_000, "{lines:?}");
 }
 
 // Property: a PostgreSQL URL on a closed port gives exit 1 and one stderr line that names the engine: one try, since

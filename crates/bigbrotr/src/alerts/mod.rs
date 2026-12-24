@@ -21,12 +21,12 @@ use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::governor::Live;
 use bigbrotr_store::pg::rows::relay_status::Listed;
-use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions};
+use bigbrotr_store::pg::rows::role_status::Role;
 
 use crate::config::FromKeys;
 use crate::render::form::{age, size};
 use crate::site::here;
-use crate::status::stages::{CHAIN_HOT, MaintainSeen, PARTS_HOT};
+use crate::status::stages::{CHAIN_HOT, PARTS_HOT};
 use crate::status::{self, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
@@ -696,20 +696,6 @@ pub(crate) fn anchor(name: &str) -> String {
         s.push(c.to_ascii_lowercase());
     }
     s
-}
-
-/// Nothing: `status` judges maintain itself, from its row, its session and its starts in PostgreSQL. The tick of
-/// collect still asks.
-#[derive(Debug, Default)]
-pub(crate) struct Starts {}
-
-pub(crate) fn maintain_seen(
-    _: &[RoleStatus],
-    _: &Sessions,
-    _: &mut Starts,
-    _: i64,
-) -> MaintainSeen {
-    MaintainSeen::default()
 }
 
 /// The commands of the fix of `rule` for its firing row.
