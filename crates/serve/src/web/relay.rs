@@ -54,17 +54,24 @@ fn written(url: &str, href: Option<String>) -> Html {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::Mounted;
+    use crate::web::Reader;
 
     // Property: a canonical URL links to the page of its relay, and a URL with a hidden path is no link. Source of truth:
     // docs/spec/api.md#relay-path, and #access for the `/…` form.
     #[test]
     fn a_hidden_path_is_no_link() {
-        let relay = link("wss://relay.example.org/inbox");
+        let mut context = Context::default();
+        let text = link(&context, "wss://relay.example.org/inbox");
+        assert_eq!(text, name("wss://relay.example.org/inbox"));
+        context.reader = Reader::Visitor;
+        context.mounted = Mounted::of(&["/relays/{relay}"]);
+        let relay = link(&context, "wss://relay.example.org/inbox");
         assert_eq!(
             relay.as_str(),
             r#"<a class="url" href="/relays/wss/relay.example.org/inbox"><span>wss://</span><span class="h">relay.example.org/inbox</span></a>"#
         );
-        let hidden = link("wss://relay.example.org/…");
+        let hidden = link(&context, "wss://relay.example.org/…");
         assert_eq!(
             hidden.as_str(),
             r#"<span class="url"><span>wss://</span><span class="h">relay.example.org/…</span></span>"#

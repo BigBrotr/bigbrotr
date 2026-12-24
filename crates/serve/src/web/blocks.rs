@@ -75,14 +75,14 @@ pub struct Notice {
     pub ways: Vec<String>,
 }
 
-/// The source line of a block: the views it reads, "as of", and the same numbers as JSON and as SQL. A block with no
-/// twin says so.
+/// The source line of a block: the views it reads, "as of", and the same numbers as JSON and as SQL, where there are
+/// some. Blocks of one document have one line between them.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}<span class="twins">
-{%- if let Some(json) = json %}<a href="{{ json }}">JSON</a>{% else %}<span class="w">no JSON</span>{% endif -%}
-{%- if let Some(sql) = sql %}<details><summary>SQL</summary><pre>{{ sql }}</pre></details>{% else %}<span class="w">no SQL</span>{% endif -%}
-</span></div>"#,
+    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if json.is_some() || sql.is_some() %}<span class="twins">
+{%- if let Some(json) = json %}<a href="{{ json }}">JSON</a>{% endif -%}
+{%- if let Some(sql) = sql %}<details><summary>SQL</summary><pre>{{ sql }}</pre></details>{% endif -%}
+</span>{% endif %}</div>"#,
     ext = "html"
 )]
 pub struct Source {

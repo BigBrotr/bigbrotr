@@ -41,7 +41,6 @@ use axum::routing::{get, post};
 use crate::http::{OwnPage, Pages};
 
 pub(crate) use crawl::tag as robots_tag;
-pub(crate) use go::HINT;
 pub use head::{Context, Share, Visit};
 pub use html::Html;
 pub use page::{Page, Place, Reader};

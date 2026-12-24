@@ -141,11 +141,12 @@ impl Filter {
         is_open.then_some(end)
     }
 
-    /// The events of the filter that are dated after `end`.
+    /// The events of the filter that are dated after `end`, whatever the time of the reader: with an end of its own the
+    /// answer shows them later too.
     pub fn after(&self, end: u64) -> Filter {
         let mut later = self.clone();
         later.written.remove(&Bound::Since);
-        later.since = Some(end.saturating_add(1));
+        (later.since, later.until) = (Some(end.saturating_add(1)), Some(u64::MAX));
         later
     }
 
@@ -269,7 +270,7 @@ impl Filter {
             }
             "kinds" => {
                 self.kinds = list(value, |v| v.as_u64().and_then(|k| u16::try_from(k).ok()))
-                    .map_err(|e| e.words("a kind (0 to 65535)"))?;
+                    .map_err(|e| e.words("a kind: a number from 0 to 65535"))?;
             }
             "since" => self.set_bound(Bound::Since, value, now_ms)?,
             "until" => self.set_bound(Bound::Until, value, now_ms)?,

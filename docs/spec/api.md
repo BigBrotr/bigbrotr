@@ -1528,9 +1528,9 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
   "type": "/docs/problems#invalid-filter",
   "title": "The filter is not valid",
   "status": 400,
-  "detail": "kinds: value 0 is not a kind (0 to 65535); limit: not a number from 0 to 500",
+  "detail": "kinds: value 0 is not a kind: a number from 0 to 65535; limit: not a number from 0 to 500",
   "errors": [
-    { "field": "kinds", "reason": "value 0 is not a kind (0 to 65535)" },
+    { "field": "kinds", "reason": "value 0 is not a kind: a number from 0 to 65535" },
     { "field": "limit", "reason": "not a number from 0 to 500" }
   ],
   "fix": ["fix the fields shown"],
