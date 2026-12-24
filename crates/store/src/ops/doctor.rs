@@ -261,6 +261,11 @@ pub struct VerifyState {
     pub cycle_total: u64,
     /// The newest failed proof; `null` with none.
     pub last_failure_ms: Option<i64>,
+    /// The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on
+    /// a later one. `null` while a partition has no passed proof.
+    pub last_proven_ms: Option<i64>,
+    /// The partitions of the newest backup with no passed proof.
+    pub unproven: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

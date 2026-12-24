@@ -266,6 +266,7 @@ fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -
                 store: &store,
                 postgres_url: &postgres,
                 disk_free_min,
+                turns: None,
             };
             let plan = keep::plan(job, &config.keep, SystemTime::now()).await;
             let plan = plan.map_err(|e| match e {

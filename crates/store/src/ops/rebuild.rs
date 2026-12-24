@@ -10,7 +10,7 @@ use tokio_postgres::{Client, GenericClient};
 use super::bulk::Ids;
 use super::{Hooks, REBUILT, open_postgres};
 use crate::disk::DiskFreeMin;
-use crate::governor::{self, Bulk};
+use crate::governor::{self, Turns};
 use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::marked_day::{self, Locator};
@@ -179,12 +179,35 @@ pub async fn run(
     run_with(store, tbl, disk_free_min, progress, Hooks::default()).await
 }
 
+/// `run` that takes a turn of `turns` for each month, so a job of this process that waits for one goes between two.
+pub async fn run_in_turns(
+    store: &Store,
+    tbl: Locator,
+    disk_free_min: DiskFreeMin,
+    turns: &Turns,
+    progress: &mut (dyn FnMut(&MonthDone) + Send),
+) -> Result<Rebuild, Error> {
+    let hooks = Hooks::default();
+    steps(store, tbl, disk_free_min, Some(turns), progress, hooks).await
+}
+
 /// `run` with the hooks of a test at its `Step`s. A `Kill` returns there as a kill of the role would: the lock goes
 /// with its session, `state` stays `rebuilding` and the `job` row `running`, and the next run starts again from step 1.
 pub async fn run_with(
     store: &Store,
     tbl: Locator,
     disk_free_min: DiskFreeMin,
+    progress: &mut (dyn FnMut(&MonthDone) + Send),
+    hooks: Hooks<'_, Step>,
+) -> Result<Rebuild, Error> {
+    steps(store, tbl, disk_free_min, None, progress, hooks).await
+}
+
+async fn steps(
+    store: &Store,
+    tbl: Locator,
+    disk_free_min: DiskFreeMin,
+    turns: Option<&Turns>,
     progress: &mut (dyn FnMut(&MonthDone) + Send),
     mut hooks: Hooks<'_, Step>,
 ) -> Result<Rebuild, Error> {
@@ -230,10 +253,15 @@ pub async fn run_with(
         .map_err(ch_error("read the months of events"))?;
     // Step 4: one statement per month, every row of `events` in it, with no `ins` limit and no token.
     for (i, month) in months.iter().enumerate() {
-        while governor::go_ahead(store, disk_free_min).await != Bulk::MayStart {
-            hooks.reached(|s| *s == Step::Waiting).await;
-            tokio::time::sleep(GO_AHEAD_POLL).await;
-        }
+        let _turn = loop {
+            match governor::may_start(store, disk_free_min, turns).await {
+                Ok(turn) => break turn,
+                Err(_) => {
+                    hooks.reached(|s| *s == Step::Waiting).await;
+                    tokio::time::sleep(GO_AHEAD_POLL).await;
+                }
+            }
+        };
         if hooks.halted(|s| *s == Step::Month(i)).await {
             return Ok(Rebuild::Done(doc));
         }

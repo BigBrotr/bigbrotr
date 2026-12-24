@@ -171,16 +171,16 @@ fn logged_in(project: &Project, passwords: &[(&str, String)]) -> Vec<String> {
 // migration files give, and each has its own grants (census and reader read the restored row and may not insert,
 // collect reads it). Hostile: with `ch_census` missing, and then with `ch_reader` unreadable, restore exits 2, names the
 // file by its path in the `cli` container, and sets no password; `backup run` with `bigbrotr.toml` missing starts
-// no container and makes no folder of that name, with one that it cannot read it exits 2 (it has no `disk_free_min`),
-// and both leave the target empty. Race: two restores at once in the
-// folder, after the two failed ones, and beside them a `backup run` whose `-c` names no file; one restore ends 0, the
-// other is refused (the job lock, then the record it restored), the backup is refused and the target keeps exactly
-// the files of the one backup. Restricted: the `cli` runs with the user, the read-only root and the dropped
+// no container and makes no folder of that name, with no copy of it in `deploy/config/` it exits 2, and `backup verify`
+// with one that it cannot read exits 2 (it has no `disk_free_min`); all leave the target empty. Race: two restores at
+// once in the folder, after the two failed ones, and beside them a `backup verify` whose `-c` names no file; one restore
+// ends 0, the other is refused (the job lock, then the record it restored), the verify is refused and the target keeps
+// exactly the files of the one backup. Restricted: the `cli` runs with the user, the read-only root and the dropped
 // capabilities of the spec, as the uid that owns the files: it reads them through its mount of the folder and writes
 // `bigbrotr.toml.restored` there, owned by that uid. After the drop of the project, no container or network of it is
 // left. Sources of truth: the login and the grants of
 // ClickHouse, USERS of the user step, the files the test writes, the exit codes of docs/spec/cli.md#exit-codes, the
-// reason that docs/spec/deploy.md#backup names for a backup run without disk_free_min, the files that the S3 server
+// reason that docs/spec/cli.md#backup names for a verify without disk_free_min, the files that the S3 server
 // lists under the target, and the containers and networks that Docker lists.
 #[test]
 fn restore_sets_each_user_from_its_file() {
@@ -222,7 +222,7 @@ fn restore_sets_each_user_from_its_file() {
     );
     // The seed list that the check of bigbrotr.toml reads (docs/spec/census.md#seeds). The release binary ships one;
     // this build has none, so the cli gets the list of the tracer file, as collect of compose.yaml does. Without a
-    // checked file, backup run has no disk_free_min and refuses.
+    // checked file, backup verify has no disk_free_min and refuses.
     env.insert("BIGBROTR_SEEDS".into(), json!(SEEDS));
     cli["volumes"].as_array_mut().unwrap().push(json!({
         "type": "bind", "source": root().join("config/tracer-seeds.txt"), "target": SEEDS, "read_only": true
@@ -288,37 +288,45 @@ fn restore_sets_each_user_from_its_file() {
          VALUES (now64(3) - 86400 * 400, '', 'all', '{}')",
     );
 
-    // Hostile: backup run with no configuration that it can read. A file that is missing in the folder: Docker starts
-    // no container and makes no folder in its place. Then a file of mode 000. The target stays empty.
+    // Hostile: a configuration that the command cannot read. A file that is missing in the folder: Docker starts no
+    // container and makes no folder in its place. The copy for the backup is missing. Then a file of mode 000. The target
+    // stays empty.
     let config = dir.join("bigbrotr.toml");
-    let backup = |global: &[&str]| bb(&dir, &[global, &["backup", "run", "--json"]].concat());
+    let backup = || bb(&dir, &["backup", "run", "--json"]);
+    let verify = |global: &[&str]| bb(&dir, &[global, &["backup", "verify"]].concat());
     let refused = |case: &str, (code, text): (Option<i32>, String)| {
-        assert_eq!(code, Some(2), "backup run with {case}: {text}");
+        assert_eq!(code, Some(2), "backup verify with {case}: {text}");
         assert!(
             text.contains(
-                "backup run needs disk_free_min of [resources], and the configuration file was not read or did not \
+                "backup verify needs disk_free_min of [resources], and the configuration file was not read or did not \
                  pass its check; nothing was written"
             ),
-            "backup run with {case}: {text}"
+            "backup verify with {case}: {text}"
         );
     };
     std::fs::remove_file(&config).unwrap();
-    let (code, text) = ended(&backup(&[]).output().unwrap());
+    let (code, text) = ended(&backup().output().unwrap());
     assert_ne!(code, Some(0), "backup run with no bigbrotr.toml: {text}");
     assert!(text.contains("bind source path does not exist"), "{text}");
     std::fs::symlink_metadata(&config).expect_err("a folder in the place of bigbrotr.toml");
     std::fs::write(&config, &toml).unwrap();
+    let copy = dir.join("deploy/config/bigbrotr.toml");
+    std::fs::remove_file(&copy).unwrap();
+    let (code, text) = ended(&backup().output().unwrap());
+    std::fs::write(&copy, &toml).unwrap();
+    assert_eq!(code, Some(2), "backup run with no copy: {text}");
+    assert!(text.contains("bigbrotr config env"), "{text}");
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let out = backup(&[]).output().unwrap();
+    let out = verify(&[]).output().unwrap();
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
     refused("bigbrotr.toml unreadable", ended(&out));
     assert_eq!(
         target_files(&project),
         "0 directories, 0 files\n",
-        "a refused backup wrote to the target"
+        "a refused command wrote to the target"
     );
 
-    let out = backup(&[]).output().unwrap();
+    let out = backup().output().unwrap();
     let (code, text) = ended(&out);
     assert_eq!(code, Some(0), "backup run in the cli: {text}");
     let files = target_files(&project);
@@ -374,9 +382,9 @@ fn restore_sets_each_user_from_its_file() {
         "a failed user step set a password"
     );
 
-    // Race: two restores at once, and beside them a backup run whose -c names no file. One restore restores; the
+    // Race: two restores at once, and beside them a backup verify whose -c names no file. One restore restores; the
     // other waits for the job lock, then finds the restored record, or gives up on the lock while the first still
-    // runs. The backup is refused as above, and the target keeps its files.
+    // runs. The verify is refused as above, and the target keeps its files.
     let spawn = |mut cmd: Command| {
         cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -384,7 +392,7 @@ fn restore_sets_each_user_from_its_file() {
             .unwrap()
     };
     let (first, second) = (spawn(restore()), spawn(restore()));
-    let no_file = spawn(backup(&["-c", "/work/no-such.toml"]));
+    let no_file = spawn(verify(&["-c", "/work/no-such.toml"]));
     let ends = [first, second].map(|child| ended(&child.wait_with_output().unwrap()));
     refused(
         "a -c that names no file, beside a restore",
@@ -393,7 +401,7 @@ fn restore_sets_each_user_from_its_file() {
     assert_eq!(
         target_files(&project),
         files,
-        "a refused backup or a restore changed the target"
+        "a refused verify or a restore changed the target"
     );
     let (won, lost): (Vec<_>, Vec<_>) = ends.iter().partition(|(code, _)| *code == Some(0));
     assert!(

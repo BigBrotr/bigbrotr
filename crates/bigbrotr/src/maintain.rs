@@ -27,7 +27,7 @@ use crate::config;
 use crate::host::{Signals, Stopped, starts};
 use crate::login::User;
 use crate::machine;
-use jobs::Jobs;
+use jobs::{Jobs, Settings};
 use lag::Lag;
 use tick::Maintain;
 
@@ -181,8 +181,11 @@ async fn run(
             pg.to_owned(),
             checked,
             facts,
-            (config.keep.clone(), config.quiet_hour),
-            rank,
+            Settings {
+                keep: config.keep.clone(),
+                quiet_hour: config.quiet_hour,
+                rank,
+            },
         ),
     };
     // With the last tick of a run before it, this one would be ready before its first.

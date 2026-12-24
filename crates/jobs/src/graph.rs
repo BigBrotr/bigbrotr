@@ -438,7 +438,7 @@ impl Run<'_> {
         columns: &str,
         parts: impl Iterator<Item = Vec<u8>>,
     ) -> Result<(), Error> {
-        may_start(self.job).await;
+        let _turn = may_start(self.job).await;
         self.session.prove().await?;
         let sql = format!("INSERT INTO {table} {columns} FORMAT RowBinary");
         let mut insert =
@@ -472,7 +472,7 @@ impl Run<'_> {
             }))
         });
         let params = [("run", run.into())];
-        let mut pairs =
+        let (turn, mut pairs) =
             run::stream::<(u32, u32)>(self.job, sql::load(PAIRS)?, &params, PAIRS).await?;
         let mut chunk = Vec::with_capacity(CHUNK);
         let mut open = true;
@@ -486,7 +486,7 @@ impl Run<'_> {
                 open &= give.send(full).await.is_ok();
             }
         }
-        drop(give);
+        drop((give, turn));
         match thread.await {
             Ok(computed) => computed.map_err(Error::Graph),
             Err(end) => std::panic::resume_unwind(end.into_panic()),

@@ -1831,8 +1831,15 @@ fn alerts_of_the_rows() {
     assert_eq!(late.verdict.state, VerdictState::Warn);
     assert_eq!(
         late.verdict.fix,
-        ["bigbrotr backup run", "bigbrotr backup list"]
+        [
+            "bigbrotr backup run",
+            "bigbrotr backup list",
+            "bigbrotr status backup"
+        ]
     );
+    let value = "1 partition of the backup has had no passed proof for 40 days";
+    let proof = of(vec![firing("BackupLate", NOW - hour, value)]);
+    assert_eq!(proof.verdict.fix, ["bigbrotr status backup"]);
     let text = text::status(&late, &PIPE);
     assert!(
         text.starts_with("verdict\twarn\tBackupLate: last \\u{001b}[31mbackup\\u{202e} 31 h ago\n"),
@@ -2571,6 +2578,7 @@ fn backup_of_the_rows() {
         ended: Some(at(NOW - 3_600_000)),
         state,
         error: error.map(str::to_owned),
+        waits: None,
     };
     let never = build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
     assert_eq!(never.doc.backup, None);
@@ -2603,15 +2611,54 @@ fn backup_of_the_rows() {
             cycle: 3,
             done: 41,
             total: 112,
+            unproven: 0,
+            oldest_ms: NOW - 12 * 86_400_000,
+            late: 0,
         }),
         ..BackupStatus::default()
     };
     let v = of(Some(json!("s3")), whole.clone());
     assert_eq!(
         line(&v).as_deref(),
-        Some("backup\ts3\tlast ok 1 h ago\tverified 41 of 112 partitions")
+        Some("backup\ts3\tlast ok 1 h ago\tlast proven 12 d ago")
     );
     assert_eq!(v.backup_part().fix, Vec::<String>::new());
+
+    // A partition with no room: the last verify ended, with every other partition proven, and the backup is not proven.
+    // An alert of the proof marks the proof, and the backup made an hour ago is on time.
+    let mut left = whole.clone();
+    left.cycle = left.cycle.map(|c| job::Cycle { unproven: 1, ..c });
+    let waits = "events/202704 needs 26.0 GB above the history guard (100.0 GB free, history stops at 86.0 GB)";
+    left.runs[1].waits = Some(waits.to_owned());
+    let mut v = of(Some(json!("s3")), left);
+    let part = v.backup_part();
+    assert_eq!(
+        (part.last_proven_ms, &part.fix[..]),
+        (None, &["bigbrotr status disk".to_owned()][..])
+    );
+    let text = text::backup_part(&part, &PIPE);
+    for line in [
+        "proven\t1 of 112 partitions not proven\n".to_owned(),
+        format!("verify\tok ended 1 h ago\nwaits\t{waits}\n"),
+    ] {
+        assert!(text.contains(&line), "{line}: {text}");
+    }
+    v.doc.alerts = serde_json::from_value(json!([{
+        "name": "BackupLate", "severity": "warn", "since_ms": NOW, "value": "", "fix": [], "doc": ""
+    }]))
+    .unwrap();
+    assert_eq!(
+        line(&v).as_deref(),
+        Some("backup\ts3\tlast ok 1 h ago\t1 of 112 partitions not proven warning:")
+    );
+    assert_eq!(part.late_proof_ms, None);
+    // 33 days with no proof, the age of that alert: the part says so, and has the way to a proof.
+    let oldest_ms = NOW - 33 * 86_400_000;
+    let cycle = v.backup.cycle.take();
+    v.backup.cycle = cycle.map(|c| job::Cycle { oldest_ms, ..c });
+    let part = v.backup_part();
+    assert_eq!(part.late_proof_ms, Some(oldest_ms));
+    assert_eq!(part.fix, ["bigbrotr status disk", "bigbrotr backup verify"]);
 
     let mut failed = whole;
     failed.runs = vec![

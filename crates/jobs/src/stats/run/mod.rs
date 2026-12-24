@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{self, Bulk};
+use bigbrotr_store::governor::{self, Turn, Turns};
 use clickhouse::query::{Query, RowCursor};
 use clickhouse::{RowOwned, RowRead};
 use serde_json::Value;
@@ -42,6 +42,8 @@ pub struct Job<'s> {
     /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the disk guard of a
     /// go-ahead while collect does not run (docs/spec/flow.md#governor).
     pub disk_free_min: DiskFreeMin,
+    /// The turns that each block takes one of, for a job that lets another one of its process go between two blocks.
+    pub turns: Option<&'s Turns>,
 }
 
 /// The bounds of a run of a job. A number alone is `k`, with the start values of the others.
@@ -95,7 +97,7 @@ pub async fn statement(
 
 /// Sends `query`, a block that fills a table (`statement`).
 async fn send(job: Job<'_>, session: &Session, query: Query, kind: &str) -> Result<(), Error> {
-    may_start(job).await;
+    let _turn = may_start(job).await;
     session.prove().await?;
     query.execute().await.map_err(failed(kind))
 }
@@ -107,21 +109,21 @@ pub async fn rows<T: RowOwned + RowRead>(
     params: Params<'_>,
     kind: &str,
 ) -> Result<Vec<T>, Error> {
-    may_start(job).await;
+    let _turn = may_start(job).await;
     read(job, sql, params, kind).await
 }
 
 /// The rows of `sql`, a `SELECT` sent as a block (`statement`), one after the other: for an answer that no memory holds
-/// whole.
-pub(crate) async fn stream<T: RowOwned + RowRead>(
-    job: Job<'_>,
+/// whole. The block ends with the last row: the caller holds its turn up to there.
+pub(crate) async fn stream<'s, T: RowOwned + RowRead>(
+    job: Job<'s>,
     sql: &str,
     params: Params<'_>,
     kind: &str,
-) -> Result<RowCursor<T>, Error> {
-    may_start(job).await;
-    let query = open(job.store, sql, params, kind)?;
-    query.fetch().map_err(failed(kind))
+) -> Result<(Option<Turn<'s>>, RowCursor<T>), Error> {
+    let turn = may_start(job).await;
+    let rows = open(job.store, sql, params, kind)?.fetch();
+    Ok((turn, rows.map_err(failed(kind))?))
 }
 
 /// The rows of `sql`, a `SELECT` that waits for no go-ahead: a small table, or what a person reads before a question.
@@ -135,10 +137,14 @@ pub(crate) async fn read<T: RowOwned + RowRead>(
     query.fetch_all().await.map_err(failed(kind))
 }
 
-/// The wait before a block that is not one statement of this module: a file of `export`.
-pub async fn may_start(job: Job<'_>) {
-    while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
-        tokio::time::sleep(GO_AHEAD_POLL).await;
+/// The wait before a block, and the turn that the block holds. A block that is not one statement of this module, a file
+/// of `export`, asks for it too.
+pub async fn may_start<'s>(job: Job<'s>) -> Option<Turn<'s>> {
+    loop {
+        match governor::may_start(job.store, job.disk_free_min, job.turns).await {
+            Ok(turn) => return turn,
+            Err(_) => tokio::time::sleep(GO_AHEAD_POLL).await,
+        }
     }
 }
 

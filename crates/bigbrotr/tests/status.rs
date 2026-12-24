@@ -246,7 +246,7 @@ async fn document_from_rows() {
     assert_eq!(
         doc["verdict"],
         json!({ "state": "warn", "reason": "BackupLate", "value": "last backup 31 h ago",
-                "fix": ["bigbrotr backup run", "bigbrotr backup list"] })
+                "fix": ["bigbrotr backup run", "bigbrotr backup list", "bigbrotr status backup"] })
     );
     assert_eq!(doc["alerts"][0]["name"], "BackupLate");
     let ended = doc["alerts_ended"].as_array().unwrap();
@@ -341,7 +341,9 @@ async fn relays_and_backup_parts() {
     for (hours, error) in [(31, None), (7, Some("no room at the target"))] {
         let at = now - Duration::from_secs(hours * 3_600);
         let id = job::start(pg, job::BACKUP, &run, at).await.unwrap();
-        job::end_backup(pg, id, at, None, error).await.unwrap();
+        job::end_backup(pg, id, at, None, None, error)
+            .await
+            .unwrap();
     }
 
     let read_only = format!(

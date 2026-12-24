@@ -122,7 +122,7 @@ fn pipe_is_tab_separated_words() {
         "fix\tbigbrotr status disk",
         "collect\tpaused\tlive subscriptions closed\twhat live misses now is fetched again when it goes on",
         "stored\t857204118 events\t8301402211 sightings\ton 1702 relays\ttoday 401220\tyesterday 1104871",
-        "backup\ts3\tlast ok 31 h ago warning:\tverified 41 of 112 partitions",
+        "backup\ts3\tlast ok 31 h ago warning:\tlast proven 12 d ago",
         "alerts\tDiskLow\twarn\tsince 2027-07-06 11:20 UTC\t41 GB free, below 62 GB",
     ] {
         assert!(
