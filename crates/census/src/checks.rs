@@ -42,7 +42,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
-use bigbrotr_core::pace::{self, HostPlan, LIVE_OPEN_READ_S, OPEN_READ_MS, OPEN_READ_S};
+use bigbrotr_core::pace::{self, HostPlan, LIVE_OPEN_READ_MS, OPEN_READ_MS, OPEN_READ_S};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::retry;
 use bigbrotr_core::sign::Signer;
@@ -87,7 +87,6 @@ use periodic::OfHost;
 
 /// A `dormant` relay with no `recheck_at`: once a day (docs/spec/census.md#cadence).
 pub const DORMANT_MS: i64 = 86_400_000;
-const LIVE_MS: i64 = 1_000 * LIVE_OPEN_READ_S as i64;
 /// Parallel checks on clearnet (start value, docs/spec/census.md#pace, rule 5).
 pub const PARALLEL: usize = 200;
 /// Parallel connections to Tor relays (start value, the same rule), of all the passes of the run together: they share
@@ -681,14 +680,20 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     at_offset(r.id, step)
                 }
                 (RelayState::Active, _) if lined => {
-                    let step = if self.delivers(&r, last) { LIVE_MS } else { 0 };
+                    let step = if self.delivers(&r, last) {
+                        LIVE_OPEN_READ_MS
+                    } else {
+                        0
+                    };
                     stands(r, step);
                     continue;
                 }
                 (RelayState::Active, Health::Unknown) if !self.first_done.contains(&r.id) => {
                     Some(begins)
                 }
-                (RelayState::Active, _) if self.delivers(&r, last) => at_offset(r.id, LIVE_MS),
+                (RelayState::Active, _) if self.delivers(&r, last) => {
+                    at_offset(r.id, LIVE_OPEN_READ_MS)
+                }
                 (RelayState::Active, _) => at_offset(r.id, OPEN_READ_MS),
                 (RelayState::Dormant, _) => match r.recheck_at.map(unix_ms) {
                     Some(at) => {

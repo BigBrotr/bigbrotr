@@ -8,6 +8,8 @@ pub const OPEN_READ_MS: i64 = 1_800_000;
 /// The same interval while the socket of collect delivers: each round since the last check has a `live` row, so a check
 /// decides nothing and only measures (start value).
 pub const LIVE_OPEN_READ_S: u32 = 7_200;
+/// `LIVE_OPEN_READ_S` in the unit of a check's time.
+pub const LIVE_OPEN_READ_MS: i64 = 7_200_000;
 /// The interval of the slow facts of a relay and of its host, the NIP-11 `GET` among them (start value).
 pub const SLOW_S: u32 = 21_600;
 /// New connections to a host in a UTC hour, of all roles together (start value, docs/spec/collect.md#limits).
@@ -127,5 +129,6 @@ mod tests {
         assert_eq!((none.interval_s, none.rest), (OPEN_READ_S, 10));
         assert_eq!(HostPlan::of(u64::MAX, 10).interval_s, u32::MAX);
         assert_eq!(i64::from(OPEN_READ_S) * 1_000, OPEN_READ_MS);
+        assert_eq!(i64::from(LIVE_OPEN_READ_S) * 1_000, LIVE_OPEN_READ_MS);
     }
 }

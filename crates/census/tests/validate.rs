@@ -1838,7 +1838,9 @@ async fn pass_skips_full_hosts() {
         .await
         .unwrap();
     let free = canonical(&format!("ws://free.test:{port}/free")).unwrap();
-    census.candidates(&[free.clone()], "0.5.0", T0).await;
+    census
+        .candidates(std::slice::from_ref(&free), "0.5.0", T0)
+        .await;
 
     let failed = |n| validate::Tally {
         failed: n,

@@ -24,7 +24,7 @@ use std::net::IpAddr;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
-use bigbrotr_core::pace::LIVE_OPEN_READ_S;
+use bigbrotr_core::pace::LIVE_OPEN_READ_MS;
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -66,7 +66,7 @@ const HOUR_MS: i64 = 3_600_000;
 const ROUNDS_BACK_MS: i64 = 30 * DAY_MS;
 /// The checks of one relay in `WINDOW_MS` at its longest interval on a host of its own. The share of a relay with fewer
 /// is taken of these, so a few good checks do not beat a week of them.
-const CHECKS_LEAST: u64 = WINDOW_MS.unsigned_abs() / (1_000 * LIVE_OPEN_READ_S as u64);
+const CHECKS_LEAST: u64 = WINDOW_MS.unsigned_abs() / LIVE_OPEN_READ_MS.unsigned_abs();
 
 /// An IP family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

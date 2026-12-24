@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::installation::Installation;
 use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::pace::host_part;
 use bigbrotr_net::addr::{CdnRanges, Kind};
 use bigbrotr_net::dial::{Dns, Guard, Resolve, dial};
 use bigbrotr_net::metrics::NetMetrics;
@@ -201,11 +202,7 @@ async fn budget(db: &TempDb, time: &Manual, urls: &[RelayUrl]) -> (Budget, Table
         waited_ms: AtomicI64::new(0),
         held: AtomicUsize::new(0),
     });
-    let table = Table::with_cdn(
-        Arc::clone(&clock) as Arc<dyn Clock>,
-        &NetMetrics::default(),
-        CdnRanges::default(),
-    );
+    let table = Table::with_cdn(clock.clone(), &NetMetrics::default(), CdnRanges::default());
     let board = Board::default();
     for (i, url) in (1..).zip(urls) {
         board.add(bigbrotr_core::RelayId(i), url.clone(), 0);
@@ -299,6 +296,7 @@ mod host {
             // The budget is there to be used: what one role leaves the other takes.
             assert!(all >= PER_HOST - 1, "hour {hour}: {got:?}");
             assert_eq!(of_census, CENSUS_PER_HOST, "hour {hour}: {got:?}");
+            assert_eq!(u32::try_from(of_census).unwrap(), host_part(true));
             let rows = rows(&db).await;
             for (url, n) in urls.iter().zip(&got) {
                 let counted = rows.get(url.as_str()).map_or(0, |r| {
