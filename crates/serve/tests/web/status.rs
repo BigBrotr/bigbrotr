@@ -12,13 +12,13 @@ use crate::common::{
 };
 use crate::markup::tags;
 
-const ROLES: &str = r#"
+pub(crate) const ROLES: &str = r#"
     INSERT INTO role_status VALUES
     ('census', now(), 'running', now() - interval '1 hour', '{}'),
     ('maintain', now(), 'idle', now() - interval '1 hour', '{}')"#;
 
 /// What collect writes beside the row of the governor at `at_ms`.
-fn collect(at_ms: i64) -> Value {
+pub(crate) fn collect(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 600_000,
         "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "backoff": 1, "paused": 0,

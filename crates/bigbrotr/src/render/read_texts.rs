@@ -67,7 +67,7 @@ fn events_page() -> EventsDoc {
             item(1_810_278_729, 7, "full", "+"),
             item(1_810_234_964, 30_078, "full", "app data"),
         ],
-        "skipped_kinds": [], "missing": {}, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
+        "skipped_kinds": [], "missing": {}, "until": 1_810_286_159, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
         "plan": "by_author", "as_of_ms": 1_810_285_200_000_i64,
     }))
     .unwrap()
@@ -253,7 +253,7 @@ pub(crate) fn references() -> Vec<Reference> {
         for item in doc["items"].as_array_mut().unwrap() {
             if !item["now"].is_null() {
                 let question = item["question"].as_str().unwrap();
-                missing[format!("{question}.now")] = "not_measured".into();
+                missing[format!("{question}.now")] = "not_yet".into();
             }
             (item["available"], item["now"], item["links"]["now"]) =
                 (true.into(), Value::Null, Value::Null);
@@ -492,6 +492,21 @@ fn events_with_relays() -> EventsDoc {
     items[2]["relays"] = json!([]);
     doc["missing"] = json!({ "items.relays": "not_recorded" });
     serde_json::from_value(doc).unwrap()
+}
+
+// Property: a terminal says under the rows where a list by `created_at` began; under one by arrival, which has another
+// order, and which can have an `until` too, it says no such thing. Source of truth: docs/spec/cli.md#author-coverage-query,
+// docs/spec/api.md#arrival.
+#[test]
+fn only_the_newest_first_begin_at_an_end() {
+    let mut doc = events_page();
+    let line = "newest first, from 2027-05-14 09:15:59 UTC back";
+    assert!(of_events(&doc, &TTY).contains(line));
+    for item in doc.items.iter_mut().flatten() {
+        item.arrived_ms = Some(1_810_285_102_250);
+    }
+    let by_arrival = of_events(&doc, &TTY);
+    assert!(!by_arrival.contains("newest first"), "{by_arrival}");
 }
 
 // Property: a row has the cells of the group that `by` asks for: a kind with its name, a NIP, a family or none; a word
@@ -828,7 +843,7 @@ fn first_screen_fits() {
             "relay",
         ];
         doc["missing"] = every
-            .map(|q| (q.to_owned(), json!("not_measured")))
+            .map(|q| (q.to_owned(), json!("not_yet")))
             .into_iter()
             .collect();
     });
@@ -910,7 +925,7 @@ fn headlines_in_words() {
     let index: StatsIndexDoc = changed("stats", |doc| {
         doc["items"][0]["now"]["coverage_changed"] = true.into();
         doc["items"][2]["now"] = Value::Null;
-        doc["missing"]["authors.now"] = "not_measured".into();
+        doc["missing"]["authors.now"] = "not_yet".into();
     });
     let text = stats::index(&index, &TTY);
     let line = |start: &str| text.lines().find(|l| l.starts_with(start)).unwrap();
@@ -940,14 +955,14 @@ fn headlines_in_words() {
             .skip_while(|l| !l.starts_with("missing"))
             .collect::<Vec<_>>(),
         [
-            "missing    authors.now: not measured by this installation",
+            "missing    authors.now: not yet: after the next closed day",
             "           delay: not recorded"
         ]
     );
     assert_eq!(
         stats::no_answer(&index),
         [
-            "missing\tauthors.now: not measured by this installation",
+            "missing\tauthors.now: not yet: after the next closed day",
             "missing\tdelay: not recorded"
         ]
     );

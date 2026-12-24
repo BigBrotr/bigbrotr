@@ -256,6 +256,17 @@ impl Caller {
         Ok(())
     }
 
+    /// The results of two reads of this request (`Shares::both`).
+    pub(crate) fn both<A, B>(
+        &self,
+        first: impl Future<Output = A>,
+        second: impl Future<Output = B>,
+    ) -> impl Future<Output = (A, B)> {
+        // on the heap: a page holds both reads
+        let (first, second) = (Box::pin(first), Box::pin(second));
+        self.visit.shares.both(self.has_token(), first, second)
+    }
+
     /// Takes a place among the requests at once of its address, and no slot (`Unread`).
     fn hold(&self) -> Result<(), Problem> {
         let (visit, holder) = (&self.visit, self.holder.as_ref());
