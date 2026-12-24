@@ -4,7 +4,6 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::testkit::TempDb;
@@ -18,9 +17,6 @@ use super::{bigbrotr, bigbrotr_in, problem, text};
 
 const TAG: &str = "pre-0.3.0";
 const QUESTION: &str = "Type the backup id to confirm: ";
-/// A command of these tests that runs so long stands: `Hosts::command` then prints what waits. They take 1 to 10 s, and
-/// the runner ends a test after 240 s.
-const STANDS: Duration = Duration::from_secs(80);
 
 /// A record, its tagged backup, and the empty engines of a new host.
 struct Hosts {
@@ -44,8 +40,7 @@ impl Hosts {
     }
 
     async fn of(old: TempDb) -> Hosts {
-        // Boxed: this future is part of the future of a test.
-        let new = Box::pin(TempDb::unmigrated()).await;
+        let new = TempDb::unmigrated().await;
         let dir =
             PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("restore-{}", new.name()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -72,13 +67,9 @@ impl Hosts {
             id: String::new(),
             plan: Value::Null,
         };
-        let backup = hosts
-            .document(&hosts.old, &["backup", "run", "--tag", TAG])
-            .await;
+        let backup = hosts.document(&hosts.old, &["backup", "run", "--tag", TAG]);
         backup["id"].as_str().unwrap().clone_into(&mut hosts.id);
-        hosts.plan = hosts
-            .document(&hosts.new, &["restore", TAG, "--dry-run"])
-            .await;
+        hosts.plan = hosts.document(&hosts.new, &["restore", TAG, "--dry-run"]);
         hosts
     }
 
@@ -98,74 +89,10 @@ impl Hosts {
         ]
     }
 
-    /// What `run`, the command `args`, gives. It runs on a thread of its own: when it stands, the log of the test says once
-    /// what waits, in which engine (`waits`), and the command goes on.
-    async fn command<T: Send + 'static>(
-        &self,
-        args: &[&str],
-        run: impl FnOnce(Vec<String>) -> T + Send + 'static,
-    ) -> T {
-        let owned = args.iter().map(|a| (*a).to_owned()).collect();
-        let mut run = tokio::task::spawn_blocking(move || run(owned));
-        if let Ok(out) = tokio::time::timeout(STANDS, &mut run).await {
-            return out.unwrap();
-        }
-        eprintln!("{args:?} stands after {STANDS:?}");
-        self.waits().await;
-        run.await.unwrap()
-    }
-
-    /// Prints the sessions of PostgreSQL and the statements of ClickHouse on the two hosts: what each waits for, and in
-    /// ClickHouse where its threads are. With none of them, the command itself waits, or its S3 server.
-    async fn waits(&self) {
-        let print = |engine, said: Result<Vec<String>, String>| match said {
-            Ok(rows) => rows.iter().for_each(|row| eprintln!("{engine}: {row}")),
-            Err(e) => eprintln!("{engine}: {e}"),
-        };
-        let names = [self.old.name(), self.new.name()];
-        let sql = "SELECT concat_ws(' | ', pid, state, wait_event_type, wait_event, 'behind ' || \
-                   pg_blocking_pids(pid)::text, now() - state_change, left(query, 200)) \
-                   FROM pg_stat_activity WHERE datname IN ($1, $2) AND pid <> pg_backend_pid()";
-        let rows = self
-            .old
-            .postgres()
-            .query(sql, &[&names[0], &names[1]])
-            .await;
-        let rows = rows.map(|rows| rows.iter().map(|r| r.get(0)).collect());
-        print("postgres", rows.map_err(|e| e.to_string()));
-        let ours = "FROM system.processes WHERE query_id != queryID() AND (has(?, current_database) \
-                    OR arrayExists(n -> position(query, n) > 0, ?))";
-        for sql in [
-            format!(
-                "SELECT concat(toString(round(elapsed)), ' s | ', query_id, ' | ', \
-                 substring(query, 1, 300)) {ours}"
-            ),
-            format!(
-                "SELECT concat(query_id, ' ', thread_name, ': ', arrayStringConcat(arrayMap(f -> \
-                 replaceRegexpOne(replaceAll(demangle(addressToSymbol(f)), '(anonymous namespace)::', ''), \
-                 '[(<].*', ''), trace), ' < ')) \
-                 FROM system.stack_trace WHERE query_id IN (SELECT query_id {ours}) \
-                 SETTINGS allow_introspection_functions = 1"
-            ),
-        ] {
-            let query = self.old.clickhouse().query(&sql);
-            let query = query.bind(names.as_slice()).bind(names.as_slice());
-            print(
-                "clickhouse",
-                query.fetch_all().await.map_err(|e| e.to_string()),
-            );
-        }
-    }
-
     /// The document of `args --json` on `db`, exit 0.
-    async fn document(&self, db: &TempDb, args: &[&str]) -> Value {
+    fn document(&self, db: &TempDb, args: &[&str]) -> Value {
         let args = [args, &["--json"]].concat();
-        let (dir, env) = (self.dir.clone(), self.env(db));
-        let run = move |args: Vec<String>| {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            bigbrotr_in(&dir, &args, &env, "")
-        };
-        let out = self.command(&args, run).await;
+        let out = bigbrotr_in(&self.dir, &args, &self.env(db), "");
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -176,15 +103,10 @@ impl Hosts {
     }
 
     /// `restore id` on the pseudo-terminal of the host of `db`, answered with `answer`.
-    async fn restore(&self, db: &TempDb, id: &str, answer: &str) -> (Option<i32>, String) {
-        let (dir, env, answer) = (self.dir.clone(), self.env(db), answer.to_owned());
-        let run = move |args: Vec<String>| {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            terminal::run(&args, &answer, |script| {
-                script.envs(env).current_dir(dir);
-            })
-        };
-        self.command(&["restore", id], run).await
+    fn restore(&self, db: &TempDb, id: &str, answer: &str) -> (Option<i32>, String) {
+        terminal::run(&["restore", id], answer, |script| {
+            script.envs(self.env(db)).current_dir(&self.dir);
+        })
     }
 
     /// The tables of the new host in both engines.
@@ -237,9 +159,7 @@ async fn one_event(db: &TempDb, now: i64) {
 #[tokio::test]
 async fn asks_on_terminal() {
     let hosts = Hosts::of(record::database().await).await;
-    let (code, shown) = hosts
-        .restore(&hosts.new, TAG, &format!("{}\n", hosts.id))
-        .await;
+    let (code, shown) = hosts.restore(&hosts.new, TAG, &format!("{}\n", hosts.id));
     assert_eq!(code, Some(0), "{shown}");
     let (plan, result) = shown.split_once(QUESTION).unwrap();
     let head = format!(
@@ -289,7 +209,7 @@ async fn wrong_answer_changes_nothing() {
         ),
         ("", "restore needs the backup id to go on", &[]),
     ] {
-        let (code, shown) = hosts.restore(&hosts.new, TAG, answer).await;
+        let (code, shown) = hosts.restore(&hosts.new, TAG, answer);
         assert_eq!(code, Some(2), "{answer:?}: {shown}");
         let (_, after) = shown.split_once(QUESTION).unwrap();
         // The terminal echoes the answer, so the text of the binary is what follows it.
@@ -341,7 +261,7 @@ async fn refusal_before_question() {
             "no complete backup 2020-01-01T0000Z",
         ),
     ] {
-        let (got, shown) = hosts.restore(db, id, &format!("{}\n", hosts.id)).await;
+        let (got, shown) = hosts.restore(db, id, &format!("{}\n", hosts.id));
         assert_eq!(got, Some(code), "{shown}");
         assert!(!shown.contains(QUESTION) && shown.contains(says), "{shown}");
         let dry = bigbrotr(&["restore", id, "--dry-run", "--json"], &hosts.env(db), "");
