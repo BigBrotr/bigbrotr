@@ -578,8 +578,8 @@ wss://relay.primal.net	active	up	paged	71	44880417	0.044
 
 <span class="p">$</span> bigbrotr relay list --limit 1 --json | jq -c '{format, next: .next[:24], plan}'
 {"format":"bigbrotr.relays/1","next":"eyJrIjpbNTIyMDQxMTgsIndz","plan":"registry"}
-<span class="p">$</span> bigbrotr relay list --limit 1 --json | jq -c '.items[0] | {url, state, health, class}'
-{"url":"wss://relay.damus.io","state":"active","health":"up","class":"nip77"}</pre><!-- /term -->
+<span class="p">$</span> bigbrotr relay list --limit 1 --json | jq -c '.items[0] | {relay, state, health, class}'
+{"relay":"wss://relay.damus.io","state":"active","health":"up","class":"nip77"}</pre><!-- /term -->
 <p><span class="tag mock">mockup</span> A pipe gets tab-separated values with no header line and bare numbers in the JSON units (milliseconds, ratios). Table heads name the fields: <code>SEEN 30D</code> is <code>events_30d</code>, <code>ON NO OTHER</code> is <code>seen_on_no_other</code>, always with its denominator <code>relays_covered</code>. No column says which events reached this installation first from a relay: no table keeps it.</p>
 
 <h3>Numbers, units, times</h3>
