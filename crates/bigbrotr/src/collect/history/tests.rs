@@ -280,6 +280,8 @@ struct Wiring {
     runner_pg: Option<String>,
     /// The hosts of these relays are paused for the whole test: the sweep leaves their `wanted` rows.
     paused: Vec<RelayUrl>,
+    /// `Role::hold_chain` from before the first row.
+    hold_chain: bool,
 }
 
 /// More sockets than any test here has relays, but for the tests of the live budget.
@@ -354,6 +356,7 @@ impl Default for Wiring {
             seeds: Vec::new(),
             runner_pg: None,
             paused: Vec::new(),
+            hold_chain: false,
         }
     }
 }
@@ -626,7 +629,7 @@ impl Role {
         let store = Arc::new(db.store_on("collect", &pg).await);
         let (items, mut items_rx) = mpsc::channel::<Item>(512);
         let (to_chain, chain_rx) = mpsc::channel::<Item>(512);
-        let (hold_chain, mut held) = watch::channel(false);
+        let (hold_chain, mut held) = watch::channel(wiring.hold_chain);
         let (hold_items, mut unread) = watch::channel(false);
         let to_stage = items.downgrade();
         // The items wait here while the test holds the chain: the stage never waits on them.
@@ -2356,7 +2359,19 @@ async fn other_id_not_served() {
         .unwrap();
     let relays = relays(&db, &net).await;
     let relay = relays[0].0;
-    let mut role = Role::start(&db, &relays, NOV_1).await;
+    // The live `REQ` gets the event of 2023-11 too: with its row in the record the session would ask that id as one that
+    // the relay leaves out. So no row goes out before the session has named its ids.
+    let wiring = Wiring {
+        hold_chain: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until("the need list of 2023-11", || async {
+        !made_up(&tapped, &[]).is_empty()
+    })
+    .await;
+    role.hold_chain.send_replace(false);
     role.until("the final row of 2023-11", || async {
         november_neg(&db, relay).await.is_some()
     })
