@@ -17,11 +17,11 @@ use bigbrotr_jobs::stats::day::{self, Report};
 use bigbrotr_jobs::stats::run::{Limits, Session};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
-use bigbrotr_store::chain::Inputs;
+use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::testkit::{self, Manual};
-use bigbrotr_store::writer::{Epoch, Writer};
+use bigbrotr_store::writer::{Epoch, Lanes, Writer};
 use tokio_postgres::{Client, NoTls};
 
 use crate::rig::{A, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
@@ -845,31 +845,35 @@ fn epoch(number: u64, events: &[Event], relay: RelayId, ins: i32) -> Epoch {
     epoch
 }
 
-async fn writer(collect: &Store) -> Writer {
+async fn writers(collect: &Store) -> Lanes<Writer> {
     let lock = collect.collect_lock().await.unwrap();
-    collect.collect_writers(lock).await.unwrap().live
+    collect.collect_writers(lock).await.unwrap()
 }
 
-/// Ends `writer` with no clean end, and returns when its session is gone: the lock is free and the mark false.
-async fn cut(rig: &Rig, writer: Writer) {
-    drop(writer);
+/// Ends both writers with no clean end, and returns when their sessions are gone: the lock is free and the mark false.
+async fn cut(rig: &Rig, writers: Lanes<Writer>) {
+    drop(writers);
     while rig.db.store().collect_locked().await.unwrap() {
         tokio::task::yield_now().await;
     }
     assert!(!rig.db.store().collect_clean().await.unwrap());
 }
 
-/// Runs a chain of collect with one empty epoch on the insert day `ins` to its normal end, which sets the clean-stop
-/// mark.
+/// Runs both chains of collect with one empty epoch each on the insert day `ins` to their normal end, which sets the
+/// clean-stop mark.
 async fn clean_end(collect: &Store, ins: i32) {
-    let writer = writer(collect).await.with_inputs(Inputs {
-        clock: Arc::new(Manual::new(i64::from(ins) * DAY_MS + 1_000)),
+    let clock = Arc::new(Manual::new(i64::from(ins) * DAY_MS + 1_000));
+    let inputs = || Inputs {
+        clock: clock.clone(),
         ..Inputs::default()
-    });
-    let (items, rx) = tokio::sync::mpsc::channel(1);
-    drop(items);
-    let (acks, _) = tokio::sync::watch::channel(None);
-    testkit::one_lane(rx, writer, acks).await.unwrap();
+    };
+    let mut writers = writers(collect).await;
+    writers.live = writers.live.with_inputs(inputs());
+    writers.bulk = writers.bulk.with_inputs(inputs());
+    let (rows, items) = chain::queues(&writers);
+    drop(rows);
+    let acks = Lanes::each(|_| tokio::sync::watch::Sender::new(None));
+    chain::run(items, writers, acks).await.unwrap();
 }
 
 /// The closed days at 00:15 UTC after the insert day `day`: the job and `doctor` give the same.
@@ -883,8 +887,8 @@ async fn closed(rig: &Rig, day: i32) -> Vec<i32> {
 
 // Property: with the collect lock free and the clean-stop mark false the job does not work on day D, though D has ended:
 // not after a writer whose epoch of D was cut between its steps, and not after the next start has completed the journal
-// row of that epoch; a `batch` row of collect with `ins` D + 1 closes D, and the job then counts the events of the cut
-// epoch too, and checks D. D + 1 closes once a chain ends cleanly. Source of truth: docs/spec/statistics.md#clean-stop, the epochs
+// row of that epoch; a `batch` row of each lane with `ins` D + 1 closes D, that of one lane does not, and the job then
+// counts the events of the cut epoch too, and checks D. D + 1 closes once a chain ends cleanly. Source of truth: docs/spec/statistics.md#clean-stop, the epochs
 // that the writer of collect writes here, and the count of their events.
 #[tokio::test]
 async fn closure() {
@@ -899,27 +903,30 @@ async fn closure() {
         assert!(report.closed < Some(D), "{report:?}");
     };
 
-    let mut first = writer(&collect).await;
+    let mut first = writers(&collect).await;
     let whole = epoch(1, &events[..2], relay, D);
-    first.commit(&whole).await.unwrap();
+    first.live.commit(&whole).await.unwrap();
     rig.ch("ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0")
         .await;
     let half = epoch(2, &events[2..], relay, D);
-    first.commit(&half).await.unwrap_err();
+    first.live.commit(&half).await.unwrap_err();
     cut(&rig, first).await;
     rig.ch("ALTER TABLE sightings DROP CONSTRAINT held").await;
     assert_eq!(closed(&rig, D).await, Vec::<i32>::new());
     idle(&rig.run(D).await);
 
-    let mut next = writer(&collect).await;
-    assert_eq!(next.complete_journal().await.unwrap().len(), 1);
+    let mut next = writers(&collect).await;
+    assert_eq!(next.live.complete_journal().await.unwrap().len(), 1);
     cut(&rig, next).await;
     assert_eq!(closed(&rig, D).await, Vec::<i32>::new());
     idle(&rig.run(D).await);
     assert_eq!(rig.checkpoints().await, all_at(D - 1));
 
-    let mut next = writer(&collect).await;
-    next.commit(&epoch(3, &[], relay, D + 1)).await.unwrap();
+    let mut next = writers(&collect).await;
+    let idle_epoch = |number| epoch(number, &[], relay, D + 1);
+    next.live.commit(&idle_epoch(3)).await.unwrap();
+    assert_eq!(closed(&rig, D + 1).await, Vec::<i32>::new(), "one lane");
+    next.bulk.commit(&idle_epoch(4)).await.unwrap();
     cut(&rig, next).await;
     assert_eq!(closed(&rig, D + 1).await, [D]);
     rig.run(D + 1).await;
@@ -951,12 +958,13 @@ async fn closure_is_doctor_closure() {
             "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({epoch}, '{writer}', now(), {ins}, 1, 1)"
         )
     };
-    rig.pg(&batch(1, "collect", D)).await;
+    rig.pg(&batch(1, "live", D)).await;
+    rig.pg(&batch(2, "bulk", D)).await;
     assert_eq!(closed(&rig, D + 1).await, none, "a batch of the same day");
 
     // A live writer without its session: the lock is free, and the epoch that it sealed on D is not written.
     let collect = rig.db.store_as("collect").await;
-    let mut live = writer(&collect).await;
+    let mut collect_run = writers(&collect).await;
     rig.pg(
         "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
          AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
@@ -969,11 +977,23 @@ async fn closure_is_doctor_closure() {
     assert_eq!(closed(&rig, D + 1).await, none, "a lost lock session");
     let relay = RelayId(1);
     // The first call finds the dead session, a later one takes the lock again.
-    while live.commit(&epoch(2, &[], relay, D + 1)).await.is_err() {}
+    while collect_run
+        .live
+        .commit(&epoch(3, &[], relay, D + 1))
+        .await
+        .is_err()
+    {}
+    assert_eq!(closed(&rig, D + 1).await, none, "a batch of one lane");
+    while collect_run
+        .bulk
+        .commit(&epoch(4, &[], relay, D + 1))
+        .await
+        .is_err()
+    {}
     assert_eq!(closed(&rig, D).await, [D]);
     assert_eq!(closed(&rig, D + 3).await, [D], "D + 1 has no later batch");
     assert_eq!(closed(&rig, D - 1).await, none, "D has not ended");
-    cut(&rig, live).await;
+    cut(&rig, collect_run).await;
     assert_eq!(closed(&rig, D + 3).await, [D], "a cut writer");
     rig.pg(&format!(
         "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES (9, {}, 0, '')",
@@ -996,7 +1016,7 @@ async fn closure_is_doctor_closure() {
     drop(import);
     while closed(&rig, D + 3).await.len() < 4 {}
 
-    let live = writer(&collect).await;
+    let live = writers(&collect).await;
     assert_eq!(closed(&rig, D + 3).await, [D, D + 1], "the next take");
     cut(&rig, live).await;
     checked(&rig, D..=D).await;
