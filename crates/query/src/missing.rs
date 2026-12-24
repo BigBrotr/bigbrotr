@@ -26,6 +26,7 @@ pub fn label(word: MissingWord) -> &'static str {
         MissingWord::NotKeptPerInsertDay => "not kept per insert day",
         MissingWord::OverBudget => "over budget",
         MissingWord::NotRead => "unknown: ClickHouse did not give it",
+        MissingWord::RestrictedKind => "restricted kind",
     }
 }
 
@@ -90,6 +91,11 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
         }
         (MissingWord::NotRead, _) => (
             "ClickHouse is down or slow, or it refused the read".to_owned(),
+            None,
+        ),
+        (MissingWord::RestrictedKind, _) => (
+            "events of these kinds (private messages and the data of applications) are shown only with a token"
+                .to_owned(),
             None,
         ),
     };

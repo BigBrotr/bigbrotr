@@ -5,14 +5,14 @@
 use bigbrotr_census::discover::{self, Rejection, Report};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::time::Axis;
-use bigbrotr_core::url::Network;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_store::Store;
 use bigbrotr_store::discover::{EVENT_URLS, Events};
 use bigbrotr_store::ops::doctor::Day;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::cli::{Failure, Out, RelayDiscoverArgs, Style};
+use crate::cli::{Failure, Global, Out, RelayDiscoverArgs, Style};
 use crate::date::{Date, now_ms};
 use crate::login::User;
 use crate::render::form::{count, counted, word};
@@ -111,13 +111,19 @@ pub(crate) struct NewUrls {
 }
 
 /// The command: exit 0 after a pass, written or dry; 1 while another pass writes.
-pub(crate) fn command(args: &RelayDiscoverArgs, out: &Out) -> u8 {
+pub(crate) fn command(args: &RelayDiscoverArgs, global: &Global, out: &Out) -> u8 {
+    let own = match crate::config::alone(&global.config) {
+        Ok(config) => config.serve.url,
+        Err(errors) => {
+            return crate::file_error(global, &errors, "no candidate is written").print(out);
+        }
+    };
     crate::with_store(User::Reader, out, async |store| {
         let at_ms = now_ms();
         let since = args
             .since
             .map(|t| Day::try_from(t.resolve(Axis::Clock, at_ms) / 86_400_000).unwrap_or(Day::MAX));
-        let report = run(&store, args.dry_run, since, at_ms).await?;
+        let report = run(&store, args.dry_run, own.as_ref(), since, at_ms).await?;
         let doc = document(report, !args.dry_run);
         Ok(out.document(&doc, |style| text(&doc, style)))
     })
@@ -127,6 +133,7 @@ pub(crate) fn command(args: &RelayDiscoverArgs, out: &Out) -> u8 {
 async fn run(
     store: &Store,
     dry_run: bool,
+    own: Option<&RelayUrl>,
     since: Option<Day>,
     at_ms: i64,
 ) -> Result<Report, Failure> {
@@ -135,7 +142,7 @@ async fn run(
         e => Failure::internal("the discovery pass did not end".into(), e.to_string()),
     };
     if dry_run {
-        return discover::pass(store, None, since, at_ms)
+        return discover::pass(store, None, own, since, at_ms)
             .await
             .map_err(failed);
     }
@@ -148,7 +155,7 @@ async fn run(
             vec!["bigbrotr relay discover --dry-run".into()],
         ));
     };
-    let report = discover::pass(store, Some(&mut queue), since, at_ms)
+    let report = discover::pass(store, Some(&mut queue), own, since, at_ms)
         .await
         .map_err(failed)?;
     queue.close().await.map_err(|e| Failure::store(&e))?;

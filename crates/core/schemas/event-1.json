@@ -531,6 +531,11 @@
           "description": "The engine that holds it did not give it in the time that a screen waits.",
           "type": "string",
           "const": "not_read"
+        },
+        {
+          "description": "Every kind of the filter is one that a public installation shows only with a token.",
+          "type": "string",
+          "const": "restricted_kind"
         }
       ]
     },

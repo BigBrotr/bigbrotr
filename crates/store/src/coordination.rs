@@ -31,7 +31,8 @@ use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::health::{self, Words};
 use crate::pg::rows::marked_day::{self, Mark};
-use crate::pg::rows::open_epoch;
+use crate::pg::rows::open_epoch::{self, BodyWriter};
+use crate::pg::rows::own_events;
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
 use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
@@ -39,6 +40,9 @@ use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::reach::{self, Tries};
 use crate::{Error, pg, pg_error};
+
+/// The writer whose epochs hold what live brings.
+const LIVE: BodyWriter = BodyWriter::Collect;
 
 /// The writer name of the `batch` rows of collect.
 pub(crate) const COLLECT: &str = "collect";
@@ -255,6 +259,68 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let end = open_epoch::end_of_walk(&c).await;
             (c, end)
+        })
+        .await
+    }
+
+    /// The last acknowledged epoch of the writer of live; `None` before its first one.
+    pub async fn last_live_epoch(&self) -> Result<Option<u64>, Error> {
+        self.run(Again::Always, |c| async move {
+            let last = batch::last_epoch(&c, LIVE).await;
+            (c, last)
+        })
+        .await
+    }
+
+    /// The acknowledged epochs of the writer of live from the number `from` on, at most `limit`, the lowest first. An
+    /// epoch that another writer holds open does not end them, as it ends the walk by arrival.
+    pub async fn live_epochs(&self, from: u64, limit: i64) -> Result<Vec<u64>, Error> {
+        self.run(Again::Always, |c| async move {
+            let epochs = batch::epochs_from(&c, LIVE, from, limit).await;
+            (c, epochs)
+        })
+        .await
+    }
+
+    /// `own_events::signer`.
+    pub async fn own_signer(&self) -> Result<Option<[u8; 32]>, Error> {
+        self.run(Again::Always, |c| async move {
+            let signer = own_events::signer(&c).await;
+            (c, signer)
+        })
+        .await
+    }
+
+    /// `own_events::monitor_signers`.
+    pub async fn own_signers(&self, pubkeys: &[[u8; 32]]) -> Result<Vec<[u8; 32]>, Error> {
+        self.run(Again::Always, |c| async move {
+            let signers = own_events::monitor_signers(&c, pubkeys).await;
+            (c, signers)
+        })
+        .await
+    }
+
+    /// `own_events::wanted`.
+    pub async fn own_events(
+        &self,
+        wanted: &own_events::Wanted,
+    ) -> Result<Vec<own_events::Stored>, Error> {
+        self.run(Again::Always, |c| async move {
+            let events = own_events::wanted(&c, wanted).await;
+            (c, events)
+        })
+        .await
+    }
+
+    /// `own_events::versions`.
+    pub async fn own_versions(
+        &self,
+        pubkeys: &[[u8; 32]],
+        addrs: Option<&[String]>,
+    ) -> Result<Vec<own_events::Version>, Error> {
+        self.run(Again::Always, |c| async move {
+            let versions = own_events::versions(&c, pubkeys, addrs).await;
+            (c, versions)
         })
         .await
     }

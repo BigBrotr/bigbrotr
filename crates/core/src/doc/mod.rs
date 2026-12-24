@@ -440,6 +440,8 @@ pub enum MissingWord {
     OverBudget,
     /// The engine that holds it did not give it in the time that a screen waits.
     NotRead,
+    /// Every kind of the filter is one that a public installation shows only with a token.
+    RestrictedKind,
 }
 
 /// `missing`: the path of each `null` field that is missing for a known cause, with its word, in the order of the

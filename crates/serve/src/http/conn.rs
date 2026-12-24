@@ -74,7 +74,7 @@ type Steps = Arc<AtomicUsize>;
 
 /// The client of a request: its address, for the debug log, and the state of its connection.
 #[derive(Clone, Debug)]
-pub(super) struct Peer {
+pub(crate) struct Peer {
     addr: SocketAddr,
     steps: Steps,
 }
@@ -85,13 +85,13 @@ impl Peer {
     }
 
     /// serve works on an answer until the guard goes.
-    pub(super) fn answering(&self) -> Answering {
+    pub(crate) fn answering(&self) -> Answering {
         self.steps.fetch_add(1, Ordering::Relaxed);
         Answering(Arc::clone(&self.steps))
     }
 }
 
-pub(super) struct Answering(Steps);
+pub(crate) struct Answering(Steps);
 
 impl Drop for Answering {
     fn drop(&mut self) {

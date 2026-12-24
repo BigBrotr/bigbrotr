@@ -15,7 +15,7 @@ use crate::msg::{ClientMsg, Filter, Malformed, RelayMsg};
 mod room;
 mod server;
 pub use room::{ListPermit, ListRoom};
-pub use server::{Caps, Refused, ServerSet, Session};
+pub use server::{Caps, Refused, Seat, ServerSet, Session};
 
 /// The largest message inside a NIP-77 session, in bytes (docs/spec/flow.md#path, step 2).
 pub const MESSAGE_MAX: usize = 2 << 20;

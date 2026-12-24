@@ -1,0 +1,466 @@
+//! The events of the restricted kinds that a relay serves (docs/spec/api.md#restricted-events), on the engines of
+//! compose.yaml: which ones a reader gets by the keys that it has proven, and what the others cost.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod common;
+
+use std::cmp::Reverse;
+
+use bigbrotr_core::doc::{EventBody, GroupBy};
+use bigbrotr_core::nip19::Input;
+use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_query::{NOT_SHOWN, Newest, Party, Query, RowCount};
+use common::fixture::{A2, A3, Ev, insert_events, tag};
+use common::{
+    A1, ALL, ANSWER, INS, T0, anonymous, bodies, budget, database, done, filter, merge, query,
+    rebuild, run, with_limit,
+};
+use futures_util::{StreamExt, stream};
+use serde_json::{Value, json};
+
+fn key(hex: &str) -> PubKey {
+    PubKey(hex::decode(hex).unwrap().try_into().unwrap())
+}
+
+/// For each kind of the set and one beside it, an event of each author with each list of `p` tags. One that A1 signed is
+/// stored without its content.
+fn rows() -> Vec<Ev> {
+    let mut rows = Vec::new();
+    for kind in [1, 4, 78, 1059, 30078] {
+        for pubkey in [A1, A2, A3] {
+            for p in [&[][..], &[A1], &[A3, A1], &[A2, A3], &[A2], &[A1, A2]] {
+                let n = rows.len();
+                let mut tags: Vec<Vec<String>> = p.iter().map(|p| tag(&["p", p])).collect();
+                tags.push(tag(&["d", &n.to_string()]));
+                if n % 2 == 0 {
+                    tags.push(tag(&["t", "x"]));
+                }
+                rows.push(Ev {
+                    id: format!("{:02x}{n:062x}", (n * 37 + 11) % 256),
+                    pubkey,
+                    kind,
+                    created_at: T0 + u64::try_from(n / 4).unwrap(),
+                    level: if (kind, pubkey, p) == (4, A1, &[A2][..]) {
+                        "lean"
+                    } else {
+                        "full"
+                    },
+                    tags,
+                });
+            }
+        }
+    }
+    rows
+}
+
+/// The ids of every page of `json` for `party`, `limit` events and `bytes` a page.
+async fn pages(q: &Query, json: &str, party: &Party, limit: u16, bytes: u64) -> Vec<String> {
+    let f = filter(&with_limit(json, limit));
+    let (mut ids, mut after) = (Vec::new(), None);
+    loop {
+        let page = q.served(&f, party, after.as_ref(), bytes, ANSWER).await;
+        let page = page.unwrap_or_else(|e| panic!("{json}: {e}"));
+        assert!(page.events.len() <= usize::from(limit), "{json}");
+        for e in page.events {
+            let event: EventBody = serde_json::from_str(&e.json).unwrap();
+            ids.push(event.id);
+        }
+        match page.next {
+            None => return ids,
+            next => after = next,
+        }
+    }
+}
+
+// Property: the pages of a filter, its count and its set of ids hold, of the restricted kinds, exactly the events whose
+// author or one of whose `p` tags is a proven key, and every event of the other kinds; one that is stored without its
+// content is for nobody. So for no key, one and two, and for a filter by kinds, authors, `#p`, another tag, a time and
+// ids, with pages that end at their limit and at their bytes. Source of truth: the rows of this test, filtered here by
+// NIP-01 and by the rule of docs/spec/api.md#restricted-events.
+#[tokio::test]
+async fn one_set_for_a_party() {
+    let db = database().await;
+    let mut rows = rows();
+    run(&db, &insert_events(&rows)).await;
+    rebuild(&db, &ALL).await;
+    rows.sort_by(|a, b| (Reverse(a.created_at), &a.id).cmp(&(Reverse(b.created_at), &b.id)));
+
+    let has_p = |e: &Ev, of: &[&str]| {
+        e.tags
+            .iter()
+            .any(|t| t[0] == "p" && of.contains(&t[1].as_str()))
+    };
+    let ids: Vec<&str> = rows.iter().step_by(7).map(|e| e.id.as_str()).collect();
+    let named = format!(r#"{{"ids": ["{}"]}}"#, ids.join("\", \""));
+    let named_to = format!(r##"{{"ids": ["{}"], "#p": ["{A3}"]}}"##, ids.join("\", \""));
+    let named_by = format!(
+        r#"{{"ids": ["{}"], "authors": ["{A1}"]}}"#,
+        ids.join("\", \"")
+    );
+    let by = format!(r#"{{"authors": ["{A3}"]}}"#);
+    let to = format!(r##"{{"#p": ["{A3}"]}}"##);
+    let to_of = format!(r##"{{"kinds": [1059, 30078], "#p": ["{A3}", "{A2}"], "#t": ["x"]}}"##);
+    let by_of = format!(r#"{{"kinds": [78, 1], "authors": ["{A1}", "{A3}"]}}"#);
+    let (since, until) = (T0 + 5, T0 + 15);
+    let time = format!(r#"{{"since": {since}, "until": {until}}}"#);
+    let is_x = |e: &Ev| e.tags.iter().any(|t| t[0] == "t");
+    type Is<'a> = Box<dyn Fn(&Ev) -> bool + 'a>;
+    let cases: [(&str, Is<'_>); 12] = [
+        ("{}", Box::new(|_| true)),
+        (r#"{"kinds": [1059]}"#, Box::new(|e| e.kind == 1059)),
+        (
+            r#"{"kinds": [4, 1]}"#,
+            Box::new(|e| [1, 4].contains(&e.kind)),
+        ),
+        (r##"{"#t": ["x"]}"##, Box::new(is_x)),
+        (&by, Box::new(|e| e.pubkey == A3)),
+        (&to, Box::new(|e| has_p(e, &[A3]))),
+        (
+            &to_of,
+            Box::new(|e| [1059, 30078].contains(&e.kind) && has_p(e, &[A2, A3]) && is_x(e)),
+        ),
+        (
+            &by_of,
+            Box::new(|e| [1, 78].contains(&e.kind) && [A1, A3].contains(&e.pubkey)),
+        ),
+        (&time, Box::new(|e| (since..=until).contains(&e.created_at))),
+        (&named, Box::new(|e| ids.contains(&e.id.as_str()))),
+        (
+            &named_to,
+            Box::new(|e| ids.contains(&e.id.as_str()) && has_p(e, &[A3])),
+        ),
+        (
+            &named_by,
+            Box::new(|e| ids.contains(&e.id.as_str()) && e.pubkey == A1),
+        ),
+    ];
+    let readers = [
+        (&[][..], anonymous(&db).await),
+        (&[A1], query(&db).await),
+        (&[A2, A1], anonymous(&db).await),
+    ];
+    let (readers, cases, rows) = (&readers, &cases, &rows);
+    let each = readers
+        .iter()
+        .flat_map(|reader| cases.iter().map(move |case| (reader, case)));
+    // a few side by side: the time of this test is that of its reads
+    let checks = each.map(|((keys, q), (json, is_of))| {
+        Box::pin(async move {
+            let party = keys
+                .iter()
+                .fold(Party::default(), |all, k| all.with(key(k)));
+            let is_read = |e: &&Ev| {
+                e.level == "full" && (e.kind == 1 || keys.contains(&e.pubkey) || has_p(e, keys))
+            };
+            let want = rows.iter().filter(is_read).filter(|e| is_of(e));
+            let want: Vec<String> = want.map(|e| e.id.clone()).collect();
+            let case = format!("{keys:?} {json}");
+            assert_eq!(pages(q, json, &party, 23, 1 << 20).await, want, "{case}");
+            assert_eq!(pages(q, json, &party, 90, 8_000).await, want, "{case}");
+            let mut set = q
+                .served_ids(&filter(json), &party, 1_000, ANSWER)
+                .await
+                .unwrap();
+            set.sort_by_key(|(at, id)| (Reverse(*at), id.0));
+            let set: Vec<String> = set.iter().map(|(_, id)| hex::encode(id.0)).collect();
+            assert_eq!(set, want, "{case}");
+            let n = q.served_count(&filter(json), &party, ANSWER).await.unwrap();
+            assert_eq!(n, u64::try_from(want.len()).unwrap(), "{case}");
+        })
+    });
+    stream::iter(checks)
+        .buffer_unordered(4)
+        .collect::<()>()
+        .await;
+}
+
+// Property: what a request without a token reads for a receiver, an author or both, in a list, a slice of time, a count
+// and the document of the author, the plan that the answer names, and the estimate and the words of a refusal for its
+// size are the same when the person has no restricted event and when it has 20,000, in every read that aims at it. So
+// neither the quota nor an answer tells the two apart. An id of a restricted event has the answer and the cost of one that
+// nothing has. Events of any kind move the ends of the granules, for everybody: so the measure is what the 20,000 add for
+// their person over what they add for another one, with as many public events and none of these. Source of truth:
+// docs/spec/api.md#restricted-cost and #without-a-token, the rows that ClickHouse says it read, and the same requests on
+// the same record before and after.
+#[tokio::test]
+async fn a_visitor_pays_the_same_for_everybody() {
+    // each restricted kind and each kind that the document of an author reads, more of them than one granule
+    let others = [
+        ("1", 12_000),
+        ("1059", 12_000),
+        ("4", 12_000),
+        ("78", 3_000),
+        ("30078", 3_000),
+        ("0", 3_000),
+        ("3", 3_000),
+        ("10002", 3_000),
+    ];
+    Box::pin(pays_the_same(&others)).await;
+}
+
+// Property: as above, in a record where the person is the only one with an event of a restricted kind: all that lies
+// beside its public rows is its own.
+#[tokio::test]
+async fn a_visitor_pays_the_same_for_the_only_one() {
+    let others = [("1", 12_000), ("0", 3_000), ("3", 3_000), ("10002", 3_000)];
+    Box::pin(pays_the_same(&others)).await;
+}
+
+/// The two tests above, beside `others`: so many events of each kind, by 500 other people.
+async fn pays_the_same(others: &[(&str, u64)]) {
+    const B1: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    const B2: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+    let db = database().await;
+    let at = |step: u64| format!("{T0} + number * {step}");
+    let person = |n: &str| format!("SHA256(toString({n} % 500))");
+    let to = |n: &str| format!("[['p', lower(hex({}))]]", person(n));
+    for &(kind, n) in others {
+        let rows = [kind, &person("number"), &at(3), &to("number * 7")];
+        bodies(&db, &format!("other{kind}"), n, rows).await;
+    }
+    let hex = |key: &str| format!("unhex('{key}')");
+    let mine = format!("[['p', '{A2}']]");
+    // the person, and another one who never has a restricted event
+    for (by, to) in [(A1, A2), (B1, B2)] {
+        let tags = format!("[['p', '{to}']]");
+        bodies(&db, by, 150, ["1", &hex(by), &at(200), &tags]).await;
+        for kind in ["0", "3", "10002"] {
+            let salt = format!("{kind}{by}");
+            bodies(&db, &salt, 1, [kind, &hex(by), &at(1), "[]"]).await;
+        }
+    }
+    let relays = "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+                  SELECT number, concat('wss://r', toString(number), '.example'), 'clearnet', number, now64(3), 'seed' \
+                  FROM numbers(1, 300)";
+    run(&db, relays).await;
+    let summed = async || {
+        for sql in [
+            "TRUNCATE TABLE author_kind",
+            "TRUNCATE TABLE author_relay",
+            "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \
+             FROM events GROUP BY pubkey, kind",
+            // each event on a relay and a day of its own, the worst for the rows of its author
+            "INSERT INTO author_relay SELECT substring(pubkey, 1, 8), n % 300, intDiv(n, 300), kind IN (4, 78, 1059, 30078), 1 \
+             FROM (SELECT pubkey, kind, \
+                          row_number() OVER (PARTITION BY pubkey, kind IN (4, 78, 1059, 30078) ORDER BY id) AS n \
+                   FROM events)",
+        ] {
+            run(&db, sql).await;
+        }
+        rebuild(&db, &ALL).await;
+        let tables = ["events", "by_time", "by_author", "tags", "id_index"];
+        merge(&db, &tables).await;
+        merge(&db, &["author_kind", "author_relay"]).await;
+    };
+    // every table of the document of an author, or it leaves out the relays and the marks
+    for table in [
+        "author_counts",
+        "author_kind",
+        "author_relay",
+        "current",
+        "deletion",
+        "list_span",
+        "relay_declared",
+        "write_relay_span",
+    ] {
+        done(&db, table, INS, "ok").await;
+    }
+    let q = anonymous(&db).await;
+    let later = T0 + 10_000;
+    let aims = [
+        format!(r##"{{"#p": ["{A2}"]}}"##),
+        format!(r#"{{"authors": ["{A1}"]}}"#),
+        format!(r##"{{"authors": ["{A1}"], "#p": ["{A2}"]}}"##),
+        format!(r##"{{"#p": ["{A2}"], "since": {T0}, "until": {later}}}"##),
+        format!(r#"{{"authors": ["{A1}"], "since": {T0}, "until": {later}}}"#),
+        format!(r##"{{"#p": ["{A2}"], "kinds": [1, 4]}}"##),
+    ];
+    let asked = async || {
+        let mut said: Vec<(String, u64, Value)> = Vec::new();
+        for json in &aims {
+            let f = filter(&with_limit(json, 100));
+            let small = budget(500);
+            for by in [None, Some(GroupBy::Kind)] {
+                let rows = RowCount::new(u64::MAX);
+                let doc = Box::pin(rows.over(q.count(&f, by, ANSWER))).await.unwrap();
+                let doc = serde_json::to_value(doc).unwrap();
+                let kept = json!([doc["count"], doc["plan"], doc["items"]]);
+                said.push((format!("count {by:?} {json}"), rows.rows(), kept));
+                let refused = q.count(&f, by, small).await.unwrap_err();
+                let refused = serde_json::to_value(refused.problem()).unwrap();
+                assert_eq!(refused["type"], "/docs/problems#query-too-broad", "{json}");
+                said.push((format!("refused {by:?} {json}"), 0, refused));
+            }
+            let rows = RowCount::new(u64::MAX);
+            let page = rows
+                .over(q.events(&f, Newest::OfAnyDate, None, ANSWER))
+                .await
+                .unwrap();
+            let kept = json!([common::ids_of(&page), page.page.plan]);
+            said.push((format!("list {json}"), rows.rows(), kept));
+            let refused = q
+                .events(&f, Newest::OfAnyDate, None, small)
+                .await
+                .unwrap_err();
+            let refused = serde_json::to_value(refused.problem()).unwrap();
+            said.push((format!("refused list {json}"), 0, refused));
+        }
+        said
+    };
+    let document = async |by: &str| {
+        let rows = RowCount::new(u64::MAX);
+        let doc = Box::pin(rows.over(q.author(&key(by), ANSWER))).await;
+        let doc = serde_json::to_value(doc.unwrap()).unwrap();
+        // every read of the document ran
+        assert_eq!(doc["missing"], json!({}), "{by}");
+        assert_eq!(doc["found_on"].as_array().map(Vec::len), Some(153), "{by}");
+        (rows.rows(), doc)
+    };
+    // twice, as after it: the granules of a part follow the inserts and the merges that made it
+    summed().await;
+    summed().await;
+    let none = Box::pin(asked()).await;
+    let (first, was) = document(A1).await;
+    let (first_of_other, _) = document(B1).await;
+    for (salt, kind) in [("x", "1059"), ("y", "4"), ("z", "78"), ("w", "30078")] {
+        bodies(&db, salt, 5_000, [kind, &hex(A1), &at(5), &mine]).await;
+    }
+    summed().await;
+    let many = Box::pin(asked()).await;
+    let (last, is) = document(A1).await;
+    let (last_of_other, _) = document(B1).await;
+    // a count reads a locator alone; a page and the document of an author read rows of `events` by their whole key, whose
+    // granule ends where the rows of other keys do
+    const GRANULES: u64 = 2 * 1_024;
+    let said = [was, is].map(|mut doc| {
+        doc.as_object_mut().unwrap().remove("as_of_ms");
+        doc
+    });
+    assert_eq!(said[0], said[1]);
+    // the document has some reads of a few granules in each part, so its sum moves for everybody
+    let [more, more_of_other] = [(first, last), (first_of_other, last_of_other)]
+        .map(|(was, is)| is.cast_signed() - was.cast_signed());
+    assert!(
+        more.abs_diff(more_of_other) <= GRANULES,
+        "author: {first} rows, then {last}; of another one {first_of_other}, then {last_of_other}"
+    );
+    for ((what, before, was), (_, after, is)) in none.iter().zip(&many) {
+        assert_eq!(was, is, "{what}");
+        let most = if what.starts_with("count") {
+            0
+        } else {
+            GRANULES
+        };
+        assert!(
+            before.abs_diff(*after) <= most,
+            "{what}: {before} rows, then {after}"
+        );
+    }
+    // and an id of theirs costs what one costs that nothing has: a granule more only where it starts one
+    let hidden = common::direct(
+        &db,
+        &format!("pubkey = unhex('{A1}') AND kind IN (4, 1059)"),
+    )
+    .await;
+    let unknown = (0..9).map(|n| format!("{n}{}", "ab7".repeat(21)));
+    let mut costs = Vec::new();
+    for ids in [
+        hidden
+            .into_iter()
+            .step_by(1_000)
+            .take(9)
+            .collect::<Vec<_>>(),
+        unknown.collect(),
+    ] {
+        let mut of_each = Vec::new();
+        for id in &ids {
+            let rows = RowCount::new(u64::MAX);
+            let of_id = Input::Event(EventId(key(id).0));
+            let f = filter(&format!(r#"{{"ids": ["{id}"]}}"#));
+            let answers = rows.over(async {
+                let doc = q.event(&of_id, None, ANSWER).await.unwrap_err();
+                let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+                (doc.problem(), page.not_found, page.restricted)
+            });
+            let (doc, not_found, restricted) = Box::pin(answers).await;
+            assert_eq!(doc.detail, format!("this id is {NOT_SHOWN}"));
+            assert_eq!(
+                (not_found, restricted),
+                (Some(vec![id.clone()]), Some(vec![]))
+            );
+            of_each.push(rows.rows());
+        }
+        of_each.sort_unstable();
+        costs.push(of_each[4]);
+    }
+    assert_eq!(costs[0], costs[1]);
+    // the operator reads them, so they are there
+    let whole = query(&db).await;
+    let all = whole.count(&filter(&aims[0]), None, ANSWER).await.unwrap();
+    assert_eq!(all.count, Some(20_150));
+}
+
+// Property: the restricted events of others cost a reader no read: 40,000 more of them beside 20,000, newer than
+// every other event, move the rows of a page, of a count with a set, and of a read by id by some small granules alone,
+// for a reader with no key and for one with a key that is a party of a few. An id of theirs costs what an unknown one
+// does. Each table is one part a month, since a read takes a granule of every part. Source of truth: the rows that
+// ClickHouse says it read, before and after.
+#[tokio::test]
+async fn hidden_events_cost_no_body() {
+    let db = database().await;
+    let author = "SHA256(toString(number % 50))";
+    let at = format!("{T0} + number");
+    bodies(&db, "open", 3_000, ["1", author, &at, "[]"]).await;
+    let mine = format!("[['p', '{A1}']]");
+    bodies(&db, "mine", 20, ["1059", author, &at, &mine]).await;
+    let late = format!("{T0} + 100000 + number");
+    let others = format!("[['p', '{A3}'], ['p', hex(SHA256(toString(number)))]]");
+    let hide = async |batch: &str, each: u64| {
+        for kind in ["4", "78", "1059", "30078"] {
+            let salt = format!("{batch}{kind}");
+            bodies(&db, &salt, each, [kind, author, &late, &others]).await;
+        }
+        rebuild(&db, &ALL).await;
+        merge(&db, &["events", "by_time", "by_author", "tags", "id_index"]).await;
+    };
+    hide("few", 5_000).await;
+    let q = query(&db).await;
+    let unknown = "ab".repeat(32);
+    let costs = async |id: &str| {
+        let mut costs = Vec::new();
+        let one = format!(r#"{{"ids": ["{id}"]}}"#);
+        for party in [Party::default(), Party::default().with(key(A1))] {
+            for json in ["{}", r#"{"kinds": [1, 1059]}"#, one.as_str()] {
+                let rows = RowCount::new(u64::MAX);
+                let f = filter(&with_limit(json, 100));
+                rows.over(async {
+                    q.served(&f, &party, None, 1 << 20, ANSWER).await.unwrap();
+                })
+                .await;
+                costs.push((format!("page {json} {}", party.len()), rows.rows()));
+                let rows = RowCount::new(u64::MAX);
+                rows.over(async {
+                    q.served_count(&filter(json), &party, ANSWER).await.unwrap();
+                    q.served_ids(&filter(json), &party, 10_000, ANSWER)
+                        .await
+                        .unwrap();
+                })
+                .await;
+                costs.push((format!("set {json} {}", party.len()), rows.rows()));
+            }
+        }
+        costs
+    };
+    let before = Box::pin(costs(&unknown)).await;
+    hide("more", 10_000).await;
+    let hidden = common::direct(&db, &format!("kind = 1059 AND created_at = {T0} + 100007")).await;
+    let after = Box::pin(costs(&hidden[0])).await;
+    assert_eq!(Box::pin(costs(&unknown)).await[2], after[2]);
+    for ((what, before), (_, after)) in before.iter().zip(&after) {
+        assert!(
+            *after <= before + 2_000,
+            "{what}: {before} rows, then {after}"
+        );
+    }
+}

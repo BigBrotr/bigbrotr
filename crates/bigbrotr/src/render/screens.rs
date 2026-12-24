@@ -616,6 +616,11 @@ const SILENT: &[(&str, &str, &str)] = &[
          `stats/rebuilding` and `stats/not-stored` its months with no number and its next page",
         "/cut /params /rebuilding /kept /not_recorded /not_stored /next",
     ),
+    (
+        "",
+        "the terminal reads as the operator, who gets every kind: the list is always empty there",
+        "/restricted_kinds",
+    ),
     ("bigbrotr.backups/1", "the list has one page", "/next"),
     (
         "bigbrotr.author/1",

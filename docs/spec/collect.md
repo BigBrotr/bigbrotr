@@ -632,6 +632,8 @@ The rule, in every session and for every access:
 3. **No `gone` row and no `retention` effect** is written for them ([#audit](#audit)); an id of the set in a `have` list is dropped.
 4. **Removal statistics leave them out** ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
+The archive relay of this installation keeps the same rule as a server: it gives an event of the set only to a party that has proven its key ([api.md#restricted-events](api.md#restricted-events)).
+
 Collection is not changed: these kinds are asked, verified and stored at their level like any kind. A relay that serves them to anyone gives sightings like any other. Which relays serve them to an anonymous reader is itself an observation: recipe 14 of [api.md#sql-recipes](api.md#sql-recipes) lists them per relay and kind.
 
 The set is part of the logical model: it is settled at the tag `0.1.0` and frozen at v1.0, with the other items of [data.md#freeze](data.md#freeze). A change follows the rule for settled items before v1.0 and for frozen items from v1.0, because it moves presence answers of kept data. It is not the `encrypted` group of [config.md#encrypted](config.md#encrypted): that group is a storage group only, a release may add kinds to it, and it decides nothing about absence. Kinds 4 and 1059 are in both lists; kinds 78 and 30078 are in the restricted set only.

@@ -366,8 +366,8 @@ mod schema {
         let listed: BTreeSet<_> = rows.iter().map(key).collect();
         assert_eq!(listed.len(), rows.len(), "a key twice");
 
-        // Every key of every release in one file, with a value that no key takes: what the parser says of a key that it
-        // does not read is another error than what it says of a wrong value.
+        // Every key in one file, with a value that no key takes: what the parser says of a key that it does not read is
+        // another error than what it says of a wrong value.
         let spec_keys = keys_of_the_spec();
         assert!(spec_keys.len() > 35, "{spec_keys:?}");
         let mut tables: BTreeMap<&str, String> = BTreeMap::new();
@@ -400,9 +400,7 @@ mod schema {
         let lines: Vec<&str> = file.lines().collect();
         let mut refused = BTreeSet::new();
         for e in check["errors"].as_array().unwrap() {
-            if !["unknown-key", "later-release", "ephemeral-class"]
-                .contains(&e["rule"].as_str().unwrap())
-            {
+            if !["unknown-key", "ephemeral-class"].contains(&e["rule"].as_str().unwrap()) {
                 continue;
             }
             let at = usize::try_from(e["line"].as_u64().unwrap()).unwrap() - 1;
@@ -419,11 +417,7 @@ mod schema {
             lines.lines().map(move |l| ((*table).to_owned(), name(l)))
         });
         let taken: BTreeSet<_> = written
-            .filter(|(table, name)| {
-                // A table of a later release is refused whole, at its header.
-                !refused.contains(&(table.clone(), None))
-                    && !refused.contains(&(table.clone(), Some(name.clone())))
-            })
+            .filter(|(table, name)| !refused.contains(&(table.clone(), Some(name.clone()))))
             .map(|(table, name)| {
                 let name = match name.as_str() {
                     "\"7\"" => "\"<kind>\"".to_owned(),
@@ -433,7 +427,10 @@ mod schema {
                 (table, name)
             })
             .collect();
-        assert!(taken.len() > 30 && refused.len() > 1, "{refused:?}");
+        // Each key of the specification is read; the class of the ephemeral kinds is none, because no level stores them.
+        let ephemeral = ("collect.kinds".to_owned(), Some("ephemeral".to_owned()));
+        assert_eq!(refused, BTreeSet::from([ephemeral]));
+        assert!(taken.len() > 30, "{taken:?}");
         assert_eq!(listed, taken);
 
         let units = BTreeMap::from([

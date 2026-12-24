@@ -656,13 +656,23 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.6",
         takes: r#"array of `"web"`, `"api"`, `"relay"`, at least one"#,
         unit: None,
-        readers: &[Serve],
+        readers: &[Serve, Census],
         read: |file, item, config| {
             if let Some(surfaces) = file.surfaces(item) {
                 config.serve.surfaces = surfaces;
             }
         },
         write: |c| Some(list(c.serve.surfaces.iter().map(|s| s.as_str()))),
+    },
+    Key {
+        table: "serve",
+        name: "url",
+        release: "v0.9",
+        takes: "a `ws` or `wss` URL, or absent",
+        unit: None,
+        readers: &[Serve, Census, Collect],
+        read: |file, item, config| config.serve.url = file.serve_url(item),
+        write: |c| c.serve.url.as_ref().map(|url| string(url.as_str())),
     },
     Key {
         table: "search",
@@ -694,11 +704,6 @@ pub(crate) const KEYS: &[Key] = &[
     },
 ];
 
-/// The keys and the tables (`[name]`) of later releases, each with its release: an error that names the release, not an
-/// unknown key (docs/spec/config.md#errors). An empty table sets nothing, so it is no error: `init` of a later release
-/// writes it with commented keys only.
-pub(super) const LATER: &[(&str, &str)] = &[("serve.url", "v0.9")];
-
 /// The tables that hold a key of this build, each once, in the order of `KEYS`.
 pub(super) fn tables() -> Vec<&'static str> {
     let mut tables: Vec<&str> = KEYS.iter().map(|k| k.table).collect();
@@ -711,17 +716,13 @@ pub(super) fn find(table: &str, name: &str) -> Option<&'static Key> {
     KEYS.iter().find(|k| k.table == table && k.name == name)
 }
 
-/// The names that `table` can hold, now or in a later release, for "did you mean".
+/// The names that `table` can hold, for "did you mean".
 pub(super) fn names(table: &str) -> Vec<&'static str> {
     let now = KEYS.iter().filter(|k| k.table == table).map(|k| k.name);
-    let later = LATER.iter().filter_map(|(path, _)| {
-        let (t, name) = path.trim_matches(['[', ']']).split_once('.')?;
-        (t == table).then_some(name)
-    });
     let inner = tables()
         .into_iter()
         .filter_map(|t| t.strip_prefix(table)?.strip_prefix('.'));
-    now.chain(inner).chain(later).collect()
+    now.chain(inner).collect()
 }
 
 /// The default of the key at `path` as the file writes it, with no quotes; `None` for a path that is no key of `KEYS`

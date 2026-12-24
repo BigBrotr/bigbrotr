@@ -54,12 +54,13 @@ impl fmt::Display for UserError {
 impl std::error::Error for UserError {}
 
 /// The statements of the ClickHouse files that make what a SQL user needs: the user, its grants and revokes, its
-/// settings profiles, and the CPU resource and workloads that a profile names.
-const ACCESS: [&str; 8] = [
+/// row policies, its settings profiles, and the CPU resource and workloads that a profile names.
+const ACCESS: [&str; 9] = [
     "CREATE USER",
     "ALTER USER",
     "GRANT",
     "REVOKE",
+    "CREATE ROW POLICY",
     "CREATE SETTINGS PROFILE",
     "ALTER SETTINGS PROFILE",
     "CREATE OR REPLACE RESOURCE",
