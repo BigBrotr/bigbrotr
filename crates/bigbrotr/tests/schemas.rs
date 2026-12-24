@@ -450,6 +450,7 @@ mod schema {
             ("new_connections_per_second", "connections per second"),
             ("geohash_precision", "characters"),
             ("arrivals", "days"),
+            ("backups", "days"),
         ]);
         let defaults = defaults_of_the_spec();
         for row in rows {

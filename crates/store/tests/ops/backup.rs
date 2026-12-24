@@ -13,13 +13,14 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::backup::list::Unreadable;
-use bigbrotr_store::ops::backup::manifest::Manifest;
+use bigbrotr_store::ops::backup::manifest::{KEEP_DAYS, Manifest};
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, Scope};
 use bigbrotr_store::ops::backup::{
     BackupCmd, ConfigFile, Point, Report, Run, RunDoc, run, run_with,
 };
 use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::ops::prune::{self, Action, History, Month};
 use bigbrotr_store::ops::restore;
 use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsReport};
 use bigbrotr_store::pg::rows::job::{self, State};
@@ -342,6 +343,7 @@ pub(crate) fn plan(at: i64) -> Run {
             name: "bigbrotr.toml",
             bytes: b"[collect]\n".to_vec(),
         }],
+        keep_days: Some(KEEP_DAYS),
         take_over: false,
         lock_wait: Duration::from_secs(5),
         daily: false,
@@ -2611,6 +2613,7 @@ fn checked(facts: &Facts) -> Facts {
     Facts {
         config: Some(Checked {
             disk_free_min: DiskFreeMin::Bytes(1),
+            backup_days: KEEP_DAYS,
             clickhouse_share: super::SHARE_6GB,
         }),
         ..facts.clone()
@@ -3022,6 +3025,46 @@ async fn backup_expiry_keeps_bases() {
     assert!(pruned_entries(&manifest(&target, &last.id).await).is_empty());
     assert_eq!(pruned_pieces(&target).await, Vec::<String>::new());
     every_kept_backup_restores(&db, &target, &mut restores).await;
+    clean(&target).await;
+}
+
+// Property (docs/spec/config.md#backups): a backup goes when it is older than the days of the key, and not on the last of
+// them; a run that did not read the configuration removes none for its age. Each run says what it kept to, and the plan
+// of a prune says until when the newest backup stays. Source of truth: the days written here and the listing of the
+// target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_by_the_key() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start();
+    let of = async |days: i64, keep_days: Option<u32>| {
+        let run_of = Run {
+            keep_days,
+            ..plan(t0 + days * 86_400)
+        };
+        let doc = run(db.store(), &target, run_of).await.unwrap();
+        assert_eq!(doc.room.kept_days, keep_days);
+        (doc.id, ids_at(&target).await)
+    };
+    let (first, _) = of(0, Some(60)).await;
+    let (second, _) = of(1, Some(60)).await;
+    let (third, there) = of(60, Some(60)).await;
+    assert_eq!(there, [first.clone(), second.clone(), third.clone()]);
+    let (fourth, there) = of(200, None).await;
+    assert_eq!(there, [first, second, third.clone(), fourth.clone()]);
+
+    let (fifth, there) = of(201, Some(141)).await;
+    assert_eq!(there, [third, fourth, fifth.clone()]);
+    let action = Action::Before {
+        month: Month::parse("2024-01").unwrap(),
+        since: History::LiveOnly,
+    };
+    let plan = prune::apply(db.store(), action, None, true).await.unwrap();
+    let held = plan.held.unwrap();
+    assert_eq!((held.id, held.kept_days), (fifth, 141));
+    let at = t0 + 201 * 86_400;
+    assert_eq!(held.until_ms, (at - at % 60 + 141 * 86_400) * 1_000);
     clean(&target).await;
 }
 

@@ -73,6 +73,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[resources] transfer_per_month` | `"0"` (no limit) | the project instance has no cap; `init` and `config check` print the expected live traffic next to this key | — |
 | `[resources] new_connections_per_second` | `20` | not a measured limit: through a tunnel to a rented server the development host carried 600 of 600 new connections at 20 a second and 1,500 of 1,500 at 50; through the carrier-grade NAT of its ISP its path broke at 20 and at 5 a second and held 1 for an hour (measured, [DECISIONS.md](../../DECISIONS.md)). At 20 collect opens the live sockets of the example in about 2.6 min and the census part holds about 5,740 relays ([resources](#resources)) | start value |
 | `[resources] arrivals` | `"35 days"` | a client of `sort=arrived_ms` that was away for a month still goes on from its cursor; 15.6 bytes for each event that arrives in it | start value |
+| `[resources] backups` | `"35 days"` | a month of daily backups, and two days more than a part can go without a proof | start value |
 | `[resources] quiet_hour` | `"03:00"`; `init` writes the offset of the machine from UTC when the command of the installation gives it, `"03:00+09:00"` | the daily jobs read and write a large part of the record; 03:00 UTC is noon in East Asia | start value |
 | `[resources] connections` | `"auto"`: live first, one socket per active relay, then the history pool, at least the history floor of 20 sockets, capped by the collect share | the user cannot know the number, and the program can compute it ([Shares](#shares)) | start value (factors) |
 | `[serve] access` | `"private"` | the peer address is never a security boundary; every request needs a token | — |
@@ -154,7 +155,7 @@ Release: v0.3; `--store nothing` v0.5
 - A header of six comment lines, always in this form and order: `# bigbrotr.toml · written by bigbrotr init <version> on <date>`; `# this machine: <cores> cores · <total> GB RAM (<available> GB available) · <free> free on <data folder> (<disk type>)`; `# answers: relays <answer> · store <answer> · since <answer> · memory <size>` (plus `kinds`, `encrypted` or `provenance` when a flag set them); `# same file: bigbrotr init --yes` followed by the flags of every answer that differs from its default, `--memory` only when it differs from the computed need; then `# A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v` and `# Check a change before a restart: bigbrotr config check`.
 - `relays` (the answer of question 1) and `memory` as active lines, always, and the keys an answer or a flag set, each with a comment that says why.
 - Every other key of the release as a commented line that shows its default and its reason, in the order of its table in this file. An earlier release writes only the keys it knows.
-- The keys that a person rarely sets (`canary`, `directories`, `geohash_precision`, `connections`, `new_connections_per_second`, `arrivals`) stand last, after `# advanced: rarely set; to set one, write its line in its table above`, each below the name of its table in a comment. TOML does not take one table twice, so their lines are for copying; a key in another table than its own is an error that names its table.
+- The keys that a person rarely sets (`canary`, `directories`, `geohash_precision`, `connections`, `new_connections_per_second`, `arrivals`, `backups`) stand last, after `# advanced: rarely set; to set one, write its line in its table above`, each below the name of its table in a comment. TOML does not take one table twice, so their lines are for copying; a key in another table than its own is an error that names its table.
 - A commented example of a kind list in `[collect.kinds]`.
 - With `seeds:N`: the URLs in coverage order, with the date of the seed list and the share of events they covered as a comment.
 
@@ -547,6 +548,7 @@ The keys are limits, not targets, but `quiet_hour`. When one bites, the program 
 | `new_connections_per_second` | a whole number from 1 to 1,000 | new connections a second of the whole host, to all relays together: collect opens at 3/4 of it, the census at 1/4 | v0.3 |
 | `quiet_hour` | a time of the day, `"HH:MM"` in UTC or `"HH:MM+HH:MM"` with an offset from it | when the heavy daily jobs of maintain start ([below](#quiet-hour)) | v0.3 |
 | `arrivals` | `"7 days"` to `"3650 days"` | how far back the walk `sort=arrived_ms` goes ([data.md#arrival-window](data.md#arrival-window)); no event goes with it | v0.5 |
+| `backups` | `"33 days"` to `"3650 days"` | how long a daily backup stays at the target ([below](#backups)) | v0.6 |
 
 Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `KiB`, `%`. A bare number is an error, except `cores`, `connections` and `new_connections_per_second`. `"0"` means "no limit".
 
@@ -561,6 +563,8 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 `transfer_per_month`: the daily history quota of [flow.md#transfer](flow.md#transfer) (one formula, owned there). Live is counted but never stops. When expected live alone is over the limit, `config check` and `status` say so. A pause does not burn the budget; it is used later in the month. Live of the whole network is about 2.2 TB a month at 3 M events a day (estimate: events × 9.69 relays × 2,500 B).
 
 <a id="quiet-hour"></a>**`quiet_hour`.** The time at which maintain starts its heavy daily jobs: the ranking, the backup and its verify, compaction, the round of `keep` and the monthly work, and once a week the scrub ([code.md#maintain-jobs](code.md#maintain-jobs)). Two kinds of work do not wait for it. The statistics of a day are computed from 00:15 UTC on, when the day has ended. What the record needs to answer in full starts at once: the rebuild of a table or of a read index, the rewrite of a heavy migration, the index of the search, and the first ranking after `[rank] seeds` changed. A job that missed its hour, because maintain was down or because the key changed to an hour that has passed since its last run, starts at once. The offset is a number and no name of a zone: a name needs the zone files, and summer time moves the hour by one, which this key can bear. The days of the statistics stay days in UTC. Tests: `config::cores_and_quiet_hour_are_checked`, `jobs::due_times`.
+
+<a id="backups"></a>**`backups`.** Each run of `backup run` and each daily backup removes the backups that are older, and the pieces that no other backup needs. Some stay longer: the newest one, the newest of an upgrade, the newest with another tag, and the last one that is proven to restore ([deploy.md#backup](deploy.md#backup), step 1). The lowest value is the time after which a part with no new proof is late, 33 days ([deploy.md#backup-verify](deploy.md#backup-verify)): each part has its turn once in 30 days, so with a shorter time the backup that was proven would be gone before the next proof. More days take more room at the target, about 1.3 times a month of new events for each 35 of them ([deploy.md#target-room](deploy.md#target-room)); `config check` shows the need. A pruned event leaves the backups after these days, so more of them also keep longer what a person asked to delete. A `backup run` that could not read the file removes no backup for its age. Test `backup::kept_by_the_key`.
 
 `new_connections_per_second` is the pace of the new connections of the whole host, beside the 4 opens a second of each address ([collect.md#limits](collect.md#limits)). The limit is the network path's, and collect and the census dial at once, so the key is their total and each role has a fixed part. This key gives up no work: an open waits for its turn. Each process that dials relays paces its own address table with a gap between two opens, in whole milliseconds, rounded up:
 
@@ -918,7 +922,7 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | NIP-77 server | 1,000,000 records per session, 2 sessions per connection, 16 per instance ([api.md#archive-relay](api.md#archive-relay)) | 16 sessions at the cap fit the serve share of the smallest memory ([../EXIT.md#v0.9](../EXIT.md#v0.9) row 5) |
 | Reader limits | from the ClickHouse share and the cores: per query min(4 GB, share / 4) and 4 threads, all reader queries share / 2, from 4 to 16 concurrent reader queries, half of the CPU slots; written by the user step of `migrate` at each start into the profile `bb_reader` and the workload `reads` ([flow.md#reader-limits](flow.md#reader-limits)) | reads never slow the writer, on the smallest machine too |
 | Compaction | maintain merges a partition when its part count or its known repeated rows pass a threshold, or when a `prune` deleted rows in it since its last compaction; quiet partitions below the engine's merge limit get its own forced merge; exact reads never depend on compaction ([data.md#compaction](data.md#compaction)) | one rule for everyone |
-| Backups | daily backup, coordination dump hourly, every piece that a backup of the last 35 days needs is kept; `backup verify` proves a thirtieth of the partitions a day at least, and restores one of them ([deploy.md#backup](deploy.md#backup)) | one rule for everyone |
+| Backups | daily backup, coordination dump hourly, every piece that a backup of the days of `[resources] backups` needs is kept; `backup verify` proves a thirtieth of the partitions a day at least, and restores one of them ([deploy.md#backup](deploy.md#backup)) | one rule for everyone |
 | Alert heartbeat | one request every 5 minutes to `heartbeat_url` while the status verdict is not `fail` | a dead-man service outside the host learns of a dead host |
 | Seed list and CDN range age | a release fails when `config/seeds.txt` or `config/cdn-ranges.txt` is older than 60 days | every default installation starts from them |
 
@@ -1093,6 +1097,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `new_connections_per_second` | the new gap between two opens of each role ([resources](#resources)) | collect, census |
 | `quiet_hour` | the hour of the heavy daily jobs ([below](#quiet-hour)) | maintain |
 | `arrivals` | the next daily run of the job `keep`; a longer window takes back nothing that is gone ([data.md#arrival-window](data.md#arrival-window)) | maintain |
+| `backups` | the next backup, which removes the older ones ([below](#backups)) | maintain |
 | `[census]`, `[census.publish]` | probe, publishing, databases | census |
 | `[rank] seeds` | the seeds of the next run; from none to some or back, the shares change ([Shares](#shares)) | maintain, collect, migrate |
 | `[rank.publish]` | NIP-85 publication: maintain signs, the census pushes | maintain, census |
@@ -1431,6 +1436,7 @@ memory = "11GB"                      # the whole installation; computed need for
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
 # arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay
+# backups = "35 days"                # how long a daily backup stays at the target; the newest, and one with a tag, longer
 ```
 
 Release: v0.3; the `[search]` lines v0.9; the `[rank]` and `[rank.publish]` lines v0.10

@@ -1,11 +1,10 @@
 //! `bigbrotr prune` (docs/spec/cli.md#prune): the plan, which a person reads before the question, then what the command
 //! did.
 
-use bigbrotr_store::ops::backup::manifest::KEEP_DAYS;
 use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, MarkedDoc, PruneDoc, named_kinds};
 use bigbrotr_store::ops::{LOCATORS, OpsReport};
 
-use super::form::{count, counted, disk_size, span};
+use super::form::{count, counted, disk_size, few, span};
 use super::inert::inert;
 use super::ops::ops;
 use super::screen::Screen;
@@ -217,6 +216,10 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             "wait",
             &[
                 vec![format!("{tables} not built yet {}", style.attention())],
+                vec![inert(&few(
+                    doc.not_counted_by.iter().map(String::as_str),
+                    3,
+                ))],
                 vec![
                     "what goes now, no statistic will count: let maintain build them first"
                         .to_owned(),
@@ -468,9 +471,12 @@ fn marked_plan(s: &mut Screen<'_>, doc: &PruneDoc, marked: &MarkedDoc, style: &S
             disk_size(bytes)
         ),
     ];
-    if doc.held.is_some() {
+    if let Some(held) = &doc.held {
         gone.extend([
-            format!("from the backups {KEEP_DAYS} days after that; one with a tag keeps"),
+            format!(
+                "from the backups {} days after that; one with a tag keeps",
+                held.kept_days
+            ),
             "it, and the last proven one while a proof is late:".to_owned(),
             "bigbrotr backup list".to_owned(),
         ]);

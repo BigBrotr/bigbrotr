@@ -249,7 +249,7 @@ fn run() -> Value {
         "config": ["bigbrotr.toml", ".env"], "pieces": 31, "pieces_shared": 4,
         "bytes_written": 612_004_118, "elapsed_s": 22, "unreadable": [],
         "room": { "used_bytes": 96_612_004_118_u64, "free_bytes": 903_387_995_882_u64,
-                  "in_30_days_bytes": 114_900_000_000_u64 }
+                  "in_30_days_bytes": 114_900_000_000_u64, "kept_days": 35 }
     })
 }
 
@@ -261,7 +261,8 @@ fn first_run() -> Value {
             "expiry_before": expired(0, 0, 0), "expiry_after": expired(0, 0, 0), "tag": "pre-0.5.0",
             "tables": [ { "table": "events", "partitions": 12, "bases": months, "increments": [] } ],
             "config": [], "pieces": 12, "pieces_shared": 0, "bytes_written": 96_004_000_000_u64, "elapsed_s": 5_161,
-            "room": { "used_bytes": 96_004_000_000_u64, "free_bytes": null, "in_30_days_bytes": null }
+            "room": { "used_bytes": 96_004_000_000_u64, "free_bytes": null, "in_30_days_bytes": null,
+                      "kept_days": null }
         }),
     )
 }
@@ -280,7 +281,8 @@ fn largest_run() -> Value {
             "bytes_written": MOST, "elapsed_s": 999_999,
             "unreadable": [ { "id": "2027-05-15T0911Z", "bigbrotr": null },
                             { "id": "2027-05-14T0911Z", "bigbrotr": "9".repeat(100) } ],
-            "room": { "used_bytes": MOST, "free_bytes": 1, "in_30_days_bytes": u64::MAX }
+            "room": { "used_bytes": MOST, "free_bytes": 1, "in_30_days_bytes": u64::MAX,
+                      "kept_days": 3_650 }
         }),
     )
 }
@@ -556,7 +558,8 @@ fn before() -> Value {
     json!({
         "format": "bigbrotr.prune/1", "ok": true, "what": "months", "before": "2025-01", "since": "2025-01-01", "kinds": [], "to": null,
         "import": null, "author": null, "event": null, "dry_run": false, "months": months, "samples_months": [],
-        "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112, "unproven": 0,
+        "held": { "id": "2027-05-16T0911Z", "kept_days": 35, "until_ms": 1_813_655_460_000_i64,
+                  "partitions": 112, "unproven": 0,
                   "damaged": 0 },
         "not_counted_by": [],
         "events": null, "rows": 3_120_904_771_u64, "bytes": 412_000_000_000_u64, "id": 8, "finished": [],
@@ -576,7 +579,8 @@ fn of_an_author() -> Value {
     let npub = "npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m";
     with(
         before(),
-        json!({ "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112,
+        json!({ "held": { "id": "2027-05-16T0911Z", "kept_days": 35, "until_ms": 1_813_655_460_000_i64,
+                  "partitions": 112,
                             "unproven": 70, "damaged": 0 },
                 "what": "author", "before": null, "since": null, "author": npub, "months": [202_611, 202_612, 202_704],
                 "events": 1_204, "rows": 41_118, "bytes": 2_100_000 }),

@@ -257,6 +257,16 @@
           "format": "uint64",
           "minimum": 0
         },
+        "kept_days": {
+          "title": "Kept days",
+          "description": "The days that a backup is kept, `[resources] backups` of the run; null when it did not read the configuration, and then it removed no backup for its age.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "used_bytes": {
           "title": "Used",
           "description": "The bytes of every file at the target.",
@@ -268,7 +278,8 @@
       "required": [
         "used_bytes",
         "free_bytes",
-        "in_30_days_bytes"
+        "in_30_days_bytes",
+        "kept_days"
       ]
     },
     "Unreadable": {

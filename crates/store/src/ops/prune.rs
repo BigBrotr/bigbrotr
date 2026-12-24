@@ -465,7 +465,9 @@ pub struct PruneDoc {
 pub struct HeldDoc {
     /// Its id: its start in UTC, to the minute.
     pub id: String,
-    /// The end of the 35 days that a backup is kept, in Unix milliseconds.
+    /// The days that a backup is kept, those of its run (`[resources] backups`).
+    pub kept_days: u32,
+    /// The end of these days, in Unix milliseconds: it is kept until then at least.
     pub until_ms: i64,
     /// The partitions of the backup.
     pub partitions: u64,
@@ -480,10 +482,13 @@ impl HeldDoc {
         let of = job::backup_status(store.postgres(), SystemTime::now()).await?;
         Ok(of.last_ok.and_then(|(_, id)| {
             let id = id?;
-            let until_ms = manifest::started_ms(&id)? + manifest::KEEP_DAYS * 86_400_000;
+            let kept_days = of.room.and_then(|room| room.kept_days);
+            let kept_days = kept_days.unwrap_or(manifest::KEEP_DAYS);
+            let until_ms = manifest::started_ms(&id)? + i64::from(kept_days) * 86_400_000;
             let (partitions, unproven) = of.cycle.map_or((0, 0), |c| (c.total, c.unproven));
             Some(HeldDoc {
                 id,
+                kept_days,
                 until_ms,
                 partitions,
                 unproven,

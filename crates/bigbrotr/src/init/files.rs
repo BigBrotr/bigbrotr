@@ -81,7 +81,12 @@ pub(super) const ADVANCED: &[(&str, &[&str])] = &[
     ("census", &["canary", "directories", "geohash_precision"]),
     (
         "resources",
-        &["connections", "new_connections_per_second", "arrivals"],
+        &[
+            "connections",
+            "new_connections_per_second",
+            "arrivals",
+            "backups",
+        ],
     ),
 ];
 
@@ -419,6 +424,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "resources.arrivals" => {
             of_default("how far back sort=arrived_ms goes; the events themselves stay")
         }
+        "resources.backups" => of_default(
+            "how long a daily backup stays at the target; the newest, and one with a tag, longer",
+        ),
         "resources.new_connections_per_second" => format!(
             "the whole host: collect opens one every {} ms, the census every {} ms",
             derived.collect_gap.as_millis(),

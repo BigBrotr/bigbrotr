@@ -332,6 +332,7 @@ async fn plan_names_the_backup() {
         let partitions = u64::try_from(m.tables.len()).unwrap();
         let held = HeldDoc {
             id,
+            kept_days: 35,
             until_ms: (at - at % 60 + 35 * 86_400) * 1000,
             partitions,
             unproven: partitions,

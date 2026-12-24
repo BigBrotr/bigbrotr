@@ -159,6 +159,7 @@ pub(super) fn room(room: &TargetRoom, style: &Style) -> Vec<String> {
         };
         facts.push(format!("about {} in 30 days{mark}", bytes(later)));
     }
+    facts.extend(room.kept_days.map(|days| format!("each kept {days} days")));
     facts
 }
 

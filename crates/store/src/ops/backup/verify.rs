@@ -42,15 +42,16 @@ pub const SAMPLE: u64 = 10_000;
 pub const CYCLE_DAYS: usize = 30;
 
 /// The days after which a partition with no new passed proof is late (start value): a cycle, and three days for a run that
-/// waits and for the turns that new partitions take. Fewer than those of expiry, so the backup that proved it is there.
-const LATE_DAYS: i64 = 33;
+/// waits and for the turns that new partitions take. The lowest value of `[resources] backups`, so the backup that proved
+/// it is there until then.
+pub const LATE_DAYS: u32 = 33;
 const DAY_MS: i64 = 86_400_000;
 
 /// What `BackupLate` and `doctor` say when the oldest proof of the newest backup is late. The count is of the last run:
 /// 0 when none was late then, or only a PostgreSQL file.
 pub fn late(cycle: &Cycle, now_ms: i64) -> Option<String> {
     let days = now_ms.saturating_sub(cycle.oldest_ms) / DAY_MS;
-    (days >= LATE_DAYS).then(|| match cycle.late {
+    (days >= i64::from(LATE_DAYS)).then(|| match cycle.late {
         0 => format!(
             "a partition or a PostgreSQL file of the backup has had no passed proof for {days} days"
         ),
@@ -727,7 +728,7 @@ fn standing(all: &[Manifest], proofs: &LastProofs, now_ms: i64) -> Option<Cycle>
         let since = passed.or(named_since[&name].max(failed)).unwrap_or(now_ms);
         oldest_ms = oldest_ms.min(since);
         if !name.0.starts_with("pg:") {
-            late += u64::from(now_ms.saturating_sub(since) / DAY_MS >= LATE_DAYS);
+            late += u64::from(now_ms.saturating_sub(since) / DAY_MS >= i64::from(LATE_DAYS));
             done += u64::from(proof.is_some_and(|p| p.cycle == current && p.ok));
             unproven += u64::from(passed.is_none());
         }

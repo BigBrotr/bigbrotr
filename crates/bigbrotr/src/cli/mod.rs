@@ -275,9 +275,6 @@ pub(crate) enum RelayCmd {
     Check {
         /// A URL, a host (read as wss://) or a relay number
         relay: String,
-        /// Store the checks as a round
-        #[arg(long, hide = true)]
-        store: bool,
     },
     /// Queue one history window of one relay as a job that collect runs
     #[command(hide = true)]

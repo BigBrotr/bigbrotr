@@ -144,6 +144,7 @@ async fn run(
     facts.backup_url = facts.backup_url.filter(|v| !v.trim().is_empty());
     let checked = Checked {
         disk_free_min: config.disk_free_min.of_store(),
+        backup_days: config.backups,
         clickhouse_share: keys.split.clickhouse,
     };
     let own = Store::connect(ch, pg).await?;

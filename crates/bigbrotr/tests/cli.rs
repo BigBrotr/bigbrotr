@@ -1474,7 +1474,6 @@ fn stats_flags() {
 #[test]
 fn v05_app_tree() {
     for line in [
-        "relay check wss://relay.example.com --store",
         "stats delay",
         "stats delay --since 2026-10 --until 2026-11 --kinds 1,7 --as-of 2026-12-09 --limit 3 --cursor abc",
         "stats delay --month 2026-11 --kinds 1",
@@ -1495,7 +1494,7 @@ fn v05_app_tree() {
         "key import probe key.txt",
         "key import nip85 key.txt",
         "relay check",
-        "relay check wss://relay.example.com --store --store",
+        "relay check wss://relay.example.com --store",
         "relay show wss://relay.example.com --store",
         "relay list --sort unexplained",
         "relay list --store",

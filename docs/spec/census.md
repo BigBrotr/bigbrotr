@@ -673,7 +673,7 @@ wss://relay.example.com · clearnet · relay 4127 · active (up)
   net     skip    no-database (asn_database empty)
   geo     skip    no-database (geo_database empty)
   canary  ok      3 of 3 canary relays and DNS reachable
-one-off check: printed, not stored. Add --store to write it as a round.
+one-off check: printed, not stored.
 ```
 
 Release: v0.3 (`open`, `read`), v0.5 (the other checks).

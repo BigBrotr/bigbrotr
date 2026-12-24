@@ -312,9 +312,9 @@ fn new_connections_pace_is_checked() {
     }
 }
 
-// Property: `[resources] cores` and `quiet_hour` have their defaults, take each form that docs/spec/config.md#resources
-// names, and refuse every other text or number with one `type` error on the key and its line (exit 2). Source of truth:
-// the row of each key there, #cores and #quiet-hour.
+// Property: `[resources] cores`, `quiet_hour`, `arrivals` and `backups` have their defaults, take each form that
+// docs/spec/config.md#resources names, and refuse every other text or number with one `type` error on the key and its
+// line (exit 2). Source of truth: the row of each key there, #cores and #quiet-hour.
 #[test]
 fn cores_and_quiet_hour_are_checked() {
     let head = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"6GB\"\n";
@@ -328,6 +328,8 @@ fn cores_and_quiet_hour_are_checked() {
     for (key, default) in [
         ("resources.cores", "auto"),
         ("resources.quiet_hour", "03:00"),
+        ("resources.arrivals", "35 days"),
+        ("resources.backups", "35 days"),
     ] {
         assert_eq!(value(&doc, key), (json!(default), json!("default")));
     }
@@ -340,6 +342,9 @@ fn cores_and_quiet_hour_are_checked() {
         ("quiet_hour", "\"03:00+05:45\"", json!("03:00+05:45")),
         ("quiet_hour", "\"03:00+0900\"", json!("03:00+09:00")),
         ("quiet_hour", "\"03:00+00:00\"", json!("03:00")),
+        ("arrivals", "\"7 days\"", json!("7 days")),
+        ("backups", "\"33 days\"", json!("33 days")),
+        ("backups", "\"3650 days\"", json!("3650 days")),
     ]
     .into_iter()
     .enumerate()
@@ -369,6 +374,11 @@ fn cores_and_quiet_hour_are_checked() {
         ("quiet_hour", "\"03:00+15:00\""),
         ("quiet_hour", "\"03:00+é\""),
         ("quiet_hour", "\"03:00 Europe/Rome\""),
+        ("arrivals", "\"6 days\""),
+        ("backups", "\"32 days\""),
+        ("backups", "\"3651 days\""),
+        ("backups", "\"2 months\""),
+        ("backups", "35"),
     ]
     .into_iter()
     .enumerate()
@@ -610,6 +620,7 @@ fn example_file_passes_with_origins() {
         ("resources.new_connections_per_second", "default".to_owned()),
         ("resources.quiet_hour", "default".to_owned()),
         ("resources.arrivals", "default".to_owned()),
+        ("resources.backups", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()

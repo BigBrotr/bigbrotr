@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use bigbrotr_core::Level;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_store::ops::backup::verify::LATE_DAYS;
 use serde_json::Value;
 
 use super::kinds::{self, Rule};
@@ -426,11 +427,26 @@ pub(crate) const KEYS: &[Key] = &[
         unit: Some("days"),
         readers: &[Maintain],
         read: |file, item, config| {
-            if let Some(days) = file.arrivals(item) {
+            // From a week, which is a partition.
+            if let Some(days) = file.days(item, "arrivals", 7, "sort=arrived_ms goes back") {
                 config.arrivals = days;
             }
         },
         write: |c| Some(string(&format!("{} days", c.arrivals))),
+    },
+    Key {
+        table: "resources",
+        name: "backups",
+        release: "v0.6",
+        takes: r#"`"33 days"` to `"3650 days"`"#,
+        unit: Some("days"),
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(days) = file.days(item, "backups", LATE_DAYS, "a backup is kept") {
+                config.backups = days;
+            }
+        },
+        write: |c| Some(string(&format!("{} days", c.backups))),
     },
     Key {
         table: "census",

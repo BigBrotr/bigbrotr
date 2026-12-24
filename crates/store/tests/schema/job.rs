@@ -359,6 +359,7 @@ async fn backup_status_of_the_rows() {
         used_bytes: 7,
         free_bytes: None,
         in_30_days_bytes: Some(9),
+        kept_days: Some(35),
     };
     let first = start("backup run", "a", 10).await;
     let end = BackupEnd {

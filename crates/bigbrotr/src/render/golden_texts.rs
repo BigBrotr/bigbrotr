@@ -1595,6 +1595,7 @@ fn pruned_marked(to: &str) -> PruneDoc {
         held: (to == "lean").then(|| HeldDoc {
             id: "2027-05-16T0911Z".to_owned(),
             // 2027-06-20 09:11 UTC, 35 days after its start.
+            kept_days: 35,
             until_ms: 1_813_482_660_000,
             partitions: 126,
             unproven: 114,

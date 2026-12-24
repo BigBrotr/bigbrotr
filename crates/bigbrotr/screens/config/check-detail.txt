@@ -1,6 +1,6 @@
 $ bigbrotr config check -v
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash fe984966 · 2 keys set, every other one a default
+file        hash 3e3f8f86 · 2 keys set, every other one a default
 exposed
   pages, api    with a token only
 filters     live asks for the known kinds, history for all;
@@ -86,3 +86,4 @@ files       .env generated block matches
                 between opens
   quiet_hour    03:00                                     default
   arrivals      35 days                                   default
+  backups       35 days                                   default

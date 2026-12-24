@@ -229,9 +229,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health { role: Some(role) } => metrics::health(role, out),
         Command::Health { role: None } => status::health(global, out),
         Command::Census(CensusCmd::Census) => census::role(global, out),
-        Command::Relay(RelayCmd::Check { relay, store }) => {
-            probe::command(&relay, store, global, out)
-        }
+        Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, global, out),
         Command::Status(args) => status::command(args, global, out),
         Command::Upgrade(args) => upgrade::command(&args, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
@@ -383,9 +381,10 @@ fn schema_json(name: Option<&str>, rest: &[String], out: &Out) -> u8 {
     }
 }
 
-/// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup verify`;
+/// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup run`, `backup verify`;
 /// docs/spec/deploy.md#backup-verify): `of_store`, and for `doctor` whether a public serve has a proxy in front.
-/// Without a checked file `backup verify` refuses and `doctor` shows no guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
+/// Without a checked file `backup verify` refuses, `backup run` removes no backup for its age and `doctor` shows no
+/// guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
 /// may ship none.
 fn with_file(
     mut cmd: StoreCmd,
@@ -400,7 +399,9 @@ fn with_file(
         facts.file = deploy::file(&global.config).map(Box::new);
     }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
-    | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. }))) = &mut cmd
+    | StoreCmd::Ops(OpsCmd::Backup(
+        BackupCmd::Run { facts, .. } | BackupCmd::Verify { facts, .. },
+    ))) = &mut cmd
     else {
         return cmd;
     };
@@ -417,7 +418,7 @@ fn with_file(
 }
 
 /// What the store takes from the file of `-c`: the `disk_free_min` that collect's governor runs with, read by the same
-/// check, and the ClickHouse share. `None`: the file was not read or did not pass its check.
+/// check, the days that a backup is kept, and the ClickHouse share. `None`: the file was not read or did not pass its check.
 fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
@@ -429,6 +430,7 @@ fn of_store(checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
     let file = checked.sound();
     file.map(|(config, keys)| bigbrotr_store::ops::Checked {
         disk_free_min: config.disk_free_min.of_store(),
+        backup_days: config.backups,
         clickhouse_share: keys.split.clickhouse,
     })
 }

@@ -56,11 +56,13 @@ pub fn apply_steps() -> Vec<String> {
 }
 
 /// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
-/// found no error (docs/spec/deploy.md#backup): its path, its `[resources] disk_free_min` and the ClickHouse share of
+/// found no error (docs/spec/deploy.md#backup): `[resources] disk_free_min` and `backups`, and the ClickHouse share of
 /// its `memory`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub disk_free_min: DiskFreeMin,
+    /// `[resources] backups`: the days that a backup is kept.
+    pub backup_days: u32,
     /// The ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares): `doctor` reads the record
     /// checks with half of it as their memory limit, at most 8 GB (docs/spec/data.md#write-chain).
     pub clickhouse_share: u64,

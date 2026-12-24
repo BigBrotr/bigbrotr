@@ -47,15 +47,16 @@ install -m 600 secrets/identity_key /mnt/stick/identity_key
 
 ## How long backups stay
 
-35 days, and three stay longer: the newest one at any age, the newest that an upgrade made, and the newest with a tag of
-yours. Before a risky change, make one with a tag:
+35 days, or as `backups` in `bigbrotr.toml` says (`backups = "90 days"` in `[resources]`, 33 days at least). Three stay
+longer: the newest one at any age, the newest that an upgrade made, and the newest with a tag of yours. Before a risky
+change, make one with a tag:
 
 <!-- test: run:install -->
 ```sh
 ./bigbrotr backup run --tag before-change
 ```
 
-What you delete with `prune` leaves the backups 35 days after it left the disk. Whole months leave the disk at once, the
+What you delete with `prune` leaves the backups as many days after it left the disk. Whole months leave the disk at once, the
 rest when the daily work has written its month again. A tagged backup has it until a newer one takes its place, and the
 last proven one while the proof of a newer one is late.
 

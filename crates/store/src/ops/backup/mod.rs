@@ -66,7 +66,7 @@ pub const COPIED: [&str; 2] = ["bigbrotr.toml", "env"];
 pub enum BackupCmd {
     /// Back up the changed partitions, PostgreSQL and the config files to BIGBROTR_BACKUP_URL
     Run {
-        /// A name for this backup; the newest backup with a tag is kept apart from the 35 days
+        /// A name for this backup; the newest backup with a tag is kept longer than [resources] backups says
         #[arg(long, value_name = "T", value_parser = tag)]
         tag: Option<String>,
         /// Make the target of another installation the one of this: its machine is gone
@@ -119,6 +119,9 @@ pub struct Run {
     pub at: i64,
     pub tag: Option<String>,
     pub config: Vec<ConfigFile>,
+    /// The days that a backup is kept (`Checked::backup_days`). `None`: the configuration was not read, so none goes for
+    /// its age: a run that guessed them could remove what the file keeps.
+    pub keep_days: Option<u32>,
     /// The target becomes the one of this installation, whatever one it was of (docs/spec/deploy.md#target-owner).
     pub take_over: bool,
     pub lock_wait: Duration,
@@ -188,6 +191,12 @@ impl BackupCmd {
 fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
     let target = facts.target()?;
     let config = install_files(&facts.copies)?;
+    if facts.config.is_none() {
+        tracing::warn!(
+            "the configuration file was not read or did not pass its check, so this run removes no backup for its age; \
+             bigbrotr config check names its errors"
+        );
+    }
     let at = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -195,6 +204,7 @@ fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
         at,
         tag,
         config,
+        keep_days: facts.config.as_ref().map(|c| c.backup_days),
         take_over: false,
         lock_wait: LOCK_WAIT,
         daily: facts.daily,
@@ -471,7 +481,7 @@ async fn act(
         let other = refuse_same_file_system(store).await;
         refused(store, job::BACKUP_RUN, other).await?;
     }
-    let mut dates = Dates::of(store, run.at).await?;
+    let mut dates = Dates::of(store, run.at, run.keep_days).await?;
     let lock = Lock::take(
         store,
         run.lock_wait,
@@ -488,8 +498,7 @@ async fn act(
         let own = Own::read(lock.pg()).await?;
         own.claim(target, run.take_over).await?;
         if taken(target, &dates.id).await? {
-            let clock = (run.at, started);
-            dates = later(store, target, clock, &lock, begin, &mut hooks).await?;
+            dates = later(store, target, (&run, started), &lock, begin, &mut hooks).await?;
         }
         begun = true;
         backup(store, target, &run, &dates, (&lock, &own), &mut hooks).await
@@ -572,7 +581,7 @@ async fn refuse_same_file_system(store: &Store) -> Result<(), Error> {
 struct Dates {
     /// The backup id of the start.
     id: String,
-    /// 35 days before it: expiry keeps each backup since.
+    /// `Run::keep_days` before it: expiry keeps each backup since. Empty, so before each id, with no such days.
     cutoff: String,
     /// The `cutoff` of a run 30 days later.
     cutoff_later: String,
@@ -582,8 +591,8 @@ struct Dates {
 const ROOM_DAYS: i64 = 30;
 
 impl Dates {
-    async fn of(store: &Store, at: i64) -> Result<Dates, Error> {
-        let cutoff = at - manifest::KEEP_DAYS * 86_400;
+    async fn of(store: &Store, at: i64, keep_days: Option<u32>) -> Result<Dates, Error> {
+        let cutoff = at - i64::from(keep_days.unwrap_or(0)) * 86_400;
         let later = cutoff + ROOM_DAYS * 86_400;
         let id =
             |at: i64| format!("formatDateTime(toDateTime({at}, 'UTC'), '%Y-%m-%dT%H%iZ', 'UTC')");
@@ -594,33 +603,34 @@ impl Dates {
             .fetch_one::<(String, String, String)>()
             .await
             .map_err(ch_error("the backup id"))?;
+        let known = |cutoff: String| keep_days.map_or_else(String::new, |_| cutoff);
         Ok(Dates {
             id,
-            cutoff,
-            cutoff_later,
+            cutoff: known(cutoff),
+            cutoff_later: known(cutoff_later),
         })
     }
 }
 
 /// The dates of a run that found a complete backup of its minute: those of the time now, and when that minute has one
 /// too, those of the next minute, which it waits for. It waits once, and holds the job lock: no other run of this
-/// installation takes that minute. `clock`: the `at` of the run, and the `Instant` of it.
+/// installation takes that minute. `started`: the `Instant` of the `at` of `run`.
 async fn later(
     store: &Store,
     target: &Target,
-    (at, started): (i64, Instant),
+    (run, started): (&Run, Instant),
     lock: &Lock,
     begin: Begin<'_>,
     hooks: &mut Hooks<'_, Point>,
 ) -> Result<Dates, Error> {
-    let now = at + i64::try_from(started.elapsed().as_secs()).unwrap_or(0);
-    let dates = Dates::of(store, now).await?;
+    let now = run.at + i64::try_from(started.elapsed().as_secs()).unwrap_or(0);
+    let dates = Dates::of(store, now, run.keep_days).await?;
     if !taken(target, &dates.id).await? {
         lock.works_on(&dates.id).await?;
         return Ok(dates);
     }
     let next = (now.div_euclid(60) + 1) * 60;
-    let dates = Dates::of(store, next).await?;
+    let dates = Dates::of(store, next, run.keep_days).await?;
     lock.works_on(&dates.id).await?;
     begin(&Plan::NextMinute(next));
     tracing::info!(
@@ -628,7 +638,7 @@ async fn later(
         "a backup of this minute exists: the next one starts with the next minute"
     );
     hooks.reached(|p| *p == Point::NextMinute).await;
-    let wait = Duration::from_secs(u64::try_from(next - at).unwrap_or(0));
+    let wait = Duration::from_secs(u64::try_from(next - run.at).unwrap_or(0));
     let wait = wait.saturating_sub(started.elapsed());
     tokio::time::sleep(hooks.bound.unwrap_or(wait)).await;
     Ok(dates)
@@ -1097,7 +1107,8 @@ async fn backup(
     let mut existing = found.all;
     existing.push(manifest.clone());
     let proven = verify::passed(lock.pg()).await?;
-    let room = room::of(store, target, &existing, cutoff_later, &proven).await?;
+    let times = (cutoff_later.as_str(), run.keep_days);
+    let room = room::of(store, target, &existing, times, &proven).await?;
     let doc = RunDoc {
         format: RunFormat::V1,
         ok: true,

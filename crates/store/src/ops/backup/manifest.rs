@@ -17,8 +17,8 @@ use crate::{Engine, Error, calendar, migrations};
 /// (start value, docs/spec/deploy.md#backup).
 pub const MAX_CHAIN: usize = 30;
 
-/// Every backup of the last 35 days is kept (start value).
-pub const KEEP_DAYS: i64 = 35;
+/// The default of `[resources] backups` in days (start value, docs/spec/config.md#backups): each backup since then is kept.
+pub const KEEP_DAYS: u32 = 35;
 
 /// `bigbrotr.backup/1`, `BACKUP.json`: the manifest of one backup. Written last: a backup with it is complete.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -301,7 +301,7 @@ pub fn choose(last: Option<&TableEntry>, same: bool, leaves_chain: bool) -> Choi
 }
 
 /// The ids that expiry keeps of the complete backups `manifests`: every backup at or after `cutoff` (the id of the time
-/// 35 days ago; ids sort as times), the newest of all, the newest whose tag starts with `pre-` (the rollback point of
+/// `[resources] backups` ago; ids sort as times), the newest of all, the newest whose tag starts with `pre-` (the rollback point of
 /// `upgrade`), the newest with any other tag, and of `proven`, the last proven backup of each partition and file, those
 /// that hold another piece than the newest one. The newest is kept at any age: the expiry before a backup runs while the
 /// new one is not complete, and a run that then fails would leave the target with no backup (#2162). So are the proven

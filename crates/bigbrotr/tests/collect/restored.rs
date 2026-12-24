@@ -92,6 +92,7 @@ async fn damaged_month_is_asked_again() {
             name: "bigbrotr.toml",
             bytes: b"[collect]\n".to_vec(),
         }],
+        keep_days: None,
         take_over: false,
         lock_wait: Duration::from_secs(5),
         daily: false,

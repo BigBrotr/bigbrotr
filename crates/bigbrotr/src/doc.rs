@@ -642,7 +642,7 @@ impl EstimateDoc {
             at_most: per_event.is_some_and(|p| p.at_most),
             month_bytes: disk.map(|d| d.month),
             month_bytes_low: disk.map(|d| d.month - d.large_month),
-            backup_target_bytes: disk.map(|d| d.backup_target()),
+            backup_target_bytes: disk.map(|d| d.backup_target(config.backups)),
             history_events: disk.map(|d| d.history_events),
             history_bytes: disk.map(|d| d.history),
             history_bytes_low: disk.map(|d| d.history - d.large_history),

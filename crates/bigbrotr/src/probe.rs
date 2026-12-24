@@ -274,14 +274,11 @@ pub(crate) enum NoClass {
 
 /// The command: exit 0 with a class; 2 for a URL that a retry cannot probe; 1 when the relay gave no class now, or the
 /// shared budget lets no connection go now; 130 after Ctrl-C (docs/spec/cli.md#exit-codes).
-pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u8 {
+pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
     let url = match crate::cli::relay_reference(input, out) {
         Ok(url) => url,
         Err(code) => return code,
     };
-    if store {
-        return Failure::unbuilt("relay check --store").print(out);
-    }
     let identity = match crate::config::identity(&global.config) {
         Ok(identity) => identity,
         Err(errors) => {
