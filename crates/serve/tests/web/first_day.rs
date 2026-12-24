@@ -293,6 +293,8 @@ async fn list_ends_at_now() {
         text.contains("after we first saw it") && !text.contains('−'),
         "{text}"
     );
+    // the axis of the chart is the time after the date
+    assert!(!one.iter().any(|t| t.get("id") == Some("arrivals")));
 }
 
 // Property: an installation with no event says so, with no zero and no closed door; one that holds imports only names
