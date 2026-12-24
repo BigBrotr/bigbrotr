@@ -97,11 +97,10 @@ services:
     volumes:                        # a missing file stops the container; the short form makes a folder of root in its place
       - .:/run/bigbrotr
       - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
-      - *disk
     working_dir: /run/bigbrotr      # writes deploy/, .env block, secrets/, compose.yaml, *.restored
     environment:
       <<: *bbenv
-      BIGBROTR_DISK_DIR: /disk
+      BIGBROTR_DISK_DIR: "${BIGBROTR_DATA:?run bigbrotr init}"   # which it sees; a mount would make the folder of root before config env
       BIGBROTR_SECRETS_DIR: /run/bigbrotr/secrets   # every engine password, from secrets/
       BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"      # no identity key: empty
       BIGBROTR_BACKUP_CREDENTIALS_FILE: /run/bigbrotr/secrets/backup_credentials
