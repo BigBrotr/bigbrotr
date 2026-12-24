@@ -7,7 +7,7 @@
 #                          (DATA_FREE_GB sets another number). Sets ENGINE_DATA, the name of the folder of this run
 #   data_make SERVICE...   makes ENGINE_DATA with one folder for each service
 #   data_end               in the EXIT trap, signals ignored: stops the engines and removes ENGINE_DATA
-#   sh gates/engine-data.sh self-test   on containers of the image postgres:18 with no server
+#   sh gates/engine-data.sh self-test   on containers of the image of ClickHouse with no server
 # The caller defines compose (docker compose on its own project, whose service clickhouse exists) and log TEXT.
 #
 # The lock is an open file, so a run that was killed holds none. Then its engines are stopped, and nothing uses its
@@ -17,7 +17,7 @@
 
 data_prepare() {
   # A link would put the data on another disk than the one that is measured below.
-  if [ -z "$1" ] || ! mkdir -p "$1" || [ "$(realpath -e "$1")" != "$1" ]; then
+  if [ -z "$1" ] || [ "$(realpath -m "$1")" != "$1" ] || ! mkdir -p "$1"; then
     log "'$1' is no place for the data of the engines: a full path with no link in it"; return 1
   fi
   DATA_BASE=$1
@@ -63,7 +63,7 @@ data_remove() {  # DIR: a folder that data_make made in DATA_BASE, whose engines
   if [ -L "$1" ] || ! [ -d "$1" ]; then data_out="a link, or no folder"; fi
   [ -z "$data_out" ] || { log "'$1' stays as it is: $data_out"; return 1; }
   # Mounted where the image has its volume, else Docker makes one. The cores of the runs, never those of staging.
-  if data_out=$({ docker run --rm --network none --cpuset-cpus 16-23 --user 0 --entrypoint find \
+  if data_out=$({ docker run --rm --network none --cpuset-cpus "${DATA_CPUS:-16-23}" --user 0 --entrypoint find \
       --mount "type=bind,source=$1,target=/var/lib/clickhouse" "$(compose config --images clickhouse)" \
       /var/lib/clickhouse -ignore_readdir_race -mindepth 1 -delete && rmdir "$1"; } 2>&1); then
     log "removed $1"
@@ -76,7 +76,9 @@ data_remove() {  # DIR: a folder that data_make made in DATA_BASE, whose engines
 # into a folder that only it can enter. The source of truth: what is on the disk and what docker ps names.
 self_test() {
   project=bb-engine-data-$(date +%s)-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
-  base=$(realpath -e "$(mktemp -d "${BB_SCRATCH:-/work/scratch}/engine-data-self-test.XXXXXX")")
+  scratch=${BB_SCRATCH:-/work/scratch}; [ -d "$scratch" ] || scratch=${TMPDIR:-/tmp}   # a hosted runner
+  base=$(realpath -e "$(mktemp -d "$scratch/engine-data-self-test.XXXXXX")")
+  DATA_CPUS=0   # a core that each host has
   log() { echo "$*" >> "$base/log"; }
   compose() {
     docker compose -p "$project" -f - "$@" <<'EOF_COMPOSE'
@@ -115,7 +117,8 @@ EOF_COMPOSE
   said "is no place for the data"
   ln -s "$base/kept" "$base/link"
   (data_prepare "$base/link/runs" 1) && fail "a run took a path with a link in it"
-  said "is no place for the data"; rmdir "$base/kept/runs"
+  said "is no place for the data"
+  [ ! -e "$base/kept/runs" ] || fail "a refused run made a folder behind the link"
   [ "$(folders) $(engines)" = "0 0" ] || fail "a refused run left a folder or an engine"
 
   # 2. A run beside another one is refused and harms nothing; TERM ends the first one and removes its folder.
