@@ -703,7 +703,7 @@ Copies that the relays stopped returning, over all relays, per audit month and m
 
 Answers: What did the audited relays stop returning, by cause, and how old were the events?
 
-Cost: ms: one row per audit month and month of the event.
+Cost: under 1 s: it sums every row of relay_removal_month.
 
 ```sql
 SELECT window_month, unexplained_audited, audited, unexplained_share FROM bb.gone_month WHERE month = '2026-11-01' ORDER BY window_month
@@ -723,7 +723,7 @@ SELECT window_month, unexplained_audited, audited, unexplained_share FROM bb.gon
 | unexplained_audited | UInt64 | unexplained, of the relays with audited above 0. |
 | unexplained_share | Nullable(Float64) | unexplained_audited / audited, the one share of this view; NULL when no relay was audited. |
 | relays | UInt32 | Relays with audited above 0 in this window month: never sum it over rows. |
-| as_of | Nullable(Date) | The insert day of the run that counted the row, UTC. |
+| as_of | Nullable(Date) | The last audit day in the counts, UTC. |
 
 ## bb.headline_log
 

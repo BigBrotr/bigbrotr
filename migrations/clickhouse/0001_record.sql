@@ -1055,24 +1055,6 @@ CREATE TABLE IF NOT EXISTS restricted_served (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- relay_removal_month over all relays: a day step writes the audit months of its rows again, the newest run wins
-CREATE TABLE IF NOT EXISTS gone_month (
-  month    Date      COMMENT 'Month of the audit day.',
-  w_month  Date      COMMENT 'Month of the created_at window.',
-  retention   UInt64 COMMENT 'Ids gone below the horizon of a relay.',
-  superseded  UInt64 COMMENT 'Ids gone with a newer version stored.',
-  deleted     UInt64 COMMENT 'Ids gone after a request of the author to delete or to vanish.',
-  expired     UInt64 COMMENT 'Ids gone after their expiration.',
-  unexplained UInt64 COMMENT 'Ids gone with no cause in the record.',
-  back        UInt64 COMMENT 'Ids that a relay gave again.',
-  audited     UInt64 COMMENT 'The ids of one audit pass of each relay, summed over the relays.',
-  unexplained_audited UInt64 COMMENT 'unexplained, of the relays with audited above 0: the numerator of the share.',
-  relays      UInt32 COMMENT 'Relays with audited above 0 in this window month: never summed over rows.',
-  as_of       UInt16 COMMENT 'Insert day of the run.'
-) ENGINE = ReplacingMergeTree(as_of) ORDER BY (month, w_month)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
-
 CREATE TABLE IF NOT EXISTS relay_census_day (
   day    Date                                COMMENT 'The ended UTC day.',
   scope  Enum8('known' = 1, 'answered' = 2)  COMMENT 'known: every relay of the registry at the end of the day; answered: those with an answered round on the day.',
@@ -1381,7 +1363,6 @@ REVOKE INSERT ON holder_groups FROM collect;
 REVOKE INSERT ON relay_list_stats FROM collect;
 REVOKE INSERT ON relay_first FROM collect;
 REVOKE INSERT ON restricted_served FROM collect;
-REVOKE INSERT ON gone_month FROM collect;
 REVOKE INSERT ON relay_census_day FROM collect;
 REVOKE INSERT ON relay_reach FROM collect;
 
@@ -2598,12 +2579,20 @@ CREATE OR REPLACE VIEW bb.gone_month (
   unexplained_audited UInt64          COMMENT 'unexplained, of the relays with audited above 0.',
   unexplained_share Nullable(Float64) COMMENT 'unexplained_audited / audited, the one share of this view; NULL when no relay was audited.',
   relays       UInt32 COMMENT 'Relays with audited above 0 in this window month: never sum it over rows.',
-  as_of        Nullable(Date)         COMMENT 'The insert day of the run that counted the row, UTC.'
+  as_of        Nullable(Date)         COMMENT 'The last audit day in the counts, UTC.'
 ) AS
-SELECT month, w_month AS window_month, retention, superseded, deleted, expired, unexplained, back, audited,
-       unexplained_audited, if(audited = 0, NULL, unexplained_audited / audited) AS unexplained_share, relays,
-       toDate(nullIf(as_of, 0)) AS as_of
-FROM bigbrotr.gone_month FINAL
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_removal_month') AS done
+SELECT toDateOrZero(toString(t.m * 100 + 1)) AS month, toDateOrZero(toString(t.w * 100 + 1)) AS window_month,
+       sum(t.retention) AS retention, sum(t.superseded) AS superseded, sum(t.deleted) AS deleted,
+       sum(t.expired) AS expired, sum(t.unexplained) AS unexplained, sum(t.back) AS back, sum(t.pass) AS audited,
+       sumIf(t.unexplained, t.pass > 0) AS unexplained_audited,
+       if(audited = 0, NULL, unexplained_audited / audited) AS unexplained_share, toUInt32(countIf(t.pass > 0)) AS relays,
+       toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT relay, month AS m, w_month AS w, sum(retention) AS retention, sum(superseded) AS superseded,
+             sum(deleted) AS deleted, sum(expired) AS expired, sum(unexplained) AS unexplained, sum(back) AS back,
+             max(audited) AS pass   -- as in bb.relay_removal_month
+      FROM bigbrotr.relay_removal_month FINAL WHERE ins <= done GROUP BY relay, m, w) AS t
+GROUP BY t.m, t.w
 COMMENT 'Copies that the relays stopped returning, over all relays, per audit month and month of the event, by removal cause. Only unexplained has no reason in the protocol.';
 
 CREATE OR REPLACE VIEW bb.relay_census_day (
@@ -4016,7 +4005,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'SELECT relay, kind, sum(events) AS events FROM bb.restricted_served GROUP BY relay, kind ORDER BY events DESC LIMIT 20'),
   ('bb.gone_month', 'statistics', NULL,
    'What did the audited relays stop returning, by cause, and how old were the events?',
-   'ms: one row per audit month and month of the event',
+   'under 1 s: it sums every row of relay_removal_month',
    'SELECT window_month, unexplained_audited, audited, unexplained_share FROM bb.gone_month WHERE month = ''2026-11-01'' ORDER BY window_month'),
   ('bb.relay_census_day', 'statistics', NULL,
    'How many relays have each network, software, country, tested NIP or requirement, per day?',
