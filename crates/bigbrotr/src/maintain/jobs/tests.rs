@@ -2074,15 +2074,20 @@ async fn statistics_after_a_restore() {
     let events = "SELECT toUInt64(sum(n)) FROM kind_day";
     let events: u64 = b.clickhouse().query(events).fetch_one().await.unwrap();
     assert_eq!(events, 11);
+    // The tables of the census have no day here.
+    let ok = held("ok").await;
+    assert!(lost.iter().all(|table| ok.contains(table)), "{ok:?}");
+    let made = names.iter().copied();
+    let made: Vec<&str> = made.filter(|n| ok.iter().any(|t| t == n)).collect();
     let mut before = Vec::new();
-    for table in &names {
+    for table in &made {
         before.push(table_rows(&b, table).await);
     }
     let job = m.jobs.with.job(b.store());
-    let again = tables::run(job, &names, tables::Removed::Keep, at(now), m.jobs.with.k());
+    let again = tables::run(job, &made, tables::Removed::Keep, at(now), m.jobs.with.k());
     let again = Box::pin(again).await.unwrap().unwrap();
     assert!(again.failed.is_empty(), "{:?}", again.failed);
-    for (table, before) in names.iter().zip(before) {
+    for (table, before) in made.iter().zip(before) {
         assert_eq!(table_rows(&b, table).await, before, "{table}");
     }
 
