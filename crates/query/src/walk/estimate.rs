@@ -1,10 +1,12 @@
 //! What a read costs before it runs, held against the budget of its request (docs/spec/api.md#budget), and which path
 //! reads a range for the least (docs/spec/api.md#read-paths, "The cheapest path"). Each number is of rows, and a row that
-//! a merge has not replaced yet is one of them: it says what a read takes, and no answer gives it as a number of events.
+//! a merge has not replaced yet is one of them: it says what a read takes, and an answer gives it only as an upper bound,
+//! named as one (`matching_at_most`). So this is the one place that may count with a plain `count()`
+//! (docs/spec/data.md#exact-counts).
 
 use std::collections::HashMap;
 
-use super::{ESTIMATE, Reads, Rows, SET, Source, Start, Walk, Way, between, fix};
+use super::{ESTIMATE, Reads, Rows, SET, Source, Start, Walk, Way, between, fix, window};
 use crate::filter::Filter;
 use crate::plan::{self, Path, Table};
 use crate::slice::{Slice, Slicer};
@@ -12,6 +14,10 @@ use crate::{ReadError, TooBroad};
 
 /// The most rows of a way in which its events are counted before the first slice, at most a sixteenth of the budget.
 const FEW: u64 = 131_072;
+
+/// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
+/// (`Query::settings`).
+const FROM_INDEX: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
 
 /// What a way costs for a range of `created_at`.
 #[derive(Clone, Copy)]
@@ -81,6 +87,40 @@ impl Reads<'_> {
         }
     }
 
+    /// The rows that the search of `f` matches in its whole range, a phrase and the other fields included: no fewer than
+    /// its events, for a row that a merge has not replaced yet is one of them. `None` when the read of them costs more
+    /// than the page did or has no time, and for the fields that are in no row of `events`. For words alone the engine
+    /// counts them from the index, with no row read, but only with no cached condition.
+    pub(super) async fn matching_at_most(&self, f: &Filter) -> Result<Option<u64>, ReadError> {
+        let is_in_row = f.ids.is_empty() && f.coordinates.is_empty() && f.relay.is_none();
+        let Some(question) = self.question.as_ref().filter(|_| is_in_row) else {
+            return Ok(None);
+        };
+        let of = Rows::of(Table::Text, f, &self.relay);
+        let phrases = question.conditions(true);
+        let phrases = phrases.iter().map(|c| format!(" AND {c}"));
+        let sql = format!(
+            "SELECT count() {}{}{} {}",
+            of.from,
+            window(f, "created_at"),
+            phrases.collect::<String>(),
+            self.q.settings(FROM_INDEX),
+        );
+        let count = async {
+            match self.estimated(&sql, f).await? {
+                Some(rows) if rows <= self.spent && self.has_room(rows) => {
+                    self.fetch::<u64>(&sql, f).await
+                }
+                _ => Ok(Vec::new()),
+            }
+        };
+        match count.await {
+            Ok(rows) => Ok(rows.first().copied()),
+            Err(ReadError::QueryTooBroad { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The estimates of the reads of `slice`: the main table, then each set.
     pub(super) async fn rows_of(
         &self,
@@ -95,8 +135,8 @@ impl Reads<'_> {
         Ok(rows)
     }
 
-    /// The oldest `since` with which the count reads at most `most` rows, and fits the budget, as the estimates of the
-    /// halves of `slice` say it.
+    /// The oldest `since` with which the estimate of the count is at most `most` rows, as the estimates of the halves of
+    /// `slice` say it.
     pub(super) async fn since_of(
         &self,
         source: &Source,
@@ -105,7 +145,6 @@ impl Reads<'_> {
         mut slice: Slice,
         most: u64,
     ) -> Result<Option<u64>, ReadError> {
-        let most = most.min(self.budget.max_rows_to_read);
         while let Some(half) = slicer.halved(&slice) {
             let rows = self.rows_of(source, f, &half).await?;
             if sum(&rows).is_some_and(|rows| rows <= most) {

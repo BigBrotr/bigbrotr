@@ -13,6 +13,7 @@ pub mod plan;
 mod presence;
 mod provenance;
 pub mod resolve;
+pub mod search;
 mod slice;
 pub mod stats;
 mod walk;
@@ -45,11 +46,12 @@ pub use bigbrotr_store::reading::RowCount;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::Rest;
-pub use error::{Estimate, ReadError, TooBroad};
+pub use error::{Estimate, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter};
 pub use plan::{Path, Plan};
 
 use filter::invalid;
+use search::Question;
 
 /// The limits of one request (docs/spec/api.md#budget). ClickHouse holds the same values as hard limits on each
 /// statement. Memory is the `max_memory_usage` of the user's profile, which a query cannot lower (`CONST`).
@@ -184,10 +186,12 @@ impl Query {
         path: Option<Path>,
         budget: Budget,
     ) -> Result<EventsDoc, ReadError> {
-        let (fixed, page, f) = &self.admit(f, after, budget)?;
+        let (fixed, page, f) = &self.admit(f, after)?;
+        let question = self.question(f).await?;
         let mut doc = EventsDoc {
             format: EventsFormat::V1,
             items: None,
+            matching_at_most: None,
             skipped_kinds: self.skipped(f),
             not_found: None,
             missing: Missing::default(),
@@ -202,15 +206,17 @@ impl Query {
             doc.missing = not_collected("items");
             return Ok(doc);
         }
-        let reads = walk::Reads::new(self, first_plan(*fixed, f), budget);
+        let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
         let page = match fixed {
             Some(Plan::Arrival) => reads.by_arrival(f, *page).await?,
             _ => reads.by_created_at(f, *page, path).await?,
         };
+        // a page by arrival has no `created_at` down to which it is whole
         if page.plan != Plan::Arrival {
             doc.read_to = page.next.map(|key| key.at);
         }
         doc.page.plan = page.plan.as_str().to_owned();
+        doc.matching_at_most = page.matching_at_most;
         doc.not_found = page.not_found;
         doc.missing = self.unknown_marks(&page.items);
         doc.items = Some(page.items);
@@ -242,7 +248,8 @@ impl Query {
             sort: EventSort::CreatedAt,
             ..f.clone()
         };
-        let (fixed, _, _) = self.admit(f, None, budget)?;
+        let (fixed, _, _) = self.admit(f, None)?;
+        let question = self.question(f).await?;
         let plan = first_plan(fixed, f);
         let mut doc = CountDoc {
             format: CountFormat::V1,
@@ -260,7 +267,7 @@ impl Query {
         if is_never_stored(f, &doc.skipped_kinds) {
             doc.missing = not_collected("count");
         } else {
-            let reads = walk::Reads::new(self, plan, budget);
+            let reads = walk::Reads::new(self, plan, budget, question);
             let counted = reads.count(f, by, path).await?;
             doc.count = Some(counted.count);
             doc.basis = counted.basis;
@@ -277,16 +284,24 @@ impl Query {
         &self,
         f: &Filter,
         after: Option<&Cursor>,
-        budget: Budget,
     ) -> Result<(Option<Plan>, Option<cursor::Key>, Filter), ReadError> {
         let page = after.map(|c| c.key(f)).transpose()?;
         let f = after.map_or_else(|| f.clone(), |c| c.window(f));
         f.check()?;
-        let plan = plan::fixed(&f);
-        match walk::refused(plan, &f, budget) {
+        match walk::refused(&f) {
             Some(e) => Err(e),
-            None => Ok((plan, page, f)),
+            None => Ok((plan::fixed(&f), page, f)),
         }
+    }
+
+    /// The search of `f`, when the installation can answer one now.
+    async fn question(&self, f: &Filter) -> Result<Option<Question>, ReadError> {
+        let Some(text) = &f.search else {
+            return Ok(None);
+        };
+        let question = Question::parse(text)?;
+        self.can_search(f).await?;
+        Ok(Some(question))
     }
 
     /// The kinds of `f` that the installation stores at `skip`.

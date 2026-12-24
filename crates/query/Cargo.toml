@@ -16,6 +16,9 @@ blake3.workspace = true
 clickhouse.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+# The search analyzer (docs/spec/api.md#search).
+icu_normalizer.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The one PostgreSQL connection of the marked days, shared by the requests; the time of a request.

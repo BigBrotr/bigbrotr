@@ -5,6 +5,7 @@
 pub(crate) mod health;
 mod jobs;
 pub(crate) mod lag;
+mod search;
 mod tick;
 
 use std::num::NonZeroUsize;
@@ -185,6 +186,7 @@ async fn run(
                 keep: config.keep.clone(),
                 quiet_hour: config.quiet_hour,
                 rank,
+                search: config.search.enabled.then(|| config.search.kinds.runs()),
             },
         ),
     };

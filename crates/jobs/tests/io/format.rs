@@ -213,7 +213,7 @@ fn folder_has_the_views_of_the_schema() {
 
 /// The columns of a record table that its file has under another name, `(table, column, its name in the file)`, or not at
 /// all, with an empty name.
-const ELSEWHERE: [(&str, &str, &str); 19] = [
+const ELSEWHERE: [(&str, &str, &str); 20] = [
     ("relays", "id", "relay_id"),
     // a number of the instance: the URL holds the host
     ("relays", "host", ""),
@@ -236,6 +236,7 @@ const ELSEWHERE: [(&str, &str, &str); 19] = [
     ("events", "ver", ""),
     // no reader needs it: the level and the marks are in the file
     ("events", "lowered", ""),
+    ("events", "search_text", ""),
     ("sightings", "src", "import_id"),
     ("sightings", "ins", "insert_day"),
     // the base method and the access are two columns of the file

@@ -21,6 +21,7 @@ mod rows;
 mod settled;
 mod statistics;
 mod statistics_views;
+mod text_index;
 mod users;
 mod views;
 

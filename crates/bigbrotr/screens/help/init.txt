@@ -21,6 +21,8 @@ Options:
       --encrypted <LEVEL>  The level of the encrypted kinds; full keeps the
                            ciphertext [full, lean, meta, skip]
       --provenance <off>   off: no record of which relay sent which event [off]
+      --search <KINDS>     The kinds of the text search: text, all, a list as
+                           1,30023, or off for no search
       --data <DIR>         The data folder; default: ./data
       --backup <URL>       The backup target: file:///<folder> or
                            s3://<bucket>/<prefix>

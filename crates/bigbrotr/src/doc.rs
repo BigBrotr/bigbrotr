@@ -12,8 +12,8 @@ use crate::around::Around;
 use crate::config::edit::{Change, Probe, probes};
 use crate::config::exposed::ExposedDoc;
 use crate::config::{
-    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays,
-    Setting, kinds,
+    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, IndexRow,
+    Relays, Setting, Text, index_bytes, kinds,
 };
 use crate::deploy::FilesPlan;
 
@@ -538,6 +538,83 @@ pub(crate) struct EstimateDoc {
     pub(crate) live_month_bytes: Option<u64>,
     /// `null`: `since = "none"`, or the seed list does not have every relay.
     pub(crate) history_download: Option<HistoryDownload>,
+    /// The cost of the text index; `null` with search off.
+    pub(crate) search: Option<SearchPlan>,
+}
+
+/// Where the numbers of a [`SearchPlan`] come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SearchSource {
+    /// The seed list: the archive holds no text, or was not read.
+    Estimate,
+    Archive,
+}
+
+/// What the search takes: its column and its text index (docs/spec/config.md#search-cost).
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub(crate) struct SearchPlan {
+    pub(crate) source: SearchSource,
+    /// Why the numbers are `null`.
+    pub(crate) unknown: Option<String>,
+    /// The disk for the text of the archive, or of the history that this file asks for.
+    pub(crate) disk_bytes: Option<u64>,
+    /// The disk for a month of new events; `null` for an archive.
+    pub(crate) month_bytes: Option<u64>,
+    /// The text of the largest part of `events`, uncompressed; the text of a month before there is data.
+    pub(crate) largest_text_bytes: Option<u64>,
+    /// The memory of the index for such a part.
+    pub(crate) index_memory_bytes: Option<u64>,
+    /// The `memory` that holds it.
+    pub(crate) memory_bytes: Option<u64>,
+    /// The part has more text than any that was measured: the two numbers of memory are the least.
+    pub(crate) at_least: bool,
+    /// The numbers are those of every kind, for the seed list does not know those of the listed ones.
+    pub(crate) at_most: bool,
+}
+
+impl SearchPlan {
+    /// `content`: the compressed bytes of the text; `month`: those of a month of new events; `largest`: the text of the
+    /// largest part.
+    pub(crate) fn of(
+        source: SearchSource,
+        content: u64,
+        month: Option<u64>,
+        largest: u64,
+    ) -> SearchPlan {
+        let row = IndexRow::of(largest);
+        SearchPlan {
+            source,
+            unknown: None,
+            disk_bytes: Some(index_bytes(content)),
+            month_bytes: month.map(index_bytes),
+            largest_text_bytes: Some(largest),
+            index_memory_bytes: Some(row.index),
+            memory_bytes: Some(row.memory),
+            at_least: largest > row.text,
+            at_most: false,
+        }
+    }
+
+    fn estimate(text: &Result<Text, String>) -> SearchPlan {
+        match text {
+            Ok(t) => SearchPlan {
+                at_most: t.at_most,
+                ..SearchPlan::of(SearchSource::Estimate, t.history, Some(t.month), t.largest)
+            },
+            Err(why) => SearchPlan {
+                source: SearchSource::Estimate,
+                unknown: Some(why.clone()),
+                disk_bytes: None,
+                month_bytes: None,
+                largest_text_bytes: None,
+                index_memory_bytes: None,
+                memory_bytes: None,
+                at_least: false,
+                at_most: false,
+            },
+        }
+    }
 }
 
 /// Bytes per stored event, by kind group (docs/spec/data.md#kind-group-ids); 0 for a group that is not stored.
@@ -569,7 +646,7 @@ impl EstimateDoc {
         EstimateDoc {
             collects: derived.collects,
             relays: derived.load.relays,
-            memory_need_bytes: derived.need,
+            memory_need_bytes: derived.memory_need(),
             events_per_day: derived.load.events_per_day,
             seeds_date: derived.seeds_date.clone(),
             bytes_unknown: derived.estimate.as_ref().err().cloned(),
@@ -598,6 +675,7 @@ impl EstimateDoc {
                 .and_then(|(d, free)| d.months(free)),
             live_month_bytes: derived.load.known.then(|| derived.load.live_month()),
             history_download: derived.history_download.clone(),
+            search: derived.text.as_ref().map(SearchPlan::estimate),
         }
     }
 }
@@ -711,7 +789,12 @@ impl ConfigCheckDoc {
             )
         });
         let estimate = checked.valid.as_ref().map(|(config, derived)| {
-            EstimateDoc::of(config, derived, files.as_ref().and_then(|f| f.free_bytes))
+            let free = files.as_ref().and_then(|f| f.free_bytes);
+            let mut estimate = EstimateDoc::of(config, derived, free);
+            if let Some(of_archive) = around.search {
+                estimate.search = Some(of_archive);
+            }
+            estimate
         });
         let (memory, collect, disk, traffic) = match plans {
             Some((m, c, d, t)) => (Some(m), Some(c), Some(d), Some(t)),

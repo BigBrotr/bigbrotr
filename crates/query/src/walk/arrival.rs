@@ -221,6 +221,7 @@ impl Reads<'_> {
             not_found,
             items: out.items,
             next: out.at,
+            matching_at_most: None,
             plan: self.plan,
         })
     }
@@ -390,7 +391,7 @@ impl Reads<'_> {
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
         let member = c.member();
         let settings = self.q.settings(FINAL);
-        let bodies = |n: usize| body_reads::<Body>(f, None, &locs[..n], &member, settings);
+        let bodies = |n: usize| body_reads::<Body>(f, None, "", &locs[..n], &member, settings);
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let n = self
             .fitting(f, &groups, |n| {

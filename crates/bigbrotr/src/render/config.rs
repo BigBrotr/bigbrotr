@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::form::{
     Columns, DOT, about, about_bytes, count, counted, disk_size, first_items, gb, gb_short, gb1,
-    minute, runway, table, thousands,
+    minute, runway, table, text_index, thousands,
 };
 use super::inert::{inert, wide};
 use super::mark::Mark;
@@ -20,7 +20,7 @@ use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{
     CollectPlan, ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, MemorySplit, PublishPlan,
-    RankPlan, RankPublishPlan, Threshold, TrafficPlan,
+    RankPlan, RankPublishPlan, SearchPlan, SearchSource, Threshold, TrafficPlan,
 };
 use crate::site::here;
 
@@ -720,6 +720,10 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         let free = doc.files.as_ref().and_then(|f| f.free_bytes);
         summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
     }
+    if let Some(search) = &e.search {
+        let lines = search_lines(search, m.clickhouse_bytes, &e.seeds_date);
+        summary(s, style, "search", &lines);
+    }
     if let Some(keep) = &doc.keep {
         summary(s, style, "keep", &keep_lines(keep));
     }
@@ -1045,6 +1049,34 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
     ]
 }
 
+/// The disk and the memory of the text index (docs/spec/config.md#search-cost); `share`: that of ClickHouse.
+fn search_lines(p: &SearchPlan, share: u64, seeds_date: &str) -> Vec<String> {
+    let (Some(disk), Some(largest), Some(index)) =
+        (p.disk_bytes, p.largest_text_bytes, p.index_memory_bytes)
+    else {
+        let why = p.unknown.as_deref().unwrap_or_default();
+        return vec![format!("the cost of the text index: {why}")];
+    };
+    let least = if p.at_least { "at least " } else { "" };
+    let (part, basis) = match p.source {
+        SearchSource::Estimate => (
+            "a month",
+            format!("(estimate; seeds.txt {seeds_date}; the archive gives its own numbers)"),
+        ),
+        SearchSource::Archive => ("the largest part", "(archive)".to_owned()),
+    };
+    vec![
+        text_index(disk, p.month_bytes, p.at_most),
+        format!(
+            "memory {least}{} GB of the clickhouse share {} GB,",
+            gb(index),
+            gb(share)
+        ),
+        format!("for {} of text in {part}", disk_size(largest)),
+        basis,
+    ]
+}
+
 /// The first month that stays, the next one that goes, and what a size leaves free.
 fn keep_lines(k: &KeepPlan) -> Vec<String> {
     let first = match &k.first_kept {
@@ -1125,6 +1157,7 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
         return;
     };
     let download = e.history_download.as_ref();
+    let search = e.search.as_ref();
     for (k, v) in [
         (
             "bytes_per_event.total",
@@ -1145,6 +1178,17 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
         ),
         ("history_download.days_low", download.map(|d| d.days_low)),
         ("history_download.days_high", download.map(|d| d.days_high)),
+        ("search.disk_bytes", search.and_then(|p| p.disk_bytes)),
+        ("search.month_bytes", search.and_then(|p| p.month_bytes)),
+        (
+            "search.largest_text_bytes",
+            search.and_then(|p| p.largest_text_bytes),
+        ),
+        (
+            "search.index_memory_bytes",
+            search.and_then(|p| p.index_memory_bytes),
+        ),
+        ("search.memory_bytes", search.and_then(|p| p.memory_bytes)),
     ] {
         if let Some(v) = v {
             let _ = writeln!(s, "estimate.{k}\t{v}\tcomputed");
