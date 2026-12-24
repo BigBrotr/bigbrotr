@@ -338,8 +338,8 @@ struct Tables {
 impl Tables {
     /// Reads the checkpoints. The run leaves out a table in state `rebuilding` until its rebuild ends, a `failed` `sum`
     /// table, which can hold its next day already: its rebuild is queued, and a table of lists of which a prune took
-    /// some, whose rebuild is due. `closed` is the last closed insert
-    /// day, and `census` the last day that has ended for the census, which needs no insert day.
+    /// some, whose rebuild is due. `closed` is the last closed insert day, and `census` the last day that has ended for
+    /// the census, which needs no insert day.
     async fn read(
         job: Job<'_>,
         session: &Session,
@@ -357,12 +357,13 @@ impl Tables {
                 let cause = json!({ "cause": "a step of the day job stopped" });
                 job::queue(&session.pg, &[name], &cause).await?;
             }
+            let last = if step.of_census() { census } else { closed };
+            // A table that has its last day gets none in either case, so no prune is read for it.
+            let is_pruned = Some(row.done_ins) < last && is_pruned(job, session, step).await?;
             let at = At {
                 done: row.done_ins,
-                last: if step.of_census() { census } else { closed },
-                runs: !rebuild
-                    && row.state != State::Rebuilding
-                    && !is_pruned(job, session, step).await?,
+                last,
+                runs: !rebuild && row.state != State::Rebuilding && !is_pruned,
             };
             tables.insert(step.table, at);
         }
