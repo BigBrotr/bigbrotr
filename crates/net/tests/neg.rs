@@ -1952,9 +1952,9 @@ fn late_count() -> Play {
     }
 }
 
-/// Race: collect holds the relay (`Handle::hold_history`) between the `COUNT` of a session and its `NEG-OPEN`: the session
-/// waits out the hold with no room of the lists, so no other session waits for it; after the hold it covers its window.
-/// Source of truth: the room's own count; the tap, which answers the `COUNT` 5 s late.
+/// Race: collect holds the relay (`Handle::hold_history`) between the `COUNT` of a session and its `NEG-OPEN`: the
+/// session waits out the hold with no room of the lists, so no other session waits for it; after the hold it covers its
+/// window. Source of truth: the room's own count; the tap, which answers the `COUNT` 5 s late.
 #[tokio::test(start_paused = true)]
 async fn held_relay_has_no_room() {
     let w = eight_days();

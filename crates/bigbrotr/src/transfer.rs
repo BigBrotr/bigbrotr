@@ -6,15 +6,14 @@ use std::fmt::Display;
 use std::path::Path;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::Source;
 use bigbrotr_core::shell_word;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_jobs::io::{self, IoCmd, Name, export, import, refetch};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::ops::Facts;
 use bigbrotr_store::{Error, Store, interrupt};
 
 use crate::cli::{Failure, Global, Out};
-use crate::config::{self, Identity};
 use crate::deploy::owner::Owner;
 use crate::key;
 use crate::login::User;
@@ -40,12 +39,12 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
         Ok(file) => file,
         Err(code) => return code,
     };
-    let source = match name {
-        Name::Export => match source(&config.identity) {
-            Ok(source) => source,
+    let signer = match name {
+        Name::Export => match signer() {
+            Ok(signer) => signer,
             Err(e) => return failed(&e, name, out),
         },
-        Name::Import | Name::Refetch => Source::default(),
+        Name::Import | Name::Refetch => None,
     };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
@@ -77,9 +76,11 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
                     version,
                     commit,
                     site: crate::site::HOME,
-                    source: &source,
+                    name: config.identity.name.as_deref(),
+                    signer: signer.as_ref(),
                     licence: config.identity.licence.as_deref(),
                     networks: &networks,
+                    ranks: !config.rank.seeds.is_empty(),
                     now_ms,
                 };
                 let target = cmd.out.display().to_string();
@@ -162,21 +163,16 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
     })
 }
 
-/// The installation as its folder names it: its npub is the one of the key file, which signs the manifest, and never the
-/// one of `.env`, which can be older (docs/spec/data.md#export).
-fn source(identity: &Identity) -> Result<Source, io::Error> {
+/// The identity key of the installation, which signs the manifest of a folder and names its maker there: never the npub
+/// of `.env`, which can be older (docs/spec/data.md#export). `None`: there is no key file.
+fn signer() -> Result<Option<Signer>, io::Error> {
     let file = Facts::default().secrets.join("identity_key");
-    let npub = key::npub_of(&file, Owner::default()).map_err(|why| io::Error::Refused {
+    key::signer_of(&file, Owner::default()).map_err(|why| io::Error::Refused {
         reason: format!(
             "the identity key file {} cannot be used: {why}",
             key::shown(&file)
         ),
         fix: "bigbrotr key show".to_owned(),
-    })?;
-    let env = |name: &str| std::env::var(name).ok();
-    Ok(Source {
-        npub,
-        ..config::source(identity, env)
     })
 }
 

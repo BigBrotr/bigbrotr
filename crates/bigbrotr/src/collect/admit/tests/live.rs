@@ -1,0 +1,144 @@
+//! Live beside history: neither the known read, nor a channel of history that is full, nor a live channel that is never
+//! empty holds a live copy or W.
+
+use super::*;
+
+/// Waits for a W at or past the receive time of the live copy `e`: no epoch has one before the copy is written.
+async fn covered(run: &mut Run, db: &TempDb, e: &Event, recv_ms: i64) {
+    run.until("a W past the live copy", async || w_ms(db).await >= recv_ms)
+        .await;
+    assert_eq!(sightings_of(db, e).await, 1);
+}
+
+// Property: while a known read of history never answers and the channel of history was full, a live copy of an event that
+// nobody knows is written and acknowledged, and W passes it. Once the read answers, every history copy is written.
+// Source of truth: docs/spec/flow.md#path ("Live
+// first") and the copies sent here.
+#[tokio::test]
+async fn history_never_pauses_live() {
+    let db = TempDb::new().await;
+    let a = relay(&db, "wss://a.example").await;
+    let gate = Arc::new(Semaphore::new(0));
+    let mut run = Run::start(&db, 8, Some(Arc::clone(&gate)), Vec::new()).await;
+    let now = now_ms();
+    let events = synthetic(80);
+    let (live, history) = events.split_first().unwrap();
+    let mut old = history.iter();
+    run.history
+        .send(open(3, a, Method::Req, "{}", now))
+        .await
+        .unwrap();
+    let first = copy(old.next().unwrap(), a, 3, Method::Req, now);
+    run.history.send(first).await.unwrap();
+    let metrics = run.metrics.clone();
+    let asked = async || {
+        while metrics.known_queue.get() != 1 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(DEADLINE, asked()).await.unwrap();
+    // The read of that copy is held now, and the channel fills.
+    let mut sent = 1;
+    while run.history.capacity() > 0 {
+        let more = copy(old.next().unwrap(), a, 3, Method::Req, now);
+        run.history.send(more).await.unwrap();
+        sent += 1;
+    }
+    run.send(open(2, a, Method::Live, r#"{"limit":0}"#, now))
+        .await;
+    let recv_ms = now_ms();
+    run.send(copy(live, a, 2, Method::Live, recv_ms)).await;
+    covered(&mut run, &db, live, recv_ms).await;
+    let seen = async || count(&db, "SELECT uniqExact(id) FROM events").await;
+    assert_eq!(seen().await, 1);
+
+    gate.add_permits(Semaphore::MAX_PERMITS);
+    run.until("every history copy", async || seen().await == 1 + sent)
+        .await;
+}
+
+// Property: a report of live goes before every report of history that came first, however many wait. Source of truth:
+// docs/spec/flow.md#live-first; the order in which the rows reach the chain.
+#[tokio::test]
+async fn live_goes_first() {
+    let (items, mut chain) = testkit::rows();
+    let (sinks, inbox) = Inbox::new(16);
+    let a = RelayId(1);
+    for id in 10..26 {
+        let r = open(id, a, Method::Req, "{}", 1_000);
+        sinks.history.send(r).await.unwrap();
+    }
+    let r = open(1, a, Method::Live, r#"{"limit":0}"#, 1_000);
+    sinks.live.send(r).await.unwrap();
+    let acks_tx = Lanes::each(|_| watch::Sender::new(None));
+    let acks = Lanes::each(|lane| acks_tx.of(lane).subscribe());
+    let (_stop, stopping) = oneshot::channel();
+    tokio::spawn(stage(inbox, items, acks, bare(), stopping));
+    let mut first = None;
+    while first.is_none()
+        && let Some(item) = chain.recv().await
+    {
+        if let Item::Session(row, ..) = item {
+            first = Some(row.id);
+        }
+    }
+    assert_eq!(first, Some(SessionId(1)));
+}
+
+// Property: W moves while the channel of live is never empty: it goes by the marks of the stage, each behind the
+// reports sent before it. Race: a sender that always has the next copy ready, as many relays at once have. Source of
+// truth: docs/spec/collect.md#start-stop-crash (W, "the receive time up to which every live row was sent").
+#[tokio::test]
+async fn w_moves_under_a_steady_feed() {
+    let db = TempDb::new().await;
+    let a = relay(&db, "wss://a.example").await;
+    let mut run = Run::start(&db, 8, None, Vec::new()).await;
+    let events = synthetic(2);
+    run.send(open(2, a, Method::Live, r#"{"limit":0}"#, now_ms()))
+        .await;
+    let actor = run.actor.clone();
+    let steady = events[0].clone();
+    let feed = tokio::spawn(async move {
+        while actor
+            .send(copy(&steady, a, 2, Method::Live, now_ms()))
+            .await
+            .is_ok()
+        {}
+    });
+    // The channel is full from here on.
+    let recv_ms = now_ms();
+    run.send(copy(&events[1], a, 2, Method::Live, recv_ms))
+        .await;
+    covered(&mut run, &db, &events[1], recv_ms).await;
+    assert!(!feed.is_finished());
+    feed.abort();
+}
+
+// Property: each row reaches the chain with the stream of its session: a live session and the recovery of its gap with
+// `Live`, a walk of the runner with `History`, though the rows of a recovery and of a walk are both `req`. Source of
+// truth: docs/spec/flow.md#live-first; the sessions that this test names to the runner.
+#[tokio::test]
+async fn rows_carry_the_stream_of_their_session() {
+    let (items, mut chain) = testkit::rows();
+    let (hub, _toward, _checks) = Hub::new();
+    let a = RelayId(1);
+    let admission = Admission {
+        hub: Some(hub.clone()),
+        ..bare()
+    };
+    let mut s = Stage::new(items, admission);
+    hub.run(SessionId(3), a, None);
+    let sessions = [(1, Method::Live), (2, Method::Req), (3, Method::Req)];
+    for (id, method) in sessions {
+        assert!(s.report(open(id, a, method, "{}", 1_000)).await.is_ok());
+    }
+    drop(s);
+    let mut streams = Vec::new();
+    while let Some(item) = chain.recv().await {
+        if let Item::Session(row, stream, _) = item {
+            streams.push((row.id.0, stream));
+        }
+    }
+    let want = [(1, Stream::Live), (2, Stream::Live), (3, Stream::History)];
+    assert_eq!(streams, want);
+}

@@ -4,7 +4,7 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, NextJob, Pending, RoleState, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, Imported, NextJob, Pending, RoleState, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -241,7 +241,6 @@ pub(in crate::render) fn stages() -> CollectDoc {
     stages["sockets"]["history_bytes_60s"] = json!(3_588_000_000_u64);
     stages["permits"]["history_bytes"] = json!(612_000_000);
     stages["dedupe"]["entries"] = json!(6_120_334);
-    stages["dedupe"]["unproven_share"] = json!(0.004);
     stages["wanted"]["fetch_per_s"] = json!(2_400.0);
     let mut g = governor(NOW - 3_000, Some(p));
     g.stages["store"]["delayed_inserts"] = json!(0);
@@ -565,6 +564,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
     all.push(first("status/monitor", &screen));
+    all.push(first("status/imports", &only_imports()));
     let part = "bigbrotr status collect";
     all.push(Reference::new(
         "status/collect-monitor",
@@ -783,6 +783,14 @@ fn largest_first_screen() -> StatusDoc {
         alert("RecordPartBroken", "x"),
     ]);
     doc.verdict.value = Some("a value of many words ".repeat(12));
+    doc.imported = Some(Imported {
+        import_id: u16::MAX,
+        source: format!("export:{}", "wide".repeat(16)),
+        started_ms: 1,
+        ended_ms: None,
+        events: LARGEST,
+        ok: None,
+    });
     doc.warnings.clone_from(&doc.alerts);
     let ended = doc.alerts_ended.as_mut().unwrap();
     *ended = vec![ended[0].clone(); 5];
@@ -844,7 +852,7 @@ fn largest_stages() -> CollectDoc {
     (st.permits.live_bytes, st.permits.history_bytes) = (LARGEST, LARGEST);
     (st.admission.queue_bytes, st.admission.received_per_s) = (LARGEST, 1e13 - 1.0);
     (st.admission.oldest_ms, st.dedupe.oldest_ms) = (LARGEST, LARGEST);
-    (st.dedupe.fallback, st.dedupe.entries) = (u32s, Some(LARGEST));
+    (st.dedupe.waiting, st.dedupe.entries) = (u32s, Some(LARGEST));
     (st.writer.hot_months, st.writer.cold_bytes) = (u32s, LARGEST);
     (st.wanted.oldest_ms, st.wanted.fetch_per_s) = (LARGEST, 1e13 - 1.0);
     st.derived.tables = ["id_index", "tags", "by_time", "by_author"]
@@ -1267,6 +1275,58 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
     (first, v.collect_part(), v.history_part(), disk, relays)
 }
 
+/// The first screen of an installation that names no relay, an hour after its third import.
+fn only_imports() -> StatusDoc {
+    let (mut doc, ..) = monitor(false);
+    doc.imported = Some(Imported {
+        import_id: 3,
+        source: "export:Alice \u{202e}archive".to_owned(),
+        started_ms: NOW - 2 * 3_600_000,
+        ended_ms: Some(NOW - 3_600_000),
+        events: 2_143_008,
+        ok: Some(true),
+    });
+    doc
+}
+
+// Property: the first screen shows the last import: whether it ended, whether rows were left out, and its source with no
+// character that moves the text. Where collect runs, the line stands until a day after the end, and before the first
+// epoch `stored` says that nothing came from relays. Source of truth: docs/spec/cli.md#status, the row `import`.
+#[test]
+fn the_last_import() {
+    let line = |doc: &StatusDoc| -> Vec<String> {
+        let text = status(doc, &PIPE);
+        assert!(!text.contains('\u{202e}'), "{text}");
+        let of = |l: &str| Some(l.strip_prefix("import\t")?.to_owned());
+        text.lines().filter_map(of).collect()
+    };
+    let mut doc = only_imports();
+    let of = "run 3 of export:Alice \\u{202e}archive\t2143008 new events";
+    assert_eq!(line(&doc), [format!("{of}\t1 h ago")]);
+    let import = doc.imported.as_mut().unwrap();
+    import.ok = Some(false);
+    assert_eq!(
+        line(&doc),
+        [format!("{of}\trows were left out warning:\t1 h ago")]
+    );
+    let import = doc.imported.as_mut().unwrap();
+    (import.ended_ms, import.ok) = (None, None);
+    assert_eq!(line(&doc), [format!("{of}\tnot ended, started 2 h ago")]);
+
+    let mut first = first_start();
+    first.seen = None;
+    first.imported = only_imports().imported;
+    let text = status(&first, &PIPE);
+    assert!(
+        text.contains("\nstored\tnothing from relays yet\n"),
+        "{text}"
+    );
+    for (age_ms, shown) in [(86_400_000, 1), (86_400_001, 0)] {
+        first.imported.as_mut().unwrap().ended_ms = Some(first.as_of_ms - age_ms);
+        assert_eq!(line(&first).len(), shown, "{age_ms}");
+    }
+}
+
 // Property: while a prune has collect wait, each part that is about collect says that it waits and goes on by itself: it
 // gives no command, and none says that nothing was deleted, for the prune deletes. Source of truth:
 // docs/spec/collect.md#prune-pause.
@@ -1320,10 +1380,7 @@ fn no_collect_is_to_run() {
         assert_eq!(answer(&collect(&collects, &TTY)), NO_COLLECT);
         assert_eq!(answer(&history(&histories, &TTY)), NO_COLLECT);
         let disk = disk(&disks, &TTY);
-        assert!(
-            disk.contains("\ncollect   does not run: every kind is skip\n"),
-            "{disk}"
-        );
+        assert!(disk.contains("\ncollect   does not run\n"), "{disk}");
         let relays = relays_part(&relays, &TTY);
         assert!(answer(&relays).starts_with(NO_COLLECT), "{relays}");
         assert_eq!(lines_of(&relays, "waiting").len(), 1, "{relays}");

@@ -108,9 +108,18 @@ impl Signer {
         event
     }
 
-    /// The BIP-340 signature of a message of any length; `sign` gives it the 32 bytes of the id. Private: the one
-    /// public door signs a `Template`, so no caller signs 32 bytes of a relay's choice, which can be the id of any
-    /// event.
+    /// The BIP-340 signature of the SHA-256 of `MANIFEST.json`, whose bytes are `manifest`, with 32 zero bytes as the
+    /// auxiliary bytes, so one manifest has one signature (docs/spec/data.md#export). `None` when the bytes are no JSON
+    /// object: the id of an event is the SHA-256 of a text that starts with `[`, so no signature given here is one of
+    /// an event.
+    pub fn sign_manifest(&self, manifest: &[u8]) -> Option<[u8; 64]> {
+        manifest
+            .starts_with(b"{")
+            .then(|| self.signature(&Sha256::digest(manifest), [0; 32]))
+    }
+
+    /// The BIP-340 signature of a message of any length. Private: the public doors sign a `Template` and a manifest, so
+    /// no caller signs 32 bytes of a relay's choice, which can be the id of any event.
     fn signature(&self, msg: &[u8], aux: [u8; 32]) -> [u8; 64] {
         secp256k1::schnorr::sign_with_aux_rand(msg, &self.0, &aux).to_byte_array()
     }

@@ -514,8 +514,8 @@ impl Store {
         writer::Writer::open(self.ch.clone(), pg).await
     }
 
-    /// The writers of the two lanes of collect: the connection of each holds the collect lock of `lock` and takes it again
-    /// when it is a new one (`Store::collect_lock`, docs/spec/collect.md#role).
+    /// The writers of the two lanes of collect: the connection of each holds the collect lock of `lock` and takes it
+    /// again when it is a new one (`Store::collect_lock`, docs/spec/collect.md#role).
     pub async fn collect_writers(
         &self,
         lock: pg::CollectLock,

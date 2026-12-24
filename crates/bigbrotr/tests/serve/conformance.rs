@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use serde_json::Value;
 
 use super::common::role::wait_until;
@@ -22,9 +23,11 @@ struct Pair {
 
 /// The documents whose command or route is not in this build. One that has both is compared: `cli_equals_http` is red
 /// until its name leaves this list.
-const LATER: [&str; 2] = ["rank", "stats.zaps"];
+const LATER: [&str; 1] = ["stats.zaps"];
 
 const HOST: &str = "relay.example.com";
+/// A seed is a point of the curve, which the keys of the record here are not.
+const SEED: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
 
 fn sha256(byte: &str) -> String {
     byte.repeat(32)
@@ -156,7 +159,60 @@ async fn world(db: &TempDb) -> [String; 2] {
     ] {
         record::ch(db, &format!("INSERT INTO {row}")).await;
     }
+    ranking(db, &author, u16::try_from(day).unwrap()).await;
     [record::hex_of(1, 1), author]
+}
+
+/// A run at the insert day `day` in which two keys follow `author`, one of them for a week, and one did before; and the
+/// counts of the author.
+async fn ranking(db: &TempDb, author: &str, day: u16) {
+    let author: [u8; 32] = hex::decode(author).unwrap().try_into().unwrap();
+    let of = |pubkey, score, rank| Ranked {
+        pubkey,
+        score,
+        rank,
+    };
+    let keys = vec![
+        of([1; 32], 0.5, 100),
+        of(author, 0.3, 40),
+        of([2; 32], 0.2, 0),
+    ];
+    let edges = vec![([1; 32], author), ([2; 32], author), (author, [1; 32])];
+    let run = Ranking {
+        as_of: day,
+        ..Ranking::of(41, keys, edges)
+    };
+    run.write(db).await;
+    let at = |days: u64| (u64::from(day) - days) * 86_400;
+    let key = |n: u8| format!("unhex(repeat('{n:02x}', 32))");
+    let to = format!("unhex('{}')", hex::encode(author));
+    let now = u64::MAX;
+    let spans = format!(
+        "list_span VALUES (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), (3, {to}, {}, {}, {}, {now}, {day}, 1, {day}, 0), \
+             (3, {to}, {}, {}, {}, {}, {day}, 1, {day}, 0), \
+             (3, toFixedString('', 32), {}, {}, {}, {}, {day}, 1, {day}, 0), \
+             (3, toFixedString('', 32), {}, {}, {}, {now}, {day}, 1, {day}, 0)",
+        key(1),
+        at(90),
+        key(0x21),
+        key(2),
+        at(7),
+        key(0x22),
+        key(3),
+        at(90),
+        key(0x23),
+        at(9),
+        // the list of the key 2 before the one that names the author: a first list gains nobody
+        key(2),
+        at(60),
+        key(0x24),
+        at(7),
+        // the list of the key 3 that names the author no more
+        key(3),
+        at(9),
+        key(0x25)
+    );
+    record::ch(db, &format!("INSERT INTO {spans}")).await;
 }
 
 /// Every row of the table with a command and a route, the presence of the event at the second `at`. The arguments of a
@@ -268,8 +324,8 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "author",
             &format!("author {author}"),
             format!("/v1/authors/{author}"),
-            "/pubkey",
-            author.into(),
+            "/rank/run/run",
+            41.into(),
         ),
         of(
             "coverage",
@@ -287,10 +343,17 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "rank",
-            "rank",
-            "/v1/rank".to_owned(),
-            "/format",
-            "bigbrotr.rank/1".into(),
+            "rank --limit 2",
+            "/v1/rank?limit=2".to_owned(),
+            "/run",
+            41.into(),
+        ),
+        of(
+            "rank_estimate",
+            &format!("rank --from {author}"),
+            format!("/v1/rank?from={author}"),
+            "/run/run",
+            41.into(),
         ),
         of(
             "stats",
@@ -510,7 +573,7 @@ fn pair_list_complete() {
 async fn cli_equals_http() {
     let db = record::database().await;
     let [event, author] = world(&db).await;
-    let (folder, env) = installed(&db, "").await;
+    let (folder, env) = installed(&db, &format!("[rank]\nseeds = [\"{SEED}\"]")).await;
     let (role, addr, _) = serving(&env).await;
     // the first heartbeat of the role is a row of the status document
     wait_until("serve has its row", &role, || async {
@@ -535,7 +598,9 @@ async fn cli_equals_http() {
     let page = |addr, path: &str, headers: &[&str]| {
         let mut answer = page(addr, path, headers);
         for _ in 0..30 {
-            if !(answer.0 == 422 && is_late(&answer.2)) {
+            // `busy`: the graph of the ranking is still on its way
+            let is_busy = answer.0 == 503 && answer.2.contains("problems#busy");
+            if !(answer.0 == 422 && is_late(&answer.2) || is_busy) {
                 break;
             }
             answer = page(addr, path, headers);
@@ -612,9 +677,27 @@ async fn cli_equals_http() {
             args.extend(["--cursor".to_owned(), next.to_owned()]);
             doc = same(schema, &args, &format!("{path}&cursor={next}"));
         }
-        let has_more = ["checks", "events", "nip11", "relays"].contains(&schema);
+        let has_more = ["checks", "events", "nip11", "rank", "relays"].contains(&schema);
         assert_eq!(pages > 1, has_more, "{schema}: {pages} pages");
     }
+
+    // one key of the ranking, and the counts beside its rank
+    let one = ["rank", &author].map(str::to_owned);
+    let doc = same("rank", &one, &format!("/v1/rank?pubkey={author}"));
+    assert_eq!(doc["items"][0]["position"], 2, "{doc}");
+    let one = ["author", &author].map(str::to_owned);
+    let doc = same("author", &one, &format!("/v1/authors/{author}"));
+    assert_eq!(
+        (&doc["counts"]["followers"], &doc["rank"]["position"]),
+        (&2.into(), &2.into())
+    );
+    assert_eq!(
+        (
+            &doc["follows_change"]["gained"],
+            &doc["follows_change"]["lost"]
+        ),
+        (&1.into(), &1.into())
+    );
 
     // a relay with no version has an empty list, and is no unknown relay
     let quiet = ["relay", "show", "quiet.example.com", "--nip11"].map(str::to_owned);

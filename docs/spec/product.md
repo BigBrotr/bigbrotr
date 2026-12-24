@@ -42,7 +42,7 @@ The test corpus was collected by an earlier crawler. Its limits came from design
 | Relay URLs | 19,286 on 1,969 host names (measured) | a registry with URL rules v1 and aliases ([census.md](census.md)) |
 | Collection speed | 21 events/s on average: 167,425,709 events in 92 days (7,948,800 s); 224 events/s in the busiest 48 h: 38,668,488 events first seen from 2026-03-15 14:18 UTC (measured on the archive, first `seen_at` of each event); 40 relays in parallel (configured: `max_tasks` 30 clearnet + 10 Tor) | one actor per relay with a persistent socket, thousands in parallel |
 | Events downloaded per event kept | 3.4 (measured) | NIP-77 first, then each missing body once ([deploy.md#sizing](deploy.md#sizing)) |
-| Index inserts per row, one writer | 9 (measured) | one write chain every 2 s; the locators in the same chain ([flow.md#epoch](flow.md#epoch)) |
+| Index inserts per row, one writer | 9 (measured) | one write chain for each epoch, of live every 2 s and of history every 10 s; the locators in the same chain ([flow.md#epoch](flow.md#epoch)) |
 | Archive delay | 24 h (measured) | live p95 target 5 s |
 
 Release: —
@@ -102,7 +102,7 @@ flowchart LR
 | `migrate` | apply pending schema migrations, then exit | — | [deploy.md#upgrade](deploy.md#upgrade) | v0.1 |
 | CLI | every operator command, the same binary; the reads use the query core from v0.4 | — | [cli.md](cli.md) | v0.1 |
 
-A role can run alone. Monitor only (from v0.5): `init --store nothing` writes a file in which every kind is `skip`; `config env` then writes `scale: 0` for the `collect` service ([deploy.md#services](deploy.md#services)), so the plain `docker compose up -d` starts no collector, and census measures the relays that `[collect] relays` names, with `"discovered"` the whole registry ([config.md#questions](config.md#questions)). Serve only: `serve` without `collect` serves a restored or imported archive. One `collect`, one `census` and one `maintain` run per database ([deploy.md#more-than-one-host](deploy.md#more-than-one-host)).
+A role can run alone. Monitor only (from v0.5): `init --store nothing` writes a file in which every kind is `skip`; `config env` then writes `scale: 0` for the `collect` service ([deploy.md#services](deploy.md#services)), so the plain `docker compose up -d` starts no collector, and census measures the relays that `[collect] relays` names, with `"discovered"` the whole registry ([config.md#questions](config.md#questions)). Import only: `relays = []` names no relay, so no collector starts either, and the installation serves what was imported ([config.md#which-relays](config.md#which-relays)). One `collect`, one `census` and one `maintain` run per database ([deploy.md#more-than-one-host](deploy.md#more-than-one-host)).
 
 ClickHouse is the store of record. Pensieve archives are not an import format; JSONL of signed events is ([cli.md#import](cli.md#import)). There is no emergency lock: to stop something, stop the role, set `[census.publish] enabled = false`, or use `relay block`.
 
@@ -136,7 +136,7 @@ Seven users, derived from what comparable software is used for, what its users a
 | C | Monitor and relay directory | which relays are alive and what they support; publish NIP-66 | nostr.watch; 55 authors published kind 10166 in 92 days (measured, test corpus) | `init --store nothing`; then `[census.publish] enabled = true` with `relays`, and `[identity]` | v0.5 |
 | D | Relay operator | is my relay reachable, is its NIP-11 right, is a copy of its events safe, direct messages included | strfry issues: archival relay, retention, import from another relay; Haven and Citrine are sold on backup | `init --relay wss://my.relay --encrypted full` ([example](config.md#example-relay)); the secret files `notify_url` and `heartbeat_url` | v0.3 (copy with history, alerts); v0.5 (checks, NIP-11 conformance, NIP-66) |
 | E | Community archive | keep a community's relays whole and serve them back to clients | the strfry issue "archival relay (preventing deletes)" | `init --relay <url>` once per relay, `--encrypted full` | v0.3 (collection); v0.4 (export); v0.5 (audit); v0.9 (archive relay) |
-| F | Service developer | profiles, follow lists, relay lists (outbox model), a relay directory | services that index relay lists and profiles | `init --kinds 0,3,10002,10050`; `init` adds kinds 5 and 62 at `lean` ([example](config.md#example-kinds)) | v0.4 (query core, current state); v0.6 (HTTP API, OpenAPI) |
+| F | Service developer | profiles, follow lists, relay lists (outbox model), a relay directory | services that index relay lists and profiles | `init --kinds 0,3,10002,10050`; `init` adds kinds 5 and 62 at `full` ([example](config.md#example-kinds)) | v0.4 (query core, current state); v0.6 (HTTP API, OpenAPI) |
 | G | Personal archivist | where my notes are; keep them | the busiest issue title in a scan of strfry ("Whitelist / Blacklist pubkeys"); Haven and Citrine keep one's own notes | not served: BigBrotr collects by relay, not by author; the author filter is a later row ([What BigBrotr is not](#not)) | — |
 
 Constraints are not users. Little disk, a shared machine, a monthly traffic cap and small memory apply to every user. They are the machine axis and never change the aim:
@@ -146,7 +146,7 @@ Constraints are not users. Little disk, a shared machine, a monthly traffic cap 
 | Little disk | the time window, not the kinds: `--since`, then `keep` by size (v0.4) | [config.md#example-small-disk](config.md#example-small-disk) |
 | A machine shared with other services | `--memory`: it defaults to the need, never to a share of the RAM; with less memory, fewer relays live or `--relays seeds:N` | [config.md#example-shared](config.md#example-shared) |
 | A monthly traffic cap | `transfer_per_month`; `init` and `config check` print the expected live traffic next to it | [config.md#resources](config.md#resources) |
-| Small memory | the smallest supported memory is `"6GB"`, which holds the best 20 relays of the seed list (`--relays seeds:20`); below it `config check` refuses, and on a machine with less available memory `init` writes nothing and exits 2 | [config.md#defaults](config.md#defaults) |
+| Small memory | the smallest supported memory is `"6GB"`, which holds the best 327 relays of the seed list with the full history pool (`--relays seeds:327`), and 635 live sockets for the whole network; below it `config check` refuses, and on a machine with less available memory `init` writes nothing and exits 2 | [config.md#defaults](config.md#defaults) |
 
 The first answer of each, with the command that gives it:
 
@@ -177,10 +177,10 @@ Enter at every question gives the default installation, which is exactly the key
 
 - It is the product's sentence and the v0.3 target.
 - The 20 best hosts give only 64.8% of the distinct events (measured, test corpus by host), so a small default is a biased sample with no relay statistics worth reading.
-- With sockets computed from the relays and the bandwidth, the whole network needs about 11 GB of memory at 3 M events a day (estimate, [config.md#shares](config.md#shares)).
+- With sockets computed from the relays and the bandwidth, the whole network needs about 9 GB of memory (estimate, [config.md#shares](config.md#shares)).
 - `encrypted = "lean"` keeps every byte an analysis can read and drops the ciphertext, 43.5% of the raw content bytes (measured, test corpus).
 
-On a machine that cannot hold it, `init` says so before it writes and names a narrower answer that fits (with 8 GB of RAM, the best 20 relays of the seed list at `"6GB"`); the user then narrows a choice they understand. On a machine with less available memory than `"6GB"`, `init` writes nothing and exits 2 ([config.md#detection](config.md#detection)). The word "profile" means only a Compose profile.
+On a machine that cannot hold it, `init` says so before it writes and names a narrower answer that fits (with 8 GB of RAM, the best 327 relays of the seed list at `"6GB"`); the user then narrows a choice they understand. On a machine with less available memory than `"6GB"`, `init` writes nothing and exits 2 ([config.md#detection](config.md#detection)). The word "profile" means only a Compose profile.
 
 Release: v0.3
 
@@ -201,7 +201,7 @@ The stages v0.1 to v0.10 are the groups of features; each serves one need. Order
 | v0.8 | analytics | read the arrival spread of events across relays, the answers of relays to id checks (two rates), deletion compliance on relays that received the request, the events that no audited holder still has, and author-selective absence with its denominators and other explanations |
 | v0.9 | protocols | read and sync the archive as a Nostr relay (REQ, COUNT, NIP-77 server), and search text with NIP-50 |
 | v0.10 | graph | read the follow history (follows gained and lost) and measured counts per key, relay reach (availability and latency apart, from this installation), a ranking (personalized PageRank from declared seeds, recomputable at a past cut) beside those counts, the rank from any key on request, and zap receipt amounts (unverified, with medians and the classes counted apart); export the edge tables; publish NIP-85 assertions of the floor set with a derived service key, served and, when listed, pushed |
-| v1.0 | validate | install for real use and keep the data: every exit table and every long proof has passed (the 72 h and 7-day runs, the multi-month test, the full-density and scale runs, the run on the target disks, the upgrade and rollback with data kept from the tag `0.1.0`, the restore drill at size, the seed list validated over days, the security review of the whole, the estimate check); the logical model and the physical layout are frozen; upgrades are supported from the release before; the first production install ([../EXIT.md#v1.0](../EXIT.md#v1.0)) |
+| v1.0 | validate | install for real use and keep the data: every exit table and every long proof has passed (the 72 h and 7-day runs, the multi-month test, the full-density and scale runs, the run on the target disks, the upgrade and rollback with data kept, the restore drill at size, the seed list validated over days, the security review of the whole, the estimate check); the logical model and the physical layout are frozen; upgrades are supported from the release before; the first production install ([../EXIT.md#v1.0](../EXIT.md#v1.0)) |
 
 Later rows, each with the event that brings it back:
 

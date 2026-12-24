@@ -59,11 +59,10 @@ async fn acknowledge(db: &TempDb, epoch: i64) {
 
 // Property: the two lanes of collect and an import that take numbers in turn, the clock of the import behind and going
 // back, get numbers that rise: each is above every `batch` and `open_epoch` number of that moment, and is the seal time
-// when that is above them. A take of a lane leaves the rows of the other lane and of the import, and no older row of its
-// own. A take that starts while another
-// session holds the lock `epoch_number` reads the row that this session commits. A take that PostgreSQL refuses (no
-// right to insert) leaves no row and gives no number, and the next one goes on. Source of truth: the clocks written
-// here, and both tables read by SQL before and after each take.
+// when that is above them. A take of a lane leaves the rows of the other lane and of the import, and no older row of
+// its own. A take that starts while another session holds the lock `epoch_number` reads the row that this session
+// commits. A take that PostgreSQL refuses (no right to insert) leaves no row and gives no number, and the next one goes
+// on. Source of truth: the clocks written here, and both tables read by SQL before and after each take.
 #[tokio::test]
 async fn numbers_rise_across_writers() {
     let db = TempDb::new().await;

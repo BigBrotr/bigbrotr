@@ -50,12 +50,12 @@ use crate::login::User;
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Census);
     let seeds = Seeds::load();
-    let list = urls(seeds.as_ref());
     let (config, loaded, mut keys) =
-        match config::start(&global.config, Service::Census, seeds, out) {
+        match config::start(&global.config, Service::Census, seeds.clone(), out) {
             Ok((start, keys)) => (start.config, start.loaded, keys),
             Err(code) => return code,
         };
+    let list = first_relays(seeds.as_ref(), &config.relays);
     let probe = keys.take(KeyFile::Probe);
     let monitor = monitor(&config, &mut keys);
     let ranks = ranks(&config);
@@ -150,7 +150,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 },
                 places,
                 discovery,
-                Canary::new(&config.census.canary, &list, Box::new(Resolver::new)),
+                Canary::new(&config.census.canary, &list, Box::new(Resolver::new))
+                    .off(matches!(&config.relays, Relays::Listed(list) if list.is_empty())),
                 &Wall,
                 &handles.census,
                 bigbrotr_store::governor::Every::new(),
@@ -202,7 +203,6 @@ pub(crate) fn publish(config: &Config) -> Publish {
             .map(|url| (url.clone(), Limits::default()))
             .collect(),
         extended: publish.extended,
-        geohash_precision: census.geohash_precision.into(),
         write_probe: census.write_probe,
         name: identity.name.clone(),
         nip05: identity.nip05.clone(),
@@ -221,16 +221,19 @@ fn places(config: &Config) -> Places {
     )
 }
 
-/// The URLs of the seed list. `config check` refuses a file with no seed list, and its lines are canonical: with a file
-/// that passed, they are all of them.
-fn urls(seeds: Option<&Result<Seeds, String>>) -> Vec<RelayUrl> {
+/// The relays that a new census starts from and proves its own network with: the seed list, whose lines are canonical in
+/// a file that passed `config check`, else the relays that the file names, which it does in a build with no list.
+fn first_relays(seeds: Option<&Result<Seeds, String>>, relays: &Relays) -> Vec<RelayUrl> {
     match seeds {
         Some(Ok(list)) => list
             .lines
             .iter()
             .filter_map(|l| canonical(&l.url).ok())
             .collect(),
-        _ => Vec::new(),
+        _ => match relays {
+            Relays::Listed(own) => own.clone(),
+            Relays::Discovered => Vec::new(),
+        },
     }
 }
 
@@ -250,7 +253,8 @@ pub(crate) fn net<R: Resolve>(
 
 /// What gives the canary pool of the census: the `[census] canary` of the file, or else the seed list.
 pub(crate) fn pools(config: &config::Config) -> Pools {
-    Pools::new(&config.census.canary, &urls(Seeds::load().as_ref()))
+    let first = first_relays(Seeds::load().as_ref(), &config.relays);
+    Pools::new(&config.census.canary, &first)
 }
 
 /// What the file turns on: the write probe and publication.

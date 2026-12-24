@@ -591,9 +591,11 @@ async fn a_table_that_waits_holds_the_export() {
             version: "0.4.0",
             commit: "3f9c2ab",
             site: "https://bigbrotr.com",
-            source: &bigbrotr_core::doc::Source::default(),
+            name: None,
+            signer: None,
             licence: None,
             networks: &[],
+            ranks: false,
             now_ms: i64::try_from((T + 2 * DAY + 900) * 1_000).unwrap(),
         };
         let mut day = String::new();
@@ -875,7 +877,8 @@ async fn clean_end(collect: &Store, ins: i32) {
     let (rows, items) = chain::queues(&writers);
     drop(rows);
     let acks = Lanes::each(|_| tokio::sync::watch::Sender::new(None));
-    chain::run(items, writers, acks).await.unwrap();
+    let closed = tokio::sync::mpsc::unbounded_channel().0;
+    chain::run(items, writers, acks, closed).await.unwrap();
 }
 
 /// The closed days at 00:15 UTC after the insert day `day`: the job and `doctor` give the same.
@@ -890,8 +893,8 @@ async fn closed(rig: &Rig, day: i32) -> Vec<i32> {
 // Property: with the collect lock free and the clean-stop mark false the job does not work on day D, though D has ended:
 // not after a writer whose epoch of D was cut between its steps, and not after the next start has completed the journal
 // row of that epoch; a `batch` row of each lane with `ins` D + 1 closes D, that of one lane does not, and the job then
-// counts the events of the cut epoch too, and checks D. D + 1 closes once a chain ends cleanly. Source of truth: docs/spec/statistics.md#clean-stop, the epochs
-// that the writer of collect writes here, and the count of their events.
+// counts the events of the cut epoch too, and checks D. D + 1 closes once a chain ends cleanly. Source of truth:
+// docs/spec/statistics.md#clean-stop, the epochs that the writer of collect writes here, and the count of their events.
 #[tokio::test]
 async fn closure() {
     let rig = Rig::new().await;

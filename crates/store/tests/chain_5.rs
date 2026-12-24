@@ -4,15 +4,14 @@
 
 mod chain_common;
 
+use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Event, Level, RelayId};
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
-use bigbrotr_store::writer::{
-    Ack, Change, CursorMove, Lane, Lanes, SessionMethod, SessionRow, Stream,
-};
+use bigbrotr_store::writer::{Ack, Change, Lane, Lanes, SessionMethod, SessionRow, Stream};
 use sha2::{Digest, Sha256};
 
 use chain_common::*;
@@ -22,11 +21,12 @@ mod chain {
     use std::sync::Arc;
 
     use bigbrotr_store::chain::{self, Inputs, Item, Rows};
-    use bigbrotr_store::dedupe::{Hold, Map};
+    use bigbrotr_store::coverage::Closed;
+    use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::metrics::StoreMetrics;
     use bigbrotr_store::pg::rows::open_epoch;
     use bigbrotr_store::writer::{Hot, Writer};
-    use tokio::sync::watch;
+    use tokio::sync::{mpsc, watch};
 
     use super::*;
 
@@ -36,6 +36,8 @@ mod chain {
         acks: Lanes<watch::Receiver<Option<Ack>>>,
         clocks: Lanes<Manual>,
         metrics: StoreMetrics,
+        /// The closed sessions of each acknowledged epoch of both lanes, as collect gets them.
+        closed: mpsc::UnboundedReceiver<Vec<Closed>>,
         run: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
     }
 
@@ -70,17 +72,19 @@ mod chain {
                 live: ends.live.0,
                 bulk: ends.bulk.0,
             };
+            let (to, closed) = mpsc::unbounded_channel();
             Both {
                 rows,
                 acks,
                 clocks,
                 metrics,
-                run: tokio::spawn(chain::run(items, writers, senders)),
+                closed,
+                run: tokio::spawn(chain::run(items, writers, senders, to)),
             }
         }
 
-        fn send(&self, lane: Lane, item: Item) {
-            self.rows.send(lane, item).unwrap();
+        fn send(&self, item: Item) {
+            self.rows.send(item).unwrap();
         }
 
         /// The open epoch of `lane` is due, with every row sent to it so far. The test runtime has one thread.
@@ -157,6 +161,25 @@ mod chain {
         .await
     }
 
+    /// The permit of a copy of `lane`.
+    fn permit_of(lane: Lane) -> Permit {
+        let kind = match lane {
+            Lane::Live => PoolKind::Live,
+            Lane::Bulk => PoolKind::History,
+        };
+        let pool = Pool::new(1 << 20, 1 << 20, 0);
+        pool.credit().set(1 << 20);
+        pool.try_take(kind, 1 << 20).unwrap()
+    }
+
+    /// The stream of the sessions of `lane`.
+    fn stream_of(lane: Lane) -> Stream {
+        match lane {
+            Lane::Live => Stream::Live,
+            Lane::Bulk => Stream::History,
+        }
+    }
+
     /// The numbers that the bulk lane holds.
     async fn open_of_bulk(db: &TempDb) -> Vec<i64> {
         db.postgres()
@@ -168,12 +191,12 @@ mod chain {
             .collect()
     }
 
-    // Property: a chain of the bulk lane that is held, first in ClickHouse before its bodies and then in PostgreSQL inside
-    // its transaction, holds no epoch of the live lane: for 30 s on the clock of the live lane each of its epochs is
-    // acknowledged with its rows, under a number above the held one, and the walk by arrival ends below the held number.
-    // The bulk epoch is acknowledged when the holds end, and the walk goes on. With one chain for both lanes no live epoch
-    // is acknowledged before the first hold ends. Source of truth: the locks that this test holds, the rows of both
-    // engines by SQL, docs/spec/flow.md#lanes and docs/spec/flow.md#epoch-number (rule 4).
+    // Property: a chain of the bulk lane that is held, first in ClickHouse before its bodies and then in PostgreSQL
+    // inside its transaction, holds no epoch of the live lane: for 30 s on the clock of the live lane each of its
+    // epochs is acknowledged with its rows, under a number above the held one, and the walk by arrival ends below the
+    // held number. The bulk epoch is acknowledged when the holds end, and the walk goes on. With one chain for both
+    // lanes no live epoch is acknowledged before the first hold ends. Source of truth: the locks that this test holds,
+    // the rows of both engines by SQL, docs/spec/flow.md#lanes and docs/spec/flow.md#epoch-number (rule 4).
     #[tokio::test]
     async fn live_does_not_wait_for_bulk() {
         let db = TempDb::without_fsync().await;
@@ -183,8 +206,10 @@ mod chain {
         let held = format!("id = unhex('{}')", hex::encode(of_bulk.id.0));
         let release = hold_inserts(&db, "events", &held).await;
         let mut both = Both::start(db.writers().await, SEAL_MS);
-        let body = |e: &Event, relay| Item::Copy(copy(e, relay, SEAL_MS), Seen::New, permit());
-        both.send(Lane::Bulk, body(of_bulk, relays[0]));
+        let body = |lane, e: &Event, relay| {
+            Item::Copy(copy(e, relay, SEAL_MS), Seen::New, permit_of(lane))
+        };
+        both.send(body(Lane::Bulk, of_bulk, relays[0]));
         both.due(Lane::Bulk).await;
         let number = loop {
             assert!(!both.run.is_finished());
@@ -195,7 +220,7 @@ mod chain {
 
         let (first, second) = of_live.split_at(15);
         let live = async |both: &mut Both, e: &Event| {
-            both.send(Lane::Live, body(e, relays[1]));
+            both.send(body(Lane::Live, e, relays[1]));
             let ack = both.epoch(Lane::Live).await;
             assert!(i64::try_from(ack.epoch).unwrap() > number, "{ack:?}");
             assert_eq!(ack.rows, 2);
@@ -246,9 +271,9 @@ mod chain {
     // with the final row of its session; and a kill at each step of the chain of the body, or of the chain of the
     // sighting, leaves neither a sighting without its body nor a body without a sighting, once the next start has
     // completed the journal. A sighting that such a kill loses is asked again: its live cursor holds at or before the
-    // sighting, or its history session has no final row. Both directions: the body in the live lane and in the bulk lane.
-    // Source of truth: the anti-joins of docs/spec/data.md#write-chain, the `cursor`, `batch` and `sessions` rows by SQL,
-    // and docs/spec/flow.md#lanes.
+    // sighting, or its history session has no final row. Both directions: the body in the live lane and in the bulk
+    // lane. Source of truth: the anti-joins of docs/spec/data.md#write-chain, the `cursor`, `batch` and `sessions` rows
+    // by SQL, and docs/spec/flow.md#lanes.
     #[tokio::test]
     async fn sighting_follows_its_body_across_lanes() {
         let db = TempDb::without_fsync().await;
@@ -262,7 +287,7 @@ mod chain {
         let mut events = synthetic(20 * cases.len());
         events.retain(|e| e.tags.iter().any(|t| t.len() > 1 && t[0].len() == 1));
         assert!(events.len() >= cases.len());
-        let mut map = Map::new();
+        let mut map = Recent::default();
         for (n, (&(of_body, in_body, step), e)) in cases.iter().zip(&events).enumerate() {
             let case = format!("the body in {of_body:?}, its own chain {in_body}, {step}");
             let at = SEAL_MS + 100_000 * i64::try_from(n).unwrap();
@@ -273,28 +298,26 @@ mod chain {
             };
             let relays = relays_of(&db, &format!("case{n}.example.com"), 2).await;
             let id = 10 * u64::try_from(n).unwrap();
-            let ended = |id, relay| {
+            let ended = |lane, id, relay| {
                 let row = SessionRow {
                     ended_ms: recv + 2,
                     ..session(id, relay, 1, 2, Status::Ok)
                 };
-                Item::Session(row, Change::Keep)
+                Item::Session(row, stream_of(lane), Change::Keep)
             };
             let body = copy(e, relays[0], recv);
             let known = known_copy(e, relays[1], recv + 1);
-            let new = map.enter(&body, 0, Hold::Arrival);
-            let seen = map.enter(&known, 0, Hold::Arrival);
+            let new = map.enter(&body, 0);
+            let seen = map.enter(&known, 0);
             assert!(matches!((new, seen), (Seen::New, Seen::Known { .. })));
             let send = |both: &Both, new: Seen| {
                 let body = copy(e, relays[0], recv);
                 let known = known_copy(e, relays[1], recv + 1);
-                both.send(of_body, Item::Copy(body, new, permit()));
-                both.send(of_body, ended(id + 1, relays[0]));
-                both.send(of_sighting, Item::Copy(known, seen, permit()));
-                both.send(of_sighting, ended(id + 2, relays[1]));
-                for lane in Lane::ALL {
-                    both.send(lane, Item::Watermark(recv + 2));
-                }
+                both.send(Item::Copy(body, new, permit_of(of_body)));
+                both.send(ended(of_body, id + 1, relays[0]));
+                both.send(Item::Copy(known, seen, permit_of(of_sighting)));
+                both.send(ended(of_sighting, id + 2, relays[1]));
+                both.send(Item::Watermark(recv + 2));
             };
             let metric = if step == "batch" { "postgres" } else { step };
 
@@ -360,13 +383,45 @@ mod chain {
             both.kill().await;
             assert_eq!(sightings_without_event(&db).await, 0, "{case}: again");
         }
+        db.known_by_the_rule().await;
         assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: the closed sessions of an epoch of either lane go out once it is acknowledged, before its
+    // acknowledgement, and those of a lane that waits stay behind: history plans from them, and a session that it never
+    // sees is asked again. Source of truth: the sessions sent here, docs/spec/collect.md#coverage-ram.
+    #[tokio::test]
+    async fn each_lane_gives_its_closed_sessions() {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let mut both = Both::start(db.writers().await, SEAL_MS);
+        for (n, lane) in (0_u64..).zip(Lane::ALL) {
+            let row = |id, status| session(id, relay, 1, 2, status);
+            for item in [
+                row(10 * n + 1, Status::Ok),
+                row(10 * n + 2, Status::Open),
+                row(10 * n + 3, Status::Interrupted),
+            ] {
+                both.send(Item::Session(item, stream_of(lane), Change::Keep));
+            }
+        }
+        for (n, lane) in [(1_u64, Lane::Bulk), (0, Lane::Live)] {
+            assert!(both.closed.try_recv().is_err(), "before the {lane:?} epoch");
+            both.epoch(lane).await;
+            let ids: Vec<u64> = std::iter::from_fn(|| both.closed.try_recv().ok())
+                .flatten()
+                .map(|c| c.id.0)
+                .collect();
+            assert_eq!(ids, [10 * n + 1, 10 * n + 3], "{lane:?}");
+        }
+        both.kill().await;
     }
 
     // Property: the `wanted` row of a body that came live leaves with an epoch of the bulk lane only after the body is
     // acknowledged: a run killed before that loses neither, so the body is asked again. A delete of another id does not
     // wait. At a close the bulk lane waits for the body and deletes the row. Source of truth: the `wanted` and `events`
-    // rows by SQL; docs/spec/collect.md#nip77 (a `wanted` row is the only trace of an announced body that is not stored).
+    // rows by SQL; docs/spec/collect.md#nip77 (a `wanted` row is the only trace of an announced body that is not
+    // stored).
     #[tokio::test]
     async fn wanted_row_outlives_its_body_in_the_live_lane() {
         let db = TempDb::without_fsync().await;
@@ -378,31 +433,26 @@ mod chain {
         wanted::insert(db.postgres(), relay.0.try_into().unwrap(), at, &ids)
             .await
             .unwrap();
-        let deletes = |e: &Event| {
-            Item::Cursor(CursorMove {
-                relay,
-                stream: Stream::History,
-                pos: Change::Keep,
-                pinned: Change::Keep,
-                wanted: vec![e.id],
-            })
+        let deletes = |e: &Event| Item::Arrived(relay, vec![e.id]);
+        let of_live = |seen| {
+            let body = copy(&events[0], relay, SEAL_MS);
+            Item::Copy(body, seen, permit_of(Lane::Live))
         };
-        let body = |seen| Item::Copy(copy(&events[0], relay, SEAL_MS), seen, permit());
 
         let mut both = Both::start(db.writers().await, SEAL_MS);
-        both.send(Lane::Bulk, deletes(&events[1]));
+        both.send(deletes(&events[1]));
         both.epoch(Lane::Bulk).await;
         assert_eq!(wanted_keys(&db).await, [key(&events[0])].into());
-        both.send(Lane::Live, body(Seen::New));
-        both.send(Lane::Bulk, deletes(&events[0]));
+        both.send(of_live(Seen::New));
+        both.send(deletes(&events[0]));
         both.epoch(Lane::Bulk).await;
         assert_eq!(wanted_keys(&db).await, [key(&events[0])].into());
         both.kill().await;
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
 
         let both = Both::start(db.writers().await, SEAL_MS + 50_000);
-        both.send(Lane::Live, body(Seen::Unsure));
-        both.send(Lane::Bulk, deletes(&events[0]));
+        both.send(of_live(Seen::Unsure));
+        both.send(deletes(&events[0]));
         drop(both.rows);
         both.run.await.unwrap().unwrap();
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
@@ -410,9 +460,9 @@ mod chain {
         assert_eq!(broken(&db).await, []);
     }
 
-    // Property: the rows of 24 old months that have waited 300 s go out at the same pace in both lanes, 2 parts a second: 4
-    // months in each epoch of 2 s of live, 20 in one of 10 s of history, and not one before the 300 s. Source of truth: the
-    // months of the stored bodies by SQL, docs/spec/flow.md#epoch ("Hot and cold months").
+    // Property: the rows of 24 old months that have waited 300 s go out at the same pace in both lanes, 2 parts a
+    // second: 4 months in each epoch of 2 s of live, 20 in one of 10 s of history, and not one before the 300 s. Source
+    // of truth: the months of the stored bodies by SQL, docs/spec/flow.md#epoch ("Hot and cold months").
     #[tokio::test]
     async fn cold_parts_follow_the_length_of_the_epoch() {
         let db = TempDb::without_fsync().await;
@@ -426,10 +476,11 @@ mod chain {
             let cold = Hot::History(BTreeSet::new());
             let mut both = Both::start_with(db.writers().await, SEAL_MS, cold);
             for e in &old {
-                both.send(
-                    lane,
-                    Item::Copy(copy(e, relay, SEAL_MS), Seen::New, permit()),
-                );
+                both.send(Item::Copy(
+                    copy(e, relay, SEAL_MS),
+                    Seen::New,
+                    permit_of(lane),
+                ));
             }
             both.epoch(lane).await;
             assert_eq!(ch_count(&db, months).await, 0, "{lane:?}");
@@ -450,26 +501,26 @@ mod chain {
         }
     }
 
-    // Property: at a close of both queues each lane writes the rows that wait for a body of the other lane, also when each
-    // has a sighting of a body of the other, with no epoch in between that has nothing to write; the run then ends.
-    // Source of truth: the `sightings` rows, and the number of `batch` rows by hand: a lane has one epoch at the close and
-    // one after the acknowledgement of the other lane.
+    // Property: at a close of both queues each lane writes the rows that wait for a body of the other lane, also when
+    // each has a sighting of a body of the other, with no epoch in between that has nothing to write; the run then
+    // ends. Source of truth: the `sightings` rows, and the number of `batch` rows by hand: a lane has one epoch at the
+    // close and one after the acknowledgement of the other lane.
     #[tokio::test]
     async fn close_writes_what_waits_for_the_other_lane() {
         let db = TempDb::without_fsync().await;
         let relays = relays(&db, 2).await;
         let events = synthetic(2);
-        let mut map = Map::new();
+        let mut map = Recent::default();
         let both = Both::start(db.writers().await, SEAL_MS);
         for (lane, e) in Lane::ALL.into_iter().zip(&events) {
             let body = copy(e, relays[0], SEAL_MS);
-            let new = map.enter(&body, 0, Hold::Arrival);
-            both.send(lane, Item::Copy(body, new, permit()));
+            let new = map.enter(&body, 0);
+            both.send(Item::Copy(body, new, permit_of(lane)));
         }
         for (lane, e) in Lane::ALL.into_iter().zip(events.iter().rev()) {
             let known = known_copy(e, relays[1], SEAL_MS + 1);
-            let seen = map.enter(&known, 0, Hold::Arrival);
-            both.send(lane, Item::Copy(known, seen, permit()));
+            let seen = map.enter(&known, 0);
+            both.send(Item::Copy(known, seen, permit_of(lane)));
         }
         drop(both.rows);
         both.run.await.unwrap().unwrap();
@@ -483,35 +534,42 @@ mod chain {
     }
 
     // Property: the producer waits for room only in the lane that it asks: a bulk queue past its bound, whose chain is
-    // held, gives no room, and the live queue gives it at once; the bulk queue gives it again when its chain takes rows,
-    // and both answer when the chains have ended, where a send is an error. Source of truth: docs/spec/flow.md#lanes and
-    // the number of rows sent here.
+    // held, gives no room, and the live queue gives it at once; the bulk queue gives it again when its chain takes
+    // rows, and both answer when the chains have ended, where a send is an error. Source of truth:
+    // docs/spec/flow.md#lanes and the number of rows sent here.
     #[tokio::test]
     async fn a_full_bulk_queue_leaves_room_for_live() {
         let db = TempDb::without_fsync().await;
         let writers = db.writers().await;
         let (rows, items) = chain::queues(&writers);
-        for ms in 0..5_000 {
-            rows.send(Lane::Bulk, Item::Watermark(ms)).unwrap();
+        let relay = relays(&db, 1).await[0];
+        let of = |lane| {
+            let row = session(1, relay, 0, 0, Status::Open);
+            Item::Session(row, stream_of(lane), Change::Keep)
+        };
+        for _ in 0..5_000 {
+            rows.send(of(Lane::Bulk)).unwrap();
         }
         let now = std::time::Duration::ZERO;
         rows.room(Lane::Live).await;
         let full = tokio::time::timeout(now, rows.room(Lane::Bulk)).await;
         assert!(full.is_err(), "{} queued", rows.queued(Lane::Bulk));
         let acks = Lanes::each(|_| watch::channel(None).0);
-        let run = tokio::spawn(chain::run(items, writers, acks));
+        let closed = mpsc::unbounded_channel().0;
+        let run = tokio::spawn(chain::run(items, writers, acks, closed));
         rows.room(Lane::Bulk).await;
         run.abort();
         let _ = run.await;
         for lane in Lane::ALL {
             rows.room(lane).await;
-            assert!(rows.send(lane, Item::Watermark(0)).is_err());
+            assert!(rows.send(of(lane)).is_err());
         }
     }
 
-    // Property: the start stops an insert that a killed run left on the server in either lane before it reads a key: when
-    // the completion returns, that insert runs no more, and each body it landed has its sighting and its `by_arrival` row.
-    // Source of truth: `system.processes` as the admin user, and `events`, `sightings` and `by_arrival` by SQL.
+    // Property: the start stops an insert that a killed run left on the server in either lane before it reads a key:
+    // when the completion returns, that insert runs no more, and each body it landed has its sighting and its
+    // `by_arrival` row. Source of truth: `system.processes` as the admin user, and `events`, `sightings` and
+    // `by_arrival` by SQL.
     #[tokio::test]
     async fn start_stops_an_insert_of_either_lane() {
         const ROWS: u64 = 4_000;
@@ -580,10 +638,10 @@ mod chain {
         }
     }
 
-    // Property: the completion of a cut epoch gives an arrival to each body that the epoch brought, and none to one that
-    // the store held before it: an `Unsure` copy at the stored level, and a richer one that did not land. The epoch is cut
-    // before its bodies land, and after. Source of truth: `by_arrival` by SQL; docs/spec/api.md#arrival ("What an arrival
-    // is": the first body of an id, and a richer body of a stored id).
+    // Property: the completion of a cut epoch gives an arrival to each body that the epoch brought, and none to one
+    // that the store held before it: an `Unsure` copy at the stored level, and a richer one that did not land. The
+    // epoch is cut before its bodies land, and after. Source of truth: `by_arrival` by SQL; docs/spec/api.md#arrival
+    // ("What an arrival is": the first body of an id, and a richer body of a stored id).
     #[tokio::test]
     async fn completion_gives_a_stored_body_no_second_arrival() {
         for landed in [false, true] {
@@ -595,8 +653,8 @@ mod chain {
             };
             let mut both = Both::start(db.writers().await, SEAL_MS);
             for (e, level) in [(same, Level::Full), (richer, Level::Meta)] {
-                let first = Item::Copy(copy_at(e, relay, level), Seen::New, permit());
-                both.send(Lane::Live, first);
+                let permit = permit_of(Lane::Live);
+                both.send(Item::Copy(copy_at(e, relay, level), Seen::New, permit));
             }
             both.epoch(Lane::Live).await;
 
@@ -605,8 +663,9 @@ mod chain {
                 refuse(&db, "events").await;
             }
             for e in &events {
-                let again = Item::Copy(copy_at(e, relay, Level::Full), Seen::Unsure, permit());
-                both.send(Lane::Live, again);
+                let permit = permit_of(Lane::Live);
+                let again = copy_at(e, relay, Level::Full);
+                both.send(Item::Copy(again, Seen::Unsure, permit));
             }
             both.fails(Lane::Live, "by_arrival").await;
             let full = "SELECT uniqExact(id) FROM events WHERE level = 'full'";
@@ -627,12 +686,13 @@ mod chain {
             }
             let want = if landed { [1, 2, 1] } else { [1, 1, 0] };
             assert_eq!(arrivals, want, "landed: {landed}");
+            db.known_by_the_rule().await;
         }
     }
 
-    // Property: after a crash with W of the bulk lane behind that of the live one, the start closes an open NIP-77 session
-    // at the W of its own lane and a live one at the W of the live lane, and no invariant of `doctor` is broken before the
-    // first epoch of the next run. Source of truth: the W of the epochs made here, `sessions` by SQL,
+    // Property: after a crash with W of the bulk lane behind that of the live one, the start closes an open NIP-77
+    // session at the W of its own lane and a live one at the W of the live lane, and no invariant of `doctor` is broken
+    // before the first epoch of the next run. Source of truth: the W of the epochs made here, `sessions` by SQL,
     // docs/spec/collect.md#start-stop-crash (step 3.3).
     #[tokio::test]
     async fn start_closes_each_session_at_the_w_of_its_lane() {
@@ -672,5 +732,88 @@ mod chain {
             .unwrap();
         assert_eq!(closed, want);
         assert_eq!(broken(&db).await, []);
+    }
+
+    /// The numbers under which `e` arrived.
+    async fn arrivals(db: &TempDb, e: &Event) -> u64 {
+        let id = hex::encode(e.id.0);
+        let of =
+            format!("SELECT uniqExact(epoch) FROM by_arrival WHERE id8 = unhex(left('{id}', 16))");
+        ch_count(db, &of).await
+    }
+
+    // Property: an epoch with no crash gives the same arrivals as the completion of a cut one: none to an `Unsure` copy
+    // of a body that is stored at its level, one to a richer body and one to a new one. Source of truth: `by_arrival`
+    // by SQL; docs/spec/api.md#arrival ("What an arrival is").
+    #[tokio::test]
+    async fn stored_body_arrives_once() {
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 2).await;
+        let events = synthetic(3);
+        let mut both = Both::start(db.writers().await, SEAL_MS);
+        for (e, level) in events.iter().zip([Level::Full, Level::Meta]) {
+            both.send(Item::Copy(
+                copy_at(e, relays[0], level),
+                Seen::New,
+                permit_of(Lane::Live),
+            ));
+        }
+        both.epoch(Lane::Live).await;
+        for e in &events {
+            let again = copy_at(e, relays[1], Level::Full);
+            both.send(Item::Copy(again, Seen::Unsure, permit_of(Lane::Live)));
+        }
+        both.epoch(Lane::Live).await;
+        both.kill().await;
+        let mut got = Vec::new();
+        for e in &events {
+            assert!(sighted(&db, e, relays[1]).await);
+            got.push(arrivals(&db, e).await);
+        }
+        assert_eq!(got, [1, 2, 1]);
+        assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: while the read of the `Unsure` keys fails, the epoch has no number, no journal row and no body, so the
+    // walk by arrival and the other lane go on; once it answers, the epoch gets a number above those that the other
+    // lane took meanwhile, and the stored body has no second arrival. Source of truth: `events` renamed here, and
+    // `open_epoch`, `epoch_journal`, `by_arrival` and the end of the walk by SQL.
+    #[tokio::test]
+    async fn failed_read_of_unsure_keys_holds_no_number() {
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 2).await;
+        let e = &synthetic(1)[0];
+        let mut both = Both::start(db.writers().await, SEAL_MS);
+        both.send(Item::Copy(
+            copy_at(e, relays[0], Level::Full),
+            Seen::New,
+            permit_of(Lane::Live),
+        ));
+        both.epoch(Lane::Live).await;
+        let ch = db.clickhouse();
+        ch.query("RENAME TABLE events TO events_away")
+            .execute()
+            .await
+            .unwrap();
+        let again = copy_at(e, relays[1], Level::Full);
+        both.send(Item::Copy(again, Seen::Unsure, permit_of(Lane::Live)));
+        both.fails(Lane::Live, "unsure").await;
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+        let beside = both.epoch(Lane::Bulk).await.epoch;
+        let end = open_epoch::end_of_walk(db.postgres()).await.unwrap();
+        assert_eq!(end, Some(beside));
+        let mut acks = both.acks.live.clone();
+        acks.mark_unchanged();
+        ch.query("RENAME TABLE events_away TO events")
+            .execute()
+            .await
+            .unwrap();
+        acks.changed().await.unwrap();
+        let late = acks.borrow().unwrap().epoch;
+        assert!(late > beside, "{late} after {beside}");
+        assert!(sighted(&db, e, relays[1]).await);
+        assert_eq!(arrivals(&db, e).await, 1);
+        both.kill().await;
     }
 }

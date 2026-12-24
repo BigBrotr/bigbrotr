@@ -4,7 +4,7 @@ identity  npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
           fffffffffffffffffffffffffffffffffffffffffffffffffff/identity_key, mode
           0600
           written 2027-05-18 09:11 UTC
-          used by collect (AUTH), census (NIP-66)
+          used by export (signs each folder), collect (AUTH), census (NIP-66)
           keep a copy off this host: it is never in a backup
 key_file  none
           the file that [census.publish] key_file names is not there

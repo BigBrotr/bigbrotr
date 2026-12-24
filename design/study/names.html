@@ -437,6 +437,7 @@ on your own machine.
                 collect | history | relays | census | disk | backup
   doctor        The record: a full check that it is whole and backed up
   config check  The file: what is wrong in it, then each value and its effects
+  meta          What this installation is and has: version, access, record
 <b>Configure:</b>
   config env    Write deploy/ and the marked block of .env from bigbrotr.toml
   key           show | new | import
@@ -449,7 +450,13 @@ on your own machine.
                 discover
 <b>Read</b> (read-only ClickHouse user):
   event         One event with its provenance (hex, note, nevent, naddr)
+  author        An author's summary (hex, npub, nprofile)
+  kinds         The kind registry: name, NIP, family and the storage level here
   query         Run a NIP-01 filter through the query core
+  coverage      What was collected per relay and month, and what is unknown
+  stats         Every statistic with its answer now, or one question
+                events | replication | authors | author-volume | cited | delay |
+                deletions | overlap | summary | relay
   sql           Run SQL, or open the ClickHouse client, as the reader user
 <b>Data in and out:</b>
   export        Write Parquet or JSONL into a folder, with a manifest
@@ -461,7 +468,7 @@ on your own machine.
   prune         Delete data by month, import, provenance, kinds, author, id
   scrub         Compute ids and verify signatures of stored events again
 <b>Reference:</b>
-  schema        json | metrics | docs | config | alerts
+  schema        json | metrics | docs | config | alerts | openapi
 <b>Roles</b> (Compose runs them, one per service):
   collect       Read the relays and write the record
   census        Keep the relay registry: checks, health, discovery, NIP-66
@@ -1056,7 +1063,7 @@ COMMENT 'Which relays had event {id}, by method, access and source, first seen w
 <p>Use this section to write or check <code>bigbrotr.toml</code>, and to know which settings live outside it.</p>
 <p>This is the contract for <code>bigbrotr.toml</code>: its tables, its keys, the form of every value, and what is never in the file. The file holds two families of settings: what to collect and measure (<code>[collect]</code>, <code>[census]</code>), and how much of the machine to use (<code>[resources]</code>); <code>[serve]</code> holds who may read (<span class="nowrap">R-44</span>, <span class="nowrap">C-OUT-4</span>). Everything else is a constant of the program. No command writes the file after <code>init</code>; state that changes at run time goes through the command line (<span class="nowrap">R-40</span>).</p>
 <p class="rule">A key is lower snake_case and says what it controls; its table gives the scope: <code>[resources] bandwidth</code>.</p>
-<p class="rule">Every size, rate, share and duration carries its unit in the value; a bare number is an error, except a count (<code>connections</code>, <code>geohash_precision</code>).</p>
+<p class="rule">Every size, rate, share and duration carries its unit in the value; a bare number is an error, except a count (<code>connections</code>).</p>
 <p class="rule">Only <code>memory</code> is required. A missing key takes its default; <code>bigbrotr config check</code> prints every value used with its origin: a line of the file, the default, or a computation.</p>
 <p class="rule">An unknown key is an error; a renamed key is an error that names the new key.</p>
 <p class="rule">There is one set of defaults: the default installation is the key defaults, and <code>init</code> writes no value in place of a default. There are no presets.</p>
@@ -1097,7 +1104,6 @@ COMMENT 'Which relays had event {id}, by method, access and source, first seen w
 <tr><td><code>[census] directories</code></td><td data-label="Default"><code>[]</code></td></tr>
 <tr><td><code>[census] write_probe</code></td><td data-label="Default"><code>false</code></td></tr>
 <tr><td><code>[census] geo_database</code>, <code>asn_database</code></td><td data-label="Default"><code>""</code>: the check is <code>skip</code></td></tr>
-<tr><td><code>[census] geohash_precision</code></td><td data-label="Default"><code>4</code></td></tr>
 <tr><td><code>[census.publish] enabled</code></td><td data-label="Default"><code>false</code></td></tr>
 <tr><td><code>[census.publish] relays</code></td><td data-label="Default"><code>[]</code></td></tr>
 <tr><td><code>[census.publish] key_file</code></td><td data-label="Default">unset: the identity key</td></tr>
@@ -1151,9 +1157,8 @@ relays = "discovered"                # every active relay; the census adds new o
 # canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # write_probe = false                # test writes with the probe key; first: bigbrotr key new probe
 # directories = []                   # external relay lists as a discovery source
-# geo_database = ""                  # your own MaxMind country file; empty: no geo check
+# geo_database = ""                  # your own MaxMind city file; empty: no geo check
 # asn_database = ""                  # your own MaxMind ASN file; empty: no net check
-# geohash_precision = 4              # a cell of about 39 × 20 km
 
 [census.publish]
 # enabled = false                    # publish NIP-66 with the identity key; pushed to relays below
@@ -1163,7 +1168,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
 [resources]
-memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
+memory = "11GB"                      # the whole installation; computed need for these answers: 10.0 GB
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)

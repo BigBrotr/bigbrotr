@@ -1,6 +1,7 @@
 //! `seen`: what collect has written since its first epoch (docs/spec/data.md#postgresql, docs/spec/api.md#res-status),
-//! one row for each lane, so the epoch transactions of the two never wait for one row. The epoch transaction adds to the
-//! row of its lane, so it counts each acknowledged epoch once and no other. `migrate` writes no row: a `restore` finds the engines of a new installation empty.
+//! one row for each lane, so the epoch transactions of the two never wait for one row. The epoch transaction adds to
+//! the row of its lane, so it counts each acknowledged epoch once and no other. `migrate` writes no row: a `restore`
+//! finds the engines of a new installation empty.
 
 use std::time::SystemTime;
 
@@ -23,8 +24,9 @@ pub struct Added {
     pub at: SystemTime,
 }
 
-/// Adds an epoch of `lane`; the first one makes the row. The two day counts are of `ins` and of the day before it: an epoch of
-/// the next day moves them, and one of an earlier day, after the clock of the host was set back, starts them again.
+/// Adds an epoch of `lane`; the first one makes the row. The two day counts are of `ins` and of the day before it: an
+/// epoch of the next day moves them, and one of an earlier day, after the clock of the host was set back, starts them
+/// again.
 pub async fn add(c: &impl GenericClient, lane: Lane, e: &Added) -> Result<(), Error> {
     let bigint = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
     c.execute(
@@ -78,8 +80,8 @@ impl Seen {
     }
 }
 
-/// `None` before the first acknowledged epoch. The newest insert day is that of the lane which is further: the counts of
-/// the other lane move with it.
+/// `None` before the first acknowledged epoch. The newest insert day is that of the lane which is further: the counts
+/// of the other lane move with it.
 pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
     let at = "read what collect has seen";
     c.query_opt(

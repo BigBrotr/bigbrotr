@@ -1574,8 +1574,8 @@ async fn dropped_wanted_keys_leave() {
 
 // neg::body_leaves_wanted_once. Property: the sweep delivers no body that is on its way to the chain. One NIP-77 replay
 // relay serves 2,000 events of 2023-11: each `wanted` row is deleted once, and the relay gets no `neg` sighting beside
-// its `req` one. Race: the stage waits in the middle of a copy, as the channel to the chain is full, while the sweep
-// reads two pages with the rows. Restricted: the range is proven, so no copy waits for a fallback read
+// its `req` one. Race: the stage takes no copy, as the queue to the chain is full, while the sweep reads two pages with
+// the rows. Restricted: no copy waits for a known read
 // (docs/spec/collect.md#dedupe-map). Oracles: the deletes that the stage sent; `wanted` and `sightings` read with SQL of
 // this test; docs/spec/collect.md#sweep.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1588,8 +1588,8 @@ async fn body_leaves_wanted_once() {
     let mut role = Role::start_with(&db, &own.relays, NOV_1, Wiring::default()).await;
     role.hold_items.send_replace(true);
     let (tapped, deletes) = (Arc::clone(&role.tapped), Arc::clone(&role.deletes));
-    let items = role.items.clone();
-    let full = || items.upgrade().is_some_and(|items| items.capacity() == 0);
+    let queued = role.queued.clone();
+    let full = || *queued.borrow() >= 1_000;
     role.until("the stage waits", || async { full() }).await;
     let read = tapped.lock().unwrap().pages.len();
     role.until("two pages of the sweep", || async {
@@ -2431,7 +2431,7 @@ pub(super) fn ids_of(events: &[Event]) -> BTreeSet<EventId> {
 
 // neg::skipped_kind_present (#2150). Property: an id of a kind at `skip` that a NIP-77 relay lists is fetched at most
 // once and is present for 48 h after: its body that a fetch returned is no failed attempt and leaves no `wanted` row,
-// and a later need split counts it as present (docs/spec/collect.md#dedupe-map, fill rule 4). The policy keeps every
+// and a later need split counts it as present (docs/spec/collect.md#skipped-id). The policy keeps every
 // kind at `full` but kind 7 at `skip`. A and B, NIP-77 replay relays, hold 100 events of kind 7 and 100 of kind 1 of
 // 2023-11, none in the record. The tap holds every report of B from its need list on, so A's session wants all 200,
 // fetches them from A and ends first; then B's need list reaches the stage. Oracles: the request logs of A and B,
@@ -2857,10 +2857,12 @@ fn some_of(events: &[Event], n: usize, take: usize) -> Vec<EventId> {
 
 // neg::cut_session_covers_its_pieces (docs/spec/collect.md#nip77, "Pieces"). Property: a window of ten times the room of
 // `wanted` comes to its end over sessions that each cover the pieces they finished, with and without `COUNT` and over a
-// restart: each stretch starts right below the last, the final session is `ok`, and each body is asked once. With
-// `COUNT` the relay names at most half again as many ids as it has. The events lie in 84 minutes of the month, so the
-// first cuts by length do not split them. Source of truth: the 5,000 ids of the corpus, the request log of the relay
-// and the rows of `sessions FINAL`.
+// restart: each stretch starts right below the last, the final session is `ok`, and each body is asked once, but for two
+// reasons that the record gives: a check sampled the id, or the stop cut the request that asked it, so its body was not
+// stored then. The stop comes when a body request has just gone out. With `COUNT` the relay names at most half again as
+// many ids as it has. The events lie in 84 minutes of the month, so the first cuts by length do not split them. Source
+// of truth: the 5,000 ids of the corpus, the request log of the relay, and the rows of `sessions FINAL`, `sightings` and
+// `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cut_session_covers_its_pieces() {
     const ROOM: u64 = 500;
@@ -2878,11 +2880,18 @@ async fn cut_session_covers_its_pieces() {
             november(&db, a).await.len() >= 2
         })
         .await;
+        let requests = own.asked(0).len();
+        role.until("one more body request", || async {
+            own.asked(0).len() > requests
+        })
+        .await;
         let steps = role.steps();
         let mut named = named(&role);
         role.stop().await;
         let before = november(&db, a).await;
         assert_ne!(lowest(&before), Some(NOV_1), "count {count}: {before:?}");
+        let ids = || own.asked(0).into_iter().flatten().collect::<Vec<EventId>>();
+        let (first_run, came) = (ids().len(), sweep::seen(&db, a, "req").await);
 
         let mut role = Role::start_with(&db, &own.relays, NOV_1, narrow(ROOM, steps)).await;
         role.until("2023-11 covered", || async {
@@ -2893,9 +2902,23 @@ async fn cut_session_covers_its_pieces() {
         role.stop().await;
         assert_chain(&november(&db, a).await);
         assert_eq!(sweep::seen(&db, a, "req").await, hex_ids(&events));
-        let asked: Vec<EventId> = own.asked(0).into_iter().flatten().collect();
-        let once: BTreeSet<EventId> = asked.iter().copied().collect();
-        assert_eq!(asked.len(), once.len(), "count {count}: a body asked twice");
+        let mut may: HashMap<EventId, usize> = HashMap::new();
+        for sample in samples::samples_of(&db, a).await {
+            *may.entry(sample.id).or_default() += 1;
+        }
+        let asked = ids();
+        let of_first: BTreeSet<EventId> = asked[..first_run].iter().copied().collect();
+        for id in of_first {
+            if !came.contains(&hex::encode(id.0)) {
+                *may.entry(id).or_default() += 1;
+            }
+        }
+        let mut times: HashMap<EventId, usize> = HashMap::new();
+        for id in &asked {
+            *times.entry(*id).or_default() += 1;
+        }
+        times.retain(|id, n| *n > 1 + may.get(id).copied().unwrap_or(0));
+        assert!(times.is_empty(), "count {count}: asked again: {times:?}");
         assert!(!count || named <= 7_500, "{named} ids named");
     }
 }
@@ -3375,5 +3398,5 @@ async fn made_up_ids_end_violation() {
 // `spot::walk_replaced_version_is_no_violation`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replaced_version_is_no_violation() {
-    super::spot::set_of_the_newest().await;
+    Box::pin(super::spot::set_of_the_newest()).await;
 }

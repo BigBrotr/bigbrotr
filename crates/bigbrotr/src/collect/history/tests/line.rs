@@ -45,7 +45,7 @@ async fn live_goes_on(
         .await;
     }
     let last = crate::date::now_ms();
-    let acks = role.acks.clone();
+    let acks = role.acks.bulk.clone();
     role.until("a W above the live events", || async {
         acks.borrow().is_some_and(|a| a.w_ms > last)
     })

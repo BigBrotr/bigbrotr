@@ -194,7 +194,7 @@
         },
         "moved_back": {
           "title": "Moved back",
-          "description": "The cursors moved back to what the sessions and W prove.",
+          "description": "The cursors moved back to W.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

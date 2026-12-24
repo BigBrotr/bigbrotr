@@ -347,10 +347,26 @@ pub enum Report {
         session: SessionId,
     },
     SessionEnd(SessionEnd),
+    /// Sent by the reader of the channel and by no actor. The channel gives its places in the order in which the
+    /// senders asked for them, so when this comes back each report that an actor sent, or waited to send, before
+    /// `at_ms` has been read.
+    Mark {
+        at_ms: i64,
+    },
 }
 
-/// Bounded: a full channel stops the reads of the actor.
+/// Bounded: a full channel stops the reads of the part of the actor that sends on it.
 pub type Sink = mpsc::Sender<Report>;
+
+/// Where the reports of an actor go: a channel for each of its two sockets, so that a full channel of history stops no
+/// live socket (docs/spec/flow.md#principles, "Live first").
+#[derive(Clone, Debug)]
+pub struct Sinks {
+    /// The live socket: its `live` sessions and the recovery after a reconnection.
+    pub live: Sink,
+    /// The history socket: walks, NIP-77 sessions, body fetches, spot checks and probes.
+    pub history: Sink,
+}
 
 /// A copy of a kind at `skip` (`Report::Skipped`), with the permit of the bytes it was read in.
 #[derive(Debug)]
@@ -853,8 +869,8 @@ impl Handle {
     }
 
     /// A clone of the status, its day counters at the UTC day of the clock, with the wait for the host from the table.
-    /// A request of a relay whose history collect holds waits for collect too, so it is no wait for the host: the dial of the
-    /// history socket does not wait for the hold, so the table can count the relay then (`Table::holding`).
+    /// A request of a relay whose history collect holds waits for collect too, so it is no wait for the host: the dial
+    /// of the history socket does not wait for the hold, so the table can count the relay then (`Table::holding`).
     fn snapshot(&self) -> status::Status {
         let mut s = self.status.borrow().clone();
         s.roll(self.clock.unix_ms());
@@ -886,9 +902,10 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
     stored: Stored,
     shared: Shared<R>,
     pool: Pool,
-    sink: Sink,
+    sinks: Sinks,
 ) -> Handle {
-    start(relay, url, shared, pool, sink, Parts::Both(stored))
+    let Sinks { live, history } = sinks;
+    start(relay, url, shared, pool, history, Some((stored, live)))
 }
 
 /// Starts only the history part of the actor of `relay`: no live socket and no live subscription. For `bigbrotr relay
@@ -902,24 +919,18 @@ pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(
     pool: Pool,
     sink: Sink,
 ) -> Handle {
-    start(relay, url, shared, pool, sink, Parts::History)
+    start(relay, url, shared, pool, sink, None)
 }
 
-/// The parts of an actor that `start` runs.
-enum Parts {
-    /// The live part, from what collect stored of the relay, and the history part.
-    Both(Stored),
-    History,
-}
-
-/// The tasks of one actor.
+/// The tasks of one actor: the history part, whose reports go to `sink`, and with `live` the live part, from what
+/// collect stored of the relay, with the channel of its reports.
 fn start<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
-    parts: Parts,
+    live: Option<(Stored, Sink)>,
 ) -> Handle {
     let (stop, stopped) = watch::channel(None);
     let (control, controls) = watch::channel(Control::default());
@@ -931,13 +942,12 @@ fn start<R: Resolve + Send + Sync + 'static>(
         .map(EventKind)
         .any(|k| shared.policy.level(k) == Level::Skip && k.class() != Some(KindClass::Ephemeral));
     let mut first = status::Status::new(shared.clock.unix_ms());
-    let broad = match parts {
-        Parts::Both(stored) if stored.broad_filters_refused => {
-            first.broad_filters_refused = Some(true);
-            true
-        }
-        Parts::Both(_) | Parts::History => false,
-    };
+    let broad = live
+        .as_ref()
+        .is_some_and(|(stored, _)| stored.broad_filters_refused);
+    if broad {
+        first.broad_filters_refused = Some(true);
+    }
     let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
     let limit_zero_ignored = Arc::new(AtomicBool::new(false));
@@ -963,11 +973,11 @@ fn start<R: Resolve + Send + Sync + 'static>(
         stopped.clone(),
         control.subscribe(),
     );
-    let actor = match parts {
-        Parts::Both(_) if ctx.kinds.asked().is_some_and(|k| k.is_empty()) => None,
-        Parts::Both(stored) => Some(Actor::new(ctx, stopped, controls, stored.gap_from_ms)),
-        Parts::History => None,
-    };
+    let actor = live
+        .filter(|_| ctx.kinds.asked().is_none_or(|k| !k.is_empty()))
+        .map(|(stored, sink)| {
+            Actor::new(Ctx { sink, ..ctx }, stopped, controls, stored.gap_from_ms)
+        });
     let task = tokio::spawn(async move {
         match actor {
             Some(actor) => {
@@ -990,7 +1000,8 @@ fn start<R: Resolve + Send + Sync + 'static>(
     }
 }
 
-/// What the live part and the history part of one actor share: who the relay is, and where reports and permits go.
+/// What the live part and the history part of one actor share: who the relay is, and where permits go. The `sink` is
+/// the part's own.
 struct Ctx<R> {
     relay: RelayId,
     url: RelayUrl,

@@ -51,9 +51,8 @@ async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
     (report, doc)
 }
 
-/// The faults, one per invariant, and the key each one must raise. The cursor invariant has two: a live cursor
-/// after W, and a history cursor below every session of its relay.
-const FAULTS: [(&str, &str); 8] = [
+/// The faults, one per invariant, and the key each one must raise.
+const FAULTS: [(&str, &str); 7] = [
     ("sighting with no event", "sightings_without_event"),
     ("event with no sighting", "events_without_sighting"),
     ("session past W", "sessions_beyond_data"),
@@ -61,11 +60,7 @@ const FAULTS: [(&str, &str); 8] = [
         "history session past the W of history",
         "sessions_beyond_data",
     ),
-    ("live cursor past W", "cursors_beyond_acknowledged"),
-    (
-        "history cursor past its sessions",
-        "cursors_beyond_acknowledged",
-    ),
+    ("cursor past W", "cursors_beyond_acknowledged"),
     ("relay only in PostgreSQL", "relays_missing_in_clickhouse"),
     (
         "sequence below the maximum id",
@@ -124,18 +119,10 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
             bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS - 2_000);
             db.writers().await.bulk.commit(&epoch).await.unwrap();
         }
-        "live cursor past W" => {
+        "cursor past W" => {
             pg.execute(
-                "INSERT INTO cursor (relay, stream, pos) VALUES ($1, 'live', $2)",
+                "UPDATE cursor SET pos = $2 WHERE relay = $1",
                 &[&i32::try_from(relay).unwrap(), &(W_MS + 1_000)],
-            )
-            .await
-            .unwrap();
-        }
-        "history cursor past its sessions" => {
-            pg.execute(
-                "UPDATE cursor SET pos = pos - 1 WHERE relay = $1 AND stream = 'history'",
-                &[&i32::try_from(relay).unwrap()],
             )
             .await
             .unwrap();
@@ -255,7 +242,7 @@ async fn waiting_n(db: &TempDb, n: i64) {
 }
 
 // Property: an epoch that a writer commits while doctor reads is no fault. The epoch takes a relay id and a block
-// of session ids, writes their rows, moves W and then a live and a history cursor, all after doctor has read
+// of session ids, writes their rows, moves W and then two cursors, all after doctor has read
 // ClickHouse and before it reads the cursors. Source of truth: the same record read by doctor with no writer, which
 // has every invariant at 0, and the write order of docs/spec/data.md#write-chain.
 #[tokio::test]
@@ -314,10 +301,10 @@ async fn epoch_during_the_run_is_no_fault() {
     writer.commit(&epoch).await.unwrap();
     db.postgres()
         .execute(
-            "INSERT INTO cursor (relay, stream, pos) VALUES ($1, 'history', $2), ($3, 'live', $4)",
+            "INSERT INTO cursor (relay, pos) VALUES ($1, $3), ($2, $3) \
+             ON CONFLICT (relay) DO UPDATE SET pos = EXCLUDED.pos",
             &[
                 &i32::try_from(relay.0).unwrap(),
-                &i64::try_from(t_from).unwrap(),
                 &i32::try_from(relays[0].0).unwrap(),
                 &(W_MS + 1_000),
             ],
@@ -610,9 +597,10 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
 
 // Property: an epoch that is still in flight when the wait ends gives no document, so no invariant is printed as a 0
 // that was not checked: doctor fails with `EpochInFlight`, exit 1, and the message names the newest acknowledged
-// epoch. A real fault beside an epoch of either lane in flight gives the same error at the bound, never a 0; beside a live
-// collect with none in flight it is counted at once. The bound decides nothing else: with the same wait of 0, an acknowledged epoch counts 0, and a collect that is gone (no session on the lock)
-// leaves a count, not an error. Source of truth: docs/spec/cli.md#exit-codes (1: a retry later can succeed) and
+// epoch. A real fault beside an epoch of either lane in flight gives the same error at the bound, never a 0; beside a
+// live collect with none in flight it is counted at once. The bound decides nothing else: with the same wait of 0, an
+// acknowledged epoch counts 0, and a collect that is gone (no session on the lock) leaves a count, not an error. Source
+// of truth: docs/spec/cli.md#exit-codes (1: a retry later can succeed) and
 // #output (not measured is never 0), the epoch held here between its steps while a store holds the collect lock, and
 // the row planted here with SQL.
 #[tokio::test]
@@ -934,7 +922,8 @@ async fn clean_end_on(store: &Store, ins: Day) {
     let (rows, items) = chain::queues(&writers);
     drop(rows);
     let acks = Lanes::each(|_| tokio::sync::watch::Sender::new(None));
-    within("the chains end", chain::run(items, writers, acks))
+    let closed = tokio::sync::mpsc::unbounded_channel().0;
+    within("the chains end", chain::run(items, writers, acks, closed))
         .await
         .unwrap();
 }
@@ -1135,12 +1124,12 @@ async fn collect_holders(db: &TempDb) -> Vec<i32> {
 }
 
 // Property (fault injection): a live collect without its lock sessions keeps the day of its sealed epoch open. The
-// live writer acknowledged an epoch of day D; it seals one more on D; the backends of both lanes end and PostgreSQL refuses their
-// connections, so that epoch fails and the lock is free: D stays open. Connections allowed again, the same writer
-// takes the lock again and writes that epoch with `ins` D, then one of D + 1: D closes, its check is stored, and the
-// stored check equals `doctor --full`. Under the rule of a free lock D would close before the epoch landed. Source of
-// truth: docs/spec/statistics.md#clean-stop, `pg_terminate_backend` and `ALLOW_CONNECTIONS` set here, the rows
-// counted with SQL.
+// live writer acknowledged an epoch of day D; it seals one more on D; the backends of both lanes end and PostgreSQL
+// refuses their connections, so that epoch fails and the lock is free: D stays open. Connections allowed again, the
+// same writer takes the lock again and writes that epoch with `ins` D, then one of D + 1: D closes, its check is
+// stored, and the stored check equals `doctor --full`. Under the rule of a free lock D would close before the epoch
+// landed. Source of truth: docs/spec/statistics.md#clean-stop, `pg_terminate_backend` and `ALLOW_CONNECTIONS` set here,
+// the rows counted with SQL.
 #[tokio::test]
 async fn lost_session_keeps_day_open() {
     let db = TempDb::new().await;

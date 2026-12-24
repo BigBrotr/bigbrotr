@@ -18,10 +18,9 @@ pub struct TableLabel {
     pub table: String,
 }
 
-/// The label of a step of the chain: whose chain it is, a lane of collect (`writer::Lane`) or `census`, and the table it
-/// inserts into, `open_epoch` for the number of the epoch with its
-/// journal row, `journal` for the journal row of an epoch that is sent again, `unsure` for the read of the `Unsure`
-/// keys, or `postgres` for the epoch transaction.
+/// The label of a step of the chain: whose chain it is, a lane of collect (`writer::Lane`) or `census`, and the table
+/// it inserts into, `open_epoch` for the number of the epoch with its journal row, `journal` for the journal row of an
+/// epoch that is sent again, `unsure` for the read of the `Unsure` keys, or `postgres` for the epoch transaction.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct StepLabel {
     pub lane: String,
@@ -162,7 +161,7 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
     );
     r.register(
         "dedupe_entries",
-        "The ids that the dedupe map of collect holds, of every fill rule, read at the 10 s tick of collect",
+        "The ids that the dedupe map of collect holds, read at the 10 s tick of collect",
         m.dedupe_entries.clone(),
     );
     m

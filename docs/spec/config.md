@@ -33,7 +33,7 @@ A value is a default only when it meets three rules:
 2. **It is safe on the smallest supported machine.** On that machine the default stays inside its ceilings, deletes nothing, and loses nothing without a trace. Where the machine cannot hold a default (the memory that the whole network needs, for example), `init` says so before it writes and names the narrower answer; it never narrows an answer by itself.
 3. **Its reason is written next to it.** In the table below, in the commented line that `init` writes, and in `config check`.
 
-The smallest supported machine: 4 cores, 8 GB of RAM with `memory = "6GB"` for BigBrotr, 250 GB of SSD, amd64 (start values; the small-memory load test of v0.3 sets them, and arm64 joins at v0.6). At `"6GB"` the collect share holds the best 20 relays of the seed list, not the whole network ([Shares](#shares)); from v0.9 the ClickHouse share of `"6GB"` holds the text index while the largest part holds at most 48 GB of text (estimate, [What the index costs](#search-cost)); when the estimated month is larger, `init` names `--search off`. `memory` below `"6GB"` is an error, not a warning. On a machine with less available memory than `"6GB"`, `init` writes nothing and exits 2 ([Machine detection](#detection)).
+The smallest supported machine: 4 cores, 8 GB of RAM with `memory = "6GB"` for BigBrotr, 250 GB of SSD, amd64 (start values; the small-memory load test of v0.3 sets them, and arm64 joins at v0.6). At `"6GB"` the collect share holds the best 327 relays of the seed list with the full history pool, and 635 live sockets for the whole network ([Shares](#shares)); from v0.9 the ClickHouse share of `"6GB"` holds the text index while the largest part holds at most 48 GB of text (estimate, [What the index costs](#search-cost)); when the estimated month is larger, `init` names `--search off`. `memory` below `"6GB"` is an error, not a warning. On a machine with less available memory than `"6GB"`, `init` writes nothing and exits 2 ([Machine detection](#detection)).
 
 Every key, its default and why. The meaning of each key is in the section of its table.
 
@@ -55,7 +55,6 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[census] directories` | `[]` | an outbound connection only to a list the user names | — |
 | `[census] write_probe` | `false` | a write to Nostr needs a key and consent (P12) | — |
 | `[census] geo_database`, `asn_database` | `""`: the check is `skip` | the files carry a licence that the user accepts | — |
-| `[census] geohash_precision` | `4` | a cell of about 39 × 20 km: a region, not a house | start value |
 | `[census.publish] enabled` | `false` | P12: no writes to Nostr without a key and an explicit setting | — |
 | `[census.publish] relays` | `[]` | the program never chooses where to publish; required with `enabled = true` before v0.9; from v0.9 empty means served only, by the relay interface | — |
 | `[census.publish] key_file` | unset: the identity key | one name per installation on the network | — |
@@ -120,7 +119,7 @@ Release: v0.3
 | # | Question | Answers | Flag | Default | Written into the file |
 |---|---|---|---|---|---|
 | 1 | Which relays? | `discovered`: every active relay of the registry · `seeds:N`: the best N relays of the seed list · your own URLs | `--relays discovered\|seeds:N`, `--relay <url>` (repeatable) | `discovered` | `relays = "discovered"`, or the list of URLs; `seeds:N` is written as the N URLs, never as a name |
-| 2 | What to store of each event? | `full` · `lean` · `meta` (the [level](#levels) names); from v0.5 also `nothing`: measure relays only | `--store full\|lean\|meta\|nothing` | `full` | `full`: nothing. `lean`: `default = "lean"`. `meta`: `default = "meta"`, `encrypted = "meta"`, `"5" = "lean"` and `"62" = "lean"`. `nothing`: `default = "skip"` and `encrypted = "skip"` |
+| 2 | What to store of each event? | `full` · `lean` · `meta` (the [level](#levels) names); from v0.5 also `nothing`: measure relays only | `--store full\|lean\|meta\|nothing` | `full` | `full`: nothing. `lean`: `default = "lean"`. `meta`: `default = "meta"` and `encrypted = "meta"`. `nothing`: `default = "skip"` and `encrypted = "skip"`. Beside them the two lines of [the requests](#requests-whole) |
 | 3 | How far back should history go? | `all` · a duration (`180d`) · a month (`2025-01`) or a date · `none` (live only) | `--since` | `all` | `since`, unless `all`: a duration in its long form (`180d` → `since = "180 days"`), a month as its first day (`2025-01` → `since = "2025-01-01"`) |
 | 4 | How much memory may BigBrotr use? | a size | `--memory` | the computed need of answers 1 to 3, at least `"6GB"`, rounded up to a whole GB; from v0.9 with search on, at least the `memory` of the row of the estimated month in [What the index costs](#search-cost) | `memory` |
 
@@ -130,7 +129,7 @@ The other flags, which no question asks:
 
 | Flag | Written into the file |
 |---|---|
-| `--kinds <list>` (numbers and closed ranges, for example `0,3,10002,10050`) | `default = "skip"`, `encrypted = "skip"`, and one line per kind or range at the level of question 2, each with the name of the kind as a comment. When the list holds a replaceable or addressable kind, also `"5" = "lean"` and `"62" = "lean"`, unless the list names them at a richer level, each with the comment `# deletion requests: keep current state honest` or `# vanish requests: keep current state honest` |
+| `--kinds <list>` (numbers and closed ranges, for example `0,3,10002,10050`) | `default = "skip"`, `encrypted = "skip"`, and one line per kind or range at the level of question 2, each with the name of the kind as a comment |
 | `--encrypted <level>` (`full` in the documentation; any level is accepted) | `encrypted = "<level>"`, in place of the `encrypted` line that `--store` or `--kinds` would write |
 | `--provenance off` | `provenance = "off"` |
 | `--content-max 16KiB` | `content_max = "16KiB"` |
@@ -140,7 +139,9 @@ The other flags, which no question asks:
 | `--force` | nothing: `init` writes the files on a machine below the smallest supported memory, for another host ([Machine detection](#detection)) |
 | `--backup <url>` | nothing in `bigbrotr.toml`: the backup target goes into `.env` as `BIGBROTR_BACKUP_URL` ([deploy.md#backup](deploy.md#backup)); a URL that is not `file://` or `s3://` exits 2 |
 
-`--store meta` also writes `encrypted = "meta"`, and `--store nothing` and `--kinds` also write `encrypted = "skip"`, because `encrypted` ranks above `default` ([Kinds](#kinds)): without that line the encrypted kinds would stay `lean` and be stored richer than every other kind. `--encrypted` wins over the `encrypted` line that `--store` or `--kinds` would write: `--kinds 0,3 --encrypted full` writes `encrypted = "full"`. `--store meta` and `--kinds` write kinds 5 and 62 at `lean` because a replaceable or addressable kind kept without its deletion and vanish requests shows deleted events as live ([Filters](#filters)); `--encrypted <level>` beside `--store nothing` or `--kinds` writes the two lines for the same reason, because some of the encrypted kinds are replaceable; so the file that `init` writes carries no warning. The file then says the truth on its own.
+`--store meta` also writes `encrypted = "meta"`, and `--store nothing` and `--kinds` also write `encrypted = "skip"`, because `encrypted` ranks above `default` ([Kinds](#kinds)): without that line the encrypted kinds would stay `lean` and be stored richer than every other kind. `--encrypted` wins over the `encrypted` line that `--store` or `--kinds` would write: `--kinds 0,3 --encrypted full` writes `encrypted = "full"`. The file then says the truth on its own.
+
+<a id="requests-whole"></a>**The requests stay whole.** Each file of `init` that stores any event stores the deletion and vanish requests at `full`: where its other lines would give less, `init` adds `"5" = "full"` and `"62" = "full"`, with the comments `# deletion requests: kept whole, so each proves itself` and `# vanish requests: kept whole, so each proves itself`. Without the requests deleted events show as live ([Filters](#filters)). A request can end in a removal for good (`prune --marked`), so it must prove itself, in this record and in one that imports it, and that takes its content, which is small ([deploy.md#request-bytes](deploy.md#request-bytes)).
 
 `--store nothing` (from v0.5) makes every kind `skip`. When every kind resolves to `skip`, collect does not run: `config env` writes `scale: 0` for the `collect` service ([deploy.md#services](deploy.md#services)), and the census measures the relays that `relays` names. This is the monitor-only installation. `config check` says it in a note: `collect does not run: every kind is skip; census measures the relays of [collect] relays`.
 
@@ -152,7 +153,7 @@ Release: v0.3; `--store nothing` v0.5
 - A header of six comment lines, always in this form and order: `# bigbrotr.toml · written by bigbrotr init <version> on <date>`; `# this machine: <cores> cores · <total> GB RAM (<available> GB available) · <free> free on <data folder> (<disk type>)`; `# answers: relays <answer> · store <answer> · since <answer> · memory <size>` (plus `kinds`, `encrypted` or `provenance` when a flag set them); `# same file: bigbrotr init --yes` followed by the flags of every answer that differs from its default, `--memory` only when it differs from the computed need; then `# A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v` and `# Check a change before a restart: bigbrotr config check`.
 - `relays` (the answer of question 1) and `memory` as active lines, always, and the keys an answer or a flag set, each with a comment that says why.
 - Every other key of the release as a commented line that shows its default and its reason, in the order of its table in this file. An earlier release writes only the keys it knows.
-- The keys that a person rarely sets (`canary`, `directories`, `geohash_precision`, `connections`, `new_connections_per_second`, `arrivals`) stand last, after `# advanced: rarely set; to set one, write its line in its table above`, each below the name of its table in a comment. TOML does not take one table twice, so their lines are for copying; a key in another table than its own is an error that names its table.
+- The keys that a person rarely sets (`canary`, `directories`, `connections`, `new_connections_per_second`, `arrivals`) stand last, after `# advanced: rarely set; to set one, write its line in its table above`, each below the name of its table in a comment. TOML does not take one table twice, so their lines are for copying; a key in another table than its own is an error that names its table.
 - A commented example of a kind list in `[collect.kinds]`.
 - With `seeds:N`: the URLs in coverage order, with the date of the seed list and the share of events they covered as a comment.
 
@@ -349,9 +350,9 @@ Release: v0.3
 ### What the request filters ask relays for
 
 - With at most 64 kinds kept in total (start value), the REQ and NEG-OPEN filters list the kept kinds, so relays send nothing else: `default = "skip"` and a short list, the form that `init --kinds` writes, or an open default whose rules skip all the other kinds. The filters of history count without the ephemeral kinds, which they never ask for.
-- Otherwise history asks for all kinds and admission drops the skipped ones: NIP-01 filters have no negation. Live asks for the known kinds, those that a NIP names and those of the record, when the levels keep more than half of the kinds that relays store (the default); else for all kinds, as history does ([collect.md#live-filter](collect.md#live-filter)). `config check` says which case applies, and where every kind is `skip`, `no kind: collect does not run`.
-- `skip` inside an open default: relays keep those events and list their ids in NIP-77 sets, so every audit would fetch them again to drop them. Dropped ids stay in the dedupe map for 48 h as skipped; `config check` warns and proposes `meta` (about 42 B per event, estimate), which stops the refetch.
-- Kinds 5 and 62 carry the deletion and vanish requests. When a file keeps replaceable or addressable kinds but stores kind 5 or 62 below `lean`, `bb.current_*` shows deleted and vanished events as live; `config check` warns and proposes `"5" = "lean"` and `"62" = "lean"` ([data.md#current-state](data.md#current-state)).
+- Otherwise history asks for all kinds and admission drops the skipped ones: NIP-01 filters have no negation. Live asks for the known kinds, those that a NIP names and those of the record, when the levels keep more than half of the kinds that relays store (the default); else for all kinds, as history does ([collect.md#live-filter](collect.md#live-filter)). `config check` says which case applies, and with no collect to run `none: collect does not run`.
+- `skip` inside an open default: relays keep those events and list their ids in NIP-77 sets, so every audit would fetch them again to drop them. The dedupe map holds the newest dropped ids as skipped; `config check` warns and proposes `meta` (about 42 B per event, estimate), which stops the refetch.
+- Kinds 5 and 62 carry the deletion and vanish requests. When a file stores an event and has one of the two below `full`, `config check` warns and proposes `"5" = "full"` and `"62" = "full"`: at `skip` and `meta` deleted and vanished events show as live ([data.md#current-state](data.md#current-state)), at `lean` a request proves nothing in another installation ([The requests stay whole](#requests-whole)). Tests: `init::every_answer_keeps_the_requests_whole`, `check::requests_below_full_warn`.
 
 A kept ephemeral kind (`"24133" = "full"`) is asked from live only: relays do not keep it, so its history has no coverage and `config check` says `24133 is ephemeral: only live asks for it, history does not`.
 
@@ -393,6 +394,7 @@ Release: v0.3
 | Value of `relays` | Which relays get an actor | What happens to a new relay |
 |---|---|---|
 | `["wss://…", …]` | only the listed ones, after the canonical form of the URL rules ([census.md#url-rules](census.md#url-rules)); a duplicate after normalization is a warning; a listed URL that the registry knows as an alias is replaced by its target relay, with a warning that names both; a listed URL that is new enters the registry as `active` | nothing: the user adds it to the file |
+| `[]` | none. The installation holds what you import ([data.md#import](data.md#import)): collect does not run, the census measures no relay, and the levels of `[collect]` still say what of an imported event is kept. `config check` says so in a note | nothing: a relay that an import names enters as `dormant` |
 | `"discovered"` (the default) | every active relay of the registry in `networks` | a relay added with `bigbrotr relay add`: the census validates it and makes it active; from v0.5 the census also discovers it |
 
 A relay also passes three more filters: its network is in `networks`, its state is `active` (not `blocked`, not `dormant`), and it is not an alias of another relay. An alias is never connected ([census.md](census.md)).
@@ -482,9 +484,8 @@ Census reads `[collect] relays` and `networks` to know what to measure; there is
 | `canary` | array of URLs, clearnet | relays that tell whether this machine's network is down | v0.3 |
 | `directories` | array of `{ name, url, path }` | external HTTP relay lists as a discovery source; `name` has 1 to 32 lower-case letters, digits, `.`, `-` or `_`, once in the list; `url` is an `http` or `https` URL of a public host with no user and no password, and `config check` prints only its host, because a query can hold a token; `path` is the JSON path to the URL list in the answer, as `$.relays[*].url` ([census.md#sources](census.md#sources)) | v0.5 |
 | `write_probe` | boolean | the write probe: retained, accepted, stored, signed by the probe key; one write per relay per day ([census.md#write-probe](census.md#write-probe)) | v0.5 |
-| `geo_database` | path to a `.mmdb` file | country check | v0.5 |
+| `geo_database` | path to a `.mmdb` file | country and place check, from a city file ([census.md#geo](census.md#geo)) | v0.5 |
 | `asn_database` | path to a `.mmdb` file | network (ASN) check | v0.5 |
-| `geohash_precision` | integer 0 to 9 | precision of the `g` tag in kind 30166; 0: no `g` tag | v0.5 |
 
 `[census.publish]`:
 
@@ -513,7 +514,7 @@ Open: the kind of the probe event and its AUTH behaviour wait for a test on live
 |---|---|---|---|
 | `seeds` | array of keys (`npub1…` or hex) | the keys whose point of view the ranking takes: the personalized PageRank restarts at these keys ([statistics.md#rank](statistics.md#rank)); empty: no ranking | v0.10 |
 
-With no seeds there is no ranking job and no rank on any surface; `status` and `doctor` print on their `setup` line: "ranking off: set `[rank] seeds`, for example your own key". The job runs in maintain once a day, under the governor. Its memory bound is `memory` / 16 (start value): with seeds set, the fixed amount of maintain grows by the bound, so the shares of the other roles shrink by it ([Shares](#shares)); at `memory = "6GB"` the bound is 375 MB, which holds the graph of the test corpus, 6.7 M keys and 50.7 M edges, in about 0.37 GB (estimate: 4 B per edge, 24 B per key, [statistics.md#rank](statistics.md#rank)). Before it loads the graph, the job counts keys and edges; over the bound it does not run, and `status` says so with the counts, the need and the bound. `config check` prints the number of seeds, their hash and the bound, and the floor set of the last run.
+With no seeds there is no ranking job and no rank on any surface; `status` and `doctor` print on their `setup` line: "ranking off: set `[rank] seeds`, for example your own key". The job runs in maintain once a day, under the governor. Its memory bound is `memory` / 16 (start value): with seeds set, the fixed amount of maintain grows by the bound and serve gets it once more for the estimates from one key, so the shares shrink by twice the bound ([Shares](#shares)); at `memory = "6GB"` the bound is 375 MB, which holds the graph of the test corpus, 6.7 M keys and 50.7 M edges, in about 0.37 GB (estimate: 4 B per edge, 24 B per key, [statistics.md#rank](statistics.md#rank)). Before it loads the graph, the job counts keys and edges; over the bound it does not run, and `status` says so with the counts, the need and the bound. `config check` prints the number of seeds, their hash and the bound, and the floor set of the last run.
 
 `[rank.publish]` (v0.10, [nip85.md#enable](nip85.md#enable)):
 
@@ -524,7 +525,7 @@ With no seeds there is no ranking job and no rank on any surface; `status` and `
 
 The NIP-85 secret (`BIGBROTR_NIP85_KEY_FILE`, `nip85_key`) never signs: the service key of each view is derived from it, the algorithm version and the seed hash ([nip85.md#service-key](nip85.md#service-key)). It is never the identity key, the probe key or the `key_file` key: the separation rule covers all four. A change of `[rank] seeds` gives a new service key; `config check` says so and prints the new npub. `config check` prints where the events go (served, pushed, or both) and warns, with the size of the floor set of the last run, for each listed relay that is not the operator's own.
 
-Restart: maintain (the next run uses the new seeds and settings); census (the push list).
+Restart: maintain (the next run uses the new seeds and settings); census (the push list); serve, and with the first seed or without the last one the whole stack, whose memory limits change.
 
 Release: v0.10
 
@@ -535,7 +536,7 @@ The keys are limits, not targets, but `quiet_hour`. When one bites, the program 
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
-| `memory` | size, at least `"6GB"` | the whole stack, engines included; every memory limit comes from it ([Shares](#shares)) | v0.1 |
+| `memory` | size, at least `"6GB"` | the whole stack, engines included, but for the three small services of [Shares](#shares), point 4; every other memory limit comes from it | v0.1 |
 | `cores` | `"auto"` or a whole number from 1 | the processor that ClickHouse and collect may use together ([below](#cores)) | v0.3 |
 | `disk_free_min` | `"auto"`, a size (`"200GB"`), or a percent (`"10%"` to `"50%"`) | free space on the ClickHouse volume where inserts are refused; history stops at × 5/3, live at × 4/3 ([flow.md#disk](flow.md#disk)) | v0.2 (size and percent), v0.3 (`"auto"`) |
 | `bandwidth` | rate (`"5MB/s"`), `"0"` = no limit | ceiling of history and audit download; live has no ceiling | v0.2 |
@@ -584,32 +585,32 @@ Release: per row
 <a id="shares"></a>
 ## Shares: how memory becomes limits
 
-1. A fixed amount comes off first for each running helper role: census 1 GiB, maintain 1 GiB, and 256 MiB for the Tor proxy when it runs (start values; each constant becomes p99 × 1.25 of a 24-hour measurement, rounded to 64 MiB). With `[rank] seeds` set (v0.10), maintain adds the ranking bound, `memory` / 16 ([[rank]](#rank)), and serve adds the walk graph that it holds for rank from another key: 4 B per edge and per node of the last converged run, rounded up to 64 MiB, about 230 MB for the test corpus graph (estimate, [statistics.md#rank](statistics.md#rank)); before the first run `config env` uses 256 MiB (start value). The serve share below never has to hold the graph: at `"6GB"` it is 0.27 GB. The table below is without seeds.
+1. A fixed amount comes off first for each running helper role: census 1 GiB, maintain 1 GiB, and 256 MiB for the Tor proxy when it runs (start values; each constant becomes p99 × 1.25 of a 24-hour measurement, rounded to 64 MiB). With `[rank] seeds` set (v0.10), maintain adds the ranking bound, `memory` / 16 ([[rank]](#rank)), and serve adds the same amount beside its share, for the graph of rank from another key and the counters of its walks: 4 B per edge and 20 B per node, about 0.34 GB for the test corpus graph (estimate, [statistics.md#rank](statistics.md#rank)). The computation needs 4 B per edge and 24 B per node, so a run that maintain could compute always fits in serve, and `config env` needs no number of a run. The serve share below never has to hold the graph: at `"6GB"` it is 0.27 GB. The table below is without seeds.
 2. The rest is split by fixed shares: ClickHouse 62%, collect 28%, serve 7%, PostgreSQL 3%.
 3. `bigbrotr config env` writes each limit in bytes into its marked block of `.env` (`BIGBROTR_MEM_<SERVICE>`), which the release `compose.yaml` reads as `mem_limit`, and writes the settings of ClickHouse and PostgreSQL that follow the shares ([deploy.md#sizing](deploy.md#sizing)). It never touches a line of `.env` outside its block; `config check` and `status` report a block that differs from the one the file computes.
+4. Three services have a fixed limit that is not a part of `memory`: `reader` 256 MiB, always; Caddy 256 MiB, with the profile `proxy`; Prometheus 512 MiB, with the profile `observe` ([deploy.md#compose-yaml](deploy.md#compose-yaml)). `init` compares only `memory` with the available memory of the machine. At `"6GB"` the limits with `reader` and Caddy are 6.54 GB together: more than the 6 GB available that `init` accepts, and inside the 8 GB of RAM of the smallest supported machine. `reader` was far below its limit in each measurement ([deploy.md#reader-service](deploy.md#reader-service)).
 
 | `memory` | fixed (census + maintain) | ClickHouse | collect | serve | PostgreSQL |
 |---|---|---|---|---|---|
 | `"6GB"` | 2.15 GB | 2.39 GB | 1.08 GB | 0.27 GB | 0.12 GB |
 | `"7GB"` | 2.15 GB | 3.01 GB | 1.36 GB | 0.34 GB | 0.15 GB |
 | `"8GB"` | 2.15 GB | 3.63 GB | 1.64 GB | 0.41 GB | 0.18 GB |
-| `"11GB"` | 2.15 GB | 5.49 GB | 2.48 GB | 0.62 GB | 0.27 GB |
+| `"9GB"` | 2.15 GB | 4.25 GB | 1.92 GB | 0.48 GB | 0.21 GB |
 | `"16GB"` | 2.15 GB | 8.59 GB | 3.88 GB | 0.97 GB | 0.42 GB |
 | `"32GB"` | 2.15 GB | 18.51 GB | 8.36 GB | 2.09 GB | 0.90 GB |
 
 The PostgreSQL share also gives the bound on `wanted`, the ids that wait for a body: 642,086 rows at `"6GB"`, 2,308,752 at `"16GB"`, 5,000,000 from `"33GB"` on ([flow.md#wanted-share](flow.md#wanted-share)).
 
-The collect share holds the sockets, the large-message pool, the dedupe map, working memory and a pool floor ([flow.md#permits](flow.md#permits)). Live sockets come first: live is the only data that cannot be fetched again with its arrival time. History takes what remains, never less than the history floor, so that the daily `req` revisit of the relays out of live still runs.
+The collect share holds the sockets, the large-message pool, working memory, and in the rest, by eighths, the dedupe map, the pools and the lists of history ([flow.md#permits](flow.md#permits)). Live sockets come first: live is the only data that cannot be fetched again with its arrival time. History takes what remains, never less than the history floor, so that the daily `req` revisit of the relays out of live still runs.
 
 ```
 collect share   = (memory − fixed) × 0.28
-R               = 576 KiB per socket    # 2 × SO_RCVBUF 128 KiB + 128 KiB read + 128 KiB message + 64 KiB
+R               = 464 KiB per socket    # 2 × SO_RCVBUF 128 KiB + 16 KiB read + 128 KiB message + 64 KiB
 message pool    = 64 MiB                # shared byte permits for messages above 128 KiB
-dedupe map      = 2 days × events per day × 64 B
 working memory  = 0.5 GB
-pool floor      = 0.2 GB                # pools and the open windows of the dedupe map (flow.md#permits)
+pool floor      = 0.2 GB                # the least rest: the map, the pools, the lists (flow.md#permits)
 history floor   = 20 sockets
-socket room     = (collect share − message pool − dedupe map − working memory − pool floor) ÷ R
+socket room     = (collect share − message pool − working memory − pool floor) ÷ R
 live sockets    = min(active relays in networks with at most 32 per non-CDN address,
                       socket room − history floor)
 history pool    = min(relays, max(80 per MB/s of bandwidth, history floor),
@@ -617,34 +618,31 @@ history pool    = min(relays, max(80 per MB/s of bandwidth, history floor),
 sockets         = live sockets + history pool                                       # connections = "auto"
 rule            socket room ≥ history floor, else an error (below)
 computed need   = ((active relays + min(relays, max(80 per MB/s, history floor))) × R
-                   + message pool + dedupe map
-                   + working memory + pool floor) ÷ 0.28 + fixed
+                   + message pool + working memory + pool floor) ÷ 0.28 + fixed
 ```
 
-The computed need gives every active relay a live socket and the full history pool. With less memory the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. When the socket room is below the history floor, the collect share cannot hold the fixed parts: `config check` exits 2 and names the largest `seeds:N` whose computed need fits in `memory` ([Errors](#errors)). Where every kind is `skip`, collect does not run ([the questions](#questions)): the relays bring no event, and the computed need is the fixed part alone, so `init` writes the smallest supported memory.
+The computed need gives every active relay a live socket and the full history pool. With less memory the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. When the socket room is below the history floor, the collect share cannot hold the fixed parts, and `config check` exits 2 ([Errors](#errors)); from the smallest `memory` up, 6 GB, it never is. Where every kind is `skip`, collect does not run ([the questions](#questions)): the relays bring no event, and the computed need is the fixed part alone, so `init` writes the smallest supported memory.
 
-**Events per day.** The dedupe map uses the events per day measured over the last 7 days. Before there is data, `init` and `config check` scale the network rate in the header of the seed list by the coverage share of the chosen relays: for `seeds:N` the cumulative share of the first N lines ([census.md#seeds](census.md#seeds)); for `"discovered"` the whole network rate. A listed URL that is not in the seed list counts at the rate of the first line (the relay with the most events), as an upper bound for one relay (estimate); `status` prints the measured need after 24 h of collection.
+The events a day do not change the need: what the rest holds of the dedupe map is a part of the memory, and an id that it lost costs a read of the record ([collect.md#dedupe-map](collect.md#dedupe-map)).
 
-**Before the seed list.** `config/seeds.txt` ships from v0.3, so v0.1 and v0.2 have no header to read. Until then the dedupe map uses an upper bound with the values of the worked cases below: each listed URL counts as a URL outside the seed list, at the rate of the first line, 534,000 events a day (17.8% of 3 M), and all listed URLs together at most the whole network rate of 3 M a day, because the map holds each distinct event once. So 1 relay at `"6GB"` has the socket room 412 of the table, and 1,812 relays at `"11GB"` the room 2,250. At `"6GB"`, 5 or more listed relays leave no socket: `config check` exits 2 and names the largest number of listed relays that fits (4) and the memory that the listed relays need. From v0.3 the header gives both rates, and the two constants go.
+**Without a seed list.** A build can have no `config/seeds.txt`: every development build before the first list. A file that names its relays needs none: the memory follows their number. The disk and the traffic of these relays are not known, as for each URL outside a list. The census proves its own network with the listed relays, and `config check` says so with the key that names others (`[census] canary`). `relays = "discovered"` starts from the list, so there it is an error (rule `seeds`) that names both ways out. Test: `init::own_relays_need_no_list`.
 
-Worked cases at a network rate of 3 M new events a day, `bandwidth = "5MB/s"` (all estimates; the coverage shares are measured by host on bucket 00 of the test corpus):
+Worked cases at `bandwidth = "5MB/s"` (estimates):
 
-| Case | `memory` | Relays · events a day | Socket room | Live + history | Computed need |
+| Case | `memory` | Relays | Socket room | Live + history | Computed need |
 |---|---|---|---|---|---|
-| the default | `"11GB"` | 1,812 · 3.0 M (map 0.38 GB) | 2,250 | 1,812 + 400 = 2,212 | 10.9 GB → `"11GB"` |
-| the default at the planning rate | `"15GB"` | 1,812 · 10 M (map 1.28 GB) | 2,630 | 1,812 + 400 = 2,212 | 14.1 GB → `"15GB"` |
-| a shared machine, discovered | `"8GB"` | 1,812 · 3.0 M (map 0.38 GB) | 826 | 806 + 20 = 826; 1,006 relays on the revisit | 10.9 GB |
-| the smallest memory, discovered | `"6GB"` | 1,812 · 3.0 M (map 0.38 GB) | none: the fixed parts and the history floor need 1.16 GB of the 1.08 GB share | — | error; names `seeds:20` |
-| the smallest memory, `seeds:20` | `"6GB"` | 20 · 1.94 M (64.8%; map 0.25 GB) | 106 | 20 + 20 = 40 | 5.9 GB → `"6GB"` |
-| `seeds:50` | `"7GB"` | 50 · 2.26 M (75.4%; map 0.29 GB) | 512 | 50 + 50 = 100 | 6.1 GB → `"7GB"` |
-| `seeds:100` | `"7GB"` | 100 · 2.51 M (83.6%; map 0.32 GB) | 458 | 100 + 100 = 200 | 6.5 GB → `"7GB"` |
-| one relay outside the seed list | `"6GB"` | 1 · 0.53 M (the first line: the top host holds 17.8% of the distinct events, measured on test corpus bucket 00; map 0.07 GB) | 412 | 1 + 1 = 2 | 5.1 GB → `"6GB"` (the smallest supported memory) |
+| the default | `"9GB"` | 1,812 | 2,423 | 1,812 + 400 = 2,212 | 8.6 GB → `"9GB"` |
+| a shared machine, discovered | `"8GB"` | 1,812 | 1,834 | 1,812 + 22 = 1,834 | 8.6 GB |
+| the smallest memory, discovered | `"6GB"` | 1,812 | 655 | 635 + 20 = 655; 1,177 relays on the revisit | 8.6 GB |
+| the smallest memory, `seeds:20` | `"6GB"` | 20 | 655 | 20 + 20 = 40 | 5.0 GB → `"6GB"` (the smallest supported memory) |
+| `seeds:100` | `"6GB"` | 100 | 655 | 100 + 100 = 200 | 5.2 GB → `"6GB"` |
+| one relay outside the seed list | `"6GB"` | 1 | 655 | 1 + 1 = 2 | 4.9 GB → `"6GB"` |
 
-The default in numbers: socket reserve 2,212 × 576 KiB = 1.30 GB; message pool 0.07 GB; dedupe map 0.38 GB; need = (1.30 + 0.07 + 0.38 + 0.5 + 0.2) GB ÷ 0.28 + 2.15 GB = 10.9 GB, written as `"11GB"`. The shared machine: collect share at `"8GB"` = 1.64 GB; minus 0.07, 0.38, 0.5 and 0.2 leaves 0.49 GB; ÷ 576 KiB = 826 sockets; 826 − 20 = 806 live, and the history pool is the floor of 20. The smallest memory with `"discovered"`: 0.07 + 0.38 + 0.5 + 0.2 GB + 20 × 576 KiB = 1.16 GB against a share of 1.08 GB. The `seeds:N` name in that error uses the cumulative share of each line of the header; the test corpus curve has points at 20, 50, 100 and 300 lines only, so the example names `seeds:20`, the largest point that fits (`seeds:50` needs 6.1 GB).
+The default in numbers: socket reserve 2,212 × 464 KiB = 1.05 GB; message pool 0.07 GB; need = (1.05 + 0.07 + 0.5 + 0.2) GB ÷ 0.28 + 2.15 GB = 8.6 GB, written as `"9GB"`. The smallest memory with `"discovered"`: collect share at `"6GB"` = 1.08 GB; minus 0.07, 0.5 and 0.2 leaves 0.31 GB; ÷ 464 KiB = 655 sockets; 655 − 20 = 635 live, and the history pool is the floor of 20.
 
-All factors are estimates or start values: 576 KiB per socket is a formula, the pool of 64 MiB, the history pool of 80 sockets per MB/s, the history floor of 20 sockets, 64 B per map entry, 0.5 GB of work and the 0.2 GB pool floor are start values; the v0.2 load test measures the history pool, and the scale test of v1.0 (whole network, computed memory) and the smallest-memory test measure the rest. The collector measures its memory on the cgroup, never on RSS. A share or a fixed part changes only by such a measurement or a row of [DECISIONS.md](../../DECISIONS.md), never to make a test pass: work that runs out of memory at its share in a test is a product defect, fixed inside the share (#1226: scrub at the ClickHouse share of `"7GB"`).
+All factors are estimates or start values: 464 KiB per socket is a formula, its parts checked on 1,000 sockets ([flow.md#socket-memory](flow.md#socket-memory)), the pool of 64 MiB, the history pool of 80 sockets per MB/s, the history floor of 20 sockets, 0.5 GB of work and the 0.2 GB pool floor are start values; the v0.2 load test measures the history pool, and the scale test of v1.0 (whole network, computed memory) and the smallest-memory test measure the rest. The collector measures its memory on the cgroup, never on RSS. A share or a fixed part changes only by such a measurement or a row of [DECISIONS.md](../../DECISIONS.md), never to make a test pass: work that runs out of memory at its share in a test is a product defect, fixed inside the share (#1226: scrub at the ClickHouse share of `"7GB"`).
 
-Test: `relays::live_first_under_memory` (at `"8GB"` and 1,812 active relays, collect opens 806 live sockets and a history pool of 20, and every relay out of live gets its daily revisit; at `"6GB"` with `"discovered"`, `config check` exits 2 and names `seeds:20`).
+Test: `relays::live_first_under_memory` (at `"6GB"` and 1,812 active relays, collect opens 635 live sockets and a history pool of 20, and every relay out of live gets its daily revisit).
 
 Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the computed need, live first with the history floor; these `connections` semantics are settled at the tag `0.1.0`; frozen at v1.0)
 
@@ -830,7 +828,7 @@ Where the user sees it:
 
 ```
 search      text index about 36 GB
-            memory 0.65 GB of the clickhouse share 5.49 GB,
+            memory 0.65 GB of the clickhouse share 4.25 GB,
             for 5.2 GB of text in the largest part
             (archive)
 ```
@@ -840,7 +838,7 @@ changes since the last bigbrotr config env
   search.enabled  false → true                                     bigbrotr.toml:51
       maintain builds the text index of 14 partitions, one at a time; search answers 503 until ready
       disk about 35.5 GB more (text 17.4 GB × 2.04)
-      memory 0.65 GB of the clickhouse share 5.49 GB (estimate: row ≤ 48 GB of text; largest part 5.2 GB of text)
+      memory 0.65 GB of the clickhouse share 4.25 GB (estimate: row ≤ 48 GB of text; largest part 5.2 GB of text)
       about 1 h (estimate: 434.4 M rows took 3.6 h on one core; here 120.4 M rows, one partition at a time)
 apply       bigbrotr config env && docker compose up -d
             it restarts maintain
@@ -893,7 +891,7 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | Sockets per relay | 1 live, 1 history (one subscription, one page in flight) | respect for relays; at network scale bandwidth is the limit, and parallel requests only load one relay more |
 | Per resolved address | at most 4 opens per second, 32 live sockets and 16 other sockets (history, audit, body fetch, census checks: collect 12, census 4) per non-CDN address; CDN addresses (the ranges in `config/cdn-ranges.txt`) are exempt from the socket caps; one table for collect and census ([collect.md#limits](collect.md#limits)) | many relays share one machine: 52 hosts (1,522 URLs) sit on one address (measured on the test corpus) |
 | New connections | at most 12 an hour per relay and 60 an hour per host, from all roles together; census lengthens its interval for a crowded host; of these, history leaves live 6 to a relay and 30 to a host; a `refused` pause wins over the budget ([collect.md#limits](collect.md#limits)) | a polite crawler on hosts that carry many relays |
-| Requests per host | at most 20 a minute, halved on a refusal, raised slowly | the khatru default is 20 filters a minute per address (from its code) |
+| Requests per host | at most 20 a minute from all roles together: 18 of collect and 2 of the census ([collect.md#limits](collect.md#limits)); a refusal halves the part of collect, which then rises slowly | the khatru default is 20 filters a minute per address (from its code) |
 | Refusal pause | `Retry-After` when present, else 60 s, doubling to 6 h, shared by collect and census per host; a `refused` answer never changes health | a rate limit is "slow down", not "broken" |
 | Relay life cycle | `down` after 3 failed rounds in a row, `dormant` after 7 days `down` (reason `down-7d`); "waiting (rate limit)" for a run of refused rounds shorter than 7 days, "refuses this installation" from 7 days, `dormant` after 30 days (reason `refused-30d`); an HTTP 503 without `Retry-After` is `limited` for at most 7 days after the last answered round ([census.md#life-cycle](census.md#life-cycle)) | one rule on every surface; the 7-day run of v1.0 sets the values |
 | Published RTT | `rtt-open` and `rtt-read` are the medians of the `ok` census checks of the 24 h before `created_at` ([nip66.md](nip66.md)) | one slow round must not move a published value |
@@ -901,7 +899,7 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | `User-Agent` | `bigbrotr/<version> (+https://bigbrotr.com/operators)`, plus `; <contact>` when `[identity] contact` is set; the URL is the operators page of the documentation site ([product.md#smaller-outputs](product.md#smaller-outputs)) | a relay operator can see who connects and how to reach or block them |
 | Live per relay | 500 events/s, burst 5,000; more than 1% invalid ids or signatures: disconnect, wait from 15 min | a hostile relay does not slow the others |
 | Keepalive | a ping every 60 s on each live socket; two missed answers close it | a dead socket must not look like coverage |
-| Socket buffers, message limit | `SO_RCVBUF` 128 KiB, read 128 KiB, message reserve 128 KiB; a message above it borrows from the shared 64 MiB pool; message limit `max_event_size` + 1 KiB (513 KiB at the default; 2 MiB in a NIP-77 session) | they give the reserve of 576 KiB per socket |
+| Socket buffers, message limit | `SO_RCVBUF` 128 KiB, read 16 KiB, message reserve 128 KiB; a message above it borrows from the shared 64 MiB pool; message limit `max_event_size` + 1 KiB (513 KiB at the default; 2 MiB in a NIP-77 session) | they give the reserve of 464 KiB per socket |
 | History pool | 80 sockets per MB/s of `bandwidth`, at most one per relay, from what the live sockets leave; never below the history floor of 20 sockets | history is capped by bandwidth; more sockets only hold memory; the floor keeps the daily revisit of the relays out of live running |
 | Wanted ids without a body | the rows that the PostgreSQL share holds, at most 5 M in total, and at most a fifth of that per relay ([flow.md#wanted-share](flow.md#wanted-share)); above the total no new NIP-77 session starts, and the body fetch keeps the credit; 3 attempts | a relay that announces ids it does not serve must not stop the others |
 | NIP-77 sample proof | 20 random announced ids fetched per session, and 20 ids of the `have` list | a relay can announce ids it does not hold, and leave out ids it holds |
@@ -972,20 +970,20 @@ warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
 file        hash 5be091c2 · not applied: collect, census, serve
             collect has run since 2027-11-02 08:14 UTC
 changes since the last bigbrotr config env
-  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and signature
-      rows already stored stay meta. To make them lean:
+  collect.kinds."5"           meta → full                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored full
+      rows already stored stay meta. To make them full:
         bigbrotr refetch --kinds 5
       it asks the relays that served each id; an id that no relay serves any
       more stays meta
       then maintain rebuilds deletion, facet_day, facet_month
-  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
-      new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full:
+  collect.kinds."30023"       meta → lean                 bigbrotr.toml:21
+      new and imported events of kind 30023 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
         bigbrotr refetch --kinds 30023
       it asks the relays that served each id; an id that no relay serves any
-      more stays lean
-      then maintain rebuilds facet_month
+      more stays meta
+      then maintain rebuilds facet_day, facet_month
   collect.kinds.encrypted     full → lean                 line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
       30024, 31234 are stored without content
@@ -1048,7 +1046,7 @@ The lines `then` stand for a change from private to public, with the public name
 Tests: `config::change_to_public` (the words of the change and the lines `then`), `check::exposed_block_private` (the default file: `pages, api` says `with a token only`, and there is no limit of an anonymous reader), `check::exposed_block_public` (the example above, line by line; no warning, and `--strict` exits 0), `check::public_says_marked` (the line `events`, in `public` mode only).
 
 
-A valid file with two warnings, one of them that of kinds 5 and 62 on a file written by hand (`init --kinds` adds the two lines itself): [config/check-warnings.txt](../../crates/bigbrotr/screens/config/check-warnings.txt).
+A valid file with two warnings: [config/check-warnings.txt](../../crates/bigbrotr/screens/config/check-warnings.txt).
 
 `--json` prints one `bigbrotr.config.check/1` document ([cli.md#json-contract](cli.md#json-contract)); each value carries `origin`. `--strict` treats warnings as errors (exit 3). `--kinds <list>` explains the level of each kind of the list ([Kinds](#kinds)). `-q` prints only warnings and errors.
 
@@ -1238,11 +1236,11 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | Errors (exit 2) | Warnings |
 |---|---|
 | unknown or renamed key; wrong type; missing unit; unknown unit | `provenance = "off"` (refetch cost, reads that show "not recorded") |
-| an empty `relays` list; `[search] kinds = []`; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
+| `[search] kinds = []`; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
 | `since` in the future; `keep` below 3 months | `since` older than `keep`; a `keep` size below the 3 newest months; a `keep` size that the data stays above once every month that goes is gone; a `keep` size at which the free space falls below the history guard |
-| unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
+| unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | a file that stores an event with kind 5 or 62 below `full` |
 | a relay in a list of the file whose network `networks` does not hold; a secret key (`nsec1…`) in a value: the message never shows it | `memory` above the RAM of the machine; `memory` below the computed need (names the relays out of live) |
-| `memory` below `"6GB"`; a collect share that cannot hold the message pool, the dedupe map, working memory, the pool floor and the history floor of 20 sockets (names the largest `seeds:N` whose computed need fits in `memory`); a `connections` number that the collect share cannot hold | expected live traffic above `transfer_per_month` |
+| `memory` below `"6GB"`; a `connections` number that the collect share cannot hold beside the message pool, working memory and the pool floor | expected live traffic above `transfer_per_month` |
 | `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing without the identity key file and without `key_file`; a `key_file` of another folder than `secrets/`; `auth = "on"` without the identity key file; a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; a listed relay that the registry holds as `blocked`, `dormant` or an alias; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
 | `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; a key file that a value needs and that breaks a file rule or the key format ([security.md#secrets](security.md#secrets)): the message names the file and the rule; the same key in two of the roles identity key, probe key, `nip85_key`, `key_file` | `generated files stale`: the `.env` block or a file of `deploy/` differs from what `config env` writes now, or a bind folder is missing; the message names what changed |
 | `[rank.publish] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`) or without `[rank] seeds`; empty `relays` without `"relay"` in `[serve] surfaces`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last run with publication on: a new service key (prints its npub); a `[rank.publish] relays` entry that is not the operator's own relay (prints the floor set of the last run); `relays` with `enabled = false`: nothing goes to them, as in a file that `restore` wrote |
@@ -1285,39 +1283,25 @@ $ echo $?
 ```
 $ bigbrotr config check
 1 error, 1 warning in bigbrotr.toml. Nothing was started.
-error: bigbrotr.toml:20:15: connections = 6000 needs 3.54 GB of socket reserve
-  (6000 × 576 KiB), plus 0.07 GB of message pool, 0.38 GB of dedupe map (3.0 M
-  events a day), 0.50 GB of working memory and the 0.20 GB pool floor: 4.69 GB;
-  the collect share at memory = "11GB" is 2.48 GB. Write connections <= 2250,
-  "auto", or memory >= "19GB"
+error: bigbrotr.toml:20:15: connections = 6000 needs 2.85 GB of socket reserve
+  (6000 × 464 KiB), plus 0.07 GB of message pool, 0.50 GB of working memory and
+  the 0.20 GB pool floor: 3.62 GB; the collect share at memory = "9GB" is
+  1.92 GB. Write connections <= 2423, "auto", or memory >= "16GB"
 warning: provenance = "off": no per-relay NIP-77 sets; each full audit round
   downloads the ids of every relay again (about 3.1 TB per round at 1.4 billion
   events, estimate); relay presence, overlap and arrival spread will show "not
   recorded"
 $ bigbrotr config check --json | jq '.errors[0]'
 { "key": "resources.connections", "value": 6000, "rule": "collect-share",
-  "needs_bytes": 4690052864, "has_bytes": 2478704579,
-  "fix": ["connections <= 2250", "connections = \"auto\"", "memory >= \"19GB\""] }
-```
-
-The smallest memory with the whole network (the error of [Shares](#shares)):
-
-```
-$ bigbrotr config check
-1 error, 0 warnings in bigbrotr.toml. Nothing was started.
-error: bigbrotr.toml:52:10: memory = "6GB" gives collect 1.08 GB; with relays
-  = "discovered" (1,812 active relays, 3.0 M events a day) its fixed parts need
-  1.16 GB: message pool 0.07, dedupe map 0.38, work 0.50, pool floor 0.20,
-  history floor 20 × 576 KiB = 0.01. Write memory >= "7GB" (331 of 1,812 relays
-  live), memory >= "11GB" (every relay live), or relays = the first 20 URLs of
-  config/seeds.txt (seeds:20, need 5.9 GB)
+  "needs_bytes": 3617924864, "has_bytes": 1918704578,
+  "fix": ["connections <= 2423", "connections = \"auto\"", "memory >= \"16GB\""] }
 ```
 
 A role reads a file that `config env` checked. One that is given another file by hand runs the checks of its keys at start: with an invalid file it logs the same messages as JSON lines on stderr and exits 2, and with no file at its path it logs `no configuration file at /etc/bigbrotr/bigbrotr.toml` and `not started; run: bigbrotr config env && docker compose up -d`, and exits 2 (`migrate`, whose output a person reads, prints the same as its problem, [cli.md#errors](cli.md#errors)):
 
 ```
 collect-1 | {"level":"error","msg":"configuration invalid","errors":1,"file":"/etc/bigbrotr/bigbrotr.toml"}
-collect-1 | {"level":"error","msg":"connections = 6000 needs 3.54 GB of socket reserve …; write connections <= 2250, \"auto\", or memory >= \"19GB\""}
+collect-1 | {"level":"error","msg":"connections = 6000 needs 2.85 GB of socket reserve …; write connections <= 2423, \"auto\", or memory >= \"16GB\""}
 collect-1 | {"level":"info","msg":"not started; run: bigbrotr config check"}
 collect-1 exited with code 2
 ```
@@ -1341,7 +1325,7 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]
 memory = "6GB"
 ```
 
-`memory` alone is not a valid file at `"6GB"`: the default `relays = "discovered"` needs at least `"7GB"` for its fixed parts, and `"11GB"` for every relay live ([Shares](#shares)).
+The default `relays = "discovered"` runs at `"6GB"` too, with 635 of its relays live; `"9GB"` gives every relay a live socket ([Shares](#shares)).
 
 Release: v0.3
 
@@ -1353,7 +1337,7 @@ Enter at every question, or `bigbrotr init --yes`. The active lines are `relays`
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-11-12
 # this machine: 16 cores · 64.0 GB RAM (58.2 GB available) · 3.6 TB free on ./data (NVMe)
-# answers: relays discovered · store full · since all · memory 11GB
+# answers: relays discovered · store full · since all · memory 9GB
 # same file: bigbrotr init --yes
 # A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v
 # Check a change before a restart: bigbrotr config check
@@ -1382,7 +1366,7 @@ relays = "discovered"                # every active relay; the census adds new o
 
 [census]
 # write_probe = false                # test writes with the probe key; first: bigbrotr key new probe
-# geo_database = ""                  # your own MaxMind country file; empty: no geo check
+# geo_database = ""                  # your own MaxMind city file; empty: no geo check
 # asn_database = ""                  # your own MaxMind ASN file; empty: no net check
 
 [census.publish]
@@ -1393,7 +1377,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
 [rank]
-# seeds = []                         # npub1… or hex keys whose point of view the ranking takes; empty: no ranking
+# seeds = []                         # npub1… or hex keys whose view the ranking takes, for 1/8 of memory; empty: none
 
 [rank.publish]
 # enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
@@ -1404,7 +1388,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # kinds = "text"                     # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 
 [resources]
-memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
+memory = "9GB"                       # the whole installation; computed need for these answers: 8.6 GB
 # cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
@@ -1421,7 +1405,6 @@ memory = "11GB"                      # the whole installation; computed need for
 # [census]
 # canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # directories = []                   # external relay lists as a discovery source
-# geohash_precision = 4              # a cell of about 39 × 20 km
 # [resources]
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
@@ -1438,7 +1421,7 @@ The whole network on a 500 GB disk. With all history, `init` says that history d
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-11-12
 # this machine: 8 cores · 32.0 GB RAM (29.1 GB available) · 500 GB free on ./data (SSD)
-# answers: relays discovered · store full · since 180 days · memory 11GB
+# answers: relays discovered · store full · since 180 days · memory 9GB
 # same file: bigbrotr init --yes --since 180d
 
 [collect]
@@ -1447,7 +1430,7 @@ since = "180 days"                   # history about 260 GB once, then about 44 
 keep = "360GB"                       # written by the user: all ClickHouse data at most 360 GB; about 140 GB stay free
 
 [resources]
-memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
+memory = "9GB"                       # the whole installation; computed need for these answers: 8.6 GB
 ```
 
 Release: v0.3; the `keep` line v0.4
@@ -1455,12 +1438,12 @@ Release: v0.3; the `keep` line v0.4
 <a id="example-kinds"></a>
 ### A list of kinds for a service
 
-A service that needs profiles, follow lists and relay lists of the whole network: `bigbrotr init --kinds 0,3,10002,10050`. The list holds replaceable kinds, so `init` adds kinds 5 and 62 at `lean`: without them deleted and vanished profiles show as live, and `config check` would warn ([Filters](#filters)).
+A service that needs profiles, follow lists and relay lists of the whole network: `bigbrotr init --kinds 0,3,10002,10050`. `init` adds kinds 5 and 62 at `full` ([The requests stay whole](#requests-whole)): without them deleted and vanished profiles show as live.
 
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-11-12
 # this machine: 8 cores · 32.0 GB RAM (29.1 GB available) · 1.8 TB free on ./data (NVMe)
-# answers: relays discovered · store full · kinds 0,3,10002,10050 · since all · memory 11GB
+# answers: relays discovered · store full · kinds 0,3,10002,10050 · since all · memory 9GB
 # same file: bigbrotr init --yes --kinds 0,3,10002,10050
 
 [collect]
@@ -1471,13 +1454,13 @@ default = "skip"                     # only the kinds below; relays are asked on
 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
 "0" = "full"                         # user metadata
 "3" = "full"                         # follow list
-"5" = "lean"                         # deletion requests: keep current state honest
-"62" = "lean"                        # vanish requests: keep current state honest
+"5" = "full"                         # deletion requests: kept whole, so each proves itself
+"62" = "full"                        # vanish requests: kept whole, so each proves itself
 "10002" = "full"                     # relay list metadata
 "10050" = "full"                     # direct message relay list
 
 [resources]
-memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
+memory = "9GB"                       # the whole installation; computed need for these answers: 8.6 GB
 ```
 
 These six kinds are 14.9% of the events (measured, test corpus buckets 00 and 01). The header of the seed list has the shares of the kind groups and of no single kind, so the need counts every event: it is mostly sockets, and with 14.9% of the events it would be 9.8 GB. For the same reason the estimates of the disk say `at most` with a list: each group that holds a kind of the list counts whole.
@@ -1487,12 +1470,12 @@ Release: v0.3
 <a id="example-shared"></a>
 ### A shared machine
 
-A strong machine that runs other services, with a small footprint: `bigbrotr init --relays seeds:100`. The computed need is 6.5 GB, written as `"7GB"` ([Shares](#shares)). The lever is memory: it defaults to the need, never to a share of the RAM. A shared machine that gives BigBrotr `"8GB"` with `"discovered"` runs 806 relays live and 1,006 on the daily revisit; `config check` names them.
+A strong machine that runs other services, with a small footprint: `bigbrotr init --relays seeds:100`. The computed need is 5.2 GB, written as `"6GB"`, the smallest supported memory ([Shares](#shares)). The lever is memory: it defaults to the need, never to a share of the RAM. A shared machine that gives BigBrotr `"7GB"` with `"discovered"` runs 1,225 relays live and 587 on the daily revisit; `config check` names them.
 
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-11-12
 # this machine: 32 cores · 128.0 GB RAM (41.0 GB available) · 2.0 TB free on ./data (NVMe)
-# answers: relays seeds:100 · store full · since all · memory 7GB
+# answers: relays seeds:100 · store full · since all · memory 6GB
 # same file: bigbrotr init --yes --relays seeds:100
 
 [collect]
@@ -1503,7 +1486,7 @@ relays = [                           # the best 100 of seeds.txt (2027-01-20), i
 ]
 
 [resources]
-memory = "7GB"                       # the whole installation; computed need for these answers: 6.5 GB
+memory = "6GB"                       # the whole installation; computed need for these answers: 5.2 GB; the smallest supported memory
 ```
 
 Release: v0.3
@@ -1526,7 +1509,7 @@ relays = ["wss://relay.example.org"] # your relay
 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 
 [resources]
-memory = "6GB"                       # the whole installation; computed need for these answers: 5.1 GB; the smallest supported memory
+memory = "6GB"                       # the whole installation; computed need for these answers: 4.9 GB; the smallest supported memory
 ```
 
 A relay that serves direct messages only to the involved key keeps them from every installation, with or without AUTH ([AUTH](#auth)); the copy then holds what the relay gives to an anonymous reader. The `restricted` kinds of such a relay never count as absent ([collect.md#restricted](collect.md#restricted)).

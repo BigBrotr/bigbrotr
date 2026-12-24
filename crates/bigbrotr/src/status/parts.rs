@@ -113,7 +113,7 @@ pub(crate) struct HistoryDoc {
     pub(crate) history_guard_bytes: u64,
     /// The rows that wait in RAM for a cold month; null before the first tick of collect.
     pub(crate) cold_bytes: Option<u64>,
-    /// The most such bytes.
+    /// The most such bytes, half of them for live and half for history.
     pub(crate) cold_quota_bytes: u64,
     /// Null with no `transfer_per_month`, or when the row holds no count.
     pub(crate) transfer: Option<DayTransfer>,
@@ -133,7 +133,7 @@ pub(crate) enum Input {
     Wanted,
     Disk,
     // docs/spec/flow.md#cold-quota.
-    /// The total cold quota.
+    /// The cold quota of history.
     Cold,
     // docs/spec/flow.md#history-memory, "The hold".
     /// The memory of history.
@@ -305,7 +305,7 @@ impl Parts for View {
             (Input::Delayed, g.delayed.is_some_and(|d| d > 0)),
             (Input::Wanted, g.wanted > g.wanted_max),
             (Input::Disk, g.guard != "none"),
-            (Input::Cold, self.inputs().is_some_and(|i| i.cold_full())),
+            (Input::Cold, self.inputs().is_some_and(|i| i.cold_holds)),
             (Input::Memory, c.is_some_and(|c| c.history.memory_hold)),
             (
                 Input::Transfer,

@@ -1,7 +1,5 @@
-//! What the history of each relay holds, as collect's scheduler reads it from `sessions FINAL`: the written windows
-//! of its closed history sessions, its history sessions that ended refused, the asked windows of its closed live
-//! recoveries, the bytes of its sessions of the last 24 h (docs/spec/collect.md#history-asks, #recovery-windows,
-//! #sessions, #scheduler rule 3), the sums of its closed history sessions per month (docs/spec/data.md#sessions), the
+//! What the history of each relay holds, as collect's scheduler reads it from `sessions FINAL`: its coverage, once at the
+//! start (`history`), the sums of its closed history sessions per month (docs/spec/data.md#sessions), the
 //! history ends of a relay since its probe (docs/spec/collect.md#spot-checks, "3 in a row" and "Depth limit"), and the
 //! last revisit of each relay (docs/spec/collect.md#recent-walk); and
 //! from `sightings`, the newest id that a relay served, which its class probe asks for (docs/spec/collect.md#class),
@@ -13,6 +11,7 @@
 
 mod deletion;
 mod denominators;
+mod history;
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::SystemTime;
@@ -27,6 +26,8 @@ use crate::{Error, Store, ch_error};
 
 pub use deletion::Target;
 pub use denominators::{Count, Denominators, denominators, weighed};
+pub use history::{Closed, Coverage, History, Refused};
+pub(crate) use history::{Note, Row};
 
 /// A `req` or `neg` session that is history, not a live recovery: a recovery asks up to its start, so its `t_to`
 /// (`until` + 1) is above its started second (`net::actor`, `subscribe`), and a history window ends at or below the
@@ -34,10 +35,6 @@ pub use denominators::{Count, Denominators, denominators, weighed};
 /// session). In `Int128`: `t_to` × 1000 does not fit in 64 bits for every stored value.
 pub const HISTORY: &str =
     "method IN ('req', 'neg') AND toInt128(t_to) * 1000 <= toUnixTimestamp64Milli(started)";
-
-/// A live recovery: the `req` row whose `t_to` (`until` + 1) is above the second of its `started`
-/// (docs/spec/collect.md#live, "The session of a recovery"). Among `req` rows, the exact complement of [`HISTORY`].
-const RECOVERY: &str = "method = 'req' AND toInt128(t_to) * 1000 > toUnixTimestamp64Milli(started)";
 
 /// A revisit of the recent window, by the note of its `filter` (docs/spec/collect.md#sessions). It is no part of the
 /// history of its relay: it stops nothing and counts in no sum, and only what it covers history does not ask again. No
@@ -59,21 +56,6 @@ pub const ASKED: &str = "if(t_from >= t_to AND JSONType(filter, 'since') IN ('In
 /// bind, is none of them, and no kind with versions is (`Kind::has_versions`).
 const CHECKED: &str = "kind NOT IN ? AND kind NOT IN (0, 3) AND kind NOT BETWEEN 10000 AND 19999 \
      AND kind NOT BETWEEN 30000 AND 39999";
-
-/// The bytes served counts the sessions that ended in this span before the read (rule 3).
-const SERVED_MS: i64 = 86_400_000;
-
-// docs/spec/collect.md#history-asks.
-/// A history session that ended `refused_age`, `refused_auth` or `refused_size`: a stop of the history of its relay at
-/// its top `t_to`. Times in Unix milliseconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Refused {
-    pub status: Status,
-    pub method: Method,
-    pub t_to: u64,
-    pub started_ms: i64,
-    pub ended_ms: i64,
-}
 
 /// The closed history sessions of one relay in one month: the sums of their `found`, `bytes` and `pages`, and their
 /// number (docs/spec/data.md#sessions). A sum stops at `u64::MAX`.
@@ -163,28 +145,6 @@ pub struct Cut {
 }
 
 impl Store {
-    /// Per relay, the written windows `[t_from, t_to)` of its closed history sessions, in order: what history does
-    /// not ask again. A window is exactly what its session covers (docs/spec/collect.md#sessions), so a session that
-    /// covers nothing, with `t_from = t_to`, gives none.
-    pub async fn covered(&self) -> Result<BTreeMap<RelayId, Vec<Window>>, Error> {
-        let rows: Vec<(u32, u64, u64)> = self
-            .clickhouse()
-            .query(&format!(
-                "SELECT relay, t_from, t_to FROM sessions FINAL \
-                 WHERE {HISTORY} AND status != 'open' AND t_from < t_to ORDER BY relay, t_from, t_to"
-            ))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the covered windows"))?;
-        let mut out: BTreeMap<RelayId, Vec<Window>> = BTreeMap::new();
-        for (relay, t_from, t_to) in rows {
-            out.entry(RelayId(relay))
-                .or_default()
-                .push(Window { t_from, t_to });
-        }
-        Ok(out)
-    }
-
     /// The NIP-77 sessions of `relay` that stopped before the end of their window with a stretch at or above `from`, in
     /// order of `t_from` and end (docs/spec/collect.md#nip77, "Pieces"): what the next session of that window goes on
     /// from.
@@ -209,82 +169,6 @@ impl Store {
             ended_ms,
         };
         Ok(rows.into_iter().map(cut).collect())
-    }
-
-    /// Per relay, its history sessions that ended `refused_age`, `refused_auth` or `refused_size`, in order of
-    /// `t_to` and start. A refused revisit is none: its top is the clock, so all of history would lie below it.
-    pub async fn refused(&self) -> Result<BTreeMap<RelayId, Vec<Refused>>, Error> {
-        let rows: Vec<(u32, u8, u8, u64, i64, i64)> = self
-            .clickhouse()
-            .query(&format!(
-                "SELECT relay, toUInt8(status), toUInt8(method), t_to, toUnixTimestamp64Milli(started), \
-                   toUnixTimestamp64Milli(ended) FROM sessions FINAL \
-                 WHERE {HISTORY} AND NOT {REVISIT} \
-                   AND status IN ('refused_age', 'refused_auth', 'refused_size') \
-                 ORDER BY relay, t_to, started, id"
-            ))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the refused sessions"))?;
-        let mut out: BTreeMap<RelayId, Vec<Refused>> = BTreeMap::new();
-        for (relay, status, method, t_to, started_ms, ended_ms) in rows {
-            // The statement reads only these three statuses and the two methods (`req` 2, `neg` 3).
-            let method = match method {
-                2 => Method::Req,
-                3 => Method::Neg,
-                _ => continue,
-            };
-            let Ok(status) = Status::try_from(status) else {
-                continue;
-            };
-            out.entry(RelayId(relay)).or_default().push(Refused {
-                status,
-                method,
-                t_to,
-                started_ms,
-                ended_ms,
-            });
-        }
-        Ok(out)
-    }
-
-    /// Per relay, the asked windows `[since, t_to)` of its closed live recoveries, in order of `t_to`, then `since`:
-    /// history asks them again (docs/spec/collect.md#recovery-windows). `since` is in `filter` only
-    /// (docs/spec/collect.md#live, "The session of a recovery"). A row whose `since` is missing, is no JSON integer,
-    /// or is not below its `t_to`, or whose `filter` is no JSON object, gives no window and is counted in one log
-    /// line: a parse error never opens a window from 0. Like the reads above, it scans all of `sessions`: about 0.4 s
-    /// for 16 M rows, of them 4 M recoveries.
-    pub async fn recoveries(&self) -> Result<BTreeMap<RelayId, Vec<Window>>, Error> {
-        // JSONExtract alone reads `"123"`, `1.5` and `true` as numbers; collect writes `since` as a JSON integer.
-        let rows: Vec<(u32, Option<u64>, u64)> = self
-            .clickhouse()
-            .query(&format!(
-                "SELECT relay, if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
-                   JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, t_to \
-                 FROM sessions FINAL WHERE {RECOVERY} AND status != 'open' ORDER BY relay, t_to, since, id"
-            ))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the recovery windows"))?;
-        let mut out: BTreeMap<RelayId, Vec<Window>> = BTreeMap::new();
-        let mut bad = 0_usize;
-        for (relay, since, t_to) in rows {
-            match since {
-                Some(t_from) if t_from < t_to => {
-                    out.entry(RelayId(relay))
-                        .or_default()
-                        .push(Window { t_from, t_to });
-                }
-                _ => bad += 1,
-            }
-        }
-        if bad > 0 {
-            tracing::warn!(
-                rows = bad,
-                "live recoveries with no `since` below their `t_to` in `filter`: no window"
-            );
-        }
-        Ok(out)
     }
 
     /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
@@ -528,28 +412,5 @@ impl Store {
             );
         }
         Ok(out)
-    }
-
-    /// Per relay with one, the `bytes` of its sessions of every method that ended in the 24 h up to `at`, both ends
-    /// in: the order of history credit (docs/spec/collect.md#scheduler, rule 3). The sum stops at `u64::MAX`.
-    pub async fn served(&self, at: SystemTime) -> Result<BTreeMap<RelayId, u64>, Error> {
-        let to_ms = unix_ms(at);
-        let rows: Vec<(u32, u64)> = self
-            .clickhouse()
-            .query(
-                "SELECT relay, toUInt64(least(sum(toUInt128(bytes)), toUInt128(18446744073709551615))) \
-                 FROM sessions FINAL \
-                 WHERE status != 'open' AND toUnixTimestamp64Milli(ended) BETWEEN ? AND ? \
-                 GROUP BY relay ORDER BY relay",
-            )
-            .bind(to_ms.saturating_sub(SERVED_MS))
-            .bind(to_ms)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the bytes served"))?;
-        Ok(rows
-            .into_iter()
-            .map(|(relay, bytes)| (RelayId(relay), bytes))
-            .collect())
     }
 }

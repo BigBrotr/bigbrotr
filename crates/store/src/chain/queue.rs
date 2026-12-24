@@ -62,21 +62,43 @@ pub fn queues(writers: &Lanes<Writer>) -> (Rows, Lanes<Items>) {
     (rows, items)
 }
 
+/// The producer's end with no chain behind it, and what it sends to both lanes in one order (`testkit::rows`).
+#[cfg(feature = "testkit")]
+pub(crate) fn one_queue() -> (Rows, Items) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let queued = Arc::new(watch::Sender::new(0));
+    let queues = Lanes::each(|_| Queue {
+        items: tx.clone(),
+        queued: Arc::clone(&queued),
+    });
+    let bodies = Bodies::new();
+    (Rows { queues, bodies }, Items { items: rx, queued })
+}
+
 /// The chains have ended: no row goes in any more.
 #[derive(Debug)]
 pub struct Ended;
 
 impl Rows {
-    /// Sends `item` to the chain of `lane`, at once. The rows of a session, and a copy, go to the lane of the cursor
-    /// that the session moves (`Stream::lane`). A body is known to both lanes from here on: a sighting of it that the
-    /// producer sends later to the other lane waits for it.
-    pub fn send(&self, lane: Lane, item: Item) -> Result<(), Ended> {
+    /// Sends `item` to the chain of its lane (`lane_of`), at once; a W to both. A body is known to both lanes from here
+    /// on: a sighting of it that the producer sends later to the other lane waits for it.
+    pub fn send(&self, item: Item) -> Result<(), Ended> {
+        if let Item::Watermark(w_ms) = item {
+            return Lane::ALL
+                .into_iter()
+                .try_for_each(|lane| self.put(lane, Item::Watermark(w_ms)));
+        }
+        let lane = lane_of(&item);
         if let Item::Copy(a, seen, _) = &item
             && !matches!(seen, Seen::Known { .. })
             && a.level() != Level::Skip
         {
             self.bodies.enter(lane, &a.event().id);
         }
+        self.put(lane, item)
+    }
+
+    fn put(&self, lane: Lane, item: Item) -> Result<(), Ended> {
         let queue = self.queues.of(lane);
         queue.queued.send_modify(|n| *n += 1);
         queue.items.send(item).map_err(|_| Ended)
@@ -95,6 +117,32 @@ impl Rows {
             _ = queued.wait_for(|&n| n < QUEUE_ROWS) => {}
             () = queue.items.closed() => {}
         }
+    }
+}
+
+/// The lane of the stream that the session of `item` belongs to (docs/spec/flow.md#lanes). A copy has it in the pool of
+/// its permit. What no session of the live part sends is of history. So is a delete of `wanted` rows, which goes
+/// behind the `neg` sighting that takes the place of such a row, and so are the `checks` rows of collect, which can
+/// wait.
+fn lane_of(item: &Item) -> Lane {
+    match item {
+        Item::Copy(.., permit) | Item::Raised(.., permit) => Lane::of_pool(permit.kind()),
+        Item::Session(_, stream, _) => stream.lane(),
+        Item::Announced { .. }
+        | Item::Arrived(..)
+        | Item::Check(_)
+        | Item::Sample(_)
+        | Item::Transition(_)
+        | Item::Retention(_)
+        | Item::Watermark(_) => Lane::Bulk,
+    }
+}
+
+#[cfg(feature = "testkit")]
+impl Items {
+    /// The rows that wait in the queue.
+    pub(crate) fn queued(&self) -> watch::Receiver<usize> {
+        self.queued.subscribe()
     }
 }
 

@@ -339,10 +339,10 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 /// ended and each writer that has not stopped has a `batch` row with `ins` > *d* below each of its open numbers. The
 /// blocks of an import run beside each other: a block with a lower number than an acknowledged one can still write rows
 /// of an earlier day. The day is that of the `batch` row, never that of the open number, which can be a later day than
-/// the seal of its epoch (docs/spec/flow.md#epoch-number, rule 1). Each lane of collect is a writer: it seals an epoch at
-/// each epoch length, also an empty one, so a lane with nothing to write closes the day too. A writer that has stopped
-/// has written all its rows of *d*. Collect has stopped only after its clean stop, when `Store::collect_clean` is true
-/// (docs/spec/statistics.md#clean-stop): a free collect lock is not enough, as a live collect can lose its lock
+/// the seal of its epoch (docs/spec/flow.md#epoch-number, rule 1). Each lane of collect is a writer: it seals an epoch
+/// at each epoch length, also an empty one, so a lane with nothing to write closes the day too. A writer that has
+/// stopped has written all its rows of *d*. Collect has stopped only after its clean stop, when `Store::collect_clean`
+/// is true (docs/spec/statistics.md#clean-stop): a free collect lock is not enough, as a live collect can lose its lock
 /// session and then write an epoch that it sealed on *d*. A running import has stopped here when no session holds its
 /// job lock and no number of it is open: the last insert of a killed one lands after its lock is free, and its number
 /// is released only when that insert has ended (docs/spec/data.md#writer-stopped). A writer that has not stopped and
@@ -377,9 +377,9 @@ pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
 /// the first insert day that one of its lanes keeps open, which is before `today`, and the W of the last `batch` row of
 /// the live lane, `YYYY-MM-DD HH:MM:SS UTC`. `None` while the mark is set, while a session holds the collect lock, with
 /// no `batch` row of collect (nothing of collect was acknowledged; a cut first epoch is the warning `epoch-cut`), when
-/// the last batch of each lane is of today, or while a session holds `prune_pause`: a collect that starts in the pause of a prune clears the
-/// mark, frees its lock and waits (docs/spec/collect.md#prune-pause, step 4). One statement, so one snapshot of the
-/// mark, the locks and the rows.
+/// the last batch of each lane is of today, or while a session holds `prune_pause`: a collect that starts in the pause
+/// of a prune clears the mark, frees its lock and waits (docs/spec/collect.md#prune-pause, step 4). One statement, so
+/// one snapshot of the mark, the locks and the rows.
 pub(super) async fn unclean_stop(
     pg: &tokio_postgres::Client,
     today: Day,

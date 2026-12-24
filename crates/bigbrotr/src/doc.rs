@@ -326,8 +326,8 @@ pub(crate) struct PublishPlan {
     pub(crate) extended: bool,
     /// `[identity] name`, the name of the kind 0; `null`: it has none.
     pub(crate) name: Option<String>,
-    /// The most characters of a `g` tag; `null`: there is no `geo_database`, so no event has one.
-    pub(crate) geohash_precision: Option<u8>,
+    /// The events have the place of a relay as `g` tags: there is a `[census] geo_database`.
+    pub(crate) places: bool,
     /// `vantage = "auto"`: the census finds the place of the egress address in `geo_database`.
     pub(crate) vantage_auto: bool,
     /// The geohash that the 10166 says; `null`: none, or with `vantage_auto` not known here.
@@ -420,8 +420,8 @@ pub(crate) struct EstimateDoc {
     pub(crate) memory_need_bytes: u64,
     /// An upper bound for relays that are not on the seed list.
     pub(crate) events_per_day: u64,
-    /// The `# date:` of the seed list.
-    pub(crate) seeds_date: String,
+    /// The `# date:` of the seed list; `null`: this build has none, and the file names its relays.
+    pub(crate) seeds_date: Option<String>,
     /// Why the bytes of an event, of the disk and of the guard are `null`: the line of the header that is missing or
     /// wrong.
     pub(crate) bytes_unknown: Option<String>,

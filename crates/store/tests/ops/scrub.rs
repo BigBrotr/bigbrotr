@@ -52,7 +52,8 @@ fn mixed() -> KindPolicy {
     .unwrap()
 }
 
-/// `events` written by the chain of the live lane, served by one relay, at the levels of `policy` (`None`: every kind `full`).
+/// `events` written by the chain of the live lane, served by one relay, at the levels of `policy` (`None`: every kind
+/// `full`).
 async fn through_chain_at(db: &TempDb, events: &[Event], policy: Option<&KindPolicy>) {
     let relay = relays(db, 1).await[0];
     let (tx, rx) = tokio::sync::mpsc::channel(1024);

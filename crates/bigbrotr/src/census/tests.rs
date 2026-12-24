@@ -23,7 +23,7 @@ use crate::config::{Census, Publish, Vantage};
 use crate::record;
 
 #[path = "../../../census/tests/common/mmdb.rs"]
-mod mmdb;
+pub(crate) mod mmdb;
 
 /// The resolver of this test: each relay name to its address.
 struct Fixed(HashMap<String, Vec<IpAddr>>);

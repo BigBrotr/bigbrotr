@@ -103,8 +103,8 @@ pub(crate) fn part(at_ms: i64) -> Value {
             "permits": { "live_bytes": 4_100_000u64, "history_bytes": 100_000_000u64 },
             "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "received_per_s": 27970.0, "new_share": 0.021,
                            "verify_busy_share": 0.2 },
-            "dedupe": { "fallback": 1204, "oldest_ms": 41 },
-            "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64 },
+            "dedupe": { "waiting": 1204, "oldest_ms": 41 },
+            "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64, "cold_holds": false },
             "wanted": { "oldest_ms": 360_000u64, "fetch_per_s": 8000.0 },
             "derived": { "tables": ["id_index", "tags"], "oldest_ms": 1400 }
         }
@@ -395,7 +395,7 @@ fn wanted_against_the_bound_of_the_row() {
 }
 
 // Property: `status history` marks exactly the inputs past their threshold, and gives for each cause a sentence and a
-// command; with the cold total at its quota it names the old months. Source of truth: the thresholds of
+// command; with the cold total of history at its quota it names the old months. Source of truth: the thresholds of
 // docs/spec/flow.md#governor (parts 412 and merges 0.94 are past them, the writes, the ids and the disk not) and docs/spec/flow.md#cold-quota.
 #[test]
 fn history_part_names_what_holds() {
@@ -422,7 +422,7 @@ fn history_part_names_what_holds() {
     );
 
     let mut cold = part(NOW);
-    cold["stages"]["writer"]["cold_bytes"] = json!(d.collect.cold_total);
+    cold["stages"]["writer"]["cold_holds"] = json!(true);
     let v = build(&rows(governor(NOW, Some(cold))), &d.limits(), NOW).unwrap();
     let out = text::history(&v.history_part(), &PIPE);
     let marked: Vec<&str> = out
@@ -1182,10 +1182,10 @@ async fn thresholds_of_the_governor_row() {
     }
 }
 
-// Property: the chain row names the last acknowledged epoch of the live lane by the time of its seal, as a time of day in
-// UTC, also while history or an import wrote a later epoch; with no `batch` row of that lane it says "no epoch". Source of truth:
-// the sample of docs/spec/flow.md#status (`epoch 10:42:08Z`), and the rows written here: 2026-12-09 10:42:08.212 UTC is
-// 1,796,812,928,212 ms.
+// Property: the chain row names the last acknowledged epoch of the live lane by the time of its seal, as a time of day
+// in UTC, also while history or an import wrote a later epoch; with no `batch` row of that lane it says "no epoch".
+// Source of truth: the sample of docs/spec/flow.md#status (`epoch 10:42:08Z`), and the rows written here: 2026-12-09
+// 10:42:08.212 UTC is 1,796,812,928,212 ms.
 #[tokio::test]
 async fn chain_row_shows_the_seal_time() {
     let db = TempDb::new().await;
@@ -1710,7 +1710,8 @@ fn ranking_off_setup_line() {
     assert_eq!(line(&on), None);
     assert_eq!(off.verdict, on.verdict);
     let steps = [
-        "set [rank] seeds in bigbrotr.toml, for example your own key",
+        "set [rank] seeds in bigbrotr.toml, for example your own key: the ranking takes 1/8 of memory",
+        "bigbrotr config check",
         "bigbrotr config env",
         "docker compose up -d",
     ];
@@ -2475,7 +2476,8 @@ fn a_role_with_no_row() {
 }
 
 // status::never_ok_without_an_evaluation. Property: with every role well and no rule firing, the verdict is `ok` only
-// when maintain evaluated the rules in the last 30 s; else it is `unknown` and says since when, or that a clock was set
+// when maintain evaluated the rules in the last 30 s; else it is `starting` for the first 30 s of maintain, and after
+// them `unknown` and says since when, or that a clock was set
 // back when the time is still to come, with the command that shows why, and no heartbeat is said to go; a maintain that
 // its operator stopped does not evaluate, whatever its row says. A critical rule that fires keeps `fail` while maintain
 // waits; the first start is no excuse. Source of truth: docs/spec/flow.md#who-watches; the
@@ -2490,6 +2492,23 @@ fn never_ok_without_an_evaluation() {
             .collect(),
         ..ticked(Role::Maintain, NOW)
     };
+    let started = |ago: u64, evaluated: Option<i64>| RoleStatus {
+        since: UNIX_EPOCH + Duration::from_millis(u64::try_from(NOW).unwrap() - ago),
+        ..maintain(State::Idle, evaluated)
+    };
+    let first = "the first check comes in the first 30 s";
+    // maintain has no row yet, and collect started just now, or longer ago.
+    for (ago, state) in [
+        (30_000, VerdictState::Starting),
+        (30_001, VerdictState::Unknown),
+    ] {
+        let mut part = part(NOW);
+        part["since_ms"] = json!(NOW - ago);
+        let mut rows = rows(governor(NOW, Some(part)));
+        rows.roles.retain(|r| r.role != Role::Maintain);
+        let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
+        assert_eq!(doc.verdict.state, state, "{ago}");
+    }
     let start = "docker compose up -d maintain";
     let log = "docker compose logs maintain --tail 50";
     for (row, value, fix) in [
@@ -2510,6 +2529,14 @@ fn never_ok_without_an_evaluation() {
             Some("maintain has checked nothing yet"),
             Some(log),
         ),
+        // Its last check was before this start.
+        (Some(started(30_000, Some(NOW - 90_000))), Some(first), None),
+        (Some(started(30_000, None)), Some(first), None),
+        (
+            Some(started(30_001, None)),
+            Some("maintain has checked nothing yet"),
+            Some(log),
+        ),
         (
             Some(maintain(State::Stopped, Some(NOW - 1_000))),
             Some("maintain does not run"),
@@ -2524,10 +2551,10 @@ fn never_ok_without_an_evaluation() {
         rows.roles.extend(row.clone());
         let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
         let v = &doc.verdict;
-        let state = if value.is_none() {
-            VerdictState::Ok
-        } else {
-            VerdictState::Unknown
+        let state = match value {
+            None => VerdictState::Ok,
+            Some(value) if value == first => VerdictState::Starting,
+            Some(_) => VerdictState::Unknown,
         };
         assert_eq!(
             (v.state, &v.reason, v.value.as_deref()),
@@ -2535,7 +2562,7 @@ fn never_ok_without_an_evaluation() {
             "{row:?}"
         );
         assert_eq!(v.fix.first().map(String::as_str), fix, "{row:?}");
-        if let Some(value) = value {
+        if let Some(value) = value.filter(|value| *value != first) {
             let mut doc = doc.clone();
             doc.heartbeat = Some(Delivery {
                 on: true,

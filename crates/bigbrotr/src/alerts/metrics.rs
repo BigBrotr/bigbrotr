@@ -51,6 +51,7 @@ impl EncodeMetric for Verdict {
             (VerdictState::Ok, "ok"),
             (VerdictState::Warn, "warn"),
             (VerdictState::Fail, "fail"),
+            (VerdictState::Starting, "starting"),
             (VerdictState::Unknown, "unknown"),
         ] {
             encoder

@@ -513,8 +513,8 @@ async fn tables_match_data_md() {
             ],
         ),
         (
-            "ENGINE = MergeTree PARTITION BY run ORDER BY pubkey",
-            "ENGINE = MergeTree ORDER BY pubkey",
+            "ENGINE = MergeTree PARTITION BY run ORDER BY (below, pubkey)",
+            "ENGINE = MergeTree ORDER BY (below, pubkey)",
             &["rank: partition expression run in the migrated table,  in data.md"],
         ),
         (

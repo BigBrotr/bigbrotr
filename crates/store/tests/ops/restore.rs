@@ -920,6 +920,7 @@ async fn rows_written_during_the_backup() {
     let report = OpsReport::Doctor(Box::new(after.clone()));
     t.ok(report.exit_code() == 0, format!("{:?}", after.findings));
     t.eq(after.invariants.unwrap().events_without_sighting, 0);
+    b.known_by_the_rule().await;
 
     t.case("a relay, a session and an import above the sequences");
     let relay: i64 = pg
@@ -1921,11 +1922,11 @@ async fn old_and_new() -> (TempDb, Event, Event) {
     (a, old, new)
 }
 
-// Property: at midnight the live lane acknowledges an epoch of the new day while the lane of history has one sealed on the
-// old day, whose number it has not taken: its body can land while the backup runs, and no journal row names it. The cut of
-// the backup is the day of the lane that is behind, so the restore removes that body, as no sighting of it came. After a
-// clean stop no such epoch exists, and the cut is the newest day. Source of truth: the body planted here with its insert
-// day, the `batch` rows by hand, docs/spec/data.md#write-chain ("After a restore").
+// Property: at midnight the live lane acknowledges an epoch of the new day while the lane of history has one sealed on
+// the old day, whose number it has not taken: its body can land while the backup runs, and no journal row names it. The
+// cut of the backup is the day of the lane that is behind, so the restore removes that body, as no sighting of it came.
+// After a clean stop no such epoch exists, and the cut is the newest day. Source of truth: the body planted here with
+// its insert day, the `batch` rows by hand, docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cut_is_the_day_of_the_lane_behind() {
     let a = TempDb::new().await;
@@ -2199,12 +2200,12 @@ async fn arrival_walk_waits_for_its_rebuild() {
 }
 
 // Property: a backup taken while both lanes of collect have an epoch in flight, each with its bodies written and its
-// sightings not, holds two open numbers and two journal rows. The restore removes those bodies, as it brings no sighting
-// of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and keeps the
-// journal rows. The next start of collect finds no body of either row, so it writes no sighting and no `by_arrival` row,
-// and leaves no open number and no journal row: no body without a sighting and no sighting without its body, in either
-// lane. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by SQL,
-// docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
+// sightings not, holds two open numbers and two journal rows. The restore removes those bodies, as it brings no
+// sighting of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and
+// keeps the journal rows. The next start of collect finds no body of either row, so it writes no sighting and no
+// `by_arrival` row, and leaves no open number and no journal row: no body without a sighting and no sighting without
+// its body, in either lane. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by
+// SQL, docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_numbers_of_both_lanes() {
     let a = TempDb::new().await;

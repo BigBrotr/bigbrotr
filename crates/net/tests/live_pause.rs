@@ -302,7 +302,7 @@ mod live {
         let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
         assert_eq!(subs, ["live", "gap"]);
         let since = unix_s(ended.ended_ms) - 120;
-        let until = unix_s(next.started_ms);
+        let until = unix_s(next.started_ms) + 900;
         let want = Filter {
             since: Some(since),
             until: Some(until),
@@ -393,7 +393,7 @@ mod live {
         assert!(asked_ms - first.ended_ms <= 3_600_000 + 31_000);
         let want = Filter {
             since: Some(unix_s(first.ended_ms) - 120),
-            until: Some(unix_s(asked_ms)),
+            until: Some(unix_s(asked_ms) + 900),
             limit: Some(500),
             ..Filter::default()
         };
@@ -1180,13 +1180,13 @@ mod live {
         }
     }
 
-    /// A hold of the history of a relay (`Handle::hold_history`, its cold quota in the lane of history) stops nothing of
-    /// its live socket (docs/spec/flow.md#path, step 6): while it holds, the history queue sends no new request, and the
-    /// live copies come on; the requests resume when it ends. Each race: a window queued in the same instant as the hold begins; the release in the same
-    /// instant as a new window; a hold that begins while a request waits for its slot under the host ceiling (the
-    /// wait drops, and the request goes out after the hold, not when the slot frees). The relay pushes live events the
-    /// whole time. Source of truth: the requests that the replay relay counts, at the instants the test
-    /// holds and frees.
+    /// A hold of the history of a relay (`Handle::hold_history`, its cold quota in the lane of history) stops nothing
+    /// of its live socket (docs/spec/flow.md#path, step 6): while it holds, the history queue sends no new request, and
+    /// the live copies come on; the requests resume when it ends. Each race: a window queued in the same instant as the
+    /// hold begins; the release in the same instant as a new window; a hold that begins while a request waits for its
+    /// slot under the host ceiling (the wait drops, and the request goes out after the hold, not when the slot frees).
+    /// The relay pushes live events the whole time. Source of truth: the requests that the replay relay counts, at the
+    /// instants the test holds and frees.
     #[tokio::test(start_paused = true)]
     async fn hold_stops_history() {
         let flood = Hostile::Flood {

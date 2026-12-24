@@ -934,6 +934,7 @@ async fn lost_session_keeps_the_mark_false() {
                 compared: 0,
                 missing_known: 0,
             },
+            bigbrotr_store::writer::Stream::History,
             Change::Keep,
         ))
         .await
@@ -1173,9 +1174,9 @@ async fn one_lane_loses_its_session() {
 }
 
 // Property (race): a lane that lost its session and reads the fence of another collect does not stop that collect: the
-// other one opens its session of the same lane meanwhile and writes, and the first one ends as fenced. The test holds the
-// table `collect_fence`, so both wait in that read. Source of truth: docs/spec/collect.md#collect-fence; the waits for
-// the table in `pg_locks`, and the `batch` rows by SQL.
+// other one opens its session of the same lane meanwhile and writes, and the first one ends as fenced. The test holds
+// the table `collect_fence`, so both wait in that read. Source of truth: docs/spec/collect.md#collect-fence; the waits
+// for the table in `pg_locks`, and the `batch` rows by SQL.
 #[tokio::test]
 async fn fenced_lane_stops_no_other_collect() {
     let db = TempDb::new().await;

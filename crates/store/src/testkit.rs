@@ -12,28 +12,37 @@ use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::Provenance;
-use futures_util::{StreamExt, TryStreamExt, stream};
+use bigbrotr_core::{EventId, Kind, PubKey};
+use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 
-use crate::chain::{self, Clock, Item};
-
+use crate::chain::queue::{self, Items};
+use crate::chain::{self, Clock, Item, Rows};
+use crate::coverage::Closed;
+use crate::dedupe::fallback::Key;
+use crate::dedupe::known::{Loose, stored};
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
 use crate::writer::{
-    Ack, CensusEpoch, Epoch, Lanes, Refused, StateLogRow, Writer, lower, lower_to,
+    Ack, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, Refused, StateLogRow, Writer, lower, lower_to,
 };
 use crate::{Engine, Error, Store, clickhouse_client};
 
+pub mod ranking;
+mod server;
 #[cfg(test)]
 mod tests;
+
+pub use server::OwnClickHouse;
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them.
 const CLICKHOUSE_URL: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
@@ -68,16 +77,23 @@ pub struct TempDb {
     reader: tokio::sync::OnceCell<String>,
     reader_public: tokio::sync::OnceCell<String>,
     holds: Holds,
-    /// Whether PostgreSQL is the server that all tests share. The databases of a server of the test's own go with it,
-    /// maybe before the end of the pair, so that end does nothing there; nor does it remove leftovers of killed tests:
-    /// such a server does not show whether an old pair is at work, and its lock holds back no other test.
-    shared: bool,
+    shares: Shares,
 }
 
 /// The inserts of `ch` build no text index, as in an installation with search off (docs/spec/config.md#search): it costs
 /// more than the insert. A test of the search inserts with a client that asks for it, or as `clickhouse_as("collect")`.
 fn without_text_index(ch: clickhouse::Client) -> clickhouse::Client {
     ch.with_setting(ON_INSERT, "search_text")
+}
+
+/// The servers of a pair that all tests share. A database of a server of the test's own goes with it, maybe before the end
+/// of the pair, so that end does nothing there; nor does it then remove leftovers of killed tests: such a server does not
+/// show whether an old pair is at work, and its lock holds back no other test.
+#[derive(Clone, Copy, PartialEq)]
+enum Shares {
+    Both,
+    ClickHouse,
+    Postgres,
 }
 
 /// What a `TempDb` has beside its empty databases.
@@ -101,10 +117,20 @@ impl TempDb {
     /// A pair with every migration of this binary applied, whose PostgreSQL database is on the server of `pg_url`, an
     /// admin URL with no database: a server of the test's own, with limits that the shared one has not.
     pub async fn on_postgres(pg_url: &str) -> TempDb {
-        TempDb::unmigrated_on(pg_url.to_owned())
+        TempDb::unmigrated_on(clickhouse_admin(), pg_url.to_owned())
             .await
             .migrate()
             .await
+    }
+
+    /// A pair with every migration of this binary applied, whose ClickHouse database is on the server of `ch_url`, the
+    /// address of a server of the test's own (`OwnClickHouse`): what a statement does to it reaches no other test.
+    pub async fn on_clickhouse(ch_url: &str) -> TempDb {
+        let own = ch_url.replacen("://", "://bigbrotr:bigbrotr@", 1);
+        let own = ClickHouseUrl::parse(&own).expect("the address of a ClickHouse");
+        let mut db = TempDb::unmigrated_on(own, postgres_url()).await;
+        db.shares = Shares::Postgres;
+        db.migrate().await
     }
 
     /// Applies every migration, then gives the pair its users.
@@ -176,7 +202,7 @@ impl TempDb {
     /// which does not exist, so the server refuses each one at once with that name (code 81, UNKNOWN_DATABASE): a test
     /// that uses ClickHouse after all takes `new`.
     pub async fn postgres_only() -> TempDb {
-        let pg_url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned());
+        let pg_url = postgres_url();
         let pg_admin: tokio_postgres::Config = pg_url.parse().expect("BB_TEST_POSTGRES");
         let ch_admin = clickhouse_admin();
         let name = fresh_name();
@@ -198,20 +224,18 @@ impl TempDb {
             reader: tokio::sync::OnceCell::new(),
             reader_public: tokio::sync::OnceCell::new(),
             holds: Holds::PostgresOnly,
-            shared: true,
+            shares: Shares::Both,
         }
     }
 
     /// An empty pair, for the tests of `migrate` itself.
     pub async fn unmigrated() -> TempDb {
-        let pg_url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned());
-        let mut db = TempDb::unmigrated_on(pg_url).await;
-        db.shared = true;
+        let mut db = TempDb::unmigrated_on(clickhouse_admin(), postgres_url()).await;
+        db.shares = Shares::Both;
         db
     }
 
-    async fn unmigrated_on(pg_url: String) -> TempDb {
-        let ch_admin = clickhouse_admin();
+    async fn unmigrated_on(ch_admin: ClickHouseUrl, pg_url: String) -> TempDb {
         let pg_admin: tokio_postgres::Config = pg_url.parse().expect("BB_TEST_POSTGRES");
 
         let admin = clickhouse_client(&ch_admin);
@@ -251,7 +275,7 @@ impl TempDb {
             reader: tokio::sync::OnceCell::new(),
             reader_public: tokio::sync::OnceCell::new(),
             holds: Holds::Nothing,
-            shared: false,
+            shares: Shares::ClickHouse,
         }
     }
 
@@ -540,8 +564,8 @@ impl TempDb {
         user
     }
 
-    /// The writer of the live lane as the user `collect`, the user of the role that writes the record, with its own PostgreSQL
-    /// connection: with the store's connection, the 2 of a test.
+    /// The writer of the live lane as the user `collect`, the user of the role that writes the record, with its own
+    /// PostgreSQL connection: with the store's connection, the 2 of a test.
     pub async fn writer(&self) -> Writer {
         let pg = Connection::new(self.store.pg_config.clone(), None);
         let ch = without_text_index(self.clickhouse_as("collect"));
@@ -553,8 +577,13 @@ impl TempDb {
 
     /// The writers of the two lanes of collect, as `writer` gives that of the live lane: without the collect lock.
     pub async fn writers(&self) -> Lanes<Writer> {
+        self.writers_on(&self.store).await
+    }
+
+    /// `writers`, whose PostgreSQL connections are those of `store`: one of this pair, which can go through a proxy.
+    pub async fn writers_on(&self, store: &Store) -> Lanes<Writer> {
         let ch = without_text_index(self.clickhouse_as("collect"));
-        let pg = Lanes::each(|_| Connection::new(self.store.pg_config.clone(), None));
+        let pg = Lanes::each(|_| Connection::new(store.pg_config.clone(), None));
         match Writer::lanes(ch, pg).await {
             Ok(w) => w,
             Err(e) => panic!("writers of {}: {e}", self.name),
@@ -566,6 +595,44 @@ impl TempDb {
         if let Err(e) = lower(&self.store, id).await {
             panic!("{e}");
         }
+    }
+
+    /// The rule that the known read rests on (docs/spec/collect.md#loose-months): the read knows each body of the record, so
+    /// no copy of one is written again, and each sighting has its body. A test of what takes rows away, brings them back
+    /// or cuts an epoch calls it at its end.
+    pub async fn known_by_the_rule(&self) {
+        #[derive(clickhouse::Row, serde::Deserialize)]
+        struct Body {
+            kind: u16,
+            pubkey: [u8; 32],
+            created_at: u64,
+            id: [u8; 32],
+        }
+        let ch = self.clickhouse();
+        let bodies = ch
+            .query("SELECT DISTINCT kind, pubkey, created_at, id FROM events")
+            .fetch_all::<Body>()
+            .await
+            .expect("read the keys of the bodies");
+        let key = |b: Body| Key {
+            kind: Kind(b.kind),
+            pubkey: PubKey(b.pubkey),
+            created_at: b.created_at,
+            id: EventId(b.id),
+        };
+        let keys: Vec<Key> = bodies.into_iter().map(key).collect();
+        let loose = Loose::read(&self.store).await.expect("the loose months");
+        let known = stored(&self.store, &loose, Provenance::All, &keys)
+            .await
+            .expect("the known read");
+        let lacks: Vec<&Key> = keys.iter().filter(|k| !known.contains(&k.id)).collect();
+        assert!(lacks.is_empty(), "{loose:?} leaves out {lacks:?}");
+        let alone = ch
+            .query("SELECT uniqExact(id) FROM sightings WHERE id NOT IN (SELECT id FROM events)")
+            .fetch_one::<u64>()
+            .await
+            .expect("count the sightings with no body");
+        assert_eq!(alone, 0, "sightings with no body");
     }
 
     /// The stored events `ids` are lowered to `to` by the level copy of `prune --marked`, whatever their marks.
@@ -632,6 +699,11 @@ impl TempDb {
             .await
             .expect("DROP TRIGGER");
     }
+}
+
+/// The admin URL of the PostgreSQL of the tests.
+fn postgres_url() -> String {
+    std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned())
 }
 
 /// The admin URL of the ClickHouse of the tests, with no database.
@@ -717,15 +789,105 @@ impl Clock for Manual {
     }
 }
 
-/// The chain of the lane of `writer` with no lane beside it, and the clean-stop mark at its end as `chain::run` sets it:
-/// a test of what one lane does. `items` is a bounded channel, so a test sees when the chain takes no row.
+/// The chain of the lane of `writer` with no lane beside it, and the clean-stop mark at its end as `chain::run` sets
+/// it: a test of what one lane does. `items` is a bounded channel, so a test sees when the chain takes no row.
 pub async fn one_lane(
-    mut items: mpsc::Receiver<Item>,
+    items: mpsc::Receiver<Item>,
     writer: Writer,
     acks: watch::Sender<Option<Ack>>,
 ) -> Result<(), Error> {
+    one_lane_to(items, writer, acks, mpsc::unbounded_channel().0).await
+}
+
+/// `one_lane`, whose closed sessions go to `closed`.
+pub async fn one_lane_to(
+    mut items: mpsc::Receiver<Item>,
+    writer: Writer,
+    acks: watch::Sender<Option<Ack>>,
+    closed: mpsc::UnboundedSender<Vec<Closed>>,
+) -> Result<(), Error> {
     let items = stream::poll_fn(move |cx| items.poll_recv(cx));
-    chain::lane(items, writer, acks).await?.mark_clean().await
+    let writer = chain::lane(items, writer, acks, closed).await?;
+    writer.mark_clean().await
+}
+
+/// The wall clock of a chain of history whose epochs have the length of those of live: a test that waits for the rows
+/// of history does not wait 10 s for each epoch.
+pub struct Short;
+
+impl Clock for Short {
+    fn now_ms(&self) -> i64 {
+        chain::Wall.now_ms()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let less = Lane::Bulk.epoch() - Lane::Live.epoch();
+        chain::Wall.until(at_ms - i64::try_from(less.as_millis()).unwrap_or(0))
+    }
+}
+
+/// `writers`, of which that of history has the clock `Short`.
+pub fn short(mut writers: Lanes<Writer>) -> Lanes<Writer> {
+    writers.bulk = writers.bulk.with_inputs(chain::Inputs {
+        clock: Arc::new(Short),
+        ..chain::Inputs::default()
+    });
+    writers
+}
+
+/// Both chains of collect, running.
+pub struct Chains {
+    pub rows: Rows,
+    pub acks: Lanes<watch::Receiver<Option<Ack>>>,
+    /// The cold bytes of each writer.
+    pub cold: Lanes<watch::Receiver<ColdBytes>>,
+    /// The closed sessions of each acknowledged epoch of both lanes.
+    pub closed: mpsc::UnboundedReceiver<Vec<Closed>>,
+    pub run: JoinHandle<Result<(), Error>>,
+}
+
+/// Runs the chains of `writers`.
+pub fn chains(writers: Lanes<Writer>) -> Chains {
+    let (rows, items) = chain::queues(&writers);
+    let acks = Lanes::each(|_| watch::Sender::new(None));
+    let (to, closed) = mpsc::unbounded_channel();
+    Chains {
+        rows,
+        cold: Lanes::each(|lane| writers.of(lane).cold()),
+        acks: Lanes::each(|lane| acks.of(lane).subscribe()),
+        closed,
+        run: tokio::spawn(chain::run(items, writers, acks, to)),
+    }
+}
+
+/// What a producer sends to the chains of both lanes, with no chain and no engine, in the order of its sends.
+pub struct Sent(Items);
+
+/// The producer's end of the chains, and what it sends.
+pub fn rows() -> (Rows, Sent) {
+    let (rows, items) = queue::one_queue();
+    (rows, Sent(items))
+}
+
+impl Sent {
+    /// The next item; `None` once every clone of the producer's end is gone. A W is one item: both lanes get it.
+    pub async fn recv(&mut self) -> Option<Item> {
+        let item = self.0.next().await?;
+        match item {
+            Item::Watermark(_) => self.0.next().await,
+            _ => Some(item),
+        }
+    }
+
+    /// The number of rows sent that wait here.
+    pub fn queued(&self) -> watch::Receiver<usize> {
+        self.0.queued()
+    }
+
+    /// The next item that was sent, or `None`.
+    pub fn try_recv(&mut self) -> Option<Item> {
+        self.recv().now_or_never().flatten()
+    }
 }
 
 /// An open epoch with this number, as the chain of a lane makes it.
@@ -733,8 +895,8 @@ pub fn epoch(number: u64) -> Epoch {
     Epoch::new(number, Provenance::All)
 }
 
-/// Seals `epoch` at `at_ms` with the watermark `w_ms`, as the chain of a lane does when the epoch is due: the `ins` of its
-/// rows is the UTC day of `at_ms`, and `w_ms` is the `w` of its `batch` row.
+/// Seals `epoch` at `at_ms` with the watermark `w_ms`, as the chain of a lane does when the epoch is due: the `ins` of
+/// its rows is the UTC day of `at_ms`, and `w_ms` is the `w` of its `batch` row.
 pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
     epoch.seal(at_ms, w_ms);
 }
@@ -773,11 +935,9 @@ fn rename(text: &str, from: &str, to: &str) -> String {
 
 impl Drop for TempDb {
     fn drop(&mut self) {
-        let (name, ch, pg) = (
-            self.name.clone(),
-            self.ch_admin.clone(),
-            self.shared.then(|| self.pg_admin.clone()),
-        );
+        let name = self.name.clone();
+        let ch = (self.shares != Shares::Postgres).then(|| self.ch_admin.clone());
+        let pg = (self.shares != Shares::ClickHouse).then(|| self.pg_admin.clone());
         // Drop cannot await, and the runtime of a test is often single-threaded: the pair is removed on a thread with a
         // runtime of its own. A failure only leaves the pair for a later test, which removes it after 30 min.
         let removal = Removal {
@@ -787,7 +947,7 @@ impl Drop for TempDb {
                     .enable_all()
                     .build()
                     .map_err(|e| e.to_string())?;
-                rt.block_on(remove(&name, &ch, pg.as_ref()))
+                rt.block_on(remove(&name, ch.as_ref(), pg.as_ref()))
             })),
         };
         // Never wait on a thread of the runtime: PostgreSQL runs DROP DATABASE only once every backend of the server
@@ -821,17 +981,17 @@ impl Drop for Removal {
     }
 }
 
-/// Removes everything whose name starts with `name`, the name of a pair, in both engines. Then, on the connections and
-/// with the names that this took, it removes leftovers of killed tests. Without `pg`, the shared PostgreSQL server, it
-/// removes only what ClickHouse holds of the pair.
+/// Removes everything whose name starts with `name`, the name of a pair, from the shared servers `ch` and `pg`. Then, with
+/// both, on the connections and with the names that this took, it removes leftovers of killed tests.
 async fn remove(
     name: &str,
-    ch: &ClickHouseUrl,
+    ch: Option<&ClickHouseUrl>,
     pg: Option<&tokio_postgres::Config>,
 ) -> Result<(), String> {
-    let ch = clickhouse_client(ch);
+    let ch = ch.map(clickhouse_client);
     let own = |n: &str| n.starts_with(name);
     let Some(pg) = pg else {
+        let ch = ch.ok_or("a pair with no shared server")?;
         let there = Names::of_clickhouse(&ch).await?;
         return there.of(own, own).remove_clickhouse(&ch, Whose::Own).await;
     };
@@ -841,6 +1001,13 @@ async fn remove(
         .map_err(|e| e.to_string())?;
     let connection = tokio::spawn(connection);
     let removed = async {
+        let Some(ch) = ch else {
+            let sql = format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
+            return pg
+                .batch_execute(&sql)
+                .await
+                .map_err(|e| format!("{sql}: {e}"));
+        };
         let there = Names::read(&ch, &pg).await?;
         there.of(own, own).remove(&ch, &pg, Whose::Own).await?;
         if let Err(e) = leftovers(&there, &ch, &pg, unix_s()).await {

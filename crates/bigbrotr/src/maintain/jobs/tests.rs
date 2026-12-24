@@ -1800,9 +1800,9 @@ async fn ranking_alone(db: &TempDb, now: i64) -> Maintain<'_> {
     m
 }
 
-/// Makes the two tables that a run of the ranking reads whole up to the last insert day that is closed at `now`.
+/// Makes the tables that a run of the ranking reads whole up to the last insert day that is closed at `now`.
 async fn graph_tables(with: &With, now: i64) {
-    let reads = ["list_span", "author_counts"];
+    let reads = ["list_span", "author_kind", "author_counts"];
     let made = rebuild::run(
         with.job(&with.store),
         &reads,
@@ -2872,7 +2872,7 @@ async fn text_index_follows_the_key() {
 
     with_key(&mut m, None).await;
     let (_, now) = until_idle(&mut m, now).await;
-    // An import beside collect waits for a tick of it.
+    // An import beside collect waits for the go-ahead of its last tick.
     with_go_ahead(&db, async {
         events(&db, JANUARY, 20).await;
         events(&db, u64::try_from(JUNE / 1000).unwrap(), 20).await;

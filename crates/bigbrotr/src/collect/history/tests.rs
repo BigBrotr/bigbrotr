@@ -27,11 +27,11 @@ use bigbrotr_replay::tap::{Play, Tap, Up, lower_limit};
 use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
 use bigbrotr_store::chain::{self, Item};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
-use bigbrotr_store::dedupe::{self, Seen};
 use bigbrotr_store::governor::{self, Governor};
-use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Ack, ColdBytes, Hot, SessionMethod, SessionRow};
+use bigbrotr_store::testkit::{self, Chains, TempDb};
+use bigbrotr_store::writer::{Ack, ColdBytes, Hot, Lanes, SessionMethod, SessionRow};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::registry::Registry;
@@ -41,13 +41,14 @@ use tracing::instrument::WithSubscriber;
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::super::StoreIds;
-use super::super::admit::{self, Admission, Hub};
-use super::super::flow::{self, Acting, Actors, Shares, Steer};
+use super::super::admit::{self, Admission, Hub, Inbox, one_sink};
+use super::super::flow::{self, Acting, Actors, Shares, Steer, changed};
 use super::super::memory::{Account, Lists};
 use super::super::metrics;
 use super::super::relays::Sockets;
 use super::super::rows::Rows;
 use super::*;
+use crate::config;
 use crate::metrics::SpotLabel;
 
 /// The UTC months of the test, from the calendar: 2023-10-01, 2023-11-01, 2023-12-01 at 00:00.
@@ -245,8 +246,8 @@ struct Wiring {
     credit: u64,
     /// The kind policy of the actors and the runner.
     policy: KindPolicy,
-    /// What the dedupe map may hold.
-    room: Room,
+    /// What the lists of the sessions may hold (`config::Collect::lists`).
+    room: u64,
     /// The live budget and the history pool.
     sockets: Sockets,
     /// The runner starts every actor, as in the role; else the actors run before its first step, so the plan has them
@@ -279,17 +280,20 @@ fn acting(
     sink: mpsc::Sender<Report>,
 ) -> Acting {
     match stored {
-        Some(stored) => Acting::with_live(actor::spawn(relay, url, stored, shared, pool, sink)),
+        Some(stored) => Acting::with_live(actor::spawn(
+            relay,
+            url,
+            stored,
+            shared,
+            pool,
+            one_sink(sink),
+        )),
         None => Acting::without_live(actor::spawn_probe(relay, url, shared, pool, sink)),
     }
 }
 
-/// Room for every window that a test does not bound.
-const ROOM: Room = Room {
-    arrival: 1 << 30,
-    windows: 1 << 30,
-    sessions: 1 << 30,
-};
+/// Room for every list that a test does not bound.
+const ROOM: u64 = 1 << 30;
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -494,6 +498,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         | Report::Checkpoint { session, .. }
         | Report::Checked { session, .. }
         | Report::Samples { session, .. } => sessions.get(session).copied(),
+        Report::Mark { .. } => None,
     }
 }
 
@@ -502,9 +507,10 @@ type SeenMonths = Arc<Mutex<Vec<BTreeSet<u32>>>>;
 
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
+    /// The dedupe map of the stage.
     map: admit::SharedMap,
     account: Account,
-    acks: watch::Receiver<Option<Ack>>,
+    acks: Lanes<watch::Receiver<Option<Ack>>>,
     /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`).
     keys: watch::Receiver<bigbrotr_store::writer::WantedKeys>,
     /// The hot months that the runner gives the chain: the months of its open windows.
@@ -518,11 +524,11 @@ struct Role {
     spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
-    /// While true, nobody reads the channel of the stage to the chain: it fills, and the stage waits in the middle of
-    /// a report.
+    /// While true, nobody reads the rows that the stage sends to the chains: they pile up, and the stage takes no
+    /// report of history.
     hold_items: watch::Sender<bool>,
-    /// That channel.
-    items: mpsc::WeakSender<Item>,
+    /// The rows that wait there.
+    queued: watch::Receiver<usize>,
     /// The `wanted` keys to delete that the stage sent toward the chain, those that `hold_chain` holds too.
     deletes: Arc<std::sync::atomic::AtomicUsize>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
@@ -544,7 +550,7 @@ struct Role {
     table: Table,
     asks: Asks,
     shares: flow::Shares,
-    cold: watch::Receiver<bigbrotr_store::writer::ColdBytes>,
+    cold: Lanes<watch::Receiver<ColdBytes>>,
     /// The permit pool of the actors.
     pool: Pool,
     /// The history credit of the pool: at 0 the plan starts no session.
@@ -572,10 +578,12 @@ impl Role {
         since: u64,
         wiring: Wiring,
     ) -> Role {
-        let mut writer = db.writer().await;
-        super::super::repair(db.store(), &mut writer).await.unwrap();
+        let mut writers = testkit::short(db.writers().await);
+        super::super::repair(db.store(), &mut writers.live)
+            .await
+            .unwrap();
         let listed: Vec<RelayId> = relays.iter().map(|(id, _)| *id).collect();
-        writer.live_gaps(&listed).await.unwrap();
+        writers.live.live_gaps(&listed).await.unwrap();
         let flagged: BTreeSet<RelayId> = db
             .store()
             .probes(&listed)
@@ -586,20 +594,29 @@ impl Role {
             .map(|p| p.relay)
             .collect();
         if let Some(keys) = wiring.wanted_limit {
-            writer = writer.with_wanted_limit(keys).with_inputs(chain::Inputs {
-                clock: Arc::new(OneStatement::default()),
-                ..chain::Inputs::default()
-            });
+            writers.bulk = writers
+                .bulk
+                .with_wanted_limit(keys)
+                .with_inputs(chain::Inputs {
+                    clock: Arc::new(OneStatement::default()),
+                    ..chain::Inputs::default()
+                });
         }
-        let keys = writer.wanted_keys();
+        let keys = writers.bulk.wanted_keys();
         let waiting = keys.clone();
         let pg = wiring.runner_pg.unwrap_or_else(|| db.postgres_url());
         let store = Arc::new(db.store_on("collect", &pg).await);
-        let (items, mut items_rx) = mpsc::channel::<Item>(512);
-        let (to_chain, chain_rx) = mpsc::channel::<Item>(512);
+        let (items, mut items_rx) = testkit::rows();
+        let queued = items_rx.queued();
+        let Chains {
+            rows: to_chain,
+            acks,
+            cold,
+            closed,
+            run: chain,
+        } = testkit::chains(writers);
         let (hold_chain, mut held) = watch::channel(false);
         let (hold_items, mut unread) = watch::channel(false);
-        let to_stage = items.downgrade();
         // The items wait here while the test holds the chain: the stage never waits on them.
         let deletes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let sent = Arc::clone(&deletes);
@@ -609,7 +626,7 @@ impl Role {
             loop {
                 if !*held.borrow() {
                     while let Some(i) = queue.pop_front() {
-                        if to_chain.send(i).await.is_err() {
+                        if to_chain.send(i).is_err() {
                             return;
                         }
                     }
@@ -620,8 +637,8 @@ impl Role {
                 tokio::select! {
                     i = items_rx.recv(), if open && !*unread.borrow() => match i {
                         Some(i) => {
-                            if let Item::Cursor(c) = &i {
-                                sent.fetch_add(c.wanted.len(), Ordering::SeqCst);
+                            if let Item::Arrived(_, ids) = &i {
+                                sent.fetch_add(ids.len(), Ordering::SeqCst);
                             }
                             queue.push_back(i);
                         }
@@ -632,17 +649,8 @@ impl Role {
                 }
             }
         });
-        let (acks_tx, acks) = watch::channel(None);
-        let cold = writer.cold();
-        let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
-        // The live range of the plan clock. The stage moves the one of the map by its own clock, the wall, so a window
-        // that nobody closes takes its place.
-        let live = (START_S - 48 * 3_600, START_S + 48 * 3_600);
-        dedupe::open_window(&store, &map, live, &[], true, u64::MAX)
-            .await
-            .unwrap();
         let (hub, toward, checks) = Hub::new();
         let account = Account::new(wiring.room);
         let hub = hub.with_account(account.clone());
@@ -654,8 +662,10 @@ impl Role {
             governor::Neg::MayStart
         });
         let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
+        let (read, listed) = admit::reads_at_start(&store).await;
         let admission = Admission {
-            read: admit::read_of(Arc::clone(&store)),
+            read,
+            listed,
             want,
             announcers,
             bounds: admit::Bounds {
@@ -683,8 +693,7 @@ impl Role {
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
-            stage_rx,
-            stage_tx.clone(),
+            Inbox::one(stage_rx, stage_tx.clone()),
             items,
             acks.clone(),
             admission,
@@ -887,7 +896,7 @@ impl Role {
                         stored,
                         shared.clone(),
                         pool.clone(),
-                        sink.clone(),
+                        one_sink(sink.clone()),
                     );
                     (*id, Acting::with_live(a))
                 })
@@ -980,7 +989,6 @@ impl Role {
                 bigbrotr_store::transfer::Received::default(),
                 watch::channel(governor::ChainTimes::default()).1,
                 watch::channel(None).1,
-                watch::channel(governor::EPOCH_MIN).0,
                 watch::channel(serde_json::Value::Null).1,
                 bigbrotr_store::metrics::StoreMetrics::default(),
             )
@@ -1001,7 +1009,7 @@ impl Role {
                     {
                         let step = steps.load(Ordering::SeqCst);
                         tapped.lock().unwrap().neg.push((state.neg, step));
-                        steer.credit(&ColdBytes::default(), Some(state.neg));
+                        steer.credit(false, Some(state.neg));
                     }
                 }
             }));
@@ -1034,6 +1042,7 @@ impl Role {
                 tally: tally.clone(),
                 neg,
                 keys,
+                closed,
             },
             Setup {
                 listed: (!wiring.discovered)
@@ -1053,7 +1062,6 @@ impl Role {
                 visit: wiring.visit,
                 slow: wiring.slow,
                 clock: plan_clock,
-                room: wiring.room,
                 wanted: wiring.wanted,
             },
         );
@@ -1076,7 +1084,7 @@ impl Role {
             spot_checks,
             hold_chain,
             hold_items,
-            items: to_stage,
+            queued,
             deletes,
             hold_neg_end,
             hold_finals,
@@ -1172,7 +1180,7 @@ impl Role {
     /// `step`, then the next epoch: time for the work that the step gave out.
     async fn step_and_epoch(&mut self) {
         self.step().await;
-        let acks = self.acks.clone();
+        let acks = self.acks.bulk.clone();
         let w = acks.borrow().map(|a| a.w_ms);
         self.until("an epoch", || async { acks.borrow().map(|a| a.w_ms) > w })
             .await;
@@ -1207,11 +1215,16 @@ impl Role {
     {
         let waited = tokio::time::timeout(DEADLINE, async {
             while !probe().await {
-                let _ = tokio::time::timeout(Duration::from_millis(200), self.acks.changed()).await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(200), changed(&mut self.acks)).await;
             }
         })
         .await;
-        assert!(waited.is_ok(), "not reached: {what}");
+        if waited.is_err() {
+            let log = &self.tapped.lock().unwrap().log;
+            let last = &log[log.len().saturating_sub(20)..];
+            panic!("not reached: {what}; the last lines of the runner, with their step: {last:#?}");
+        }
     }
 
     /// The stop of a crash: every task of the role ends where it is, with no final row and no last epoch; the actors
@@ -1308,33 +1321,6 @@ fn holds(windows: &[(u64, u64)], from: u64, to: u64) -> bool {
     true
 }
 
-/// The history cursor of each relay, and the `t_from` of the written windows of its closed sessions, read in that
-/// order: a cursor committed before the read of the sessions has its session in that read.
-async fn cursors_proved(db: &TempDb) -> Vec<(u32, i64, bool)> {
-    let cursors: Vec<(i32, i64)> = db
-        .postgres()
-        .query(
-            "SELECT relay, pos FROM cursor WHERE stream = 'history' AND pos IS NOT NULL",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
-    let windows = written(db).await;
-    cursors
-        .into_iter()
-        .map(|(relay, pos)| {
-            let relay = u32::try_from(relay).unwrap();
-            let proved = windows
-                .get(&relay)
-                .is_some_and(|ws| ws.iter().any(|(f, _)| i64::try_from(*f).unwrap() == pos));
-            (relay, pos, proved)
-        })
-        .collect()
-}
-
 fn hex_ids(events: &[Event]) -> BTreeSet<String> {
     events.iter().map(|e| hex::encode(e.id.0)).collect()
 }
@@ -1350,16 +1336,15 @@ async fn sighted(db: &TempDb, relay: RelayId) -> BTreeSet<String> {
         .collect()
 }
 
-// scheduler::history_covers_replay. Property: the role's history covers every id of every relay, by its class, and
-// proves each cursor before it moves. 3 paged and 2 NIP-77 replay relays hold the same 60 events in 2023-10 and
-// 2023-11; `since` is 2023-10-01 and the plan's clock starts at 2023-12-05. Each relay is probed (its class from the
-// replay, never from the test), then walked or reconciled month by month; the NIP-77 relays fetch their wanted
-// bodies. The chain is held from the 2nd plan step to the 5th: no epoch is acknowledged while sessions end, so the
-// plan reads their written windows from RAM, and no window is asked twice. Oracles, with SQL of this test: the
-// written windows of `sessions FINAL` of each relay hold [2023-10-01, 2023-12-01) and every replay id, each relay has
-// a sighting of each id (on a NIP-77 relay a `neg` one when a walk stored the body first, after the samples of its
-// session pass), the written windows of the history of a relay never overlap, each history cursor read at an ack is the
-// `t_from` of a closed session of its relay; and the request log of each paged relay holds no walk twice.
+// scheduler::history_covers_replay. Property: the role's history covers every id of every relay, by its class. 3 paged
+// and 2 NIP-77 replay relays hold the same 60 events in 2023-10 and 2023-11; `since` is 2023-10-01 and the plan's clock
+// starts at 2023-12-05. Each relay is probed (its class from the replay, never from the test), then walked or
+// reconciled month by month; the NIP-77 relays fetch their wanted bodies. The chain is held from the 2nd plan step to
+// the 5th: no epoch is acknowledged while sessions end, so the plan reads their written windows from RAM, and no window
+// is asked twice. Oracles, with SQL of this test: the written windows of `sessions FINAL` of each relay hold
+// [2023-10-01, 2023-12-01) and every replay id, each relay has a sighting of each id (on a NIP-77 relay a `neg` one
+// when a walk stored the body first, after the samples of its session pass), the written windows of the history of a
+// relay never overlap; and the request log of each paged relay holds no walk twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_covers_replay() {
     let db = TempDb::new().await;
@@ -1408,32 +1393,11 @@ async fn history_covers_replay() {
         {
             role.hold_chain.send_replace(false);
         }
-        for (relay, pos, proved) in cursors_proved(&db).await {
-            assert!(
-                proved,
-                "relay {relay}: cursor {pos} with no closed session that starts there"
-            );
-        }
         if done(&written(&db).await) && !*role.hold_chain.borrow() {
             break;
         }
-        let _ = tokio::time::timeout(Duration::from_millis(200), role.acks.changed()).await;
+        let _ = tokio::time::timeout(Duration::from_millis(200), changed(&mut role.acks)).await;
     }
-    // The last moves commit with the epoch of their final rows: each cursor reaches 2023-10-01, proved at each read.
-    role.until("every history cursor at 2023-10-01", || async {
-        let read = cursors_proved(&db).await;
-        for (relay, pos, proved) in &read {
-            assert!(
-                proved,
-                "relay {relay}: cursor {pos} with no closed session that starts there"
-            );
-        }
-        read.len() == relays.len()
-            && read
-                .iter()
-                .all(|(_, pos, _)| *pos == i64::try_from(OCT_1).unwrap())
-    })
-    .await;
     role.until(
         "a sighting of each id on each relay, and each body",
         || async {

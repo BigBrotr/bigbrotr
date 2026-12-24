@@ -1,6 +1,6 @@
 #!/bin/sh
 # v1.0 exit, row 4 of docs/EXIT.md#v1.0: the estimate check. In the 7-day run of row 2 (v1.0-run7d.sh, run folder
-# /work/staging/run7d) on the staging stack (project bigbrotr-staging), the bytes per event of each kind group whose
+# /data/staging/run7d) on the staging stack (project bigbrotr-staging), the bytes per event of each kind group whose
 # share of the events is over 1%, and the bytes per event in total, measured by the definition of
 # docs/spec/data.md#kind-group-ids, are each inside the range that `init` prints, or within +-30% of its middle (start
 # value; docs/spec/deploy.md#sizing). The low end is `estimate.bytes_per_event_low` of `init --yes --json`, the high end
@@ -33,7 +33,7 @@ ACC_NAME=v1.0-estimate
 . tests/acceptance/lib.sh
 need docker "docker compose" jq gh git python3
 P=bigbrotr-staging
-RUN_LOG=/work/staging/run7d
+RUN_LOG=/data/staging/run7d
 
 test -s "$RUN_LOG/RUN_START" || acc_fail "no $RUN_LOG/RUN_START: the 7-day run of row 2 (v1.0-run7d.sh) has not run"
 start=$(cat "$RUN_LOG/RUN_START")
@@ -49,7 +49,7 @@ dir=$(mktemp -d)
 scratch="acc-estimate-$$"
 cleanup() { docker rm -f -v "$scratch" > /dev/null 2>&1 || true; rm -rf "$dir"; }
 trap cleanup EXIT
-docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/work" -w /work "$image" init --yes --json \
+docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/run/bigbrotr" -w /run/bigbrotr "$image" init --yes --json \
   > "$dir/init.json" 2> "$dir/init.err" || { tail -n 5 "$dir/init.err" >&2; acc_fail "init --yes --json failed"; }
 jq -e '.format == "bigbrotr.init/1" and ([.estimate.bytes_per_event | (.encrypted, .app, .social, .other, .total)
   | type == "number"] | all)

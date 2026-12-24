@@ -27,6 +27,8 @@ You run a relay, and BigBrotr is in its log: [For relay operators](https://bigbr
 - [Questions and views](sql-questions.md): which `bb.*` view answers which question, and how fast.
 - [SQL recipes](sql-recipes.md): questions answered with the `bb.*` views, each one run in a test.
 - [Reference analyses](reference-analyses.md): eight queries that give the same rows on a record and on its export.
+- [Bring your own data](bring-your-own-data.md): import events that another program collected, with the relays that gave
+  them; the DuckDB lines run in a test.
 - [Ask with an AI agent (MCP)](mcp.md): the ClickHouse MCP server, connected as the read-only user.
 
 ## Look something up

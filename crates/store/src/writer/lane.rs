@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bigbrotr_core::EventId;
+use bigbrotr_core::permit::PoolKind;
 use tokio::sync::watch;
 
 use super::{EPOCH_BYTES, EPOCH_ROWS, Stream};
@@ -45,8 +46,8 @@ impl Lane {
         }
     }
 
-    /// The cold parts of an epoch: 2 a second in each lane (start value), so a longer epoch does not keep the old months
-    /// waiting (docs/spec/flow.md#epoch, "Hot and cold months").
+    /// The cold parts of an epoch: 2 a second in each lane (start value), so a longer epoch does not keep the old
+    /// months waiting (docs/spec/flow.md#epoch, "Hot and cold months").
     pub(super) const fn cold_parts(self) -> usize {
         match self {
             Lane::Live => 4,
@@ -69,6 +70,14 @@ impl Lane {
         (self.part(EPOCH_BYTES), rows)
     }
 
+    /// The lane of a copy whose bytes are in a permit of `pool`.
+    pub fn of_pool(pool: PoolKind) -> Lane {
+        match pool {
+            PoolKind::Live => Lane::Live,
+            PoolKind::History | PoolKind::Message => Lane::Bulk,
+        }
+    }
+
     pub(super) fn other(self) -> Lane {
         match self {
             Lane::Live => Lane::Bulk,
@@ -89,6 +98,18 @@ impl<T> Lanes<T> {
         Lanes {
             live: of(Lane::Live),
             bulk: of(Lane::Bulk),
+        }
+    }
+
+    /// Both, the live lane first.
+    pub fn both(&self) -> [&T; 2] {
+        [&self.live, &self.bulk]
+    }
+
+    pub fn of_mut(&mut self, lane: Lane) -> &mut T {
+        match lane {
+            Lane::Live => &mut self.live,
+            Lane::Bulk => &mut self.bulk,
         }
     }
 

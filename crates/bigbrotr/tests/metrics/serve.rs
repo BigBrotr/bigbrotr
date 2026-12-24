@@ -475,11 +475,11 @@ fn handles_reach_the_role() {
         dedupe_hit_ratio.set(0.375);
         let AdmitMetrics {
             admitted: _, // `count` below is its one writer
-            fallback_queue,
+            known_queue,
             unserved_ids,
         } = admission.clone();
         admission.count("bad_sig", 35);
-        fallback_queue.set(36);
+        known_queue.set(36);
         unserved_ids.inc_by(37);
         let CensusMetrics {
             relays,
@@ -551,7 +551,7 @@ fn handles_reach_the_role() {
             ("bb_collect_relays_without_live", 32.0),
             ("bb_collect_dedupe_hit_ratio", 0.375),
             ("bb_collect_admitted_total{result=\"bad_sig\"}", 35.0),
-            ("bb_collect_fallback_queue", 36.0),
+            ("bb_collect_known_queue", 36.0),
             ("bb_collect_unserved_ids_total", 37.0),
             ("bb_census_relays{state=\"active\",health=\"down\"}", 33.0),
             ("bb_census_last_round_timestamp_seconds", 34.0),
@@ -564,6 +564,7 @@ fn handles_reach_the_role() {
             ("bb_verdict{state=\"fail\"}", 1.0),
             ("bb_verdict{state=\"ok\"}", 0.0),
             ("bb_verdict{state=\"warn\"}", 0.0),
+            ("bb_verdict{state=\"starting\"}", 0.0),
             ("bb_verdict{state=\"unknown\"}", 0.0),
             (
                 "bb_jobs_backup_last_success_timestamp_seconds",

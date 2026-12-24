@@ -95,8 +95,7 @@ pub struct History {
     /// The oldest and the newest month `YYYY-MM` with an open window; null when no window is open.
     pub open_from: Option<String>,
     pub open_to: Option<String>,
-    /// The memory of history is full: no session of history runs until its windows are closed and the memory of collect
-    /// is below 3/4 of its limit.
+    /// The memory of collect is short: no session of history starts until it is below 3/4 of its limit.
     #[serde(default)]
     pub memory_hold: bool,
 }
@@ -192,18 +191,13 @@ pub struct Admission {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
 pub struct Dedupe {
-    /// Ids in the fallback queue, of `DEDUPE_FALLBACK`.
-    pub fallback: u32,
+    /// Copies that wait for the known read, of `DEDUPE_WAITING`.
+    pub waiting: u32,
     /// The age of the oldest id that waits, in milliseconds.
     pub oldest_ms: u64,
     /// The ids that the map holds; null, or no key, before the first read of the map.
     #[serde(default)]
     pub entries: Option<u64>,
-    // docs/spec/collect.md#proven-ranges.
-    /// The share of the new events since collect started that lay in no proven range of the map; null, or no key,
-    /// before the first new event.
-    #[serde(default)]
-    pub unproven_share: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -216,6 +210,8 @@ pub struct Writer {
     pub oldest_ms: u64,
     /// The total of the cold buffers, bytes.
     pub cold_bytes: u64,
+    /// Those of history are at their quota: it gets no new permit.
+    pub cold_holds: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -276,10 +272,6 @@ impl Collect {
                 "stages.admission.verify_busy_share",
                 stages.admission.verify_busy_share.as_mut(),
             ),
-            (
-                "stages.dedupe.unproven_share",
-                stages.dedupe.unproven_share.as_mut(),
-            ),
         ];
         for (key, v) in shares {
             let Some(v) = v.filter(|v| !(0.0..=1.0).contains(*v)) else {
@@ -323,8 +315,8 @@ impl Collect {
     }
 }
 
-/// The fallback queue of the dedupe map holds at most this many ids (docs/spec/flow.md#path).
-pub const DEDUPE_FALLBACK: u64 = 50_000;
+/// At most this many ids wait for the known read (docs/spec/flow.md#path).
+pub const DEDUPE_WAITING: u64 = 50_000;
 /// The governor's thresholds of docs/spec/flow.md#governor: P halves above 300 and stops above 600, M halves above
 /// 0.9, L above 0.5; calm below 150 parts, 0.7 of merges and 0.25 of the epoch.
 pub const PARTS_HOT: f64 = 300.0;
@@ -387,9 +379,9 @@ pub struct Inputs {
     pub delayed: Option<u64>,
     /// L.
     pub chain: Option<f64>,
-    pub cold_bytes: u64,
-    pub cold_quota: u64,
-    pub fallback: u64,
+    /// The cold quota holds history (docs/spec/flow.md#cold-quota).
+    pub cold_holds: bool,
+    pub waiting: u64,
     /// `None` when it was not measured: then the verify pool is not at its limit.
     pub verify_busy: Option<f64>,
     pub wanted: u64,
@@ -433,18 +425,13 @@ impl Inputs {
         above(self.chain, CHAIN_HOT)
     }
 
-    /// The total cold quota holds history (docs/spec/flow.md#cold-quota).
-    pub fn cold_full(&self) -> bool {
-        self.cold_quota > 0 && self.cold_bytes >= self.cold_quota
-    }
-
     /// Step 2: the stage at its limit furthest down the path.
     fn at_limit(&self) -> Option<Stage> {
         let checks = [
             (Stage::Engine, self.engine_hot()),
             (Stage::Chain, self.chain_hot()),
-            (Stage::Writer, self.cold_full()),
-            (Stage::Dedupe, ninety(self.fallback, DEDUPE_FALLBACK)),
+            (Stage::Writer, self.cold_holds),
+            (Stage::Dedupe, ninety(self.waiting, DEDUPE_WAITING)),
             (
                 Stage::Admission,
                 self.verify_busy.is_some_and(|busy| busy >= 0.9),
@@ -499,9 +486,8 @@ mod tests {
             merges: Some(0.31),
             delayed: Some(0),
             chain: Some(0.16),
-            cold_bytes: 41 * MB,
-            cold_quota: 512 * MB,
-            fallback: 1_204,
+            cold_holds: false,
+            waiting: 1_204,
             verify_busy: Some(0.2),
             wanted: 12_408,
             wanted_max: 1_142_086,
@@ -595,25 +581,25 @@ mod tests {
             (
                 "cold total at its quota",
                 Inputs {
-                    cold_bytes: 512 * MB,
+                    cold_holds: true,
                     ..calm()
                 },
                 Stage::Writer,
                 false,
             ),
             (
-                "fallback at 45,000 ids",
+                "45,000 ids that wait for the known read",
                 Inputs {
-                    fallback: 45_000,
+                    waiting: 45_000,
                     ..calm()
                 },
                 Stage::Dedupe,
                 false,
             ),
             (
-                "fallback at 44,999 ids",
+                "44,999 ids that wait for the known read",
                 Inputs {
-                    fallback: 44_999,
+                    waiting: 44_999,
                     ..calm()
                 },
                 Stage::Sockets,
@@ -766,8 +752,7 @@ mod tests {
                 share(),
             ),
             (
-                big(),
-                big(),
+                any::<bool>(),
                 0..100_000u64,
                 share(),
                 (big(), 0..=5_000_000u64),
@@ -788,12 +773,11 @@ mod tests {
                 merges: b.1,
                 delayed: b.2,
                 chain: b.3,
-                cold_bytes: c.0,
-                cold_quota: c.1,
-                fallback: c.2,
-                verify_busy: c.3,
-                wanted: c.4.0,
-                wanted_max: c.4.1,
+                cold_holds: c.0,
+                waiting: c.1,
+                verify_busy: c.2,
+                wanted: c.3.0,
+                wanted_max: c.3.1,
                 live_bytes: d.0,
                 live_pool: d.1,
                 history_bytes: d.2,

@@ -75,6 +75,7 @@ pub fn verdict(state: VerdictState) -> Html {
         VerdictState::Ok => lens(Lens::Ok, "ok"),
         VerdictState::Warn => lens(Lens::Part, "warn"),
         VerdictState::Fail => lens(Lens::Down, "fail"),
+        VerdictState::Starting => lens(Lens::Unknown, "starting"),
         VerdictState::Unknown => lens(Lens::Unknown, "unknown"),
     }
 }

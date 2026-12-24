@@ -183,16 +183,6 @@ impl Ladder {
         }
     }
 
-    /// Whether a failed window of `relay` lies between `covered` and `top`, the top of its range: the cursor stays above
-    /// that window, as history asks nothing between the cursor and the clock (docs/spec/collect.md#recovery-windows).
-    pub(crate) fn failed_above(&self, relay: RelayId, covered: Window, top: u64) -> bool {
-        self.failed.get(&relay).is_some_and(|failed| {
-            failed
-                .iter()
-                .any(|f| covered.t_to <= f.window.t_from && f.window.t_from < top)
-        })
-    }
-
     /// Whether a wait of `relay` runs at `now_ms`: then the role leaves it out of the plan's relays. A wait that
     /// ends at `now_ms` runs no more.
     pub(crate) fn waits(&self, relay: RelayId, now_ms: u64) -> bool {
@@ -228,6 +218,7 @@ mod tests {
     use bigbrotr_core::retry;
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{Class, RelayId, Window};
+    use bigbrotr_store::coverage::Refused;
     use proptest::prelude::*;
 
     use super::{End, Ladder, Of};
@@ -357,16 +348,23 @@ mod tests {
         u64::try_from(d.as_millis()).unwrap()
     }
 
+    /// The failed windows of `relay`.
+    fn failed_of(ladder: &Ladder, relay: RelayId) -> Vec<Window> {
+        let failed = ladder.failed.get(&relay).into_iter().flatten();
+        failed.map(|f| f.window).collect()
+    }
+
     /// A paged relay whose history range is the one month `[from, to)`.
     fn month_relay(id: u32, served: u64, from: u64, to: u64) -> Relay {
         Relay {
             id: RelayId(id),
             class: Class::Paged,
-            cursor: Some(to),
+            top: Some(to),
             served,
             room: true,
             depth_limit: Some(from),
             covered: Vec::new(),
+            revisited: None,
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),
@@ -437,9 +435,6 @@ mod tests {
                 credit: 1 << 30,
                 ways: Ways::free(slots),
                 nip77: true,
-                memory: u64::MAX,
-                floor: 0,
-                density: Vec::new(),
             };
             if let Some(l) = ladder.as_deref_mut() {
                 for r in &mut planned {
@@ -474,11 +469,6 @@ mod tests {
                         end.of = Of::History(r.class, window);
                         if end.covered {
                             r.covered.push(window);
-                            let top = plan::top(r.cursor, None, clock);
-                            let held = ladder.as_deref();
-                            if !held.is_some_and(|l| l.failed_above(relay, window, top)) {
-                                r.cursor = Some(window.t_from);
-                            }
                         }
                         if let Some(l) = ladder.as_deref_mut() {
                             l.end(relay, end);
@@ -623,8 +613,8 @@ mod tests {
     }
 
     // Property (#2513): a relay that fails the check of one window finishes its other windows first; the failed one is
-    // asked again when none is left, each time after its own wait, which the covered windows do not shorten; the cursor
-    // stays above it until a session covers it, so nothing is lost. Two failed windows take turns: the one that fails
+    // asked again when none is left, each time after its own wait, which the covered windows do not shorten, until a
+    // session covers it, so nothing is lost. Two failed windows take turns: the one that fails
     // for good does not hold the other. Source of truth: docs/spec/collect.md#history-wait; the violation wait by hand
     // (15 min doubling), the plan's steps of 30 s, one session of a relay at each.
     #[test]
@@ -643,9 +633,6 @@ mod tests {
                 credit: 1,
                 ways: Ways::free(1),
                 nip77: true,
-                memory: u64::MAX,
-                floor: 0,
-                density: Vec::new(),
             };
             plan::left(r, &input)
         };
@@ -660,9 +647,7 @@ mod tests {
             (6_390, 1, OCT),
             (13_590, 1, OCT),
         ];
-        for (steps, sessions, cursor, left) in
-            [(60, 5, NOV, Some(october)), (DAY_STEPS, 8, OCT, None)]
-        {
+        for (steps, sessions, left) in [(60, 5, Some(october)), (DAY_STEPS, 8, None)] {
             let failed = Cell::new(0);
             let kind = |_, w: Window| {
                 (w == october && failed.replace(failed.get() + 1) < 4).then_some(Kind::Inconsistent)
@@ -671,7 +656,6 @@ mod tests {
             let relays = std::slice::from_ref(&relay);
             let got = run_for(steps, relays, 100, Some(&mut ladder), kind, || 0);
             assert_eq!(got.asked, want[..sessions]);
-            assert_eq!(got.relays[0].cursor, Some(cursor));
             assert_eq!(left_of(&got.relays[0]), left);
         }
 
@@ -692,9 +676,9 @@ mod tests {
         ];
         assert_eq!(got.asked, want);
         // A relay that leaves the registry loses its failed windows too.
-        assert!(ladder.failed_above(RelayId(1), MONTH_OF_SEP, NOV));
+        assert_eq!(failed_of(&ladder, RelayId(1)), [october]);
         ladder.retain(|_| false);
-        assert!(!ladder.failed_above(RelayId(1), MONTH_OF_SEP, NOV));
+        assert_eq!(failed_of(&ladder, RelayId(1)), []);
     }
 
     // Property: a NIP-77 relay whose `refused_size` window always fails its paged walk finishes its older months first:
@@ -706,7 +690,7 @@ mod tests {
     fn failed_paged_walk_of_a_nip77_relay() {
         let mut relay = month_relay(1, 0, JUL, NOV);
         relay.class = Class::Nip77;
-        relay.refused = vec![plan::Refused {
+        relay.refused = vec![Refused {
             status: Status::RefusedSize,
             top: NOV,
             started_ms: 0,
@@ -724,8 +708,8 @@ mod tests {
     }
 
     // Property: a window that failed under one class is a window as any other once the class of the relay
-    // changed: the new method asks it at once, before the older months, and the cursor passes it. The violation run and
-    // its wait stay: 3 failures give 1 h. Source of truth: docs/spec/collect.md#history-wait; the wait by hand.
+    // changed: the new method asks it at once, before the older months. The violation run and its
+    // wait stay: 3 failures give 1 h. Source of truth: docs/spec/collect.md#history-wait; the wait by hand.
     #[test]
     fn failed_windows_go_with_the_class() {
         let october = Window {
@@ -748,9 +732,6 @@ mod tests {
                 credit: 1,
                 ways: Ways::free(1),
                 nip77: true,
-                memory: u64::MAX,
-                floor: 0,
-                density: Vec::new(),
             };
             let mut relay = month_relay(1, 0, JUL, NOV);
             relay.class = class;
@@ -758,9 +739,9 @@ mod tests {
             plan::left(&relay, &input).unwrap().t_to
         };
         assert_eq!(turn(&mut ladder, Class::Nip77), OCT);
-        assert!(ladder.failed_above(id, MONTH_OF_SEP, NOV));
+        assert_eq!(failed_of(&ladder, id), [october]);
         assert_eq!(turn(&mut ladder, Class::Paged), NOV);
-        assert!(!ladder.failed_above(id, MONTH_OF_SEP, NOV));
+        assert_eq!(failed_of(&ladder, id), []);
         let over = (NOW + 3_600) * 1_000;
         assert!(ladder.waits(id, over - 1) && !ladder.waits(id, over));
     }
@@ -800,7 +781,7 @@ mod tests {
         };
         waits(&mut ladder, month(window(OCT, NOV)), 1);
         ladder.end(id, ok);
-        assert!(ladder.failed_above(id, MONTH_OF_SEP, NOV));
+        assert_eq!(failed_of(&ladder, id), [window(OCT, NOV)]);
         waits(&mut ladder, month(MONTH_OF_SEP), 2);
         ladder.end(id, ok);
         waits(&mut ladder, bad, 3);
@@ -814,7 +795,7 @@ mod tests {
         // The failed window lies in the last 48 h.
         waits(&mut ladder, month(window(NOV - DAY, NOV)), 1);
         ladder.end(id, ok);
-        assert!(!ladder.failed_above(id, window(OCT, NOV - DAY), NOV));
+        assert!(!failed_of(&ladder, id).contains(&window(NOV - DAY, NOV)));
         ladder.end(id, cover(at));
         waits(&mut ladder, bad, 1);
         waits(&mut ladder, bad, 2);
@@ -870,9 +851,6 @@ mod tests {
             credit: 1,
             ways: Ways::free(1),
             nip77: true,
-            memory: u64::MAX,
-            floor: 0,
-            density: Vec::new(),
         };
         assert!(
             plan::next(&input)

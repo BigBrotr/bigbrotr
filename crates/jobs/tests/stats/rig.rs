@@ -167,8 +167,8 @@ impl Rig {
         out
     }
 
-    /// The `batch` row of an epoch of `rows` rows of the live lane on the insert day `ins`: a pass is cut by these numbers;
-    /// and that of an empty epoch of the bulk lane, as each lane seals one on each day.
+    /// The `batch` row of an epoch of `rows` rows of the live lane on the insert day `ins`: a pass is cut by these
+    /// numbers; and that of an empty epoch of the bulk lane, as each lane seals one on each day.
     pub(crate) async fn epoch(&self, ins: i32, rows: i64) {
         self.pg(&format!(
             "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'live', now(), {ins}, {rows}, 1), \

@@ -14,7 +14,7 @@ Options:
                             nothing: Measure relays only
       --since <SINCE>       How far back history goes: all, 180d, 2025-01,
                             2025-01-01 or none
-      --memory <SIZE>       The memory of the whole installation, as 11GB;
+      --memory <SIZE>       The memory of the whole installation, as 9GB;
                             default: the computed need
       --kinds <LIST>        Only these kinds: numbers and ranges, as
                             0,3,30000-30099
@@ -28,6 +28,8 @@ Options:
       --data <DIR>          The data folder; default: ./data
       --backup <URL>        The backup target: file:///<folder> or
                             s3://<bucket>/<prefix>
+      --restore <URL>       Make the folder for a restore of the backups at this
+                            target; it asks nothing
       --yes                 Ask nothing: every question without its flag takes
                             its default
       --force               Write the files on a machine below the smallest

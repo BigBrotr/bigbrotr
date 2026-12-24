@@ -10,7 +10,7 @@ The data of v0.1 to v0.10 is disposable. These are build stages: the development
 - **Settled**: the logical model (what a row means) and the physical layout (how rows lie on disk), both at the tag `0.1.0`, when the last feature has merged (`DECISIONS.md`, "Build first, harden after"). Until that tag a schema change needs no migration path: a database of an earlier build is built again. A change of a settled item needs a plan pull request with a `DECISIONS.md` row, and that pull request updates every consumer: the migrations, the DDL of [spec/data.md](spec/data.md), the pinned hash, the code and the tests. The logical hash was pinned before the tag and stays in the gate, so a non-additive change of a logical item is such a plan pull request now too. From that tag a schema change is a migration that keeps data ([spec/data.md#fold](spec/data.md#fold)).
 - **Frozen**: both at the v1.0 tag. From then on a change needs a migration that keeps data, and an upgrade is supported from the release before only ([spec/deploy.md#upgrade](spec/deploy.md#upgrade)).
 
-The gate tests `schema::tables_match_data_md` and `schema::frozen_ddl_hash` pin the settled DDL with three hashes: the logical items, the physical items, and the census tables with `transitions` and `retention`. So every change of a settled item is a decided one. An item is settled with fast checks only. Those that are not gate tests are judged in the harden phase, after the settle; a failure that needs a change of the item is a change of a settled item. The long proofs that the layout holds at size are rows of the v1.0 exit ([EXIT.md#v1.0](EXIT.md#v1.0)). The studies and the long proofs run in the harden phase; a study result that changes an item arrives before the freeze as a plan pull request. Nothing in the build phase waits for a study or a long run.
+The gate test `schema::tables_match_data_md` holds the schema files to the DDL of the specification. The long proofs that the layout holds at size are rows of the v1.0 exit ([EXIT.md#v1.0](EXIT.md#v1.0)). The studies and the long proofs run in the harden phase; a study result that changes an item arrives before the freeze as a plan pull request. Nothing in the build phase waits for a study or a long run.
 
 After the freeze, a change to the key of `sightings` at the size below rewrites about 97 G rows (estimate).
 
@@ -107,7 +107,7 @@ Against the target machine:
 | Free space for compaction and the disk guard | the largest record partition: a month of 300 M events is about 85 GB of `events` (base), 345 GB (heavy) | estimate ([spec/data.md#partitions](spec/data.md#partitions)) |
 | Write rate | 300,000 sightings/s peak in a history sync; the chain wrote 2 M sightings/s with fsync | measured, engine probe |
 | Statistics job | 54.3 s per test corpus day for all tables of both sets; 10.5 to 22 min for a day that touches every month at 10 G events | measured; estimate, linear |
-| Collector memory | dedupe map 1.28 GB for 48 h at 10 M events per day | estimate ([spec/collect.md#dedupe-map](spec/collect.md#dedupe-map)) |
+| Collector memory | 1.92 GB for the whole network: sockets 1.05 GB, the pools and lists in fixed parts of the rest | estimate ([spec/flow.md#permits](spec/flow.md#permits)) |
 | Read latency | event by id p95 20.5 ms cold; statistics reads 2 to 20 ms | measured |
 
 Sizing for an installation: [spec/deploy.md#sizing](spec/deploy.md#sizing).

@@ -634,7 +634,7 @@
       "properties": {
         "cursors_beyond_acknowledged": {
           "title": "Cursors beyond acknowledged",
-          "description": "Cursors that claim progress the record does not hold, which `reconcile` moves back: a live cursor after W, or a history cursor that the written window of no closed `req` or `neg` session of its relay holds.",
+          "description": "Cursors after W, which `reconcile` moves back to it.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

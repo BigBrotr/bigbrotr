@@ -72,7 +72,7 @@ fn problem() -> Value {
             "ok": false,
             "findings": [
                 { "key": "invariants.cursors_beyond_acknowledged", "severity": "problem",
-                  "detail": "41 cursors claim history that the record does not hold: the record lost rows after they \
+                  "detail": "41 cursors claim live events that the record does not hold: the record lost rows after they \
                              were acknowledged, or a restore was partial",
                   "fix": [ bigbrotr_store::ops::doctor::RECONCILE,
                            "bigbrotr doctor --report > report.json: if it comes back after reconcile, open an issue and attach the file" ] },
@@ -628,7 +628,7 @@ fn probe_warns() {
         [
             "host\tdisk\t59\t200",
             "ok\thost\tprocessor\t53250\t2035",
-            "ok\thost\tmemory\t64000000000\t10900000000",
+            "ok\thost\tmemory\t64000000000\t8600000000",
             "host\tnot_measured\tthe network: see bigbrotr status while collect runs",
         ]
     );
@@ -663,7 +663,7 @@ fn doctor_in_a_pipe() {
     let text = doctor(&read(problem()), &PIPE);
     let want = "\
 answer\t1 of 13 checks found a problem, with 1 warning.
-error:\tinvariants.cursors_beyond_acknowledged\t41 cursors claim history that the record does not hold: the record \
+error:\tinvariants.cursors_beyond_acknowledged\t41 cursors claim live events that the record does not hold: the record \
 lost rows after they were acknowledged, or a restore was partial
 fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr reconcile: repairs this from the record and deletes nothing; \
 then bigbrotr doctor shows 0

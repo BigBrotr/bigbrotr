@@ -85,11 +85,12 @@ pub struct RoleHashes {
 pub struct MemorySplit {
     /// The memory of the installation, in bytes.
     pub memory_bytes: u64,
-    /// census and maintain, 1 GiB each, the bound of the ranking and the Tor proxy.
+    /// census and maintain, 1 GiB each, the bound of the ranking once and the Tor proxy.
     pub fixed_bytes: u64,
     /// The part of the Tor proxy in it: 256 MiB with `"tor"` in `networks`, else 0.
     pub tor_bytes: u64,
-    /// The bound of the ranking job in the part of maintain: 1/16 of `memory` with `[rank] seeds`, else 0.
+    /// The bound of the ranking, in the part of maintain for its computation and once more in the part of serve for the
+    /// graph of the estimates: 1/16 of `memory` with `[rank] seeds`, else 0.
     pub rank_bytes: u64,
     /// The memory of ClickHouse, in bytes.
     pub clickhouse_bytes: u64,
@@ -112,8 +113,8 @@ pub struct CollectPlan {
     // docs/spec/config.md#shares.
     /// The memory that gives every relay a live socket and the full history pool.
     pub need_bytes: u64,
-    /// The `# date:` of the seed list whose rates the estimates read.
-    pub seeds_date: String,
+    /// The `# date:` of the seed list whose rates the estimates read; `null`: this build has none.
+    pub seeds_date: Option<String>,
     /// `live` + `history_pool`.
     pub sockets: u64,
     /// The connections for live subscriptions.
@@ -128,8 +129,6 @@ pub struct CollectPlan {
     pub socket_bytes: u64,
     /// The memory for the messages that are read, in bytes.
     pub message_pool_bytes: u64,
-    /// The events a day the dedupe map is sized for, from the seed list (estimate).
-    pub events_per_day: u64,
     /// Expected live bytes of a month (estimate).
     pub live_month_bytes: u64,
     /// The memory of the map that knows the events seen before, in bytes.
@@ -144,7 +143,7 @@ pub struct CollectPlan {
     pub history_cap_bytes: u64,
     /// The total cold buffer quota: 1/8 of the rest, at most 512 MB.
     pub cold_total_bytes: u64,
-    /// The cold quota of one relay: 1/8 of the total, from 2 MiB to 32 MB.
+    /// The cold quota of one relay in each lane, live and history: 1/16 of the total, from 2 MiB to 32 MB.
     pub cold_per_relay_bytes: u64,
     /// The largest event that is taken, in bytes.
     pub max_event_size_bytes: u64,

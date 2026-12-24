@@ -86,8 +86,8 @@ fn part(at_ms: i64) -> Value {
             "permits": { "live_bytes": 1_000_000u64, "history_bytes": 10_000_000u64 },
             "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
                            "verify_busy_share": 0.01 },
-            "dedupe": { "fallback": 0, "oldest_ms": 0 },
-            "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64 },
+            "dedupe": { "waiting": 0, "oldest_ms": 0 },
+            "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
             "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
             "derived": { "tables": [], "oldest_ms": 0 }
         }
@@ -456,15 +456,19 @@ async fn an_installation_with_no_collect() {
         assert_eq!(doc["type"], "/docs/problems#no-status");
         doc
     };
-    for part in [
+    // Each waits for the first row for some seconds, all at one time.
+    let parts = [
         &["status"][..],
         &["status", "backup"],
         &["status", "relays"],
-    ] {
-        let doc = refused(part);
-        assert_eq!(doc["title"], "maintain has written no status row yet");
-        assert_eq!(doc["fix"], json!(["docker compose up -d maintain"]));
-    }
+    ];
+    std::thread::scope(|scope| {
+        let runs = parts.map(|part| scope.spawn(|| refused(part)));
+        for doc in runs.map(|run| run.join().unwrap()) {
+            assert_eq!(doc["title"], "maintain has written no status row yet");
+            assert_eq!(doc["fix"], json!(["docker compose up -d maintain"]));
+        }
+    });
 
     let mut ticks = Vec::new();
     for (url, socket) in [
@@ -516,12 +520,108 @@ async fn an_installation_with_no_collect() {
     assert_eq!((&doc["revisit"], &doc["backoff"]), (&json!([]), &json!([])));
     assert_eq!(doc["paused"][0]["host"], "paused.example.net");
     let text = stdout(&run(&["status", "relays"]));
-    let head = "answer\tThis installation only measures relays: every kind is skip, so collect does not run. Nothing to \
-                do.\nwaiting\tpaused.example.net\t";
+    let head = "answer\tCollect does not run: the file names no relay, or stores no kind. Nothing to do.\n\
+                waiting\tpaused.example.net\t";
     assert!(text.starts_with(head), "{text}");
     let text = stdout(&run(&["status"]));
     assert!(!text.contains("collect\t"), "{text}");
     std::fs::remove_file(&path).unwrap();
+}
+
+// Property: with `relays = []` an installation that only imports has the verdict `ok` before and after its first import,
+// and `status` shows the last one with what it stored; the same rows under a file that names a relay are a collect that
+// is down. Source of truth: docs/spec/cli.md#status, docs/spec/config.md#which-relays, and the 500 events and 1 line that
+// is no event in the file made here.
+#[tokio::test]
+async fn installation_that_only_imports() {
+    let db = TempDb::new().await;
+    let now = SystemTime::now();
+    let (ch, pg) = (common::role::clickhouse_admin_url(&db), db.postgres_url());
+    row::upsert(db.postgres(), &unread_row(now, None))
+        .await
+        .unwrap();
+    other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
+    db.postgres()
+        .execute("DELETE FROM alert_state WHERE alert = 'BackupLate'", &[])
+        .await
+        .unwrap();
+    let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("only_imports_{}", db.name()));
+    std::fs::create_dir_all(&home).unwrap();
+    let file = |name: &str, relays: &str| {
+        let path = home.join(name);
+        let text = format!(
+            "[collect]\nrelays = [{relays}]\n[resources]\nmemory = \"8GB\"\ndisk_free_min = \"1GB\"\n"
+        );
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let (none, one) = (
+        file("none.toml", ""),
+        file("one.toml", "\"wss://relay.example.com\""),
+    );
+    let run = |config: &str, args: &[&str]| {
+        let env = [
+            ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+            ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ];
+        command(config, args, &env)
+            .current_dir(&home)
+            .output()
+            .unwrap()
+    };
+    let document = |config: &str| -> Value {
+        let doc: Value =
+            serde_json::from_str(&stdout(&run(config, &["status", "--json"]))).unwrap();
+        let schema = stdout(&bigbrotr(&["schema", "json", "status"], &[]));
+        let schema: Value = serde_json::from_str(&schema).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
+        assert!(errors.is_empty(), "{errors:#?}\n{doc:#}");
+        doc
+    };
+    let first = document(&none);
+    assert_eq!(first["verdict"]["state"], "ok", "{first:#}");
+    assert_eq!(
+        (&first["collects"], &first["imported"]),
+        (&json!(false), &Value::Null)
+    );
+
+    let mut lines: Vec<String> = common::role::recent(500)
+        .iter()
+        .map(|e| String::from_utf8(e.to_json()).unwrap())
+        .collect();
+    lines.push("no event".to_owned());
+    std::fs::write(home.join("mine.jsonl"), lines.join("\n")).unwrap();
+    let out = run(&none, &["import", "mine.jsonl", "--source", "mine"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+
+    let doc = document(&none);
+    assert_eq!(doc["verdict"]["state"], "ok", "{doc:#}");
+    let i = &doc["imported"];
+    assert_eq!(
+        (&i["import_id"], &i["source"], &i["events"], &i["ok"]),
+        (&json!(1), &json!("jsonl:mine"), &json!(500), &json!(false)),
+        "{i:#}"
+    );
+    assert!(i["ended_ms"].as_i64() >= i["started_ms"].as_i64(), "{i:#}");
+    let text = stdout(&run(&none, &["status"]));
+    assert!(
+        text.contains(
+            "\nimport\trun 1 of jsonl:mine\t500 new events\trows were left out warning:\t"
+        ),
+        "{text}"
+    );
+    for word in ["\ncollect\t", "nothing yet", "first start"] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
+    let doc = document(&one);
+    assert_eq!(
+        (&doc["verdict"]["state"], &doc["verdict"]["reason"]),
+        (&json!("fail"), &json!("RoleDown")),
+        "{doc:#}"
+    );
+    std::fs::remove_dir_all(&home).unwrap();
 }
 
 // Property: each part of `status` prints its own document, `bigbrotr.status.<part>/1`, valid under the schema that
@@ -1573,8 +1673,8 @@ async fn delayed_inserts_not_read_without_key() {
 }
 
 // Property: `status collect -v` shows the global pace of new connections of the file (20 by default, 7 when the
-// file says 7), and `relay show` the cold quota of one relay that `config check` derives from the same file: 1/8 of
-// the cold total, below it; a file whose pace breaks its rule is a problem of exit 2 for both. Source of truth:
+// file says 7), and `relay show` the cold quota of one relay that `config check` derives from the same file: 1/16 of
+// the cold total, at least 2 MiB; a file whose pace breaks its rule is a problem of exit 2 for both. Source of truth:
 // docs/spec/flow.md#permits (row "cold per relay"), docs/spec/config.md#resources (the key and its default), the
 // `config check --json` of the same file.
 #[tokio::test]
@@ -1628,7 +1728,7 @@ async fn shows_pace_and_relay_quota() {
         .unwrap();
         let total = checked["collect"]["cold_total_bytes"].as_u64().unwrap();
         let per_relay = checked["collect"]["cold_per_relay_bytes"].as_u64().unwrap();
-        assert_eq!(per_relay, total / 8);
+        assert_eq!(per_relay, (total / 16).clamp(2 << 20, 32_000_000));
         let relay: Value = serde_json::from_str(&stdout(&with_file(
             &config,
             &["relay", "show", "wss://relay.example.org", "--json"],

@@ -8,5 +8,5 @@
 # is read with the oracle's own SQL through clickhouse-client (CH: the staging ClickHouse).
 set -eu
 python3 tests/acceptance/oracle/oracle.py self-test > /dev/null
-RUN_LOG=${RUN_LOG:-/work/staging/run-v0.2}
+RUN_LOG=${RUN_LOG:-/data/staging/run-v0.2}
 python3 tests/acceptance/oracle/oracle.py check-windows --method req --relays 20 --families 5 --hour 3600 --run "$RUN_LOG" --in-run

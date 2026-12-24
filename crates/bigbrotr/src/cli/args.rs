@@ -29,7 +29,7 @@ pub(crate) struct InitArgs {
     /// How far back history goes: all, 180d, 2025-01, 2025-01-01 or none
     #[arg(long, value_name = "SINCE")]
     pub(crate) since: Option<String>,
-    /// The memory of the whole installation, as 11GB; default: the computed need
+    /// The memory of the whole installation, as 9GB; default: the computed need
     #[arg(long, value_name = "SIZE")]
     pub(crate) memory: Option<String>,
     /// Only these kinds: numbers and ranges, as 0,3,30000-30099
@@ -53,6 +53,11 @@ pub(crate) struct InitArgs {
     /// The backup target: file:///<folder> or s3://<bucket>/<prefix>
     #[arg(long, value_name = "URL")]
     pub(crate) backup: Option<String>,
+    /// Make the folder for a restore of the backups at this target; it asks nothing
+    #[arg(long, value_name = "URL", conflicts_with_all = [
+        "relays", "relay", "store", "since", "kinds", "encrypted", "provenance", "search", "backup",
+    ])]
+    pub(crate) restore: Option<String>,
     /// Ask nothing: every question without its flag takes its default
     #[arg(long)]
     pub(crate) yes: bool,

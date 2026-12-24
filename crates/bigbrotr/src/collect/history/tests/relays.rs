@@ -82,7 +82,7 @@ pub(super) async fn live_sessions(db: &TempDb, relay: RelayId) -> Vec<(String, i
 async fn live_pos(db: &TempDb, relay: RelayId) -> Option<i64> {
     db.postgres()
         .query_opt(
-            "SELECT pos FROM cursor WHERE relay = $1 AND stream = 'live'",
+            "SELECT pos FROM cursor WHERE relay = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
@@ -497,8 +497,9 @@ async fn requests_behind_a_walk_leave_the_fetch() {
     .await;
     assert_eq!(walks().await, all, "a walk ended");
     let waiting = i64::try_from(FETCH_SLOTS).unwrap() + 9_000;
-    let left = all_wanted(&db).await - neg::wanted_rows(&db, last).await;
-    assert_eq!(left, waiting);
+    // The last row of the last relay goes after its sighting comes, so it can still be there.
+    let rows = "SELECT count(*) FROM wanted WHERE relay <> $1";
+    assert_eq!(pg_count(&db, rows, last).await, waiting);
     role.stop().await;
 }
 

@@ -124,9 +124,9 @@ pub fn not_ended(
     Some(if short { n(of_stop.len()) } else { 0 })
 }
 
-/// The live sightings of each epoch of the live lane acknowledged in `[from_ms, to_ms)`, as `(epoch, sightings)`: a sighting
-/// belongs to the first epoch whose W covers its `first_seen` (W is the arrival watermark: every row up to it is
-/// written, docs/spec/flow.md#epoch). `batch` is a table expression with `epoch`, `writer`, `w` and `acked` (the
+/// The live sightings of each epoch of the live lane acknowledged in `[from_ms, to_ms)`, as `(epoch, sightings)`: a
+/// sighting belongs to the first epoch whose W covers its `first_seen` (W is the arrival watermark: every row up to it
+/// is written, docs/spec/flow.md#epoch). `batch` is a table expression with `epoch`, `writer`, `w` and `acked` (the
 /// view of `stack::PG_FROM_CH`). Read before the stop and again after the start, the two must be equal per epoch.
 pub fn epoch_counts(
     ch: &Ch,

@@ -100,8 +100,8 @@ pub use problem::{
     ProblemType, Quota, Sought,
 };
 pub use rank::{
-    EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
-    RankFormat, RankedKey, RankedRun,
+    EstimateMeaning, EstimateRun, EstimatedKey, RankDoc, RankEstimateDoc, RankEstimateFormat,
+    RankFormat, RankedKey,
 };
 pub use relay::{
     AddressCounts, Announced, Asked, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection,
@@ -147,10 +147,10 @@ pub use stats::{
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
-    Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen, ServeStatus,
-    SetupGap, SetupId, SetupState, StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop,
-    Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
+    Imported, IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse,
+    NextJob, Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen,
+    ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat, StopReason, TextIndex,
+    TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
 };
 
 /// One document type of core.
@@ -354,6 +354,11 @@ pub const DOCUMENTS: &[Document] = &[
         name: "rank",
         major: 1,
         schema: schema_of::<RankDoc>,
+    },
+    Document {
+        name: "rank_estimate",
+        major: 1,
+        schema: schema_of::<RankEstimateDoc>,
     },
 ];
 

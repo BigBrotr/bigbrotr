@@ -64,12 +64,12 @@ impl<'a> FromSql<'a> for BodyWriter {
 const TAKE_FROM: &str = "INSERT INTO open_epoch (epoch, writer, days) \
      SELECT greatest($1, 1, 1 + (SELECT max(epoch) FROM batch), 1 + (SELECT max(epoch) FROM open_epoch)), $2, $3";
 
-/// Takes the number of an epoch that `writer` sealed at `seal_ms` (`TAKE_FROM`). The lock `epoch_number` is held before the
-/// statement that computes the number starts, so that statement reads every take that ended before it.
+/// Takes the number of an epoch that `writer` sealed at `seal_ms` (`TAKE_FROM`). The lock `epoch_number` is held before
+/// the statement that computes the number starts, so that statement reads every take that ended before it.
 ///
-/// A lane of collect first deletes its own open rows, with their journal rows: it has one chain in flight, so a row of it
-/// that is left at a seal is that of a take whose answer was lost, and nothing was sent under it. So its take runs on
-/// the connection that holds the lock of the lane.
+/// A lane of collect first deletes its own open rows, with their journal rows: it has one chain in flight, so a row of
+/// it that is left at a seal is that of a take whose answer was lost, and nothing was sent under it. So its take runs
+/// on the connection that holds the lock of the lane.
 ///
 /// `days`: the insert days of the bodies of an import block, which `release` marks; none for collect, whose journal
 /// and marks keep its locators whole.

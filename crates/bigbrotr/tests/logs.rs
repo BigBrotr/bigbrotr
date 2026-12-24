@@ -323,18 +323,24 @@ async fn epoch_line_is_debug() {
     assert!(lines.iter().all(|l| l.get("epoch.id").is_none()), "{log}");
 }
 
-// Property: what one relay does is at `debug`: 10 relays that close their socket and 10 whose session a clean stop ends
-// give no line at `info` or above but the one of each minute, and the counts of these lines, with that of the stop, are
-// the sessions of the run: started, ended by status, live ones that broke off by cause.
-// Source of truth: docs/spec/code.md#logs; the `sessions` rows of the record, and the `debug` lines of the same run.
+// Property: what one relay does is at `debug`: 50 history sessions, then 10 relays that close their socket and 10 whose
+// live session a clean stop ends, give no line at `info` or above but the one of each minute, and the counts of these
+// lines, with that of the stop, are the sessions of the run: started, ended by status, live ones that broke off by
+// cause. Each session has its row in the record, but one that the stop ended before its first request.
+// Source of truth: docs/spec/code.md#logs, collect.md#sessions; the `sessions` rows of the record, and the `debug` lines
+// of the same run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relay_events_are_debug() {
     const RELAYS: usize = 20;
     const CLOSED: usize = 10;
     let db = TempDb::new().await;
     let net = replay(RELAYS, Vec::new(), Rate::off()).await;
-    let c = Collect::start_with(&db, &urls(&net), &["-v"], Stdio::null());
+    let c = Collect::spawn(&env(&db, &urls(&net)), &["-v"], Stdio::null());
     live_open(&db, &c, 20).await;
+    wait_until("50 history sessions have ended", &c, || async {
+        c.count("history session ends") >= 50
+    })
+    .await;
     for relay in 0..CLOSED {
         net.kill(relay).await;
     }
@@ -360,9 +366,10 @@ async fn relay_events_are_debug() {
         let loud = l["level"] != "debug" && !text(l, "target").starts_with("hickory_resolver::");
         assert!(!loud || role.contains(&text(l, "msg")), "{l}");
     }
-    let of = |msg: &str, key: &str| -> BTreeMap<String, u64> {
+    let of = |msg: &str, key: &str, live: bool| -> BTreeMap<String, u64> {
         let mut n = BTreeMap::new();
-        for l in lines.iter().filter(|l| l["msg"] == msg) {
+        let of = |l: &&Value| l["msg"] == msg && (!live || l["session.method"] == "live");
+        for l in lines.iter().filter(of) {
             *n.entry(text(l, key).to_owned()).or_default() += 1;
         }
         n
@@ -378,16 +385,30 @@ async fn relay_events_are_debug() {
         n
     };
     let started: u64 = lines.iter().filter_map(|l| l["started"].as_u64()).sum();
-    assert_eq!(
-        started,
-        count(&db, "SELECT uniqExact(id) FROM sessions").await
-    );
+    let ids = |msg: &str| -> BTreeMap<u64, &Value> {
+        let of = lines.iter().filter(|l| l["msg"] == msg);
+        of.map(|l| (l["session.id"].as_u64().unwrap(), l)).collect()
+    };
+    let (opens, ends) = (ids("session open"), ids("session end"));
+    assert_eq!(started, u64::try_from(opens.len()).unwrap());
+    let rows = "SELECT DISTINCT id FROM sessions";
+    let rows: Vec<u64> = db.clickhouse().query(rows).fetch_all().await.unwrap();
+    assert!(rows.iter().all(|id| opens.contains_key(id)), "{rows:?}");
+    // The stop comes while history runs: a session that it ends before its first request says nothing of its relay.
+    for id in opens.keys().filter(|id| !rows.contains(id)) {
+        let end = ends[id];
+        assert_eq!(
+            (&end["status"], &end["messages"]),
+            (&"interrupted".into(), &0.into()),
+            "{end}"
+        );
+    }
     let ended = told("ended");
-    assert_eq!(ended, of("session end", "status"));
+    assert_eq!(ended, of("session end", "status", false));
     let want = [("interrupted", 10), ("ok", 10)].map(|(s, n)| (s.to_owned(), n));
-    assert_eq!(ended, BTreeMap::from(want));
+    assert_eq!(of("session end", "status", true), BTreeMap::from(want));
     let broke = told("live_interrupted");
-    assert_eq!(broke, of(BROKE, "cause"));
+    assert_eq!(broke, of(BROKE, "cause", false));
     assert_eq!(broke.values().sum::<u64>(), 10, "{broke:?}");
 }
 

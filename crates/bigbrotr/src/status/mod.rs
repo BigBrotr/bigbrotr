@@ -70,7 +70,7 @@ pub(crate) struct RelayNow {
     pub(crate) credit_bytes: Option<i64>,
     /// The rows of the relay that wait in memory for an old month, in bytes; null when none was measured.
     pub(crate) cold_bytes: Option<i64>,
-    /// The most such bytes of one relay.
+    /// The most such bytes of one relay, in live and in history each.
     pub(crate) cold_per_relay_bytes: u64,
     /// The oldest receive time not acknowledged of a cold partition, Unix ms.
     pub(crate) pinned_ms: Option<i64>,
@@ -309,6 +309,10 @@ async fn installation(
 /// The time between two screens of `--watch`.
 const WATCH: Duration = Duration::from_secs(2);
 
+/// How long `status` waits for the first row of a new installation: collect writes it in the seconds after its start,
+/// and `init` gives `docker compose up -d` and `status` as one block. Once it is there it stays.
+const FIRST_ROW: Duration = Duration::from_secs(10);
+
 /// What a run of `status` reads again at each screen of `--watch`.
 enum Source {
     /// The first screen and the parts that PostgreSQL alone gives, with the limits of the file.
@@ -466,8 +470,15 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
     };
     let screens = async {
         let mut printed = false;
+        let start = tokio::time::Instant::now();
         loop {
             match source.read(&pg).await {
+                Err(Failed::Read(ReadError::Status {
+                    why: Unread::NoRow, ..
+                })) if start.elapsed() < FIRST_ROW => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
                 Ok(reading) => match reading.print(out, args.watch) {
                     Ok(0) if args.watch => printed = true,
                     Ok(code) | Err(code) => return code,

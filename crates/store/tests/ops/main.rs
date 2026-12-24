@@ -33,7 +33,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Change, CursorMove, SessionMethod, SessionRow, Stream};
+use bigbrotr_store::writer::{Change, CursorMove, SessionMethod, SessionRow};
 use serde_json::Value;
 
 /// 2026-12-09 23:59:59.900 UTC: the seal of the epoch of `record`.
@@ -117,8 +117,8 @@ pub fn session(id: SessionId, relay: RelayId, method: SessionMethod) -> SessionR
 }
 
 /// A record with no fault, as collect writes it and then stops cleanly: one epoch in which two relays serve every event
-/// of `events`, each relay's final `req` session over the window closes at W, and its history cursor stands at the
-/// window's oldest `created_at`; then the clean-stop mark (`clean_stop`). Session ids come from the sequence. Returns
+/// of `events`, each relay's final `req` session over the window closes at W, and its gap starts at W; then the
+/// clean-stop mark (`clean_stop`). Session ids come from the sequence. Returns
 /// the relays and the id source.
 pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds) {
     let relays = relays(db, 2).await;
@@ -141,10 +141,8 @@ pub async fn record(db: &TempDb, events: &[Event]) -> (Vec<RelayId>, SessionIds)
         });
         epoch.push_cursor(CursorMove {
             relay: r,
-            stream: Stream::History,
-            pos: Change::Set(i64::try_from(t_from).unwrap()),
+            pos: Change::Set(W_MS),
             pinned: Change::Keep,
-            wanted: Vec::new(),
         });
     }
     testkit::seal(&mut epoch, SEAL_MS, W_MS);

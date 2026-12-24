@@ -214,8 +214,7 @@ pub struct Invariants {
     /// coverage that no acknowledged epoch holds.
     pub sessions_beyond_data: u64,
     // docs/spec/collect.md#start-stop-crash.
-    /// Cursors that claim progress the record does not hold, which `reconcile` moves back: a live cursor after W, or a
-    /// history cursor that the written window of no closed `req` or `neg` session of its relay holds.
+    /// Cursors after W, which `reconcile` moves back to it.
     pub cursors_beyond_acknowledged: u64,
     /// Relays that a `sightings` or `sessions` row cites with no copy in the ClickHouse table `relays`.
     pub relays_missing_in_clickhouse: u64,
@@ -892,7 +891,7 @@ fn invariant_finding(invariant: Invariant, n: u64, days: &[Day]) -> Finding {
         ),
         Invariant::CursorsBeyondAcknowledged => (
             format!(
-                "{n} cursors claim history the record does not hold: the record lost rows after they were acknowledged, or a restore was partial"
+                "{n} cursors claim live events that the record does not hold: the record lost rows after they were acknowledged, or a restore was partial"
             ),
             &[RECONCILE, RECONCILE_AGAIN][..],
         ),
@@ -1206,11 +1205,7 @@ async fn invariants(
         sightings_without_event,
         events_without_sighting,
         sessions_beyond_data: crate::count(sessions_beyond_data),
-        cursors_beyond_acknowledged: crate::count(
-            reconcile::beyond(store, &progress.cursors, Some(progress.w.live))
-                .await?
-                .len(),
-        ),
+        cursors_beyond_acknowledged: progress.cursors_beyond,
         relays_missing_in_clickhouse,
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     };
@@ -1617,7 +1612,7 @@ fn written(w: &Lanes<i64>, method: &str) -> i64 {
     }
 }
 
-/// W, the cursors and the next value of each id sequence, from one PostgreSQL statement and so one snapshot.
+/// W, the cursors above it and the next value of each id sequence, from one PostgreSQL statement and so one snapshot.
 struct Progress {
     /// The W of each lane.
     w: Lanes<i64>,
@@ -1625,32 +1620,31 @@ struct Progress {
     session_next: i64,
     import_next: i64,
     rank_next: i64,
-    /// A cursor with no position claims nothing and is left out.
-    cursors: Vec<reconcile::Cursor>,
+    /// The cursors above W.
+    cursors_beyond: u64,
 }
 
 impl Progress {
     async fn read(store: &Store) -> Result<Progress, Error> {
-        // One row with null cursor columns when there is no cursor.
-        let rows = store
+        let row = store
             .postgres()
-            .query(
+            .query_one(
                 &format!(
                     "SELECT {}, {}, \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM rank_run), \
-                     c.relay, c.stream, c.pos FROM (SELECT) one LEFT JOIN cursor c ON true",
+                     (SELECT count(*) FROM cursor WHERE pos > {})",
                     w_ms(Lane::Live),
-                    w_ms(Lane::Bulk)
+                    w_ms(Lane::Bulk),
+                    w_ms(Lane::Live)
                 ),
                 &[],
             )
             .await
             .map_err(pg_error("read W, the cursors and the sequences"))?;
-        let first = rows.first();
-        let at = |i: usize| first.map_or(0, |r| r.get::<_, i64>(i));
+        let at = |i: usize| row.get::<_, i64>(i);
         Ok(Progress {
             w: Lanes {
                 live: at(0),
@@ -1660,13 +1654,7 @@ impl Progress {
             session_next: at(3),
             import_next: at(4),
             rank_next: at(5),
-            cursors: rows
-                .iter()
-                .filter_map(|r| {
-                    let pos: i64 = r.get::<_, Option<i64>>(8)?;
-                    reconcile::Cursor::of(r.get(6), r.get(7), pos)
-                })
-                .collect(),
+            cursors_beyond: u64::try_from(at(6)).unwrap_or(0),
         })
     }
 }

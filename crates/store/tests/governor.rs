@@ -73,9 +73,9 @@ fn held(now: State) -> State {
 
 // Property: each branch of the rule gives the state the spec names for it: calm adds 5% of the cap (up to the cap)
 // and lets bulk start, the dead band changes nothing, each hot signal alone halves, P > 600 stops history and bulk,
-// a halving below 1% of the cap is 0 and pauses bulk. The first read after the start lets NIP-77 sessions start when `wanted` is under its bound.
-// Source of truth: the sketch and the credit law of docs/spec/flow.md#governor; thresholds 150/300/600 parts,
-// 0.7/0.9 merges, 0.25/0.5 chain, delayed > 0.
+// a halving below 1% of the cap is 0 and pauses bulk. The first read after the start lets NIP-77 sessions start when
+// `wanted` is under its bound. Source of truth: the sketch and the credit law of docs/spec/flow.md#governor; thresholds
+// 150/300/600 parts, 0.7/0.9 merges, 0.25/0.5 chain, delayed > 0.
 #[test]
 fn decide() {
     let calm = sig(100, 0.5, 0.1);
@@ -1161,10 +1161,10 @@ async fn late_tick_reads_every_chain() {
 
 // Property: in a disk stall the chain of a real writer feeds the governor its age: while a second session holds
 // `batch`, the epoch transaction waits, `Writer::chain_running` keeps the time of the take, and with the clock 15 s
-// past it a tick reads L = 0.75, half that age over the 10 s epoch, and halves the credit; after the hold ends the value
-// goes at the acknowledgement. Source of truth: the clock the test sets, the lock wait in `pg_locks`, the `governor`
-// row read by SQL, and docs/spec/flow.md#governor ("only the age of the stuck chain shows it, at the first tick at
-// which the chain is older than an epoch"; the hot threshold 0.5 and the credit law).
+// past it a tick reads L = 0.75, half that age over the 10 s epoch, and halves the credit; after the hold ends the
+// value goes at the acknowledgement. Source of truth: the clock the test sets, the lock wait in `pg_locks`, the
+// `governor` row read by SQL, and docs/spec/flow.md#governor ("only the age of the stuck chain shows it, at the first
+// tick at which the chain is older than an epoch"; the hot threshold 0.5 and the credit law).
 #[tokio::test]
 async fn held_epoch_halves_credit() {
     /// 2026-12-10 00:00:00 UTC.

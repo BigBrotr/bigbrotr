@@ -68,6 +68,18 @@
   "left_out": {
     "secret_paths": 0
   },
+  "removed": [],
+  "evidence": {
+    "own": {
+      "events": 29,
+      "sightings": 47
+    },
+    "imported": {
+      "events": 0,
+      "sightings": 6
+    },
+    "sources": []
+  },
   "tables": {
     "checks": {
       "rows": 8,
@@ -444,6 +456,77 @@
           "name": "version",
           "type": "VARCHAR",
           "meaning": "The version that the same document states."
+        }
+      ]
+    },
+    "requests": {
+      "rows": 0,
+      "files": 1,
+      "columns": [
+        {
+          "name": "id",
+          "type": "VARCHAR",
+          "meaning": "Event id, lower-case hex."
+        },
+        {
+          "name": "pubkey",
+          "type": "VARCHAR",
+          "meaning": "Public key of the author, lower-case hex."
+        },
+        {
+          "name": "kind",
+          "type": "USMALLINT",
+          "meaning": "Event kind."
+        },
+        {
+          "name": "created_at",
+          "type": "UBIGINT",
+          "meaning": "The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1."
+        },
+        {
+          "name": "tags",
+          "type": "VARCHAR[][]",
+          "meaning": "The tags; at level meta only the tags that the level keeps."
+        },
+        {
+          "name": "content",
+          "type": "VARCHAR",
+          "meaning": "The content; NULL unless level = full."
+        },
+        {
+          "name": "sig",
+          "type": "VARCHAR",
+          "meaning": "Signature, lower-case hex; zeros at level meta."
+        },
+        {
+          "name": "level",
+          "type": "VARCHAR",
+          "meaning": "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration."
+        },
+        {
+          "name": "content_bytes",
+          "type": "UINTEGER",
+          "meaning": "Bytes of content as received, at every level."
+        },
+        {
+          "name": "insert_day",
+          "type": "DATE",
+          "meaning": "The UTC day the row entered the installation that made the folder."
+        },
+        {
+          "name": "deletion_requested",
+          "type": "BOOLEAN",
+          "meaning": "The author asked to delete it (kind 5) up to the cut of the folder."
+        },
+        {
+          "name": "expired",
+          "type": "BOOLEAN",
+          "meaning": "Its expiration tag (NIP-40) is at or before the last second of the cut."
+        },
+        {
+          "name": "vanish_requested",
+          "type": "BOOLEAN",
+          "meaning": "The author asked every relay to delete all until then (NIP-62) up to the cut of the folder."
         }
       ]
     },
@@ -1110,17 +1193,17 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 5804,
+      "bytes": 6461,
       "rows": null,
       "created_at": null,
-      "sha256": "ec1bb2b504d30eeacdf0ea337afe0cc0ce3912501dff5a2eec0dd4c316752b3e"
+      "sha256": "7f669c2eac0d0ce764f6e6e22a18dce6fb794e40a5324316d73489ae1ac87027"
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 19223,
+      "bytes": 20619,
       "rows": null,
       "created_at": null,
-      "sha256": "698108fabe9e53fcabb89e7a3d6606ba272032d4a42ca74c37bd55c20e82c9de"
+      "sha256": "52efed3e7360ec0a3829aee7d609043eedb32a7ee715341be02dc1655935a099"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -1175,6 +1258,13 @@
       "rows": 4,
       "created_at": null,
       "sha256": "187e3020dfe7e1ef6a7823cffa9eccf5349927880227d5dcaab639ce099f40a0"
+    },
+    {
+      "path": "requests/part-0000.parquet",
+      "bytes": 478,
+      "rows": 0,
+      "created_at": null,
+      "sha256": "e3655c02d3baa8d52a41485f56ecad5c4cc7afe5edc8d6d7b75f41ab467729d4"
     },
     {
       "path": "retention/part-0000.parquet",
@@ -1309,10 +1399,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 21270,
+      "bytes": 21621,
       "rows": null,
       "created_at": null,
-      "sha256": "d8b09476666cb781f71c5f72a2fc1ee2e97fc44ef06f4269d8937d55c00513b0"
+      "sha256": "746b25a5fdde97f6e6b9cc8addd68695c2d285d2b2de9a66ce30def8295a04b9"
     }
   ]
 }

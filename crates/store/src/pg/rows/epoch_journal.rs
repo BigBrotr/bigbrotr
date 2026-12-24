@@ -23,8 +23,9 @@ pub struct Entry {
     pub method: i8,
     /// Milliseconds.
     pub first_seen: i64,
-    /// The `events.level` of the body when it is the first one of its id or a richer one: once `events` holds that level,
-    /// the body has arrived (docs/spec/api.md#arrival). `NO_ARRIVAL` for a body that the store held before the epoch.
+    /// The `events.level` of the body when it is the first one of its id or a richer one: once `events` holds that
+    /// level, the body has arrived (docs/spec/api.md#arrival). `NO_ARRIVAL` for a body that the store held before the
+    /// epoch.
     pub level: i8,
 }
 

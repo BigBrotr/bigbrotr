@@ -22,10 +22,9 @@ permits   live 10.00 TB     —       —                 ███████�
                                                       of 0.0 MB
 admission 10.00 TB          115740  9,999,999,999,999 new 2.1 %
                             d 17 h  events received/s verify busy 20 %
-dedupe    fallback          115740  —                 ██████████ 8589935 %
+dedupe    waiting           115740  —                 ██████████ 8589935 %
           4,294,967,295     d 17 h                    of 50,000
                                                       map 9,999,999,999,999 ids
-                                                      unproven 0.4 % of new
 writer    hot 4,294,967,295 1.2 s   —                 cold 10.00 TB
           months                                      ██████████ 1953125 %
                                                       of 512 MB

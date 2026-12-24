@@ -1,8 +1,8 @@
 //! The collect role (docs/spec/collect.md#role): the start path, one actor per collected relay, the admission stage,
 //! the chain and the clean stop. The only point where net and store meet (docs/spec/code.md#interfaces).
 //!
-//! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map,
-//! loaded at the start, and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
+//! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map
+//! and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
 //! map in the actors; the cursor check of the start repair; the net and store counts on the handles of the registry
 //! that `/metrics` serves; the byte pools of `Derived` under the governor's credit and live state, and the cold
 //! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`); the
@@ -10,7 +10,7 @@
 //! that the governor row carries (`stages`); the ids of the spot checks (`spot`). v0.3: the schema lock in shared mode
 //! from start step 2, the pause for a migration announcement and the resume as after a start
 //! (docs/spec/collect.md#start-stop-crash, "An upgrade"), the same pause for a prune that removes bodies, whose resume
-//! takes the collect lock again and loads a new dedupe map (docs/spec/collect.md#prune-pause), and the kind policy of
+//! takes the collect lock again, with a new dedupe map (docs/spec/collect.md#prune-pause), and the kind policy of
 //! `default` and `[collect.kinds]`; every `active` relay of the registry under the live budget (`relays`), and the
 //! connection budget that the roles and the CLI share (`budget`).
 
@@ -52,7 +52,8 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
 use bigbrotr_store::config_log::{CONTENT_MAX, ConfigStart};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::dedupe::{self, Map, fallback};
+use bigbrotr_store::dedupe::known::Loose;
+use bigbrotr_store::dedupe::{Recent, fallback};
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
@@ -60,7 +61,7 @@ use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::ops::{LOCATORS, prune, reconcile};
 use bigbrotr_store::pg::{CollectLock, SessionIds, State};
 use bigbrotr_store::transfer::Received;
-use bigbrotr_store::writer::{Hot, Writer};
+use bigbrotr_store::writer::{Hot, Lanes, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
@@ -81,8 +82,9 @@ use crate::status::stages::MaintainSeen;
 pub(crate) use health::readiness;
 pub(crate) use scheduler::samples;
 
-/// The reports of the actors and the rows of the chain wait in channels of this many messages; a full channel stops
-/// the reads of the actors. The byte permits bound the bytes from v0.2 (docs/spec/flow.md#permits).
+/// The live reports, the history reports and the rows of the chain wait in channels of this many messages; a full
+/// channel stops the reads of the sockets that send on it. The byte permits bound the bytes from v0.2
+/// (docs/spec/flow.md#permits).
 const QUEUE: usize = 512;
 /// An engine that does not answer at start: collect tries again for this long, then exits 1
 /// (docs/spec/cli.md#short-commands).
@@ -92,9 +94,6 @@ const ENGINES_WAIT: Duration = Duration::from_secs(60);
 const SCHEMA_WAIT: Duration = Duration::from_secs(5);
 /// A session id that PostgreSQL did not give is asked again after this wait; the actor waits for it.
 const IDS_RETRY: Duration = Duration::from_secs(1);
-/// How often collect looks whether the live range of the dedupe map lacks a proof: its next hours, or all of it after an
-/// import (docs/spec/collect.md#proven-ranges).
-const LIVE_EVERY: Duration = Duration::from_secs(10);
 /// After an unclean stop, the start marks the insert days of this span for a rebuild of the locators
 /// (docs/spec/collect.md#start-stop-crash, step 3.2).
 const DAY_MS: i64 = 86_400_000;
@@ -117,7 +116,13 @@ enum Ended {
     /// The schema lock was lost with its connection and its hold cannot be proven again (`flow::Asked::Lost`): collect
     /// ends with no clean stop (docs/spec/collect.md#start-stop-crash, "An upgrade").
     SchemaLost(Cow<'static, str>),
+    /// The last epochs of the two lanes were not both acknowledged `GIVE_UP` after the signal: an engine is away.
+    NotStored,
 }
+
+/// How long a stop waits for its last epochs, from the signal: under the 30 s that a clean stop may take, with room for
+/// the exit (docs/spec/collect.md#start-stop-crash).
+const GIVE_UP: Duration = Duration::from_secs(25);
 
 impl fmt::Display for Ended {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -126,6 +131,9 @@ impl fmt::Display for Ended {
             Ended::Host(what, e) => write!(f, "{what} does not start: {e}"),
             Ended::Engine(host) => write!(f, "the engine host {host} has no address"),
             Ended::SchemaLost(why) => write!(f, "{why}"),
+            Ended::NotStored => {
+                f.write_str("the newest rows are not stored, the next start asks for them again")
+            }
         }
     }
 }
@@ -199,7 +207,6 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         visit: bigbrotr_net::addr::VISIT,
         slow: history::REQUEST_SLOW,
         clock: Arc::new(std::time::SystemTime::now),
-        room: history::Room::of(&derived.collect),
         wanted: config::WantedRows::of(derived.split.postgres),
     };
     let tally = stages::Tally::new(
@@ -221,7 +228,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     if let Err(why) = &ended {
         tracing::error!(reason = %why, "collect ends with no clean stop");
     }
-    if ended.is_ok() {
+    if matches!(ended, Ok(_) | Err(Ended::NotStored)) {
         crate::host::collect_stopped();
     }
     match ended {
@@ -239,30 +246,36 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             vec!["docker compose ps collect migrate".into()],
         )
         .print(out),
+        Err(why @ Ended::NotStored) => Failure::unavailable(
+            ProblemType::StoreUnavailable,
+            "collect stopped while an engine was away".into(),
+            why.to_string(),
+            vec!["docker compose ps clickhouse postgres".into()],
+        )
+        .print(out),
     }
 }
 
 /// What the start path leaves for the run: the store that holds the lock, the writer, the schema lock in shared mode,
-/// the live gaps of the relays, and the dedupe map of the start load. The history runner starts the actors, at its
-/// first read of the registry.
+/// the live gaps of the relays, and the months whose sightings do not tell every stored id. The history runner starts
+/// the actors, at its first read of the registry.
 struct Started {
     store: Store,
-    writer: Writer,
+    writers: Lanes<Writer>,
     schema: SchemaLock,
     /// The live `pos` of each `active` relay that collect reads, when it has one: the start of the gap that its first
     /// live subscription asks.
     gaps: Vec<(RelayId, Option<i64>)>,
-    map: Map,
+    loose: Loose,
 }
 
 /// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor that sets their credit,
-/// `bandwidth` with the gap between two opens of the role, and the cold quota of the chain with the part of it that one
-/// relay may hold.
+/// `bandwidth` with the gap between two opens of the role, and what the collect share holds.
 type Pools = (
     (Pool, ListRoom),
     governor::Limits,
     (Option<u64>, Duration),
-    (u64, u64),
+    config::Collect,
 );
 
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
@@ -304,7 +317,7 @@ async fn run(
         ),
         flow::limits(derived, disk_free_min),
         (derived.bandwidth, derived.collect_gap),
-        (derived.collect.cold_total, derived.collect.cold_per_relay),
+        derived.collect,
     );
     let inputs = Inputs {
         ch,
@@ -350,8 +363,7 @@ impl Inputs<'_> {
         waiting: Option<Waiting>,
     ) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
-        let ((pool, lists), governed, (bandwidth, gap), (cold_quota, cold_per_relay)) =
-            self.pools.clone();
+        let ((pool, lists), governed, (bandwidth, gap), share) = self.pools.clone();
         let provenance = self.setup.provenance;
         // One tally for the process, with none of the state that the run before a pause told of itself.
         let tally = self.tally.next_run();
@@ -388,15 +400,14 @@ impl Inputs<'_> {
         };
         let Started {
             store,
-            writer,
+            writers,
             schema,
             gaps,
-            map,
+            loose,
         } = started;
         let store = Arc::new(store);
-        let map: admit::SharedMap = Arc::new(RwLock::new(map));
-        let (map_of_runner, map_of_flow, map_of_live) =
-            (Arc::clone(&map), Arc::clone(&map), Arc::clone(&map));
+        let map: admit::SharedMap = Arc::new(RwLock::new(Recent::new(share.map_bytes)));
+        let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
         let guard = self.identity.guard(engines);
         // Ends with this run of the role: a paused role writes no row.
         let mut listing = JoinSet::new();
@@ -410,7 +421,7 @@ impl Inputs<'_> {
             Arc::clone(&self.resolver),
             guard.clone(),
             Arc::new(StoreIds {
-                block: Mutex::new(writer.session_ids()),
+                block: Mutex::new(writers.live.session_ids()),
             }),
             (self.admitting.clone(), live_lists),
             admit::fingerprints(&map),
@@ -419,46 +430,44 @@ impl Inputs<'_> {
         );
         let verify = shared.verify.clone();
 
-        let (reports, reports_rx) = mpsc::channel(QUEUE);
-        let (items, items_rx) = mpsc::channel(QUEUE);
+        let (sinks, inbox) = admit::Inbox::new(QUEUE);
         // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
-        let (acks, acks_rx) = watch::channel(None);
-        // The inputs of the chain (docs/spec/flow.md#epoch): the epoch length of the governor, the hot months of the
-        // history windows, the cold quota of the collector share and the wall clock.
-        let (epoch, epoch_rx) = watch::channel(governor::EPOCH_MIN);
+        let acks = Lanes::each(|_| watch::Sender::new(None));
+        let acks_rx = Lanes::each(|lane| acks.of(lane).subscribe());
+        // The inputs of the chains (docs/spec/flow.md#epoch): the hot months of the history windows, half of the
+        // cold quota of the collector share each, and the wall clock.
         let (hot, hot_rx) = watch::channel(Hot::History(BTreeSet::new()));
+        // The scheduler counts a session of an acknowledged epoch as the record does.
+        let (closed, closed_rx) = mpsc::unbounded_channel();
         // With provenance `off` the chain writes no sighting and counts each copy after the first of its id
         // (docs/spec/config.md#provenance).
-        let writer = writer
-            .with_inputs(chain::Inputs {
-                epoch: epoch_rx,
-                hot: hot_rx,
-                cold_quota,
+        let writers = writers.map(|w| {
+            w.with_inputs(chain::Inputs {
+                hot: hot_rx.clone(),
+                cold_quota: share.cold_total / 2,
                 clock: Arc::new(chain::Wall),
             })
-            .with_provenance(self.logged.provenance);
-        let chain_out = flow::ChainOut {
-            cold: writer.cold(),
-            acks: acks_rx.clone(),
-            times: writer.chain_times(),
-            running: writer.chain_running(),
-            cold_per_relay,
-        };
-        let keys = writer.wanted_keys();
+            .with_provenance(self.logged.provenance)
+        });
+        let chain_out = flow::ChainOut::of(&writers, acks_rx.clone(), share.cold_per_relay);
+        let keys = writers.bulk.wanted_keys();
+        let (to_chains, items) = chain::queues(&writers);
         // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
         let (neg, neg_rx) = watch::channel(governor::State::START.neg);
-        let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
+        let mut chain = tokio::spawn(chain::run(items, writers, acks, closed));
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
-        let account = memory::Account::new(self.setup.room);
+        let account = memory::Account::new(share.lists);
         let (hub, toward, checks) = admit::Hub::new();
         let hub = hub.with_account(account.clone());
         let board = rows::Board::counting(handles.collect.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
         let (want, announcers) = admit::wanted_of(of_stage);
+        let (read, listed) = admit::reads_of(Arc::clone(&store), loose, self.logged.provenance);
         let admission = admit::Admission {
-            read: admit::read_of(Arc::clone(&store)),
+            read,
+            listed,
             want,
             announcers,
             bounds: admit::Bounds {
@@ -521,7 +530,7 @@ impl Inputs<'_> {
                 (governed, self.setup.wanted.total),
                 Arc::clone(&actors),
                 shares.clone(),
-                (chain_out, epoch, neg),
+                (chain_out, neg),
                 (rows, refused_rx),
                 &handles.store,
                 summary,
@@ -537,20 +546,24 @@ impl Inputs<'_> {
                 store: Arc::clone(&store),
                 hub,
                 toward,
-                stage: reports.clone(),
+                stage: sinks.history.clone(),
                 actors: Arc::clone(&actors),
                 board,
                 spawn: {
-                    let (shared, pool, reports) = (shared.clone(), pool.clone(), reports.clone());
+                    let (shared, pool) = (shared.clone(), pool.clone());
                     Box::new(move |id, url, stored| {
                         told.tell([&url]);
-                        let (shared, pool, sink) = (shared.clone(), pool.clone(), reports.clone());
+                        let (shared, pool, sinks) = (shared.clone(), pool.clone(), sinks.clone());
                         match stored {
                             Some(stored) => flow::Acting::with_live(actor::spawn(
-                                id, url, stored, shared, pool, sink,
+                                id, url, stored, shared, pool, sinks,
                             )),
                             None => flow::Acting::without_live(actor::spawn_probe(
-                                id, url, shared, pool, sink,
+                                id,
+                                url,
+                                shared,
+                                pool,
+                                sinks.history,
                             )),
                         }
                     })
@@ -566,23 +579,16 @@ impl Inputs<'_> {
                 tally,
                 neg: neg_rx,
                 keys,
+                closed: closed_rx,
             },
             self.setup.clone(),
         );
         let (runner_stop, runner_stopped) = oneshot::channel();
-        let live = (Arc::clone(&store), map_of_live);
-        // One task: the load of the live range ends with the runner.
-        let runner = tokio::spawn(async move {
-            tokio::select! {
-                () = runner.run(runner_stopped, checks) => {}
-                () = keep_live(&live.0, &live.1) => {}
-            }
-        });
+        let runner = tokio::spawn(runner.run(runner_stopped, checks));
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
-            reports_rx,
-            reports,
-            items,
+            inbox,
+            to_chains,
             acks_rx,
             admission,
             stopping_rx,
@@ -603,41 +609,65 @@ impl Inputs<'_> {
             },
             ended = &mut chain => return Err(lost(ended)),
         };
+        let not_stored = chain.abort_handle();
+        let paused = how.is_err();
         // The clean stop (docs/spec/collect.md#start-stop-crash), also for the pause: stop reading, close every
         // session, write the last epoch. The stage ends when the last actor has sent its last row; the chain ends
         // after it commits the last epoch.
-        let _ = stopping.send(());
-        listing.shutdown().await;
-        // The governor stops first: a state that it set after this would open a live subscription again.
-        let _ = flow_stop.send(());
-        // The flow proved the hold of the schema lock at its end: with none, also after a signal, no session is closed
-        // and no last epoch is written.
-        let (rows, schema) = match flow.await {
-            Ok((rows, Ok(schema))) => (Some(rows), Some(schema)),
-            Ok((_, Err(why))) => return Err(schema_lost(chain, why).await),
-            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-            Err(_) => (None, None),
-        };
-        let stopped = async {
-            // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
-            let _ = runner_stop.send(());
-            joined(runner).await;
-            let actors =
-                std::mem::take(&mut *actors.write().unwrap_or_else(PoisonError::into_inner));
-            for a in actors.values() {
-                a.stop(actor::Stop::Clean);
+        let clean = Box::pin(async {
+            let _ = stopping.send(());
+            listing.shutdown().await;
+            // The governor stops first: a state that it set after this would open a live subscription again.
+            let _ = flow_stop.send(());
+            // The flow proved the hold of the schema lock at its end: with none, also after a signal, no session is closed
+            // and no last epoch is written.
+            let (rows, schema) = match flow.await {
+                Ok((rows, Ok(schema))) => (Some(rows), Some(schema)),
+                Ok((_, Err(why))) => return Err(schema_lost(chain, why).await),
+                Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+                Err(_) => (None, None),
+            };
+            let stopped = async {
+                // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
+                let _ = runner_stop.send(());
+                joined(runner).await;
+                let actors =
+                    std::mem::take(&mut *actors.write().unwrap_or_else(PoisonError::into_inner));
+                for a in actors.values() {
+                    a.stop(actor::Stop::Clean);
+                }
+                let mut last = Vec::with_capacity(actors.len());
+                for (relay, a) in actors {
+                    last.push((relay, a.join().await));
+                }
+                // No actor dials any more: the budget counts the last connections.
+                let _ = budget_stop.send(());
+                joined(budget).await;
+                joined(stage).await;
+                last
+            };
+            stop_end(how, stopped, chain, rows, schema.map(|s| (s, &store))).await
+        });
+        // The chain sends an epoch again for as long as its engine is away. A pause waits for that; a signal does not,
+        // also one that comes during the pause.
+        let mut signal = None;
+        let late = async {
+            if paused {
+                signal = Some(signals.next().await);
             }
-            let mut last = Vec::with_capacity(actors.len());
-            for (relay, a) in actors {
-                last.push((relay, a.join().await));
-            }
-            // No actor dials any more: the budget counts the last connections.
-            let _ = budget_stop.send(());
-            joined(budget).await;
-            joined(stage).await;
-            last
+            tokio::time::sleep(GIVE_UP).await;
         };
-        stop_end(how, stopped, chain, rows, schema.map(|s| (s, &store))).await
+        let ended = tokio::select! {
+            ended = clean => ended,
+            () = late => {
+                not_stored.abort();
+                return Err(Ended::NotStored);
+            }
+        };
+        match (ended, signal) {
+            (Ok(Outcome::Paused(_)), Some(how)) => Ok(Outcome::Stopped(how)),
+            (ended, _) => ended,
+        }
     }
 }
 
@@ -875,18 +905,14 @@ pub(super) fn shared<R>(
 /// credit starts at 0 (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at
 /// each tick (docs/spec/flow.md#neg).
 /// `rows` writes the relay status rows of its tick and the pause of each relay that `refused` names, in a task of its
-/// own. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row at each
-/// tick from `summary` (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary`
-/// give them, go into its monthly transfer before each tick (docs/spec/flow.md#transfer).
+/// own. It builds the `collect` part of the row at each tick from `summary` (docs/spec/flow.md#status). The bytes that
+/// the sockets received, as the counters of `summary` give them, go into its monthly transfer before each tick
+/// (docs/spec/flow.md#transfer).
 fn governed_flow(
     (limits, wanted_max): (governor::Limits, u64),
     actors: flow::Actors,
     shares: flow::Shares,
-    (chain, epoch, neg): (
-        flow::ChainOut,
-        watch::Sender<Duration>,
-        watch::Sender<governor::Neg>,
-    ),
+    (chain, neg): (flow::ChainOut, watch::Sender<governor::Neg>),
     (rows, refused): (rows::Rows, mpsc::UnboundedReceiver<RelayId>),
     metrics: &StoreMetrics,
     summary: flow::Summary,
@@ -901,13 +927,12 @@ fn governed_flow(
         limits,
         received,
         chain.times,
-        chain.running.clone(),
-        epoch,
+        chain.running.bulk.clone(),
         collect_rx,
         metrics.clone(),
     )
     .with_wanted_max(wanted_max);
-    let (account, map) = (summary.account.clone(), Arc::clone(&summary.map));
+    let account = summary.account.clone();
     flow::Flow {
         governor,
         steer: flow::Steer::new(
@@ -927,9 +952,8 @@ fn governed_flow(
         summary,
         transfer,
         dedupe_entries: metrics.dedupe_entries.clone(),
-        map_entries: None,
         collect,
-        memory: memory::Guard::new(account, map, crate::machine::cgroup_folder(Path::new("/"))),
+        memory: memory::Guard::new(account, crate::machine::cgroup_folder(Path::new("/"))),
     }
 }
 
@@ -947,10 +971,11 @@ impl governor::Clock for Until {
 
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
 /// waits for the tables of this binary (`migrated`), takes the collect lock outside the pause of a prune
-/// (`collect_lock`), then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 loads the dedupe map;
+/// (`collect_lock`), then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 reads the
+/// months whose sightings do not tell every stored id (`Loose`), also after the pause of a prune;
 /// the actors dial at 4 opens per second per address in `net::addr` (step 5); for step 6 `stored` gives each relay the
 /// live `pos` from which its actor asks its gap, and the flag that keeps its live part closed. A resume after a pause
-/// runs the same steps, so its map is loaded after the prune. After step 3 each start, a resume too, writes the
+/// runs the same steps. After step 3 each start, a resume too, writes the
 /// `config_log` row of `logged` with its own time (docs/spec/data.md#small-record): only the holder of the collect lock
 /// writes one, so each row is the start of a period of the record.
 async fn start(
@@ -969,23 +994,25 @@ async fn start(
     let schema = schema(&store, flow::ROLE).await?;
     // The session of the schema lock is the sign of life from here on.
     drop(waiting);
-    let mut writer = store
-        .collect_writer(lock)
+    let mut writers = store
+        .collect_writers(lock)
         .await?
-        .with_metrics(metrics.clone());
+        .map(|w| w.with_metrics(metrics.clone()));
+    // The repair of both lanes runs on one connection (`Writer::complete_journal`).
+    let writer = &mut writers.live;
     let now_ms = crate::date::now_ms();
     // A kill (the memory limit, a crash of the host) lets no process write why it ends, so the next start says it.
     if !clean {
         tracing::warn!("the last run ended without a stop line");
     }
-    repair(&store, &mut writer).await?;
+    repair(&store, writer).await?;
     store
         .log_config(&ConfigStart {
             at_ms: now_ms,
             ..logged.clone()
         })
         .await?;
-    let map = load_map(&store, now_ms).await?;
+    let loose = Loose::read(&store).await?;
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
         store.relay_host(&url, "operator").await?;
@@ -1007,10 +1034,10 @@ async fn start(
         .collect();
     Ok(Started {
         store,
-        writer,
+        writers,
         schema,
         gaps,
-        map,
+        loose,
     })
 }
 
@@ -1062,10 +1089,9 @@ where
 /// every start: any stop between the bodies of an epoch and its acknowledgement leaves a journal row, also a stop
 /// that leaves no `open` session. Its error ends the start before the rest, so no key is read beside an insert of the
 /// earlier process that the engine did not stop (`Error::ChainHeld` names the table, never the id). The cursor check
-/// runs at every start: the `batch` rows do not name the cursors that an epoch moved, and after a clean stop no cursor
-/// is ahead of its sessions, so it moves nothing then. The close goes last: an `open` row is the sign of an unclean
-/// stop, so a stop during the repair leaves the sign, and the next start runs the whole repair again. Each step is
-/// idempotent and deletes no row of the record.
+/// runs at every start; after a clean stop no cursor is above W, so it moves nothing then. The close goes last: an
+/// `open` row is the sign of an unclean stop, so a stop during the repair leaves the sign, and the next start runs the
+/// whole repair again. Each step is idempotent and deletes no row of the record.
 async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
     for done in writer.complete_journal().await? {
         tracing::warn!(
@@ -1075,7 +1101,10 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
             "start repair: cut epoch completed, the journaled sightings of its stored bodies written"
         );
     }
-    let moved = reconcile::cursors(store, None).await?;
+    let moved = reconcile::cursors(store).await?.moved_back;
+    if moved > 0 {
+        tracing::warn!(cursors = moved, "start repair: cursors moved back to W");
+    }
     // Step 3.2: an `open` row is the sign of an unclean stop, which can lose the locator rows of acknowledged epochs.
     if writer.open_sessions().await? > 0 {
         let now = SystemTime::now();
@@ -1089,38 +1118,13 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
         );
     }
     let closed = writer.close_open_sessions().await?;
-    if closed > 0 || !moved.back.is_empty() {
+    if closed > 0 {
         tracing::warn!(
             sessions = closed,
-            cursors = moved.back.len(),
-            "start repair: open sessions closed as interrupted at W, cursors moved back to what the sessions prove"
+            "start repair: open sessions closed as interrupted at W"
         );
     }
     Ok(())
-}
-
-/// Step 4: a new map with the ids of `events` in the live range, proven unless an import can write
-/// (docs/spec/collect.md#proven-ranges). The collect lock is held by now, so an import that this read does not see waits
-/// for the ticks of this collect.
-async fn load_map(store: &Store, now_ms: i64) -> Result<Map, Error> {
-    let mut map = Map::new();
-    map.importing(flow::import_can_write(store).await);
-    let map = RwLock::new(map);
-    dedupe::load_live(store, &map, now_ms).await?;
-    Ok(map.into_inner().unwrap_or_else(PoisonError::into_inner))
-}
-
-/// Keeps the live range of the dedupe map loaded and proven: its next hours, about once a day, and all of it after an
-/// import. It never ends.
-async fn keep_live(store: &Store, map: &admit::SharedMap) {
-    let mut tick = tokio::time::interval(LIVE_EVERY);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tick.tick().await;
-        let failed = "the live range of the dedupe map is not loaded; loaded again after the wait";
-        let load = || dedupe::load_live(store, map, crate::date::now_ms());
-        admit::retry(0, failed, load).await;
-    }
 }
 
 /// Step 8 of the dial guard for collect: the addresses of the hosts of the two engine URLs, each tried again for
@@ -1341,8 +1345,8 @@ mod tests {
     use bigbrotr_core::EventId;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::dial::{DialError, Why};
-    use bigbrotr_store::testkit::TempDb;
-    use bigbrotr_store::writer::{Ack, Claim, SampleOutcome, SampleRow};
+    use bigbrotr_store::testkit::{self, TempDb};
+    use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
 
     use super::*;
 
@@ -1408,34 +1412,29 @@ mod tests {
         assert!(first.elapsed() >= ENGINES_WAIT);
     }
 
-    /// The chain of collect on a writer of `db` with `provenance`, the sender of its rows, which the stage holds, and
-    /// its acknowledgements.
+    /// The chains of collect on the writers of `db` with `provenance`, and the sender of its rows, which the stage
+    /// holds.
     async fn chain_of(
         db: &TempDb,
         provenance: Provenance,
-    ) -> (
-        mpsc::Sender<chain::Item>,
-        JoinHandle<Result<(), Error>>,
-        watch::Receiver<Option<Ack>>,
-    ) {
+    ) -> (chain::Rows, JoinHandle<Result<(), Error>>) {
         let store = db.store();
         let lock = store.collect_lock().await.unwrap();
-        let writer = store
-            .collect_writer(lock)
+        let writers = store
+            .collect_writers(lock)
             .await
             .unwrap()
-            .with_provenance(provenance);
-        let (items, items_rx) = mpsc::channel(1);
-        let (acks, acks_rx) = watch::channel(None);
-        let chain = tokio::spawn(chain::run(items_rx, writer, acks));
-        (items, chain, acks_rx)
+            .map(|w| w.with_provenance(provenance));
+        let chains = testkit::chains(writers);
+        (chains.rows, chains.run)
     }
 
-    /// Waits until the chain of `acks` has ended, a fact and no wall-clock bound (#2204): `chain::run` drops the sender
-    /// of the acknowledgements as it returns, in the last poll of its task. A test of one thread polls this only after
-    /// that poll, so its task has ended then.
-    async fn chain_end(mut acks: watch::Receiver<Option<Ack>>) {
-        while acks.changed().await.is_ok() {}
+    /// Waits until `chain::run` has ended, a fact and no wall-clock bound: it sets the clean-stop mark after its last
+    /// acknowledgement, so the end of those tells nothing of it.
+    async fn chain_end(chain: &JoinHandle<Result<(), Error>>) {
+        while !chain.is_finished() {
+            tokio::task::yield_now().await;
+        }
     }
 
     /// The end of `stop_end` with `how` on a chain of `db` that has committed its last epoch and ended while the join
@@ -1445,11 +1444,10 @@ mod tests {
         db: &TempDb,
         how: Result<Stopped, flow::Pause>,
     ) -> (Result<Outcome, Ended>, (bool, i64)) {
-        let (items, chain, acks) = chain_of(db, Provenance::All).await;
+        let (items, chain) = chain_of(db, Provenance::All).await;
         // The stage has ended: the chain writes its last epoch and its mark, then ends.
         drop(items);
-        chain_end(acks).await;
-        assert!(chain.is_finished());
+        chain_end(&chain).await;
         // The join of one actor, held until the test lets it end.
         let (release, held) = oneshot::channel::<()>();
         let actor = tokio::spawn(async move {
@@ -1474,7 +1472,7 @@ mod tests {
             .unwrap()
             .get(0);
         let epochs: i64 = pg
-            .query_one("SELECT count(*) FROM batch WHERE writer = 'collect'", &[])
+            .query_one("SELECT count(*) FROM batch WHERE writer = 'live'", &[])
             .await
             .unwrap()
             .get(0);
@@ -1486,7 +1484,7 @@ mod tests {
     /// the task budget of tokio can hold a join handle that is ready for one poll; a stop that waits for the joins
     /// never ends, so the verdict is by polls, not by the wall clock (#2204).
     async fn chain_error(db: &TempDb) -> Result<Outcome, Ended> {
-        let (items, chain, acks) = chain_of(db, Provenance::Off).await;
+        let (items, chain) = chain_of(db, Provenance::Off).await;
         let sample = SampleRow {
             relay: RelayId(1),
             session: SessionId(1),
@@ -1497,8 +1495,8 @@ mod tests {
             outcome: SampleOutcome::Served,
             asked_at_ms: 1_796_860_000_000,
         };
-        items.send(chain::Item::Sample(sample)).await.unwrap();
-        chain_end(acks).await;
+        items.send(chain::Item::Sample(sample)).unwrap();
+        chain_end(&chain).await;
         let end = tokio::select! {
             biased;
             end = stop_end(Ok(Stopped::Term), std::future::pending(), chain, None, None) => end,
@@ -1613,7 +1611,7 @@ mod tests {
                 ),
                 flow::limits(&derived, config.disk_free_min),
                 (None, derived.collect_gap),
-                (derived.collect.cold_total, derived.collect.cold_per_relay),
+                derived.collect,
             ),
             setup: history::Setup {
                 listed: Some(BTreeSet::new()),
@@ -1627,7 +1625,6 @@ mod tests {
                 visit: bigbrotr_net::addr::VISIT,
                 slow: history::REQUEST_SLOW,
                 clock: Arc::new(SystemTime::now),
-                room: history::Room::of(&derived.collect),
                 wanted: config::WantedRows::of(derived.split.postgres),
             },
             tally: tally.clone(),

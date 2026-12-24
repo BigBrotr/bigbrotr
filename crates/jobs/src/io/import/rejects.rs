@@ -3,9 +3,8 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use bigbrotr_core::verify::Reject;
 use serde::Serialize;
 
 use crate::io::Stop;
@@ -30,16 +29,15 @@ struct Line<'a> {
     /// The number of the row, or of the line, from 1.
     row: u64,
     reason: &'a str,
-    /// The row as it was read; absent when it was over the limit of a line, or no text.
+    /// The event as it was read; absent when it was over the limit of a line, or no text, and for a sighting.
     #[serde(skip_serializing_if = "Option::is_none")]
     raw: Option<&'a str>,
 }
 
 impl Rejects {
-    /// The rejects of the run `import_id` below `home`, cut to the first `kept` bytes, those of the acknowledged blocks:
-    /// what is behind them is of a block that is read again. With none the file goes.
-    pub(super) fn new(home: &Path, import_id: u16, kept: u64) -> io::Result<Rejects> {
-        let path = home.join(name(import_id));
+    /// The rejects at `path`, cut to the first `kept` bytes, those of the acknowledged blocks: what is behind them is of a
+    /// block that is read again. With none the file goes.
+    pub(super) fn new(path: PathBuf, kept: u64) -> io::Result<Rejects> {
         let there = match fs::metadata(&path) {
             Ok(meta) => meta.len(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
@@ -64,7 +62,7 @@ impl Rejects {
         self.length >= self.full
     }
 
-    pub(super) fn line(&mut self, n: u64, why: &Reject, raw: Option<&[u8]>) -> Result<(), Stop> {
+    pub(super) fn line(&mut self, n: u64, why: &str, raw: Option<&[u8]>) -> Result<(), Stop> {
         self.write(None, n, why, raw)
     }
 
@@ -72,7 +70,7 @@ impl Rejects {
         &mut self,
         file: &str,
         n: u64,
-        why: &Reject,
+        why: &str,
         raw: Option<&[u8]>,
     ) -> Result<(), Stop> {
         self.write(Some(file), n, why, raw)
@@ -82,7 +80,7 @@ impl Rejects {
         &mut self,
         file: Option<&str>,
         row: u64,
-        why: &Reject,
+        why: &str,
         raw: Option<&[u8]>,
     ) -> Result<(), Stop> {
         if self.is_full() {
@@ -91,7 +89,7 @@ impl Rejects {
         let line = Line {
             file,
             row,
-            reason: why.reason(),
+            reason: why,
             raw: raw.and_then(|raw| std::str::from_utf8(raw).ok()),
         };
         // Texts and numbers always serialize.
@@ -129,11 +127,6 @@ impl Rejects {
     }
 }
 
-/// The name of the file below the install folder.
-pub(super) fn name(import_id: u16) -> String {
-    format!("rejects/{import_id}.jsonl")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,22 +136,20 @@ mod tests {
     #[test]
     fn full_file_takes_no_row() {
         let home = std::env::temp_dir().join(format!("rejects-{}", std::process::id()));
+        let path = home.join("1.jsonl");
         let mut kept = 0;
         for _ in 0..2 {
-            let mut rejects = Rejects::new(&home, 1, kept).unwrap();
+            let mut rejects = Rejects::new(path.clone(), kept).unwrap();
             rejects.full = 100;
             for n in 0..1000 {
-                rejects
-                    .line(n, &Reject::BadJson, Some(b"no event"))
-                    .ok()
-                    .unwrap();
+                rejects.line(n, "bad_json", Some(b"no event")).ok().unwrap();
             }
             assert!(rejects.is_full());
             kept = rejects.sync().ok().unwrap();
-            assert_eq!(kept, fs::metadata(home.join(name(1))).unwrap().len());
+            assert_eq!(kept, fs::metadata(&path).unwrap().len());
             assert!((100..200).contains(&kept), "{kept}");
         }
-        let text = fs::read_to_string(home.join(name(1))).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
         assert!(
             text.starts_with("{\"row\":0,") && text.ends_with("}\n"),
             "{text}"

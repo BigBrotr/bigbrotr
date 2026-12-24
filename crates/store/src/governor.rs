@@ -97,7 +97,8 @@ pub struct State {
 }
 
 impl State {
-    /// After every start: credit 0, every live subscription read, bulk work waits for a calm tick, new NIP-77 sessions wait for the first read of `wanted`.
+    /// After every start: credit 0, every live subscription read, bulk work waits for a calm tick, new NIP-77 sessions
+    /// wait for the first read of `wanted`.
     pub const START: State = State {
         credit: 0,
         live: Live::Reading,
@@ -624,9 +625,10 @@ pub struct Governor {
 }
 
 impl Governor {
-    /// `chain_times` and `chain_running`: those of the writer of the bulk lane. A governor that no writer feeds (the tick of a job while collect is stopped) gets the two chain receivers of
-    /// senders it dropped: no chain is in flight, so L is 0. `collect` gives the `collect` part of the row; a governor
-    /// that no collect feeds gets the receiver of a dropped sender of `null`, and its row keeps the part as it was.
+    /// `chain_times` and `chain_running`: those of the writer of the bulk lane. A governor that no writer feeds (the
+    /// tick of a job while collect is stopped) gets the two chain receivers of senders it dropped: no chain is in
+    /// flight, so L is 0. `collect` gives the `collect` part of the row; a governor that no collect feeds gets the
+    /// receiver of a dropped sender of `null`, and its row keeps the part as it was.
     #[allow(
         clippy::too_many_arguments,
         reason = "one handle per input of the governor, each from another owner"
@@ -838,9 +840,9 @@ impl Governor {
         if let Some(since) = self.zero_since {
             stages["store"]["credit_zero_since_ms"] = unix_ms(since).into();
         }
-        // The longer limit of the epoch transactions of the two lanes, which the writers set on the metrics that collect
-        // gives them too: the row carries it for `CommitSlow` (docs/spec/flow.md#commit-limit). 0: no writer, or no
-        // transaction yet.
+        // The longer limit of the epoch transactions of the two lanes, which the writers set on the metrics that
+        // collect gives them too: the row carries it for `CommitSlow` (docs/spec/flow.md#commit-limit). 0: no writer,
+        // or no transaction yet.
         let limits = Lane::ALL.map(|lane| {
             let limit = &self.metrics.epoch_commit_limit_seconds;
             limit.get(&LaneLabel::of(lane)).map_or(0.0, |g| g.get())
@@ -940,11 +942,11 @@ impl Governor {
 }
 
 /// L at the tick `at` (docs/spec/flow.md#governor): the longer of the median (the nearest rank) of the last
-/// `CHAIN_RECENT` epochs of the bulk lane, with the times `chains`, and half the age of its chain that took its epoch at
-/// `running`, / the length of its epoch. So L is above 0.5 with 4 slow chains of 6, or with one that is older than its epoch, never with one slow chain that
-/// ended. A chain stuck in a disk stall writes no part and delays no insert, so only its age shows it. With no chain in
-/// flight and none `ended` since the last tick nothing waits on the disk (a paused or closed writer keeps its old
-/// times), and L is 0. A wall clock set back gives an age of 0.
+/// `CHAIN_RECENT` epochs of the bulk lane, with the times `chains`, and half the age of its chain that took its epoch
+/// at `running`, / the length of its epoch. So L is above 0.5 with 4 slow chains of 6, or with one that is older than
+/// its epoch, never with one slow chain that ended. A chain stuck in a disk stall writes no part and delays no insert,
+/// so only its age shows it. With no chain in flight and none `ended` since the last tick nothing waits on the disk (a
+/// paused or closed writer keeps its old times), and L is 0. A wall clock set back gives an age of 0.
 fn chain_ratio(
     chains: &VecDeque<Duration>,
     ended: bool,
@@ -1283,11 +1285,11 @@ mod tests {
     }
 
     // Property: L is the longer of the median of the last 6 chain times and half the age of the chain in flight, over
-    // the 10 s epoch of the bulk lane: one slow chain, or three of 6, are not hot, four are; a chain is hot once it is older than its
-    // epoch, and still calm at a third of it; fewer than 6 times have no median; older times than the last 6 do not
-    // count; 0 with no chain in flight and none ended (a paused writer, or no writer at all), whatever the old times
-    // are. Source of truth: the L row and the hot (0.5) and calm (0.25) thresholds of docs/spec/flow.md#governor, by
-    // hand per case.
+    // the 10 s epoch of the bulk lane: one slow chain, or three of 6, are not hot, four are; a chain is hot once it is
+    // older than its epoch, and still calm at a third of it; fewer than 6 times have no median; older times than the
+    // last 6 do not count; 0 with no chain in flight and none ended (a paused writer, or no writer at all), whatever
+    // the old times are. Source of truth: the L row and the hot (0.5) and calm (0.25) thresholds of
+    // docs/spec/flow.md#governor, by hand per case.
     #[test]
     fn chain_ratio_cases() {
         let at = UNIX_EPOCH + Duration::from_secs(1_000);

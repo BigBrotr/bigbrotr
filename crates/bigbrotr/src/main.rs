@@ -2,6 +2,7 @@
 
 mod alerts;
 mod around;
+mod caller;
 mod census;
 mod cli;
 mod collect;
@@ -49,6 +50,7 @@ use bigbrotr_core::doc::ProblemType;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::migrations::Machine;
+use bigbrotr_store::migrations::reader::{POSTGRES_READER, set_reader};
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::backup::{self, BackupCmd};
@@ -77,7 +79,8 @@ fn main() -> ExitCode {
         Err(e) => return ExitCode::from(usage(e)),
     };
     logs::init(&cli.global, cli.command.role().is_some());
-    let out = Out::new(&cli.global);
+    caller::follow();
+    let out = Out::new(&cli.global).of_strangers(cli.command.shows_strangers());
     if let Some(role) = cli.command.role() {
         out.role(role);
     }
@@ -93,10 +96,12 @@ fn usage(mut e: clap::Error) -> u8 {
     suggest_command(&mut e);
     let whole = e.to_string();
     let detail = no_secret(&whole);
-    if detail == whole {
-        let _ = e.print();
-    } else {
-        eprint!("{detail}");
+    // clap colours its own text for a terminal, where nobody but the person who ran the static binary sees it.
+    match caller::named(&detail) {
+        text if text == whole => {
+            let _ = e.print();
+        }
+        text => eprint!("{text}"),
     }
     let wrong = read::no_question(&e).unwrap_or_else(|| {
         Failure::usage(
@@ -251,6 +256,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // #702: the documents of the query core.
         Command::Author(args) => read::author(&args, global, out),
         Command::Coverage(args) => read::coverage(&args, global, out),
+        Command::Rank(args) => read::rank(&args, global, out),
         Command::Query(args) => read::query(&args, global, out),
         Command::Meta => read::meta(global, out),
         Command::Kinds(args) => read::kinds(&args, global, out),
@@ -259,6 +265,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
+        Command::Wait => ended(caller::wait(out), out),
     }
 }
 
@@ -445,9 +452,10 @@ fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>
 
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
 /// (docs/spec/config.md#tables). After its migrations, `migrate` runs the user step (docs/spec/deploy.md#secrets):
-/// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, at every start but
-/// `--dry-run`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
-/// test database, and SQL users are global on the shared engine (docs/spec/code.md#isolation).
+/// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, and the PostgreSQL user
+/// `reader` its own from `pg_reader`, at every start but `--dry-run`, which writes nothing. The step is here, not in
+/// `migrations::migrate`: the test kit runs that for every test database, and SQL users are global on the shared engine
+/// (docs/spec/code.md#isolation).
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let machine = match machine(&cmd, global, out) {
@@ -484,15 +492,17 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             whole(&store).await.map_err(UserError::Engine)?;
         }
         let report = match cmd {
-            StoreCmd::Ops(cmd) => {
-                let begin = &mut |plan: &Plan| out.step(|style| render::plan::begin(plan, style));
-                cmd.run_with(&store, begin).await.map(Report::Ops)
-            }
+            StoreCmd::Ops(cmd) => cmd
+                .run_with(&store, &mut |plan| begins(plan, out))
+                .await
+                .map(Report::Ops),
             cmd => cmd.run(&store).await,
         }
         .map_err(UserError::Engine)?;
         if users {
-            set_users(&store, &Facts::default().secrets, &USERS, machine).await?;
+            let secrets = Facts::default().secrets;
+            set_users(&store, &secrets, &USERS, machine).await?;
+            set_reader(&store, &secrets, POSTGRES_READER).await?;
         }
         Ok(report)
     });
@@ -729,6 +739,16 @@ fn engines_and_runtime(
     Ok((urls, runtime(out)?))
 }
 
+/// Prints what a command says before its first step.
+fn begins(plan: &Plan, out: &Out) {
+    match plan {
+        // No part of the result: a pipe and `--json` have the rows and the document alone on stdout.
+        Plan::NextMinute(_) if out.style().quiet => {}
+        Plan::NextMinute(_) => out.line(render::plan::begin(plan, out.style()).trim_end()),
+        plan => out.step(|style| render::plan::begin(plan, style)),
+    }
+}
+
 /// Runs `work` on a store of the engines of the environment, as the ClickHouse user `user`; `Err` is the exit code after
 /// the problem.
 fn with_store<T>(
@@ -742,7 +762,12 @@ fn with_store<T>(
             let store = Store::connect(&ch, &pg)
                 .await
                 .map_err(|e| Failure::store(&e))?;
-            work(store).await
+            // The reads of a person who went away end with it.
+            work(match user {
+                User::Reader => store.ending_dropped_reads(),
+                _ => store,
+            })
+            .await
         })
         .map_err(|failure| failure.print(out))
 }
@@ -754,6 +779,30 @@ mod tests {
 
     use super::*;
     use clap::Parser as _;
+
+    // Property: `backup run` that waits for the next minute says so in one plain line with the time, the same on a
+    // terminal and in a pipe, and stdout does not get it: with `--json` it holds the document alone. Source of truth:
+    // docs/spec/cli.md#backup; 1798117260 is 2026-12-24 13:01 UTC.
+    #[test]
+    fn the_next_minute_is_no_result() {
+        let plan = Plan::NextMinute(1_798_117_260);
+        for tty in [true, false] {
+            let style = cli::Style {
+                tty,
+                color: tty,
+                quiet: false,
+                detail: false,
+                width: 80,
+            };
+            assert_eq!(
+                render::plan::begin(&plan, &style),
+                "a backup of this minute exists: the next one starts at 13:01 UTC\n"
+            );
+        }
+        let out = Out::kept();
+        begins(&plan, &out);
+        assert_eq!(out.taken(), "");
+    }
 
     // Property: each class of failure exits with its code, and "cannot answer" is never "not found": an
     // `index-incomplete` problem exits 1, a `not-found` problem 4. Source of truth: the table of

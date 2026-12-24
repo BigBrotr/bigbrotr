@@ -906,6 +906,223 @@ async fn backup_lock_single_writer() {
     clean(&target).await;
 }
 
+/// The hooks of a run that waits for the next minute: the wait takes no time, after `then`.
+fn no_wait<'a>(then: impl Future<Output = ()> + Send + 'a) -> Hooks<'a, Point> {
+    Hooks {
+        bound: Some(Duration::ZERO),
+        ..Hooks::awaiting(Point::NextMinute, then)
+    }
+}
+
+/// The ids of the complete backups at the target, oldest first.
+async fn ids_at(target: &Target) -> Vec<String> {
+    all_manifests(target)
+        .await
+        .into_iter()
+        .map(|m| m.id)
+        .collect()
+}
+
+/// The `state` and the `id` of the `job` row of the last backup.
+async fn last_job(db: &TempDb) -> (String, Option<String>) {
+    let last =
+        "SELECT state, args ->> 'id' FROM job WHERE name = 'backup' ORDER BY id DESC LIMIT 1";
+    let row = db.postgres().query_one(last, &[]).await.unwrap();
+    (row.get(0), row.get(1))
+}
+
+// Property (docs/spec/cli.md#backup): a run that finds a backup of its minute at the target waits for the next minute
+// and makes its backup with that id and the dates of that minute: here the day after, so the backup of 35 days before
+// goes. While it waits it holds the job lock and has touched nothing at the target, and another run is told which
+// backup it waits for. The backup of the minute before stays as it was. Source of truth: the clock given here, one
+// minute before the end of a day, and the files of the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_backup_in_one_minute() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let midnight = (start() / 86_400 + 1) * 86_400;
+    let t0 = midnight - 60;
+    let old = run(db.store(), &target, plan(t0 - 35 * 86_400))
+        .await
+        .unwrap();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    assert_eq!(ids_at(&target).await, [&*old.id, &*first.id]);
+    let before = files(&target).await;
+    let next = id_of(&db, midnight).await;
+
+    let other = super::another_store(&db).await;
+    let waits = async {
+        assert_eq!(files(&target).await, before);
+        assert_eq!(last_job(&db).await, ("running".into(), Some(next.clone())));
+        let mut short = plan(t0 + 41);
+        short.lock_wait = Duration::from_secs(1);
+        let busy = run(&other, &target, short).await.unwrap_err().to_string();
+        let holder = format!("backup run holds the job lock backup (backup {next}, started");
+        assert!(busy.contains(&holder), "{busy}");
+    };
+    let mut second = plan(t0 + 40);
+    second.tag = Some("before-change".into());
+    let second = run_with(db.store(), &target, second, no_wait(waits))
+        .await
+        .unwrap();
+    assert_eq!((&second.id, second.expiry_before.backups), (&next, 1));
+    assert_eq!(ids_at(&target).await, [&*first.id, &*next]);
+    let m = manifest(&target, &next).await;
+    assert_eq!(m.tag.as_deref(), Some("before-change"));
+    assert_eq!(last_job(&db).await, ("done".into(), Some(next.clone())));
+    let after: BTreeMap<String, Vec<u8>> = files(&target).await.into_iter().collect();
+    for (path, bytes) in before.iter().filter(|(p, _)| p.contains(&first.id)) {
+        assert!(after.get(path) == Some(bytes), "{path}: gone or changed");
+    }
+    clean(&target).await;
+}
+
+// Property: a run waits for one minute alone. When the target has a backup of that one too, which another installation
+// wrote there in the wait, the run ends with exit 1 and writes nothing. Source of truth: the manifest put here in the
+// wait, and the files of the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_minute_is_taken_too() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start() / 60 * 60;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let next = id_of(&db, t0 + 60).await;
+    let mut theirs = manifest(&target, &first.id).await;
+    theirs.id.clone_from(&next);
+    let theirs = serde_json::to_vec(&theirs).unwrap();
+    let path = format!("backups/{next}/BACKUP.json");
+    let waits = async { target.put(&path, theirs.clone()).await.unwrap() };
+    let before = files(&target).await;
+    let e = run_with(db.store(), &target, plan(t0 + 40), no_wait(waits))
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    let says = format!("backup {next} exists at the target: one backup per minute");
+    assert!(e.to_string().contains(&says), "{e}");
+    assert_eq!(last_job(&db).await, ("failed".into(), Some(next)));
+    let after = files(&target).await.into_iter().filter(|f| f.0 != path);
+    assert_eq!(after.collect::<Vec<_>>(), before);
+    clean(&target).await;
+}
+
+// Property: a run that got the job lock after its minute, and finds a backup of that minute, starts at once with the
+// minute that the clock has then. Source of truth: the clock given here, one second before the next minute, and the
+// lock that the test holds until another run has waited one second for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_lock_comes_after_the_minute() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start() / 60 * 60;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let pg = db.postgres();
+    let lock = "SELECT pg_advisory_lock(hashtext('backup'))";
+    pg.execute(lock, &[]).await.unwrap();
+    let mut late = plan(t0 + 59);
+    late.lock_wait = Duration::from_secs(120);
+    let late = run_with(
+        db.store(),
+        &target,
+        late,
+        no_wait(async { panic!("the minute of now is free") }),
+    );
+    let other = super::another_store(&db).await;
+    let release = async {
+        let mut short = plan(t0 + 59);
+        short.lock_wait = Duration::from_millis(1_500);
+        run(&other, &target, short).await.unwrap_err();
+        let unlock = "SELECT pg_advisory_unlock(hashtext('backup'))";
+        pg.execute(unlock, &[]).await.unwrap();
+    };
+    let (late, ()) = tokio::join!(late, release);
+    let late = late.unwrap();
+    assert_eq!(ids_at(&target).await, [&*first.id, &*late.id]);
+    assert_eq!(last_job(&db).await, ("done".into(), Some(late.id)));
+    clean(&target).await;
+}
+
+// Property: a run whose target stops to answer before the first write says nothing of the backup of its minute, which
+// another run made whole. Source of truth: the answers given here, the manifest of that backup and then 503.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_lost_before_the_first_write() {
+    use std::io::Write as _;
+
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start() / 60 * 60;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let path = format!("backups/{}/BACKUP.json", first.id);
+    let whole = target.get(&path).await.unwrap().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let answers = std::thread::spawn(move || {
+        for (status, body) in [("200 OK", whole), ("503 Service Unavailable", Vec::new())] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                asked.push(byte[0]);
+            }
+            let length = body.len();
+            let head = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+            );
+            stream
+                .write_all(&[head.as_bytes(), &body].concat())
+                .unwrap();
+        }
+    });
+    let url = format!("s3://{BUCKET}/x?endpoint={endpoint}");
+    let lost = Target::parse(&url, || Ok(credentials())).unwrap();
+    let e = run(db.store(), &lost, plan(t0 + 20)).await.unwrap_err();
+    answers.join().unwrap();
+    let text = e.to_string();
+    assert!(text.contains(&format!("read {path}")), "{text}");
+    assert!(!text.contains("is not complete"), "{text}");
+    clean(&target).await;
+}
+
+// Property: a run that is dropped while it waits, as Ctrl-C drops it, leaves the target as it was and no lock: the next
+// run takes the lock, ends the row of the stopped one and makes its backup. Source of truth: the files of the target
+// and the `job` rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_stopped_in_its_wait() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start() / 60 * 60;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let before = files(&target).await;
+    let (at_wait, waits) = tokio::sync::oneshot::channel();
+    let hooks = no_wait(async {
+        at_wait.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    let stop = async { waits.await.unwrap() };
+    let work = run_with(db.store(), &target, plan(t0 + 40), hooks);
+    let ended = bigbrotr_store::interrupt::until(stop, Box::pin(work)).await;
+    assert!(ended.is_none(), "{ended:?}");
+    assert_eq!(files(&target).await, before);
+
+    let next = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
+    assert_eq!(ids_at(&target).await, [&*first.id, &*next.id]);
+    let states = db
+        .postgres()
+        .query_one(
+            "SELECT array_agg(state ORDER BY id) FROM job WHERE name = 'backup'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, Vec<String>>(0);
+    assert_eq!(states, ["done", "failed", "done"]);
+    clean(&target).await;
+}
+
 // Property (test `backup::refuses_same_file_system`): a file:// target whose disk `backups` is on the file system of
 // the ClickHouse data exits 2 with "this is not a backup", before the lock and before any write, also while inserts
 // change the free bytes between the reads of the two disks; `status backup` reads the same text. Source of truth: the test ClickHouse of compose.yaml,
@@ -2844,7 +3061,7 @@ pub(crate) async fn ranking_run(db: &TempDb, run: u32, converged: bool) {
     )];
     if converged {
         sql.push(format!(
-            "INSERT INTO rank SELECT {run}, unhex(repeat('0{n}', 32)), number, 0.625 - number / 4, 100 - number * 50, \
+            "INSERT INTO rank SELECT {run}, number, unhex(repeat('0{n}', 32)), number, 0.625 - number / 4, 100 - number * 50, \
              number + 1, {run}, 77, 3, 2, 1, 1, 4 FROM numbers(2)",
             n = 1 + run % 2
         ));

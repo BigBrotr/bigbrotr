@@ -14,8 +14,8 @@ use crate::{Error, ch_error, pg_error};
 /// The writer whose inserts carry the ids, and so the first word of each id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Form {
-    /// The chain of one lane of collect: the inserts that it waits for with no deadline. Both lanes write a table at the
-    /// same time, and two queries with one id cannot run, so the lane is a part of the id.
+    /// The chain of one lane of collect: the inserts that it waits for with no deadline. Both lanes write a table at
+    /// the same time, and two queries with one id cannot run, so the lane is a part of the id.
     Collect(Lane),
     /// The census chain: every insert of a census epoch. The census runs beside collect, so its ids are never those of
     /// collect: each writer would get code 216 for the other's insert.

@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::policy::Selector;
-use bigbrotr_core::{Kind, KindPolicy, Level};
+use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
 use bigbrotr_jobs::io::refetch::{self, Action, KindPlan, RefetchCmd, RefetchDoc, Step};
 use bigbrotr_jobs::io::{Error, Name};
+use bigbrotr_store::ops::prune::Poorer;
 use clap::Parser;
 
 use crate::rig::{D, DAY, Ev, Rig, T, hex32};
@@ -385,6 +386,27 @@ async fn pages_go_out_in_the_room_of_the_job() {
     rig.pg("DELETE FROM wanted").await;
     assert!(matches!(step(&rig).await, Step::Ended { kind: 1, .. }));
     assert_eq!(step(&rig).await, Step::Idle);
+}
+
+// Property: an event that a mark lowered to `meta` is not what a refetch left, so the kind has its tags again: no refetch
+// brings that event back. Source of truth: the rows written here, docs/spec/collect.md#refetch.
+#[tokio::test]
+async fn a_lowered_event_is_not_left() {
+    let rig = raised().await;
+    let lowered = event(1, 30_023, T + 1);
+    rig.write(&[event(0, 30_023, T).unseen(), lowered.clone()])
+        .await;
+    let id = hex::decode(lowered.id).unwrap().try_into().unwrap();
+    rig.db.lower_to(&[EventId(id)], Poorer::Meta).await;
+    run(&rig, "--kinds 30023").await.unwrap();
+    let end = loop {
+        match step(&rig).await {
+            Step::Runs(_) => {}
+            Step::Ended { events, end, .. } => break (events, end.left),
+            Step::Idle => panic!("the job is gone"),
+        }
+    };
+    assert_eq!(end, (1, BTreeMap::from([("lean".to_owned(), 1)])));
 }
 
 // Property: a cancel ends the jobs of the kinds of its list, or all, the waiting ones too, and deletes their rows and

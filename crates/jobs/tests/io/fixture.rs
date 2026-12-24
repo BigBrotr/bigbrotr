@@ -6,7 +6,6 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::doc::Source;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_jobs::io::Error;
 use bigbrotr_jobs::io::export::{Done, ExportCmd, Run, Said};
@@ -15,6 +14,8 @@ use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
+use nostr::prelude::FromBech32 as _;
 
 const DAY_S: u64 = 86_400;
 /// The insert days: 2026-12-09, the cut of the fixture, which is closed; a day before it; and the running day.
@@ -31,7 +32,8 @@ pub(crate) const OCT: u64 = 1_791_000_000;
 
 /// The secret of a relay URL: a path that gives access.
 pub(crate) const SECRET: &str = "wss://b.example/7f3a9c51d2e84b06a1c5f09e3d7b2846";
-/// The npub of the example key of NIP-19.
+/// The example key pair of NIP-19: the identity key of the fixture, and its npub.
+const SECRET_KEY: &str = "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa";
 pub(crate) const NPUB: &str = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg";
 /// The relay URLs by id. 2 is an alias of 1; 4 stands for the source of an import; 5 enters after the cut.
 pub(crate) const RELAYS: [(u32, &str, &str); 5] = [
@@ -445,6 +447,120 @@ pub(crate) async fn close_day(db: &TempDb, day: u16) {
     }
 }
 
+/// A span of the follow graph, as `list_span` has it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Span {
+    /// `None`: the row of the list itself.
+    pub(crate) followed: Option<u8>,
+    pub(crate) follower: u8,
+    pub(crate) from: u64,
+    /// `None`: the newest list names the key.
+    pub(crate) to: Option<u64>,
+    pub(crate) list: u8,
+    pub(crate) known: bool,
+}
+
+/// The spans of the graph of the fixture: 1 has three lists (2 and 3; 2; none), 2 one of 3 and an older one of the same
+/// second that never held, 4 a list at `meta`.
+pub(crate) const SPANS: [Span; 11] = {
+    const fn of(followed: Option<u8>, follower: u8, from: u64, to: Option<u64>, list: u8) -> Span {
+        Span {
+            followed,
+            follower,
+            from,
+            to,
+            list,
+            known: true,
+        }
+    }
+    [
+        of(None, 1, 100, Some(200), 0x21),
+        of(Some(2), 1, 100, Some(300), 0x21),
+        of(Some(3), 1, 100, Some(200), 0x21),
+        of(None, 1, 200, Some(300), 0x22),
+        of(None, 1, 300, None, 0x23),
+        of(None, 2, 150, None, 0x24),
+        of(Some(3), 2, 150, None, 0x24),
+        of(Some(1), 2, 150, None, 0x24),
+        of(None, 2, 150, Some(150), 0x25),
+        of(Some(4), 2, 150, Some(150), 0x25),
+        Span {
+            followed: None,
+            follower: 4,
+            from: 400,
+            to: None,
+            list: 0x26,
+            known: false,
+        },
+    ]
+};
+
+/// Writes `spans` in two parts, the second one again with an older state of its rows, and a public mute, and closes the
+/// insert day `day` for the follow lists alone.
+pub(crate) async fn put_graph(db: &TempDb, spans: &[Span], day: u16) {
+    let row = |s: &Span, written: u16, to: Option<u64>| {
+        let key = |n: u8| format!("unhex(repeat('{n:02x}', 32))");
+        let followed = s
+            .followed
+            .map_or_else(|| "toFixedString('', 32)".to_owned(), key);
+        let to = to.unwrap_or(u64::MAX);
+        format!(
+            "(3, {followed}, {}, {}, {}, {to}, {OLD}, {}, {written}, 0)",
+            key(s.follower),
+            s.from,
+            key(s.list),
+            u8::from(s.known)
+        )
+    };
+    let (one, two) = spans.split_at(spans.len() / 2);
+    let old: Vec<String> = spans.iter().map(|s| row(s, OLD, None)).collect();
+    exec(
+        db,
+        &format!("INSERT INTO list_span VALUES {}", old.join(", ")),
+    )
+    .await;
+    for part in [one, two] {
+        let rows: Vec<String> = part.iter().map(|s| row(s, CUT, s.to)).collect();
+        exec(
+            db,
+            &format!("INSERT INTO list_span VALUES {}", rows.join(", ")),
+        )
+        .await;
+    }
+    exec(
+        db,
+        &format!(
+            "INSERT INTO list_span VALUES (10000, unhex(repeat('02', 32)), unhex(repeat('01', 32)), 100, \
+             unhex(repeat('31', 32)), 18446744073709551615, {OLD}, 1, {CUT}, 0)"
+        ),
+    )
+    .await;
+    lists_at(db, day, 1).await;
+}
+
+/// The state of the table of the follow lists: its last insert day and the rebuilds so far.
+pub(crate) async fn lists_at(db: &TempDb, day: u16, rebuilds: u32) {
+    let sql = format!(
+        "INSERT INTO derived_state VALUES ('list_span', {day}, {rebuilds}, 1, NULL, [], 'ok', now64(3))"
+    );
+    exec(db, &sql).await;
+}
+
+/// A run of the ranking over the keys 1 to 3 with the edges of `SPANS` that are open.
+pub(crate) fn ranking(run: u32, day: u16) -> Ranking {
+    let key = |n: u8| [n; 32];
+    let of = |n, score, rank| Ranked {
+        pubkey: key(n),
+        score,
+        rank,
+    };
+    let keys = vec![of(1, 0.25, 0), of(2, 0.25, 0), of(3, 0.5, 100)];
+    Ranking {
+        as_of: day,
+        ..Ranking::of(run, keys, vec![(key(2), key(3)), (key(2), key(1))])
+    }
+}
+
 /// A database with the relay map of the fixture and no event.
 pub(crate) async fn empty() -> TempDb {
     let db = TempDb::without_fsync().await;
@@ -718,24 +834,26 @@ pub(crate) fn command(out: &Path) -> ExportCmd {
 
 /// Who runs the installation, as `[identity]` and the key file say it.
 pub(crate) struct Installation {
-    pub(crate) source: Source,
+    pub(crate) name: Option<&'static str>,
+    pub(crate) signer: Option<Signer>,
     pub(crate) licence: Option<&'static str>,
-    networks: Vec<String>,
+    pub(crate) networks: Vec<String>,
+    /// `[rank] seeds` holds a key.
+    pub(crate) ranks: bool,
 }
 
 impl Installation {
     pub(crate) fn of(
-        name: Option<&str>,
-        npub: Option<&str>,
+        name: Option<&'static str>,
+        signer: Option<Signer>,
         licence: Option<&'static str>,
     ) -> Installation {
         Installation {
-            source: Source {
-                name: name.map(str::to_owned),
-                npub: npub.map(str::to_owned),
-            },
+            name,
+            signer,
             licence,
             networks: vec!["clearnet".to_owned()],
+            ranks: true,
         }
     }
 
@@ -745,17 +863,46 @@ impl Installation {
             version: "0.4.0",
             commit: "3f9c2ab",
             site: "https://bigbrotr.com",
-            source: &self.source,
+            name: self.name,
+            signer: self.signer.as_ref(),
             licence: self.licence,
             networks: &self.networks,
+            ranks: self.ranks,
             now_ms,
         }
     }
 }
 
+/// The identity key of the fixture, as its key file gives it.
+pub(crate) fn key() -> Signer {
+    let mut secret = [0; 32];
+    hex::decode_to_slice(SECRET_KEY, &mut secret).unwrap();
+    Signer::from_secret(secret).unwrap()
+}
+
+/// `Verify(pk, m, sig)` of BIP-340 in whole numbers, by its text: no secp256k1 library is in it.
+const BIP340: &str = include_str!("bip340.py");
+
+/// Whether `MANIFEST.sig` of `folder` signs the SHA-256 of its `MANIFEST.json` by the key `npub`, by `BIP340`.
+pub(crate) fn sig_holds(folder: &Path, npub: &str) -> bool {
+    let sig = std::fs::read_to_string(folder.join("MANIFEST.sig")).unwrap();
+    let sig = sig.strip_suffix('\n').unwrap();
+    assert!(sig.len() == 128 && !sig.contains('\n'), "{sig:?}");
+    let Ok(nostr::prelude::Nip19::Pubkey(key)) = nostr::prelude::Nip19::from_bech32(npub) else {
+        panic!("{npub} is no npub");
+    };
+    let out = Command::new("python3")
+        .args(["-c", BIP340, &key.to_hex(), sig])
+        .arg(folder.join("MANIFEST.json"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap().trim() == "true"
+}
+
 /// The installation of the fixture.
 pub(crate) fn observatory() -> Installation {
-    Installation::of(Some("observatory"), Some(NPUB), Some("CC0-1.0"))
+    Installation::of(Some("observatory"), Some(key()), Some("CC0-1.0"))
 }
 
 /// `export` of the installation `of`.

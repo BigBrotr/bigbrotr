@@ -66,14 +66,16 @@ async fn live_rows(db: &TempDb) -> Vec<(u32, String, u64)> {
         .unwrap()
 }
 
-/// Moves the chain clock to the end of the open epoch and waits for an acknowledgement. The acknowledgement is the fact:
-/// the chain commits each epoch that it seals, again after a failed commit, so a loaded engine makes the wait longer,
-/// never wrong. No wall-clock bound decides it (#2204: one of 60 s failed at a host load of 60 to 106); a chain that
-/// never commits is stopped by the hard limit of the test runner (docs/spec/code.md#test-budget).
-async fn epoch(role: &mut Role, clock: &Manual) {
+/// Moves `clock`, that of the chain of `lane`, to the end of its open epoch and waits for an acknowledgement of it. The
+/// acknowledgement is the fact: the chain commits each epoch that it seals, again after a failed commit, so a loaded
+/// engine makes the wait longer, never wrong. No wall-clock bound decides it (#2204: one of 60 s failed at a host load
+/// of 60 to 106); a chain that never commits is stopped by the hard limit of the test runner
+/// (docs/spec/code.md#test-budget).
+async fn epoch(role: &mut Role, lane: Lane, clock: &Manual) {
     let due = (*clock.deadline().borrow()).unwrap_or_else(|| clock.now());
     clock.set(due.max(clock.now()));
-    role.acks.changed().await.expect("the chain ended");
+    let ended = role.acks.of_mut(lane).changed().await;
+    ended.expect("the chain ended");
 }
 
 /// The most that the test moves the clock of the actors: a report that needs more never comes. That clock starts at noon
@@ -91,15 +93,16 @@ async fn second(actors: &Moved) {
     );
 }
 
-/// Records each cold value that the writer published and the test saw, until the writer ends.
+/// Records each cold value that the writer of `lane` published and the test saw, until the writer ends.
 fn watch_cold(
     role: &Role,
+    lane: Lane,
 ) -> (
     Arc<std::sync::Mutex<Vec<ColdBytes>>>,
     tokio::task::JoinHandle<()>,
 ) {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (mut cold, out) = (role.cold.clone(), Arc::clone(&seen));
+    let (mut cold, out) = (role.cold.of(lane).clone(), Arc::clone(&seen));
     let task = tokio::spawn(async move {
         while cold.changed().await.is_ok() {
             let c = cold.borrow_and_update().clone();
@@ -149,7 +152,7 @@ async fn slow_chain_keeps_reading() {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: Arc::new(clock.clone()),
+        clock: live_on(&clock),
         stage: Arc::new(store_chain::Wall),
         checks: false,
         table: actors.wiring(),
@@ -175,7 +178,7 @@ async fn slow_chain_keeps_reading() {
         lock.query_one(held, &[]).await.unwrap().get::<_, i64>(0) > 0
     })
     .await;
-    let taken = *role.running.borrow();
+    let taken = *role.running.live.borrow();
     assert!(taken.is_some());
 
     let now_s = u64::try_from(actors.unix_ms() / 1_000).unwrap();
@@ -190,7 +193,11 @@ async fn slow_chain_keeps_reading() {
     while role.tally.copies() < copies {
         second(&actors).await;
     }
-    assert_eq!(*role.running.borrow(), taken, "the chain is still held");
+    assert_eq!(
+        *role.running.live.borrow(),
+        taken,
+        "the chain is still held"
+    );
     assert_eq!(role.status(*relay).read_pause, Duration::ZERO);
     assert!(role.saw.try_recv().is_err(), "a session ended");
 
@@ -225,7 +232,7 @@ async fn slow_chain_keeps_reading() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_total_holds_history() {
     const RELAYS: usize = 40;
-    const QUOTA: u64 = 64_000_000;
+    const QUOTA: u64 = 60_000_000;
     let db = TempDb::new().await;
     // One replay server per relay, each on its own address (`OWN_ADDRESS`).
     let mut net = Vec::new();
@@ -269,13 +276,13 @@ async fn cold_total_holds_history() {
         hot: Hot::History(std::collections::BTreeSet::new()),
         cold_quota: QUOTA,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: Arc::new(clock.clone()),
+        clock: history_on(&clock),
         stage: Arc::new(store_chain::Wall),
         checks: true,
         table: None,
     };
     let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
-    let (seen, watcher) = watch_cold(&role);
+    let (seen, watcher) = watch_cold(&role, Lane::Bulk);
     for (relay, url) in &relays {
         role.spawn(*relay, url);
     }
@@ -326,7 +333,7 @@ async fn cold_total_holds_history() {
     // history to the end and the hold came.
     let (mut done, mut held, mut again) = (HashSet::new(), false, Vec::new());
     while done.len() < RELAYS || !held {
-        let mut cold = role.cold.clone();
+        let mut cold = role.cold.bulk.clone();
         if done.len() == RELAYS {
             // The tap sees the end of a walk when its actor reports it; the rows of the walk reach the writer only
             // after the stage has read whether the record holds their ids, one read at a time. So the last walk can
@@ -335,7 +342,7 @@ async fn cold_total_holds_history() {
             // before the hold or 300 s of the chain clock: the hold comes, as late as the loaded engines make it (#2204).
             cold.wait_for(|c| c.hold).await.expect("the writer ended");
         }
-        if role.cold.borrow().hold {
+        if role.cold.bulk.borrow().hold {
             held = true;
             reached("the history credit is 0 in the hold", || async {
                 role.pool.credit().get() == 0
@@ -348,7 +355,7 @@ async fn cold_total_holds_history() {
             // below 48 MB the total stays under 56.7 MB, below the quota. A permit taken in the hold would raise the
             // bytes in use.
             let mut in_use = role.pool.in_use(PoolKind::History);
-            while role.cold.borrow().hold {
+            while role.cold.bulk.borrow().hold {
                 assert_eq!(
                     role.pool.credit().get(),
                     0,
@@ -360,7 +367,7 @@ async fn cold_total_holds_history() {
                     "a history permit in the hold: {in_use} B, then {now} B"
                 );
                 in_use = now;
-                epoch(&mut role, &clock).await;
+                epoch(&mut role, Lane::Bulk, &clock).await;
                 assert!(
                     clock.now() - start_ms < COLD_AGE_MS,
                     "the chain clock reached the age of a cold buffer"
@@ -415,40 +422,39 @@ async fn cold_total_holds_history() {
 }
 
 // chain::cold_relay_quota_ends_only_its_live and chain::cold_relay_quota_at_small_memory. Property: one replay relay
-// sends events of all 242 partitions live beside 3 relays of the current month: only it reaches the cold bytes that
-// the configuration gives one relay (32 MB on the load test machine; an eighth of the total at 6 GB, where a fixed
-// 32 MB is above the whole total) and stops its reads; the total never holds; its live session ends by the pause limit
-// and, once its rows went out and it read again, also after it filled its quota a second time, it asks its gap as
-// `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#permits (the quota of one relay
-// by memory), docs/spec/flow.md#epoch (a pause over 10 s in 60 s ends the live session and the gap returns as `req`),
-// docs/spec/collect.md#live (rules 2 and 4: the restart after 60 s of reading, the gap from the end of live coverage −
-// 120 s), on the clock of the test, moved by 1 s at a time; the replay log of the relays (the old-month bytes each sent,
-// the `REQ` of the gap) and `sessions FINAL` by SQL; the sizes by hand: a pass of 242 events of 16 kB is 3.9 MB, so two
-// passes more than the quota holds are over it and, at 6 GB, under the total; and 64 more are 1 MB, over the 4 months of
-// at most 11 events (0.7 MB) that the last epoch of a drain takes. Hostile: the relay of 242 months, which sends more of
-// them once it is read again. Restricted: the smallest memory.
+// sends events of all 242 partitions live beside 3 relays of the current month: only it reaches the cold bytes that the
+// configuration gives one relay (32 MB on the load test machine; an eighth of the total at 6 GB with every relay, where
+// a fixed 32 MB is above the whole total) and stops its reads; the total never holds; its live session ends by the
+// pause limit and, once its rows went out and it read again, also after it filled its quota a second time, it asks its
+// gap as `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#permits (the quota of one
+// relay by memory), docs/spec/flow.md#epoch (a pause over 10 s in 60 s ends the live session and the gap returns as
+// `req`), docs/spec/collect.md#live (rules 2 and 4: the restart after 60 s of reading, the gap from the end of live
+// coverage − 120 s), on the clock of the test, moved by 1 s at a time; the replay log of the relays (the old-month
+// bytes each sent, the `REQ` of the gap) and `sessions FINAL` by SQL; the sizes by hand: a pass of 242 events of 16 kB
+// is 3.9 MB, so two passes more than the quota holds are over it and, at 6 GB, under the total; and 64 more are 1 MB,
+// over the 4 months of at most 11 events (0.7 MB) that the last epoch of a drain takes. Hostile: the relay of 242
+// months, which sends more of them once it is read again. Restricted: the smallest memory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_relay_quota_ends_only_its_live() {
-    let share = share_of(24, 2_000, 10_000_000, 20_000_000);
+    let share = share_of(40, 2_000, 20_000_000);
     assert_eq!(share.cold_per_relay, 32_000_000);
-    heavy_relay(share).await;
+    Box::pin(heavy_relay(share)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_relay_quota_at_small_memory() {
-    let share = share_of(6, 20, 1_940_000, 5_000_000);
+    let share = share_of(6, 1_812, 5_000_000);
     assert!(share.cold_total < 32_000_000, "{share:?}");
-    assert_eq!(share.cold_per_relay, share.cold_total / 8);
-    heavy_relay(share).await;
+    assert_eq!(share.cold_per_relay, 4 * 512 * 1024);
+    Box::pin(heavy_relay(share)).await;
 }
 
-/// The collector share of a column of docs/spec/flow.md#permits: `memory` in GB, the relays, their new events a day and
+/// The collector share of a column of docs/spec/flow.md#permits: `memory` in GB, the relays and
 /// `bandwidth`.
-fn share_of(memory: u64, relays: u64, events: u64, bandwidth: u64) -> config::Collect {
+fn share_of(memory: u64, relays: u64, bandwidth: u64) -> config::Collect {
     config::Collect::of(
         config::Split::of(memory * config::GB, config::Helpers::default()).collect,
         relays,
-        events,
         Some(bandwidth),
         config::Connections::Auto,
     )
@@ -480,15 +486,15 @@ async fn heavy_relay(share: config::Collect) {
     let clock = Manual::new(actors.unix_ms());
     let wiring = Wiring {
         hot: Hot::History(std::collections::BTreeSet::new()),
-        cold_quota: share.cold_total,
+        cold_quota: share.cold_total / 2,
         cold_per_relay: quota,
-        clock: Arc::new(clock.clone()),
+        clock: live_on(&clock),
         stage: Arc::new(store_chain::Wall),
         checks: false,
         table: actors.wiring(),
     };
     let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
-    let (seen, watcher) = watch_cold(&role);
+    let (seen, watcher) = watch_cold(&role, Lane::Live);
     for (relay, url) in &relays {
         role.spawn(*relay, url);
     }
@@ -511,7 +517,7 @@ async fn heavy_relay(share: config::Collect) {
     }
     let live_end = |s: &Saw| s.method == Method::Live && s.status != Status::Open;
     let full = |c: &ColdBytes| c.relays.get(&hostile).is_some_and(|&b| b >= quota);
-    let mut cold = role.cold.clone();
+    let mut cold = role.cold.live.clone();
     cold.wait_for(full).await.expect("the writer ended");
     let ended = {
         let end = until(
@@ -531,9 +537,9 @@ async fn heavy_relay(share: config::Collect) {
     let ended_at = actors.now();
     assert_eq!(ended.status, Status::Interrupted);
     assert!(
-        role.cold.borrow().relays[&hostile] >= quota,
+        role.cold.live.borrow().relays[&hostile] >= quota,
         "{:?}",
-        role.cold.borrow()
+        role.cold.live.borrow()
     );
     for i in 1..4 {
         for e in synthetic_at(5, now_s + 10) {
@@ -554,7 +560,7 @@ async fn heavy_relay(share: config::Collect) {
     while since.is_none() || !reopened {
         if full(&cold.borrow_and_update()) {
             clock.set(clock.now() + COLD_AGE_MS);
-            epoch(&mut role, &clock).await;
+            epoch(&mut role, Lane::Live, &clock).await;
             continue;
         }
         if !again {

@@ -1,7 +1,7 @@
 -- The keys {p} to {q} of the run {run}, a converged one: the scores of the computation with the followers in its graph and
 -- the counts of author_counts at its cut {cut} (docs/spec/statistics.md#rank).
 INSERT INTO rank_slice
-SELECT {run:UInt32}, n.pubkey, n.node, s.score, s.rank, s.position, n.followers,
+SELECT {run:UInt32}, s.position > {floor:UInt32}, n.pubkey, n.node, s.score, s.rank, s.position, n.followers,
        if(c.hit = 1, c.first_ca, 18446744073709551615), c.posts, c.replies, c.reactions_recd, c.reports_recd, c.reports_sent
 FROM (SELECT * FROM rank_nodes WHERE pubkey BETWEEN unhex({p:String}) AND unhex({q:String})) AS n
 INNER JOIN (

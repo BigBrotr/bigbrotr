@@ -39,21 +39,18 @@ pub(crate) struct Last {
 }
 
 impl Last {
-    /// Of `relay` with its last `revisit`; `history`: it still has a window to ask it. A session of history inside the
-    /// windows of the live recoveries does not count: it would put the revisit off at each reconnection. After a
+    /// Of `relay` with its last `revisit`; `history`: it still has a window to ask it. A session of history above the top
+    /// of the range is one on the window of a live recovery and does not count: it would put the revisit off at each
+    /// reconnection. After a
     /// revisit that covered nothing, the next one asks up to the clock again; but what such a one asked below the top
     /// is the rest of the one before, and stays the rest, unless the relay refused it.
     pub(crate) fn of(relay: &plan::Relay, revisit: Option<&Revisited>, history: bool) -> Last {
-        let recovered = plan::merged(relay.recovered.iter().copied());
-        let inside =
-            |w: &Window| (recovered.iter()).any(|r| r.t_from <= w.t_from && w.t_to <= r.t_to);
+        let of_history = relay.top.and_then(|top| {
+            let below = relay.covered.iter().filter(|w| w.t_from < top);
+            below.map(|w| w.t_to.min(top)).max()
+        });
         let mut last = Last {
-            top: relay
-                .covered
-                .iter()
-                .filter(|w| !inside(w))
-                .map(|w| w.t_to)
-                .max(),
+            top: of_history.max(relay.revisited),
             refused: relay.refused.iter().map(|r| r.top).max(),
             ..Last::default()
         };
@@ -190,6 +187,8 @@ fn past(at: u64, now: u64) -> bool {
 mod tests {
     use bigbrotr_core::session::Status;
 
+    use bigbrotr_store::coverage::Refused;
+
     use super::*;
 
     /// 2026-12-15 12:00 UTC.
@@ -282,16 +281,17 @@ mod tests {
         assert_eq!(due(Class::Paged, false, at(NOW - DAY_S + 1), NOW), None);
     }
 
-    /// A paged relay with no live socket that covered `covered`.
+    /// A paged relay with no live socket whose first history session began at the top of `covered`, which it covered.
     fn relay(covered: Vec<Window>) -> plan::Relay {
         plan::Relay {
             id: RelayId(1),
             class: Class::Paged,
-            cursor: None,
+            top: covered.last().map(|w| w.t_to),
             served: 0,
             room: true,
             depth_limit: None,
             covered,
+            revisited: None,
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),
@@ -300,22 +300,24 @@ mod tests {
         }
     }
 
-    // Property: a session of history inside the window of a live recovery moves no top, one that goes past it does, and a
-    // revisit always does; a refused session puts the next revisit off and moves no window. Source of truth:
-    // docs/spec/collect.md#recent-walk, by hand.
+    // Property: a session of history on the window of a live recovery, above the start of the first one, moves no top,
+    // also when what it covered touches the rest; a revisit always does; a refused session puts the next revisit off
+    // and moves no window. Source of truth: docs/spec/collect.md#recent-walk, by hand.
     #[test]
     fn last_sessions() {
-        let mut relay = relay(vec![hours(0, 10), hours(20, 22)]);
-        relay.recovered = vec![hours(19, 21), hours(21, 30)];
-        let last = Last::of(&relay, None, true);
-        assert_eq!((last.top, last.refused), (Some(NOW + 10 * HOUR_S), None));
-        relay.covered.push(hours(29, 31));
-        assert_eq!(Last::of(&relay, None, true).top, Some(NOW + 31 * HOUR_S));
-        relay.covered.pop();
+        let mut relay = relay(vec![hours(0, 10)]);
+        for covered in [vec![hours(0, 10), hours(20, 22)], vec![hours(0, 12)]] {
+            relay.covered = covered;
+            let last = Last::of(&relay, None, true);
+            assert_eq!((last.top, last.refused), (Some(NOW + 10 * HOUR_S), None));
+        }
+        relay.revisited = Some(NOW + 31 * HOUR_S);
+        assert_eq!(Last::of(&relay, None, true).top, relay.revisited);
+        relay.revisited = None;
         let inside = ended(Status::Ok, hours(20, 22), 20);
         let last = Last::of(&relay, Some(&inside), true);
         assert_eq!(last.top, Some(NOW + 22 * HOUR_S));
-        relay.refused.push(plan::Refused {
+        relay.refused.push(Refused {
             status: Status::RefusedAuth,
             top: NOW + 34 * HOUR_S,
             started_ms: 0,

@@ -70,8 +70,8 @@ pub(crate) struct Bytes {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Seeds {
-    /// `# date:` of the header.
-    pub(crate) date: String,
+    /// `# date:` of the header; `None`: this is `Seeds::none`.
+    pub(crate) date: Option<String>,
     /// `# network_rate:`: distinct events a day.
     pub(crate) network_rate: u64,
     /// `# relays_per_event:` over the whole staging registry, in millionths.
@@ -91,6 +91,9 @@ pub(crate) struct Seeds {
     /// The 1-based line of each URL: a list of thousands of relays is matched against the seed list at once.
     index: HashMap<String, usize>,
 }
+
+/// The share of the distinct events that the largest relay serves, where no list says it (test corpus, bucket 00).
+const LARGEST_RELAY: u64 = 178_000;
 
 /// One URL line: the numbers are those of the first N lines, N being its line number.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +127,32 @@ impl Seeds {
             .then(|| parse(SHIPPED).map_err(|e| format!("the shipped config/seeds.txt: {e}")))
     }
 
+    /// What stands for the list in a build with none, when the file names its relays: no line, and two bounds
+    /// (docs/spec/config.md#shares, "Without a seed list"). Every estimate of the disk and the traffic of such a relay is
+    /// not known, as for each relay outside a list.
+    pub(crate) fn none() -> Seeds {
+        let why = || "unknown until 24 h of collection".to_owned();
+        Seeds {
+            date: None,
+            network_rate: 3_000_000,
+            // No bound: it is the mean over a registry that no one measured.
+            relays_per_event: u64::MAX,
+            nip77_share: Err(why()),
+            bytes: Err(why()),
+            text: Err(why()),
+            text_all: Err(why()),
+            lines: Vec::new(),
+            index: HashMap::new(),
+        }
+    }
+
+    /// `seed list 2026-12-14`, as a text names the source of a number.
+    pub(crate) fn name(date: Option<&str>) -> String {
+        date.map_or("no seed list".to_owned(), |date| {
+            format!("seed list {date}")
+        })
+    }
+
     /// The events a day of the first `n` lines: the network rate × the share of line `n`.
     pub(crate) fn rate(&self, n: usize) -> u64 {
         match n.checked_sub(1).and_then(|i| self.lines.get(i)) {
@@ -132,9 +161,12 @@ impl Seeds {
         }
     }
 
-    /// The rate of the first line, the relay with the most events: the upper bound of one relay outside the list.
+    /// The rate of the relay with the most events, the first line: the upper bound of one relay outside the list.
     pub(crate) fn first_rate(&self) -> u64 {
-        self.rate(1)
+        match self.lines.is_empty() {
+            true => mul_ppm(self.network_rate, LARGEST_RELAY),
+            false => self.rate(1),
+        }
     }
 
     /// The 1-based number of the line of each URL, by its canonical form.
@@ -309,7 +341,7 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
     }
     Ok(Seeds {
         index,
-        date: date.ok_or_else(|| missing("date"))?,
+        date: Some(date.ok_or_else(|| missing("date"))?),
         network_rate: network_rate.ok_or_else(|| missing("network_rate"))?,
         relays_per_event: relays_per_event.ok_or_else(|| missing("relays_per_event"))?,
         nip77_share,
@@ -344,11 +376,11 @@ mod tests {
     /// the shares of config.md#shares (0.648 of 3.0 M = 1.944 M; the first line 0.178 = 534,000).
     #[test]
     fn header_and_lines() {
-        let text = "# date: 2027-01-20\n# staging: /work/staging · bigbrotr 0.3.0\n# network_rate: 3000000\n\
+        let text = "# date: 2027-01-20\n# staging: /data/staging · bigbrotr 0.3.0\n# network_rate: 3000000\n\
                     # relays_per_event: 9.69\n# bytes: total 1 478\nwss://a.example.com  # 0.178 1\n\
                     wss://B.example.com/  # 0.648 1.56\n";
         let seeds = parse(text).unwrap();
-        assert_eq!(seeds.date, "2027-01-20");
+        assert_eq!(seeds.date.as_deref(), Some("2027-01-20"));
         assert_eq!(seeds.network_rate, 3_000_000);
         assert_eq!(seeds.relays_per_event, 9_690_000);
         assert_eq!(seeds.first_rate(), 534_000);

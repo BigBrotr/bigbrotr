@@ -1791,7 +1791,8 @@ async fn judge_step(run: &mut Run<'_>, x: u32, feed: StepFeed) -> io::Result<Ste
     let (sightings, events) = (counts.next().unwrap_or(0.0), counts.next().unwrap_or(0.0));
     let live_p95 = live_lag(ch, 0.95, t0, t1, "1")?;
     // The live chain over its epoch: an epoch is sealed `chain_ms` before its commit, and lasts from the seal before
-    // it, at least the length of the lane (2 s, docs/spec/flow.md#epoch). W is no seal time: it is the arrival watermark.
+    // it, at least the length of the lane (2 s, docs/spec/flow.md#epoch). W is no seal time: it is the arrival
+    // watermark.
     let chain = ch.number(&format!(
         "SELECT max(chain_ms / greatest({EPOCH_MS}, seal - prev)) FROM (SELECT seal, chain_ms, ack, \
          lagInFrame(seal, 1, 0) OVER (ORDER BY epoch ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) \
