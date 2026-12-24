@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use bigbrotr_core::doc::SetupGap;
@@ -158,6 +159,13 @@ impl Default for Config {
             quiet_hour: QuietHour::default(),
         }
     }
+}
+
+/// The defaults, made once: the policy in them resolves the level of all 65,536 kinds, and a file is written and checked
+/// with one look at them for each key.
+pub(crate) fn defaults() -> &'static Config {
+    static DEFAULTS: LazyLock<Config> = LazyLock::new(Config::default);
+    &DEFAULTS
 }
 
 impl Config {
@@ -829,7 +837,7 @@ impl File {
 
     fn phase_one(&mut self, root: &Table<'_>) -> Option<Config> {
         self.alert_targets(root, "");
-        let mut config = Config::default();
+        let mut config = defaults().clone();
         let tables = keys::tables();
         for (key, item) in root.iter() {
             match key.get_ref().as_ref() {
