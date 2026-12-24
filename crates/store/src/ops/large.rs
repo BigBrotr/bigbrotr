@@ -15,9 +15,9 @@ pub struct Large {
 /// The rows that `large` reads: the partitions with the most content, until they hold as many (start value).
 const LARGE_ROWS: u64 = 50_000_000;
 
-/// The contents above `most` bytes of kinds that people do not read, by the partitions of `events` with the most content:
-/// their share there, before compression, of the content of every partition. `None` while no part of `events` gives the
-/// size of its content, as ClickHouse has none for a compact part, below 10 MB.
+/// The contents above `most` bytes of kinds that people do not read, by the partitions of `events` with the most
+/// content: their share there, before compression, of the content of every partition. `None` while no part of `events`
+/// gives the size of its content, as ClickHouse has none for a compact part, below 10 MB.
 pub async fn read(store: &Store, most: u32) -> Result<Option<Large>, Error> {
     let ch = store.clickhouse();
     let parts: Vec<(String, u64, u64)> = ch
