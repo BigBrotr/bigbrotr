@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc;
+use bigbrotr_core::kinds::ONE_TIME_KEY;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1187,6 +1188,10 @@ fn views(form: Form) -> String {
         computed,
     ]
     .concat()
+    .replace(
+        "{one_time}",
+        &ONE_TIME_KEY.map(|k| k.0.to_string()).join(", "),
+    )
 }
 
 /// `SCHEMA.md`: every column of the files of a folder with the tables `held`.

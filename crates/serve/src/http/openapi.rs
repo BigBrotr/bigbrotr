@@ -64,7 +64,7 @@ fn example(name: &str) -> Option<&'static str> {
     }
     golden! {
         "author" "checks" "count" "coverage" "event" "event_relays" "events" "index" "kinds" "meta" "nip11" "nip11_doc" "rank" "rank_estimate" "relay"
-        "relay_counts" "relays" "resolve" "sessions" "stats" "stats.author_volume" "stats.authors" "stats.delay" "stats.deletions" "stats.events"
+        "relay_counts" "relays" "resolve" "sessions" "stats" "stats.author_volume" "stats.authors" "stats.cited" "stats.delay" "stats.deletions" "stats.events"
         "stats.overlap" "stats.relay" "stats.replication" "stats.summary" "status"
     }
 }

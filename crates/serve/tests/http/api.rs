@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    By as CountedPer, CheckType, CountBy, GroupBy, Headline, Period, PresenceWord, RelayState,
-    RelaysBy,
+    By as CountedPer, CheckType, CountBy, GroupBy, Headline, Period, PresenceWord, Reference,
+    RelayState, RelaysBy,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19::Input;
@@ -15,8 +15,8 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{EventId, Method, PubKey};
 use bigbrotr_query::meta;
 use bigbrotr_query::stats::{
-    self, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk, OverlapAsk,
-    Paging, Range, RelayAsk, ReplicationAsk, SummaryAsk,
+    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk,
+    OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk, SummaryAsk,
 };
 use bigbrotr_query::{
     By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, KindsAsk, ReadError, RelayFilter,
@@ -330,6 +330,17 @@ async fn stats_routes_equal_query() {
     let target = "/v1/stats/authors?month=2026-11&period=month";
     same(addr, target, doc, "\"authors\":5").await;
 
+    let doc = stats::cited(q, &CitedAsk::default(), page, ANSWER).await;
+    let first = format!("\"items\":[{{\"id\":\"{}\",\"authors\":6", id(99));
+    same(addr, "/v1/stats/cited", doc, &first).await;
+    let ask = CitedAsk {
+        reference: Reference::Reply,
+        as_of: Some(D),
+    };
+    let doc = stats::cited(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/cited?reference=reply&as_of=2026-12-09";
+    same(addr, target, doc, "\"authors\":3").await;
+
     let doc = stats::deletions(q, &DeletionsAsk::default(), page, ANSWER).await;
     same(addr, "/v1/stats/deletions", doc, "\"month\":\"2026-11\"").await;
 
@@ -549,6 +560,10 @@ async fn refused_by_name() {
         ("/v1/kinds?kinds=65536".to_owned(), json!(["kinds"])),
         ("/v1/events?with=marker".to_owned(), json!(["with"])),
         ("/v1/events/count?with=relays".to_owned(), json!(["with"])),
+        (
+            "/v1/stats/cited?month=2026-12&reference=like".to_owned(),
+            json!(["reference", "month"]),
+        ),
         (
             "/v1/stats/deletions?period=day".to_owned(),
             json!(["period"]),

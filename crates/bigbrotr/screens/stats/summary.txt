@@ -16,6 +16,7 @@ one_relay_share  2026-11-01        46.6 %  2026-12-09  -3.0 %
 
 revised    events_month from 2026-10-01: 51,640,022 on 2026-12-02, 52,187,430 on
            2026-12-09
+unknown    relays_gone: not shown, another build wrote it
 complete   to insert day 2026-12-09
 cite
 observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·

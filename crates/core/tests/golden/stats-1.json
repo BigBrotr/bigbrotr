@@ -137,7 +137,7 @@
     {
       "question": "authors",
       "theme": "keys",
-      "meaning": "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author.",
+      "meaning": "Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author.",
       "counts": "published",
       "axis": "created_at",
       "periods": [
@@ -188,7 +188,7 @@
     {
       "question": "author-volume",
       "theme": "keys",
-      "meaning": "Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and kind 1059 is left out.",
+      "meaning": "Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and the kinds that one-time keys sign are left out.",
       "counts": "published",
       "axis": "created_at",
       "periods": [
@@ -250,6 +250,41 @@
         "self": "/v1/stats/author-volume",
         "now": "/v1/stats/author-volume?kinds=1&month=2026-11",
         "methods": "/docs/methods#author-volume"
+      }
+    },
+    {
+      "question": "cited",
+      "theme": "protocol",
+      "meaning": "The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the published events that reached this installation on that day. An author is a key, and one person can hold many.",
+      "counts": "published",
+      "axis": "insert_day",
+      "periods": [],
+      "params": [
+        {
+          "name": "reference",
+          "default": "any",
+          "values": [
+            "any",
+            "reply",
+            "quote",
+            "reaction",
+            "repost",
+            "zap"
+          ]
+        }
+      ],
+      "denominator": null,
+      "as_of": "per_insert_day",
+      "views": [
+        "bb.cited_day"
+      ],
+      "available": true,
+      "complete_to": "2026-12-09",
+      "now": null,
+      "links": {
+        "self": "/v1/stats/cited",
+        "now": null,
+        "methods": "/docs/methods#cited"
       }
     },
     {
@@ -380,8 +415,8 @@
       "denominator": null,
       "as_of": "per_insert_day",
       "views": [
-        "bb.relay_day",
-        "bb.relay_kind_month",
+        "bb.relay_day(relay)",
+        "bb.relay_kind_month(relay)",
         "bb.seen_on_no_other",
         "bb.overlap",
         "bb.coverage_month"

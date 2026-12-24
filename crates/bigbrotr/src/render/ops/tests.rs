@@ -575,6 +575,27 @@ pub(crate) fn references() -> Vec<Reference> {
     all
 }
 
+// restore::says_what_is_back. Property: a restore, whatever it repaired, ends with the line that what a later prune
+// took is back and that each must run again, `prune --marked` by its name. Source of truth: docs/spec/deploy.md#restore
+// ("A restore brings back what was removed after the backup").
+#[test]
+fn restore_says_what_is_back() {
+    use crate::render::screens::TTY;
+
+    for doc in [restored(), badly_restored(), largest_restore()] {
+        let text = restore(&read::<RestoreDoc>(doc), &TTY);
+        let end: Vec<&str> = text
+            .lines()
+            .rev()
+            .take(2)
+            .flat_map(str::split_whitespace)
+            .collect();
+        let said = |words: &str| words.split(' ').all(|word| end.contains(&word));
+        assert!(said("pruned removed lowered after backup again"), "{text}");
+        assert!(text.contains("bigbrotr prune --marked"), "{text}");
+    }
+}
+
 // render::doctor_in_a_pipe. Property: in a pipe each check is one line that starts with `ok` or `error:`, a warning
 // starts with `warning:`, a fact starts with its group, a number has no separator, and no mark is left. Source of truth:
 // the "Pipe or file" row of docs/spec/cli.md#output and the values of the document.

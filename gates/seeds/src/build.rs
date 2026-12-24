@@ -22,8 +22,8 @@
 //!
 //! The distinct events of the window are the events with `created_at` in the window that this installation saw: the
 //! tie of the order, the two numbers of each line, `network_rate` and `relays_per_event` all count them. Authors:
-//! a declaring author has a kind 10002 version and a kind 0 author a kind 0, so neither is a gift-wrap key, whose
-//! every stored event is a kind 1059 (docs/spec/README.md#vocabulary).
+//! a declaring author has a kind 10002 version and a kind 0 author a kind 0, so neither is a one-time key, whose
+//! every stored event is a gift wrap or a group message (docs/spec/README.md#vocabulary).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -491,8 +491,11 @@ pub(crate) async fn build(
     );
     line("network_rate", format!("{:.0}", events as f64 / days));
     line("relays_per_event", format!("{:.2}", ratio(pairs, events)));
-    for (name, share, per_event) in &bytes.groups {
-        line("bytes", format!("{name} {share:.3} {per_event:.0}"));
+    for (name, share, per_event, large) in &bytes.groups {
+        line(
+            "bytes",
+            format!("{name} {share:.3} {per_event:.0} {large:.0}"),
+        );
     }
     line("bytes", format!("total 1 {:.0}", bytes.total));
     line("text", format!("{:.0} {:.0}", bytes.text.0, bytes.text.1));
@@ -527,8 +530,9 @@ fn ratio(a: u64, b: u64) -> f64 {
 
 /// The bytes lines of the header (docs/spec/data.md#kind-group-ids).
 struct Bytes {
-    /// Per group: its share of the stored events and the bytes of its `events` rows per event.
-    groups: Vec<(&'static str, f64, f64)>,
+    /// Per group: its share of the stored events, the bytes of its `events` rows per event, and those of them that are
+    /// contents above 16 KiB of kinds that people do not read.
+    groups: Vec<(&'static str, f64, f64, f64)>,
     /// The bytes of every table of the database per stored event.
     total: f64,
     /// The content of the readable kinds per stored event of the groups, uncompressed and compressed, and that of every
@@ -606,6 +610,13 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
         ))
         .await
         .map_err(err("the readable kinds"))?;
+        // The third number of the line, the limit of `config::seeds::LARGE` in the binary: no bytes of the record too.
+        run(format!(
+            "ALTER TABLE {table} ADD COLUMN large String \
+             MATERIALIZED if(content_len > 16384 AND kind NOT IN ({readable}), content, '') CODEC(ZSTD(6))"
+        ))
+        .await
+        .map_err(err("the large contents"))?;
         run(format!(
             "INSERT INTO {table} SELECT * FROM {db}.events WHERE {kinds} \
              SETTINGS exclude_materialize_skip_indexes_on_insert = 'search_text'"
@@ -620,13 +631,14 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
             .fetch_one()
             .await
             .map_err(err("rows"))?;
-        let (bytes, plain, packed, plain_all, packed_all): (u64, u64, u64, u64, u64) = ch
+        let (bytes, large, plain, packed, plain_all, packed_all): (u64, u64, u64, u64, u64, u64) = ch
             .query(
-                "SELECT toUInt64(sum(bytes_on_disk) - any(t.packed)), any(t.plain), any(t.packed), any(t.plain_all), \
-                        any(t.packed_all) \
+                "SELECT toUInt64(sum(bytes_on_disk) - any(t.packed) - any(t.large)), any(t.large), any(t.plain), \
+                        any(t.packed), any(t.plain_all), any(t.packed_all) \
                  FROM system.parts, \
                       (SELECT sumIf(column_data_uncompressed_bytes, column = 'search_text') AS plain, \
                               sumIf(column_data_compressed_bytes, column = 'search_text') AS packed, \
+                              sumIf(column_data_compressed_bytes, column = 'large') AS large, \
                               sumIf(column_data_uncompressed_bytes, column = 'content') AS plain_all, \
                               sumIf(column_data_compressed_bytes, column = 'content') AS packed_all \
                        FROM system.parts_columns \
@@ -641,7 +653,12 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
         run(format!("DROP TABLE {table} SYNC"))
             .await
             .map_err(err("drop"))?;
-        groups.push((name, ratio(rows, stored), ratio(bytes, rows)));
+        groups.push((
+            name,
+            ratio(rows, stored),
+            ratio(bytes, rows),
+            ratio(large, rows),
+        ));
         rows_all += rows;
         for (sum, of_group) in text.iter_mut().zip([plain, packed, plain_all, packed_all]) {
             *sum += of_group;

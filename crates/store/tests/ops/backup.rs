@@ -14,10 +14,13 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::backup::{BackupCmd, ConfigFile, Point, Report, Run, run, run_with};
+use bigbrotr_store::ops::backup::{
+    BackupCmd, ConfigFile, Point, Report, Run, RunDoc, run, run_with,
+};
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsReport};
 use bigbrotr_store::pg::rows::job::{self, State};
+use bigbrotr_store::pg::rows::repeats::{self, Table};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error, Store};
 use bytes::Bytes;
@@ -566,6 +569,75 @@ async fn chains_on_manifest() {
         restored(&db, &entry(&m4, "events", "202412").piece, "r_dec2").await,
         9
     );
+    clean(&target).await;
+}
+
+// backup::new_base_after_compaction. Property: a partition that maintain compacted since the start of the newest
+// complete backup is copied whole, with no base, also when that backup already had a chain, so no later backup needs
+// the pieces from before the compaction; the partitions that were not are named again; the backup after it chains on
+// the new base; 36 days later no piece from before the compaction is at the target. Source of truth:
+// docs/spec/deploy.md#backup ("Why a new base after a compaction"), and the rows inserted here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_base_after_compaction() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, NOV, 5, 0).await;
+    insert(&db, DEC, 5, 0).await;
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    insert(&db, DEC, 1, 100).await;
+    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let compacted = |at: i64| {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(at).unwrap());
+        repeats::reset(db.postgres(), Table::Events, 202_412, 0, None, at)
+    };
+    // One that ended before the start of the second backup is in it.
+    compacted(t0 - 60).await.unwrap();
+    insert(&db, DEC, 1, 200).await;
+    let third = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
+    let of = |doc: &RunDoc| {
+        let events = doc.tables.iter().find(|t| t.table == "events").unwrap();
+        (events.bases.clone(), events.increments.clone())
+    };
+    let dec = || vec!["202412".to_owned()];
+    assert_eq!(of(&third), (vec![], dec()));
+
+    compacted(t0 + 150).await.unwrap();
+    insert(&db, DEC, 1, 300).await;
+    let fourth = run(db.store(), &target, plan(t0 + 240)).await.unwrap();
+    assert_eq!(of(&fourth), (dec(), vec![]));
+    let m4 = manifest(&target, &fourth.id).await;
+    let base = entry(&m4, "events", "202412");
+    assert!(base.chain.is_empty() && base.rows == 8, "{base:?}");
+    assert_eq!(restored(&db, &base.piece, "r_dec").await, 8);
+
+    insert(&db, DEC, 1, 400).await;
+    let fifth = run(db.store(), &target, plan(t0 + 300)).await.unwrap();
+    assert_eq!(of(&fifth), (vec![], dec()));
+    let m5 = manifest(&target, &fifth.id).await;
+    let chain = &entry(&m5, "events", "202412").chain;
+    assert_eq!(chain, std::slice::from_ref(&base.piece));
+
+    let last = run(db.store(), &target, plan(t0 + 36 * 86_400))
+        .await
+        .unwrap();
+    let kept = entry(&manifest(&target, &last.id).await, "events", "202412")
+        .piece
+        .clone();
+    assert_eq!(restored(&db, &kept, "r_dec_last").await, 9);
+    let pieces: Vec<String> = files(&target)
+        .await
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.contains("pieces/events/202412/"))
+        .collect();
+    assert!(!pieces.is_empty());
+    for old in [&first.id, &second.id, &third.id] {
+        assert!(
+            !pieces.iter().any(|path| path.contains(old)),
+            "{old}: {pieces:?}"
+        );
+    }
     clean(&target).await;
 }
 

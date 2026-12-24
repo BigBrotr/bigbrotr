@@ -34,9 +34,8 @@ const MANIFEST_MAX: u64 = 64 << 20;
 const FILE_ROWS_MAX: u64 = 1_000_000;
 /// The longest path of a file in a folder.
 const PATH_MAX: usize = 255;
-/// The memory of the engine for the rows of one file: a file of an export needs a third of it. Also the most text of a
-/// file of JSON lines.
-const FILE_MEMORY: u64 = 1_000_000_000;
+/// The most text of a file of JSON lines.
+const TEXT_MAX: u64 = 1_000_000_000;
 const PARQUET: &str = ".parquet";
 const LINES: &str = ".jsonl.zst";
 /// The tables whose rows an import reads.
@@ -295,7 +294,6 @@ impl Source {
             .with_setting("session_id", &loaded.session)
             .with_setting("async_insert", "0")
             .with_setting("max_insert_threads", "1")
-            .with_setting("max_memory_usage", FILE_MEMORY.to_string())
             // With one thread that reads the table, the rows come in the order of the file: `rejects/` numbers them.
             .with_setting("input_format_parquet_preserve_order", "1")
             // A column that is not there is an error, never a default value.
@@ -333,8 +331,7 @@ impl Loaded<'_> {
             .job_query(sql, self.kind)
             .map_err(crate::Error::from)?
             .with_setting("session_id", &self.session)
-            .with_setting("session_timeout", "120")
-            .with_setting("max_memory_usage", FILE_MEMORY.to_string()))
+            .with_setting("session_timeout", "120"))
     }
 
     /// The rows of the last statement of the session, as they come.
@@ -506,7 +503,7 @@ impl Source {
             let mut rows = 0;
             while let Some(part) = lines.read(admission).await? {
                 rows = take(part)?;
-                if lines.at > FILE_MEMORY {
+                if lines.at > TEXT_MAX {
                     return Err(Stop::Text(format!(
                         "{} holds more text than a file that export writes",
                         file.path

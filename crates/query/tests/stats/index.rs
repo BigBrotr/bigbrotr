@@ -19,8 +19,8 @@ async fn log(db: &TempDb, day: u16) {
     run(db, &target.statement(&sql)).await;
 }
 
-// Property: each number that the job writes down is in the list of the headlines, and no other: the answers leave out a
-// row whose name the list does not have. Source of truth: the statement of the job.
+// Property: each number that the job writes down is in the list of the headlines, and no other: the answers have
+// no number for a row whose name the list does not have. Source of truth: the statement of the job.
 #[test]
 fn headlines_of_the_job() {
     let written = LOG
@@ -28,6 +28,35 @@ fn headlines_of_the_job() {
         .filter_map(|part| part.split_once("' AS name"));
     let written: BTreeSet<&str> = written.map(|(name, _)| name).collect();
     assert_eq!(written, BTreeSet::from(Headline::ALL.map(Headline::as_str)));
+}
+
+// Property: a reader can ask each view that a question names: it is there, and stands with its parameters when it takes
+// some. Source of truth: `bb.help` of the schema.
+#[tokio::test]
+async fn views_are_there() {
+    let db = database().await;
+    let target = Target::of(db.clickhouse()).await.unwrap();
+    let help = target.statement("SELECT view, ifNull(parameters, '') FROM bb.help");
+    let help: Vec<(String, String)> = db.clickhouse().query(&help).fetch_all().await.unwrap();
+    let help: BTreeSet<String> = help
+        .into_iter()
+        .map(|(view, parameters)| {
+            let names: Vec<&str> = parameters
+                .split(", ")
+                .filter_map(|p| p.split_once(' ').map(|(name, _)| name))
+                .collect();
+            match names.as_slice() {
+                [] => view,
+                names => format!("{view}({})", names.join(", ")),
+            }
+        })
+        .map(|view| target.written(&view))
+        .collect();
+    for item in index(&query(&db).await).await["items"].as_array().unwrap() {
+        for view in item["views"].as_array().unwrap() {
+            assert!(help.contains(view.as_str().unwrap()), "{view}: {help:?}");
+        }
+    }
 }
 
 async fn index(q: &Query) -> Value {
@@ -41,11 +70,12 @@ fn of<'d>(index: &'d Value, question: &str) -> &'d Value {
 }
 
 /// The questions that a request can ask with no parameter.
-const ALONE: [&str; 7] = [
+const ALONE: [&str; 8] = [
     "events",
     "replication",
     "authors",
     "author-volume",
+    "cited",
     "delay",
     "deletions",
     "overlap",
@@ -169,9 +199,9 @@ async fn now_is_the_newest_item() {
 
 // Property: a question is `available` when its document, asked with no parameter, has a list of items, and else `missing`
 // has the word of that document: also on an installation that runs only the census, with provenance off, with a kind at
-// `skip`, and before the first closed day. The number of an answered question that the log does not have is null and
-// `missing` names it, never 0. Source of truth: the documents of the questions; docs/spec/api.md#conventions, "Missing
-// words".
+// `skip` or at `meta`, and before the first closed day. The number of an answered question that the log does not have is
+// null and `missing` names it, never 0. Source of truth: the documents of the questions; docs/spec/api.md#conventions,
+// "Missing words".
 #[tokio::test]
 async fn available_as_the_documents() {
     let db = world().await;
@@ -191,19 +221,32 @@ async fn available_as_the_documents() {
     }
 
     // no kind 1: its share and its authors come never, the others only not yet
-    let skips = |kinds: &[u16]| {
+    let at = |level: Level, kinds: &[u16]| {
         let kinds: Vec<_> = kinds
             .iter()
-            .map(|k| (Selector::Kind(Kind(*k)), Level::Skip))
+            .map(|k| (Selector::Kind(Kind(*k)), level))
             .collect();
         KindPolicy::new(&kinds, Level::Full).unwrap()
     };
+    let skips = |kinds: &[u16]| at(Level::Skip, kinds);
     let without_notes = index(&query_storing(&db, skips(&[1])).await).await;
     let never = "not_collected";
     assert_eq!(
         without_notes["missing"],
         json!({"events.now": not, "replication.now": never, "authors.now": not, "author-volume.now": never})
     );
+
+    // a reference is in the tags of its event, which `meta` does not keep
+    let references = Reference::Any.kinds();
+    for (policy, word) in [
+        (at(Level::Meta, references), not),
+        (skips(references), never),
+    ] {
+        let q = query_storing(&db, policy).await;
+        let index = index(&q).await;
+        let missing = as_the_documents(&db, &q, &index).await;
+        assert_eq!(missing, json!({"cited": word}));
+    }
 
     // one table behind: the day of the question is that of its document
     done(&db, "deletion", D - 1, "ok").await;
@@ -221,6 +264,7 @@ async fn available_as_the_documents() {
     close(&db, &MONTHLY, D).await;
     for table in [
         "kind_day",
+        "cited_day",
         "seen_day",
         "relay_day",
         "relay_span",
@@ -244,7 +288,7 @@ async fn available_as_the_documents() {
     let census = query_of(&db, census).await;
     let empty = index(&census).await;
     let missing = as_the_documents(&db, &census, &empty).await;
-    assert_eq!(missing.as_object().unwrap().len(), 8, "{missing}");
+    assert_eq!(missing.as_object().unwrap().len(), 9, "{missing}");
     assert_eq!(missing["relay"], never);
     // the word of a question says it for its number too
     assert_eq!(empty["missing"], missing);
@@ -252,7 +296,7 @@ async fn available_as_the_documents() {
     run(&db, "TRUNCATE TABLE derived_state").await;
     let before = index(&q).await;
     let missing = as_the_documents(&db, &q, &before).await;
-    assert_eq!(missing.as_object().unwrap().len(), 8, "{missing}");
+    assert_eq!(missing.as_object().unwrap().len(), 9, "{missing}");
     assert_eq!(before["missing"], missing);
     assert!(!before.to_string().contains("1970"), "{before}");
 
@@ -262,7 +306,7 @@ async fn available_as_the_documents() {
     let missing = as_the_documents(&db, &census, &nothing).await;
     assert_eq!(nothing["missing"], missing);
     let words = missing.as_object().unwrap();
-    assert_eq!(words.len(), 8, "{missing}");
+    assert_eq!(words.len(), 9, "{missing}");
     assert!(words.values().all(|word| word == never), "{missing}");
     let summary = stats::summary(&census, &SummaryAsk::default(), WHOLE, ANSWER).await;
     let summary = doc_of(summary);

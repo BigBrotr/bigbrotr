@@ -1,10 +1,11 @@
 //! `bigbrotr prune` (docs/spec/cli.md#prune): the plan, which a person reads before the question, then what the command
 //! did.
 
-use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, PruneDoc, named_kinds};
+use bigbrotr_store::ops::backup::manifest::KEEP_DAYS;
+use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, MarkedDoc, PruneDoc, named_kinds};
 use bigbrotr_store::ops::{LOCATORS, OpsReport};
 
-use super::form::{counted, disk_size};
+use super::form::{count, counted, disk_size, span};
 use super::inert::inert;
 use super::ops::ops;
 use super::screen::Screen;
@@ -49,7 +50,10 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
     match doc.what.as_str() {
         "months" | "provenance" => drop_plan(&mut s, doc, style),
         "import" => import_plan(&mut s, doc, style),
-        _ => rewrite_plan(&mut s, doc, style),
+        _ => match &doc.marked {
+            Some(marked) => marked_plan(&mut s, doc, marked, style),
+            None => rewrite_plan(&mut s, doc, style),
+        },
     }
     // The forms that remove events (docs/spec/collect.md#prune-pause).
     if doc.what != "provenance" && doc.to.is_none() {
@@ -101,6 +105,16 @@ fn nothing(doc: &PruneDoc) -> String {
     };
     if let Some(import) = &doc.import {
         return format!("nothing to remove: no import {}", import.import_id);
+    }
+    if let Some(marked) = &doc.marked {
+        let to = inert(doc.to.as_deref().unwrap_or_default());
+        return match &marked.until {
+            Some(day) => format!(
+                "nothing to lower: each event marked up to {} is at {to} or below it, for good",
+                inert(day)
+            ),
+            None => "nothing to lower: no day is closed yet, so no mark is known".to_owned(),
+        };
     }
     match (doc.what.as_str(), &doc.to, &doc.author, &doc.event) {
         ("months", ..) => format!("nothing to drop before {before}"),
@@ -354,6 +368,72 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
     }
 }
 
+/// What maintain writes in a second when it compacts a partition, measured on the full-density month
+/// (docs/spec/data.md#compaction).
+const COMPACTS_BYTES_PER_S: u64 = 99_000_000;
+
+/// `--marked --to`: what goes and stays of each event, by which mark, when the rest is gone, and what the command does
+/// not do.
+fn marked_plan(s: &mut Screen<'_>, doc: &PruneDoc, marked: &MarkedDoc, style: &Style) {
+    let to = doc.to.as_deref().unwrap_or_default();
+    let what: &[&str] = match to {
+        "meta" => &[
+            "content, signature and the tags but d and expiration go;",
+            "id, author, kind, time, marks and sightings stay",
+        ],
+        _ => &[
+            "content goes; id, author, time, tags, signature, marks and",
+            "sightings stay",
+        ],
+    };
+    let mut lines = vec![
+        vec![format!(
+            "events marked up to {} → {}, for good",
+            inert(marked.until.as_deref().unwrap_or_default()),
+            inert(to)
+        )],
+        vec![format!(
+            "{} in {}",
+            counted(style, doc.rows, "event", "events"),
+            partitions(doc.months.len(), style)
+        )],
+        vec![
+            format!("deleted {}", count(style, marked.deleted)),
+            format!("expired {}", count(style, marked.expired)),
+            format!("vanished {}", count(style, marked.vanished)),
+        ],
+    ];
+    lines.extend(what.iter().map(|&line| vec![line.to_owned()]));
+    lines.push(vec![
+        "requests (kinds 5 and 62) and the events that this".to_owned(),
+    ]);
+    lines.push(vec!["installation signed stay as they are".to_owned()]);
+    s.row("plan", &lines);
+    let bytes = marked.compaction_bytes;
+    let time = span((bytes / (COMPACTS_BYTES_PER_S / 1_000)).max(1_000));
+    let gone = [
+        "from every page, route and export now".to_owned(),
+        format!(
+            "from the disk as maintain compacts {},",
+            partitions(doc.months.len(), style)
+        ),
+        "one at a time at its daily heavy hour, the current month".to_owned(),
+        format!(
+            "after its end: {} to write, about {time} (estimate)",
+            disk_size(bytes)
+        ),
+        format!("from the backups {KEEP_DAYS} days after that; one with a tag keeps"),
+        "it, and the last proven one while a proof is late:".to_owned(),
+        "bigbrotr backup list".to_owned(),
+    ];
+    s.row("gone", &gone.map(|line| vec![line]));
+    let after = [
+        "an event that becomes marked later stays whole until this",
+        "command runs again",
+    ];
+    s.row("after", &after.map(|line| vec![line.to_owned()]));
+}
+
 /// What a form that rewrites partitions frees, and when.
 fn compacted(doc: &PruneDoc, style: &Style) -> Vec<Vec<String>> {
     vec![
@@ -429,11 +509,20 @@ fn rewritten(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
         };
         s.done(true, &text);
     }
-    if doc.kinds.is_empty() {
-        s.done(
+    match &doc.to {
+        Some(to) if doc.marked.is_some() => s.done(
+            true,
+            &format!(
+                "lowered {} to {}",
+                counted(style, doc.rows, "event", "events"),
+                inert(to)
+            ),
+        ),
+        _ if doc.kinds.is_empty() => s.done(
             true,
             &format!("removed {}", counted(style, doc.rows, "row", "rows")),
-        );
+        ),
+        _ => {}
     }
     s.row(
         "later",

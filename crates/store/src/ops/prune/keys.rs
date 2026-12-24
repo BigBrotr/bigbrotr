@@ -1,5 +1,5 @@
 //! One kind of `prune --kinds <list> [--before M]`, `--author <pubkey>` and `--id <ref>` (docs/spec/data.md#prune, "By
-//! kind, by author, by id"): step 1 writes the keys `(created_at, id)` of the events that the selection finds into
+//! kind, by author, by id"): step 1 writes the keys of the events that the selection finds into
 //! `prune_keys`; step 2 deletes their sightings and transitions, step 3 the events, each with a lightweight delete that
 //! names the rows by the keys; the end deletes the sightings and transitions of the keys again and then the run's keys.
 //! Space returns when maintain compacts each marked partition.
@@ -11,6 +11,7 @@ use super::{
     Form, Lock, Month, POINTERS, Plan, Run, Stop, delete_marked, freed, npub, room, window,
 };
 use crate::locator::Look;
+use crate::ops::bulk;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats::Table;
 use crate::{Error, Store, ch_error};
@@ -102,16 +103,6 @@ impl Select {
         }
     }
 
-    /// The column of the selection that a delete of `events` adds to the keys, so the engine skips the granules of
-    /// other kinds, authors or ids. No locator: a step names its rows by the arguments and the keys only.
-    fn narrow(self) -> String {
-        match self {
-            Select::Kind { kind, .. } => format!("kind = {kind}"),
-            Select::Author(pubkey) => format!("pubkey = unhex('{}')", hex::encode(pubkey.0)),
-            Select::Id(id) => format!("id = unhex('{}')", hex::encode(id.0)),
-        }
-    }
-
     pub(super) fn describe(self) -> String {
         match self {
             Select::Kind {
@@ -138,7 +129,7 @@ pub(super) fn keys(id: u64, p: u32) -> String {
 /// finds no event while `id_index` is incomplete: it can be stored where the index does not reach it yet
 /// (docs/spec/data.md#locators).
 pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
-    let ch = store.clickhouse();
+    let ch = bulk::limited(store.clickhouse());
     let find = select.find();
     let before = look(store, select).await?;
     let events: Vec<(u32, u64)> = ch
@@ -219,15 +210,17 @@ pub(super) async fn waits(store: &Store, run: &Run) -> Result<bool, Error> {
 }
 
 /// Step 1: the keys of the events that the selection finds, into `prune_keys` with `run` = `id`, under a proof of the
-/// lock. A step that runs again writes the same keys and the table keeps one row per key. `Err(IndexIncomplete)` when
-/// no key was written because `id_index` can hide the event since the plan: with no key the later steps remove nothing.
+/// lock. A step that runs again writes the same keys and the table keeps one row per key, so the statement compares
+/// none: a `DISTINCT` needs more memory than the plan did, and past the limit the row stays `running`.
+/// `Err(IndexIncomplete)` when no key was written because `id_index` can hide the event since the plan: with no key the
+/// later steps remove nothing.
 pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -> Result<(), Stop> {
     lock.prove().await?;
     let before = look(store, select).await?;
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
-            "INSERT INTO prune_keys (run, created_at, id) SELECT DISTINCT {id}, created_at, id FROM events WHERE {}",
+            "INSERT INTO prune_keys (run, kind, pubkey, created_at, id) \
+             SELECT {id}, kind, pubkey, created_at, id FROM events WHERE {}",
             select.find()
         ))
         .execute()
@@ -283,7 +276,7 @@ impl Rows {
     pub(super) async fn delete(&self, store: &Store, lock: &Lock) -> Result<u64, Stop> {
         let mut removed = 0;
         for (p, filter) in self.left(store).await? {
-            room::check(store, self.table.as_str(), p).await?;
+            room::check(store, self.table.as_str(), p, None).await?;
             removed += delete_marked(store, lock, self.table, filter, self.key).await?;
         }
         Ok(removed)
@@ -308,10 +301,14 @@ fn pointer_rows(id: u64, months: &[u32]) -> [Rows; 2] {
     POINTERS.map(|(table, key)| Rows::new(table, key, months, |p| keys(id, p)))
 }
 
-/// The events of the keys.
-fn event_rows(id: u64, months: &[u32], select: Select) -> Rows {
+/// The events of the keys, by the key of `events`, so the engine reads only their granules.
+fn event_rows(id: u64, months: &[u32]) -> Rows {
     Rows::new(Table::Events, "id", months, |p| {
-        format!("{} AND {}", select.narrow(), keys(id, p))
+        format!(
+            "(kind, pubkey, created_at, id) IN \
+             (SELECT kind, pubkey, created_at, id FROM prune_keys WHERE run = {id} AND {})",
+            window(p)
+        )
     })
 }
 
@@ -325,14 +322,9 @@ pub(super) async fn pointers(store: &Store, lock: &Lock, id: u64) -> Result<u64,
 }
 
 /// Step 3: the events of the keys. Returns the events removed, each id once.
-pub(super) async fn events(
-    store: &Store,
-    lock: &Lock,
-    id: u64,
-    select: Select,
-) -> Result<u64, Stop> {
+pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
     let months = months(store, id).await?;
-    event_rows(id, &months, select).delete(store, lock).await
+    event_rows(id, &months).delete(store, lock).await
 }
 
 /// The next partition that the steps after `step` delete from, with its table, in the order of the steps: the
@@ -346,8 +338,7 @@ pub(super) async fn next(
     step: u8,
 ) -> Result<Option<(&'static str, u32)>, Error> {
     if step == 0 {
-        let found: Vec<u32> = store
-            .clickhouse()
+        let found: Vec<u32> = bulk::limited(store.clickhouse())
             .query(&format!(
                 "SELECT DISTINCT toUInt32(_partition_id) AS p FROM events WHERE {}",
                 select.find()
@@ -360,7 +351,7 @@ pub(super) async fn next(
     }
     let months = months(store, id).await?;
     let [sightings, transitions] = pointer_rows(id, &months);
-    let events = event_rows(id, &months, select);
+    let events = event_rows(id, &months);
     let steps = match step {
         1 => vec![sightings, transitions, events],
         2 => vec![events, sightings, transitions],
@@ -371,8 +362,7 @@ pub(super) async fn next(
 
 /// Whether `table` holds a row that `filter` finds; it stops at the first.
 async fn any(store: &Store, table: &str, filter: &str) -> Result<bool, Error> {
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT count() > 0 FROM (SELECT 1 FROM {table} WHERE {filter} LIMIT 1)"
         ))
@@ -387,8 +377,7 @@ pub(super) const PARTITION: &str = "toUInt32(multiIf(created_at < 1577836800, 0,
 
 /// The partitions of the keys of the run `id`, for the rebuild jobs of the locators.
 pub(super) async fn months(store: &Store, id: u64) -> Result<Vec<u32>, Error> {
-    store
-        .clickhouse()
+    bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT DISTINCT {PARTITION} AS p FROM prune_keys WHERE run = ? ORDER BY p"
         ))

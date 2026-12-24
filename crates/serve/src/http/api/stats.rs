@@ -1,17 +1,17 @@
 //! The statistics questions (docs/spec/api.md#res-stats). A parameter that a question does not take is refused.
 
 use bigbrotr_core::doc::{
-    AuthorVolumeDoc, AuthorsDoc, CountBy, DeletionsDoc, OverlapDoc, ReplicationDoc, StatsDelayDoc,
-    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
+    AuthorVolumeDoc, AuthorsDoc, CitedDoc, CountBy, DeletionsDoc, OverlapDoc, ReplicationDoc,
+    StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_query::stats::{
-    self, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk, OverlapAsk,
-    Paging, Range, RelayAsk, ReplicationAsk, SummaryAsk, When, insert_day,
+    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk,
+    OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk, SummaryAsk, When, insert_day,
 };
 
 use super::Answer;
 use super::given::{
-    AsOf, CountedBy, Days, Grouped, Headlines, Kinds, OfKinds, OneRelay, Overlap, Paged,
+    AsOf, CitedBy, CountedBy, Days, Grouped, Headlines, Kinds, OfKinds, OneRelay, Overlap, Paged,
 };
 use crate::http::params::{self, Page, Params};
 use crate::http::{Caller, Document, Relay, Routes};
@@ -25,6 +25,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
         .public(__path_authors, authors)
         .public(__path_author_volume, author_volume)
         .public(__path_delay, delay)
+        .public(__path_cited, cited)
         .public(__path_deletions, deletions)
         .public(__path_overlap, overlap)
         .public(__path_relay, relay)
@@ -123,6 +124,19 @@ async fn author_volume(caller: Caller, mut p: Params) -> Answer<AuthorVolumeDoc>
     let page = p.page();
     p.done()?;
     let doc = stats::author_volume(caller.query(), &ask, paging(&page), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// The events that the most different authors referred to on one insert day
+#[utoipa::path(get, path = "/v1/stats/cited", params(CitedBy, AsOf, Paged))]
+async fn cited(caller: Caller, mut p: Params) -> Answer<CitedDoc> {
+    let ask = CitedAsk {
+        reference: p.one("reference", params::word).unwrap_or_default(),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page();
+    p.done()?;
+    let doc = stats::cited(caller.query(), &ask, paging(&page), caller.budget());
     Ok(Document(doc.await?))
 }
 

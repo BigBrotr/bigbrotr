@@ -104,7 +104,7 @@ pub enum ReadEnd {
         params: Option<String>,
     },
     /// A `NOTICE` of the refused class, with no other answer.
-    RefusedNotice,
+    RefusedNotice(Refusal),
     /// No answer and no `NOTICE` before the read timeout.
     Silent,
     /// Before an answer: the socket ended, a frame was no NIP-01 message, the `REQ` was not sent, or only `NOTICE`s
@@ -400,7 +400,7 @@ fn read_row(read: &Read, mut r: CheckRow) -> CheckRow {
             r.reason_text = clean(message);
             failed(Closed::parse(message).reason())
         }
-        ReadEnd::RefusedNotice => {
+        ReadEnd::RefusedNotice(_) => {
             r.reason_text = NOTICE_TEXT.to_owned();
             failed(CheckReason::RateLimited)
         }
@@ -465,7 +465,7 @@ pub fn read_refusal(read: &Read, unix_ms: i64) -> Option<(Refusal, Option<u32>)>
             },
             unix_ms,
         ),
-        ReadEnd::RefusedNotice => Some((Refusal::Notice, None)),
+        ReadEnd::RefusedNotice(refusal) => Some((*refusal, None)),
         _ => None,
     }
 }
@@ -546,9 +546,8 @@ impl Reader {
                 params,
             } if sub == self.sub => Some(ReadEnd::Closed { message, params }),
             RelayMsg::Notice { message } => {
-                let class = Refusal::from_notice(&message, answered);
-                if class.is_some() {
-                    return Some(ReadEnd::RefusedNotice);
+                if let Some(refusal) = Refusal::from_notice(&message, answered) {
+                    return Some(ReadEnd::RefusedNotice(refusal));
                 }
                 self.notice = true;
                 None
@@ -663,8 +662,11 @@ mod tests {
 
     use std::net::Ipv4Addr;
 
+    use bigbrotr_core::refusal::RateWord;
+
     use super::*;
 
+    const SLOW: Refusal = Refusal::Notice(RateWord::Slow);
     const S: Subject = Subject {
         relay: RelayId(7),
         host: 3,
@@ -732,7 +734,7 @@ mod tests {
         );
 
         let (r, end) = frames(&[r#"["NOTICE","slow down please"]"#]);
-        assert_eq!(r.read(end.unwrap()).end, ReadEnd::RefusedNotice);
+        assert_eq!(r.read(end.unwrap()).end, ReadEnd::RefusedNotice(SLOW));
         let (r, end) = frames(&[r#"["NOTICE","hello"]"#]);
         assert!(end.is_none());
         assert_eq!(r.timed_out(), ReadEnd::Broken);
@@ -926,7 +928,7 @@ mod tests {
             closed("rate-limited: slow").reason,
             Some(CheckReason::RateLimited)
         );
-        let r = Check::Read(Some(read(ReadEnd::RefusedNotice))).row(S);
+        let r = Check::Read(Some(read(ReadEnd::RefusedNotice(SLOW)))).row(S);
         assert_eq!(
             (r.reason, r.reason_text.as_str()),
             (Some(CheckReason::RateLimited), "NOTICE")
@@ -1045,7 +1047,7 @@ mod tests {
             (closed("whatever: x"), false, true),
             (ReadEnd::Silent, true, true),
             (closed("rate-limited: slow"), false, false),
-            (ReadEnd::RefusedNotice, false, false),
+            (ReadEnd::RefusedNotice(SLOW), false, false),
             (ReadEnd::Silent, false, false),
             (ReadEnd::Broken, false, false),
             (ReadEnd::Paused, false, false),

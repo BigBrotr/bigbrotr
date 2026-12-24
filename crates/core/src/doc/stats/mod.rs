@@ -22,6 +22,7 @@ use crate::kinds::Family;
 mod arrival_spread;
 mod author_volume;
 mod authors;
+mod cited;
 mod delay;
 mod deletion_compliance;
 mod deletions;
@@ -46,6 +47,7 @@ pub use author_volume::{
     AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, ByParams, VolumeBucket, top_shares,
 };
 pub use authors::{AuthorsDoc, AuthorsFormat, AuthorsPerPeriod};
+pub use cited::{CitedDoc, CitedEvent, CitedFormat, CitedParams, Reference};
 pub use delay::{
     Delay, DelayBounds, DelayBoundsFields, DelayBucket, Late, StatsDelayDoc, StatsDelayFormat,
 };
@@ -64,8 +66,8 @@ pub use index::{
     StatsIndexDoc, StatsIndexFormat,
 };
 pub use meaning::{
-    ArrivalSpreadMeaning, AuthorVolumeMeaning, AuthorsMeaning, Built, Counted, DelayMeaning,
-    DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning, GROUP_CONTAINMENT,
+    ArrivalSpreadMeaning, AuthorVolumeMeaning, AuthorsMeaning, Built, CitedMeaning, Counted,
+    DelayMeaning, DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning, GROUP_CONTAINMENT,
     GROUP_MIN_SHARED, NoHolderLeftMeaning, OverlapMeaning, QUESTIONS, RelayMeaning,
     RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning,
     StatsQuestion, Theme, ZapsMeaning, built as questions_of_the_build,

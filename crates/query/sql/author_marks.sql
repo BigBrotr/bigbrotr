@@ -1,10 +1,11 @@
 -- How many events of the author {P}, up to the insert day {T}, carry each mark now (docs/spec/api.md#res-author), by the
--- rules of docs/spec/data.md#current-state. The gift wraps of a key with other kinds are out ({W} = 0), as in its counts.
+-- rules of docs/spec/data.md#current-state. The events that a one-time key signs are out for a key with other kinds
+-- ({W} = 0), as in its counts.
 -- Every read is by a key of the author. Its own kind 5 events give the targets and the times that `deletion` has of them
 -- (crates/jobs/sql/deletion.sql): the key of that table begins with the target, so a read of it for an author with some
 -- thousand requests is a read of the whole table.
 WITH
-  kinds AS (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {P} AND (kind != 1059 OR {W})),
+  kinds AS (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {P} AND (kind NOT IN bigbrotr.one_time_kinds OR {W})),
   ev AS (
     SELECT e.created_at AS created_at, e.id AS id, any(e.kind) AS kind,
            any(if(e.kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', e.tags)[2], '')) AS d,

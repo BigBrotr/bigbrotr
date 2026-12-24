@@ -146,7 +146,8 @@ pub(super) fn readme(manifest: &Manifest, form: Form, site: &str) -> String {
          `sha256sum -c SHA256SUMS` checks the files.\n\n\
          ## Open it\n\n\
          Start DuckDB (https://duckdb.org) in this folder: `duckdb -init views.sql`. The views `bb.*` are those of the \
-         installation, so a query runs on both.\n\
+         installation, so a query runs on both. Only the parameter of a view has another sign: \
+         `FROM bb.relay_day(relay := 'wss://relay.example')` here, and `=` in place of `:=` there.\n\
          {queries}{joined}\n\
          ## What it cannot say\n\n\
          {limits}\n\
@@ -188,7 +189,11 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
         };
         format!(
             "The levels of the kinds: `full` keeps an event whole, `lean` drops its content, `meta` also its signature \
-             and most tags, and an event of a kind at `skip` is not stored. At the cut: {}{before}.",
+             and most tags, and an event of a kind at `skip` is not stored.{} At the cut: {}{before}.",
+            match now.levels.get("content_max") {
+                Some(_) => " Above `content_max` a content of a kind that people do not read is not here: its event is `lean`.",
+                None => "",
+            },
             levels(now)
         )
     }));
@@ -248,12 +253,15 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
     limits
 }
 
-/// `default full, 7 lean`: the level of each rule of a configuration.
+/// `default full, 7 lean, content_max 16,384 bytes`: the level of each rule of a configuration, and its limit.
 fn levels(of: &Period) -> String {
     let Some(rules) = of.levels.as_object() else {
         return "unknown".to_owned();
     };
-    let word = |level: &Value| level.as_str().unwrap_or("unknown").to_owned();
+    let word = |level: &Value| match level.as_u64() {
+        Some(most) => format!("{} bytes", thousands(most)),
+        None => level.as_str().unwrap_or("unknown").to_owned(),
+    };
     let default = rules
         .get("default")
         .map(|level| format!("default {}", word(level)));
@@ -263,4 +271,28 @@ fn levels(of: &Period) -> String {
         .chain(others.map(|(kind, level)| format!("{kind} {}", word(level))))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{Period, levels};
+
+    // Property: the line of the levels has the default first and the limit of a large content in bytes. Source of truth:
+    // the row of `config_log` in docs/spec/data.md#small-record, by hand.
+    #[test]
+    fn levels_and_their_limit() {
+        let of = Period {
+            from_ms: 0,
+            to_ms: None,
+            config_hash: String::new(),
+            provenance: "all".to_owned(),
+            levels: json!({"7": "lean", "content_max": 16_384, "default": "full"}),
+        };
+        assert_eq!(
+            levels(&of),
+            "default full, 7 lean, content_max 16,384 bytes"
+        );
+    }
 }

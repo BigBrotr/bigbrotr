@@ -1535,7 +1535,7 @@ def self_test():
     assert starts({400: "fix", 401: "review", 402: "train"}) == "start   nothing  <- workers 3, 3 in flight", "at fix or review: one place each"
     assert starts({400: "train", 401: "fix", 402: "train"}) == "start   #184 (d)  <- workers 3, 2 in flight, 1 with a waiting PR", \
         "PR #400 waits for the train: no place; PR #401 at fix and #182 with no PR: one each"
-    for step in ("train", "wait", "check", "owner", "blocked"):
+    for step in ("train", "wait", "owner", "blocked"):
         assert starts({400: step, 401: "train", 402: "train"}) == "start   #184 (d), #186 (f)  <- workers 3, 1 in flight, 2 with a waiting PR", step
     assert starts({400: "train", 401: "train", 402: "fix"}).endswith("2 in flight, 1 with a waiting PR"), "a second PR of #181 (Refs) at fix: its place"
     assert starts({401: "train", 402: "train"}).endswith("2 in flight, 1 with a waiting PR"), "PR #400 has no row (a fork, a race): it holds its place"

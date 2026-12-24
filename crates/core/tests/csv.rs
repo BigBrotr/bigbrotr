@@ -5,7 +5,7 @@
 
 use bigbrotr_core::csv::Items;
 use bigbrotr_core::doc::{
-    AuthorVolumeDoc, AuthorsDoc, DeletionsDoc, OverlapDoc, RelaysDoc, ReplicationDoc,
+    AuthorVolumeDoc, AuthorsDoc, CitedDoc, DeletionsDoc, OverlapDoc, RelaysDoc, ReplicationDoc,
     StatsDelayDoc, StatsEventsDoc, StatsSummaryDoc,
 };
 use schemars::JsonSchema;
@@ -136,6 +136,7 @@ fn equals_json() {
     check::<ReplicationDoc>("stats.replication", &golden("stats.replication"));
     check::<AuthorsDoc>("stats.authors", &golden("stats.authors"));
     check::<AuthorVolumeDoc>("stats.author_volume", &golden("stats.author_volume"));
+    check::<CitedDoc>("stats.cited", &golden("stats.cited"));
     check::<StatsDelayDoc>("stats.delay", &golden("stats.delay"));
     let mut families = golden("stats.events");
     families["params"]["by"] = "family".into();
