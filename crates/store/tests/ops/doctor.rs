@@ -2594,12 +2594,7 @@ async fn start_between_the_reads_is_no_fault() {
     release(&db).await;
     assert_eq!(truth(&db).await, (0, vec![cut_text(2, 5)]));
 
-    // The day of the record is open, so doctor reads it.
-    let args = Args {
-        today: D,
-        ..Args::waiting(NO_BOUND)
-    };
-    let run = doctor_at_batch_as(&db, another_store(&db).await, args).await;
+    let run = doctor_at_batch(&db, NO_BOUND).await;
     // The start's connection: it holds every read and write of epoch_journal until it commits.
     let (start, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
