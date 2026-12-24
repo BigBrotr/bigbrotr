@@ -827,6 +827,11 @@ mod chain {
                 .is_err()
         );
         drop(w);
+        // As a chain leaves it: its number is open, so the completion keeps it.
+        db.postgres()
+            .batch_execute("INSERT INTO open_epoch (epoch, writer) VALUES (2, 'live')")
+            .await
+            .unwrap();
         let want = walked_samples(&events, &relays, 1_000);
 
         // Its `samples` insert refused: no sample, the row stays.

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::backup::BackupDoc;
 use crate::config::{DiskFreeMin, size};
 use crate::date::Date;
-use crate::render::form::{float, whole};
+use crate::render::form::whole;
 
 /// `bigbrotr.status.collect/1`: each stage of the flow with its limits, and what the engine feels of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
