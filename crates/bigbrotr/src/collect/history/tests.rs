@@ -2548,10 +2548,7 @@ async fn rate_limited_fetch_ends() {
     let (four, fifth) = (&ids[..4], ids[4]);
     asks_one_month_each(&db, &ids, Class::Nip77).await;
 
-    // Steps of 1 s: at the start the history sockets of the four open after the 5 live ones, at 4 opens a second on one
-    // address (`net::addr::OPENS_PER_SECOND`), a wait of tokio's clock.
     let wiring = Wiring {
-        every: Duration::from_secs(1),
         plan_net: true,
         ..Wiring::default()
     };

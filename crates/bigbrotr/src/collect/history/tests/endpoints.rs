@@ -105,10 +105,8 @@ async fn catch_all_reference_walks() {
     let (_net, relays) = catch_all_host(&db, &["/a", "/b", ""]).await;
     let [a, b, root] = [relays[0].0, relays[1].0, relays[2].0];
     step_1(&db).await;
-    // Three paths share the 18 requests a minute of one host: on tokio's clock the walks would wait them out.
     let wiring = Wiring {
         discovered: true,
-        plan_net: true,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, OCT_1, wiring).await;

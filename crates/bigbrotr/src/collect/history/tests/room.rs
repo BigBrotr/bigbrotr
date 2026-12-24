@@ -260,8 +260,6 @@ async fn slow_bodies_stop_no_other_relay() {
     let wiring = Wiring {
         room: 2_200_000,
         hold_from,
-        // At a longer step the hourly revisits use up the 18 requests a minute of a relay.
-        step_s: 60,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;
@@ -353,8 +351,6 @@ async fn hold_starts_no_session() {
     hold_from.push((walk, Trigger::Check(START_S - 3_601)));
     let wiring = Wiring {
         hold_from,
-        // At a longer step the hourly revisits use up the 18 requests a minute of a relay.
-        step_s: 60,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;
