@@ -36,7 +36,7 @@ mod chain {
     use bigbrotr_store::ops::{Hooks, repair};
     use bigbrotr_store::pg::rows::marked_day::{self as marks, Locator as Loc};
     use bigbrotr_store::writer::{
-        CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow, Transition,
+        CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow, SessionRow, Transition,
     };
 
     /// The steps of the chain, by the table each one inserts into, in order, without `transitions` and `retention`,
@@ -407,6 +407,138 @@ mod chain {
         w.commit(&bare).await.unwrap();
         assert_eq!(final_samples(&db).await, (1, 2));
         assert_eq!(journal_samples(&db).await, []);
+    }
+
+    /// `collect_span`, merged: a relay, and its first and last time in Unix milliseconds.
+    async fn collect_span(db: &TempDb) -> Vec<(u32, i64, i64)> {
+        db.clickhouse()
+            .query(
+                "SELECT relay, toUnixTimestamp64Milli(min(first_at)), toUnixTimestamp64Milli(max(last_at)) \
+                 FROM collect_span GROUP BY relay ORDER BY relay",
+            )
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    /// A session of `relay` that started at `at_ms`.
+    fn started(id: u64, relay: RelayId, at_ms: i64, status: Status) -> SessionRow {
+        SessionRow {
+            started_ms: at_ms,
+            ..session(id, relay, 0, 1, status)
+        }
+    }
+
+    /// A connection that collect tried.
+    fn tried(kind: CheckKind, host: u32, relay: RelayId, at_ms: i64) -> CheckRow {
+        let mut c = CheckRow::new(kind, host, relay.0, at_ms, CheckStatus::Fail);
+        c.method = 128;
+        c
+    }
+
+    // Property: `collect_span` has the first and the last time at which collect read each address, from what its own
+    // writer sends: a session from its start to its end, and a connection that failed; a `live` row and the checks of the
+    // census say nothing. A session that a crash left open has its start alone, and its end from the close of the next
+    // start on. A row that comes twice changes nothing, and neither writer can insert here by itself. Source of truth:
+    // docs/spec/data.md#collect-span, and the times written here.
+    #[tokio::test]
+    async fn collect_span_is_the_times_of_the_rows() {
+        const T: i64 = 1_796_860_000_000;
+        let db = TempDb::without_fsync().await;
+        let r = relays(&db, 5).await;
+        let h = hosts_of(&db, &r).await;
+        let mut e = testkit::epoch(1);
+        for s in [
+            started(1, r[0], T, Status::Open),
+            started(1, r[0], T, Status::Ok),
+            started(2, r[0], T - 5_000, Status::Interrupted),
+            started(3, r[4], W_MS - 50_000, Status::Open),
+        ] {
+            e.push_session(s);
+        }
+        for c in [
+            tried(CheckKind::Read, h[0], r[0], T + 7),
+            tried(CheckKind::Open, h[1], r[1], T + 70),
+            tried(CheckKind::Open, h[1], r[1], T + 90),
+            collect_check(h[2], r[2], T),
+        ] {
+            e.push_check(c).unwrap();
+        }
+        testkit::seal(&mut e, SEAL_MS, W_MS);
+        let mut w = db.writer().await;
+        w.commit(&e).await.unwrap();
+        let census = db.clickhouse_as("census");
+        for relay in [r[0], r[3]] {
+            census
+                .query("INSERT INTO checks (type, host, relay, at, round, method) VALUES ('open', 1, ?, 1000, 1, 1)")
+                .bind(relay.0)
+                .execute()
+                .await
+                .unwrap();
+        }
+        let mut want = [
+            (r[0].0, T - 5_000, ENDED_MS),
+            (r[1].0, T + 70, T + 90),
+            (r[4].0, W_MS - 50_000, W_MS - 50_000),
+        ];
+        assert_eq!(collect_span(&db).await, want);
+        assert_eq!(w.close_open_sessions().await.unwrap(), 1);
+        want[2].2 = W_MS;
+        assert_eq!(collect_span(&db).await, want);
+
+        for table in ["sessions", "checks"] {
+            let again = format!("INSERT INTO {table} SELECT * FROM {table}");
+            db.clickhouse().query(&again).execute().await.unwrap();
+        }
+        assert_eq!(collect_span(&db).await, want);
+        for user in ["collect", "census"] {
+            let by_hand = "INSERT INTO collect_span VALUES (9, now64(3), now64(3))";
+            let refused = db.clickhouse_as(user).query(by_hand).execute().await;
+            let refused = refused.expect_err(user).to_string();
+            assert!(refused.contains("ACCESS_DENIED"), "{user}: {refused}");
+        }
+        assert_eq!(collect_span(&db).await, want);
+    }
+
+    // Property: a row that `collect_span` refuses is refused to the chain, for a session and for a check: the epoch is
+    // not acknowledged, and sent again it is stored once more under the same key and is in `collect_span` then. Source of
+    // truth: docs/spec/data.md#collect-span ("When a view fails"), and the rows read by SQL.
+    #[tokio::test]
+    async fn a_time_that_collect_span_refuses_comes_again() {
+        const T: i64 = 1_796_860_000_000;
+        for table in ["sessions", "checks"] {
+            let db = TempDb::without_fsync().await;
+            let r = relays(&db, 1).await[0];
+            let h = hosts_of(&db, &[r]).await[0];
+            let mut e = testkit::epoch(1);
+            if table == "sessions" {
+                e.push_session(started(1, r, T, Status::Ok));
+            } else {
+                e.push_check(tried(CheckKind::Open, h, r, T)).unwrap();
+            }
+            testkit::seal(&mut e, SEAL_MS, W_MS);
+            let mut w = db.writer().await;
+            let rule = async |sql: &str| {
+                let sql = format!("ALTER TABLE collect_span {sql}");
+                db.clickhouse().query(&sql).execute().await.unwrap();
+            };
+            rule("ADD CONSTRAINT none CHECK relay = 0").await;
+            assert!(w.commit(&e).await.is_err(), "{table}");
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+            assert_eq!(collect_span(&db).await, []);
+            rule("DROP CONSTRAINT none").await;
+            w.commit(&e).await.unwrap();
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+            let last = if table == "sessions" { ENDED_MS } else { T };
+            assert_eq!(collect_span(&db).await, [(r.0, T, last)], "{table}");
+            let keys: u64 = db
+                .clickhouse()
+                .query(&format!("SELECT uniqExact(relay) FROM {table}"))
+                .fetch_one()
+                .await
+                .unwrap();
+            assert_eq!(keys, 1, "{table}");
+        }
     }
 
     // Property: an epoch with 3 `gone`, 1 `back` and 1 horizon, committed twice, leaves 4 `transitions` rows after

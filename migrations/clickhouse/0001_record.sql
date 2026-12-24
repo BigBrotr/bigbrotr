@@ -430,13 +430,29 @@ CREATE TABLE IF NOT EXISTS checks (
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
   probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
   conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted
-  rule_version UInt8 DEFAULT 0 CODEC(LZ4),       -- nip11: the version of those rules; 0 on other rows
-  -- the last check of each address: the relays that collect read, without the rows of the census
-  PROJECTION last_check (SELECT type, method, relay, max(at) GROUP BY type, method, relay)
+  rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- The first and the last time that collect read each address, by its sessions and by the connections that it tried; an
+-- open session has no end here before it ends.
+-- The two views write it at each insert, with the rights of no user, so no writer has INSERT on it; a repair computes
+-- it again with their SELECT (docs/spec/data.md#collect-span). No fsync, as the locators.
+CREATE TABLE IF NOT EXISTS collect_span (
+  relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
+  first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),
+  last_at  SimpleAggregateFunction(max, DateTime64(3))  CODEC(LZ4)
+) ENGINE = AggregatingMergeTree ORDER BY relay
+SETTINGS storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_sessions TO collect_span SQL SECURITY NONE AS
+SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at FROM sessions GROUP BY relay;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_checks TO collect_span SQL SECURITY NONE AS
+SELECT relay, min(at) AS first_at, max(at) AS last_at FROM checks
+WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay;
 
 -- NIP-11 documents, once per content: checks.doc and relay_health_day.doc name a row. The row with the highest
 -- rule_version wins, so the facts of newer rules replace those of older ones
@@ -1427,6 +1443,9 @@ GRANT SELECT, INSERT ON * TO collect;
 -- census is the one executor of relay state: collect keeps its database-wide grant, checks
 -- included, but never inserts a relay_state_log row (docs/spec/code.md#roles).
 REVOKE INSERT ON relay_state_log FROM collect;
+
+-- Its two views alone write collect_span.
+REVOKE INSERT ON collect_span FROM collect;
 
 -- collect inserts into no table of the questions either: maintain fills them, and migrate fills kinds.
 REVOKE INSERT ON kinds FROM collect;

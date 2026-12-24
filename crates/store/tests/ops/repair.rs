@@ -96,6 +96,43 @@ pub(crate) async fn clear_marks(db: &TempDb) {
         .unwrap();
 }
 
+// Property: a start of the engine or of the host gives `collect_span` the rows that it lost, from those of `sessions` and
+// `checks`, and adds nothing to the rows that are there; a check with no start since the last one does not. Source of
+// truth: docs/spec/data.md#collect-span, and the times of the rows written here.
+#[tokio::test]
+async fn collect_span_is_whole_after_a_restart() {
+    let db = TempDb::new().await;
+    let (ch, now) = (db.clickhouse(), at(noon(D)));
+    let run = async |sql: &str| ch.query(sql).execute().await.unwrap();
+    run("INSERT INTO sessions (id, relay, method, started, ended) VALUES (1, 7, 'live', 1000, 0), (2, 7, 'req', 2000, 3000)").await;
+    run("INSERT INTO checks (type, relay, at, method) VALUES ('open', 8, 5000, 128), ('live', 9, 6000, 128), \
+         ('open', 7, 9000, 1)")
+    .await;
+    let rows = async || -> Vec<(u32, i64, i64)> {
+        ch.query(
+            "SELECT relay, toInt64(min(first_at)), toInt64(max(last_at)) FROM collect_span \
+             GROUP BY relay ORDER BY relay",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+    };
+    let whole = vec![(7, 1000, 3000), (8, 5000, 5000)];
+    assert_eq!(rows().await, whole);
+    for (boot, lost, found) in [
+        ("boot-a", true, whole.clone()),
+        ("boot-a", true, Vec::new()),
+        ("boot-b", true, whole.clone()),
+        ("boot-c", false, whole.clone()),
+    ] {
+        if lost {
+            run("TRUNCATE TABLE collect_span").await;
+        }
+        repair::run(db.store(), boot, now).await.unwrap();
+        assert_eq!(rows().await, found, "{boot}");
+    }
+}
+
 // Property: with no stored check, a ClickHouse start older in the checkpoint than the engine's (3 s: two reads of one
 // start differ by at most 1 s), or another boot id, a check writes one mark per locator for each insert day of the last
 // 24 h; a second check with the same engine and host writes nothing. One `repair` job row holds the checkpoint. Source

@@ -482,6 +482,24 @@ async fn backup_verify_restores_counts() {
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
+    // No piece holds `collect_span`: it is computed from the rows that came back.
+    let asked = async |db: &TempDb, from: &str| -> Vec<(u32, i64, i64)> {
+        db.clickhouse()
+            .query(&format!(
+                "SELECT relay, toUnixTimestamp64Milli(min(a)), toUnixTimestamp64Milli(max(b)) FROM ({from}) \
+                 GROUP BY relay ORDER BY relay"
+            ))
+            .fetch_all()
+            .await
+            .unwrap()
+    };
+    let of_rows = "SELECT relay, started AS a, greatest(started, ended) AS b FROM sessions UNION ALL SELECT relay, at, at FROM checks \
+                   WHERE type IN ('open', 'read') AND method = 128 AND relay != 0";
+    let there = asked(&a, of_rows).await;
+    assert!(!there.is_empty() && !named.contains(&"collect_span"));
+    let kept = "SELECT relay, first_at AS a, last_at AS b FROM collect_span";
+    assert_eq!(asked(&a, kept).await, there);
+    assert_eq!(asked(&b, kept).await, there);
     let pg = pg_rows(&b).await;
     for f in &m.postgres {
         let n = pg

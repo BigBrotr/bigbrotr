@@ -80,6 +80,7 @@ Release: v0.1
 | `by_arrival` | ClickHouse | derived, synced | a body row in acknowledged order, of a window of arrivals ([#arrival-window](#arrival-window)) | 1 in the window, 0 after it | 15.6 (measured) | v0.4 |
 | `relay_latest` | ClickHouse | derived | latest check per relay and type | — | — | v0.3 |
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
+| `collect_span` | ClickHouse | derived | the first and the last time that collect read one address ([#collect-span](#collect-span)) | — | — | v0.6 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
 | `rank_runs`, `rank`, `rank_edges` | ClickHouse | record | one computation of the ranking; one key, and one follow, of one of the two newest converged runs ([statistics.md#rank](statistics.md#rank)): no rebuild gives them again, so a backup holds them | — | — | v0.10 |
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
@@ -837,9 +838,7 @@ CREATE TABLE bigbrotr.checks (
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
   probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
   conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted (v0.5)
-  rule_version UInt8 DEFAULT 0 CODEC(LZ4),       -- nip11: the version of those rules; 0 on other rows (v0.5)
-  PROJECTION last_check (SELECT type, method, relay, max(at) GROUP BY type, method, relay)
-                                                 -- the last check of each address (api.md#counts)
+  rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows (v0.5)
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)
@@ -912,7 +911,6 @@ Rules that the columns carry:
 - NIP-11 change detection uses `doc_norm`, which drops `created_at_lower_limit` and `created_at_upper_limit`: 3,784 distinct documents in the test corpus become 2,230 (measured).
 - The write probe writes up to three rows a day: `retained` (the event of the day before is still there, with `probe_age_s`), `write` (the relay's answer to the new one) and `stored` (that one read back on another connection). A `write` that is `ok` carries the reason `after-auth` when the write succeeded only after NIP-42 AUTH with the probe key ([census.md#write-probe](census.md#write-probe)).
 - **Rows of collect.** collect writes the outcome of each new connection it opens as a `checks` row through its writer, in its own epoch: type `open`, and `read` when it read, `method` = 128 (`collect-v1`), `round = 0`, the reason of [census.md#check-result](census.md#check-result) and `ms`; and one `live` row per relay and 5-min bucket in which its sockets delivered, with `at`, `last_at` and `events`. The census judges these rows by time, so a round that failed the canary discards the rows of its time ([census.md#health-evidence](census.md#health-evidence)). collect never writes relay state; `relay_status.failed_run` and `live_event_at` are only counters for `status`.
-- <a id="last-check"></a>**The last check.** The projection `last_check` holds the newest `at` by type, method and relay. How complete a count is ([api.md#counts](api.md#counts)) asks for the relays that collect tried since a time, and the rows of the census lie between those of collect: 77,200 more each day ([census.md#costs](census.md#costs)), so that after 130 days the read left the budget of a page for good. Measured on 26.8.73 with the 20.5 M rows of 265 days: 0.1 M rows read in place of 20.5 M; 40 inserts of 300 rows took 2.1 s with it and 2.6 s without. A maximum is right for a row that came twice too, so the reason against a projection for a count ([statistics.md#rejected](statistics.md#rejected)) does not hold here.
 - **The open clock.** `open.ms` starts at the TCP connect of the attempt that won and ends at the 101: `tcp_ms + tls_ms + upgrade_ms`. `dns_ms` is apart, so a cold or a cached resolution does not change a latency. `tcp_v4` and `tcp_v6` are written by the census only; collect writes `family` and leaves them `''`.
 - **Kept headers.** `retry_after`, `server`, `cf_mitigated` and `via` are kept only from an upgrade answer other than 101; they tell an nginx limit from an upstream that is gone, and a CDN bot challenge from an operator who refuses ([census.md#refusals](census.md#refusals)).
 - The key starts with `type`, the order of [census.md#check-result](census.md#check-result): the derived tables and publication read one check type over all relays of a round. The history of one relay reads one range per type.
@@ -1064,6 +1062,37 @@ The census writes `relay_latest` after each round, from its own rows (`method` b
 - **When a day is written.** D has ended and a round that ended after it is stored, so no row with an `at` in D is still to come ([statistics.md#reach-cut](statistics.md#reach-cut)); without such a round, as when the census has stopped, a day after its end (start value). The statistics job of maintain writes it before the insert days ([code.md#maintain-jobs](code.md#maintain-jobs)), so `relay_census_day` has its day in the same run, the oldest day first, from the day of the first round on. A `job` row `rebuild:relay_health_day`, which a broken part, the load of a backup or the removal of an import run queues, makes it write every day again; the rows are the same.
 
 Release: `relay_latest` v0.3; `relay_health_day` v0.5
+
+<a id="collect-span"></a>
+## collect_span: when collect read each address
+
+One row per address that collect ever asked, with the first and the last time at which it surely read it: from the start of a session to its end, live or history, or at a connection that it tried, also one that failed (an `open` or `read` row of collect in `checks`). It says which relays collect reads since a time, and since when it reads each one. `sessions` and `checks` grow with every year of history, and the times of a relay lie between those of all others; this table has a few rows for each address.
+
+```sql
+CREATE TABLE bigbrotr.collect_span (
+  relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
+  first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),
+  last_at  SimpleAggregateFunction(max, DateTime64(3))  CODEC(LZ4)
+) ENGINE = AggregatingMergeTree ORDER BY relay
+SETTINGS storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW bigbrotr.collect_span_of_sessions TO bigbrotr.collect_span SQL SECURITY NONE AS
+SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at FROM bigbrotr.sessions GROUP BY relay;
+
+CREATE MATERIALIZED VIEW bigbrotr.collect_span_of_checks TO bigbrotr.collect_span SQL SECURITY NONE AS
+SELECT relay, min(at) AS first_at, max(at) AS last_at FROM bigbrotr.checks
+WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay;
+```
+
+- **Kept at insert.** Each insert into `sessions` or `checks` writes its addresses here too, whoever sends it: collect, the census, the close of the open sessions at a start, a restore that asks a lost month again. The rows of the census, and the `live` rows of collect, say nothing here. A least and a greatest time are right for a row that came twice, so the reason against a view for a sum ([statistics.md#rejected](statistics.md#rejected)) does not hold.
+- **An open session has only its start here.** Its row has no end yet, and a live session goes on for a day: a relay that is read at this moment can have a `last_at` of yesterday. So "read since T" is `last_at` at or after T, or a session of the address that is open (`sessions FINAL`, `status = 'open'`), as `covered_window.sql` asks it. A session that a crash left open counts as open until the next start of collect closes it, at the time up to which its rows are acknowledged ([#sessions](#sessions)).
+- **A read** takes `min(first_at)` and `max(last_at)` by `relay`, because merges come late. A comparison with a time needs neither: one row of the address with `last_at` at or after T, or `first_at` at or before it, is enough. The address is that of `sessions.relay`; a reader maps it to its canonical relay ([#canonical](#canonical)).
+- **Who writes.** The two views alone. They write with the rights of no user (`SQL SECURITY NONE`), so the right to insert into `sessions` or `checks` is enough, and no writer has `INSERT` on this table.
+- **When a view fails,** the insert is refused as a whole to its writer, but the engine can have stored the rows of `sessions` or `checks` already (measured on 26.8.73). The chain sends the step again, as after a lost answer ([#writer-stopped](#writer-stopped)), and the address is here then; a row of `checks` can be there twice.
+- **Computed again.** It has no fsync, as the locators: with it an insert took 2 to 3 times as long (0.4 s to 1.0 s on a loaded disk), without it the difference was below the noise. So a power loss can drop the rows of its last seconds, and nothing else can: a stop of ClickHouse or a kill leaves them in the page cache of the host. After each start of ClickHouse or of the host `maintain` sends the `SELECT` of both views over all rows, at its first tick ([#unclean-stop](#unclean-stop)). Until then only an address that collect read in those last seconds, and at no other time of the question, is missing from an answer. Cost, measured on 26.8.73 with 3 cores: 2.4 M sessions and the 41.9 M `open` and `read` rows of a year take 0.4 s, and 1.6 s with nothing in the page cache, in 5 MB of memory; the `live` rows, the most of `checks`, are not read, because the key starts with `type`. `restore` does the same before it ends, because a backup does not hold the table and the parts that it brings back pass no view.
+- **What a removal changes: nothing.** `prune`, `keep` and an alias of a relay leave `sessions` and `checks` as they are ([#prune](#prune)), so the two times are always those of stored rows, and "read since then" stays true when the events of that time are gone. An import brings no session and no check, so the relays of a folder have no row until collect asks them.
+
+Release: v0.6
 
 <a id="postgresql"></a>
 ## PostgreSQL: registry, cursors, epochs, jobs
@@ -1593,6 +1622,7 @@ The locators other than `by_arrival` are not synced, but the epoch that wrote th
 
 1. writes a `marked_day` row for each insert day of the last 24 h for each locator, so those days are rebuilt from `events` (seconds per day; an open mark answers "index incomplete", never "not found", [#locators](#locators));
 2. reads `system.detached_parts`: a broken part of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)) and writes its state `rebuilding` in the same transaction, because the part can hold rows of any insert day: until the whole rebuild ends, a miss in a locator answers "index incomplete", and a statistics table gets no day ([statistics.md#lost-rows](statistics.md#lost-rows)); a broken part of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts));
+3. fills `collect_span` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span)).
 
 The steps are idempotent, and they cost seconds. No statistics table is rebuilt for a restart alone: a `sum` table whose step was cut is found by its mark at the next run of the day job, and rebuilt then ([statistics.md#sum-once](statistics.md#sum-once), with the cost of that rebuild). The engine keeps the source parts of a merge for 480 s (the 26.8 default of the MergeTree setting for the lifetime of merged-away parts) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
 
@@ -1602,7 +1632,7 @@ The steps are idempotent, and they cost seconds. No statistics table is rebuilt 
 - from v0.3: also, after `maintain` has run the steps above, `id_index` covers every acknowledged event;
 - from v0.4: also, every statistics table equals its rebuild, and `by_arrival` has a row for every acknowledged body row.
 
-Release: v0.2 (the marks and the drill without repair); v0.3 (steps 1 and 2)
+Release: v0.2 (the marks and the drill without repair); v0.3 (steps 1 and 2); v0.6 (step 3)
 
 <a id="partitions"></a>
 ## Partitions

@@ -350,8 +350,6 @@ async fn how_complete_reads_no_check_of_the_census() {
             NOV + DAY,
             NOV + 20 * DAY
         ),
-        // the engine leaves out a part that has no row of collect, and a merged one has both
-        "OPTIMIZE TABLE checks FINAL".to_owned(),
     ] {
         run(&db, &sql).await;
     }
@@ -524,7 +522,7 @@ async fn says_how_complete() {
     run(
         &db,
         "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
-         SELECT 100 + number, 1, 'anon', 'live', now64(3), now64(3), 'ok' FROM numbers(100000)",
+         SELECT 100 + number, 1, 'anon', 'req', now64(3), now64(3), 'ok' FROM numbers(100000)",
     )
     .await;
     let doc = q

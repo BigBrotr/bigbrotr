@@ -11,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::migrations::users::USERS;
+use bigbrotr_store::migrations::{CLICKHOUSE, statements};
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::Value;
 
@@ -181,7 +182,7 @@ enum From {
 
 // Property: the settings of the generated config.d are those of the server: the two storage policies, the disk of a
 // file:// target, on which a BACKUP arrives in the folder of the host, owned by the operator, and the overlay of a small
-// machine. Source of truth: the server's own system tables, the folder on the host, and the values of
+// machine, whose merge pool takes every table of the schema and every view that writes one. Source of truth: the schema file, the server's own system tables, the folder on the host, and the values of
 // docs/spec/deploy.md#sizing and #backup.
 fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
     let names = stack
@@ -199,6 +200,18 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
          NOT LIKE '%cleanup%' ORDER BY name",
     );
     assert_eq!(threads, "2\n3\n1\n");
+    stack.admin("CREATE DATABASE small");
+    let tables: Vec<&str> = CLICKHOUSE.iter().flat_map(|m| statements(m.sql)).collect();
+    let tables = tables.iter().filter_map(|sql| {
+        let at = ["CREATE TABLE ", "CREATE MATERIALIZED VIEW "].map(|head| sql.find(head));
+        at.into_iter().flatten().min().map(|at| &sql[at..])
+    });
+    let tables: Vec<&str> = tables.collect();
+    assert!(tables.len() > 90, "{}", tables.len());
+    for some in tables.chunks(30) {
+        stack.admin(&format!("USE small; {}", some.join(";\n")));
+    }
+    stack.admin("DROP DATABASE small");
     for sql in [
         "CREATE TABLE bigbrotr.relay_canon (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record'",
         "CREATE TABLE bigbrotr.other (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'derived'",
