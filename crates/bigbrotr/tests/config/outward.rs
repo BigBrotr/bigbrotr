@@ -641,7 +641,7 @@ fn monitor_only_check() {
             ("collect", "sockets", 0),
             ("estimate", "events_per_day", 0),
             ("estimate", "history_bytes", 0),
-            ("traffic", "live_month_bytes", 0),
+            ("collect", "live_month_bytes", 0),
         ] {
             assert_eq!(doc[part][key], number, "{name}: {part}.{key}");
         }

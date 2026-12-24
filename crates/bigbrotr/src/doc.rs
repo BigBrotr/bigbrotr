@@ -707,7 +707,7 @@ impl ConfigCheckDoc {
             || config::Identity::default().relays_see(),
             |(c, _)| c.identity.relays_see(),
         );
-        let loaded = read.map(|(c, d)| config::loaded(c, d));
+        let loaded = read.map(|(c, d)| config::loaded(c, d, Some(d)));
         let estimate = checked.valid.as_ref().map(|(config, derived)| {
             let free = files.as_ref().and_then(|f| f.free_bytes);
             let mut estimate = EstimateDoc::of(config, derived, free);
@@ -720,7 +720,7 @@ impl ConfigCheckDoc {
         let (memory, collect, disk, traffic, filters) = match loaded {
             Some(l) => (
                 Some(l.memory),
-                Some(l.collect),
+                l.collect,
                 Some(l.disk),
                 Some(l.traffic),
                 Some(l.filters),

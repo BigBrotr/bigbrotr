@@ -414,7 +414,7 @@ async fn in_use(store: &Store, global: &Global, url: &RelayUrl) -> Result<bool, 
     }
     let seeds = config::seeds::Seeds::load();
     let file = config::check(&global.config, crate::date::today(), seeds);
-    Ok(file.valid.is_none_or(|(config, _)| match config.relays {
+    Ok(file.sound().is_none_or(|(config, _)| match config.relays {
         Relays::Discovered => true,
         Relays::Listed(list) => list.contains(url),
     }))

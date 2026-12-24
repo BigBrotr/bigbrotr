@@ -114,6 +114,7 @@ fn changed() -> ConfigCheckDoc {
     let applied = Applied {
         collect: Some(false),
         census: Some(false),
+        serve: Some(false),
         maintain: Some(true),
         // 2027-11-02 08:14 UTC.
         collect_since_ms: Some(1_825_143_240_000),
@@ -421,6 +422,7 @@ fn commands_whole_and_collect_stops() {
     let applied = Applied {
         collect: Some(false),
         census: Some(false),
+        serve: None,
         maintain: Some(true),
         collect_since_ms: None,
     };

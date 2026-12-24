@@ -3,7 +3,7 @@ $ bigbrotr config check
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
   keep kind 7, so every audit downloads those bodies again to drop them;
   consider "meta" (about 42 B per event)
-file        hash 5be091c2 · not applied: collect, census
+file        hash 5be091c2 · not applied: collect, census, serve
             collect has run since 2027-11-02 08:14 UTC
 changes since the last bigbrotr config env
   collect.kinds."5"           meta → lean                 bigbrotr.toml:22
@@ -39,7 +39,7 @@ exposed
                 no key of the tokens file opens the relay, and nobody gets
                 direct messages and private app data (kinds 4, 78, 1059, 30078)
 apply       bigbrotr config env && docker compose up -d
-            it restarts collect and census: live sockets close for a few
+            it restarts collect, census and serve: live sockets close for a few
             seconds, and the gap is fetched again as req
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission

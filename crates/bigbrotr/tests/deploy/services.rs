@@ -46,13 +46,13 @@ fn running(release: &Release) -> BTreeSet<String> {
 }
 
 /// Property: with the file of `init --yes --store nothing` `docker compose up -d` of an operator that is not root starts
-/// census and maintain and no collect; both roles run their files, `config check` and `doctor` find no error, and
+/// census, maintain and serve and no collect; the roles run their files, `config check` and `doctor` find no error, and
 /// `status` compares no collect. The first round takes up to 6 minutes by the clock of the host, over the limit of one
 /// test: `census::tests::first_round_of_an_installation_that_stores_nothing` proves it on a clock of its own. Source of
 /// truth: docs/spec/deploy.md#services, docs/spec/census.md#scope.
 fn monitor_only_stack(release: &Release) {
     let running = running(release);
-    for role in ["census", "maintain"] {
+    for role in ["census", "maintain", "serve"] {
         assert!(running.contains(role), "{role}: {running:?}");
     }
     assert!(!running.contains("collect"), "{running:?}");
@@ -138,6 +138,8 @@ fn key_secrets_by_role(release: &Release) {
         ("collect", &["identity_key"][..], &[identity][..]),
         ("census", &["identity_key", "probe_key"], &[identity, probe]),
         ("maintain", &[], &[]),
+        // The MAC key of its cookies, at the path that is the default.
+        ("serve", &["serve_cookie_key"], &[]),
         ("migrate", &[], &[]),
         ("tor", &[], &[]),
     ] {
@@ -187,6 +189,7 @@ fn cores(release: &Release) {
         ("postgres", 0),
         ("census", 0),
         ("maintain", 0),
+        ("serve", 0),
     ] {
         assert_eq!(
             release.inspect(service)["HostConfig"]["NanoCpus"],
@@ -207,7 +210,14 @@ fn cores(release: &Release) {
 /// its `down` touches nothing of the first, which answers as before. Source of truth: the ids and the states of
 /// `docker inspect`, docs/spec/deploy.md#two-installations.
 fn two_beside(first: &Release) {
-    let services = ["clickhouse", "postgres", "collect", "census", "maintain"];
+    let services = [
+        "clickhouse",
+        "postgres",
+        "collect",
+        "census",
+        "maintain",
+        "serve",
+    ];
     let of = |release: &Release| services.map(|s| release.container(s));
     let before = of(first);
     let second = Release::new(&["--relay", "wss://relay.example.com"], &[]);

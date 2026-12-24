@@ -124,7 +124,7 @@ impl File {
 
 /// Whether a checked file has a ranking. One that did not pass its check has no gap: its errors come first.
 pub(crate) fn ranks(checked: &super::Checked) -> bool {
-    let config = checked.valid.as_ref().map(|(config, _)| config);
+    let config = checked.config();
     config.is_none_or(|config| !config.rank.seeds.is_empty())
 }
 
