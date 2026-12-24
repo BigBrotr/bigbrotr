@@ -35,6 +35,14 @@
       "title": "Target",
       "description": "The target without credentials or query.",
       "type": "string"
+    },
+    "unreadable": {
+      "title": "Unreadable",
+      "description": "The backups between those of `items` whose `BACKUP.json` does not read, newest first. No command restores one.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Unreadable"
+      }
     }
   },
   "required": [
@@ -42,7 +50,8 @@
     "ok",
     "target",
     "next",
-    "items"
+    "items",
+    "unreadable"
   ],
   "$defs": {
     "BadPart": {
@@ -190,6 +199,29 @@
           "type": "string",
           "const": "not_proven"
         }
+      ]
+    },
+    "Unreadable": {
+      "description": "One backup whose `BACKUP.json` this build does not read: damaged, changed by hand, or of another build.",
+      "type": "object",
+      "properties": {
+        "bigbrotr": {
+          "title": "Bigbrotr",
+          "description": "The version that wrote it, as the file says; null when it says none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "title": "ID",
+          "description": "The name of its folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "bigbrotr"
       ]
     }
   }

@@ -24,9 +24,9 @@ async fn backup(target: &Target, id: &str) {
 
 // Property: `backup list --all` prints each of the 120 complete backups of a target once, newest first, and a folder
 // with no manifest never: as ids with `-q`, as 2 page documents with `--json`, as rows in a pipe, and on a terminal as
-// one table under one line of the target. A page that cannot be read ends the walk with exit 1 after the pages before
-// it, and a cursor of another list exits 2. Source of truth: docs/spec/cli.md#backup and #output, and the manifests
-// written here.
+// one table under one line of the target. A cursor of another list exits 2. A backup whose manifest does not read is on
+// its page with the word `unreadable`, `-q` leaves it out, and the walk goes on to its end. Source of truth:
+// docs/spec/cli.md#backup and #output, and the manifests written here.
 #[tokio::test]
 async fn list_all_pages() {
     let (db, mut env) = pages::installed(1, record::now_ms()).await;
@@ -89,13 +89,16 @@ async fn list_all_pages() {
     let out = bigbrotr(&["backup", "list", "--json", "--cursor", "e30"], &env, "");
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert_eq!(problem(&out), "/docs/problems#cursor-filter-mismatch");
-    let damaged = "backups/2027-01-01T0500Z/BACKUP.json";
-    target.put(damaged, b"{\"format\":".to_vec()).await.unwrap();
-    let out = bigbrotr(&["backup", "list", "--all", "-q"], &env, "");
-    assert_eq!(out.status.code(), Some(1));
-    let shown = text(&out.stdout);
-    assert_eq!(shown.lines().collect::<Vec<_>>(), ids[..100]);
-    assert!(text(&out.stderr).contains(damaged), "{}", text(&out.stderr));
+    let damaged = "2027-01-01T0500Z";
+    let path = format!("backups/{damaged}/BACKUP.json");
+    target.put(&path, b"{\"format\":".to_vec()).await.unwrap();
+    let shown = pages::printed(&["backup", "list", "--all", "-q"], &env);
+    let others: Vec<&String> = ids.iter().filter(|id| *id != damaged).collect();
+    assert_eq!(shown.lines().collect::<Vec<_>>(), others);
+    let rows = pages::printed(&["backup", "list", "--all"], &env);
+    assert_eq!(rows.lines().count(), 120);
+    let row = rows.lines().find(|row| row.starts_with(damaged)).unwrap();
+    assert!(row.contains("\tunreadable\t"), "{row}");
     target.remove("backups").await.unwrap();
     target.delete("ready").await.unwrap();
     std::fs::remove_file(&key).unwrap();
