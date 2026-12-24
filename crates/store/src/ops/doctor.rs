@@ -489,7 +489,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             Checked::Every => (None, Vec::new()),
             Checked::Open { stored, left, .. } => (stored, left),
         };
-        let kept = kept::count(store).await?;
+        let kept = kept::count(&limits.client(store.clickhouse())).await?;
         let detached = broken_parts(store).await?;
         let parts = parts::snapshot(store).await?;
         let after = Run::running(store).await?.into_iter().next();

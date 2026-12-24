@@ -238,7 +238,7 @@ async fn a_second_over_the_limit_is_cut() {
     for ((table, rows, limit), whole) in tables.into_iter().zip(whole) {
         let settings = memory(limit);
         rig.ch(&format!(
-            "ALTER USER {} MODIFY SETTINGS {settings}",
+            "ALTER SETTINGS PROFILE {} MODIFY SETTINGS {settings}",
             jobs(&rig)
         ))
         .await;

@@ -7,14 +7,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
 use bigbrotr_store::governor::{
-    self as gov, Bulk, Disk, Governor, Limits, Live, Signals, State, WANTED_MAX,
+    self as gov, Bulk, ChainTimes, Disk, Governor, Limits, Live, Signals, State, WANTED_MAX,
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use prometheus_client::registry::Registry;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 const GB: u64 = 1_000_000_000;
 const TB: u64 = 1_000 * GB;
@@ -178,7 +178,7 @@ fn time(s: u64) -> SystemTime {
 async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from: u64) -> String {
     let pool = Pool::new(GB, GB, GB);
     let mut registry = Registry::default();
-    let (_ended, ended_rx) = mpsc::channel(1);
+    let (_ended, ended_rx) = watch::channel(ChainTimes::default());
     let (_running, running_rx) = watch::channel(None);
     let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
     let mut g = Governor::new(
