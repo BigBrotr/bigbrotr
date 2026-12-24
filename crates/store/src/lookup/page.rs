@@ -281,8 +281,8 @@ struct Sessions(HashMap<(String, String), Vec<Session>>);
 
 impl Sessions {
     /// Those that were open between the first and the last of `rows`, on their relays. An imported row has none. Every
-    /// address of the relays comes first, as a list: the key of `sessions` starts with the address, so no other relay is
-    /// read.
+    /// address of the relays comes first, as a list, and an open session is one whose `ended` is 0: so the key of
+    /// `sessions` and its index on `ended` find the rows (docs/spec/data.md#sessions-key).
     async fn of(reads: &Reads<'_>, rows: &[&Row]) -> Result<Sessions, Error> {
         let local = || rows.iter().filter(|r| r.import_id.is_none());
         let times = || local().map(|r| r.first_seen_ms);
@@ -303,7 +303,7 @@ impl Sessions {
                        toUnixTimestamp64Milli(started), if(status = 'open', NULL, toUnixTimestamp64Milli(ended)) \
                      FROM bigbrotr.sessions FINAL \
                      WHERE has(address.1, relay) AND started <= fromUnixTimestamp64Milli(?) \
-                       AND (status = 'open' OR ended >= fromUnixTimestamp64Milli(?))",
+                       AND (ended = toDateTime64(0, 3) OR ended >= fromUnixTimestamp64Milli(?))",
                 )
                 .bind(list)
                 .bind(to)
