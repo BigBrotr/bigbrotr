@@ -29,7 +29,7 @@ pub struct Proof {
     pub cycle: i32,
     pub proven_at: SystemTime,
     pub result: Outcome,
-    /// The failed step: restore, count, id, signature.
+    /// The failed step: file, restore, count, checksum, id, signature.
     pub detail: Option<String>,
 }
 

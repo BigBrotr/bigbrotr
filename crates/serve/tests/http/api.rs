@@ -20,8 +20,8 @@ use bigbrotr_query::stats::{
     RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotCheckSort, SpotChecksAsk, SummaryAsk,
 };
 use bigbrotr_query::{
-    By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, KindsAsk, ReadError, RelayFilter,
-    Scope, SessionFilter, Sort,
+    By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, KindsAsk, Newest, ReadError,
+    RelayFilter, Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::ops::{Hooks, repair};
@@ -143,11 +143,12 @@ async fn data_routes_equal_query() {
     let target = format!("/v1/events/{}/relays?relay=wss://r2.example", id(1));
     same(addr, &target, doc, "wss://r2.example").await;
 
-    let filter = Filter::parse(br##"{"#t":["a,b"],"kinds":[1],"limit":2}"##, 0).unwrap();
-    let doc = q.events(&filter, None, ANSWER).await;
+    let filter = br##"{"#t":["a,b"],"kinds":[1],"limit":2,"until":4102444800}"##;
+    let filter = Filter::parse(filter, 0).unwrap();
+    let doc = q.events(&filter, Newest::OfAnyDate, None, ANSWER).await;
     same(
         addr,
-        "/v1/events?%23t=a,b&kinds=1&limit=2",
+        "/v1/events?%23t=a,b&kinds=1&limit=2&until=4102444800",
         doc,
         "\"next\":\"",
     )

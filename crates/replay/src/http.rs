@@ -1,6 +1,7 @@
 //! The HTTP side of a relay: the request head, read before the WebSocket upgrade, and the answers to a request
 //! that is not an upgrade, the NIP-11 GET (docs/spec/code.md#replay). Its own parser, like `wire`: nothing of `net`.
 
+use bigbrotr_core::time::Date;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// The longest request head replay reads; a longer one gets no answer.
@@ -132,40 +133,11 @@ fn date(unix_s: u64) -> String {
     ];
     let (days, s) = (unix_s / 86_400, unix_s % 86_400);
     let weekday = WEEKDAYS[usize::try_from(days % 7).unwrap_or(0)];
-    let leap =
-        |year: u64| year.is_multiple_of(4) && !year.is_multiple_of(100) || year.is_multiple_of(400);
-    let (mut year, mut day) = (1970, days);
-    while day >= 365 + u64::from(leap(year)) {
-        day -= 365 + u64::from(leap(year));
-        year += 1;
-    }
-    let mut month = 0;
-    for (i, length) in [
-        31,
-        28 + u64::from(leap(year)),
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        month = i;
-        if day < length {
-            break;
-        }
-        day -= length;
-    }
+    let date = Date::from_days(i64::try_from(days).unwrap_or(i64::MAX)).to_string();
+    let (year, month, day) = (&date[..4], date[5..7].parse(), &date[8..]);
+    let month = MONTHS[month.map_or(0, |m: usize| m - 1)];
     let (h, m, s) = (s / 3_600, s / 60 % 60, s % 60);
-    let (day, month) = (day + 1, MONTHS[month]);
-    format!("{weekday}, {day:02} {month} {year} {h:02}:{m:02}:{s:02} GMT")
+    format!("{weekday}, {day} {month} {year} {h:02}:{m:02}:{s:02} GMT")
 }
 
 pub(crate) fn redirect(location: &str) -> Vec<u8> {

@@ -89,7 +89,7 @@ fn end(id: u64, started: i64, ended: i64) -> Report {
 }
 
 /// A copy of `e` as the actor admits it (every kind `full`, the full check), with a permit of 1 byte of a pool of its
-/// own: in the bytes that the stage holds, each copy counts 1.
+/// own: in the bytes that the stage holds, each copy counts 1. Any method but `live` is one of history.
 fn copy(e: &Event, relay: RelayId, session: u64, method: Method, recv_ms: i64) -> Report {
     let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
     pool.credit().set(1);
@@ -172,8 +172,7 @@ impl Run {
         clock: Arc<dyn chain::Clock>,
         hub: Option<Hub>,
     ) -> Run {
-        let store = Arc::new(db.store_as("collect").await);
-        let (role_read, listed) = reads_at_start(&store).await;
+        let (role_read, listed) = reads_at_start(db.store_as("collect").await);
         let (role_want, announcers) = wanted_of(db.store_as("collect").await);
         let read_gate = gate.clone();
         let read: Read = Arc::new(move |keys, refetched| {
@@ -1099,7 +1098,7 @@ async fn final_rows_wait_for_w() {
 
 /// The read of a need list in a stage with no engine: no body of it is stored.
 fn none_listed() -> Listed {
-    Arc::new(|_, _| Box::pin(async { Vec::new() }))
+    Arc::new(|_| Box::pin(async { Vec::new() }))
 }
 
 /// The admission of a stage with no engine: every known read finds nothing, and no `wanted` row is written.
@@ -1767,9 +1766,9 @@ async fn no_other_counts_dropped_and_needed_copies() {
 }
 
 // Property: the permit of a copy holds the bytes that the actor took for it until its item leaves the chain: while the
-// copy waits for the known read, and while its item waits for its epoch, the live pool counts its bytes, and the item
-// carries the permit that the actor took, whole. A copy of a known id goes to the chain at once, one of a recovery
-// `req` that the map does not know after its answer. Restricted: a pool that counts each byte. Source of truth:
+// copy waits for the known read, and while its item waits for its epoch, the pool counts its bytes, and the item
+// carries the permit that the actor took, whole. A copy of a known id goes to the chain at once, one of history that
+// the map does not know after its answer. Restricted: a pool that counts each byte. Source of truth:
 // docs/spec/flow.md#permits (the permit of a copy goes to the chain with it and holds its bytes until its epoch is
 // acknowledged), the bytes that this test takes.
 #[tokio::test]
@@ -1784,9 +1783,10 @@ async fn permit_goes_whole_to_the_chain() {
     let a = RelayId(1);
     assert!(s.report(open(1, a, Method::Req, "{}", 1_000)).await.is_ok());
     let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+    pool.credit().set(1 << 20);
     let bytes = |e: &Event| u64::try_from(e.to_json().len()).unwrap();
     for e in [known_id, new] {
-        let permit = pool.try_take(PoolKind::Live, bytes(e)).unwrap();
+        let permit = pool.try_take(PoolKind::History, bytes(e)).unwrap();
         assert!(
             s.report(copy_with(e, a, 1, Method::Req, 1_100, permit))
                 .await
@@ -1801,22 +1801,22 @@ async fn permit_goes_whole_to_the_chain() {
     };
     let total = bytes(known_id) + bytes(new);
     assert_eq!(
-        pool.in_use(PoolKind::Live),
+        pool.in_use(PoolKind::History),
         total,
         "one item waits, one copy waits for its answer"
     );
     let (id, permit) = next_copy(&mut chain);
     assert_eq!((id, permit.bytes()), (known_id.id, bytes(known_id)));
     drop(permit);
-    assert_eq!(pool.in_use(PoolKind::Live), bytes(new));
+    assert_eq!(pool.in_use(PoolKind::History), bytes(new));
 
     assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
     assert!(s.answered(Default::default()).await.is_ok());
-    assert_eq!(pool.in_use(PoolKind::Live), bytes(new), "its item waits");
+    assert_eq!(pool.in_use(PoolKind::History), bytes(new), "its item waits");
     let (id, permit) = next_copy(&mut chain);
     assert_eq!((id, permit.bytes()), (new.id, bytes(new)));
     drop(permit);
-    assert_eq!(pool.in_use(PoolKind::Live), 0);
+    assert_eq!(pool.in_use(PoolKind::History), 0);
 }
 
 // Property: a copy that the actor admitted outside the window or the kinds of its session's filter leaves no
@@ -2546,7 +2546,7 @@ async fn need_split() {
             added
         })
     });
-    let (read, listed) = reads_at_start(&store).await;
+    let (read, listed) = reads_at_start(db.store_as("collect").await);
     let mut s = Stage::new(
         items,
         Admission {
@@ -2690,9 +2690,8 @@ async fn an_unsure_copy_beside_a_raise() {
 
     let (items, mut rows) = testkit::rows();
     let (hub, _toward, _) = Hub::new();
-    let store = Arc::new(db.store_as("collect").await);
     let (want, announcers) = wanted_of(db.store_as("collect").await);
-    let (read, listed) = reads_at_start(&store).await;
+    let (read, listed) = reads_at_start(db.store_as("collect").await);
     let mut s = Stage::new(
         items,
         Admission {

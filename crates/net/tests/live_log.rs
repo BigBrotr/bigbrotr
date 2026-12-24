@@ -110,7 +110,7 @@ mod live {
     /// Each socket end that interrupts the live session gives one line with the relay id, the session and the cause;
     /// a `CLOSED` with a refusal prefix and a clean stop give none. A handle that drops with no stop gives none either:
     /// collect ends then with no clean stop (the exit 1 of a lost schema lock) and writes no row of the end, so a line
-    /// would make the session look closed (the finding of #658).
+    /// would make the session look closed.
     #[tokio::test(start_paused = true)]
     async fn interrupted_live_session_logs_cause() {
         let lines = Lines::start();

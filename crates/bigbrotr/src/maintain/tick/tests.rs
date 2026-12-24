@@ -11,7 +11,7 @@ use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status;
-use bigbrotr_store::pg::rows::role_status::{Role, State};
+use bigbrotr_store::pg::rows::role_status::{self, Role, State};
 use bigbrotr_store::testkit::{self, TempDb};
 
 use super::*;
@@ -103,13 +103,16 @@ fn collect(row_ms: i64, part_ms: i64) -> row::Governor {
     governor(row_ms, Some(p))
 }
 
-/// The `governor` row of a calm collect at `ms`, with `rejected` inserts since the start of the engine and a share of
-/// `bodies` repeated bodies.
-fn counting(ms: i64, rejected: i64, bodies: f64) -> row::Governor {
+/// A tick of a calm collect at `ms`, with `rejected` inserts since the start of the engine, and one of census, whose host
+/// clock is off by `offset_s`: above 60 s `ClockOffset` holds, a warning that keeps the heartbeat.
+async fn ticks(db: &TempDb, ms: i64, rejected: i64, offset_s: i64) {
     let mut g = collect(ms, ms);
     g.rejected = rejected;
-    g.stages["collect"]["ingest"]["repeated_bodies_share"] = bodies.into();
-    g
+    row::upsert(db.postgres(), &g).await.unwrap();
+    let mut census = crate::status::tests::ticked(Role::Census, ms);
+    let clock = ("clock_offset_s".to_owned(), offset_s.into());
+    census.fields.extend([clock]);
+    role_status::upsert(db.postgres(), &census).await.unwrap();
 }
 
 /// The `alert_state` rows as another process reads them.
@@ -511,14 +514,14 @@ async fn tick_writes_its_row() {
 }
 
 // alerts::state_survives_a_restart. Property: over eight runs of maintain on one database, `since` of a rule that fires
-// through a restart stays, and each change reaches the webhook. Run 1 fires `RepeatedBodies` and dies while the webhook
+// through a restart stays, and each change reaches the webhook. Run 1 fires `ClockOffset` and dies while the webhook
 // holds the post: run 2 posts it, with the times of run 1. The engine refuses 2 inserts while no maintain runs: run 3
-// fires `InsertRejected` at its first tick, and `RepeatedBodies` ended while it was down. Run 3 dies while the webhook
+// fires `InsertRejected` at its first tick, and `ClockOffset` ended while it was down. Run 3 dies while the webhook
 // holds both posts: run 4 posts both ends. Run 5 posts nothing. The heartbeat goes in run 1, and not in run 2, 60 s
 // later: a maintain that starts again and again does not feed the dead-man service faster than one that runs. Run 6
-// fires `RepeatedBodies` again and the host stops for 90 s: run 7 finds the row of before, and posts nothing, also once
+// fires `ClockOffset` again and the host stops for 90 s: run 7 finds the row of before, and posts nothing, also once
 // collect ticks. The host stops again and collect does not come back: run 8 posts `RoleDown` 30 s after its start, and
-// its end when collect ticks. `RepeatedBodies` goes on through both runs with its `since`. Source of truth:
+// its end when collect ticks. `ClockOffset` goes on through both runs with its `since`. Source of truth:
 // docs/spec/flow.md#alerts (the alert state, one post when an alert starts and when it ends, a value that was not read,
 // the 30 s of a role that starts beside maintain, the heartbeat every 5 min) and #status (`InsertRejected` after a
 // restart), the bodies the receivers read, the rows by SQL.
@@ -526,34 +529,33 @@ async fn tick_writes_its_row() {
 async fn state_survives_a_restart() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
-    let put = async |g: row::Governor| row::upsert(db.postgres(), &g).await.unwrap();
 
     let (hung, mut held) = receiver(Answering::Never).await;
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
-    put(counting(NOW, 5, 0.02)).await;
+    ticks(&db, NOW, 5, 120).await;
     let mut m = maintain(&db, &url, courier(Some(hung.clone()), Some(beats.clone()))).await;
     m.tick(at(NOW)).await;
-    assert_eq!(doc(&held.recv().await.unwrap()).alert, "RepeatedBodies");
+    assert_eq!(doc(&held.recv().await.unwrap()).alert, "ClockOffset");
     assert_eq!(beat.recv().await.unwrap().method, "GET");
-    let r = stored_row(&db, "RepeatedBodies").await;
+    let r = stored_row(&db, "ClockOffset").await;
     assert_eq!((r.since, r.notified_at), (Some(at(NOW)), None));
     unlock(m).await;
 
     let second = NOW + 60_000;
     let (hook, mut got) = receiver(Answering::Status(200)).await;
-    put(counting(second, 5, 0.02)).await;
+    ticks(&db, second, 5, 120).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats.clone()))).await;
     m.tick(at(second)).await;
     let first = doc(&got.recv().await.unwrap());
     assert_eq!(
         (first.kind, first.alert.as_str(), first.since.as_deref()),
-        (Kind::Firing, "RepeatedBodies", Some(first.at.as_str()))
+        (Kind::Firing, "ClockOffset", Some(first.at.as_str()))
     );
     assert_eq!(first.at, "2027-05-12T08:54:03Z");
     answered(&mut m).await;
     m.stop(at(second + 5_000)).await;
     assert!(beat.try_recv().is_err(), "a heartbeat 60 s after the last");
-    let r = stored_row(&db, "RepeatedBodies").await;
+    let r = stored_row(&db, "ClockOffset").await;
     assert_eq!(
         (r.since, r.notified_at, r.notify_error),
         (Some(at(NOW)), Some(at(second)), None)
@@ -561,7 +563,7 @@ async fn state_survives_a_restart() {
     unlock(m).await;
 
     let third = NOW + 120_000;
-    put(counting(third, 7, 0.0)).await;
+    ticks(&db, third, 7, 0).await;
     let mut m = maintain(&db, &url, courier(Some(hung), None)).await;
     m.tick(at(third)).await;
     let mut posts = Vec::new();
@@ -574,21 +576,21 @@ async fn state_survives_a_restart() {
         posts,
         [
             (
+                "ClockOffset".to_owned(),
+                Kind::Resolved,
+                "clock offset 120 s".to_owned()
+            ),
+            (
                 "InsertRejected".to_owned(),
                 Kind::Firing,
                 "rejected inserts since the last tick: 2".to_owned()
-            ),
-            (
-                "RepeatedBodies".to_owned(),
-                Kind::Resolved,
-                "repeated bodies 2.00%".to_owned()
             ),
         ]
     );
     unlock(m).await;
 
     let fourth = NOW + 300_000;
-    put(counting(fourth, 7, 0.0)).await;
+    ticks(&db, fourth, 7, 0).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats.clone()))).await;
     m.tick(at(fourth)).await;
     let mut ends = Vec::new();
@@ -601,14 +603,14 @@ async fn state_survives_a_restart() {
         ends,
         [
             (
+                "ClockOffset".to_owned(),
+                Kind::Resolved,
+                "2027-05-12T08:56:03Z".to_owned()
+            ),
+            (
                 "InsertRejected".to_owned(),
                 Kind::Resolved,
                 "2027-05-12T08:59:03Z".to_owned()
-            ),
-            (
-                "RepeatedBodies".to_owned(),
-                Kind::Resolved,
-                "2027-05-12T08:56:03Z".to_owned()
             ),
         ]
     );
@@ -620,7 +622,7 @@ async fn state_survives_a_restart() {
     unlock(m).await;
 
     let fifth = NOW + 310_000;
-    put(counting(fifth, 7, 0.0)).await;
+    ticks(&db, fifth, 7, 0).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats))).await;
     m.tick(at(fifth)).await;
     assert!(idle(&m.courier), "a change posted twice");
@@ -630,10 +632,10 @@ async fn state_survives_a_restart() {
     unlock(m).await;
 
     let sixth = NOW + 320_000;
-    put(counting(sixth, 7, 0.02)).await;
+    ticks(&db, sixth, 7, 120).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), None)).await;
     m.tick(at(sixth)).await;
-    assert_eq!(doc(&got.recv().await.unwrap()).alert, "RepeatedBodies");
+    assert_eq!(doc(&got.recv().await.unwrap()).alert, "ClockOffset");
     answered(&mut m).await;
     m.stop(at(sixth + 5_000)).await;
     unlock(m).await;
@@ -647,7 +649,7 @@ async fn state_survives_a_restart() {
         let mut m = maintain(&db, &url, courier(Some(hook.clone()), None)).await;
         for (now, post) in (start..).step_by(10_000).zip(posts) {
             if now >= start + back_ms {
-                put(counting(now, 7, 0.02)).await;
+                ticks(&db, now, 7, 120).await;
             }
             m.tick(at(now)).await;
             if let Some(kind) = *post {
@@ -656,7 +658,7 @@ async fn state_survives_a_restart() {
                 answered(&mut m).await;
             }
             assert!(idle(&m.courier) && got.try_recv().is_err(), "at {now}");
-            let r = stored_row(&db, "RepeatedBodies").await;
+            let r = stored_row(&db, "ClockOffset").await;
             assert_eq!(
                 (r.state, r.since, r.resolved_at),
                 (alert_state::State::Firing, Some(at(sixth)), None)
@@ -1050,7 +1052,7 @@ async fn growth_feeds_disk_low() {
 
 // alerts::posts_leave_a_read_only_postgres. Property: with a PostgreSQL that takes no write (its session is read-only,
 // as a server that protects a full disk makes it) the tick writes nothing, and still evaluates the rules it can read,
-// posts `RepeatedBodies` once and sends the heartbeat; the first tick with a PostgreSQL that takes writes stores the
+// posts `ClockOffset` once and sends the heartbeat; the first tick with a PostgreSQL that takes writes stores the
 // state with the first `since`. Source of truth: docs/spec/flow.md#alerts ("it never blocks maintain"; why the rules
 // are in the binary), the requests the receivers read, the rows by SQL.
 #[tokio::test]
@@ -1067,23 +1069,19 @@ async fn posts_leave_a_read_only_postgres() {
     let writes = Coordination::connect(&url).await.unwrap();
     writes.upsert_role_status(&last).await.unwrap();
     for ms in [NOW, NOW + 10_000] {
-        row::upsert(db.postgres(), &counting(ms, 0, 0.02))
-            .await
-            .unwrap();
+        ticks(&db, ms, 0, 120).await;
         m.tick(at(ms)).await;
     }
-    assert_eq!(doc(&got.recv().await.unwrap()).alert, "RepeatedBodies");
+    assert_eq!(doc(&got.recv().await.unwrap()).alert, "ClockOffset");
     assert_eq!(beat.recv().await.unwrap().method, "GET");
     assert!(got.try_recv().is_err(), "a post at each tick");
     assert_eq!(stored(&db).await, []);
 
     m.coordination = writes;
     let ms = NOW + 20_000;
-    row::upsert(db.postgres(), &counting(ms, 0, 0.02))
-        .await
-        .unwrap();
+    ticks(&db, ms, 0, 120).await;
     m.tick(at(ms)).await;
-    assert_eq!(stored_row(&db, "RepeatedBodies").await.since, Some(at(NOW)));
+    assert_eq!(stored_row(&db, "ClockOffset").await.since, Some(at(NOW)));
     unlock(m).await;
 }
 
@@ -1097,9 +1095,7 @@ async fn two_maintains_write_whole_ticks() {
     let url = db.postgres_url();
     let mut a = maintain(&db, &url, courier(None, None)).await;
     let mut b = maintain(&db, &url, courier(None, None)).await;
-    row::upsert(db.postgres(), &counting(NOW, 0, 0.02))
-        .await
-        .unwrap();
+    ticks(&db, NOW, 0, 120).await;
     for round in 0..5 {
         db.postgres()
             .batch_execute("DELETE FROM alert_state")
@@ -1108,7 +1104,7 @@ async fn two_maintains_write_whole_ticks() {
         (a.previous, b.previous) = (Previous::default(), Previous::default());
         let (first, second) = (at(NOW + round * 1_000), at(NOW + round * 1_000 + 500));
         tokio::join!(a.tick(first), b.tick(second));
-        let since = stored_row(&db, "RepeatedBodies").await.since;
+        let since = stored_row(&db, "ClockOffset").await.since;
         assert!([Some(first), Some(second)].contains(&since), "{since:?}");
         let own = if since == Some(first) { &a } else { &b };
         let mut want: Vec<Alert> = own.previous.rows().into_iter().cloned().collect();
@@ -1161,11 +1157,9 @@ async fn warnings_wake_nobody() {
         Some(at(NOW - 60_000))
     );
     let last = NOW + 630_000;
-    row::upsert(db.postgres(), &counting(last, 0, 0.02))
-        .await
-        .unwrap();
+    ticks(&db, last, 0, 120).await;
     m.tick(at(last)).await;
-    assert_eq!(doc(&got.recv().await.unwrap()).alert, "RepeatedBodies");
+    assert_eq!(doc(&got.recv().await.unwrap()).alert, "ClockOffset");
     assert!(got.try_recv().is_err());
     unlock(m).await;
 }
@@ -1310,7 +1304,7 @@ async fn a_prune_is_no_alert() {
 // write the `role_status` row and nothing else (`alert_state`, `disk_day`, `job`, the epoch number of a stopped import
 // and the repair checkpoint stay as they were, also on a new UTC day, at the first sight of a backup target and after a start of the host, and the record
 // tables keep their engine refusal), and send no post and no heartbeat: not for `DiskLow` that ends, not for
-// `RepeatedBodies` that starts, not for the paused collect whose row gets old. After it, maintain ticks before collect,
+// `ClockOffset` that starts, not for the paused collect whose row gets old. After it, maintain ticks before collect,
 // on the old row: it posts nothing yet. With the first tick of collect each change that still holds is posted once and
 // stored, with the time of the tick that saw it, `RoleDown` never, and the heartbeat goes: by the same maintain when
 // the `migrate` gave up, and by a new one, which knows only the tables, when Compose replaced it. Source of truth:
@@ -1356,7 +1350,7 @@ async fn migrate_under(replaced: bool) {
     };
     let mut m = maintain(&db, &url, targets()).await;
     m.coordination.put_alerts(&[low]).await.unwrap();
-    let mut g = counting(NOW, 0, 0.0);
+    let mut g = collect(NOW, NOW);
     g.disk_free = 5_000_000_000;
     put(g).await;
     m.tick(at(NOW)).await;
@@ -1382,7 +1376,7 @@ async fn migrate_under(replaced: bool) {
         m.boot_id = Some("another boot".to_owned());
     };
     facts(&mut m);
-    put(counting(next, 0, 0.02)).await;
+    ticks(&db, next, 0, 120).await;
     for now in [next, next + 40_000] {
         m.tick(at(now)).await;
         assert!(m.lock.is_none());
@@ -1415,7 +1409,7 @@ async fn migrate_under(replaced: bool) {
     assert!(idle(&m.courier), "a post before collect ticked");
     assert_eq!(firing(&db).await, ["DiskLow"]);
     let after = next + 60_000;
-    put(counting(after, 0, 0.02)).await;
+    ticks(&db, after, 0, 120).await;
     m.tick(at(after)).await;
     let mut posts = Vec::new();
     for _ in 0..2 {
@@ -1424,15 +1418,15 @@ async fn migrate_under(replaced: bool) {
     }
     posts.sort_by(|a, b| a.0.cmp(&b.0));
     let changes = [
+        ("ClockOffset".to_owned(), Kind::Firing),
         ("DiskLow".to_owned(), Kind::Resolved),
-        ("RepeatedBodies".to_owned(), Kind::Firing),
     ];
     assert_eq!(posts, changes, "replaced: {replaced}");
     assert_eq!(beat.recv().await.unwrap().method, "GET");
     for _ in 0..3 {
         answered(&mut m).await;
     }
-    put(counting(after + 10_000, 0, 0.02)).await;
+    ticks(&db, after + 10_000, 0, 120).await;
     m.tick(at(after + 10_000)).await;
     assert!(idle(&m.courier) && got.try_recv().is_err(), "a third post");
 
@@ -1445,7 +1439,7 @@ async fn migrate_under(replaced: bool) {
         (r.since, r.resolved_at),
         (Some(at(NOW - 60_000)), Some(at(after)))
     );
-    let r = stored_row(&db, "RepeatedBodies").await;
+    let r = stored_row(&db, "ClockOffset").await;
     assert_eq!((r.since, r.notified_at), (Some(at(after)), Some(at(after))));
     assert_eq!(stored_row(&db, "RoleDown").await.since, None);
     unlock(m).await;
@@ -1463,11 +1457,11 @@ async fn no_governor_row_waits() {
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
     let left = Alert {
-        alert: "RepeatedBodies".to_owned(),
+        alert: "ClockOffset".to_owned(),
         severity: alert_state::Severity::Warn,
         state: alert_state::State::Firing,
         since: Some(at(NOW - 60_000)),
-        value: Some("repeated bodies 2.00%".to_owned()),
+        value: Some("clock offset 120 s".to_owned()),
         resolved_at: None,
         notified_at: None,
         notify_error: None,
@@ -1482,18 +1476,16 @@ async fn no_governor_row_waits() {
     assert_eq!(stored(&db).await, left);
 
     let next = NOW + 10_000;
-    row::upsert(db.postgres(), &counting(next, 0, 0.02))
-        .await
-        .unwrap();
+    ticks(&db, next, 0, 120).await;
     m.tick(at(next)).await;
     let d = doc(&got.recv().await.unwrap());
     assert_eq!(
         (d.alert.as_str(), d.kind, d.since.as_deref()),
-        ("RepeatedBodies", Kind::Firing, Some("2027-05-12T08:53:03Z"))
+        ("ClockOffset", Kind::Firing, Some("2027-05-12T08:53:03Z"))
     );
     assert_eq!(beat.recv().await.unwrap().method, "GET");
     assert_eq!(
-        stored_row(&db, "RepeatedBodies").await.since,
+        stored_row(&db, "ClockOffset").await.since,
         Some(at(NOW - 60_000))
     );
     unlock(m).await;

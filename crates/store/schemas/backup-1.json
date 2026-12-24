@@ -35,6 +35,14 @@
       "description": "The last acknowledged epoch, and the insert day from which on a restore looks for the bodies with no sighting; `null` before the first epoch.",
       "$ref": "#/$defs/Cut"
     },
+    "files": {
+      "title": "Files",
+      "description": "The files of each piece that `tables` names, those of the chains included, by the path of the piece.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/PieceWritten"
+      }
+    },
     "format": {
       "title": "Format",
       "description": "The name of the document and its major version.",
@@ -43,6 +51,11 @@
     "id": {
       "title": "ID",
       "description": "The UTC start time to the minute, `2027-05-16T0911Z`.",
+      "type": "string"
+    },
+    "installation": {
+      "title": "Installation",
+      "description": "The random id of the installation that wrote it.",
       "type": "string"
     },
     "postgres": {
@@ -88,6 +101,7 @@
     "format",
     "id",
     "tag",
+    "installation",
     "bigbrotr",
     "database",
     "bytes_written",
@@ -95,6 +109,7 @@
     "schema_files",
     "epoch",
     "tables",
+    "files",
     "postgres",
     "config"
   ],
@@ -132,6 +147,42 @@
         "bigbrotr.backup/1"
       ]
     },
+    "PieceWritten": {
+      "description": "The files of one piece in the manifest.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "title": "Bytes",
+          "description": "The bytes of them together.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "files": {
+          "title": "Files",
+          "description": "How many files the piece has.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "list": {
+          "title": "List",
+          "description": "BLAKE3, hex, of `.backup`, the list in which ClickHouse writes the checksum of each file of the piece.",
+          "type": "string"
+        },
+        "names": {
+          "title": "Names",
+          "description": "BLAKE3, hex, of one line for each file in the order of the names: `<name> <bytes>`, the name from the folder of the piece.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "files",
+        "bytes",
+        "names",
+        "list"
+      ]
+    },
     "PostgresFile": {
       "type": "object",
       "properties": {
@@ -139,6 +190,13 @@
           "title": "Blake3",
           "description": "BLAKE3 of the file as written, hex.",
           "type": "string"
+        },
+        "bytes": {
+          "title": "Bytes",
+          "description": "The bytes of the file as written.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         },
         "file": {
           "title": "File",
@@ -162,6 +220,7 @@
         "table",
         "rows",
         "file",
+        "bytes",
         "blake3"
       ]
     },

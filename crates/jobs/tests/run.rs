@@ -636,7 +636,7 @@ async fn place_is_one_statement() {
     assert_eq!(months(&db, "day_next").await, []);
     place::attach(store, next).await.unwrap();
     assert_eq!(months(&db, "day").await, day);
-    let attach = "ATTACH PARTITION tuple() FROM day_next";
+    let attach = "ATTACH PARTITION ALL FROM day_next";
     assert_eq!(changes(&db, "ALTER TABLE day ", 2).await, [attach, attach]);
 
     // A month of a monthly table.

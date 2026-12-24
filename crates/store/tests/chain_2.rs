@@ -1745,6 +1745,36 @@ mod chain {
         );
     }
 
+    // Property: the limit of 300 parts, as the threshold of the governor, is of a partition: with 160 parts of open and
+    // 160 of restricted events in `tags` the next epoch writes its tags and marks no day, and the governor reads 160.
+    // Source of truth: docs/spec/data.md#restricted-partition, and the parts that the test made.
+    #[tokio::test]
+    async fn locator_parts_are_of_a_partition() {
+        let db = TempDb::without_fsync().await;
+        let ch = db.clickhouse();
+        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
+        ch.query(
+            "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
+             SELECT 'p', toString(number), number, if(number % 2 = 0, 1, 1059), 'abcd', 'abcd' FROM numbers(320) \
+             SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 1, \
+             min_insert_block_size_bytes = 0",
+        )
+        .execute()
+        .await
+        .unwrap();
+        let sizes = bigbrotr_store::disk::partitions(db.store()).await.unwrap();
+        let sizes = sizes.iter().filter(|p| p.table == "tags");
+        let sizes: Vec<_> = sizes.map(|p| (p.partition.as_str(), p.parts)).collect();
+        assert_eq!(sizes, [("0", 160), ("1", 160)]);
+        let relay = relays(&db, 1).await;
+        let epoch = walk(1, &synthetic(30), &relay, 1_000);
+        db.writer().await.commit(&epoch).await.unwrap();
+        let written = ch_count(&db, "SELECT count() FROM tags WHERE name = 't'").await;
+        assert_eq!(written, 10);
+        let marked = bigbrotr_store::pg::rows::marked_day::list(db.postgres()).await;
+        assert!(marked.unwrap().is_empty());
+    }
+
     // Property: one relay that serves events of 242 months (the two overflow partitions included) fills cold
     // buffers of the 240 months that are not hot: its cold bytes, published at each row, reach 32 MB at the row that
     // crosses it, so a producer that stops there holds at most 32 MB and one row; they are at least the content of its

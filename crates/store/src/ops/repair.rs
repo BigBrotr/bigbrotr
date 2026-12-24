@@ -8,7 +8,7 @@ use bigbrotr_core::unix_ms;
 use serde::Deserialize;
 
 use super::bulk::{self, Ids};
-use super::rebuild::{self, Rows};
+use super::rebuild::{self, Left, Rows};
 use super::{Hooks, LOCATORS, REBUILT, open_postgres};
 use crate::calendar::day;
 use crate::disk::DiskFreeMin;
@@ -78,7 +78,8 @@ pub struct Checked {
 /// Steps 1 and 2 when ClickHouse or the host started since the last check (`check`): the marks of the last 24 h, and a
 /// `rebuild:<table>` job for each derived table with a part that the engine set aside as broken; a broken part of a
 /// record table is `doctor`'s (`RecordPartBroken`), as no rebuild can give its rows. A broken part of a locator can hold
-/// the rows of any insert day, so its state is `rebuilding` from here on (`rebuild::lost`). The marks, the jobs, the
+/// the rows of any insert day, so its state is `rebuilding` from here on (`rebuild::lost`), as is that of a statistics
+/// table, whose numbers lack the rows of the part (`rebuild::statistics_lost`). The marks, the jobs, the
 /// states and the new checkpoint are one transaction, so a run that stops before its end leaves the old checkpoint and
 /// the next run does it all again. `boot_id`: `boot_id()`; `now`: the clock of the host, which seals the epochs (`ins`).
 pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checked, Error> {
@@ -141,7 +142,15 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         .into_iter()
         .filter(|&tbl| queued.contains(&rebuild::job_name(tbl)))
         .collect();
-    for row in rebuild::lost(&tx, &locators).await? {
+    let statistics: Vec<String> = queued
+        .iter()
+        .filter_map(|job| job.strip_prefix("rebuild:"))
+        .filter(|&tbl| REBUILT.iter().all(|locator| locator.as_str() != tbl))
+        .map(str::to_owned)
+        .collect();
+    let mut states = rebuild::lost(&tx, &locators).await?;
+    states.extend(rebuild::statistics_lost(&tx, &statistics, Left::Rows).await?);
+    for row in states {
         rebuild::copy_state(store, &row).await?;
     }
     job::set_position(&tx, JOB, &checkpoint, now).await?;

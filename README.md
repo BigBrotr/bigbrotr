@@ -8,7 +8,8 @@ when each one was seen. You run it on your own machine, and you ask it: in a bro
 HTTP, or in files that you export.
 
 - **Every event with its provenance:** which relays had it, first when, and which did not, with the proof.
-- **Every relay with its history:** is it up, how fast is it, what does it serve, what did it delete.
+- **Every relay with its history:** is it up, how fast is it, what does it serve. What it no longer
+  serves is not built yet: #755.
 - **Yours:** one folder, one host, no account. You choose what to collect and how much of the machine it takes.
 - **No telemetry.** It talks to relays, to the DNS server of your host, to the backup and message addresses that you
   name, to GitHub when you upgrade, and to a certificate authority when you give its pages a public name.
@@ -38,10 +39,12 @@ notify    on · heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup
 ```
 
+The days left of the history, on the line `history`, are not built yet: #2139.
+
 ## What it costs
 
 Two sizes of an installation; every number is an estimate, and `init` prints those of your answers. The seed list is the
-list of relays that comes with BigBrotr, the best first.
+list of relays that comes with BigBrotr, the best first; it is not built yet: #651.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|

@@ -1436,7 +1436,8 @@ async fn a_table_with_no_month_says_what_goes() {
 
     let dry = &["rebuild", "author_dist", "--drop-removed", "--dry-run"];
     let text = ran(&db, &collect, dry).await;
-    let first = "author_dist has no month in its rows: it counts what author_kind and author_relay hold now\n";
+    let first = "author_dist has no month in its rows: it counts what author_kind, author_relay, list_span, current \
+                 and author_counts hold now\n";
     assert!(text.starts_with(first), "{text}");
 }
 

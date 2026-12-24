@@ -250,6 +250,8 @@ struct Wiring {
     room: u64,
     /// The live budget and the history pool.
     sockets: Sockets,
+    /// The shares that the stage and the runner count.
+    shares: flow::Shares,
     /// The runner starts every actor, as in the role; else the actors run before its first step, so the plan has them
     /// at once.
     runner_starts: bool,
@@ -329,6 +331,7 @@ impl Default for Wiring {
             policy: KindPolicy::all(Level::Full),
             room: ROOM,
             sockets: SOCKETS,
+            shares: flow::Shares::default(),
             runner_starts: false,
             discovered: false,
             seeds: Vec::new(),
@@ -612,7 +615,7 @@ impl Role {
             rows: to_chain,
             acks,
             cold,
-            closed,
+            acked,
             run: chain,
         } = testkit::chains(writers);
         let (hold_chain, mut held) = watch::channel(false);
@@ -654,7 +657,7 @@ impl Role {
         let (hub, toward, checks) = Hub::new();
         let account = Account::new(wiring.room);
         let hub = hub.with_account(account.clone());
-        let shares = flow::Shares::default();
+        let shares = wiring.shares.clone();
         let spot_checks = Family::<SpotLabel, Counter>::default();
         let (neg_tx, neg) = watch::channel(if wiring.wanted_max.is_some() {
             governor::State::START.neg
@@ -662,7 +665,7 @@ impl Role {
             governor::Neg::MayStart
         });
         let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
-        let (read, listed) = admit::reads_at_start(&store).await;
+        let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
         let admission = Admission {
             read,
             listed,
@@ -1042,7 +1045,7 @@ impl Role {
                 tally: tally.clone(),
                 neg,
                 keys,
-                closed,
+                acked,
             },
             Setup {
                 listed: (!wiring.discovered)

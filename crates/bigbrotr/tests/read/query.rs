@@ -123,8 +123,16 @@ async fn query_flags_equal_filter() {
             None,
         ),
         (
-            &["--authors", &author, "--tag", "t=salt, pepper=2"],
-            format!(r##"{{"authors":["{author}"],"#t":["salt, pepper=2"]}}"##),
+            // with an end: the one that a list gets without it moves with each minute, between two commands too
+            &[
+                "--authors",
+                &author,
+                "--tag",
+                "t=salt, pepper=2",
+                "--until",
+                "2100-01-01",
+            ],
+            format!(r##"{{"authors":["{author}"],"#t":["salt, pepper=2"],"until":"2100-01-01"}}"##),
             &[3, 4, 5],
             None,
         ),
@@ -258,6 +266,55 @@ async fn query_escapes_the_content() {
     }
     assert!(shown.contains("second"), "{shown:?}");
     assert!(on_terminal.contains("…"), "{on_terminal:?}");
+}
+
+// Property: `query` with no `--until` ends at now: an event of 2100 is not in it, a line on stderr counts it, and the
+// flags of that line show it and nothing else; `--quiet` has no such line, and an `--until` asks for its own end. On a
+// terminal the line fits. Source of truth: the events written here; docs/spec/cli.md#author-coverage-query.
+#[tokio::test]
+async fn query_ends_at_now() {
+    let (db, env) = pages::installed(1, record::now_ms()).await;
+    let ahead = note(1, 1, 1, 4_102_444_800, "2100");
+    let today = note(2, 1, 1, record::now_ms().unsigned_abs() / 1000, "today");
+    for e in [&ahead, &today] {
+        record::event(&db, e).await;
+    }
+    let shown = |args: &[&str]| {
+        let out = bigbrotr(args, &env, "");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        (text(&out.stdout), text(&out.stderr))
+    };
+    let (list, said) = shown(&["query", "--kinds", "1"]);
+    assert!(
+        list.contains("\ttoday") && !list.contains("2100"),
+        "{list:?}"
+    );
+    let words: Vec<&str> = said.split_whitespace().collect();
+    assert_eq!(
+        words[..6].join(" "),
+        "1 event is dated later than",
+        "{said}"
+    );
+    let flags = words.iter().position(|w| *w == "--since").unwrap();
+    let (later, said) = shown(&[&["query"], &words[flags..flags + 4]].concat());
+    assert!(later.starts_with("2100-01-01 00:00:00\t"), "{later:?}");
+    assert_eq!((later.lines().count(), said.as_str()), (1, ""));
+    assert_eq!(shown(&["query", "--kinds", "1", "--quiet"]).1, "");
+    let (_, on_terminal) = terminal::run(&["query", "--kinds", "1"], "", |command| {
+        command.envs(env.iter().map(|(k, v)| (*k, v)));
+    });
+    assert!(
+        on_terminal.contains("1 event is dated later"),
+        "{on_terminal:?}"
+    );
+    for line in on_terminal.lines() {
+        assert!(line.trim_end().chars().count() <= 80, "{line:?}");
+    }
 }
 
 // Property: each form of a time value gives one instant as a flag of `query`, in a JSON filter and as a flag of `relay

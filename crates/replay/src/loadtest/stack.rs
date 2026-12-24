@@ -28,7 +28,7 @@ const START_SECS: u64 = 600;
 /// The interval of the health checks of the engines (`BB_LOAD_CHECK_SECS` of tests/load/compose.yaml). Their retries
 /// (`BB_LOAD_START_RETRIES`) are `START_SECS / CHECK_SECS`: Docker runs no check in a paused container and keeps its
 /// failing streak, so the failed checks of an engine end a start only after `START_SECS` of unpaused time, as
-/// `WAIT_SECS` does (#1954). Not a start period: Docker counts no failed check in it only while the status is
+/// `WAIT_SECS` does. Not a start period: Docker counts no failed check in it only while the status is
 /// `starting`, a pause sets `unhealthy`, and after the unpause each failed check counts again (measured).
 const CHECK_SECS: u64 = 2;
 /// The replay relays listen here; the engines are on 127.0.0.1, which the dial guard of collect refuses for a relay.
@@ -83,7 +83,7 @@ pub struct Stack {
 /// port from 1024 that is outside the ephemeral range of Linux (`net.ipv4.ip_local_port_range`, 32768 to 60999 by
 /// default), from which the kernel takes the local port of every outgoing connection and of every bind to port 0. A
 /// port of that range that was free when a run started was the local port of a connection on 127.0.0.1 when collect
-/// bound it minutes later (#2024); a port outside it is taken only by a bind that names it. From 30000 up first, so on
+/// bound it minutes later; a port outside it is taken only by a bind that names it. From 30000 up first, so on
 /// the default range the ports are 30000 to 32767, then 61000 to 65535, and the fixed ports below 30000 of the
 /// development engines (15432, 18123) and of staging (25432, 28123) come last; a wider ephemeral range moves the take
 /// to the ports that are left, and only one that covers 1024 to 65535 leaves none.
@@ -331,7 +331,7 @@ impl Stack {
             c.arg("-f").arg(file);
         }
         // BB_LOAD_TAG: the tag of the images that the stack builds, its project, so a build of another checkout never
-        // replaces the image of this one between its build and its start (#1955).
+        // replaces the image of this one between its build and its start.
         c.args(args)
             .env("BB_LOAD_TAG", &self.project)
             .envs(self.env.iter().map(|(k, v)| (*k, v)))
@@ -391,7 +391,7 @@ impl Stack {
     /// gates/wait-healthy: up to `START_SECS` of time in which none was paused. Not `up --wait`: tools/longrun pauses
     /// the containers of the job while a full gate runs, also while they start; Docker marks a paused container
     /// unhealthy at once, with no failed check, and `up --wait` and the wait of Compose for a dependency end on that
-    /// mark (#1710). gates/wait-healthy fails only on the failed checks of the container itself.
+    /// mark. gates/wait-healthy fails only on the failed checks of the container itself.
     pub fn start(&self, services: &[&str]) -> io::Result<()> {
         self.run(&[&["up", "-d", "--no-deps", "--no-recreate"], services].concat())?;
         let ids = self.run(&[&["ps", "-a", "-q"], services].concat())?;
@@ -431,7 +431,7 @@ impl Stack {
     /// The exit code of the container of `service`, once it no longer runs: `docker wait` on its Id, which waits
     /// through a pause and answers at once for a container that exited before it. Not `compose wait`: before Compose
     /// 5.6.0 (the hosted runner has 5.1.3) it lists only running containers, so it fails with 1 and "no containers
-    /// for project" when the service exited before that listing (#1761).
+    /// for project" when the service exited before that listing.
     pub fn exit_code(&self, service: &str) -> io::Result<i64> {
         let id = self.run(&["ps", "-a", "-q", service])?;
         if id.trim().is_empty() {
@@ -688,7 +688,7 @@ pub struct Container {
     /// `State.Status`: `running`, `exited`, ...
     pub status: String,
     /// `State.OOMKilled`: Docker saw an OOM kill in the cgroup of the container. Its OOM event is not ordered with
-    /// the exit and containerd 2.2 and older can drop it (#1440), so a stopped container counts by `status`.
+    /// the exit and containerd 2.2 and older can drop it, so a stopped container counts by `status`.
     pub oom_killed: bool,
 }
 
@@ -722,9 +722,9 @@ pub fn inspect(service: &'static str, id: &str) -> io::Result<Container> {
 }
 
 /// The services whose container counts as a memory error of row 2: at `end` another container than at `start`, or
-/// the same one started again (its new cgroup reads `oom_kill` 0 after an OOM kill, #1368) by a start that no row
-/// made (`made_start`); or at `end` not running, or ended by the OOM killer. A container that stays stopped keeps its
-/// `Id` and start time and loses its cgroup, so the 1 s samples of `oom_kill` can miss the kill: its state names it.
+/// the same one started again (its new cgroup reads `oom_kill` 0 after an OOM kill) by a start that no row made
+/// (`made_start`); or at `end` not running, or ended by the OOM killer. A container that stays stopped keeps its `Id`
+/// and start time and loses its cgroup, so the 1 s samples of `oom_kill` can miss the kill: its state names it.
 pub fn memory_errors(
     start: &[Container],
     end: &[Container],
@@ -865,10 +865,9 @@ mod tests {
     }
 
     // Property: each stack gets three ports outside the ephemeral range of the host, so no outgoing connection can
-    // hold one of them when collect or Docker binds it (#2024: 127.0.0.1:33229, a port of 32768-60999, was in use
-    // when collect started); two stacks prepared at once, each held, never share a port; the ports are those of the
-    // engine variables and of the `BIGBROTR_METRICS_LISTEN` of collect. On dev 670490be the ports came from a bind to
-    // port 0, so inside the ephemeral range. Race: two prepares that start at once on two threads. Source of truth:
+    // hold one of them when collect or Docker binds it; two stacks prepared at once, each held, never share a port; the
+    // ports are those of the engine variables and of the `BIGBROTR_METRICS_LISTEN` of collect. A bind to port 0 would
+    // give a port inside that range. Race: two prepares that start at once on two threads. Source of truth:
     // `ip_local_port_range` of the host, and the files and variables of the stack.
     #[test]
     fn stacks_take_ports_outside_the_ephemeral_range() {
@@ -1015,8 +1014,8 @@ mod tests {
     }
 
     // Property: a container started again (same Id, a new StartedAt, as `docker restart` or a restart after an OOM
-    // kill leaves it) or replaced (a new Id) is a memory error, so its cgroup's oom_kill of 0 cannot pass as none
-    // (#1368); so is one that is no longer running, or that the OOM killer ended, or that is gone; an unchanged
+    // kill leaves it) or replaced (a new Id) is a memory error, so its cgroup's oom_kill of 0 cannot pass as none;
+    // so is one that is no longer running, or that the OOM killer ended, or that is gone; an unchanged
     // running container is not. Source of truth: the pairs written here.
     #[test]
     fn a_restart_or_a_stop_is_a_memory_error() {

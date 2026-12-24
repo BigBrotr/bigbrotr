@@ -8,6 +8,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
+use bigbrotr_store::pg::rows::job::TargetRoom;
 use serde_json::{Value, json};
 
 use super::super::census::{self, tests::example as census_doc};
@@ -18,7 +19,7 @@ use super::super::screens::{PIPE, Reference, TTY};
 use super::*;
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
-use crate::status::backup::{BackupDoc, FailedProof, Running};
+use crate::status::backup::{BackupDoc, FailedProof, RefusedRun, Running};
 use crate::status::parts::{
     CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, Parts as _, StageLimits,
 };
@@ -475,7 +476,7 @@ fn good_backup(first: bool) -> BackupDoc {
     doc.fix.clear();
     if first {
         (doc.run, doc.verify_run, doc.last_ok, doc.last_ok_ms) = (None, None, None, None);
-        (doc.cycle, doc.last_proven_ms) = (None, None);
+        (doc.cycle, doc.last_proven_ms, doc.room) = (None, None, None);
     }
     doc
 }
@@ -487,6 +488,33 @@ fn late_backup() -> BackupDoc {
     verify.waits = None;
     doc.run = Some(verify.clone());
     doc.fix.truncate(1);
+    doc
+}
+
+/// The first days of an installation: no check has reached every partition.
+fn unproven_backup(left: u64) -> BackupDoc {
+    let mut doc = good_backup(false);
+    doc.last_proven_ms = None;
+    doc.cycle.as_mut().unwrap().unproven = left;
+    doc
+}
+
+/// A restored record beside the target of the old machine, on a disk that is full in a week.
+fn refused_backup() -> BackupDoc {
+    let mut doc = good_backup(false);
+    doc.target = Some("file".to_owned());
+    doc.room = Some(TargetRoom {
+        used_bytes: 1_204_000_000_000,
+        free_bytes: Some(12_000_000_000),
+        in_30_days_bytes: Some(1_310_000_000_000),
+    });
+    doc.refused = Some(RefusedRun {
+        command: "backup run".to_owned(),
+        at_ms: NOW - 3_600_000,
+        error: "the backup target holds the backups of another installation; nothing was written"
+            .to_owned(),
+    });
+    doc.fix = vec![bigbrotr_store::ops::backup::owner::ways()];
     doc
 }
 
@@ -540,6 +568,8 @@ pub(in crate::render) fn failed_backup() -> BackupDoc {
             "ended_ms": NOW - 30 * hour, "error": null,
             "waits": "events/202704 needs 26.0 GB above the history guard (100.0 GB free, history stops at 86.0 GB)"
         },
+        "refused": null,
+        "room": { "used_bytes": 1_204_000_000_000_u64, "free_bytes": null, "in_30_days_bytes": 1_310_000_000_000_u64 },
         "cycle": { "cycle": 3, "done": 41, "total": 112, "unproven": 0 }, "last_failure_ms": null, "failures": 0, "failed": [],
         "fix": ["bigbrotr backup run", "bigbrotr status disk"]
     }))
@@ -643,6 +673,9 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     for (name, doc) in [
         ("status/backup", good_backup(false)),
         ("status/backup-first", good_backup(true)),
+        ("status/backup-unproven", unproven_backup(112)),
+        ("status/backup-in-part", unproven_backup(70)),
+        ("status/backup-refused", refused_backup()),
         ("status/backup-none", no_backup()),
         ("status/backup-late", late_backup()),
         ("status/backup-late-proof", late_proof()),

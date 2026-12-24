@@ -1,7 +1,7 @@
 # The staging additions to the compose.yaml of a release (docs/spec/deploy.md#staging): deploy/staging/install puts this
 # file into the installation folder, as an operator does. The project bigbrotr-staging, so its containers and its
 # network are its own beside the development stack; ClickHouse on 127.0.0.1:28123, the development one holds 8123; every
-# container on the cores of staging, 24-27 (DECISIONS.md, "Cores"); the seed list of the folder.
+# container on the cores of staging, 24-27 (docs/spec/deploy.md#staging); the seed list of the folder.
 name: bigbrotr-staging
 
 x-role: &role

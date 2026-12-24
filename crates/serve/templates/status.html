@@ -7,35 +7,31 @@
   {% if let Some(since) = tick.silent() %}<p class="say">{{ crate::web::state::lens(Lens::Down, "stale") }} no sign of life since {{ since }}: these are the last values.</p>{% endif %}
   {% if tick.prunes %}<p class="say">{{ crate::web::state::lens(Lens::Part, "paused") }} collect waits for a prune: no relay is read until it ends, and these are the last values.</p>{% endif %}
   {{ caller() }}
-  {{ tick.source() }}
 </section>
-{%- endmacro -%}
-
-{#- A firing alert or warning: its value and the commands that mend it. -#}
-{%- macro firing_rows(alerts) -%}
-<table class="tbl rows mid firing"><thead><tr><th>Alert</th><th>Severity</th><th>Since (UTC)</th><th>Value</th><th>Fix</th></tr></thead><tbody>
-{%- for alert in alerts -%}
-<tr><td class="lead"><a class="nowrap" href="{{ fmt::visible(alert.doc) }}"><code>{{ fmt::visible(alert.name) }}</code></a></td><td class="r">{{ self.severity(alert.severity) }}</td><td data-k="since (UTC)">{{ self.at(alert.since_ms) }}</td><td class="w br" data-k="value"><span class="say">{{ fmt::said(fmt::visible(alert.value).as_str()) }}</span></td><td class="w br" data-k="fix"><span class="say">{% for fix in alert.fix %}<code class="sel">{{ fmt::visible(fix) }}</code> {% endfor %}</span></td></tr>
-{%- endfor -%}
-</tbody></table>
 {%- endmacro -%}
 
 {% block main %}
 <div class="title">
   <h1>Status</h1>
-  <a class="twin" href="/v1/status">JSON</a>
+  {% if let Some(json) = self.json() %}<a class="twin" href="{{ json }}">JSON</a>{% endif %}
 </div>
 <ul class="inline sub"><li>as of {{ self.at(doc.as_of_ms) }}</li>
 {%- if self.is_refreshing() %}<li>refreshes every <span class="q">10<span class="unit">&nbsp;s</span></span>&nbsp;· <a href="/status?refresh=off">pause</a></li>{% else %}<li>refresh paused&nbsp;· <a href="/status">resume</a></li>{% endif -%}
 <li>the same document as <code class="nowrap">bigbrotr status</code></li></ul>
 <section class="verdict-s" id="verdict" aria-label="The verdict"><p class="verdict-big">{{ self.verdict() }}{% if let Some(reason) = doc.verdict.reason %} <code class="reason">{{ fmt::visible(reason) }}</code>{% endif %}</p>
+{%- if !is_explained %}
 {%- for fact in first.why() %}<p class="verdict-why">{{ crate::web::status::fact(fact) }}</p>{% endfor -%}
 {%- if !first.fix().is_empty() %}<p class="verdict-fix">fix: {% for fix in first.fix() %}{% if !loop.first %}&nbsp;· {% endif %}<code class="sel">{{ fix }}</code>{% endfor %}</p>{% endif -%}
+{%- endif %}
 </section>
 {%- if !firing.is_empty() %}
 <section class="block" id="firing" aria-labelledby="h-firing">
   <div class="head"><h2 id="h-firing">Firing</h2><span class="aside">what ended, and the delivery: <a href="#alerts">alerts</a></span></div>
-  {% call firing_rows(firing) %}{% endcall %}
+  <table class="tbl rows mid firing"><thead><tr><th>Alert</th><th>Severity</th><th>Since (UTC)</th><th>Value</th><th>Fix</th></tr></thead><tbody>
+{%- for alert in firing -%}
+<tr><td class="lead"><a class="nowrap" href="{{ fmt::visible(alert.doc) }}"><code>{{ fmt::visible(alert.name) }}</code></a></td><td class="r">{{ self.severity(alert.severity) }}</td><td data-k="since (UTC)">{{ self.at(alert.since_ms) }}</td><td class="w br" data-k="value"><span class="say">{{ fmt::said(fmt::visible(alert.value).as_str()) }}</span></td><td class="w br" data-k="fix"><span class="say">{% for fix in alert.fix %}<code class="sel">{{ fmt::visible(fix) }}</code> {% endfor %}</span></td></tr>
+{%- endfor -%}
+</tbody></table>
 </section>
 {%- endif %}
 {{ summary }}
@@ -53,7 +49,7 @@
 <dl class="facts"><dt>limits now</dt><dd class="w"><code>{{ fmt::visible(c.bottleneck) }}</code></dd>
 <dt>new events</dt><dd class="w">{{ self.rate(c.ingest.events_per_s) }} per second<span class="note">{{ self.rate(c.ingest.received_per_s) }} received per second</span></dd>
 <dt>dedupe map</dt><dd class="w">{{ self.share(c.ingest.dedupe_hit_share) }} of the received events of a known id</dd>
-<dt>repeated bodies</dt><dd class="w">{{ self.share(c.ingest.repeated_bodies_share) }}<span class="note">written again, because the map did not know them</span></dd>
+<dt>repeated bodies</dt><dd class="w">{{ self.share(c.ingest.repeated_bodies_share) }}<span class="note">a richer body written over a stored one</span></dd>
 </dl>
 {% endcall %}
 {% call part("history", "History", "bigbrotr status history", tick) %}
@@ -79,7 +75,7 @@
 <dl class="facts"><dt>last check</dt><dd class="w">{% if let Some(at) = c.last_check_ms %}{{ self.at(at) }}{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>health</dt><dd class="w"><ul>
 {%- for (lens, word, n) in self.health(c) -%}
-<li><a href="/relays?health={{ word }}">{{ crate::web::state::lens(*lens, word) }}</a> {{ self.count(n) }}</li>
+<li>{% if let Some(href) = self.relays_of(word) %}<a href="{{ href }}">{{ crate::web::state::lens(*lens, word) }}</a>{% else %}{{ crate::web::state::lens(*lens, word) }}{% endif %} {{ self.count(n) }}</li>
 {%- endfor -%}
 </ul></dd>
 <dt>refuse this installation</dt><dd class="w">{{ self.count(c.relays.refusing) }}<span class="note">their health stays as it was</span></dd>
@@ -152,20 +148,21 @@ no run yet
 {%- endif %}
 </div>
 <section class="block" id="roles" aria-labelledby="h-roles">
-  <div class="head"><h2 id="h-roles">Roles</h2><span class="aside">the last status row of each</span></div>
-  <table class="tbl rows mid"><thead><tr><th>Role</th><th>State</th><th>Since (UTC)</th><th class="num">Last sign of life</th><th>Now</th></tr></thead><tbody>
+  <div class="head"><h2 id="h-roles">Roles</h2><span class="aside">since when each one runs</span></div>
+  <dl class="facts">
   {%- for role in roles -%}
-  <tr><td class="lead"><code>{{ role.name }}</code></td><td class="r">{{ role.state }}</td><td data-k="since (UTC)">{{ role.since }}</td><td class="num" data-k="last sign of life">{{ role.age }} <span class="words">ago</span></td><td class="w br" data-k="now"><span class="say">{% for fact in role.now %}{% if !loop.first %}&nbsp;· {% endif %}{{ fact }}{% endfor %}</span></td></tr>
+  <dt><code>{{ role.name }}</code></dt><dd class="w">{{ role.since }}<span class="note">last sign of life {{ role.age }} ago{% if role.prunes %}&nbsp;· waits for a prune{% endif %}</span></dd>
   {%- endfor -%}
-  </tbody></table>
-  {{ self.source() }}
+  </dl>
+  {%- if self.is_config_unknown() %}
+  <p class="cap">Whether each role runs with the files of the install folder is not said here: this page does not see that folder. On the host, <code>bigbrotr status</code> says it.</p>
+  {%- endif %}
 </section>
 <section class="block" id="alerts" aria-labelledby="h-alerts">
   <div class="head"><h2 id="h-alerts">Alerts</h2><span class="aside">evaluated by <code>maintain</code></span></div>
-  <h3 class="minor">Firing</h3>
   {%- if doc.alerts.is_none() %}<p class="say">{{ self.dash() }} <code>maintain</code> has evaluated no rule yet.</p>
   {%- else if firing.is_empty() %}<p class="say">No alert and no warning is firing.</p>
-  {%- else %}{% call firing_rows(firing) %}{% endcall %}{% endif %}
+  {%- else %}<p class="say">What is firing now stands <a href="#firing">at the top</a>.</p>{% endif %}
   <h3 class="minor">Ended in the last 24 h</h3>
   {%- if let Some(ended) = doc.alerts_ended -%}
   {%- if ended.is_empty() %}<p class="say">None.</p>
@@ -186,6 +183,6 @@ no run yet
   </dd>
   {%- endfor -%}
   </dl>
-  {{ self.source() }}
 </section>
+{{ self.source() }}
 {% endblock %}

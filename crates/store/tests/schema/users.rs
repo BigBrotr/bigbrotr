@@ -876,6 +876,11 @@ async fn access_state(ch: &clickhouse::Client) -> Vec<String> {
     for profile in made_by_sql(ch, "settings_profiles").await {
         sqls.push(format!("SHOW CREATE SETTINGS PROFILE `{profile}`"));
     }
+    sqls.push(
+        "SELECT concat(name, ' ', assumeNotNull(select_filter), ' ', toString(apply_to_list)) \
+         FROM system.row_policies WHERE database = 'bigbrotr' ORDER BY name"
+            .to_owned(),
+    );
     for table in ["resources", "workloads"] {
         sqls.push(format!(
             "SELECT create_query FROM system.{table} ORDER BY name"
@@ -960,6 +965,16 @@ async fn other_definitions(ch: &clickhouse::Client, state: &[String]) {
             "CREATE OR REPLACE WORKLOAD `{name}`{within} SETTINGS weight = 3"
         ));
     }
+    let policies: Vec<(String, String)> = ch
+        .query("SELECT short_name, table FROM system.row_policies WHERE database = 'bigbrotr'")
+        .fetch_all()
+        .await
+        .unwrap();
+    for (policy, table) in policies {
+        sqls.push(format!(
+            "ALTER ROW POLICY `{policy}` ON bigbrotr.`{table}` USING 1"
+        ));
+    }
     for user in made_by_sql(ch, "users").await {
         let listed = state
             .iter()
@@ -979,9 +994,9 @@ async fn other_definitions(ch: &clickhouse::Client, state: &[String]) {
 // Property: a server that holds another definition of an object of the whole server holds the one of the schema file
 // after `migrate`, by both ways that run the statements of the file: the user step of a start with nothing pending,
 // and a new database on that server, as each test database on the shared engines
-// (docs/spec/data.md#global-objects). So an edit of the file reaches a server that an earlier content of it made.
+// (docs/spec/data.md#global-objects); a restore runs the same user step. So an edit of the file reaches a server that an earlier content of it made.
 // Hostile: each settings profile set to one other setting, each resource and each workload replaced with another
-// definition, the profile list of each user that has one set to `default`. Source of truth: the users, profiles, resource, workloads and
+// definition, each row policy opened to every row, the profile list of each user that has one set to `default`. Source of truth: the users, profiles, resource, workloads and
 // grants that the file gave the new server, as the admin user read them before the change (`file`).
 async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, file: &[String]) {
     let ch = admin(url);
@@ -990,6 +1005,8 @@ async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, 
         "CREATE RESOURCE ",
         "CREATE WORKLOAD ",
         " SETTINGS PROFILE ",
+        "restricted ON ",
+        "closed ON ",
     ] {
         assert!(
             file.iter().any(|l| l.contains(kind)),
@@ -1007,7 +1024,9 @@ async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, 
             c == f
                 && (f.contains(" PROFILE ")
                     || f.starts_with("CREATE RESOURCE ")
-                    || f.starts_with("CREATE WORKLOAD "))
+                    || f.starts_with("CREATE WORKLOAD ")
+                    || f.starts_with("restricted ON ")
+                    || f.starts_with("closed ON "))
         })
         .map(|(c, _)| c)
         .collect();
@@ -1027,13 +1046,19 @@ async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, 
     bigbrotr_store::migrations::migrate(&store, bigbrotr_store::migrations::Mode::Apply)
         .await
         .unwrap();
-    // The grants on the second database come beside those of the first.
-    let after: Vec<String> = access_state(&ch)
-        .await
-        .into_iter()
-        .filter(|l| !l.contains(" ON second."))
-        .collect();
+    // The grants on the second database come beside those of the first. A row policy belongs to its table, so those of
+    // the first database stay as they are.
+    let is_policy = |l: &String| l.starts_with("restricted ON ") || l.starts_with("closed ON ");
+    let after = access_state(&ch).await;
+    let after = after.into_iter().filter(|l| !l.contains(" ON second."));
+    let (policies, after): (Vec<String>, Vec<String>) = after.partition(is_policy);
+    let (of_file, file): (Vec<String>, Vec<String>) = file.iter().cloned().partition(is_policy);
     assert_eq!(after, file, "after the migrate of a second database");
+    assert_eq!(policies.len(), of_file.len());
+    assert!(
+        policies.iter().all(|l| !of_file.contains(l)),
+        "{policies:?}"
+    );
 }
 
 // Property: after a power loss at any point of `migrate`, the next start leaves each user of `USERS` with its

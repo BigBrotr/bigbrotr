@@ -12,12 +12,12 @@ mod fixture;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorMarked, DeclaredRelay, FoundOn, Marker, MissingWord, PresenceWord, RankState,
-    Stored, UnknownReason,
+    AuthorDoc, AuthorMarked, DeclaredRelay, FoundOn, Marker, MissingWord, OutboxReason,
+    PresenceWord, RankState, Stored, UnknownReason,
 };
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey, nip19};
-use bigbrotr_query::{EventRelayFilter, Query, ReadError};
+use bigbrotr_query::{Budget, EventRelayFilter, Query, ReadError};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
@@ -119,8 +119,9 @@ async fn relays(db: &TempDb, ids: impl IntoIterator<Item = u32>) {
     .await;
 }
 
-/// What the job of the day `day` writes of the relay lists: one version for each of `versions`, `(created_at, id, the
-/// addresses for writes)`, the newest one with the addresses `reads` too.
+/// The relay lists of `key`, whose events are there: one version for each of `versions`, `(created_at, id, the addresses
+/// for writes)`, the newest one with the addresses `reads` too. It gives the events these tags, and writes what the job
+/// makes of them.
 async fn lists(db: &TempDb, key: [u8; 32], versions: &[(u64, u8, &[u32])], reads: &[u32]) {
     let key = hex::encode(key);
     let mut rows = Vec::new();
@@ -137,6 +138,20 @@ async fn lists(db: &TempDb, key: [u8; 32], versions: &[(u64, u8, &[u32])], reads
                 "(unhex('{key}'), '{url}', '{marker}', {from}, unhex(repeat('{n:02x}', 32)), {to}, 1)"
             ));
         }
+        let tags = [of(writes, "write"), of(reads, "read")].concat();
+        let tags = tags
+            .iter()
+            .map(|(url, marker)| format!("['r', '{url}', '{marker}']"));
+        let tags = tags.collect::<Vec<_>>().join(", ");
+        run(
+            db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT kind, pubkey, created_at, id, sig, [{tags}], content, content_len, level, ins FROM events \
+                 WHERE id = unhex(repeat('{n:02x}', 32)) LIMIT 1"
+            ),
+        )
+        .await;
     }
     run(
         db,
@@ -399,9 +414,9 @@ async fn found(db: &TempDb, rows: &[(u32, u64, u64)]) {
     for (relay, events, share) in rows {
         for sql in [
             // in two insert days, the later one first
-            format!("INSERT INTO author_relay VALUES (unhex('{key}'), {relay}, {D}, 1)"),
+            format!("INSERT INTO author_relay VALUES (unhex('{key}'), {relay}, {D}, 0, 1)"),
             format!(
-                "INSERT INTO author_relay VALUES (unhex('{key}'), {relay}, {}, {})",
+                "INSERT INTO author_relay VALUES (unhex('{key}'), {relay}, {}, 0, {})",
                 D - 7,
                 events - 1
             ),
@@ -1355,7 +1370,7 @@ async fn one_time_key() {
     }
     run(
         &db,
-        "INSERT INTO author_relay SELECT substring(e.pubkey, 1, 8), s.relay, s.ins, count() \
+        "INSERT INTO author_relay SELECT substring(e.pubkey, 1, 8), s.relay, s.ins, 0, count() \
          FROM sightings AS s INNER JOIN events AS e ON e.id = s.id GROUP BY 1, 2, 3",
     )
     .await;
@@ -1442,9 +1457,9 @@ async fn one_time_key() {
 }
 
 // Property: the profile, the follows and the relay list are those of the newest version by the rule of the current
-// state, and each part that is `null` for a known cause has its word: a kind at `skip`, a version at `meta`, and an
-// author, or a list, that came after the last closed insert day. A count that does not fit the budget is refused as
-// a whole. Source of truth: the versions written here and docs/spec/api.md#res-author.
+// state, also before the first closed day and for an author, or a list, that came after the last one, whose relays wait
+// for their first check. Each part that is `null` for a known cause has its word: a kind at `skip`, a version at `meta`,
+// a count that comes with the next closed day: of a key with no event up to it, the counts of its own events. A count that does not fit the budget is refused as a whole. Source of truth: the versions written here and docs/spec/api.md#res-author.
 #[tokio::test]
 async fn parts_and_their_words() {
     let db = database().await;
@@ -1475,7 +1490,8 @@ async fn parts_and_their_words() {
         insert(&db, n, b, kind, ago(8), TAGS, "meta", D).await;
     }
     event(&db, 0x31, c, 1, ago(8), TAGS).await;
-    insert(&db, 0x32, c, 10_002, ago(8), TAGS, "full", D + 1).await;
+    let list = "[['r', 'wss://r1.example'], ['r', 'wss://new.example', 'read']]";
+    insert(&db, 0x32, c, 10_002, ago(8), list, "full", D + 1).await;
     insert(&db, 0x41, d, 1, ago(8), TAGS, "full", D + 1).await;
     rebuild_by_author(&db).await;
 
@@ -1490,23 +1506,23 @@ async fn parts_and_their_words() {
     let months = doc.months.iter().flatten();
     let months: Vec<(&str, u64)> = months.map(|m| (m.month.as_str(), m.events)).collect();
     assert_eq!(months, [("2026-11", 2), ("2026-12", 3)]);
-    let not_measured = [
+    let not_yet = [
         "events",
         "kinds",
-        "profile",
-        "follows",
-        "relay_list",
         "found_on",
         "counts",
         "follows_change",
         "marked",
     ]
-    .map(|field| (field, MissingWord::NotMeasured));
-    assert_eq!(missing(&doc), not_measured);
+    .map(|field| (field, MissingWord::NotYet));
+    assert_eq!(missing(&doc), not_yet);
     assert_eq!((doc.rank, doc.rank_state), (None, Some(RankState::NoSeeds)));
+    let before = (doc.profile, doc.follows, doc.relay_list);
 
     close(&db, D).await;
     let doc = author(&q, A).await;
+    let now = (doc.profile.clone(), doc.follows, doc.relay_list.clone());
+    assert_eq!(before, now);
     let profile = doc.profile.as_ref().unwrap();
     assert_eq!(
         (
@@ -1533,14 +1549,33 @@ async fn parts_and_their_words() {
 
     let doc = author(&q, c).await;
     assert_eq!((&doc.profile, doc.follows), (&None, None));
-    assert_eq!(missing(&doc), [("relay_list", MissingWord::NotMeasured)]);
+    let waits: Vec<_> = doc.relay_list.iter().flatten().collect();
+    let waits: Vec<_> = waits.iter().map(|r| (r.relay.as_str(), r.reason)).collect();
+    let (new, read) = (OutboxReason::NotYet, OutboxReason::NotDeclaredForWrites);
+    let list = [
+        ("wss://new.example", Some(read)),
+        ("wss://r1.example", Some(new)),
+    ];
+    assert_eq!(waits, list);
+    assert_eq!(missing(&doc), []);
     let doc = author(&q, d).await;
     assert_eq!((doc.events, doc.found_on.clone()), (None, None));
-    let not_measured = ["events", "kinds", "found_on", "marked"];
+    let of_its_own = [
+        "events",
+        "kinds",
+        "found_on",
+        "counts.reports_sent",
+        "counts.notes",
+        "counts.replies",
+        "marked",
+    ];
     assert_eq!(
         missing(&doc),
-        not_measured.map(|field| (field, MissingWord::NotMeasured))
+        of_its_own.map(|field| (field, MissingWord::NotYet))
     );
+    // what others wrote of it up to the closed day is counted
+    let counts = doc.counts.unwrap();
+    assert_eq!((counts.followers, counts.notes), (Some(0), None));
 
     let skipped = KindPolicy::new(&[(Selector::Kind(Kind(3)), Level::Skip)], Level::Full).unwrap();
     let doc = author(&query_storing(&db, skipped).await, c).await;
@@ -1548,7 +1583,6 @@ async fn parts_and_their_words() {
         missing(&doc),
         [
             ("follows", MissingWord::NotCollected),
-            ("relay_list", MissingWord::NotMeasured),
             ("counts.followers", MissingWord::NotCollected),
             ("follows_change", MissingWord::NotCollected),
         ]
@@ -2061,4 +2095,43 @@ async fn a_lowered_list() {
 /// `by_author` from the stored events, as maintain rebuilds it.
 async fn rebuild_by_author(db: &TempDb) {
     rebuild(db, &[Locator::ByAuthor]).await;
+}
+
+// Property: a key with 100,000 versions of its profile, the newest 5,000 dated ahead, has the name of the newest version
+// that counts, and the read of its three current versions stays inside the budget of a reader without a token. Source of
+// truth: the versions written here and the rule of docs/spec/data.md#current-state.
+#[tokio::test]
+async fn a_key_with_many_versions() {
+    let db = database().await;
+    let key = hex::encode(A);
+    let (first, dated) = (ago(30), u64::from(D) * DAY + 90 * DAY);
+    let versions = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 0, unhex('{key}'), if(number < 95000, {first} + number, {dated} + number), \
+                unhex(leftPad(lower(hex(number)), 64, '0')), unhex(repeat('00', 64)), [], \
+                concat('{{\"name\":\"', toString(number), '\"}}'), 16, 'full', {D} FROM numbers(100000)"
+    );
+    run(&db, &versions).await;
+    insert(
+        &db,
+        0xf1,
+        A,
+        10_002,
+        ago(8),
+        "[['r', 'wss://r1.example']]",
+        "full",
+        D,
+    )
+    .await;
+    rebuild_by_author(&db).await;
+    let anonymous = Budget {
+        max_time: ANSWER.max_time,
+        ..Budget::ANONYMOUS
+    };
+    let q = query(&db).await;
+    let doc = q.author(&PubKey(A), anonymous).await.unwrap();
+    let profile = doc.profile.unwrap();
+    assert_eq!(profile.content.as_deref(), Some(r#"{"name":"94999"}"#));
+    assert_eq!(profile.versions.get(), 100_000);
+    assert_eq!(doc.relay_list.unwrap().len(), 1);
 }

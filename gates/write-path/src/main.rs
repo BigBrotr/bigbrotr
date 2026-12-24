@@ -1,4 +1,4 @@
-//! The harness of the study "Write path at p95 1 s" (`ROADMAP.md#studies`, #526).
+//! The harness of the study "Write path at p95 1 s".
 //!
 //! It pushes synthetic epochs through the writer of the product (`store::Writer`) on a scratch database pair of the
 //! test kit, as the ClickHouse user `wp_<database>` with the settings of one option file, and times the commit of

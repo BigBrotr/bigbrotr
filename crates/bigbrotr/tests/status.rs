@@ -340,9 +340,15 @@ async fn relays_and_backup_parts() {
     for (hours, error) in [(31, None), (7, Some("no room at the target"))] {
         let at = now - Duration::from_secs(hours * 3_600);
         let id = job::start(pg, job::BACKUP, &run, at).await.unwrap();
-        job::end_backup(pg, id, at, None, None, error)
-            .await
-            .unwrap();
+        let end = job::BackupEnd {
+            error: error.map(|text| job::BackupError {
+                text,
+                fix: &[],
+                refused: false,
+            }),
+            ..job::BackupEnd::default()
+        };
+        job::end_backup(pg, id, at, &end).await.unwrap();
     }
 
     let read_only = format!(

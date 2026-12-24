@@ -83,12 +83,14 @@ fn expected(ids: &[EventId], at: SystemTime) -> BTreeMap<[u8; 32], (SystemTime, 
     ids.iter().map(|id| (id.0, (at, 0))).collect()
 }
 
-/// Waits until a backend of this database other than the test's own waits on a lock: a door call that the open
-/// transaction of the test holds. No sleep: each round is one query. Panics if `call` ends first.
+/// Waits until a backend of this database other than the test's own waits on a lock, a door call that the open
+/// transaction of the test holds, and returns its pid. No sleep: each round is one query. Panics if `call` ends first.
+/// A test that ends the backend takes this pid and does not look again: PostgreSQL shows no wait for an instant each
+/// time a signal wakes the backend, and the drop of any database of the server sends one.
 async fn until_blocked<T: std::fmt::Debug>(
     db: &TempDb,
     call: &mut std::pin::Pin<&mut impl Future<Output = T>>,
-) {
+) -> i32 {
     loop {
         let waiting = async {
             // The statistics of the open transaction are a snapshot: clear it, so each round reads them again.
@@ -96,22 +98,32 @@ async fn until_blocked<T: std::fmt::Debug>(
             pg.query_one("SELECT pg_stat_clear_snapshot()", &[])
                 .await
                 .unwrap();
-            let n: i64 = pg
-                .query_one(
-                    "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid() \
-                     AND wait_event_type = 'Lock'",
-                    &[&db.name()],
-                )
-                .await
-                .unwrap()
-                .get(0);
-            n > 0
+            pg.query(
+                "SELECT pid FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid() \
+                 AND wait_event_type = 'Lock'",
+                &[&db.name()],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.get(0))
         };
         tokio::select! {
             r = call.as_mut() => panic!("the door call ended before it waited: {r:?}"),
-            blocked = waiting => if blocked { return },
+            blocked = waiting => if let Some(pid) = blocked { return pid },
         }
     }
+}
+
+/// Ends the backend `pid`, as a killed process ends its connection.
+async fn end_backend(db: &TempDb, pid: i32) {
+    let ended: bool = db
+        .postgres()
+        .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(ended, "backend {pid} was not there");
 }
 
 // Property: one row per new (id, relay), with the time of the call and no attempt; an id named twice in a call, in
@@ -302,19 +314,9 @@ async fn want_survives_a_kill() {
     {
         let killed = db.store_as("collect").await;
         let mut call = pin!(killed.want(a, t(DAY_START), &all));
-        until_blocked(&db, &mut call).await;
+        let pid = until_blocked(&db, &mut call).await;
         db.allow_connections(false).await;
-        let ended: i64 = db
-            .postgres()
-            .query_one(
-                "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = $1 \
-                 AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'",
-                &[&db.name()],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        assert_eq!(ended, 1);
+        end_backend(&db, pid).await;
         assert!(call.await.is_err());
         db.allow_connections(true).await;
     }
@@ -1857,18 +1859,9 @@ async fn unwant_stopped_between_statements() {
     {
         let killed = db.store_as("collect").await;
         let mut call = pin!(killed.unwant(relay, &all));
-        until_blocked(&db, &mut call).await;
+        let pid = until_blocked(&db, &mut call).await;
         db.allow_connections(false).await;
-        let ended: i64 = pg
-            .query_one(
-                "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = $1 \
-                 AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'",
-                &[&db.name()],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        assert_eq!(ended, 1);
+        end_backend(&db, pid).await;
         assert!(call.await.is_err());
         db.allow_connections(true).await;
     }

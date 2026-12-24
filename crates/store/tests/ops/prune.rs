@@ -16,8 +16,12 @@ use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Recent, Seen};
 use bigbrotr_store::migrations::Target;
+use bigbrotr_store::ops::backup::run;
+use bigbrotr_store::ops::backup::verify::{self, Scope};
 use bigbrotr_store::ops::doctor::{self, DoctorDoc, Severity};
-use bigbrotr_store::ops::prune::{self, Action, Args, History, KindList, Month, Poorer, PruneDoc};
+use bigbrotr_store::ops::prune::{
+    self, Action, Args, HeldDoc, History, KindList, Month, Poorer, PruneDoc,
+};
 use bigbrotr_store::ops::{Hooks, LOCATORS, OpsCmd, OpsReport, compact, rebuild};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -304,6 +308,71 @@ async fn before_drops_months() {
     db.known_by_the_rule().await;
 }
 
+// Property (docs/spec/cli.md#prune): the plan of a prune names the newest complete backup, which holds what goes, until
+// when it stays at least, 35 days after its start, how many of its partitions passed no proof and how many of its parts
+// failed their last one, also when an older backup of them passed; with no backup it names none. The run itself says the same. Source of truth: the manifest at the target, and the partitions proven here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plan_names_the_backup() {
+    let (db, _, _) = setup().await;
+    let target = super::backup::target(&db).await;
+    let held = async |dry_run: bool| {
+        let since_m = History::From(m_start());
+        let confirm = (!dry_run).then_some(M);
+        let doc = prune::before(db.store(), month(M), since_m, confirm, dry_run).await;
+        doc.unwrap().held
+    };
+    assert_eq!(held(true).await, None);
+
+    let collect = db.store().collect_lock().await.unwrap();
+    let at = super::backup::start();
+    let backup = async |at: i64| {
+        let of = super::backup::plan(at);
+        let id = run(db.store(), &target, of).await.unwrap().id;
+        let m = super::backup::manifest(&target, &id).await;
+        let partitions = u64::try_from(m.tables.len()).unwrap();
+        let held = HeldDoc {
+            id,
+            until_ms: (at - at % 60 + 35 * 86_400) * 1000,
+            partitions,
+            unproven: partitions,
+            damaged: 0,
+        };
+        (m, held)
+    };
+    let v = super::verify::v();
+    let passes = async |id: &str| {
+        let all = verify::run(db.store(), &target, Some(id), Scope::All, &v);
+        let all = super::governor::with_go_ahead(&db, &collect, all).await;
+        all.unwrap().into_doc().unwrap().ok
+    };
+    let (_, first) = backup(at).await;
+    assert_eq!(held(true).await, Some(first.clone()));
+    assert!(passes(&first.id).await);
+    let proven = HeldDoc {
+        unproven: 0,
+        ..first
+    };
+    assert_eq!(held(true).await, Some(proven));
+
+    // The new rows of a month that passed on the first backup are damaged in the second.
+    super::backup::insert(&db, super::backup::DEC, 2, 9_000).await;
+    let (m, second) = backup(at + 60).await;
+    let piece = &super::backup::entry(&m, "events", "202412").piece;
+    let file = super::verify::data_file(&target, piece).await;
+    super::verify::damage(&target, &file, |b| b.truncate(b.len() - 9)).await;
+    assert!(!passes(&second.id).await);
+    drop(collect);
+    let damaged = HeldDoc {
+        unproven: 0,
+        damaged: 1,
+        ..second
+    };
+    for dry_run in [true, false] {
+        assert_eq!(held(dry_run).await, Some(damaged.clone()));
+    }
+    super::backup::clean(&target).await;
+}
+
 // Property: with `since = "all"`, with a `since` before the month, without `--confirm` outside a dry run, with a
 // `--confirm` that is not the month, before 2020-01, after 2040-01, and from the command tree without the `since` of
 // the file, `prune` is exit 2 and changes nothing. Source of truth: docs/spec/config.md#prune (the stop while `since`
@@ -453,12 +522,21 @@ pub(crate) async fn canon_loader(db: &TempDb) {
 /// The URL and the answer of every relay that collect read up to `at` ms, from `bb.presence_of`, as the reader of the
 /// test (`TempDb::reader`: the grants of `reader`, and query slots of its own).
 async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, String)> {
+    presence_as(&db.clickhouse_as(&db.reader().await), db, e, at_ms).await
+}
+
+/// `presence`, as the user of `ch`.
+pub(crate) async fn presence_as(
+    ch: &clickhouse::Client,
+    db: &TempDb,
+    e: &Event,
+    at_ms: i64,
+) -> Vec<(String, String, String)> {
     let target = Target {
         database: db.name().to_owned(),
         reads_threads: 1,
     };
-    db.clickhouse_as(&db.reader().await)
-        .query(&target.statement(&format!(
+    ch.query(&target.statement(&format!(
             "SELECT relay, presence, ifNull(reason, '') FROM bb.presence_of(id = '{}', at = {at_ms}) ORDER BY relay",
             hex::encode(e.id.0)
         )))
@@ -3268,7 +3346,7 @@ pub(super) fn kinds(
 }
 
 /// The prune of `action`, confirmed with its name.
-async fn confirmed(store: &Store, action: Action) -> PruneDoc {
+pub(crate) async fn confirmed(store: &Store, action: Action) -> PruneDoc {
     let name = action.name();
     prune::apply(store, action, Some(&name), false)
         .await

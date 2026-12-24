@@ -1424,7 +1424,8 @@ mod nip66 {
     // Property: the kind 0 has a `name` and a `nip05` only when `[identity]` sets them, and always says what the key is,
     // with the contact when it is set; that of the probe key names nobody. The 10166 has the method page and the
     // frequency, only the checks that run, and the extension only with `extended`; a 30166 expires 3 of its frequencies
-    // after its time. The kind 10002 names each publish relay as `write`, none with a secret path. `s` is the software
+    // after its time. The kind 10002 names each publish relay as `write`, none with a secret path, and the archive
+    // relay of the installation, once. `s` is the software
     // as stated, and there is none with a control character, with more than 128 characters or after a failed `nip11`.
     // Source of truth: docs/spec/nip66.md#monitor-identity, #announcement, #layer-1.
     #[test]
@@ -1514,6 +1515,23 @@ mod nip66 {
                 ["r", "wss://b.example/x", "write"]
             ]
         );
+        let served = |urls: &[&str]| {
+            let served_at = Some(canonical("wss://own.example/relay").unwrap());
+            Publish {
+                served_at,
+                ..to(urls)
+            }
+            .relay_list(at)
+            .unwrap()
+            .tags
+        };
+        let own = ["r", "wss://own.example/relay", "write"];
+        assert_eq!(
+            served(&["wss://a.example"]),
+            [["r", "wss://a.example/", "write"], own]
+        );
+        assert_eq!(served(&[]), [own]);
+        assert_eq!(served(&["wss://own.example/relay"]), [own]);
         assert_eq!(to(&[secret]).relay_list(at), None);
         assert_eq!(publish().relay_list(at), None);
 

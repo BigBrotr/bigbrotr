@@ -60,7 +60,7 @@ impl SchemaLock {
     /// Settles when the connection of the lock has ended, for any cause (`pg_terminate_backend`, a restart of
     /// PostgreSQL, a cut socket): PostgreSQL released the lock with the session, so a `migrate` may take it in exclusive
     /// mode from then on. A role waits on it beside its tick, so it sees the end of the socket at once, not at the next
-    /// read (#1898). A connection that ended already settles at once.
+    /// read. A connection that ended already settles at once.
     pub async fn lost(&self) {
         self.ended.wait().await;
     }

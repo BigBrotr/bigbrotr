@@ -562,7 +562,7 @@ mod ram {
     use bigbrotr_store::dedupe::Seen;
     use bigbrotr_store::ops::prune::{self, History, Month};
     use bigbrotr_store::testkit::TempDb;
-    use bigbrotr_store::writer::{Change, SessionMethod, SessionRow, Stream};
+    use bigbrotr_store::writer::{Acked, Change, SessionMethod, SessionRow, Stream};
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
     use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -771,7 +771,7 @@ mod ram {
                 while ids_of(refused).await == written {
                     tokio::task::yield_now().await;
                 }
-                assert!(run.closed.try_recv().is_err(), "{at_step}");
+                assert!(run.acked.try_recv().is_err(), "{at_step}");
                 agrees(&mut ram, &before, CLOCK0);
                 let now = run.clock.now();
                 run.crash().await;
@@ -786,7 +786,7 @@ mod ram {
                 // Some epochs come late enough for the cold rows of the ones before.
                 let due = run.deadline().await;
                 run.epoch_at(due + i64::from(n % 3) * 200_000).await;
-                while let Ok(closed) = run.closed.try_recv() {
+                while let Ok(Acked { closed, .. }) = run.acked.try_recv() {
                     closed.iter().for_each(|s| ram.add(s));
                 }
             }
@@ -805,7 +805,9 @@ mod ram {
             let rows = stored(&db).await;
             behind += usize::from(!run.cold.borrow().relays.is_empty());
             agrees(&mut ram, &rows, CLOCK0);
-            let read = db.store().coverage(at).await.unwrap();
+            let mut read = db.store().coverage(at).await.unwrap();
+            // It drops the same sessions as `ram`: those that left the day at the second time it asks.
+            agrees(&mut read, &rows, CLOCK0);
             assert!(ram == read, "{at_step}");
         }
         assert!(kills > 0 && prunes > 0);

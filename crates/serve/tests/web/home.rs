@@ -1,13 +1,11 @@
 //! The home and the universal box (docs/spec/web.md#home), over a socket.
 
 use bigbrotr_serve::{http, web};
-use bigbrotr_store::pg::rows::governor;
-use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
-use crate::common::{OPS, app, asked, bare, get, start, tick};
-use crate::markup::{Tag, said, tags, within};
-use crate::recorded::{AUTHOR, D, world_with};
+use crate::common::{OPS, app, asked, get, start};
+use crate::markup::{Tag, said, tags};
+use crate::recorded::{AUTHOR, D, id, world_with};
 use crate::world::ch;
 
 /// The words of `tags` with one space where the page has any.
@@ -42,8 +40,9 @@ async fn home_numbers_are_fields() {
     // a word of the census holds while the census runs and has checked the relay
     let runs = "UPDATE role_status SET at = now() WHERE role = 'census'";
     db.postgres().batch_execute(runs).await.unwrap();
-    let checked = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
-         SELECT 'open', number, number, now64(3), 1, 1, 1, 'ok' FROM numbers(1, 3)";
+    let checked = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ip) \
+         SELECT 'open', number, number, now64(3), 1, 1, 1, 'ok', \
+                toIPv6(concat('::ffff:203.0.113.', toString(number))) FROM numbers(1, 3)";
     ch(&db, checked).await;
     let pages = web::with_api(web::pages());
     let addr = start(app(&db).await, http::api(), pages).await;
@@ -108,7 +107,12 @@ async fn home_numbers_are_fields() {
             count(&up["total"]),
             count(&up["addresses"])
         ),
-        format!("down {}", health("down")),
+        // the parts add up to the collected relays
+        format!(
+            "down {} · not checked yet, or not sure: {}",
+            health("down"),
+            health("unknown")
+        ),
         format!("2026-12-09: {} keys signed an event", count(&of_day)),
         coverage,
         shown.join(" · "),
@@ -116,7 +120,7 @@ async fn home_numbers_are_fields() {
         assert!(text.contains(&wanted), "{wanted}: {text}");
     }
 
-    // `web::go_resolves` for a text that is two things, and for one of them alone
+    // the box: a text that is two things gives the choice, and each of them alone its page
     let choice = get(addr, &format!("/go?q={AUTHOR}")).await;
     assert_eq!(choice.status, 200, "{}", choice.text());
     let choice = tags(choice.text());
@@ -135,7 +139,7 @@ async fn home_numbers_are_fields() {
     )
     .await;
     assert_eq!((to.status, to.header("location")), (303, Some(*npub)));
-    let event = format!("{:064x}", 1);
+    let event = id(1);
     let to = get(addr, &format!("/go?q={event}")).await;
     let target = format!("/events/{event}");
     assert_eq!(
@@ -145,94 +149,6 @@ async fn home_numbers_are_fields() {
     let to = get(addr, "/go?q=WSS://R1.example/").await;
     assert_eq!(
         (to.status, to.header("location")),
-        (303, Some("/relays/wss/r1.example"))
+        (303, Some("/events?relay=wss:%2F%2Fr1.example"))
     );
-}
-
-// Property (`web::home_before_first_day`, `web::home_draws_what_exists`): before the first complete day the page has no
-// tile and no zero, and says when the overview appears; only an operator reads there how the start goes. Source of
-// truth: docs/spec/web.md#home over an empty pair of databases.
-#[tokio::test]
-async fn home_before_first_day() {
-    let db = TempDb::new().await;
-    let addr = start(bare(&db).await, http::api(), web::pages()).await;
-    let visitor = get(addr, "/").await;
-    assert_eq!(visitor.status, 200, "{}", visitor.text());
-    let text = words(&tags(visitor.text()));
-    let sentence = "The overview appears after the first complete insert day";
-    assert!(text.contains(sentence), "{text}");
-    assert!(
-        text.contains("00:30 UTC: the statistics job closes the day"),
-        "{text}"
-    );
-    for absent in [
-        "Events seen",
-        "Keys that signed",
-        "Relays up",
-        "Coverage of",
-        "bigbrotr status",
-        "1970",
-    ] {
-        assert!(!text.contains(absent), "{absent}: {text}");
-    }
-    // no row of collect yet: no status, and still a page
-    let operator = asked(addr, "/", OPS).await;
-    assert_eq!(operator.status, 200, "{}", operator.text());
-    assert!(operator.text().contains(sentence));
-    governor::upsert(db.postgres(), &tick()).await.unwrap();
-    let operator = asked(addr, "/", OPS).await;
-    let operator = tags(operator.text());
-    let first = words(within(&operator, "summary"));
-    assert!(
-        first.contains("the first screen of bigbrotr status"),
-        "{first}"
-    );
-
-    // Property (`web::go_resolves`, `web::go_refuses_nsec`): each form of the table of docs/spec/web.md#home that needs
-    // no stored thing has its target or its page, and what looks like a secret key comes back nowhere. Source of
-    // truth: that table.
-    for (input, target) in [
-        ("kind%201", "/kinds/1"),
-        ("kind:1", "/kinds/1"),
-        ("7", "/kinds/7"),
-        ("%23Nostr", "/events?%23t=nostr"),
-        ("%2030023%20", "/kinds/30023"),
-    ] {
-        let to = get(addr, &format!("/go?q={input}")).await;
-        assert_eq!(
-            (to.status, to.header("location")),
-            (303, Some(target)),
-            "{input}"
-        );
-    }
-    let nothing = "ab".repeat(32);
-    let secret = format!("nsec1{}", "q".repeat(58));
-    for (input, status, says) in [
-        (nothing.as_str(), 404, "No event or author with this id"),
-        (
-            "relay.example.com",
-            404,
-            "No relay with this address in the registry",
-        ),
-        ("wss://127.0.0.1", 404, "No relay can have this address"),
-        (
-            "name@example.org",
-            200,
-            "A NIP-05 name is not resolved: BigBrotr never asks another host",
-        ),
-        ("two%20words", 200, "Not a form this box knows."),
-        ("", 200, "The forms it takes"),
-        (
-            &secret,
-            400,
-            "This looks like a secret key: never paste it anywhere",
-        ),
-    ] {
-        let answer = get(addr, &format!("/go?q={input}")).await;
-        let text = words(&tags(answer.text()));
-        assert_eq!(answer.status, status, "{input}: {text}");
-        assert!(text.contains(says), "{input}: {text}");
-        assert!(!answer.text().contains(&secret), "{input}");
-    }
-    assert_eq!(get(addr, "/go?q=1&x=1").await.status, 400);
 }

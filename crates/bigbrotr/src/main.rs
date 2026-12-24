@@ -245,7 +245,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),
         Command::Relay(RelayCmd::Block(args)) => relay::block(&args, out),
         Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, out),
-        Command::Relay(RelayCmd::Discover(args)) => relay::discover(&args, out),
+        Command::Relay(RelayCmd::Discover(args)) => relay::discover(&args, global, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, global, out),
         Command::Token(cmd) => ended(token::command(&cmd, out), out),
@@ -922,6 +922,10 @@ mod tests {
                 detail: text(),
                 fix: text(),
             },
+            Error::RestoreFailed {
+                detail: text(),
+                fix: text(),
+            },
             Error::PruneRefused {
                 reason: text(),
                 fix: text(),
@@ -996,7 +1000,7 @@ mod tests {
             assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
             seen += 1;
         }
-        assert_eq!(seen, 33);
+        assert_eq!(seen, 34);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in

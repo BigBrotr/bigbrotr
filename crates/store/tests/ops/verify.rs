@@ -15,6 +15,7 @@ use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::ops::backup::Report;
 use bigbrotr_store::ops::backup::list;
 use bigbrotr_store::ops::backup::manifest::Manifest;
+use bigbrotr_store::ops::backup::proof::Trust;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{
@@ -48,7 +49,7 @@ async fn seed(db: &TempDb) {
 }
 
 /// The verify of a test: a guard of 1 byte, so the disk of the test engine always has room.
-fn v() -> Verify {
+pub(crate) fn v() -> Verify {
     Verify {
         disk_free_min: DiskFreeMin::Bytes(1),
         lock_wait: Duration::from_secs(5),
@@ -58,7 +59,7 @@ fn v() -> Verify {
     }
 }
 
-async fn done(
+pub(crate) async fn done(
     db: &TempDb,
     collect: &CollectLock,
     target: &Target,
@@ -287,7 +288,7 @@ async fn every_partition_gets_a_turn() {
     let bad = &doc.partitions[0];
     assert_eq!(bad.chain, 2);
     let detail = bad.detail.as_deref().unwrap();
-    assert!(detail.starts_with("checksum: "), "{bad:?}");
+    assert!(detail.starts_with("file: "), "{bad:?}");
 
     let (copied, doc) = step().await;
     assert_eq!(copied, (changed(), Vec::new()));
@@ -335,6 +336,35 @@ async fn a_passed_proof_is_not_made_again() {
                  WHERE tbl = 'events' AND partition = '202411'";
     assert_eq!(db.postgres().execute(ahead, &[]).await.unwrap(), 1);
     assert_eq!(proven(&step().await), [again]);
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#proofs): a `PROOF.json` that the target did not take, or lost, costs one run and no proof:
+// `backup list` knows nothing of the backup, and the next run writes beside its own proof every one that PostgreSQL has.
+// Source of truth: the file at the target, which the test deletes, and the parts of the manifest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proofs_come_back_to_the_target() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    seed(&db).await;
+    let id = run(db.store(), &target, plan(start())).await.unwrap().id;
+    let m = manifest(&target, &id).await;
+    let parts = u64::try_from(m.tables.len() + m.postgres.len()).unwrap();
+    let known = async || {
+        let list = list::page(&target, 10, None).await.unwrap();
+        (list.items[0].trust, list.items[0].proven)
+    };
+    let doc = done(&db, &collect, &target, Some(&id), Scope::All).await;
+    assert!(doc.ok && doc.unwritten.is_none(), "{doc:?}");
+    assert_eq!(known().await, (Trust::Proven, parts));
+
+    let file = format!("backups/{id}/PROOF.json");
+    target.delete(&file).await.unwrap();
+    assert_eq!(known().await, (Trust::NotProven, 0));
+    let doc = done(&db, &collect, &target, None, Scope::Next).await;
+    assert_eq!((doc.partitions.len(), doc.ok), (1, true), "{doc:?}");
+    assert_eq!(known().await, (Trust::Proven, parts));
     clean(&target).await;
 }
 
@@ -574,14 +604,14 @@ async fn verify_cleans_first() {
 }
 
 /// Replaces the file `path` at the target by `f` of its bytes.
-async fn damage(target: &Target, path: &str, f: impl FnOnce(&mut Vec<u8>)) {
+pub(crate) async fn damage(target: &Target, path: &str, f: impl FnOnce(&mut Vec<u8>)) {
     let mut bytes = target.get(path).await.unwrap().unwrap();
     f(&mut bytes);
     target.put(path, bytes).await.unwrap();
 }
 
 /// The first data file of a part in `piece`.
-async fn data_file(target: &Target, piece: &str) -> String {
+pub(crate) async fn data_file(target: &Target, piece: &str) -> String {
     files(target)
         .await
         .into_iter()
@@ -598,11 +628,12 @@ fn of<'a>(doc: &'a VerifyDoc, table: &str, partition: &str) -> &'a verify::Parti
         .unwrap()
 }
 
-// Property (hostile): each damage of a chain that a target can show fails the proof of its partition with the step
-// it fails at, and only that one: a truncated data file, a missing one and a changed byte of a text file beside it fail the RESTORE; an increment whose
-// base lost its `.backup` (BACKUP_NOT_FOUND), or has half of it, fails the RESTORE; a PostgreSQL file whose bytes differ from the
-// manifest fails its BLAKE3 and loads nothing. After each, the file is put back and the next proof passes. Source of
-// truth: the damage planted here with the target's own reads and writes.
+// Property (hostile; docs/spec/deploy.md#backup-verify, "The files first"): each damage of a chain that a target can show
+// fails the proof of its partition, and only that one, with the path of the file: a data file that is cut, gone or has
+// one changed byte, one changed byte in the list of columns, one digit of a checksum in `.backup`, and a `.backup` of a
+// base that is gone or cut. A PostgreSQL file whose bytes differ from the manifest fails its BLAKE3 and loads nothing.
+// After each, the file is put back and the next proof passes. Source of truth: the damage planted here with the target's
+// own reads and writes. The files whose damage can end the server: `deploy::backup::a_damaged_file_ends_no_server`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_fails_on_each_damage() {
     let db = TempDb::new().await;
@@ -628,24 +659,34 @@ async fn verify_fails_on_each_damage() {
             data.clone(),
             Some(Box::new(|b: &mut Vec<u8>| b.truncate(b.len() / 2))),
             "202410",
-            "restore: ",
+            "file: ",
         ),
-        ("events", data.clone(), None, "202410", "restore: "),
+        ("events", data.clone(), None, "202410", "file: "),
         (
             "events",
             format!("{base}/.backup"),
             None,
             "202412",
-            "restore: ",
+            "file: ",
         ),
         (
             "events",
             format!("{base}/.backup"),
             Some(Box::new(|b: &mut Vec<u8>| b.truncate(b.len() / 2))),
             "202412",
-            "restore: ",
+            "file: ",
         ),
-        // One changed byte of the text files beside the data: the first type of the list of columns, the first `{`.
+        // One changed byte: in the data, in the list of columns, in the list of the files of the piece.
+        (
+            "events",
+            data.clone(),
+            Some(Box::new(|b: &mut Vec<u8>| {
+                let at = b.len() / 2;
+                b[at] ^= 1;
+            })),
+            "202410",
+            "file: ",
+        ),
         (
             "events",
             data.replace("data.bin", "columns.txt"),
@@ -654,14 +695,37 @@ async fn verify_fails_on_each_damage() {
                 b[at + 1] ^= 1;
             })),
             "202410",
-            "restore: ",
+            "file: ",
         ),
+        // ClickHouse answers these two with errors that no list of codes names (a byte that is no UTF-8, `1^1` in the name
+        // of a part), and it gets neither.
         (
             "events",
             data.replace("data.bin", "serialization.json"),
-            Some(Box::new(|b: &mut Vec<u8>| b[0] ^= 1)),
+            Some(Box::new(|b: &mut Vec<u8>| b[0] ^= 0x80)),
             "202410",
-            "restore: ",
+            "file: ",
+        ),
+        (
+            "events",
+            format!("{}/.backup", oct.piece),
+            Some(Box::new(|b: &mut Vec<u8>| {
+                let at = b.windows(8).position(|w| w == b"/202410_").unwrap() + 8;
+                let next = b[at..].iter().position(|c| *c == b'_').unwrap();
+                b[at + next] ^= 1;
+            })),
+            "202410",
+            "file: ",
+        ),
+        (
+            "events",
+            format!("{}/.backup", oct.piece),
+            Some(Box::new(|b: &mut Vec<u8>| {
+                let at = b.windows(10).position(|w| w == b"<checksum>").unwrap();
+                b[at + 10] = if b[at + 10] == b'0' { b'1' } else { b'0' };
+            })),
+            "202410",
+            "file: ",
         ),
         (
             "pg:relay",
@@ -711,11 +775,9 @@ async fn verify_fails_on_each_damage() {
                 (bad[0].table.as_str(), bad[0].partition.as_str()),
                 (table, partition)
             );
-            assert!(
-                bad[0].detail.as_deref().unwrap().starts_with(step),
-                "{path}: {:?}",
-                bad[0]
-            );
+            // The step, then the file itself.
+            let detail = bad[0].detail.as_deref().unwrap();
+            assert!(detail.starts_with(&format!("{step}{path} ")), "{detail}");
             assert!(doc.postgres.iter().all(|p| p.ok), "{doc:?}");
         }
         target.put(&path, original).await.unwrap();
@@ -957,9 +1019,7 @@ async fn backup_waits_while_verify_runs() {
         let mut short = plan(t0 + 60);
         short.lock_wait = Duration::from_secs(1);
         let e = run(db.store(), &target, short).await.unwrap_err();
-        let listed = list::page(db.store(), &target, usize::MAX, None)
-            .await
-            .unwrap();
+        let listed = list::page(&target, usize::MAX, None).await.unwrap();
         release.send(()).unwrap();
         (e, listed)
     };
@@ -1009,8 +1069,10 @@ async fn role_user_cannot_verify() {
 // Property (#1530, docs/spec/cli.md#doctor): with a backup target, `doctor` has a `backup` section: the kind of the
 // target and never its URL, `last_ok_ms` of the newest manifest, and the cycle of `backup verify`; a failed proof of a
 // piece that the newest backup names is a problem `backup.verify` whose fix is `backup run`, exit 3; once the next
-// backup starts a new base for it the problem is gone and `last_failure_ms` stays. A target that cannot be read is a
-// problem `backup`, and the rest of the document still comes. Each document validates against the committed schema.
+// backup starts a new base for it the problem is gone and `last_failure_ms` stays. A file of the newest backup that is
+// not at the target is a problem `backup.files`, a target that this installation may not write to a warning
+// `backup.installation`. A target that cannot be read is a problem `backup`, and the rest of the document still comes.
+// Each document validates against the committed schema.
 // The failed proof is that of one byte changed in a data file of a piece, which passes RESTORE and count() and fails at
 // its checksum: `result = 'fail'` with `chain_bad`, and `backup verify <id> --all` exits 3 while every other partition
 // passes. The next `backup run` writes a new base for that partition and clears the mark; the next step proves the new
@@ -1054,9 +1116,12 @@ async fn doctor_reports_the_cycle() {
                 super::schema_errors(schema, schema, &value, "doctor"),
                 Vec::<String>::new()
             );
+            // A test names its target after its database. The path of a file in a piece has that name too, as the folder
+            // of the tables.
+            let shown = super::json(&report).replace(&format!("/data/{}/", db.name()), "/data/");
             assert!(
-                !super::json(&report).contains(db.name()),
-                "the URL of the target is never shown"
+                !shown.contains(db.name()),
+                "the URL of the target is never shown: {shown}"
             );
             (report.exit_code(), doc)
         }
@@ -1089,9 +1154,12 @@ async fn doctor_reports_the_cycle() {
     let before = files(&target).await.len();
     let all = done(&db, &collect, &target, Some(&first.id), Scope::All).await;
     let p = of(&all, "events", "202412");
-    t.ok(!p.ok && p.restored == Some(bad.rows), format!("{p:?}"));
+    t.ok(!p.ok && p.restored.is_none(), format!("{p:?}"));
     let detail = p.detail.as_deref().unwrap_or_default();
-    t.ok(detail.starts_with("checksum: "), format!("{p:?}"));
+    t.ok(
+        detail.starts_with(&format!("file: {file} ")),
+        format!("{p:?}"),
+    );
     t.eq(all.partitions.iter().filter(|p| !p.ok).count(), 1);
     t.ok(!all.ok, "the proof of the backup passed");
     t.eq(OpsReport::Backup(Report::Verify(all)).exit_code(), 3);
@@ -1100,7 +1168,10 @@ async fn doctor_reports_the_cycle() {
         Some(("fail".to_owned(), bad.piece.clone(), true)),
     );
     let after = files(&target).await.len();
-    t.ok(after == before, "a file is deleted at the target");
+    t.ok(
+        after == before + 1,
+        "more than PROOF.json changed at the target",
+    );
 
     t.case("doctor after the failed proof");
     let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
@@ -1115,7 +1186,7 @@ async fn doctor_reports_the_cycle() {
         .find(|f| f.key == "backup.verify")
         .unwrap();
     assert_eq!(f.severity, Severity::Problem);
-    assert!(f.detail.contains("events/202412 (checksum: "), "{f:?}");
+    assert!(f.detail.contains("events/202412 (file: "), "{f:?}");
     assert!(f.fix[0].starts_with("bigbrotr backup run"), "{f:?}");
 
     t.case("the next backup");
@@ -1138,6 +1209,46 @@ async fn doctor_reports_the_cycle() {
         "{doc:?}"
     );
     assert!(doc.backup.unwrap().verify.last_failure_ms.is_some());
+
+    t.case("doctor with a file of the newest backup gone");
+    let kept = target.get(&file).await.unwrap().unwrap();
+    let of_new = data_file(&target, &new.piece).await;
+    let good = target.get(&of_new).await.unwrap().unwrap();
+    target.delete(&of_new).await.unwrap();
+    let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
+    assert_eq!(code, 3, "{doc:?}");
+    let f = doc.findings.iter().find(|f| f.key == "backup.files");
+    let f = f.unwrap();
+    assert!(f.detail.contains(&new.piece), "{f:?}");
+    assert!(f.detail.contains("lacks 1 of its "), "{f:?}");
+    assert!(f.fix[0].starts_with("bigbrotr backup run"), "{f:?}");
+    target.put(&of_new, good).await.unwrap();
+    // The piece of the first backup is damaged too, and the newest one does not name it.
+    target.delete(&file).await.unwrap();
+    assert_eq!(
+        doctor(Some(Ok(super::backup::target(&db).await))).await.0,
+        0
+    );
+    target.put(&file, kept).await.unwrap();
+
+    t.case("doctor on a target that lost its installation");
+    let own = target.get("INSTALLATION.json").await.unwrap().unwrap();
+    target
+        .put("INSTALLATION.json", b"{}".to_vec())
+        .await
+        .unwrap();
+    let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
+    assert_eq!(code, 0, "{doc:?}");
+    let f = doc
+        .findings
+        .iter()
+        .find(|f| f.key == "backup.installation")
+        .unwrap();
+    assert_eq!(f.severity, Severity::Warning);
+    assert!(f.detail.contains("INSTALLATION.json is gone"), "{f:?}");
+    assert!(f.fix[0].contains("--take-over"), "{f:?}");
+    assert_eq!(doc.backup.unwrap().last_ok_ms, None);
+    target.put("INSTALLATION.json", own).await.unwrap();
 
     t.case("the next proof");
     let doc = done(&db, &collect, &target, None, Scope::Next).await;

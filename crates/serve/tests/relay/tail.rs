@@ -1,0 +1,268 @@
+//! What a subscription gets after its `EOSE` (docs/spec/api.md#archive-relay, the live tail).
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bigbrotr_serve::tokens;
+use bigbrotr_store::testkit::TempDb;
+use serde_json::{Value, json};
+use tokio::net::TcpSocket;
+
+use super::{Client, common, start};
+use crate::record::fixture::{Ev, insert_events, tag};
+use crate::record::{
+    A1, ALL, INS, T0, acknowledge, acknowledge_of, arrive, database, rebuild, run,
+};
+
+/// A number for an epoch of now: a tail starts at the last one.
+pub(crate) fn epoch(after_ms: u64) -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    u64::try_from(now.as_millis()).unwrap() + after_ms
+}
+
+fn event(n: u8, kind: u16, created_at: u64, level: &'static str) -> Ev {
+    Ev {
+        id: format!("{n:02x}").repeat(32),
+        pubkey: A1,
+        kind,
+        created_at,
+        level,
+        tags: vec![tag(&["t", "nostr"])],
+    }
+}
+
+/// Writes `events` of live under the epoch number `epoch`, which stays open: a writer takes its number first.
+async fn write(db: &TempDb, epoch: u64, events: &[Ev]) {
+    write_of(db, "live", epoch, events).await;
+}
+
+async fn write_of(db: &TempDb, writer: &str, epoch: u64, events: &[Ev]) {
+    let open = format!("INSERT INTO open_epoch VALUES ({epoch}, '{writer}')");
+    db.postgres().batch_execute(&open).await.unwrap();
+    run(db, &insert_events(events)).await;
+    let ids: Vec<String> = events
+        .iter()
+        .map(|e| format!("unhex('{}')", e.id))
+        .collect();
+    let rows = format!(
+        "INSERT INTO by_arrival SELECT {epoch}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) \
+         FROM events WHERE id IN ({})",
+        ids.join(", ")
+    );
+    run(db, &rows).await;
+}
+
+/// The ids of the next `n` events of `sub`.
+async fn next_of(client: &mut Client, sub: &str, n: usize) -> Vec<String> {
+    let mut ids = Vec::new();
+    for _ in 0..n {
+        let message = client.next().await;
+        assert_eq!(
+            (&message[0], &message[1]),
+            (&json!("EVENT"), &json!(sub)),
+            "{message}"
+        );
+        ids.push(message[2]["id"].as_str().unwrap().to_owned());
+    }
+    ids
+}
+
+// Property (`relay::live_tail_by_arrival`): after its `EOSE` a subscription gets each event of a later epoch that its
+// filter holds, once, also one that is a year old and whatever its `limit`; one that history gave does not come again
+// when its epoch is acknowledged; an epoch that an import or history holds open delays nothing, and its events are not
+// sent; the words of a search count for the kinds of the text index; an event without its content and one of another filter are
+// not sent; a closed subscription gets nothing. Source of truth: docs/spec/api.md#archive-relay, and the order in which
+// this test acknowledges the epochs.
+#[tokio::test(flavor = "multi_thread")]
+async fn live_tail_by_arrival() {
+    let db = database().await;
+    let base = epoch(0);
+    let of = |n: u8| event(n, 1, T0 + u64::from(n), "full");
+    write(&db, base, &[of(1)]).await;
+    acknowledge(&db, &[base]).await;
+    // in the store, and not acknowledged
+    write(&db, base + 10, &[of(2)]).await;
+    rebuild(&db, &ALL).await;
+
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    client
+        .ask("REQ", &[json!({ "kinds": [1], "limit": 5 })])
+        .await;
+    let (got, end) = client.events("s").await;
+    assert_eq!((got, &end[0]), (vec![of(2).id, of(1).id], &json!("EOSE")));
+    client.send(&json!(["REQ", "gone", {}])).await;
+    let (_, end) = client.events("gone").await;
+    assert_eq!(end[1], "gone");
+    client.send(&json!(["CLOSE", "gone"])).await;
+
+    let old = event(3, 1, T0 - 365 * 86_400, "full");
+    let others = [event(4, 1, T0, "lean"), event(5, 7, T0, "full")];
+    write(
+        &db,
+        base + 20,
+        &[std::slice::from_ref(&old), others.as_slice()].concat(),
+    )
+    .await;
+    write_of(&db, "import:7", base + 30, &[of(6)]).await;
+    write_of(&db, "bulk", base + 35, &[of(12)]).await;
+    write(&db, base + 40, &[of(7)]).await;
+    acknowledge(&db, &[base + 10, base + 20, base + 40]).await;
+    // the epochs of the import and of history are still open below the last one
+    assert_eq!(next_of(&mut client, "s", 2).await, [old.id, of(7).id]);
+    acknowledge_of(&db, "import:7", &[base + 30]).await;
+    acknowledge_of(&db, "bulk", &[base + 35]).await;
+    write(&db, base + 45, &[of(11)]).await;
+    acknowledge(&db, &[base + 45]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [of(11).id]);
+
+    let two = [
+        json!({ "kinds": [7], "limit": 0 }),
+        json!({ "#t": ["nostr"], "limit": 0 }),
+    ];
+    client.ask("REQ", &two).await;
+    assert_eq!(client.next().await, json!(["EOSE", "s"]));
+    write(&db, base + 50, &[event(8, 7, T0, "full")]).await;
+    acknowledge(&db, &[base + 50]).await;
+    assert_eq!(
+        next_of(&mut client, "s", 1).await,
+        [event(8, 7, T0, "full").id]
+    );
+    // of the kinds that the text index holds
+    let index = json!({ "state": "ready", "progress": 100, "kinds": [[1, 1]], "stop": null });
+    let says = format!(
+        "INSERT INTO role_status (role, at, state, since, fields) \
+         VALUES ('maintain', now(), 'running', now(), '{}')",
+        json!({ "text_index": index })
+    );
+    db.postgres().batch_execute(&says).await.unwrap();
+    client
+        .ask("REQ", &[json!({ "search": "text", "limit": 0 })])
+        .await;
+    assert_eq!(client.next().await, json!(["EOSE", "s"]));
+    let both = [event(9, 7, T0, "full"), event(10, 1, T0, "full")];
+    write(&db, base + 60, &both).await;
+    acknowledge(&db, &[base + 60]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [both[1].id.clone()]);
+    rebuild(&db, &ALL).await;
+    client.send(&json!(["COUNT", "c", { "kinds": [7] }])).await;
+    assert_eq!(client.next().await, json!(["COUNT", "c", { "count": 3 }]));
+}
+
+// Property (`relay::slow_consumer`): the subscriptions of a client that stops reading end with the reason once more than
+// 1 MiB waits for it, its connection lives and opens a new one, and another client gets every event of the same tail.
+// Source of truth: docs/spec/api.md#archive-relay ("A slow client") and the 100 events of 100 kB of this test.
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_consumer() {
+    const EVENTS: usize = 100;
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge(&db, &[base]).await;
+    // the bodies are there before the clients: the tail finds them at their arrival
+    let large = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
+         repeat('x', 100000), 100000, 'full', {INS} FROM numbers({EVENTS})"
+    );
+    run(&db, &large).await;
+    let addr = start(common::app(&db).await).await;
+    // what the system holds for a client that does not read is no part of the limit
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(8 * 1024).unwrap();
+    let mut slow = Client::over(socket.connect(addr).await.unwrap(), addr, &[])
+        .await
+        .unwrap();
+    let mut other = Client::open(addr).await;
+    for client in [&mut slow, &mut other] {
+        client.ask("REQ", &[json!({ "limit": 0 })]).await;
+        assert_eq!(client.next().await, json!(["EOSE", "s"]));
+    }
+    arrive(&db, &(base + 10).to_string(), "1").await;
+    for _ in 0..EVENTS {
+        next_of(&mut other, "s", 1).await;
+        // it reads nothing, and is there: a client that sends nothing either is closed as silent
+        slow.send(&json!(["CLOSE", "none"])).await;
+    }
+
+    let (got, end) = slow.events("s").await;
+    assert!(got.len() < EVENTS, "{}", got.len());
+    assert_eq!(end, json!(["CLOSED", "s", "error: slow consumer"]));
+    let (_, end) = slow.req(&[json!({ "limit": 1 })]).await;
+    assert_eq!(end[0], "EOSE");
+}
+
+// Property: a client that reads is not slow, however many of its subscriptions one event is for: each of them gets each
+// event, also when these are together more than 1 MiB. Source of truth: docs/spec/api.md#archive-relay ("A slow client")
+// and the 2 events of 100 kB for 12 subscriptions of this test.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_subscriptions_are_no_slow_client() {
+    const SUBS: usize = 12;
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge(&db, &[base]).await;
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    for n in 0..SUBS {
+        let sub = format!("s{n}");
+        client.send(&json!(["REQ", sub, { "limit": 0 }])).await;
+        assert_eq!(client.next().await, json!(["EOSE", sub]));
+    }
+    let large = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
+         repeat('x', 100000), 100000, 'full', {INS} FROM numbers(2)"
+    );
+    run(&db, &large).await;
+    arrive(&db, &(base + 10).to_string(), "1").await;
+    for _ in 0..2 * SUBS {
+        let message = client.next().await;
+        assert_eq!(message[0], "EVENT", "{message}");
+    }
+}
+
+// Property: a refused `REQ` ends the open subscription whose id it takes, for the client has got the `CLOSED` of that
+// id: no event comes under it any more. Source of truth: NIP-01 (a `REQ` with a known id replaces the subscription,
+// `CLOSED`: it has ended).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_req_ends_the_open_one() {
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge(&db, &[base]).await;
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    for sub in ["s", "other"] {
+        client.send(&json!(["REQ", sub, { "limit": 0 }])).await;
+        assert_eq!(client.next().await, json!(["EOSE", sub]));
+    }
+    client.ask("REQ", &[json!({ "kinds": [] })]).await;
+    assert_eq!(client.next().await[0], "CLOSED");
+    let one = event(1, 1, T0, "full");
+    write(&db, base + 10, std::slice::from_ref(&one)).await;
+    acknowledge(&db, &[base + 10]).await;
+    assert_eq!(next_of(&mut client, "other", 1).await, [one.id]);
+}
+
+// Property: a subscription of a token that is gone from the file ends with the next events. Source of truth:
+// docs/spec/api.md#access (the file is read again on `SIGHUP`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_that_ends() {
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge(&db, &[base]).await;
+    let app = super::auth::private(&db, None).await;
+    let addr = start(Arc::clone(&app)).await;
+    let bearer = [("authorization", "Bearer bbt_b0b")];
+    let mut client = Client::with(addr, &bearer).await.unwrap();
+    client.ask("REQ", &[json!({ "limit": 0 })]).await;
+    assert_eq!(client.next().await[0], "EOSE");
+    let left = "alice bbt_a11ce unlimited read\n";
+    app.access.replace(tokens::parse(left).unwrap());
+    write(&db, base + 10, &[event(1, 1, T0, "full")]).await;
+    acknowledge(&db, &[base + 10]).await;
+    let end: Value = client.next().await;
+    assert_eq!((&end[0], &end[1]), (&json!("CLOSED"), &json!("s")));
+    assert!(
+        end[2].as_str().unwrap().starts_with("auth-required: "),
+        "{end}"
+    );
+}

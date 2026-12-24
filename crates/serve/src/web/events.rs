@@ -1,29 +1,36 @@
 //! The list of the events of a filter (docs/spec/web.md#events): `/events?kinds=1`. Its parameters are those of
 //! `/v1/events`, so the address of the page is the filter.
 
+use std::sync::Arc;
+
 use askama::Template;
-use axum::extract::RawQuery;
-use axum::http::StatusCode;
+use axum::body::Bytes;
+use axum::extract::{RawQuery, State};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
-use bigbrotr_core::doc::{CountBasis, CountDoc, EventItem, EventsDoc, Marks, thousands};
+use bigbrotr_core::doc::{
+    EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface, thousands,
+};
 use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_core::time::{created, created_day};
 use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, shell_word};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
-use bigbrotr_query::{EventSort, Filter, ReadError};
+use bigbrotr_query::resolve::is_secret;
+use bigbrotr_query::{Budget, EventSort, Filter, Newest, ReadError};
 
 use super::address::Address;
 use super::blocks::{Add, Notice, Source, Title, Tone};
 use super::event::{cut, level};
 use super::fmt::{self, To, Whole};
-use super::head::{Share, Visit};
+use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::person::Person;
-use super::state;
-use crate::http::Problem;
+use super::state::{self, Lens};
 use crate::http::api::now_ms;
 use crate::http::params::{self, Asked};
+use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/events";
 const JSON: &str = "/v1/events";
@@ -40,39 +47,211 @@ const SNIPPET: usize = 200;
 /// The range of `created_at` that a filter over the budget is offered.
 const NARROW_S: u64 = 30 * 86_400;
 
-pub(super) async fn events(visit: Visit, RawQuery(query): RawQuery) -> Result<Response, Problem> {
-    let given = params::pairs(query.as_deref().unwrap_or_default())?;
-    let address = Address::of(&given);
-    if address.0 != given {
-        return Ok(Redirect::to(&address.to(PATH, &[], &[])).into_response());
+/// Of a filter, no more events than this are counted for its page: "more than 10,000".
+const COUNTED: u64 = 10_000;
+/// The budget of a count for a page: the rows stand there already, and a reader does not wait long for their number.
+const COUNT_ROWS: u64 = 10_000_000;
+/// The part of the time of a request that a count takes at most.
+const COUNT_SHARE: u32 = 10;
+
+/// `POST /events`: the form. It changes nothing, so a form of another site only opens a list, as a link does.
+pub(super) async fn ask(visit: Visit, body: Bytes) -> Result<Response, Problem> {
+    // bytes that are no text ask nothing
+    let given = params::pairs(std::str::from_utf8(&body).unwrap_or_default())?;
+    if let Some(page) = secret(&visit, &given) {
+        return Ok(page);
     }
-    let asked = Asked::of_parameters(given, now_ms())?;
-    let filter = &asked.filter;
-    let (q, budget) = (visit.query(), visit.budget());
-    let form = Form::new(&address, filter);
-    let base = visit.page("Events");
-    // One after the other: a request has one slot of its ClickHouse user.
-    let list = match q.events(filter, asked.cursor.as_ref(), budget).await {
-        Ok(list) => list,
-        Err(e @ ReadError::QueryTooBroad { .. }) => {
-            let page = refused(base, &address, filter, form, &e);
-            return Ok(super::answer(StatusCode::UNPROCESSABLE_ENTITY, page));
+    let to = Address::of(&given).to(PATH, &[], &[]);
+    Ok(Redirect::to(&to).into_response())
+}
+
+/// The answer to a filter with a secret key in it: the form without that value. No other address and no log has it.
+fn secret(visit: &Visit, given: &[(String, String)]) -> Option<Response> {
+    let is_secret = |(name, value): &&(String, String)| {
+        name != "cursor" && (is_secret(value) || is_secret(name))
+    };
+    let errors: Vec<ProblemField> = given
+        .iter()
+        .filter(is_secret)
+        .map(|(name, _)| {
+            let field = if self::is_secret(name) { "" } else { name };
+            ProblemField::new(
+                field,
+                "this looks like a secret key: never paste it anywhere".to_owned(),
+            )
+        })
+        .collect();
+    if errors.is_empty() {
+        return None;
+    }
+    let left = given.iter().filter(|pair| !is_secret(pair)).cloned();
+    let address = Address(left.collect());
+    Some(super::answer(
+        StatusCode::BAD_REQUEST,
+        wrong(visit.page("Events"), &address, &errors),
+    ))
+}
+
+pub(super) async fn events(
+    visit: Visit,
+    State(app): State<Arc<App>>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, Problem> {
+    let given = params::pairs(query.as_deref().unwrap_or_default())?;
+    if let Some(page) = secret(&visit, &given) {
+        return Ok(page);
+    }
+    let own = Address::of(&given);
+    if own.0 != given {
+        return Ok(Redirect::to(&own.to(PATH, &[], &[])).into_response());
+    }
+    let now_ms = now_ms();
+    let asked = match Asked::of_parameters(given, now_ms) {
+        Err(ReadError::InvalidFilter { errors }) => {
+            let page = wrong(visit.page("Events"), &own, &errors);
+            return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
+        asked => asked?,
+    };
+    let (q, budget) = (visit.query(), visit.budget());
+    let is_first = asked.cursor.is_none();
+    let newest = Newest::ToNow(now_ms);
+    let end = newest.end(&asked.filter).filter(|_| is_first);
+    let few = Budget {
+        max_rows_to_read: COUNT_ROWS.min(budget.max_rows_to_read),
+        max_time: budget.max_time / COUNT_SHARE,
+    };
+    let later = async {
+        let end = end?;
+        let count = q.count_to(&asked.filter.after(end), COUNTED + 1, few).await;
+        Some((end, count))
+    };
+    let rows = q.events(&asked.filter, newest, asked.cursor.as_ref(), budget);
+    let (list, later) = visit.both(rows, later).await;
+    let search = q.search_state().await?;
+    let form = Form::new(&own, &asked.filter, search);
+    let list = match list {
+        Ok(list) => list,
+        Err(
+            e @ (ReadError::QueryTooBroad { .. }
+            | ReadError::SearchUnavailable(_)
+            | ReadError::SearchBuilding { .. }),
+        ) => return Ok(refusal(visit.page("Events"), &own, &asked.filter, form, &e)),
         Err(e) => return Err(e.into()),
     };
-    let count = if address.has("arrived_since") || address.has("arrived_until") {
-        // a window of arrivals has no count
-        Count::Not
+    // what the counts and the recipes of this page read
+    let filter = Filter {
+        until: list.until,
+        ..asked.filter
+    };
+    let later = match later {
+        Some((end, count)) => Later::of(end, count, &own)?,
+        None => None,
+    };
+    let shown = list.items.as_ref().map_or(0, Vec::len).whole();
+    let total = if !is_first || shown == 0 || filter.sort == EventSort::ArrivedMs {
+        // a cursor does not say how many stand before it, and a window of arrivals has no count
+        None
+    } else if list.page.next.is_none() {
+        Some(Total::Is(shown))
+    } else if let Some(most) = list.matching_at_most {
+        Some(Total::AtMost(most))
     } else {
-        match q.count(filter, None, budget).await {
-            Ok(count) => Count::Of(Box::new(count)),
-            // the list stands without its number
-            Err(ReadError::QueryTooBroad { .. }) => Count::TooBroad,
-            Err(e) => return Err(e.into()),
+        match collected(&app, &own).await {
+            Some(events) => Some(Total::Collected(events)),
+            None => Some(match q.count_to(&filter, COUNTED + 1, few).await {
+                Ok(Some(n)) if n <= COUNTED => Total::Is(n.max(shown)),
+                Ok(_) => Total::MoreThan(COUNTED),
+                Err(ReadError::QueryTooBroad { .. }) => Total::MoreThan(shown),
+                Err(e) => return Err(e.into()),
+            }),
         }
     };
-    let page = EventsPage::new(base, &address, filter, form, &list, count);
+    let asked = Shown {
+        own: &own,
+        filter: &filter,
+        is_first,
+        total,
+        later,
+    };
+    let page = EventsPage::new(visit.page("Events"), &asked, form, &list);
     Ok(Html::of(&page).into_response())
+}
+
+/// Whether the reader asked for some of the events: how many stand on a page is no filter.
+fn is_filtered(own: &Address) -> bool {
+    let of_page = |name: &str| ["limit", "cursor"].contains(&name);
+    own.0.iter().any(|(name, _)| !of_page(name))
+}
+
+/// The events that collect has written, for the list with no filter: the status holds their number, so that nobody
+/// counts the archive for a page.
+async fn collected(app: &App, own: &Address) -> Option<u64> {
+    if is_filtered(own) {
+        return None;
+    }
+    let status = app.installation.status().await.ok()?;
+    status.seen.map(|seen| seen.events)
+}
+
+/// The number of the events of the filter, beside the rows of its first page.
+enum Total {
+    Is(u64),
+    MoreThan(u64),
+    /// Of a search: the matches that the index gives.
+    AtMost(u64),
+    /// What collect has written since its first start.
+    Collected(u64),
+}
+
+/// The events of the filter that are dated after the end of the list.
+struct Later {
+    /// `None`: not counted in the time of a page.
+    count: Option<u64>,
+    end: Html,
+    href: String,
+}
+
+impl Later {
+    fn of(
+        end: u64,
+        count: Result<Option<u64>, ReadError>,
+        own: &Address,
+    ) -> Result<Option<Later>, ReadError> {
+        let count = match count {
+            Ok(None | Some(0)) => return Ok(None),
+            Ok(count) => count,
+            Err(ReadError::QueryTooBroad { .. }) => None,
+            // the read of the rows says why there is no search
+            Err(ReadError::SearchUnavailable(_) | ReadError::SearchBuilding { .. }) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        let since = end.saturating_add(1).to_string();
+        let until = u64::MAX.to_string();
+        Ok(Some(Later {
+            count,
+            end: fmt::created_at(end),
+            href: own.to(PATH, &[], &[("since", &since), ("until", &until)]),
+        }))
+    }
+
+    fn words(&self) -> String {
+        match self.count {
+            None => "Events can be".to_owned(),
+            Some(1) => "1 event is".to_owned(),
+            Some(n) if n > COUNTED => format!("More than {} events are", thousands(COUNTED)),
+            Some(n) => format!("{} events are", thousands(n)),
+        }
+    }
+
+    fn link(&self) -> &'static str {
+        match self.count {
+            Some(1) => "show it",
+            _ => "show them",
+        }
+    }
 }
 
 /// One field of the form.
@@ -83,6 +262,8 @@ struct Field {
     value: String,
     hint: &'static str,
     is_wide: bool,
+    /// What the reader has to know before he fills it.
+    note: Option<Html>,
 }
 
 /// The filter as one line, and as the form that asks it again. A new list starts at its first page, so the cursor is no
@@ -95,7 +276,13 @@ struct Form {
 }
 
 /// The fields that every form has, each with its label, an example and whether it takes two columns.
-const FIELDS: [(&str, &str, &str, bool); 9] = [
+const FIELDS: [(&str, &str, &str, bool); 10] = [
+    (
+        "search",
+        "With the words",
+        "bitcoin, or \"an exact phrase\"",
+        true,
+    ),
     ("ids", "By id", "hex, note1, nevent1", false),
     (
         "coordinates",
@@ -116,7 +303,6 @@ const FIELDS: [(&str, &str, &str, bool); 9] = [
 fn label(name: &str) -> &'static str {
     match name {
         "month" => "Created in month",
-        "search" => "With the words",
         "arrived_since" => "Arrived from",
         "arrived_until" => "Arrived until",
         _ => "With tag value",
@@ -124,7 +310,15 @@ fn label(name: &str) -> &'static str {
 }
 
 impl Form {
-    fn new(address: &Address, filter: &Filter) -> Form {
+    fn new(address: &Address, filter: &Filter, search: SearchSurface) -> Form {
+        Form {
+            line: line(address, filter),
+            ..Form::written(address, Some(search))
+        }
+    }
+
+    /// The form with what `address` holds, read or not. `search`: what a search finds now; `None`: not asked.
+    fn written(address: &Address, search: Option<SearchSurface>) -> Form {
         let mut fields: Vec<Field> = Vec::new();
         let mut add = |name: &str, label, hint, is_wide| {
             // A coordinate and a value of a tag can hold a comma, so each has an input of its own.
@@ -144,6 +338,7 @@ impl Form {
                     value,
                     hint,
                     is_wide,
+                    note: search.filter(|_| name == "search").and_then(note),
                 });
             }
         };
@@ -152,21 +347,46 @@ impl Form {
         }
         let mut others: Vec<&str> = Vec::new();
         for (name, _) in &address.0 {
-            let is_known = FIELDS.iter().any(|(field, ..)| field == name)
+            let is_there = FIELDS.iter().any(|(field, ..)| field == name)
                 || matches!(name.as_str(), "sort" | "cursor");
-            if !is_known && !others.contains(&name.as_str()) {
+            if !is_there && is_field(name) && !others.contains(&name.as_str()) {
                 others.push(name);
             }
         }
         for name in others {
             add(name, label(name), "", false);
         }
+        let is_by_arrival = address.values("sort").any(|sort| sort == "arrived_ms");
         Form {
-            line: line(address, filter),
+            line: Vec::new(),
             fields,
-            is_by_arrival: filter.sort == EventSort::ArrivedMs,
+            is_by_arrival,
             is_open: false,
         }
+    }
+}
+
+/// Whether a filter has the field `name`.
+fn is_field(name: &str) -> bool {
+    let is_tag = name
+        .strip_prefix('#')
+        .is_some_and(|letter| matches!(letter.as_bytes(), [b] if b.is_ascii_alphabetic()));
+    is_tag
+        || FIELDS.iter().any(|(field, ..)| *field == name)
+        || matches!(
+            name,
+            "month" | "arrived_since" | "arrived_until" | "sort" | "cursor"
+        )
+}
+
+/// The state of the index beside the field of the words, when a search finds nothing now.
+fn note(search: SearchSurface) -> Option<Html> {
+    match search {
+        SearchSurface::Ready => None,
+        SearchSurface::Building => Some(state::unknown(
+            "text index building: a search answers when it is complete",
+        )),
+        SearchSurface::Disabled => Some(state::lens(Lens::Off, "search off on this installation")),
     }
 }
 
@@ -174,7 +394,7 @@ impl Form {
 fn line(address: &Address, filter: &Filter) -> Vec<Html> {
     #[derive(Template)]
     #[template(
-        source = r#"<span{% if is_short %} class="nowrap"{% endif %}><code>{{ name }}</code> <span class="d">{{ values }}</span></span>"#,
+        source = r#"<span{% if is_short %} class="nowrap"{% endif %}>{{ name }} <span class="d">{{ values }}</span></span>"#,
         ext = "html"
     )]
     struct Part<'a> {
@@ -228,13 +448,13 @@ fn line(address: &Address, filter: &Filter) -> Vec<Html> {
     );
     list("kinds", filter.kinds.iter().map(u16::to_string).collect());
     for (letter, values) in &filter.tags {
-        list(&format!("#{letter}"), values.clone());
+        list(&format!("tag {letter}"), values.clone());
     }
     list(
-        "relay",
+        "seen on relay",
         filter.relay.iter().map(|url| url.shown()).collect(),
     );
-    list("search", filter.search.iter().cloned().collect());
+    list("with the words", filter.search.iter().cloned().collect());
     let bounds = [
         ("since", "created from", filter.since.map(fmt::created_at)),
         ("until", "created until", filter.until.map(fmt::created_at)),
@@ -261,15 +481,15 @@ fn line(address: &Address, filter: &Filter) -> Vec<Html> {
             })
         }));
     }
-    for name in ["limit", "sort"] {
-        let written = address.values(name).map(fmt::visible);
-        parts.extend(written.map(|values| {
-            Html::of(&Part {
-                name,
-                is_short: true,
-                values,
-            })
+    if address.has("limit") {
+        parts.push(Html::of(&Part {
+            name: "rows per page",
+            is_short: true,
+            values: filter.limit.to_string(),
         }));
+    }
+    if filter.sort == EventSort::ArrivedMs {
+        parts.push(Html::text("in the order of arrival"));
     }
     parts
 }
@@ -290,13 +510,6 @@ fn short(value: &str) -> String {
     }
 }
 
-/// The count of the filter beside its list.
-enum Count {
-    Of(Box<CountDoc>),
-    TooBroad,
-    Not,
-}
-
 /// One event of the list.
 struct Row {
     id: String,
@@ -305,27 +518,29 @@ struct Row {
     arrived: Option<String>,
     kind: u16,
     kind_name: &'static str,
+    /// The page of the kind, where the pages have one.
+    kind_path: Option<String>,
     author: Option<Person>,
-    content: Shown,
+    content: Content,
     level: &'static str,
     marks: Vec<&'static str>,
 }
 
 /// The content in its row.
-enum Shown {
+enum Content {
     Text(String),
     /// No text: why.
     Not(&'static str),
 }
 
-fn shown(item: &EventItem) -> Shown {
+fn content(item: &EventItem) -> Content {
     let is_encrypted = Kind(item.event.kind).is_encrypted();
     match &item.event.content {
-        _ if is_encrypted => Shown::Not("encrypted"),
+        _ if is_encrypted => Content::Not("encrypted"),
         None if item.marks.deletion_requested == Some(true) => {
-            Shown::Not("content not kept: the author asked to delete this event")
+            Content::Not("content not kept: the author asked to delete this event")
         }
-        None => Shown::Not("content not kept"),
+        None => Content::Not("content not kept"),
         Some(text) => {
             let head = cut(text, READ).unwrap_or(text);
             let lines = head.lines().map(|line| {
@@ -335,9 +550,9 @@ fn shown(item: &EventItem) -> Shown {
             let text: Vec<String> = lines.filter(|line| !line.is_empty()).collect();
             let text = text.join(" · ");
             match cut(&text, SNIPPET) {
-                _ if text.is_empty() => Shown::Not("empty"),
-                Some(head) => Shown::Text(format!("{}…", fmt::visible(head))),
-                None => Shown::Text(fmt::visible(&text)),
+                _ if text.is_empty() => Content::Not("empty"),
+                Some(head) => Content::Text(format!("{}…", fmt::visible(head))),
+                None => Content::Text(fmt::visible(&text)),
             }
         }
     }
@@ -363,33 +578,54 @@ struct Table {
     is_by_arrival: bool,
     has_kind: bool,
     has_author: bool,
+    /// The rows have more than one level.
+    has_level: bool,
+}
+
+impl Table {
+    fn new(context: &Context, items: &[EventItem]) -> Table {
+        let mut levels = items.iter().map(|item| item.level);
+        let first = levels.next();
+        Table {
+            rows: items.iter().map(|item| row(context, item)).collect(),
+            is_by_arrival: false,
+            has_kind: true,
+            has_author: false,
+            has_level: levels.any(|level| Some(level) != first),
+        }
+    }
 }
 
 /// The table of the events of one author.
-pub(super) fn latest(items: &[EventItem]) -> Html {
-    Html::of(&Table {
-        rows: items.iter().map(row).collect(),
-        is_by_arrival: false,
-        has_kind: true,
-        has_author: false,
-    })
+pub(super) fn latest(context: &Context, items: &[EventItem]) -> Html {
+    Html::of(&Table::new(context, items))
 }
 
-fn row(item: &EventItem) -> Row {
+fn row(context: &Context, item: &EventItem) -> Row {
     let kind = Kind(item.event.kind);
-    let created_ms = i64::try_from(item.event.created_at);
-    let created_ms = created_ms.map_or(i64::MAX, |s| s.saturating_mul(1000));
     Row {
         id: item.event.id.clone(),
-        created_at: fmt::moment(created_ms, To::Second),
+        created_at: created(item.event.created_at),
         arrived: item.arrived_ms.map(|ms| fmt::moment(ms, To::Milli)),
         kind: kind.0,
         kind_name: kind.name(),
+        kind_path: context.kind(kind.0),
         author: Person::of(&item.event.pubkey, None),
-        content: shown(item),
+        content: content(item),
         level: level(item.level),
         marks: marks(&item.marks),
     }
+}
+
+/// What the reader asked, and what stands beside the rows.
+struct Shown<'a> {
+    /// The parameters of the reader.
+    own: &'a Address,
+    /// Its filter, with the end that the list has.
+    filter: &'a Filter,
+    is_first: bool,
+    total: Option<Total>,
+    later: Option<Later>,
 }
 
 /// The page of a list.
@@ -406,11 +642,16 @@ struct EventsPage<'a> {
     limit: usize,
     table: Html,
     list: &'a EventsDoc,
-    count: Count,
+    total: &'a Option<Total>,
+    later: &'a Option<Later>,
     /// The asked ids and coordinates with no stored event.
     not_found: Vec<String>,
-    count_json: String,
+    /// Those of an event that needs a token.
+    restricted: Vec<String>,
+    /// The exact count, for a number that is a bound.
+    count_json: Option<String>,
     is_first: bool,
+    is_filtered: bool,
     first: String,
     sizes: Vec<(&'static str, String)>,
     next: Option<String>,
@@ -421,77 +662,63 @@ struct EventsPage<'a> {
 
 impl<'a> EventsPage<'a> {
     /// The page over `base`, the frame of its reader.
-    fn new(
-        base: Page,
-        address: &Address,
-        filter: &Filter,
-        form: Form,
-        list: &'a EventsDoc,
-        count: Count,
-    ) -> EventsPage<'a> {
-        let json = address.to(JSON, &[], &[]);
+    fn new(base: Page, asked: &'a Shown<'a>, form: Form, list: &'a EventsDoc) -> EventsPage<'a> {
+        let Shown {
+            own,
+            filter,
+            is_first,
+            total,
+            later,
+        } = asked;
+        let json = base.context.json(own.to(JSON, &[], &[]));
         let is_by_arrival = form.is_by_arrival;
-        let cursor = address.values("cursor").next();
+        let cursor = own.values("cursor").next();
         let next = list.page.next.as_deref();
         let items = list.items.as_ref();
         let is_empty = items.is_some_and(Vec::is_empty);
-        let of_rows = |name: &'static str| match is_by_arrival {
-            true => vec![name, "sort", "arrived_since", "arrived_until"],
-            false => vec![name, "sort"],
-        };
-        let mut uncounted = of_rows("cursor");
-        uncounted.push("limit");
         let as_of_ms = list.page.as_of_ms;
+        let is_bound = matches!(total, Some(Total::MoreThan(_) | Total::AtMost(_)));
+        // a count has no end of its own
+        let until = list
+            .until
+            .filter(|_| !own.has("month"))
+            .map(|t| t.to_string());
+        let until = until.as_deref().map(|until| ("until", until));
+        let without = ["cursor", "sort", "limit"];
+        let count = own.to("/v1/events/count", &without, until.as_slice());
         EventsPage {
-            page: page(base, address, filter, as_of_ms, &json),
-            title: title(&json, Some(filter.sort)),
-            notice: skipped(list),
+            title: title(json.clone(), Some(filter.sort)),
+            notice: skipped(list).or_else(|| restricted(list)),
             rows: items.map(Vec::len),
             limit: usize::from(filter.limit),
             table: Html::of(&Table {
-                rows: items.into_iter().flatten().map(row).collect(),
                 is_by_arrival,
                 has_kind: filter.kinds.len() != 1,
                 has_author: filter.authors.len() != 1,
+                ..Table::new(&base.context, items.map_or(&[], Vec::as_slice))
             }),
             not_found: list.not_found.iter().flatten().cloned().collect(),
-            count_json: address.to("/v1/events/count", &uncounted, &[]),
-            is_first: cursor.is_none(),
-            first: address.to(PATH, &["cursor"], &[]),
+            restricted: list.restricted.iter().flatten().cloned().collect(),
+            count_json: base.context.json(count).filter(|_| is_bound),
+            is_first: *is_first,
+            is_filtered: is_filtered(own),
+            first: own.to(PATH, &["cursor"], &[]),
             sizes: SIZES
-                .map(|n| (n, address.to(PATH, &["cursor"], &[("limit", n)])))
+                .map(|n| (n, own.to(PATH, &["cursor"], &[("limit", n)])))
                 .to_vec(),
-            next: next.map(|next| address.to(PATH, &[], &[("cursor", next)])),
+            next: next.map(|next| own.to(PATH, &[], &[("cursor", next)])),
             is_at_end: is_by_arrival && is_empty && next.is_some() && next == cursor,
             source: Source {
-                json: Some(json),
+                json: json.clone(),
                 sql: sql(filter),
                 ..Source::new(&[view(filter)], as_of_ms)
             }
             .into(),
+            page: page(base, own, filter, as_of_ms, json),
             form,
             list,
-            count,
-        }
-    }
-
-    /// How the count was made, for the title of its line.
-    fn basis(&self, count: &CountDoc) -> String {
-        match count.basis {
-            CountBasis::DistinctIds => format!("basis: distinct ids, {}", count.plan),
-            CountBasis::Locator => format!("basis: the locators of {}", count.plan),
-            CountBasis::Statistics => "basis: the statistics of whole days".to_owned(),
-        }
-    }
-
-    /// The number of the events of the filter, beside the rows of the first page: a cursor does not say how many stand
-    /// before it.
-    fn total(&self) -> Option<u64> {
-        match &self.count {
-            Count::Of(count) if self.is_first && self.rows.is_some_and(|rows| rows > 0) => {
-                count.count
-            }
-            _ => None,
+            total,
+            later,
         }
     }
 
@@ -515,25 +742,37 @@ impl<'a> EventsPage<'a> {
         fmt::instant(self.list.page.as_of_ms, To::Minute)
     }
 
-    fn unknown(&self, words: &str) -> Html {
-        state::unknown(words)
+    /// `Not stored here: a, b and 3 more`, each list of names with its words.
+    fn names(&self) -> [(&'static str, Vec<String>, usize); 2] {
+        [
+            ("Not stored here", &self.not_found),
+            ("Shown only with a token", &self.restricted),
+        ]
+        .map(|(words, names)| {
+            let shown = names.iter().take(SHOWN).map(|text| short(text)).collect();
+            (words, shown, names.len().saturating_sub(SHOWN))
+        })
     }
 
-    fn not_found_shown(&self) -> impl Iterator<Item = String> {
-        self.not_found.iter().take(SHOWN).map(|text| short(text))
-    }
-
-    fn not_found_left(&self) -> usize {
-        self.not_found.len().saturating_sub(SHOWN)
+    /// The kinds that the list and the count leave out for a reader without a token; empty with one.
+    fn left_out(&self) -> String {
+        let kinds = self.list.restricted_kinds.iter().map(u16::to_string);
+        kinds.collect::<Vec<_>>().join(", ")
     }
 }
 
 /// The frame of the list and of its refusal.
-fn page(base: Page, address: &Address, filter: &Filter, as_of_ms: i64, json: &str) -> Page {
+fn page(
+    base: Page,
+    address: &Address,
+    filter: &Filter,
+    as_of_ms: i64,
+    json: Option<String>,
+) -> Page {
     Page {
         as_of_ms: Some(as_of_ms),
         place: Some(Place::Events),
-        json: vec![json.to_owned()],
+        json: json.into_iter().collect(),
         cli: Some(cli(address, filter)),
         share: Some(Share {
             path: address.to(PATH, &["cursor", "limit"], &[]),
@@ -544,16 +783,15 @@ fn page(base: Page, address: &Address, filter: &Filter, as_of_ms: i64, json: &st
 }
 
 /// `sort`: the order of the rows, on a page that has them.
-fn title(json: &str, sort: Option<EventSort>) -> Html {
+fn title(json: Option<String>, sort: Option<EventSort>) -> Html {
     let order = sort.map(|sort| match sort {
-        EventSort::CreatedAt => "order: newest first",
-        EventSort::ArrivedMs => "order: by arrival",
+        EventSort::CreatedAt => "The events that this installation has stored, the newest first",
+        EventSort::ArrivedMs => "The events in the order in which this installation stored them",
     });
-    let facts = ["the fields of a NIP-01 filter", "the URL is the filter"];
     Title {
         kind: "Events".to_owned(),
-        json: Some(json.to_owned()),
-        facts: order.into_iter().chain(facts).map(Html::text).collect(),
+        json,
+        facts: order.into_iter().map(Html::text).collect(),
         ..Title::default()
     }
     .into()
@@ -578,6 +816,21 @@ fn skipped(list: &EventsDoc) -> Option<Html> {
     let notice = Notice {
         lead: format!("{what} not collected by this installation (level skip)"),
         lines: vec![Html::text(&line)],
+        ..Notice::default()
+    };
+    Some(notice.into())
+}
+
+/// The notice in the place of the list, for a filter whose every kind needs a token.
+fn restricted(list: &EventsDoc) -> Option<Html> {
+    if list.items.is_some() || list.restricted_kinds.is_empty() {
+        return None;
+    }
+    let line = "They are private messages, gift wraps and the data of applications. This page does not say whether there \
+                are any.";
+    let notice = Notice {
+        lead: "Events of these kinds are shown only with a token".to_owned(),
+        lines: vec![Html::text(line)],
         ..Notice::default()
     };
     Some(notice.into())
@@ -654,30 +907,144 @@ fn sql(filter: &Filter) -> Option<String> {
     ))
 }
 
-/// The refusal of a filter over the budget, with the form open and each change that brings it below as a link.
-fn refused(base: Page, address: &Address, filter: &Filter, form: Form, e: &ReadError) -> Html {
-    #[derive(Template)]
-    #[template(path = "events-refused.html")]
-    struct Refused {
-        page: Page,
-        title: Html,
-        form: Form,
-        notice: Html,
-        kind: &'static str,
-        estimate: Option<(String, String)>,
-    }
-    let doc = e.problem();
-    let json = address.to(JSON, &[], &[]);
-    let fits = doc.fits.flatten().map(|fits| fits.since);
-    let adds = doc.fix.iter();
-    let adds = adds.map(|fix| change(fix, fits, address, filter));
+/// The page of a filter that gives no list: the form stands open, with what the reader wrote.
+#[derive(Template)]
+#[template(path = "events-refused.html")]
+struct Refused {
+    page: Page,
+    title: Html,
+    form: Form,
+    notice: Html,
+    status: u16,
+    kind: String,
+    estimate: Option<(String, String)>,
+}
+
+/// The refusal of a filter with a value that is none, each with a sentence that quotes it.
+fn wrong(base: Page, address: &Address, errors: &[ProblemField]) -> Html {
     let notice = Notice {
         tone: Tone::Error,
-        lead: "Refused: the filter needs more than one request budget".to_owned(),
-        lines: vec![
-            fmt::said(&format!("{}.", doc.detail.trim_end_matches('.'))),
-            Html::text("BigBrotr never returns part of a list as if it were the whole."),
-        ],
+        lead: "This filter cannot be read".to_owned(),
+        lines: errors.iter().map(|e| sentence(address, e)).collect(),
+        ..Notice::default()
+    };
+    Html::of(&Refused {
+        page: Page {
+            place: Some(Place::Events),
+            ..base
+        },
+        title: title(None, None),
+        form: Form {
+            is_open: true,
+            ..Form::written(address, None)
+        },
+        notice: notice.into(),
+        status: StatusCode::BAD_REQUEST.as_u16(),
+        kind: ProblemType::InvalidFilter.name().to_owned(),
+        estimate: None,
+    })
+}
+
+/// `“note” is not a kind: a number from 0 to 65535`: the reason of the core names the place of a value, a page has it.
+fn sentence(address: &Address, error: &ProblemField) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r##"{% if let Some(href) = href %}<a href="{{ href }}">{{ label }}</a>: {% endif %}{% if let Some(value) = value %}<code>{{ value }}</code> {% endif %}{{ reason }}."##,
+        ext = "html"
+    )]
+    struct Sentence {
+        href: Option<String>,
+        label: String,
+        value: Option<String>,
+        reason: String,
+    }
+    let field = error.field.as_str();
+    let is_there = is_field(field) && !matches!(field, "sort" | "cursor");
+    let known = FIELDS.iter().find(|(name, ..)| *name == field);
+    let is_list = matches!(field, "ids" | "authors" | "kinds");
+    let values = address
+        .values(field)
+        .flat_map(|value| match is_list {
+            true => value.split(',').collect(),
+            false => vec![value],
+        })
+        .collect::<Vec<&str>>();
+    let at = error.reason.strip_prefix("value ");
+    let at = at.and_then(|rest| rest.split_once(" is not "));
+    let (value, reason) = match at {
+        Some((at, what)) => {
+            let at = at.parse().ok().and_then(|at: usize| values.get(at));
+            (at.copied(), format!("is not {what}"))
+        }
+        None => {
+            let of_value = error.reason.starts_with("not ");
+            let verb = if of_value { "is " } else { "" };
+            let value = values.first().copied().filter(|_| of_value);
+            (value, format!("{verb}{}", error.reason))
+        }
+    };
+    let unknown = !field.is_empty() && !is_field(field);
+    Html::of(&Sentence {
+        href: is_there.then(|| format!("#f-{}", escape(field))),
+        label: known
+            .map_or(label(field), |(_, label, ..)| label)
+            .to_owned(),
+        value: if unknown {
+            Some(fmt::visible(field))
+        } else {
+            value.map(|value| match value {
+                "" => "(empty)".to_owned(),
+                value => short(value),
+            })
+        },
+        reason: if unknown {
+            "is not a field of this form".to_owned()
+        } else {
+            reason.trim_end_matches('.').to_owned()
+        },
+    })
+}
+
+/// The answer to a filter that gives no list, with the status of `/v1/events`.
+fn refusal(base: Page, own: &Address, filter: &Filter, form: Form, e: &ReadError) -> Response {
+    let doc = e.problem();
+    let status = StatusCode::from_u16(doc.status).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
+    let seconds = doc.retry_after_s;
+    let is_broad = matches!(e, ReadError::QueryTooBroad { .. });
+    let mut response = super::answer(status, refused(base, own, filter, form, doc, is_broad));
+    if let Some(seconds) = seconds {
+        let headers = response.headers_mut();
+        headers.insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+    }
+    response
+}
+
+/// The refusal of a filter over the budget (`is_broad`), or of a search that does not run, with each change that helps
+/// as a link.
+fn refused(
+    base: Page,
+    own: &Address,
+    filter: &Filter,
+    form: Form,
+    doc: ProblemDoc,
+    is_broad: bool,
+) -> Html {
+    let json = base.context.json(own.to(JSON, &[], &[]));
+    let fits = doc.fits.flatten().map(|fits| fits.since);
+    let adds = doc.fix.iter();
+    let adds = adds.map(|fix| change(fix, fits, own, filter));
+    let detail = fmt::said(&format!("{}.", doc.detail.trim_end_matches('.')));
+    let whole = "BigBrotr never returns part of a list as if it were the whole.";
+    let notice = Notice {
+        tone: Tone::Error,
+        lead: match is_broad {
+            true => "This filter needs more reading than one page may do".to_owned(),
+            false => doc.title,
+        },
+        lines: [detail]
+            .into_iter()
+            .chain(is_broad.then(|| Html::text(whole)))
+            .collect(),
         adds: adds.collect(),
         ..Notice::default()
     };
@@ -685,15 +1052,16 @@ fn refused(base: Page, address: &Address, filter: &Filter, form: Form, e: &ReadE
         page: Page {
             as_of_ms: None,
             share: None,
-            ..page(base, address, filter, 0, &json)
+            ..page(base, own, filter, 0, json.clone())
         },
-        title: title(&json, None),
+        title: title(json, None),
         form: Form {
             is_open: true,
             ..form
         },
         notice: notice.into(),
-        kind: "query-too-broad",
+        status: doc.status,
+        kind: doc.kind.rsplit('#').next().unwrap_or_default().to_owned(),
         estimate: doc.estimate.map(|e| (thousands(e.rows), e.plan)),
     })
 }
@@ -731,7 +1099,7 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
     Add {
         href: Some(href),
         text: fix.to_owned(),
-        why: format!("created from {} on", fmt::created_day(since)),
+        why: format!("created from {} on", created_day(since)),
     }
 }
 
@@ -743,16 +1111,22 @@ mod tests {
         Address::of(&params::pairs(query).unwrap())
     }
 
-    /// The page of the document `events-1.json` of the core with the changes of `change`, for `query`.
-    fn page_of(query: &str, change: impl Fn(&mut EventsDoc), count: Count) -> String {
+    /// The page of the document `events-1.json` of the core with the changes of `change`, for `query`, with the `total`.
+    fn page_of(query: &str, change: impl Fn(&mut EventsDoc), total: Option<Total>) -> String {
         let doc = include_str!("../../../core/tests/golden/events-1.json");
         let mut doc: EventsDoc = serde_json::from_str(doc).unwrap();
         change(&mut doc);
         let address = address(query);
         let filter = Asked::of_parameters(address.0.clone(), 0).unwrap().filter;
-        let form = Form::new(&address, &filter);
-        let page = EventsPage::new(Page::default(), &address, &filter, form, &doc, count);
-        Html::of(&page).to_string()
+        let form = Form::new(&address, &filter, SearchSurface::Ready);
+        let asked = Shown {
+            own: &address,
+            filter: &filter,
+            is_first: !address.has("cursor"),
+            total,
+            later: None,
+        };
+        Html::of(&EventsPage::new(Page::default(), &asked, form, &doc)).to_string()
     }
 
     // Property: a list of which no kind is stored is not drawn, and the page says which kinds and never "0 events"; with
@@ -763,16 +1137,46 @@ mod tests {
             doc.items = None;
             doc.skipped_kinds = vec![20_001];
         };
-        let page = page_of("kinds=20001", none, Count::Not);
+        let page = page_of("kinds=20001", none, None);
         let lead = "Kind 20001 is not collected by this installation (level skip)";
         assert!(page.contains(lead), "{page}");
         assert!(!page.contains("id=\"list\""), "{page}");
         let some = |doc: &mut EventsDoc| doc.skipped_kinds = vec![20_001];
-        let page = page_of("kinds=1,20001", some, Count::Not);
+        let page = page_of("kinds=1,20001", some, None);
         assert!(
             page.contains(lead) && page.contains("id=\"list\""),
             "{page}"
         );
+    }
+
+    // Property: a reader without a token is told which kinds the list leaves out, and which of the asked ids need a token; a
+    // filter of such kinds alone has no list, and the page does not say that none is stored. With a token no word of it is
+    // there. Source of truth: docs/spec/security.md#public-mode.
+    #[test]
+    fn a_visitor_reads_what_is_left_out() {
+        let visitor = |doc: &mut EventsDoc| {
+            doc.restricted_kinds = vec![4, 78];
+            doc.restricted = Some(vec!["ab".repeat(32)]);
+        };
+        let page = page_of("since=1", visitor, None);
+        let line = "The kinds 4, 78 (private messages and the data of applications) are left out, stored or not";
+        assert!(
+            page.contains(line) && page.contains("Shown only with a token: "),
+            "{page}"
+        );
+        let none = |doc: &mut EventsDoc| {
+            doc.restricted_kinds = vec![4];
+            doc.items = None;
+        };
+        let page = page_of("kinds=4", none, None);
+        let lead = "Events of these kinds are shown only with a token";
+        assert!(page.contains(lead), "{page}");
+        assert!(
+            !page.contains("id=\"list\"") && !page.contains("not collected"),
+            "{page}"
+        );
+        let page = page_of("kinds=1", |_| {}, None);
+        assert!(!page.contains("only with a token"), "{page}");
     }
 
     // Property: a list by arrival is at its end only on the empty page that gives its own cursor back; every other page
@@ -785,7 +1189,7 @@ mod tests {
             doc.page.next.unwrap()
         };
         let empty = |doc: &mut EventsDoc| doc.items = Some(Vec::new());
-        let at = |query: &str| page_of(query, empty, Count::TooBroad);
+        let at = |query: &str| page_of(query, empty, None);
         let end = at(&format!("sort=arrived_ms&cursor={cursor}"));
         assert!(end.contains(">Check for new events</a>"), "{end}");
         assert!(end.contains("the end of the data at"), "{end}");
@@ -793,10 +1197,6 @@ mod tests {
             let page = at(query);
             assert!(page.contains(">Next page</a>"), "{query}: {page}");
             assert!(!page.contains("No stored event"), "{query}: {page}");
-            assert!(
-                page.contains("needs more than one request budget"),
-                "{query}: {page}"
-            );
         }
     }
 
@@ -807,12 +1207,127 @@ mod tests {
         let read = |doc: &mut EventsDoc| doc.read_to = Some(1_795_874_591);
         let words =
             "after <span class=\"d\"><span class=\"nowrap\">2026-11-28</span> 14:03:11</span>";
-        let page = page_of("kinds=1", read, Count::Not);
+        let page = page_of("kinds=1", read, None);
         assert!(page.contains(words), "{page}");
-        let page = page_of("kinds=1&limit=2", read, Count::Not);
-        assert!(!page.contains("The request ended here"), "{page}");
-        let page = page_of("kinds=1", |doc| doc.read_to = None, Count::Not);
-        assert!(!page.contains("The request ended here"), "{page}");
+        let page = page_of("kinds=1&limit=2", read, None);
+        assert!(!page.contains("This page ends here"), "{page}");
+        let page = page_of("kinds=1", |doc| doc.read_to = None, None);
+        assert!(!page.contains("This page ends here"), "{page}");
+    }
+
+    // Property: the number beside the rows says whether it is all of them, a bound, or what collect has written. Source of
+    // truth: docs/spec/web.md#total.
+    #[test]
+    fn a_total_says_what_it_is() {
+        for (total, words) in [
+            (Total::Is(1), "<span class=\"d\">1</span> event matches"),
+            (
+                Total::Is(1_200),
+                "<span class=\"d\">1,200</span> events match",
+            ),
+            (
+                Total::MoreThan(10_000),
+                "More than <span class=\"d\">10,000</span> events match",
+            ),
+            (
+                Total::AtMost(12),
+                "At most <span class=\"d\">12</span> events match",
+            ),
+            (
+                Total::Collected(5),
+                "<span class=\"d\">5</span> events collected from relays so far",
+            ),
+        ] {
+            let page = page_of("kinds=1", |_| {}, Some(total));
+            assert!(page.contains(words), "{words}: {page}");
+        }
+    }
+
+    // Property (`web::refused_filter_keeps_the_form`): the page of a filter that nobody can read quotes each wrong value
+    // with what it must be, leads to its field, and the field has what the reader wrote. Source of truth:
+    // docs/spec/web.md#events, and the limits of docs/spec/api.md#query-core.
+    #[test]
+    fn a_wrong_value_is_quoted() {
+        let page = |query: &str| {
+            let address = address(query);
+            let errors = match Asked::of_parameters(address.0.clone(), 0) {
+                Err(ReadError::InvalidFilter { errors }) => errors,
+                other => panic!("{query}: {other:?}"),
+            };
+            wrong(Page::default(), &address, &errors).to_string()
+        };
+        for (query, field, words) in [
+            (
+                "kinds=1,note",
+                "f-kinds",
+                "<code>note</code> is not a kind: a number from 0 to 65535.",
+            ),
+            (
+                "kinds=65536",
+                "f-kinds",
+                "<code>65536</code> is not a kind: a number from 0 to 65535.",
+            ),
+            (
+                "limit=501",
+                "f-limit",
+                "<code>501</code> is not a number from 0 to 500.",
+            ),
+            (
+                "ids=abc",
+                "f-ids",
+                "<code>abc</code> is not an event id (64 hex, note1 or nevent1).",
+            ),
+            (
+                "since=soon",
+                "f-since",
+                "<code>soon</code> is not Unix seconds",
+            ),
+            (
+                "relay=nos%20lol",
+                "f-relay",
+                "<code>nos lol</code> is not a relay URL",
+            ),
+            (
+                "kind=1",
+                "",
+                "<code>kind</code> is not a field of this form.",
+            ),
+        ] {
+            let page = page(query);
+            assert!(page.contains(words), "{query}: {page}");
+            assert!(page.contains("<details class=\"filters\" open>"), "{query}");
+            if !field.is_empty() {
+                assert!(
+                    page.contains(&format!("<a href=\"#{field}\">")),
+                    "{query}: {page}"
+                );
+                let value = query.split_once('=').unwrap().1.replace("%20", " ");
+                let kept = format!("value=\"{}\"", value.replace(',', ", "));
+                assert!(page.contains(&kept), "{query}: {kept}: {page}");
+            }
+        }
+        let hostile = page("kinds=%22%3E%3Cscript%3E&%3Cb%3E=1");
+        assert!(
+            !hostile.contains("<script>") && !hostile.contains("<b>="),
+            "{hostile}"
+        );
+    }
+
+    // Property: the list of the events that are dated later names no moving end, so its link shows them also tomorrow.
+    // Source of truth: `Newest::end`, which gives a filter with an end none.
+    #[test]
+    fn the_later_events_have_a_link_that_stays() {
+        let own = address("kinds=1&limit=50");
+        let later = Later::of(1_000, Ok(Some(3)), &own).unwrap().unwrap();
+        assert_eq!(
+            later.href,
+            format!("/events?kinds=1&limit=50&since=1001&until={}", u64::MAX)
+        );
+        assert_eq!(later.words(), "3 events are");
+        let query = later.href.split_once('?').unwrap().1;
+        let shown = Filter::of_parameters(&params::pairs(query).unwrap(), 0).unwrap();
+        assert_eq!(Newest::ToNow(1_798_104_233_000).end(&shown), None);
+        assert!(Later::of(1_000, Ok(Some(0)), &own).unwrap().is_none());
     }
 
     // Property: each change that the refusal names is a link that makes it: to the input of its field, which the page
@@ -835,8 +1350,8 @@ mod tests {
                 fix: fix.map(str::to_owned).to_vec(),
                 fits,
             };
-            let form = Form::new(&address, &filter);
-            refused(Page::default(), &address, &filter, form, &e).to_string()
+            let form = Form::new(&address, &filter, SearchSurface::Ready);
+            refused(Page::default(), &address, &filter, form, e.problem(), true).to_string()
         };
         // 2026-11-28 14:03:11 UTC, the time from which the core found that the filter fits
         let page = refusal(Some(1_795_874_591));

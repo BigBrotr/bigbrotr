@@ -1,22 +1,21 @@
 -- What each relay did with the targets of the deletion requests that it has, for the targets of one slice {a} to {b} of
--- the month {m} with the ids {i} to {j} (docs/spec/statistics.md#deletion-compliance). A target of the kinds {restricted}
--- stays unknown: no check samples it and no audit marks it gone.
+-- the month {m} with the ids {i} to {j} (docs/spec/statistics.md#deletion-compliance). No target of a restricted kind: no
+-- check samples it and no audit marks it gone, and beside the public request its count would say what its author has.
 INSERT INTO deletion_compliance_slice
 WITH
   toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC') AS cut,
   '^[0-9a-f]{64}$' AS id_form,
-  -- what a request can name of each event: its id, its coordinate, its author, and for a gift wrap who gets it. A kind 5
-  -- has no effect on a request
+  -- what a request can name of each event: its id, its coordinate and its author. A kind 5 has no effect on a request
   refs AS (
     SELECT created_at, id, kind, ref.1 AS tk, ref.2 AS target, ref.3 AS author
-    FROM (SELECT created_at, id, kind, pubkey, d, named FROM month_events
-          WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
+    FROM (SELECT created_at, id, kind, pubkey, d FROM month_events
+          WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+            AND NOT restricted)
     ARRAY JOIN arrayConcat(
       [('v', substring(pubkey, 1, 32), pubkey)],
       if(kind IN (5, 62), [], [('e', substring(id, 1, 32), pubkey)]),
       if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
-         [('a', concat(toString(kind), ':', lower(hex(pubkey)), ':', d), pubkey)], []),
-      arrayMap(p -> ('v', substring(p, 1, 32), p), named)) AS ref),
+         [('a', concat(toString(kind), ':', lower(hex(pubkey)), ':', d), pubkey)], [])) AS ref),
   -- the targets, each with its requests: of the requests of one author that name it in one way, the last one. A request
   -- to vanish names an author in the way of its scope, and `last` is the id of that request
   hit AS (
@@ -98,7 +97,6 @@ SELECT {m:UInt32}, r, kind, count(), countIf(class = 1), countIf(class = 2), cou
 FROM (
   WITH at -> arrayLast(k -> k.1 <= at, marks).2 = 1 AS in_force
   SELECT h.r AS r, h.kind AS kind, h.t_req AS t_req, h.created_at AS ca,
-         has({restricted:Array(UInt16)}, kind) AS unknown,
          arrayMap(z -> z.1, arrayFilter(z -> z.2 <= ca AND ca < z.3, horizons.rows)) AS below,
          -- 2 a sighting, 1 a removal, 0 a back: a removal is in force at a time when the last mark up to it is 1
          arraySort(arrayConcat(arrayMap(t -> (t, 2), h.seen), arrayMap(t -> (t.1, if(t.2 = 'gone', 1, 0)), moves.rows),
@@ -112,13 +110,13 @@ FROM (
                     arrayFilter(w -> w.2 <= ca AND ca < w.3 AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, w.4),
                                 audits.rows))) AS said,
          -- what the relay said an hour after the request or later, and no removal that a sighting came after
-         if(unknown, 0, arrayLast(e -> 1, arraySort(arrayFilter(
-           e -> e.1 > t_req + toIntervalHour(1) AND (e.2 != 3 OR e.1 > arrayMax(h.seen)), said))).2) AS class
+         arrayLast(e -> 1, arraySort(arrayFilter(
+           e -> e.1 > t_req + toIntervalHour(1) AND (e.2 != 3 OR e.1 > arrayMax(h.seen)), said))).2 AS class
   FROM held AS h
   LEFT JOIN moves ON moves.created_at = h.created_at AND moves.id = h.id AND moves.r = h.r
   LEFT JOIN checks ON checks.created_at = h.created_at AND checks.id = h.id AND checks.r = h.r
   LEFT JOIN horizons ON horizons.r = h.r
   LEFT JOIN audits ON audits.r = h.r
   -- a target that was gone when the request came is not one that the relay held
-  WHERE unknown OR NOT in_force(t_req))
+  WHERE NOT in_force(t_req))
 GROUP BY r, kind

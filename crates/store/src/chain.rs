@@ -22,14 +22,13 @@ use tokio::task::JoinSet;
 
 pub use self::queue::{Ended, Items, Rows, queues};
 use crate::Error;
-use crate::coverage::Closed;
 use crate::dedupe::{KnownId, Seen};
 use crate::writer::{
-    Ack, Change, CheckRow, Cold, Epoch, Hot, Lanes, Retention, SampleRow, SessionRow, Stream,
-    Transition, Writer,
+    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Lanes, Retention, SampleRow, SessionRow,
+    Stream, Transition, Writer,
 };
 
-/// The total cold quota without a configuration: its upper bound (docs/spec/flow.md#permits).
+/// The total cold quota without a configuration.
 pub const COLD_QUOTA_MAX: u64 = 512_000_000;
 /// The first wait after a failed commit; each next failure doubles it, up to `RETRY_MAX`.
 const RETRY_FIRST: Duration = Duration::from_millis(100);
@@ -107,7 +106,7 @@ pub struct Inputs {
     /// The hot months that the scheduler sends.
     pub hot: watch::Receiver<Hot>,
     /// The cold quota of the writer in bytes: one half of the total cold quota, which is 1/8 of the rest of the
-    /// collector share, at most `COLD_QUOTA_MAX` (docs/spec/flow.md#permits).
+    /// collector share (docs/spec/flow.md#permits).
     pub cold_quota: u64,
     pub clock: Arc<dyn Clock>,
 }
@@ -137,27 +136,22 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 /// use bigbrotr_store::writer::Lanes;
 /// let writers = store.collect_writers(store.collect_lock().await?).await?;
 /// let acks = || Lanes::each(|_| tokio::sync::watch::channel(None).0);
-/// let (closed, _) = tokio::sync::mpsc::unbounded_channel();
+/// let (told, _) = tokio::sync::mpsc::unbounded_channel();
 /// let (_rows, items) = chain::queues(&writers);
-/// chain::run(items, writers, acks(), closed.clone()).await?;
+/// chain::run(items, writers, acks(), told.clone()).await?;
 /// let (_rows, items) = chain::queues(&writers);
-/// chain::run(items, writers, acks(), closed).await
+/// chain::run(items, writers, acks(), told).await
 /// # }
 /// ```
 pub async fn run(
     items: Lanes<Items>,
     writers: Lanes<Writer>,
     acks: Lanes<watch::Sender<Option<Ack>>>,
-    closed_sessions: mpsc::UnboundedSender<Vec<Closed>>,
+    told: mpsc::UnboundedSender<Acked>,
 ) -> Result<(), Error> {
     let mut chains = JoinSet::new();
-    chains.spawn(lane(
-        items.live,
-        writers.live,
-        acks.live,
-        closed_sessions.clone(),
-    ));
-    chains.spawn(lane(items.bulk, writers.bulk, acks.bulk, closed_sessions));
+    chains.spawn(lane(items.live, writers.live, acks.live, told.clone()));
+    chains.spawn(lane(items.bulk, writers.bulk, acks.bulk, told));
     // Until the mark is set both keep their session: a lane that ends first leaves the collect lock to no other writer.
     let mut ended = Vec::with_capacity(2);
     while let Some(writer) = chains.join_next().await {
@@ -181,9 +175,9 @@ pub async fn run(
 /// and the open epoch takes rows meanwhile until it is full: a slow chain costs delay in its lane alone, and its
 /// producer waits only at the bound of one epoch. The end does not wait for the `wanted` keys that the writer holds for
 /// later epochs: their rows stay (docs/spec/flow.md#wanted-delete). The writer publishes the seal time of the epoch in
-/// flight from its take to its acknowledgement (`Writer::chain_running`). `closed_sessions` gets the closed sessions of
-/// each epoch once it is acknowledged, before its `Ack`: with no reader of them history would not see its own sessions,
-/// so every chain says where they go. `Err(CollectLocked)` at once when another
+/// flight from its take to its acknowledgement (`Writer::chain_running`). `told` gets what each epoch tells once it is
+/// acknowledged, before its `Ack`: with no reader of it history would not see its own sessions, so every chain says where
+/// it goes. `Err(CollectLocked)` at once when another
 /// process holds the collect lock, and `Err(CollectFenced)` when a take of the lock again finds another fence token:
 /// collect exits 1 (docs/spec/collect.md#role, #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`,
 /// `Item::Sample`, `Item::Transition` or `Item::Retention` to a writer with provenance `off`, a bug of the producer,
@@ -194,7 +188,7 @@ pub async fn lane(
     mut items: impl futures_util::Stream<Item = Item> + Unpin,
     writer: Writer,
     acks: watch::Sender<Option<Ack>>,
-    closed_sessions: mpsc::UnboundedSender<Vec<Closed>>,
+    told: mpsc::UnboundedSender<Acked>,
 ) -> Result<Writer, Error> {
     let Inputs { mut hot, clock, .. } = writer.inputs.clone();
     let mut cold = Cold::of(&writer);
@@ -228,12 +222,12 @@ pub async fn lane(
             // The take: the governor reads the age of the chain from it, which only grows while the chain stalls.
             w.taken.send_replace(Some(sealed.sealed_at()));
             // The epoch ends with its commit: the permits of its rows return with the acknowledgement.
-            let closed_sessions = closed_sessions.clone();
+            let told = told.clone();
             chain = Some(Box::pin(async move {
                 let ack = commit_until_acked(&mut w, &mut sealed).await;
                 if ack.is_ok() {
                     // A scheduler that has ended reads nothing.
-                    let _ = closed_sessions.send(sealed.closed());
+                    let _ = told.send(std::mem::take(&mut w.last));
                 }
                 drop(sealed);
                 (w, ack)

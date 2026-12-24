@@ -52,7 +52,8 @@ pub(crate) async fn commit(db: &TempDb, number: u64, events: &[Event], ins: i32)
 
 /// Body rows written with SQL, as no relay sends them: the edges of `tags` (a tag of one element, a name of more than
 /// one letter, a digit, an upper-case letter, a letter of two bytes, an empty value), a `meta` row, which keeps `d` and
-/// `expiration`, and one row in each overflow partition (before 2020 and from 2040), on the insert day `ins`.
+/// `expiration`, one row in each overflow partition (before 2020 and from 2040), and two rows of restricted kinds, on
+/// the insert day `ins`.
 async fn edge_rows(db: &TempDb, ins: i32) {
     let tags = "[['e'], ['p', 'x'], ['client', 'y'], ['1', 'z'], ['T', 'w'], ['é', 'v'], ['p', ''], ['t', 'u', 'hint']]";
     for (byte, kind, created_at, tags, level) in [
@@ -66,6 +67,14 @@ async fn edge_rows(db: &TempDb, ins: i32) {
         ),
         (0xe3, 1, 1_500_000_000, "[['p', 'old']]", "full"),
         (0xe4, 1, 2_300_000_000, "[['p', 'new']]", "lean"),
+        (
+            0xe5,
+            4,
+            month_start("2024-12") + 70,
+            "[['p', 'party']]",
+            "lean",
+        ),
+        (0xe6, 1059, 1_500_000_001, "[['p', 'party']]", "full"),
     ] {
         db.clickhouse()
             .query(&format!(
@@ -305,7 +314,8 @@ fn all_months() -> Vec<String> {
 // Property: `rebuild` of each locator, run while the writer commits an epoch between two months (bodies in a
 // month already read, in a month not yet read, and in a month that did not exist at the start), leaves the locator
 // equal to a build from all of `events`: the rows taken out come back, the row that no event has is gone, every tag
-// edge is as NIP-01 says, a `meta` row has its `d` alone. `state` is `rebuilding` during the run and `ok` after it, in
+// edge is as NIP-01 says, a `meta` row has its `d` alone, and the rows of the restricted kinds, and they alone, are the
+// partition 1 of `tags` and `by_author`. `state` is `rebuilding` during the run and `ok` after it, in
 // PostgreSQL and in `derived_state`, and the job row is `done`. A record table is refused. Source of truth: the build
 // from `events` by the SQL of this file (`expected`), written from docs/spec/data.md#locators, and
 // docs/spec/statistics.md#rebuild, "Locators".
@@ -358,6 +368,14 @@ async fn locator_equals_events() {
         .collect();
     assert_eq!(meta.len(), 1, "{meta:?}");
     assert!(meta[0].starts_with("d/k/"), "{meta:?}");
+    for tbl in [Locator::Tags, Locator::ByAuthor] {
+        let sql = format!(
+            "SELECT DISTINCT concat(_partition_id, ' ', toString(kind IN (4, 78, 1059, 30078))) AS p FROM {} ORDER BY p",
+            tbl.as_str()
+        );
+        let of = db.clickhouse().query(&sql).fetch_all::<String>().await;
+        assert_eq!(of.unwrap(), ["0 0", "1 1"], "{tbl:?}");
+    }
 }
 
 // rebuild::tags_reads_winner. Property: after `--marked --to meta` a rebuild of `tags` leaves of a lowered event the

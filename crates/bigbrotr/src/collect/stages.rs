@@ -239,7 +239,9 @@ struct Run {
     wanted_since_ms: Option<i64>,
     /// The bodies of this run: those that the stage found new, and those that the chain found so.
     bodies: u64,
-    /// The last `Ack::unsure` of each lane, a total of its chain of this run.
+    /// The last acknowledged epoch of each lane.
+    acked: Lanes<Option<u64>>,
+    /// Its `Ack::unsure`, a total of the chain of its lane of this run.
     unsure: Lanes<UnsureBodies>,
     /// The verify pool at the tick before: each run has a pool of its own.
     verify: Option<Worked>,
@@ -409,10 +411,8 @@ impl Tally {
     }
 
     /// The tally for the run of the role that starts now, the first or one after a pause: this tally, without what the
-    /// parts of the run before told of their own state. The clean stop of a pause ends the flow first, so no
-    /// acknowledgement of its last epochs comes here: their live copies would wait for the first acknowledgement after
-    /// the resume, which would add the pause to their lag. The runner tells nothing at its stop either, so its windows
-    /// would stay open in the summary.
+    /// parts of the run before told of their own state: the totals of the new chain begin at 0, and the runner tells
+    /// nothing at its stop, so its windows would stay open in the summary.
     pub(super) fn next_run(&self) -> Tally {
         self.inner().run = Run::default();
         self.clone()
@@ -478,17 +478,21 @@ impl Tally {
         self.inner().run.queue = q;
     }
 
-    /// An epoch of `lane` acknowledged at `at_ms`: each live copy that the W of the live lane covers is acknowledged
-    /// now (docs/spec/flow.md#metrics, the stage `record`).
-    pub(super) fn ack(&self, at_ms: i64, lane: Lane, ack: &Ack) {
+    /// An epoch of `lane` acknowledged at `at_ms`: each live copy that the W of the live lane covers is acknowledged now
+    /// (docs/spec/flow.md#metrics, the stage `record`). Returns how many of the copies whose keys the chain of the lane
+    /// read since its last one were known, and how many new. An epoch told twice counts once.
+    pub(super) fn ack(&self, at_ms: i64, lane: Lane, ack: &Ack) -> (u64, u64) {
         let mut t = self.inner();
+        if t.run.acked.of_mut(lane).replace(ack.epoch) == Some(ack.epoch) {
+            return (0, 0);
+        }
         let before = std::mem::replace(t.run.unsure.of_mut(lane), ack.unsure);
         let (known, new) = ack.unsure.since(&before);
         t.by_read += known;
         t.run.bodies += new;
         t.new.add(at_ms, new);
         if lane == Lane::Bulk {
-            return;
+            return (known, new);
         }
         let later = t.run.live_waiting.split_off(&ack.w_ms.saturating_add(1));
         let covered = std::mem::replace(&mut t.run.live_waiting, later);
@@ -496,6 +500,7 @@ impl Tally {
             t.live.add(at_ms, lag(recv_ms, at_ms), n);
         }
         t.derived.add(at_ms, u64::from(ack.locators_ms), 1);
+        (known, new)
     }
 
     /// At a step of the plan: the relays of the history classes, those of them with a second left to ask
@@ -801,10 +806,10 @@ mod tests {
         Tally::new(1_700_000_000_000, "all", 1 << 30, String::new())
     }
 
-    /// An epoch with this W, a slowest locator step of 40 ms and no `Unsure` body.
+    /// An epoch with this W and a number of its own, a slowest locator step of 40 ms and no `Unsure` body.
     fn acked(w_ms: i64) -> Ack {
         Ack {
-            epoch: 1,
+            epoch: w_ms.unsigned_abs(),
             w_ms,
             rows: 0,
             chain_ms: 300,
@@ -1092,7 +1097,11 @@ mod tests {
         t.ack(now + 500, Lane::Live, &of_live);
         // Each lane has totals of its own: an epoch of history that read no key is no new start of those of live.
         t.ack(now + 600, Lane::Bulk, &acked(now));
-        t.ack(now + 700, Lane::Live, &of_live);
+        let next = Ack {
+            epoch: of_live.epoch + 1,
+            ..of_live
+        };
+        t.ack(now + 700, Lane::Live, &next);
         let c = t.collect(now + 1_000, &Reading::default());
         let hits = 6.0 / 9.0;
         assert_eq!(c.ingest.dedupe_hit_share, hits);

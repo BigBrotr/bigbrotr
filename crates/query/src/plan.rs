@@ -100,7 +100,7 @@ const SEEN: u64 = 8_192;
 const HASHED: u64 = 2;
 
 impl Path {
-    fn new(main: Table, f: &Filter) -> Path {
+    pub(crate) fn new(main: Table, f: &Filter) -> Path {
         let has_open_tags = match main {
             Table::Events | Table::Text => false,
             Table::Tags(_) => f.tags.len() > 1,
@@ -162,6 +162,11 @@ impl Path {
         let seen = if self.has_open_relay { SEEN } else { 0 };
         bodies.saturating_add(events.saturating_mul(seen))
     }
+}
+
+/// The rows that the bodies of `events` events cost a walk.
+pub(crate) fn bodies(events: u64) -> u64 {
+    events.saturating_mul(BODY)
 }
 
 /// `Events`, `Tags('t') with Tags('p')`: for a test.

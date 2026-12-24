@@ -328,12 +328,13 @@ async fn held_pid(held: &Held<'_>) -> i32 {
         .get(0)
 }
 
-/// The backends of this database with the pid `pid`; with `lock`, only one that waits on a lock.
+/// The backends of this database with the pid `pid`; with `lock`, only one that waits on a lock. `pg_locks` lists the
+/// lock as long as the wait lasts; the wait event of `pg_stat_activity` is empty for an instant at each signal.
 async fn backends(db: &TempDb, pid: i32, lock: bool) -> i64 {
     db.postgres()
         .query_one(
             "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid = $1 \
-             AND (NOT $2 OR wait_event_type = 'Lock')",
+             AND (NOT $2 OR pid IN (SELECT pid FROM pg_locks WHERE NOT granted))",
             &[&pid, &lock],
         )
         .await
@@ -345,7 +346,7 @@ async fn backends(db: &TempDb, pid: i32, lock: bool) -> i64 {
 // returns only after every renewal it sent has committed, so a row that the test writes next stays. A second session
 // holds the row lock, and the work ends when the renewal of `Held` waits on it: then `during` has not returned. After
 // the lock goes, the test writes a `may_start` row 31 s old, as `compact::waits_for_bulk` does, and the go-ahead is
-// `pause`. Source of truth: `pg_stat_activity` (the session of `Held` waits on a lock), the row lock taken here, the
+// `pause`. Source of truth: `pg_locks` (the session of `Held` waits on a lock), the row lock taken here, the
 // go-ahead rule of docs/spec/flow.md#governor (a row older than 30 s is none).
 #[tokio::test]
 async fn held_returns_after_its_last_renewal() {

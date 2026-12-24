@@ -16,13 +16,12 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_store::chain::{Inputs, Item};
-use bigbrotr_store::coverage::Closed;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
-    Ack, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Retention, SessionMethod, SessionRow,
-    Transition, Writer,
+    Ack, Acked, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Retention, SessionMethod,
+    SessionRow, Transition, Writer,
 };
 use sha2::{Digest, Sha256};
 
@@ -483,8 +482,8 @@ pub(crate) struct Run {
     pub(crate) clock: Manual,
     pub(crate) deadline: tokio::sync::watch::Receiver<Option<i64>>,
     pub(crate) cold: tokio::sync::watch::Receiver<ColdBytes>,
-    /// The closed sessions of each acknowledged epoch, as collect gets them.
-    pub(crate) closed: tokio::sync::mpsc::UnboundedReceiver<Vec<Closed>>,
+    /// What each acknowledged epoch tells, as collect gets it.
+    pub(crate) acked: tokio::sync::mpsc::UnboundedReceiver<Acked>,
     /// `Writer::chain_running` of the chain's writer; a test takes it to drop it.
     pub(crate) running: Option<tokio::sync::watch::Receiver<Option<std::time::SystemTime>>>,
     pub(crate) chain: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
@@ -511,7 +510,7 @@ impl Run {
         hot: Hot,
     ) -> Run {
         let clock = Manual::new(clock_ms);
-        let (closed_tx, closed) = tokio::sync::mpsc::unbounded_channel();
+        let (told, acked) = tokio::sync::mpsc::unbounded_channel();
         let (_hot, hot) = tokio::sync::watch::channel(hot);
         let mut registry = prometheus_client::registry::Registry::default();
         let metrics = bigbrotr_store::metrics::register(&mut registry);
@@ -526,14 +525,14 @@ impl Run {
         let (acks_tx, acks) = tokio::sync::watch::channel(None);
         let last =
             u64::try_from(pg_count(db, "SELECT coalesce(max(epoch), 0) FROM batch").await).unwrap();
-        let chain = tokio::spawn(testkit::one_lane_to(rx, w, acks_tx, closed_tx));
+        let chain = tokio::spawn(testkit::one_lane_to(rx, w, acks_tx, told));
         Run {
             tx,
             acks,
             deadline: clock.deadline(),
             clock,
             cold,
-            closed,
+            acked,
             running,
             chain,
             last,

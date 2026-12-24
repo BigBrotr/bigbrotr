@@ -424,6 +424,7 @@ mod retry {
             ("Tue Dec  1 00:02:00 2026", None),
             ("Tue, 01 Dec 2026 24:00:00 GMT", None),
             ("Tue, 01 Dez 2026 00:02:00 GMT", None),
+            ("Tue, 31 Nov 2026 00:02:00 GMT", None),
             ("120.5", None),
             ("-1", None),
             ("", None),
@@ -570,12 +571,12 @@ mod retry {
         );
     }
 
-    /// The rate `NOTICE`s of a flood (the review of #1296). Two relays of one host answer their requests with
-    /// nothing but rate `NOTICE`s, in the same instant. The first `NOTICE` refuses every request that waits on its
-    /// socket, the live `REQ` and the recovery `REQ` together; the rest refuse nothing. So each actor gives one
-    /// report, and the host gets one pause of the first wait and one halving of the rate. The flood goes on at the
-    /// pause end and then the relays answer: no refusal, no new pause. A stop in a flood gives no refusal. Source of
-    /// truth: the frames sent, and the start values of docs/spec/collect.md#backoff, by hand.
+    /// The rate `NOTICE`s of a flood. Two relays of one host answer their requests with nothing but rate `NOTICE`s, in
+    /// the same instant. The first `NOTICE` refuses every request that waits on its socket, the live `REQ` and the
+    /// recovery `REQ` together; the rest refuse nothing. So each actor gives one report, and the host gets one pause of
+    /// the first wait and one halving of the rate. The flood goes on at the pause end and then the relays answer: no
+    /// refusal, no new pause. A stop in a flood gives no refusal. Source of truth: the frames sent, and the start
+    /// values of docs/spec/collect.md#backoff, by hand.
     #[tokio::test(start_paused = true)]
     async fn notice_flood() {
         const NOTICE: &str = r#"["NOTICE","rate limit: slow down"]"#;
@@ -889,7 +890,7 @@ mod retry {
         let pause = run.table.paused(&run.url).unwrap();
 
         assert_eq!(read(&mut relay).await, LIVE_REQ);
-        // The first recovery got no answer: it closes, and the next one has its own subscription id (#1555).
+        // The first recovery got no answer: it closes, and the next one has its own subscription id.
         assert_eq!(read(&mut relay).await, r#"["CLOSE","gap"]"#);
         assert!(read(&mut relay).await.starts_with(r#"["REQ","gap-1","#));
         assert!(run.clock.unix_ms_at(Instant::now()) >= pause.until_ms);

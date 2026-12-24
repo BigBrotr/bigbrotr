@@ -21,11 +21,10 @@ mod chain {
     use std::sync::Arc;
 
     use bigbrotr_store::chain::{self, Inputs, Item, Rows};
-    use bigbrotr_store::coverage::Closed;
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::metrics::StoreMetrics;
     use bigbrotr_store::pg::rows::open_epoch;
-    use bigbrotr_store::writer::{Hot, Writer};
+    use bigbrotr_store::writer::{Acked, Hot, Writer};
     use tokio::sync::{mpsc, watch};
 
     use super::*;
@@ -36,8 +35,8 @@ mod chain {
         acks: Lanes<watch::Receiver<Option<Ack>>>,
         clocks: Lanes<Manual>,
         metrics: StoreMetrics,
-        /// The closed sessions of each acknowledged epoch of both lanes, as collect gets them.
-        closed: mpsc::UnboundedReceiver<Vec<Closed>>,
+        /// What each acknowledged epoch of both lanes tells, as collect gets it.
+        acked: mpsc::UnboundedReceiver<Acked>,
         run: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
     }
 
@@ -72,14 +71,14 @@ mod chain {
                 live: ends.live.0,
                 bulk: ends.bulk.0,
             };
-            let (to, closed) = mpsc::unbounded_channel();
+            let (told, acked) = mpsc::unbounded_channel();
             Both {
                 rows,
                 acks,
                 clocks,
                 metrics,
-                closed,
-                run: tokio::spawn(chain::run(items, writers, senders, to)),
+                acked,
+                run: tokio::spawn(chain::run(items, writers, senders, told)),
             }
         }
 
@@ -406,10 +405,10 @@ mod chain {
             }
         }
         for (n, lane) in [(1_u64, Lane::Bulk), (0, Lane::Live)] {
-            assert!(both.closed.try_recv().is_err(), "before the {lane:?} epoch");
+            assert!(both.acked.try_recv().is_err(), "before the {lane:?} epoch");
             both.epoch(lane).await;
-            let ids: Vec<u64> = std::iter::from_fn(|| both.closed.try_recv().ok())
-                .flatten()
+            let ids: Vec<u64> = std::iter::from_fn(|| both.acked.try_recv().ok())
+                .flat_map(|a| a.closed)
                 .map(|c| c.id.0)
                 .collect();
             assert_eq!(ids, [10 * n + 1, 10 * n + 3], "{lane:?}");
@@ -555,8 +554,8 @@ mod chain {
         let full = tokio::time::timeout(now, rows.room(Lane::Bulk)).await;
         assert!(full.is_err(), "{} queued", rows.queued(Lane::Bulk));
         let acks = Lanes::each(|_| watch::channel(None).0);
-        let closed = mpsc::unbounded_channel().0;
-        let run = tokio::spawn(chain::run(items, writers, acks, closed));
+        let told = mpsc::unbounded_channel().0;
+        let run = tokio::spawn(chain::run(items, writers, acks, told));
         rows.room(Lane::Bulk).await;
         run.abort();
         let _ = run.await;
