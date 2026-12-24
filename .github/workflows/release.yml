@@ -1,11 +1,17 @@
 # The release artefacts of a version tag (docs/spec/code.md#ci, the tier "Release"; docs/spec/deploy.md#compose, "three
-# steps", and #signed-releases), from a commit whose push run of ci.yml is green. The only place that builds a release:
-# the image and the binary have the plain version and no test feature.
+# steps", #platforms and #signed-releases), from a commit whose push run of ci.yml is green. The only place that builds a
+# release: the images and the binaries have the plain version and no test feature.
 # - On a tag v*.*.0: the images go to ghcr.io and the files to a draft release. The owner writes the notes and publishes
-#   it. A tag that has a release already is refused, so no published file changes.
-# - By hand, with dry_run (the default): the same steps on the head of a branch, with a registry on this runner, and the
-#   files as an artefact of the run. Nothing is published:
+#   it. A tag that has a release already, also a draft, is refused, so no published file changes.
+# - By hand, with dry_run (the default): the same steps on the head of a branch, with a registry on the runner, and the
+#   files as an artefact of the run. Nothing is published and nothing is signed:
 #   gh workflow run release.yml --ref dev -f dry_run=true
+# - By hand, with draft: the whole chain with no tag. The images draft-<12 digits of the commit>, a draft release of that
+#   name, and signatures in the public log of Sigstore, which nobody can take back:
+#   gh workflow run release.yml --ref dev -f draft=true
+# The jobs "build" run the code of every dependency (build scripts and macros), so they can write nowhere: each hands
+# over the image that it tested, and only the job "release", which compiles nothing, can publish and sign.
+# Each action is pinned by its commit.
 name: release
 
 on:
@@ -14,83 +20,206 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Publish nothing; the files are an artefact of the run
+        description: Publish nothing; the files are an artefact of the run (also when false; only draft or a tag publishes)
         type: boolean
         default: true
+      draft:
+        description: Publish and sign as the draft release draft-COMMIT, with no tag (wins over dry_run)
+        type: boolean
+        default: false
 
-permissions:
-  actions: read
-  contents: write     # the draft release
-  packages: write     # the two images
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # A run by hand with neither publishes nothing either.
+  MODE: ${{ github.event_name == 'push' && 'tag' || inputs.draft && 'draft' || 'dry' }}
+  REPOSITORY: ghcr.io/bigbrotr/bigbrotr
+  # An image has its digest from a push, so the two images are made in a registry of the runner, and published from it.
+  STORE: 127.0.0.1:5000/bigbrotr/bigbrotr
+
 jobs:
-  release:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 5
+    permissions:
+      actions: read           # the push runs of ci.yml
+      contents: read
+    outputs:
+      version: ${{ steps.names.outputs.version }}
+      tag: ${{ steps.names.outputs.tag }}
+      release: ${{ steps.names.outputs.release }}
     env:
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v7
-      - name: Before any build, a green commit, lists of at most 60 days, and a tag that is the version of the workspace
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: names
+        name: Before any build, a green commit, lists of at most 60 days, and a tag that is the version of the workspace
         timeout-minutes: 2
         run: |
           crates/bigbrotr/src/deploy/release-check "$GITHUB_SHA" config
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
-          if [ "$DRY_RUN" = true ]; then
-            repository=127.0.0.1:5000/bigbrotr/bigbrotr
-          else
-            repository=ghcr.io/bigbrotr/bigbrotr
-            [ "$GITHUB_REF" = "refs/tags/v$version" ] || { echo "$GITHUB_REF is not the tag v$version of this workspace"; exit 1; }
-            # A call that fails ends the step here: it does not say that there is no release.
-            releases=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
-            ! printf '%s\n' "$releases" | grep -Fqx "v$version" || { echo "the tag v$version has a release already"; exit 1; }
-          fi
-          printf '%s\n' "VERSION=$version" "REPOSITORY=$repository" >> "$GITHUB_ENV"
-      # An image has its digest from a push, so a dry run pushes to a registry of its own.
-      - name: The registry
-        timeout-minutes: 2
+          tag=$version release=v$version
+          if [ "$MODE" = draft ]; then tag=draft-${GITHUB_SHA:0:12} release=$tag; fi
+          [ "$MODE" != tag ] || [ "$GITHUB_REF" = "refs/tags/$release" ] || { echo "$GITHUB_REF is not the tag $release of this workspace"; exit 1; }
+          printf '%s\n' "version=$version" "tag=$tag" "release=$release" >> "$GITHUB_OUTPUT"
+
+  # One runtime image for each machine, built and tried on a machine of its kind.
+  build:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - {machine: amd64, runner: ubuntu-latest}
+          - {machine: arm64, runner: ubuntu-26.04-arm}
+    name: build ${{ matrix.machine }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      IMAGE: bigbrotr:${{ matrix.machine }}
+      VERSION: ${{ needs.check.outputs.version }}
+      BUILDX_NO_DEFAULT_ATTESTATIONS: 1     # the signed statement of the job "release" says it, not this tool
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The runtime image
+        timeout-minutes: 30
         run: |
-          if [ "$DRY_RUN" = true ]; then
-            docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
-          else
-            echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          fi
-      - name: The runtime image and its binary
-        timeout-minutes: 15
-        run: |
-          build() { docker build --build-arg BIGBROTR_RELEASE=yes "$@" .; }
-          build --label org.opencontainers.image.revision="$GITHUB_SHA" -t "$REPOSITORY:$VERSION-runtime"
-          build --target binary --output type=local,dest=binary
-          [ "$(binary/bigbrotr --version | cut -d' ' -f1,2)" = "bigbrotr $VERSION" ]  # the target stands after them
-      - name: The archive of the binary, compose.yaml, SHA256SUMS and the image of the tag
-        timeout-minutes: 3
-        run: |
-          mkdir files
-          tar -C binary --owner=0 --group=0 --numeric-owner -czf "files/bigbrotr-$VERSION-x86_64-linux-musl.tar.gz" bigbrotr
-          crates/bigbrotr/src/deploy/release-images "$REPOSITORY" "$VERSION" "$VERSION" files
+          docker compose pull --quiet clickhouse postgres & engines=$!     # of the next step, beside the build
+          docker build --build-arg BIGBROTR_RELEASE=yes --label org.opencontainers.image.revision="$GITHUB_SHA" -t "$IMAGE" .
+          [ "$(docker run --rm "$IMAGE" --version)" = "bigbrotr $VERSION · $(uname -m)-linux-musl" ]
+          wait "$engines"
       - name: The image refuses a relay that resolves to loopback, and a literal loopback URL
         timeout-minutes: 5
-        run: crates/bigbrotr/tests/deploy/loopback-check "$REPOSITORY:$VERSION"
-      - name: Push the image of the tag; its digest is a file of the release
-        timeout-minutes: 3
+        run: crates/bigbrotr/tests/deploy/loopback-check "$IMAGE"
+      - name: The image as a file
+        run: docker save --output image.tar "$IMAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.machine }}
+          path: image.tar
+          retention-days: 1
+
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write         # the draft release
+      packages: write         # the two images, and their signatures beside them
+      id-token: write         # the signature names this workflow and this commit
+      attestations: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ needs.check.outputs.tag }}
+      RELEASE: ${{ needs.check.outputs.release }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: image-*
+          path: images
+      # A call that fails ends the step here: it does not say that there is no release.
+      - name: No release of this name, also no draft
+        if: env.MODE != 'dry'
+        timeout-minutes: 2
         run: |
-          docker push "$REPOSITORY:$VERSION"
-          docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$REPOSITORY:$VERSION" \
-            | grep "^$REPOSITORY@sha256:" > files/image-digest.txt
-          cd files
-          sha256sum image-digest.txt >> SHA256SUMS
-          sha256sum -c SHA256SUMS
-      - uses: actions/upload-artifact@v7
+          releases=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          ! printf '%s\n' "$releases" | grep -Fqx "$RELEASE" || { echo "$RELEASE has a release already"; exit 1; }
+      - id: images
+        name: The two images, for both machines, and every file of the release
+        timeout-minutes: 5
+        run: |
+          docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
+          until curl -sf http://127.0.0.1:5000/v2/ > /dev/null; do sleep 0.2; done
+          mkdir files index
+          crates/bigbrotr/src/deploy/release-index "$STORE" "$REPOSITORY" "$TAG" "$VERSION" files images/*/image.tar
+          crates/bigbrotr/src/deploy/release-attachments "$STORE" "$REPOSITORY" "$TAG" "$VERSION" files
+          crates/bigbrotr/src/deploy/release-verify files "$VERSION"
+          for name in "$TAG" "$TAG-runtime"; do docker buildx imagetools inspect --raw "$STORE:$name" > "index/$name.json"; done
+          sed 's/.*@/image=/' files/image-digest.txt >> "$GITHUB_OUTPUT"
+          echo "runtime=sha256:$(sha256sum "index/$TAG-runtime.json" | cut -c1-64)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
           path: files
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-index
+          path: index
+      - name: Publish the two images
+        if: env.MODE != 'dry'
+        timeout-minutes: 5
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          crates/bigbrotr/src/deploy/release-publish "$STORE" "$REPOSITORY" "$TAG"
+      - name: Sign every file
+        if: env.MODE != 'dry'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: files/*
+      - name: Sign the image of the tag
+        if: env.MODE != 'dry'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REPOSITORY }}
+          subject-digest: ${{ steps.images.outputs.image }}
+          push-to-registry: true
+          create-storage-record: false      # it needs one more permission, and nothing reads it
+      - name: Sign the image that every service runs
+        if: env.MODE != 'dry'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REPOSITORY }}
+          subject-digest: ${{ steps.images.outputs.runtime }}
+          push-to-registry: true
+          create-storage-record: false      # it needs one more permission, and nothing reads it
       - name: The draft release
-        if: env.DRY_RUN != 'true'
+        if: env.MODE != 'dry'
         timeout-minutes: 3
-        run: gh release create "v$VERSION" --draft --verify-tag --title "v$VERSION" files/*
+        run: |
+          if [ "$MODE" = tag ]; then on=(--verify-tag); else on=(--target "$GITHUB_SHA"); fi
+          gh release create "$RELEASE" --draft "${on[@]}" --title "$RELEASE" files/*
+
+  # What a user gets, checked as a user can: the files from the release itself, by the scripts of the commit.
+  verify:
+    needs: [check, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      attestations: read
+      contents: write         # GitHub shows a draft release only to who can write; nothing is written
+      packages: read
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      RELEASE: ${{ needs.check.outputs.release }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The files of the draft release
+        if: env.MODE != 'dry'
+        timeout-minutes: 2
+        run: gh release download "$RELEASE" --dir files
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: env.MODE == 'dry'
+        with:
+          name: release-files
+          path: files
+      - name: Each file and image, its SBOM, and who built it from what
+        timeout-minutes: 5
+        run: |
+          if [ "$MODE" = dry ]; then commit=(); else
+            commit=("$GITHUB_SHA")
+            echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          fi
+          crates/bigbrotr/src/deploy/release-verify files "$VERSION" "${commit[@]}"
