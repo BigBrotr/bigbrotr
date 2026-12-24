@@ -328,7 +328,7 @@ fn a_killed_read_ends(release: &Release) {
     // A pipe that takes one line of a long answer.
     let first = "./bigbrotr sql 'SELECT number FROM numbers(100000000)' | head -n 1";
     let mut sh = release.command("sh", &["-c", first]);
-    assert_eq!(sh.output().unwrap().stdout, b"0\n");
+    assert_eq!(sh.output().unwrap().stdout, b"{\"number\":0}\n");
     until("the read ends", || programs(release).len() == 1);
     let running = "SELECT count() FROM system.processes WHERE user = 'reader'";
     until("ClickHouse ends its statement", || {
@@ -384,7 +384,7 @@ fn a_closed_terminal_leaves_no_container(release: &Release) {
 /// Property: on a terminal the service `reader` answers as a container with that terminal: the marks and the colours of
 /// its locale, the width of its window. A command has the name that the person typed: `./bigbrotr` in the folder,
 /// `bigbrotr` where a link of the PATH names the wrapper; each command of the screen then runs as it is printed.
-fn commands_run_as_printed(release: &Release) {
+fn printed_commands_run_as_printed(release: &Release) {
     let on_terminal = |variables: &[(&str, &str)], line: &str| {
         let mut script = release.command("script", &["-qec", line, "/dev/null"]);
         script
@@ -508,8 +508,8 @@ pub(super) fn cases(release: &Release) -> Cases {
     cases.run("the_reader_cannot_write", || {
         the_reader_cannot_write(release)
     });
-    cases.run("commands_run_as_printed", || {
-        commands_run_as_printed(release)
+    cases.run("printed_commands_run_as_printed", || {
+        printed_commands_run_as_printed(release)
     });
     cases.run("a_killed_read_ends", || a_killed_read_ends(release));
     cases.run("a_closed_terminal_leaves_no_container", || {

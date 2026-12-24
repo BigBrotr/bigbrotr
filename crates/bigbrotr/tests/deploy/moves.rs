@@ -106,8 +106,9 @@ pub(super) fn upgrade() {
     assert_eq!(next_of(&said), next, "{said}");
     // The program of the new release has written its files, so a role waits for nothing but the start.
     assert_ne!(made(), old);
-    let stale = json(&release, &["status"]);
-    assert_eq!(stale["generated_current"], true, "{stale}");
+    let mut sums = release.command("sha256sum", &["-c", "deploy/made"]);
+    let sums = super::stack::text(&sums.output().unwrap(), "sha256sum");
+    assert!(sums.contains("\ncompose.yaml: OK\n"), "{sums}");
     release.up();
     release.bigbrotr(&["doctor"]);
     assert_eq!(record(&release), whole);

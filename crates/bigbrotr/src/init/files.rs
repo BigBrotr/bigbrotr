@@ -690,7 +690,7 @@ pub(super) fn release_compose(path: &Path) -> Result<Vec<u8>, Failure> {
                 path.display()
             ),
             vec![format!(
-                "docker run --rm -it --user \"$(id -u):$(id -g)\" -e TZ=\"$(date +%z)\" -v \"$PWD:/work\" -w /work \
+                "docker run --init --rm -it --user \"$(id -u):$(id -g)\" -e TZ=\"$(date +%z)\" -v \"$PWD:/work\" -w /work \
                  ghcr.io/bigbrotr/bigbrotr:{version} init"
             )],
         )

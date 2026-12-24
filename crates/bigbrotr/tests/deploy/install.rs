@@ -916,7 +916,7 @@ impl Staging {
         }
     }
 
-    /// `deploy/staging/install SHA`, which has to end well with every service healthy. Its stderr.
+    /// `deploy/staging/install SHA`, which has to end well with every service up and healthy. Its stderr.
     fn install(&self, sha: &str) -> String {
         let mut run = install_command(&self.repo, &self.dir, &[sha]);
         let out = run.env("BACKUP", &self.backup).output().unwrap();
@@ -952,7 +952,9 @@ impl Staging {
         let mut ps: Vec<&str> = ps.lines().collect();
         ps.sort_unstable();
         let services = ["census", "clickhouse", "collect", "maintain", "postgres"];
-        assert_eq!(ps, services.map(|s| format!("{s} healthy")));
+        let mut want = services.map(|s| format!("{s} healthy")).to_vec();
+        want.push("reader ".to_owned()); // it runs, with no check of its own
+        assert_eq!(ps, want);
     }
 
     fn sql(&self, sql: &str) -> String {
