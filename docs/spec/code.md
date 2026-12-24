@@ -896,7 +896,7 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 |---|---|---|---|
 | `event_parse` | core | no panic; if `parse` accepts, the canonical serialization recomputes the same id; duplicate keys refused | v0.1 |
 | `relay_msg` | net | no panic; no allocation over the message limit | v0.1 |
-| `url_canonical` | core | `canonical(canonical(u)) == canonical(u)`; no userinfo accepted; no special address accepted | v0.1 |
+| `url_canonical` | core | `canonical(canonical(u)) == canonical(u)`; no userinfo accepted; no special address accepted; `hide_path` leaves no byte of the path | v0.1 |
 | `neg_msg` | net | a malformed NIP-77 message closes the session with an error, never a loop | v0.2 |
 | `nip19` | core | no panic; decode then encode gives the input; a coordinate with any `d` value round-trips | v0.3 |
 | `time_value` | core | no panic at any request time; the first instant of a value is never after its last one; a span, a day and a month keep their text | v0.3 |

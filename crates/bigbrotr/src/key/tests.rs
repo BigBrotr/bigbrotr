@@ -94,7 +94,9 @@ fn install_keeps_the_old_file() {
     let dir = folder("install");
     let day = Date::parse_day("2027-05-18").unwrap();
     let path = file(&dir, "identity_key", b"old\n", 0o400);
-    let old = install(&path, b"new\n", day).unwrap().unwrap();
+    let old = install(&path, b"new\n", day, Owner::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(old, dir.join("identity_key.old-2027-05-18"));
     assert_eq!(std::fs::read(&path).unwrap(), b"new\n");
     assert_eq!(std::fs::read(&old).unwrap(), b"old\n");
@@ -106,7 +108,7 @@ fn install_keeps_the_old_file() {
             p.display()
         );
     }
-    let again = install(&path, b"third\n", day);
+    let again = install(&path, b"third\n", day, Owner::default());
     assert!(
         matches!(&again, Err(NotWritten::OldExists(p)) if *p == old),
         "{again:?}"
@@ -122,12 +124,21 @@ fn install_keeps_the_old_file() {
 
     // A first key: no old file.
     let first = dir.join("first_key");
-    assert_eq!(install(&first, b"k\n", day).unwrap(), None);
+    assert_eq!(
+        install(&first, b"k\n", day, Owner::default()).unwrap(),
+        None
+    );
     assert_eq!(std::fs::read(&first).unwrap(), b"k\n");
+
+    // An owner that the system refuses: the key stays, with no new file and no old copy.
+    let given = install(&first, b"other\n", day, Owner::root());
+    assert!(matches!(given, Err(NotWritten::Io(_, _))), "{given:?}");
+    assert_eq!(std::fs::read(&first).unwrap(), b"k\n");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
 
     let shut = folder("shut");
     std::fs::set_permissions(&shut, Permissions::from_mode(0o500)).unwrap();
-    let refused = install(&shut.join("identity_key"), b"k\n", day);
+    let refused = install(&shut.join("identity_key"), b"k\n", day, Owner::default());
     assert!(matches!(refused, Err(NotWritten::Io(_, _))), "{refused:?}");
     assert_eq!(std::fs::read_dir(&shut).unwrap().count(), 0);
     std::fs::set_permissions(&shut, Permissions::from_mode(0o700)).unwrap();
@@ -154,7 +165,10 @@ fn killed_runs_do_not_block() {
         file(&dir, name, b"stale\n", 0o600);
     }
     let old = dir.join("identity_key.old-2027-05-18");
-    assert_eq!(install(&path, b"new\n", day).unwrap(), Some(old.clone()));
+    assert_eq!(
+        install(&path, b"new\n", day, Owner::default()).unwrap(),
+        Some(old.clone())
+    );
     assert_eq!(std::fs::read(&path).unwrap(), b"new\n");
     assert_eq!(std::fs::read(&old).unwrap(), b"old\n");
     let names = || {
@@ -172,7 +186,7 @@ fn killed_runs_do_not_block() {
     for name in &stale {
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"stale\n", "{name}");
     }
-    let again = install(&path, b"third\n", day);
+    let again = install(&path, b"third\n", day, Owner::default());
     assert!(matches!(again, Err(NotWritten::OldExists(_))), "{again:?}");
     assert_eq!(std::fs::read(&path).unwrap(), b"new\n");
     assert_eq!(names(), want);
@@ -190,7 +204,12 @@ fn a_linked_key_file_is_not_replaced() {
     let target = file(&outside, "key", b"old\n", 0o400);
     let path = dir.join("identity_key");
     std::os::unix::fs::symlink(&target, &path).unwrap();
-    let refused = install(&path, b"new\n", Date::parse_day("2027-05-18").unwrap());
+    let refused = install(
+        &path,
+        b"new\n",
+        Date::parse_day("2027-05-18").unwrap(),
+        Owner::default(),
+    );
     assert!(matches!(refused, Err(NotWritten::Link)), "{refused:?}");
     assert_eq!(std::fs::read(&target).unwrap(), b"old\n");
     assert_eq!(std::fs::metadata(&target).unwrap().mode() & 0o777, 0o400);
@@ -411,12 +430,12 @@ fn question_names_the_old_key() {
     let path = dir.join("identity_key");
     let file = path.display();
     assert_eq!(
-        question(&IDENTITY, &path, day, None),
+        question(&IDENTITY, &path, day, Owner::default(), None),
         format!("Make the identity key of this installation as {file}?\n")
     );
     std::fs::write(&path, format!("{HEX}\n")).unwrap();
     std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
-    let asked = question(&IDENTITY, &path, day, None);
+    let asked = question(&IDENTITY, &path, day, Owner::default(), None);
     assert!(
         asked.replace('\n', " ").contains(
             "(mode 0644: a secret file has mode 0400 or 0600, readable by its owner only)?"
@@ -425,18 +444,24 @@ fn question_names_the_old_key() {
     );
     std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
     let npub = npub(&parse_key(HEX.as_bytes()).unwrap().0);
-    let probe = question(&PROBE, &path, day, None);
+    let probe = question(&PROBE, &path, day, Owner::default(), None);
     assert!(
         probe.starts_with(&format!("Replace the probe key?\n  {npub}\n")),
         "{probe}"
     );
-    let nip85 = question(&NIP85, &path, day, Some(&Needs::default()));
+    let nip85 = question(
+        &NIP85,
+        &path,
+        day,
+        Owner::default(),
+        Some(&Needs::default()),
+    );
     assert!(
         nip85.starts_with("Replace the NIP-85 secret?\n  no service key: [rank] seeds is empty\n"),
         "{nip85}"
     );
     assert!(!nip85.contains(&npub), "the secret has no name: {nip85}");
-    let asked = question(&IDENTITY, &path, day, None);
+    let asked = question(&IDENTITY, &path, day, Owner::default(), None);
     let want: String = example("$ ./bigbrotr key new identity")
         .lines()
         .take_while(|l| !l.starts_with("Type"))

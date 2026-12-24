@@ -1,15 +1,17 @@
 -- The relay URLs of the registry that were known at a cut, each with its state at that cut (docs/spec/data.md#export):
 -- two folders of one cut hold the same states however many days lie between them.
 WITH
-  (SELECT (groupArray(id), groupArray(url)) FROM (SELECT id, argMax(url, discovered_at) AS url FROM relays GROUP BY id))
-    AS urls
+  (SELECT (groupArray(id), groupArray(url)) FROM (
+{{urls}}
+  )) AS urls,
+{{texts}}
 SELECT
   r.id AS k1,
   400 AS weight,
   toUInt16(0) AS src,
   toUInt64(0) AS created_at,
   r.id AS relay_id,
-  r.url AS url,
+  transform(r.id, urls.1, urls.2, '') AS url,
   transform(dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id), urls.1, urls.2, '') AS relay,
   toString(r.network) AS network,
   nullIf(toString(l.state), '') AS state,
@@ -21,8 +23,8 @@ SELECT
      NULL) AS alias_of,
   r.discovered_at AS discovered_at,
   toString(r.discovered_source) AS discovered_source,
-  JSONExtract(f.facts, 'software', 'Nullable(String)') AS software,
-  JSONExtract(f.facts, 'version', 'Nullable(String)') AS version
+  shown(JSONExtract(f.facts, 'software', 'Nullable(String)'), r.host) AS software,
+  shown(JSONExtract(f.facts, 'version', 'Nullable(String)'), r.host) AS version
 FROM relays AS r FINAL
 LEFT JOIN (SELECT relay, argMax(to_state, at) AS state,
                   toString(argMaxIf(reason, at, from_state != to_state)) AS state_reason,

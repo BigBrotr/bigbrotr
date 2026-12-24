@@ -1,10 +1,7 @@
 
--- The statistics and the current state, computed from the events and the sightings of this folder up to its cut: with a
--- filter, those of the filter. The schema folder holds what these views share.
-CREATE SCHEMA IF NOT EXISTS folder;
 
-CREATE OR REPLACE VIEW folder.cut AS
-SELECT cut.as_of AS as_of FROM read_json('MANIFEST.json', columns = {cut: 'STRUCT(as_of DATE)'});
+-- The other statistics and the current state, computed from the events and the sightings of the folders up to the cut:
+-- with a filter, those of the filter.
 
 -- The day and the month of a created_at, UTC in any time zone of the session. 2106-02-07 holds every later second.
 CREATE OR REPLACE MACRO folder.day(t) AS DATE '1970-01-01' + CAST(least(t, 4294967295) // 86400 AS INTEGER);
@@ -16,36 +13,9 @@ CREATE OR REPLACE VIEW folder.pair AS
 SELECT id, created_at, any_value(kind) AS kind, relay, min(insert_day) AS insert_day,
        arg_min(first_seen, (insert_day, first_seen)) AS first_seen,
        arg_min(first_seen, (insert_day, first_seen)) FILTER (import_id IS NULL) AS first_local
-FROM read_parquet('sightings/**/*.parquet', hive_partitioning = false)
+FROM folder.sighting
 WHERE relay NOT IN (SELECT url FROM bb.relay WHERE network = 'import')
 GROUP BY id, created_at, relay;
-
--- The kind registry of the build that wrote this folder, one row per kind or closed range of kinds.
-CREATE OR REPLACE VIEW folder.kinds AS
-SELECT * FROM (VALUES
-{kinds}
-) AS k(first, last, name, nip, family);
-
--- The row of one kind comes before the range that holds it.
-CREATE OR REPLACE VIEW bb.kind_day AS
-WITH counted AS (SELECT folder.day(created_at) AS day, kind, CAST(count(*) AS UBIGINT) AS events,
-                        CAST(sum(content_bytes) AS UBIGINT) AS content_bytes FROM bb.event GROUP BY ALL),
-     named AS (SELECT c.kind, k.name, k.nip, k.family FROM (SELECT DISTINCT kind FROM counted) AS c
-               JOIN folder.kinds AS k ON c.kind BETWEEN k.first AND k.last
-               QUALIFY row_number() OVER (PARTITION BY c.kind ORDER BY k.last - k.first) = 1)
-SELECT c.day, c.kind, n.name, n.nip, coalesce(n.family, 'other') AS family, c.events, c.content_bytes,
-       (SELECT as_of FROM folder.cut) AS as_of
-FROM counted AS c LEFT JOIN named AS n ON n.kind = c.kind;
-
-CREATE OR REPLACE VIEW bb.relay_day AS
-SELECT relay, folder.day(created_at) AS day, CAST(count(*) AS UBIGINT) AS events,
-       (SELECT as_of FROM folder.cut) AS as_of
-FROM folder.pair GROUP BY ALL;
-
-CREATE OR REPLACE VIEW bb.relay_kind_month AS
-SELECT relay, folder.month(created_at) AS month, kind, CAST(count(*) AS UBIGINT) AS events,
-       (SELECT as_of FROM folder.cut) AS as_of
-FROM folder.pair GROUP BY ALL;
 
 CREATE OR REPLACE VIEW bb.relay_span AS
 SELECT relay, min(created_at) AS first_created_at, max(created_at) AS last_created_at, min(first_local) AS first_seen,
@@ -100,8 +70,7 @@ JOIN relays AS b ON b.month = p.month AND b.relay = p.relay_b;
 -- arrival is the first time on a relay up to its insert day, or the end of that day with none.
 CREATE OR REPLACE VIEW bb.current AS
 WITH version AS (SELECT kind, pubkey, created_at, id, insert_day,
-                        CASE WHEN kind >= 30000 THEN coalesce(list_filter(tags, lambda t: t[1] = 'd')[1][2], '')
-                             ELSE '' END AS d
+                        CASE WHEN kind >= 30000 THEN coalesce(folder.tag(tags, 'd'), '') ELSE '' END AS d
                  FROM bb.event
                  WHERE kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999),
      arrival AS (SELECT v.id, min(p.first_seen) AS at
