@@ -68,12 +68,14 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
     } else {
         get(addr, target).await
     };
-    let (status, text) = (answer.status, answer.text());
+    // a file of the design system is no text
+    let text = String::from_utf8_lossy(&answer.body);
+    let status = answer.status;
     assert!(status < 400, "{target}, a link of {from}: {status}: {text}");
     let kind = answer.header("content-type").unwrap_or_default();
     let mut links: Vec<String> = Vec::new();
     if kind.starts_with("text/html") {
-        let found = tags(text);
+        let found = tags(&text);
         links.extend(
             found
                 .iter()

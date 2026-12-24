@@ -304,7 +304,8 @@ async fn resolve_knows_candidates() {
         let says = page.text().contains("census has not checked this URL yet");
         assert_eq!(says, title == waits, "{url}: {}", page.text());
         assert_eq!(page.status, if status == 200 { 303 } else { 404 }, "{url}");
-        let is_told = [&doc, &relay, &page].iter().any(|a| a.text().contains(key));
+        // the page has the text of its reader in the box, and no document repeats it
+        let is_told = [&doc, &relay].iter().any(|a| a.text().contains(key));
         assert!(!is_told || token == OPS, "{url}");
     }
 }
