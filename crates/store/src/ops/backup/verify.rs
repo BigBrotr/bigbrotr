@@ -796,7 +796,7 @@ impl Scratch {
                         "the restore of {name} failed, and not for its data: {err}; it is not proven, and no backup \
                          chain is marked"
                     ),
-                    fix: "bigbrotr backup list reads the target; when it answers, bigbrotr backup verify".to_owned(),
+                    fix: "bigbrotr backup list: it reads the target; when it answers, bigbrotr backup verify".to_owned(),
                 });
             }
             still_there(target, m).await?;
