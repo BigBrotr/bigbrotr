@@ -12,7 +12,9 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::CallerLimits;
+use bigbrotr_query::live::{Arrivals, Position};
 use bigbrotr_query::{Budget, Filter, Installation, Query, RowCount, meta};
 
 use super::client::{Client, Trust};
@@ -134,9 +136,23 @@ impl App {
         self.relay.stop().await;
     }
 
-    /// Whether the installation stores no kind of one of `filters` in full.
-    pub(crate) fn stores_none(&self, filters: &[Filter]) -> bool {
-        filters.iter().any(|f| self.read.serves_none(f))
+    /// Whether a relay has nothing to serve for `filter`, whatever is stored later.
+    pub(crate) async fn serves_none(&self, filter: &Filter) -> Result<bool, Problem> {
+        Ok(self.read.serves_none(filter).await?)
+    }
+
+    pub(crate) async fn arrivals_end(&self) -> Result<Position, Problem> {
+        Ok(self.read.arrivals_end().await?)
+    }
+
+    /// `Query::arrived`, for the one walker of serve: a read of its own, under no quota of a client.
+    pub(crate) async fn arrived(&self, after: Position, bytes: u64) -> Result<Arrivals, Problem> {
+        Ok(self.read.arrived(after, bytes, Budget::OPERATOR).await?)
+    }
+
+    /// The key that signs the own events.
+    pub(crate) async fn own_key(&self) -> Result<Option<PubKey>, Problem> {
+        Ok(self.read.own_key().await?)
     }
 
     pub(crate) async fn has_search(&self) -> Result<bool, Problem> {

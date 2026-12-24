@@ -9,9 +9,12 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::EventId;
 use bigbrotr_query::Filter;
+use bigbrotr_query::live::{Arrived, Watch};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio::time::{Instant, interval, sleep_until, timeout};
 use tokio_tungstenite::WebSocketStream;
@@ -25,8 +28,9 @@ use super::frame::{
 };
 use super::history::History;
 use super::sync::{self, Answered, Ended, Rest, Sync};
+use super::tail::{Batch, Batches};
 use super::{Reader, auth};
-use crate::http::Open;
+use crate::http::{Open, Problem};
 
 /// serve reads no message while more than this waits for the client.
 const INPUT_ROOM: usize = 256 * 1024;
@@ -41,8 +45,11 @@ const SILENCE: Duration = Duration::from_secs(90);
 const CLOSE_TIME: Duration = Duration::from_secs(2);
 /// A connection that has to prove a key and has not ends after this: a person may have to allow it (start value).
 const AUTH_TIME: Duration = Duration::from_secs(120);
-/// The answer to a filter of kinds that the installation keeps without their content.
-const NOT_IN_FULL: &str = "unsupported: not stored in full here";
+/// The most bytes of live events that wait for a client (start value).
+const TAIL_ROOM: usize = 1 << 20;
+/// An event that history gave can come with an epoch that was open then, whose number is the millisecond of its seal: the
+/// ids are kept until the walk is this long past the end of history (start value).
+const SEAM_MS: u64 = 10_000;
 /// The most distinct events of a `COUNT` of several filters: serve holds their ids to count each once (start value).
 const COUNTED: usize = 100_000;
 
@@ -51,6 +58,8 @@ struct Item {
     message: Message,
     /// The request that it answers, for `Out::forget`.
     of: u64,
+    /// The size of a live event, which its client did not ask for.
+    live: usize,
     /// The place of that request among those of its address.
     _open: Option<Open>,
 }
@@ -59,6 +68,8 @@ struct Item {
 struct Out {
     items: VecDeque<Item>,
     bytes: usize,
+    /// Those of the live events.
+    live: usize,
     /// The socket holds bytes that it has not sent.
     is_open: bool,
 }
@@ -69,8 +80,18 @@ impl Out {
         self.put(Item {
             message: Message::text(text),
             of,
+            live: 0,
             _open: None,
         });
+    }
+
+    fn push_live(&mut self, of: u64, text: String) {
+        let live = text.len();
+        self.live += live;
+        self.push(of, text);
+        if let Some(item) = self.items.back_mut() {
+            item.live = live;
+        }
     }
 
     fn put(&mut self, item: Item) {
@@ -89,6 +110,7 @@ impl Out {
     fn forget(&mut self, of: u64) {
         self.items.retain(|item| item.of != of);
         self.bytes = self.items.iter().map(|i| i.message.len()).sum();
+        self.live = self.items.iter().map(|i| i.live).sum();
     }
 
     /// Writes all of it. A call that is dropped loses nothing, and the next one goes on.
@@ -109,6 +131,7 @@ impl Out {
             ready!(socket.poll_ready_unpin(cx))?;
             if let Some(item) = self.items.pop_front() {
                 self.bytes -= item.message.len();
+                self.live -= item.live;
                 socket.start_send_unpin(item.message)?;
             }
         }
@@ -149,6 +172,8 @@ enum Ask {
 #[derive(Default)]
 struct Said {
     texts: Vec<String>,
+    /// The events of a `REQ` among them.
+    ids: Vec<EventId>,
     open: Option<Open>,
     /// The job has more to say.
     goes_on: bool,
@@ -171,10 +196,12 @@ impl Job {
         let said = match &mut self.ask {
             Ask::Req(history) => match history.step(&reader).await {
                 Ok(step) => {
-                    let mut texts: Vec<String> = step.events.iter().map(|e| sent(sub, e)).collect();
+                    let mut texts: Vec<String> =
+                        step.events.iter().map(|e| sent(sub, &e.json)).collect();
                     texts.extend(step.end.map(|hint| eose(sub, hint)));
                     Said {
                         texts,
+                        ids: step.events.iter().map(|e| e.id).collect(),
                         open: step.open,
                         goes_on: step.end.is_none(),
                         ..Said::default()
@@ -209,6 +236,7 @@ impl Job {
 
 /// The number of the events that a `REQ` of `filters` sends with no `limit`.
 async fn counted(reader: &Reader, filters: &[Filter]) -> Result<(u64, Option<Open>), Reason> {
+    reader.admit(filters.iter()).await?;
     if let [one] = filters {
         let read = reader.ask(async |core, budget| core.served_count(one, budget).await);
         return read.await.map_err(|e| reason(&e));
@@ -231,13 +259,73 @@ async fn counted(reader: &Reader, filters: &[Filter]) -> Result<(u64, Option<Ope
     Ok((u64::try_from(ids.len()).unwrap_or(u64::MAX), open))
 }
 
+/// An open subscription.
+struct Sub {
+    name: String,
+    /// The number of the `REQ` that opened it.
+    of: u64,
+    /// One for each filter.
+    watches: Vec<Watch>,
+    /// The events that history gave, while one of them can still arrive.
+    sent: HashSet<EventId>,
+    phase: Phase,
+}
+
+enum Phase {
+    /// History is on its way: what arrives waits for its end.
+    Stored {
+        held: Vec<Arc<Arrived>>,
+        bytes: usize,
+    },
+    /// The walk is behind the seam after this epoch.
+    Live { seam_ms: u64 },
+}
+
+impl Sub {
+    fn held(&self) -> usize {
+        match self.phase {
+            Phase::Stored { bytes, .. } => bytes,
+            Phase::Live { .. } => 0,
+        }
+    }
+
+    /// Sends `event`, or keeps it until history ends.
+    fn take(&mut self, event: &Arc<Arrived>, out: &mut Out) {
+        if !self.watches.iter().any(|watch| watch.takes(event)) {
+            return;
+        }
+        match &mut self.phase {
+            Phase::Stored { held, bytes } => {
+                *bytes += event.json.len();
+                held.push(Arc::clone(event));
+            }
+            Phase::Live { .. } if self.sent.contains(&event.id()) => {}
+            Phase::Live { .. } => out.push_live(self.of, sent(&self.name, &event.json)),
+        }
+    }
+
+    /// History has ended.
+    fn go_live(&mut self, out: &mut Out) {
+        let now_ms = u64::try_from(now_ms()).unwrap_or(0);
+        let seam_ms = now_ms.saturating_add(SEAM_MS);
+        if let Phase::Stored { held, .. } =
+            std::mem::replace(&mut self.phase, Phase::Live { seam_ms })
+        {
+            for event in &held {
+                self.take(event, out);
+            }
+        }
+    }
+}
+
 /// The state of a connection.
 struct Session {
     reader: Reader,
     most_subs: usize,
     out: Out,
-    /// The open subscriptions, each with the number of the `REQ` that opened it.
-    subs: Vec<(String, u64)>,
+    subs: Vec<Sub>,
+    /// What arrives, while a subscription is open.
+    tail: Option<Batches>,
     /// The sessions of NIP-77.
     syncs: Vec<Sync>,
     /// What the client signs to prove a key; `None` where nobody has to.
@@ -275,6 +363,13 @@ where
                 session.say(job, said);
                 continue;
             }
+            batch = arrived(&mut session.tail) => {
+                match batch {
+                    Some(batch) => session.arrive(&batch),
+                    None => session.end_subs("error: slow consumer"),
+                }
+                continue;
+            }
             () = sleep_until(auth_by), if session.waits_for_auth() => {
                 break Some((CloseCode::Policy, "no AUTH came"));
             }
@@ -283,7 +378,7 @@ where
                 if takes_input && heard.elapsed() > SILENCE {
                     break None;
                 }
-                session.out.put(Item { message: Message::Ping(Vec::new().into()), of: 0, _open: None });
+                session.out.put(Item { message: Message::Ping(Vec::new().into()), of: 0, live: 0, _open: None });
                 continue;
             }
         };
@@ -364,6 +459,19 @@ async fn step(running: &mut Option<Running>) -> (Job, Said) {
     }
 }
 
+/// The next batch of the tail; `None`: the connection is too far behind it.
+async fn arrived(tail: &mut Option<Batches>) -> Option<Arc<Batch>> {
+    let Some(batches) = tail else {
+        return pending().await;
+    };
+    match batches.recv().await {
+        Ok(batch) => Some(batch),
+        Err(RecvError::Lagged(_)) => None,
+        // the sender lives as long as the app
+        Err(RecvError::Closed) => pending().await,
+    }
+}
+
 impl Session {
     fn new(reader: Reader, conn: u64) -> Session {
         let is_nobody = reader.ticket.is_none() && !reader.app.is_public();
@@ -377,6 +485,7 @@ impl Session {
             reader,
             out,
             subs: Vec::new(),
+            tail: None,
             syncs: Vec::new(),
             challenge,
             conn,
@@ -407,14 +516,56 @@ impl Session {
         }
         self.out.hold(said.open);
         if said.is_refused {
-            self.subs.retain(|(_, of)| *of != job.of);
+            self.subs.retain(|sub| sub.of != job.of);
             self.syncs.retain(|sync| sync.of != job.of);
+            self.leave_tail();
+        }
+        if let Some(sub) = self.subs.iter_mut().find(|sub| sub.of == job.of) {
+            sub.sent.extend(said.ids);
+            if !said.goes_on {
+                sub.go_live(&mut self.out);
+            }
         }
         if let Some(sync) = self.syncs.iter_mut().find(|sync| sync.of == job.of) {
             sync.at_rest = said.rest;
         }
         if said.goes_on {
             self.jobs.push_front(job);
+        }
+    }
+
+    /// Hands what arrived to the subscriptions.
+    fn arrive(&mut self, batch: &Batch) {
+        // a token can end while its connection is open
+        if let Err(why) = self.reader.is_known() {
+            return self.end_subs(&why.text);
+        }
+        for sub in &mut self.subs {
+            for event in &batch.events {
+                sub.take(event, &mut self.out);
+            }
+            if matches!(sub.phase, Phase::Live { seam_ms } if batch.at.epoch() > seam_ms) {
+                sub.sent = HashSet::new();
+            }
+        }
+        let held: usize = self.subs.iter().map(Sub::held).sum();
+        if self.out.live + held > TAIL_ROOM {
+            self.end_subs("error: slow consumer");
+        }
+    }
+
+    /// Ends every subscription: `why` is all that the client still gets of them.
+    fn end_subs(&mut self, why: &str) {
+        for sub in std::mem::take(&mut self.subs) {
+            self.stop(sub.of);
+            self.out.push(0, closed(&sub.name, why, None));
+        }
+        self.leave_tail();
+    }
+
+    fn leave_tail(&mut self) {
+        if self.subs.is_empty() {
+            self.tail = None;
         }
     }
 
@@ -425,14 +576,31 @@ impl Session {
             Ok(Frame::Close { sub }) => self.close(&sub),
             Ok(Frame::Req { sub, filters }) => {
                 self.close(&sub);
-                if let Some(of) = self.admit(&sub, &filters) {
-                    self.subs.push((sub.clone(), of));
+                if let Some(of) = self.admit(&sub) {
+                    match filters.iter().cloned().map(Watch::new).collect() {
+                        Ok(watches) => self.subs.push(Sub {
+                            name: sub.clone(),
+                            of,
+                            watches,
+                            sent: HashSet::new(),
+                            phase: Phase::Stored {
+                                held: Vec::new(),
+                                bytes: 0,
+                            },
+                        }),
+                        Err(e) => {
+                            let why = reason(&Problem::from(e));
+                            return self.out.push(0, why.closed(&sub));
+                        }
+                    }
+                    let app = &self.reader.app;
+                    self.tail.get_or_insert_with(|| app.relay().tail.join(app));
                     let ask = Ask::Req(History::new(filters));
                     self.jobs.push_back(Job { of, sub, ask });
                 }
             }
             Ok(Frame::Count { sub, filters }) => {
-                if let Some(of) = self.admit(&sub, &filters) {
+                if let Some(of) = self.admit(&sub) {
                     let ask = Ask::Count(filters);
                     self.jobs.push_back(Job { of, sub, ask });
                 }
@@ -463,11 +631,9 @@ impl Session {
 
     /// Takes the places of a new session before anything is read for it.
     fn open_sync(&mut self, sub: &str, filter: Box<Filter>, text: Vec<u8>) -> Result<(), String> {
+        self.reader.is_known().map_err(|why| why.text)?;
         let app = Arc::clone(&self.reader.app);
         let relay = app.relay();
-        if app.stores_none(std::slice::from_ref(&*filter)) {
-            return Err(NOT_IN_FULL.to_owned());
-        }
         let most = relay.limits.sessions_per_address;
         let place = relay.sync_places.take(self.reader.address, most);
         let place = place.ok_or_else(|| {
@@ -523,32 +689,30 @@ impl Session {
         self.asked
     }
 
-    /// The number of a new read of `filters`; `None` for one that is refused before any read.
-    fn admit(&mut self, sub: &str, filters: &[Filter]) -> Option<u64> {
+    /// The number of a new read for `sub`; `None` when the connection has too many, or has to prove a key first.
+    fn admit(&mut self, sub: &str) -> Option<u64> {
         let counts = |job: &&Job| matches!(job.ask, Ask::Count(_));
         let open = self.subs.len() + self.jobs.iter().filter(counts).count() + 1;
-        let why = if open > self.most_subs {
-            let most = self.most_subs;
-            Some(format!("blocked: {open} subscriptions, limit {most}"))
-        } else if self.reader.app.stores_none(filters) {
-            Some(NOT_IN_FULL.to_owned())
+        let most = self.most_subs;
+        let refused = if open > most {
+            Reason::new(&format!("blocked: {open} subscriptions, limit {most}"))
         } else {
-            None
+            match self.reader.is_known() {
+                Ok(()) => return Some(self.number()),
+                Err(why) => why,
+            }
         };
-        let Some(why) = why else {
-            return Some(self.number());
-        };
-        self.out.push(0, closed(sub, &why, None));
+        self.out.push(0, refused.closed(sub));
         None
     }
 
     /// Ends the subscription `sub`.
     fn close(&mut self, sub: &str) {
-        let Some(i) = self.subs.iter().position(|(open, _)| open == sub) else {
-            return;
-        };
-        let (_, of) = self.subs.swap_remove(i);
-        self.stop(of);
+        if let Some(i) = self.subs.iter().position(|open| open.name == sub) {
+            let of = self.subs.swap_remove(i).of;
+            self.stop(of);
+            self.leave_tail();
+        }
     }
 
     /// Stops the read number `of`, and takes back what waits for the client of it.

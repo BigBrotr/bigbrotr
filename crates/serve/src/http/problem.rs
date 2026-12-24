@@ -29,6 +29,11 @@ pub struct Problem {
 }
 
 impl Problem {
+    /// What went wrong, in words of serve alone.
+    pub(crate) fn title(&self) -> &str {
+        &self.doc.title
+    }
+
     fn new(kind: ProblemType, title: &str, detail: &str, fix: &[&str]) -> Problem {
         Problem {
             doc: Box::new(ProblemDoc::new(

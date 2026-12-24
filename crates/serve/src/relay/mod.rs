@@ -9,6 +9,7 @@ mod history;
 mod nip11;
 mod session;
 mod sync;
+mod tail;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -21,13 +22,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::neg::{Caps, ServerSet};
-use bigbrotr_query::{Budget, Query, ReadError};
+use bigbrotr_query::{Budget, Filter, Query, ReadError};
 use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use crate::access::Ticket;
 use crate::http::{App, Client, Open, Pages, Peer, Problem};
+use frame::{Reason, reason};
 
 /// The path of the relay interface.
 pub(crate) const PATH: &str = "/relay";
@@ -81,6 +83,7 @@ pub(crate) struct Relay {
     /// The connections so far, for the number of each.
     conns: AtomicU64,
     document: nip11::Kept,
+    tail: tail::Tail,
     /// Turns true at the stop of serve. Each session holds a receiver to its end.
     stop: watch::Sender<bool>,
 }
@@ -101,6 +104,7 @@ impl Relay {
             conns: AtomicU64::new(0),
             limits,
             document: nip11::Kept::default(),
+            tail: tail::Tail::default(),
             stop: watch::Sender::new(false),
         }
     }
@@ -173,6 +177,22 @@ struct Reader {
 }
 
 impl Reader {
+    /// Refuses a client that has to prove a key first.
+    fn is_known(&self) -> Result<(), Reason> {
+        let caller = self.app.caller(self.ticket.as_ref(), self.address);
+        caller.map(drop).map_err(|e| reason(&e))
+    }
+
+    /// Refuses a filter whose every kind the installation keeps without its content.
+    async fn admit(&self, filters: impl Iterator<Item = &Filter>) -> Result<(), Reason> {
+        for filter in filters {
+            if self.app.serves_none(filter).await.map_err(|e| reason(&e))? {
+                return Err(Reason::new("unsupported: not stored in full here"));
+            }
+        }
+        Ok(())
+    }
+
     /// One read as one request of HTTP: with the token as it stands now, in the queue of its class, under its quotas and
     /// its budget. The place among the requests at once of its address goes with the answer, to the client.
     async fn ask<T>(

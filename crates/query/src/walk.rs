@@ -16,7 +16,9 @@ mod arrival;
 mod count;
 mod estimate;
 mod marks;
+mod own;
 mod served;
+pub(crate) use served::json;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -896,6 +898,12 @@ impl<'q> Reads<'q> {
             page_bytes: PAGE_BYTES,
             deadline: Instant::now() + budget.max_time,
         }
+    }
+
+    /// The same with this limit for the bytes of a page.
+    #[must_use]
+    pub(crate) fn of_bytes(self, page_bytes: u64) -> Self {
+        Reads { page_bytes, ..self }
     }
 
     /// The page of `f` after `page`, newest first, on `path` or on the cheapest ones. A request that a limit of its budget

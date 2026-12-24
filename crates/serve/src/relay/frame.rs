@@ -1,7 +1,7 @@
 //! The messages of a Nostr client and the answers to them (docs/spec/api.md#archive-relay). Every byte of a client is a
 //! stranger's: what goes back of it is its subscription id and the id of its event, each only in its own form.
 
-use bigbrotr_core::doc::{EventBody, ProblemType};
+use bigbrotr_core::doc::ProblemType;
 
 use bigbrotr_core::Event;
 use bigbrotr_query::Filter;
@@ -253,8 +253,9 @@ pub(super) fn closed(sub: &str, why: &str, wait_ms: Option<u64>) -> String {
     }
 }
 
-pub(super) fn sent(sub: &str, event: &EventBody) -> String {
-    text(&("EVENT", sub, event))
+/// `event`: the JSON object of an event.
+pub(super) fn sent(sub: &str, event: &str) -> String {
+    format!(r#"["EVENT",{},{event}]"#, text(&sub))
 }
 
 pub(super) fn count(sub: &str, count: u64) -> String {

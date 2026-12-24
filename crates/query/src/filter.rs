@@ -9,7 +9,7 @@ use bigbrotr_core::doc::ProblemField;
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::time::{self, Axis, End, Time};
 use bigbrotr_core::url::{self, RelayUrl};
-use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_core::{Event, EventId, PubKey};
 use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::{Map, Value};
@@ -383,6 +383,23 @@ impl Filter {
         for values in self.tags.values_mut() {
             sort(values);
         }
+    }
+
+    /// Whether `event` meets every field of a filter that NIP-01 has. The words of a `search` are for `live::Watch`.
+    pub(crate) fn matches(&self, event: &Event) -> bool {
+        let has = |letter: char, values: &[String]| {
+            event.tags.iter().any(|tag| match tag.as_slice() {
+                [name, value, ..] => name.chars().eq([letter]) && values.contains(value),
+                _ => false,
+            })
+        };
+        let mut tags = self.tags.iter();
+        (self.kinds.is_empty() || self.kinds.contains(&event.kind.0))
+            && self.since.is_none_or(|since| since <= event.created_at)
+            && self.until.is_none_or(|until| event.created_at <= until)
+            && (self.ids.is_empty() || self.ids.contains(&event.id))
+            && (self.authors.is_empty() || self.authors.contains(&event.pubkey))
+            && tags.all(|(letter, values)| has(*letter, values))
     }
 
     /// What `parse` leaves to the request, and the limits of a filter that did not come through it.

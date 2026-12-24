@@ -3,6 +3,8 @@
 //! `COUNT` and the records of a NIP-77 session are all read here. A page walks, as every page. A whole set walks where
 //! its events are few; where they are many it is one scan of `events`, because each event of a walk costs a granule.
 
+use std::cmp::Reverse;
+
 use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{EventId, Kind};
@@ -11,11 +13,11 @@ use serde::Deserialize;
 use super::estimate::sum;
 use super::marks::Versioned;
 use super::{Body, FINAL, Item, Reads, SET, Source, between, one_of, tagged, unhex};
-use crate::ReadError;
 use crate::cursor::Key;
 use crate::filter::Filter;
 use crate::plan;
 use crate::slice::Slicer;
+use crate::{ReadError, ServedEvent};
 
 /// The value of the first `d` tag of an addressable event `e`, as `marks` reads it. The other kinds have the `d` of a
 /// replaceable one, and no row of `current` when they have no versions.
@@ -24,7 +26,7 @@ const D: &str =
 
 /// The key of an event, and what says which version it is.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
-struct Record {
+pub(super) struct Record {
     id: String,
     pubkey: String,
     kind: u16,
@@ -67,6 +69,14 @@ impl Item for Record {
     }
 }
 
+/// As a relay sends it.
+pub(crate) fn json(event: &EventBody) -> Result<String, ReadError> {
+    serde_json::to_string(event).map_err(|e| ReadError::Row {
+        view: "events",
+        detail: e.to_string(),
+    })
+}
+
 impl Reads<'_> {
     /// The events of the page of `f` after `page`, newest first, and the position after them; `None` when `f` has no more.
     /// They have at most `bytes`, or are one event.
@@ -75,21 +85,74 @@ impl Reads<'_> {
         f: &Filter,
         page: Option<Key>,
         bytes: u64,
-    ) -> Result<(Vec<EventBody>, Option<Key>), ReadError> {
+    ) -> Result<(Vec<ServedEvent>, Option<Key>), ReadError> {
         self.is_served = true;
         self.page_bytes = bytes;
-        let (mut rows, mut next) = self.bodies_of_page(f, page, None).await?;
         let limit = usize::from(f.limit);
-        if rows.len() > limit {
-            rows.truncate(limit);
-            next = rows.last().map(Body::key).transpose()?;
+        let owned = self.owned(f).await?;
+        let own = match &owned {
+            Some(owned) => self.own(f, owned, page, limit).await?,
+            None => Vec::new(),
+        };
+        let (mut rows, mut next) = self.bodies_of_page(f, page, None).await?;
+        if let Some(owned) = &owned {
+            let held = self.held(owned, &rows).await?;
+            rows.retain(|row| row.version().is_none_or(|copy| !held.has_for(&copy)));
         }
-        Ok((rows.into_iter().map(Body::whole).collect(), next))
+        let place = |key: Key| (Reverse(key.at), key.id);
+        let mut events = Vec::with_capacity(own.len() + rows.len());
+        for own in &own {
+            // the copy of a newer version comes first, and `held` has dropped the older ones
+            let taken = |row: &Body| {
+                let of = |v: Versioned<'_>| (v.pubkey.to_owned(), v.address());
+                row.version().map(of) == own.version().map(of)
+            };
+            let key = own.key();
+            if next.is_none_or(|next| place(key) <= place(next)) && !rows.iter().any(taken) {
+                events.push((key, own.json.clone()));
+            }
+        }
+        for row in rows {
+            events.push((row.key()?, json(&row.whole())?));
+        }
+        events.sort_by_key(|(key, _)| place(*key));
+        // the bodies of `events` are inside `bytes`; those of `own_events` come on top
+        let mut room = events.len().min(limit);
+        if !own.is_empty() {
+            let lens = events[..room].iter().scan(0, |sum, (_, json)| {
+                *sum += u64::try_from(json.len()).unwrap_or(u64::MAX);
+                Some(*sum)
+            });
+            room = lens.take_while(|sum| *sum <= bytes).count().max(1);
+        }
+        if events.len() > room {
+            events.truncate(room);
+            next = events.last().map(|(key, _)| *key);
+        }
+        let events = events.into_iter().map(|(key, json)| ServedEvent {
+            created_at: key.at,
+            id: key.id,
+            json,
+        });
+        Ok((events.collect(), next))
     }
 
     /// The number of the events of `f`.
     pub(crate) async fn served_count(mut self, f: &Filter) -> Result<u64, ReadError> {
         self.is_served = true;
+        let Some(owned) = self.owned(f).await? else {
+            return self.number(f).await;
+        };
+        let (own, rest) = self.own_set(f, &owned).await?;
+        let rest = match rest {
+            Some(rest) => self.number(&rest).await?,
+            None => 0,
+        };
+        Ok(rest + u64::try_from(own.len()).unwrap_or(u64::MAX))
+    }
+
+    /// The number of the events of `f` that `events` holds.
+    async fn number(&mut self, f: &Filter) -> Result<u64, ReadError> {
         if let Some(from) = self.scan(f).await? {
             let sql = format!("SELECT count() {from} {}", self.q.settings(FINAL));
             return Ok(self.fetch::<u64>(&sql, f).await?.into_iter().sum());
@@ -107,6 +170,18 @@ impl Reads<'_> {
         most: usize,
     ) -> Result<Vec<(u64, EventId)>, ReadError> {
         self.is_served = true;
+        let Some(owned) = self.owned(f).await? else {
+            return self.ids(f, most).await;
+        };
+        let (mut ids, rest) = self.own_set(f, &owned).await?;
+        if let Some(rest) = rest {
+            ids.extend(self.ids(&rest, most).await?);
+        }
+        Ok(ids)
+    }
+
+    /// The same of the events of `f` that `events` holds.
+    async fn ids(&mut self, f: &Filter, most: usize) -> Result<Vec<(u64, EventId)>, ReadError> {
         let most = most.saturating_add(1);
         if let Some(from) = self.scan(f).await? {
             let settings = self.q.settings(FINAL);
@@ -115,12 +190,27 @@ impl Reads<'_> {
             let rows = self.fetch::<Stamp>(&sql, f).await?.into_iter();
             return Ok(rows.map(|row| (row.created_at, EventId(row.id))).collect());
         }
-        let mut rows: Vec<Record> = Vec::new();
+        let keys = self.walked(f, most).await?.into_iter();
+        let keys = keys.map(|row| row.key().map(|key| (key.at, key.id)));
+        keys.collect()
+    }
+
+    /// The same with what says which version each is.
+    pub(super) async fn versions(&mut self, f: &Filter) -> Result<Vec<Record>, ReadError> {
+        if let Some(from) = self.scan(f).await? {
+            let settings = self.q.settings(FINAL);
+            let sql = format!("SELECT {} {from} {settings}", Record::COLUMNS);
+            return self.fetch(&sql, f).await;
+        }
+        self.walked(f, usize::MAX).await
+    }
+
+    async fn walked(&mut self, f: &Filter, most: usize) -> Result<Vec<Record>, ReadError> {
+        let mut rows = Vec::new();
         self.walk(f, None, None, Some(most), |more| rows.extend(more))
             .await?;
-        let keys = rows.iter().take(most).map(Item::key);
-        let keys = keys.map(|key| key.map(|key| (key.at, key.id)));
-        keys.collect()
+        rows.truncate(most);
+        Ok(rows)
     }
 
     /// The events of `f` as one statement, from `FROM` on, counted against the budget; `None` where a walk costs less or

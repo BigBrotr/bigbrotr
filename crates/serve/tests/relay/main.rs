@@ -1,5 +1,6 @@
 //! The archive relay over a real WebSocket and the engines of compose.yaml (docs/spec/api.md#archive-relay): what a
-//! `REQ` gives (`req`), the limits and the document (`limits`), the proof of a key (`auth`) and NIP-77 (`sync`).
+//! `REQ` gives (`req`), the limits and the document (`limits`), the proof of a key (`auth`), the events
+//! of the installation (`own`), what arrives (`tail`) and NIP-77 (`sync`).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -11,8 +12,10 @@ mod record;
 
 mod auth;
 mod limits;
+mod own;
 mod req;
 mod sync;
+mod tail;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -61,13 +64,21 @@ impl Client {
         addr: SocketAddr,
         headers: &[(&'static str, &str)],
     ) -> Result<Client, Box<Response<Option<Vec<u8>>>>> {
+        let stream = TcpStream::connect(addr).await.unwrap();
+        Client::over(stream, addr, headers).await
+    }
+
+    async fn over(
+        stream: TcpStream,
+        addr: SocketAddr,
+        headers: &[(&'static str, &str)],
+    ) -> Result<Client, Box<Response<Option<Vec<u8>>>>> {
         let mut request = format!("ws://{addr}/relay").into_client_request().unwrap();
         for (name, value) in headers {
             let value = HeaderValue::from_str(value).unwrap();
             let name = HeaderName::from_static(name);
             request.headers_mut().insert(name, value);
         }
-        let stream = TcpStream::connect(addr).await.unwrap();
         match client_async(request, stream).await {
             Ok((socket, _)) => Ok(Client(socket)),
             Err(Error::Http(response)) => Err(response),
@@ -85,10 +96,15 @@ impl Client {
 
     /// The next message, `None` when the relay has closed the connection.
     async fn heard(&mut self) -> Option<Value> {
+        let text = self.text().await?;
+        Some(serde_json::from_str(&text).unwrap())
+    }
+
+    async fn text(&mut self) -> Option<String> {
         loop {
             let message = tokio::time::timeout(COMES, self.0.next()).await;
             match message.unwrap_or_else(|_| panic!("no message came")) {
-                Some(Ok(Message::Text(text))) => return Some(serde_json::from_str(&text).unwrap()),
+                Some(Ok(Message::Text(text))) => return Some(text.to_string()),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
                 Some(Ok(other)) => panic!("{other:?}"),

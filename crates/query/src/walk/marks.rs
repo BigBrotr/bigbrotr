@@ -38,11 +38,11 @@ enum Term {
 /// One version of a replaceable or addressable event.
 pub(crate) struct Versioned<'b> {
     kind: u16,
-    pubkey: &'b str,
+    pub(super) pubkey: &'b str,
     /// `''` for a replaceable one.
     d: &'b str,
-    created_at: u64,
-    id: &'b str,
+    pub(super) created_at: u64,
+    pub(super) id: &'b str,
 }
 
 impl<'b> Versioned<'b> {
@@ -66,6 +66,11 @@ impl<'b> Versioned<'b> {
             created_at,
             id,
         })
+    }
+
+    /// The address as `own_events` has it.
+    pub(super) fn address(&self) -> String {
+        format!("{}:{}", self.kind, self.d)
     }
 
     /// The key of `current`.
@@ -312,17 +317,27 @@ impl Reads<'_> {
     pub(super) async fn standing<T: Item>(
         &mut self,
         f: &Filter,
-        mut rows: Vec<T>,
+        rows: Vec<T>,
     ) -> Result<Vec<T>, ReadError> {
-        if !self.is_served {
-            return Ok(rows);
+        match self.is_served {
+            true => self.not_replaced(f, rows, Item::version).await,
+            false => Ok(rows),
         }
-        let reads = winners(rows.iter().filter_map(Item::version));
+    }
+
+    /// `rows` without those whose `version` is older than the one of `current`.
+    pub(super) async fn not_replaced<T>(
+        &mut self,
+        f: &Filter,
+        mut rows: Vec<T>,
+        version: impl for<'b> Fn(&'b T) -> Option<Versioned<'b>>,
+    ) -> Result<Vec<T>, ReadError> {
+        let reads = winners(rows.iter().filter_map(&version));
         for sql in &reads {
             self.estimate(sql, f).await?;
         }
         let winners = self.winners(f, &reads).await?;
-        rows.retain(|row| row.version().is_none_or(|v| !v.is_replaced(&winners)));
+        rows.retain(|row| version(row).is_none_or(|v| !v.is_replaced(&winners)));
         Ok(rows)
     }
 

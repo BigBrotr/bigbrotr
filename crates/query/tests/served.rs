@@ -9,6 +9,7 @@ mod common;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
+use bigbrotr_core::doc::EventBody;
 use bigbrotr_query::{Budget, Query};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, Ev, TWIN1, fixture, id_of};
@@ -55,9 +56,14 @@ async fn pages(q: &Query, json: &str, limit: u16) -> Vec<String> {
         let page = q.served(&f, after.as_ref(), 1 << 20, ANSWER).await.unwrap();
         assert!(page.events.len() <= usize::from(limit), "{json}");
         for e in page.events {
-            assert_eq!(e.content.as_deref(), Some("text"), "{json}");
-            assert!(e.tags.is_some() && e.sig.is_some(), "{json}");
-            ids.push(e.id);
+            let event: EventBody = serde_json::from_str(&e.json).unwrap();
+            assert_eq!(event.content.as_deref(), Some("text"), "{json}");
+            assert!(event.tags.is_some() && event.sig.is_some(), "{json}");
+            assert_eq!(
+                (event.id, event.created_at),
+                (hex::encode(e.id.0), e.created_at)
+            );
+            ids.push(hex::encode(e.id.0));
         }
         match page.next {
             None => return ids,

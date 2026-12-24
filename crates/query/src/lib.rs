@@ -11,6 +11,7 @@ mod doors;
 mod error;
 pub mod filter;
 mod installation;
+pub mod live;
 pub mod meta;
 pub mod missing;
 pub mod plan;
@@ -28,12 +29,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    CountBasis, CountDoc, CountFormat, EventBody, EventsDoc, EventsFormat, GroupBy, Missing,
-    MissingWord, NamesRelays, Page, ProblemField, Sought, Source,
+    CountBasis, CountDoc, CountFormat, EventsDoc, EventsFormat, GroupBy, Missing, MissingWord,
+    NamesRelays, Page, ProblemField, Sought, Source,
 };
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{EventId, Kind, Level};
+use bigbrotr_core::{EventId, Kind, Level, PubKey};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::locator::Look;
@@ -85,11 +86,19 @@ impl Budget {
 /// The bytes that one statement of `reader_public` may take, by the same profile. The core sends no such limit.
 pub const ANONYMOUS_MEMORY: u64 = 1_000_000_000;
 
+/// One event that a relay serves, whole, as its author signed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServedEvent {
+    pub created_at: u64,
+    pub id: EventId,
+    /// The JSON object of NIP-01; of an own event the bytes that were signed and pushed.
+    pub json: String,
+}
+
 /// A page of the events that a relay serves.
 #[derive(Debug)]
 pub struct Served {
-    /// Each whole, as its author signed it.
-    pub events: Vec<EventBody>,
+    pub events: Vec<ServedEvent>,
     /// `None`: the filter has no more.
     pub next: Option<Cursor>,
 }
@@ -110,6 +119,8 @@ pub struct Query {
     limits_in_profile: bool,
     /// Whether the callers see no secret path of a relay (docs/spec/api.md#access).
     hides_paths: bool,
+    /// The events that the installation signs are among those that a relay serves.
+    serves_own: bool,
 }
 
 impl Query {
@@ -133,6 +144,7 @@ impl Query {
             coordination: Arc::new(Mutex::new(coordination)),
             limits_in_profile: false,
             hides_paths: false,
+            serves_own: false,
         })
     }
 
@@ -150,6 +162,7 @@ impl Query {
             coordination: Arc::clone(&self.coordination),
             limits_in_profile: self.limits_in_profile,
             hides_paths: true,
+            serves_own: self.serves_own,
         }
     }
 
@@ -160,6 +173,15 @@ impl Query {
         Query {
             limits_in_profile: true,
             hides_paths: true,
+            ..self
+        }
+    }
+
+    /// This core, for an installation that signs events for the network: a relay serves them too.
+    #[must_use]
+    pub fn with_own_events(self) -> Query {
+        Query {
+            serves_own: true,
             ..self
         }
     }
@@ -338,10 +360,23 @@ impl Query {
         Ok(walk::Reads::new(self, plan, budget, question))
     }
 
-    /// Whether the installation stores no kind of `f` in full, so that a relay has nothing to serve for it.
-    pub fn serves_none(&self, f: &Filter) -> bool {
+    /// Whether the installation stores no kind of `f` in full and signs no event of `f`, so that a relay has nothing to
+    /// serve for it.
+    pub async fn serves_none(&self, f: &Filter) -> Result<bool, ReadError> {
         let is_full = |k: &u16| self.kinds.level(Kind(*k)) == Level::Full;
-        !f.kinds.is_empty() && !f.kinds.iter().any(is_full)
+        if f.kinds.is_empty() || f.kinds.iter().any(is_full) {
+            return Ok(false);
+        }
+        self.signs_none(f).await
+    }
+
+    /// The key that signs the own events; `None` while there are none to serve.
+    pub async fn own_key(&self) -> Result<Option<PubKey>, ReadError> {
+        if !self.serves_own {
+            return Ok(None);
+        }
+        let signer = self.coordination.lock().await.own_signer().await?;
+        Ok(signer.map(PubKey))
     }
 
     /// The one plan of `f` when it has one, the position of `after`, and `f` with the window of its page 1: the checks

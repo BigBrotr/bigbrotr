@@ -31,6 +31,9 @@ struct Document<'a> {
     pubkey: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     contact: Option<&'a str>,
+    /// The key that signs the own events.
+    #[serde(rename = "self", skip_serializing_if = "Option::is_none")]
+    signs: Option<String>,
     supported_nips: Vec<u16>,
     limitation: Limitation,
 }
@@ -92,12 +95,14 @@ async fn write(app: &App) -> Result<String, Problem> {
         Ok(Input::Author(key)) => Some(hex::encode(key.0)),
         _ => None,
     });
+    let signs = app.own_key().await?;
     let supported_nips = [
         (1, true),
         (11, true),
         (42, true),
         (45, true),
         (50, has_search),
+        (66, signs.is_some()),
         (67, true),
         (77, true),
     ];
@@ -113,6 +118,7 @@ async fn write(app: &App) -> Result<String, Problem> {
         version: &about.software.version,
         contact: contact.filter(|_| key.is_none()),
         pubkey: key,
+        signs: signs.map(|key| hex::encode(key.0)),
         supported_nips: supported_nips
             .into_iter()
             .filter_map(|(nip, is_served)| is_served.then_some(nip))

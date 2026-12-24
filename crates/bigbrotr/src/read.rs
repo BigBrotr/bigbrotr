@@ -101,7 +101,11 @@ pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query,
     let collect = crate::relay::collect(config);
     let source = crate::config::source(&config.identity, |key| std::env::var(key).ok());
     let kinds = config.kinds.policy().clone();
-    Query::new(store, coordination, collect, kinds, source).await
+    let query = Query::new(store, coordination, collect, kinds, source).await?;
+    Ok(match config.publish.enabled {
+        true => query.with_own_events(),
+        false => query,
+    })
 }
 
 /// What `bigbrotr.meta/1` says of this build and of the file.

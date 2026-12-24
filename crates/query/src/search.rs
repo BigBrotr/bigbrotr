@@ -30,6 +30,22 @@ pub(crate) struct Question {
     pub(crate) runs: Vec<String>,
 }
 
+/// The words of a text in memory, as the conditions of [`Question::conditions`] read those of `search_text`.
+#[derive(Debug)]
+pub(crate) struct Words {
+    normal: String,
+    spaced: String,
+}
+
+impl Words {
+    pub(crate) fn of(text: &str) -> Words {
+        Words {
+            normal: v1::normal(text),
+            spaced: spaced(&v1::tokens(text)),
+        }
+    }
+}
+
 /// The tokens with a space before and after each: a phrase is in a text when its writing is a part of that of the text.
 fn spaced(tokens: &[String]) -> String {
     format!(" {} ", tokens.join(" "))
@@ -56,6 +72,14 @@ impl Question {
             ));
         }
         conditions
+    }
+
+    /// Whether a text with these words is a match.
+    pub(crate) fn is_in(&self, words: &Words) -> bool {
+        let holds = |token: &String| words.spaced.contains(&format!(" {token} "));
+        self.tokens.iter().all(holds)
+            && self.phrases.iter().all(|p| words.spaced.contains(p))
+            && self.runs.iter().all(|r| words.normal.contains(r))
     }
 
     /// `422 search-unavailable` for a query with no token.

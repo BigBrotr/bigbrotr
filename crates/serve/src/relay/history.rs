@@ -4,8 +4,8 @@
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 
-use bigbrotr_core::doc::EventBody;
-use bigbrotr_query::{Cursor, Filter};
+use bigbrotr_core::EventId;
+use bigbrotr_query::{Cursor, Filter, ServedEvent};
 
 use super::Reader;
 use super::frame::{Hint, Reason, reason};
@@ -18,6 +18,7 @@ pub(super) struct History {
     sources: Vec<Source>,
     /// Every filter has `limit` 0.
     asks_none: bool,
+    is_admitted: bool,
 }
 
 /// One filter on its way down.
@@ -25,7 +26,7 @@ struct Source {
     filter: Filter,
     /// The events that its `limit` leaves.
     left: usize,
-    page: VecDeque<EventBody>,
+    page: VecDeque<ServedEvent>,
     after: Option<Cursor>,
     /// It has events behind its `limit`.
     has_more: bool,
@@ -34,7 +35,7 @@ struct Source {
 
 /// What one step gives.
 pub(super) struct Events {
-    pub(super) events: Vec<EventBody>,
+    pub(super) events: Vec<ServedEvent>,
     /// The place of the read among those of its address, which the answer keeps.
     pub(super) open: Option<Open>,
     /// The answer is whole.
@@ -42,8 +43,8 @@ pub(super) struct Events {
 }
 
 /// The place of an event in the answer.
-fn order(event: &EventBody) -> (Reverse<u64>, &str) {
-    (Reverse(event.created_at), &event.id)
+fn order(event: &ServedEvent) -> (Reverse<u64>, EventId) {
+    (Reverse(event.created_at), event.id)
 }
 
 impl Source {
@@ -88,12 +89,19 @@ impl History {
     pub(super) fn new(filters: Vec<Filter>) -> History {
         History {
             asks_none: filters.iter().all(|f| f.limit == 0),
+            is_admitted: false,
             sources: filters.into_iter().map(Source::new).collect(),
         }
     }
 
     /// The next events of the answer: those that no filter can still precede.
     pub(super) async fn step(&mut self, reader: &Reader) -> Result<Events, Reason> {
+        if !self.is_admitted {
+            reader.admit(self.sources.iter().map(|s| &s.filter)).await?;
+            // an event that is stored behind this read comes with the tail
+            reader.app.relay().tail.started().await?;
+            self.is_admitted = true;
+        }
         let bytes = PAGES_BYTES / u64::try_from(self.sources.len()).unwrap_or(u64::MAX).max(1);
         let mut open = None;
         for source in &mut self.sources {
@@ -102,7 +110,7 @@ impl History {
                 open = source.fill(reader, bytes).await?;
             }
         }
-        let mut events: Vec<EventBody> = Vec::new();
+        let mut events: Vec<ServedEvent> = Vec::new();
         while self.sources.iter().all(|s| s.is_read || !s.page.is_empty()) {
             let heads = self.sources.iter().enumerate();
             let heads = heads.filter_map(|(i, s)| Some((order(s.page.front()?), i)));

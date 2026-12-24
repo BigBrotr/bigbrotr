@@ -6,8 +6,9 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::{CountBasis, EventsDoc, GroupBy, ProblemDoc};
+use bigbrotr_core::doc::{CountBasis, EventBody, EventsDoc, GroupBy, ProblemDoc};
 use bigbrotr_core::{Kind, KindRuns};
+use bigbrotr_query::live::{Arrived, Watch};
 use bigbrotr_query::search::analyzer::v1;
 use bigbrotr_query::{Budget, Filter, Query, ReadError};
 use bigbrotr_store::ops::text_index::TextIndex;
@@ -264,6 +265,26 @@ fn numbers(page: &EventsDoc) -> Vec<u64> {
     items.iter().map(|i| i.event.created_at - T0).collect()
 }
 
+/// The events of `db` as a live tail takes them, all under one epoch.
+async fn arrived(db: &TempDb, q: &Query) -> Vec<Arrived> {
+    let start = q.arrivals_end().await.unwrap();
+    common::arrive(db, "1795000000000", "1").await;
+    let page = q.arrived(start, 1 << 20, ANSWER).await.unwrap();
+    assert_eq!(page.at, q.arrivals_end().await.unwrap());
+    page.events
+}
+
+/// The numbers of the events of `tail` that a live search of `text` takes, newest first.
+fn taken(tail: &[Arrived], text: &str) -> Vec<u64> {
+    let watch = Watch::new(filter(&searches(text))).unwrap();
+    let numbers = tail.iter().filter(|e| watch.takes(e)).map(|e| {
+        let event: EventBody = serde_json::from_str(&e.json).unwrap();
+        event.created_at - T0
+    });
+    let numbers: BTreeSet<u64> = numbers.collect();
+    numbers.into_iter().rev().collect()
+}
+
 fn refusal<T: std::fmt::Debug>(answer: Result<T, ReadError>) -> ProblemDoc {
     answer.unwrap_err().problem()
 }
@@ -280,7 +301,7 @@ async fn statements(db: &TempDb, n: usize) -> Vec<String> {
 // a query with no token is refused. Source of truth: docs/spec/api.md#search, applied by hand to seven texts.
 #[tokio::test]
 async fn grammar() {
-    let (_db, q) = searching(&array(&[
+    let (db, q) = searching(&array(&[
         "Nostr relays are fast",
         "fast relays for Nostr",
         "e-mail me",
@@ -290,6 +311,7 @@ async fn grammar() {
         "see https://nostr.example",
     ]))
     .await;
+    let tail = arrived(&db, &q).await;
     for (text, found) in [
         ("nostr relays", &[2, 1][..]),
         ("nostr relays nostr", &[2, 1]),
@@ -311,6 +333,7 @@ async fn grammar() {
         assert_eq!((page.page.next, page.read_to), (None, None));
         let counted = q.count(&f, None, ANSWER).await.unwrap();
         assert_eq!(counted.count, Some(count(found)), "{text}");
+        assert_eq!(taken(&tail, text), found, "{text}");
     }
     for text in ["", "  ", "\"\"", "!!! —", "language:en"] {
         let refused = refusal(q.events(&filter(&searches(text)), None, ANSWER).await);
@@ -324,7 +347,7 @@ async fn grammar() {
 // and an emoji with a skin tone or a variation selector by the emoji alone. Source of truth: docs/spec/api.md#search.
 #[tokio::test]
 async fn cjk_phrase() {
-    let (_db, q) = searching(&array(&[
+    let (db, q) = searching(&array(&[
         "我爱比特币",
         "比特 币",
         "比特，币",
@@ -333,6 +356,7 @@ async fn cjk_phrase() {
         "👍",
     ]))
     .await;
+    let tail = arrived(&db, &q).await;
     for (text, found) in [
         ("比特币", &[1][..]),
         ("爱比", &[1]),
@@ -346,6 +370,7 @@ async fn cjk_phrase() {
         let page = q.events(&f, None, ANSWER).await.unwrap();
         assert_eq!(numbers(&page), found, "{text}");
         assert_eq!(page.matching_at_most, Some(count(found)), "{text}");
+        assert_eq!(taken(&tail, text), found, "{text}");
     }
 }
 

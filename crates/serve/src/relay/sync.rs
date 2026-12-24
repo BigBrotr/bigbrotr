@@ -138,6 +138,7 @@ async fn records(
     filter: &Filter,
     reader: &Reader,
 ) -> Result<Vec<(u64, bigbrotr_core::EventId)>, Ended> {
+    reader.admit(std::iter::once(filter)).await?;
     let cap = reader.app.relay().limits.sessions.records;
     let read = reader.ask(async |core, budget| core.served_ids(filter, cap, budget).await);
     let (ids, open) = read.await.map_err(|e| reason(&e))?;

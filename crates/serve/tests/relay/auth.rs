@@ -29,7 +29,7 @@ fn file() -> String {
     format!("alice bbt_a11ce unlimited read {npub}\nbob bbt_b0b 5M read\n")
 }
 
-async fn private(db: &TempDb, url: Option<&str>) -> Arc<App> {
+pub(crate) async fn private(db: &TempDb, url: Option<&str>) -> Arc<App> {
     let operator = common::query(db, &db.reader().await).await;
     let installation = Box::pin(common::installation(&db.postgres_url())).await;
     let access = Access::new(tokens::parse(&file()).unwrap(), common::COOKIE_KEY);
