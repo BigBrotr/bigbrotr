@@ -126,6 +126,19 @@ fn seconds(release: &Release) {
     let id = release.container("reader");
     let used = docker(&["stats", "--no-stream", "--format", "{{.MemUsage}}", &id]);
     eprintln!("the service reader at rest: {used}");
+    // 200 MB of an answer, and three screens beside it.
+    let large = "./bigbrotr sql \"SELECT number, repeat('x', 100) AS x FROM numbers(2000000)\" >large & \
+                 ./bigbrotr status >/dev/null & ./bigbrotr relay list >/dev/null & ./bigbrotr stats --help >/dev/null & wait";
+    text(
+        &release.command("sh", &["-c", large]).output().unwrap(),
+        "a large read",
+    );
+    let size = fs::metadata(release.dir.join("large")).unwrap().len();
+    let peak = docker(&["exec", &id, "cat", "/sys/fs/cgroup/memory.peak"]);
+    eprintln!(
+        "the service reader at its peak: {} bytes, with an answer of {size} bytes",
+        peak.trim()
+    );
 }
 
 /// Property: in the service `reader` nothing can be written: a command that writes finds no password for it, and with

@@ -157,7 +157,13 @@ fn wrapper_from_any_folder() {
         .iter()
         .map(|c| c.as_str().unwrap())
         .collect();
-    let [make, "docker compose up -d", "./bigbrotr status"] = next[..] else {
+    let [
+        make,
+        "docker compose up -d",
+        "./bigbrotr status",
+        "./bigbrotr open",
+    ] = next[..]
+    else {
         panic!("{next:?}")
     };
     let made = Command::new("sh")
@@ -391,6 +397,9 @@ fn as_root() {
         "collect",
         "census",
         "maintain",
+        "serve",
+        "reader",
+        "proxy",
         "cli",
     ] {
         assert_eq!(config["services"][service]["user"], IMAGE, "{service}");
@@ -398,9 +407,18 @@ fn as_root() {
 
     // The commands that write into the folder, as root.
     machine.done("0:0", &["sh", "-c", "echo '# mine' >> .env"]);
+    let made = [
+        "secrets/ch_reader_public",
+        "secrets/pg_reader",
+        "secrets/serve_cookie_key",
+    ];
+    machine.done("0:0", &[&["rm"][..], &made].concat());
     let env = [BIN, "-c", "bigbrotr.toml", "config", "env"];
     assert!(machine.done("0:0", &env).contains("wrote\t.env\n"));
-    all_given();
+    let paths = all_given();
+    for path in made {
+        assert!(paths.iter().any(|p| p == path), "{path}: {paths:?}");
+    }
     machine.done(
         "0:0",
         &[

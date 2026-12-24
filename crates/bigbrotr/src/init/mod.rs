@@ -399,7 +399,11 @@ fn document(
             )
             .chain(
                 match kept {
-                    None => &["docker compose up -d", "./bigbrotr status"][..],
+                    None => &[
+                        "docker compose up -d",
+                        "./bigbrotr status",
+                        "./bigbrotr open",
+                    ][..],
                     Some(_) => &[
                         "./bigbrotr backup list",
                         "./bigbrotr restore <id>",

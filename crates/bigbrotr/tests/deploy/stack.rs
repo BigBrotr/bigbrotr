@@ -1,10 +1,11 @@
 //! The release compose.yaml (docs/spec/deploy.md#compose-yaml, #network, #hardening, #move-clickhouse), as `release-files`
-//! joins it from `release.yaml` and the pieces of `deploy/`: the services of the specification, and each v0.3 role on
+//! joins it from `release.yaml` and the pieces of `deploy/`: the services of the specification, and each role on
 //! real containers after `init --yes`, as an operator that is not root runs it. The services run the binary of this
 //! build in an image of the test host, or, with `RELEASE_IMAGE`, the release image as it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::net::IpAddr;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -25,11 +26,21 @@ use super::{EXEC, Removed, read, root, until};
 /// a service names its own image.
 pub(super) const VERSION: &str = "0.3.0";
 pub(super) const PINNED: &str = "ghcr.io/bigbrotr/bigbrotr:0.3.0-runtime@sha256:0101010101010101010101010101010101010101010101010101010101010101";
-/// The roles of v0.3 with the secret files of each (docs/spec/deploy.md#secrets).
-const ROLES: [(&str, &[&str]); 3] = [
+/// The roles with the secret files of each (docs/spec/deploy.md#secrets).
+const ROLES: [(&str, &[&str]); 4] = [
     ("collect", &["ch_collect", "pg_bigbrotr"]),
     ("census", &["ch_census", "pg_bigbrotr"]),
     ("maintain", &["ch_admin", "pg_bigbrotr"]),
+    (
+        "serve",
+        &[
+            "ch_reader",
+            "ch_reader_public",
+            "pg_bigbrotr",
+            "serve_tokens",
+            "serve_cookie_key",
+        ],
+    ),
 ];
 
 /// `release-files DIR IMAGE VERSION`.
@@ -85,6 +96,8 @@ pub(super) struct Release {
     pub(super) project: String,
     /// What `init` printed, as a pipe gets it.
     said: String,
+    /// Its own `edge` network: stacks run beside each other.
+    edge: String,
     _removed: Removed,
 }
 
@@ -108,6 +121,12 @@ fn merge(file: &mut Value, more: &Value) {
             _ => merge(&mut file[key], value),
         }
     }
+}
+
+/// A subnet of 16 addresses for an `edge` network of a test.
+pub(super) fn edge_subnet() -> String {
+    let [a, b, ..] = RandomState::new().build_hasher().finish().to_ne_bytes();
+    format!("10.{}.{b}.{}/28", 208 + a % 16, a & 0xf0)
 }
 
 impl Release {
@@ -148,6 +167,7 @@ impl Release {
             dir,
             project,
             said: String::new(),
+            edge: edge_subnet(),
             _removed: Removed(at.clone()),
         };
         if !released() {
@@ -203,7 +223,7 @@ impl Release {
         (BASE.to_owned(), mounts)
     }
 
-    /// The operator's additions of the test: a free port of 127.0.0.1, health checks each second, so a wait for a healthy
+    /// The operator's additions of the test: free ports of 127.0.0.1, health checks each second, so a wait for a healthy
     /// role takes no minute, and `more`; for a test build also its image and the engine images of compose.yaml.
     fn overrides(&self, relays: &[String], more: &Value) -> String {
         let (image, volumes) = self.image();
@@ -212,32 +232,36 @@ impl Release {
                 service[key] = value;
             }
         };
-        let mut services = json!({});
+        let mut services = json!({"proxy": {}});
         for engine in ["clickhouse/clickhouse-server:26.8", "postgres:18"] {
             let mut service = json!({"healthcheck": {"interval": "1s", "retries": 90}});
             set(&mut service, "image", json!(engine));
             let name = engine.split(['/', ':']).next().unwrap();
             services[name] = service;
         }
-        for name in ["migrate", "collect", "census", "maintain", "reader", "cli"] {
+        for name in [
+            "migrate", "collect", "census", "maintain", "serve", "reader", "cli",
+        ] {
             let mut role = json!({
                 "volumes": volumes, "environment": {"BIGBROTR_SEEDS": SEEDS}, "extra_hosts": relays,
             });
             set(&mut role, "image", json!(image));
             set(&mut role, "entrypoint", json!([BIN]));
             set(&mut role, "stop_signal", json!("SIGTERM")); // that of BASE is SIGINT
-            if ["collect", "maintain"].contains(&name) {
+            if ["collect", "maintain", "serve"].contains(&name) {
                 role["healthcheck"] = json!({"interval": "1s", "timeout": "10s", "retries": 90});
             }
             services[name] = role;
         }
-        // JSON is YAML; the tag is not JSON, so the one line that needs it stands in place of a mark.
+        // JSON is YAML; the tag is not JSON, so the lines that need it go in as text.
         let mut file = json!({"services": services});
         merge(&mut file, more);
-        file.to_string().replace(
-            "\"clickhouse\":{",
-            "\"clickhouse\": {\"ports\": !override [\"127.0.0.1::8123\"], ",
-        )
+        let mut text = file.to_string();
+        for (service, port) in [("clickhouse", 8123), ("proxy", 443)] {
+            let ports = format!("\"{service}\": {{\"ports\": !override [\"127.0.0.1::{port}\"], ");
+            text = text.replace(&format!("\"{service}\":{{"), &ports);
+        }
+        text
     }
 
     /// A command in the install folder, as a shell of the operator runs it.
@@ -247,6 +271,11 @@ impl Release {
             .current_dir(&self.dir)
             .env_clear()
             .envs(["PATH", "HOME"].map(|name| (name, std::env::var(name).unwrap_or_default())))
+            // 0: a free port. A variable of the shell wins over the line of `.env`, which stays as `init` wrote it.
+            .envs([
+                ("BIGBROTR_HTTP_PORT", "0"),
+                ("BIGBROTR_EDGE_SUBNET", &self.edge),
+            ])
             .stdin(Stdio::null());
         cmd
     }
@@ -260,7 +289,7 @@ impl Release {
     /// `docker compose up -d`, and every role but the census is healthy: the census is after its first round, which
     /// takes up to 5 minutes.
     pub(super) fn up(&self) {
-        self.wait_for(&["collect", "maintain"]);
+        self.wait_for(&["collect", "maintain", "serve"]);
         text(&self.compose(&["up", "-d"]), "up");
     }
 
@@ -405,29 +434,20 @@ fn services_of(stages: &[&str]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Property: Compose reads the joined file as the block of the specification without the services of later stages, key
-/// by key (command, user, secrets, health check, limits, mounts, networks, hardening), and it holds the services of
-/// v0.1 to v0.5 and no other; only `127.0.0.1:8123` is published, `cli` and `prometheus` alone have a profile, and
-/// every image has a digest. Source of truth: the table and the block of docs/spec/deploy.md, read by Compose.
+/// Property: Compose reads the joined file as the block of the specification, key by key (command, user, secrets, health
+/// check, limits, mounts, networks, hardening), and it holds the services of the table and no other; SQL and serve are
+/// published on 127.0.0.1 alone, and the proxy, which has a profile as `cli` and `prometheus`, on 80 and 443; every image
+/// has a digest; its text names no file of the repository, which a person who installs a release does not have. Source
+/// of truth: the table and the block of docs/spec/deploy.md, read by Compose.
 #[test]
 fn release_compose_matches_spec() {
-    let built = resolved(&release_compose());
+    let joined = release_compose();
+    assert!(!joined.contains("docs/spec"), "{joined}");
+    let built = resolved(&joined);
     let mut spec = resolved(&spec_compose());
     let services = built["services"].as_object().unwrap();
     let names: BTreeSet<String> = services.keys().cloned().collect();
-    assert_eq!(names, services_of(&["v0.1", "v0.3", "v0.5"]));
-
-    let later: BTreeSet<String> = services_of(&["v0.6"]);
-    assert_eq!(later.len(), 2, "{later:?}");
-    spec["services"]
-        .as_object_mut()
-        .unwrap()
-        .retain(|name, _| !later.contains(name));
-    spec["networks"].as_object_mut().unwrap().remove("edge");
-    spec["secrets"]
-        .as_object_mut()
-        .unwrap()
-        .retain(|name, _| !name.starts_with("serve_"));
+    assert_eq!(names, services_of(&["v0.1", "v0.3", "v0.5", "v0.6"]));
     let mut same = built.clone();
     for (doc, digest) in [(&mut same, 71), (&mut spec, 0)] {
         for (name, service) in doc["services"].as_object_mut().unwrap() {
@@ -449,17 +469,18 @@ fn release_compose_matches_spec() {
     }
     assert_eq!(same, spec);
 
-    let ports: Vec<(&str, &Value)> = services
-        .iter()
-        .filter_map(|(name, s)| Some((name.as_str(), s.get("ports")?)))
-        .collect();
-    let [("clickhouse", ports)] = ports[..] else {
-        panic!("{ports:?}")
-    };
-    assert_eq!(ports.as_array().unwrap().len(), 1);
+    let ports = services.iter().flat_map(|(name, s)| {
+        let ports = s["ports"].as_array().into_iter().flatten();
+        ports.map(move |p| json!([name, p["host_ip"], p["published"]]))
+    });
     assert_eq!(
-        (&ports[0]["host_ip"], &ports[0]["published"]),
-        (&json!("127.0.0.1"), &json!("8123"))
+        json!(ports.collect::<Vec<_>>()),
+        json!([
+            ["clickhouse", "127.0.0.1", "8123"],
+            ["proxy", null, "80"],
+            ["proxy", null, "443"],
+            ["serve", "127.0.0.1", "7070"],
+        ])
     );
     let profiles: BTreeMap<&str, &Value> = services
         .iter()
@@ -467,7 +488,7 @@ fn release_compose_matches_spec() {
         .collect();
     assert_eq!(
         json!(profiles),
-        json!({"cli": ["cli"], "prometheus": ["observe"]})
+        json!({"cli": ["cli"], "prometheus": ["observe"], "proxy": ["proxy"]})
     );
     for (role, secrets) in ROLES {
         let service = &services[role];
@@ -654,6 +675,7 @@ fn secrets_readable_under_compose() {
             "census",
             "maintain",
             "reader",
+            "serve",
             "prometheus",
         ] {
             let of = release.inspect(service);
@@ -674,7 +696,7 @@ fn secrets_readable_under_compose() {
                 .flatten()
                 .map(|p| &p["HostIp"])
                 .collect();
-            let want: &[&str] = if service == "clickhouse" {
+            let want: &[&str] = if ["clickhouse", "serve"].contains(&service) {
                 &["127.0.0.1"]
             } else {
                 &[]
@@ -683,7 +705,11 @@ fn secrets_readable_under_compose() {
             if service != "migrate" {
                 assert_ne!(host["Memory"], json!(0), "{service}");
             }
-            if ["migrate", "collect", "census", "maintain", "reader"].contains(&service) {
+            if [
+                "migrate", "collect", "census", "maintain", "serve", "reader",
+            ]
+            .contains(&service)
+            {
                 assert_eq!(host["ReadonlyRootfs"], json!(true), "{service}");
                 assert_eq!(host["CapDrop"], json!(["ALL"]), "{service}");
                 assert_eq!(host["Tmpfs"], json!({"/tmp": "size=64m"}), "{service}");
@@ -703,7 +729,7 @@ fn secrets_readable_under_compose() {
                 .filter(|t| t["health"] == "up")
                 .filter_map(|t| t["labels"]["instance"].as_str())
                 .collect();
-            up == BTreeSet::from(["census:9465", "collect:9464", "maintain:9467"])
+            up == BTreeSet::from(["census:9465", "collect:9464", "maintain:9467", "serve:9466"])
         });
     });
     cases.run("the_commands_log_in_by_their_files", || {
@@ -793,13 +819,21 @@ fn secrets_readable_under_compose() {
     });
     cases.run("a_role_waits_for_an_engine_that_is_away", || {
         text(&release.compose(&["stop"]), "stop");
-        let roles = ["up", "-d", "--no-deps", "collect", "census", "maintain"];
+        let roles = [
+            "up",
+            "-d",
+            "--no-deps",
+            "collect",
+            "census",
+            "maintain",
+            "serve",
+        ];
         text(&release.compose(&roles), "the roles with no engine");
         text(
             &release.compose(&["start", "clickhouse", "postgres"]),
             "start",
         );
-        for role in ["collect", "maintain"] {
+        for role in ["collect", "maintain", "serve"] {
             until(&format!("{role} is healthy again"), || {
                 release.inspect(role)["State"]["Health"]["Status"] == "healthy"
             });
@@ -808,8 +842,9 @@ fn secrets_readable_under_compose() {
 }
 
 /// Property: the commands of the `next:` block of `init --yes` work as a person pastes them, one after the other in a
-/// shell in the install folder: the first starts every service on empty engines, and the second then exits 0 and prints
-/// the first screen. Source of truth: the block that `init` printed, and the services that Docker says are running.
+/// shell in the install folder: the first starts every service on empty engines, the second then exits 0 and prints the
+/// first screen, and the third the link of the pages. Source of truth: the block that `init` printed, and the services
+/// that Docker says are running.
 #[test]
 fn next_block_works_as_pasted() {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
@@ -818,7 +853,14 @@ fn next_block_works_as_pasted() {
         .lines()
         .filter_map(|l| l.strip_prefix("next\t"));
     let next: Vec<&str> = next.collect();
-    assert_eq!(next, ["docker compose up -d", "./bigbrotr status"]);
+    assert_eq!(
+        next,
+        [
+            "docker compose up -d",
+            "./bigbrotr status",
+            "./bigbrotr open"
+        ]
+    );
     let paste = |command: &str| {
         text(
             &release.command("sh", &["-c", command]).output().unwrap(),
@@ -833,6 +875,7 @@ fn next_block_works_as_pasted() {
         "{}",
         shown[1]
     );
+    assert!(shown[2].starts_with("on this machine:  http://127.0.0.1:"));
     let running = release.compose(&["ps", "--services", "--status", "running"]);
     let running = text(&running, "ps");
     assert_eq!(
@@ -843,7 +886,8 @@ fn next_block_works_as_pasted() {
             "collect",
             "maintain",
             "postgres",
-            "reader"
+            "reader",
+            "serve"
         ])
     );
 }

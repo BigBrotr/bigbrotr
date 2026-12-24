@@ -18,4 +18,5 @@ services:
   census: *role
   maintain: *role
   reader: *role
+  serve: *role
   cli: *role

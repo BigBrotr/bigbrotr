@@ -74,8 +74,9 @@ impl Installation {
         Query::status(&mut coordination, &self.limits, SystemTime::now()).await
     }
 
-    /// `bigbrotr.config/1`.
-    pub fn config(&self) -> ConfigDoc {
-        Query::config(&self.loaded, SystemTime::now())
+    /// `bigbrotr.config/1` of now.
+    pub async fn config(&self) -> Result<ConfigDoc, ReadError> {
+        let mut coordination = self.coordination.lock().await;
+        Query::config(&mut coordination, &self.loaded, SystemTime::now()).await
     }
 }

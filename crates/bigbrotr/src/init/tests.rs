@@ -1145,7 +1145,9 @@ fn secret_path_is_only_in_the_list() {
             let holds = String::from_utf8_lossy(&bytes).matches(path).count();
             let of = |service: &str| name.starts_with(&format!("deploy/roles/{service}."));
             let list = name.ends_with("bigbrotr.toml")
-                || ["collect", "census", "maintain"].into_iter().any(of);
+                || ["collect", "census", "serve", "maintain"]
+                    .into_iter()
+                    .any(of);
             assert_eq!(holds, usize::from(list), "{name}");
             assert!(!list || mode == 0o600, "{mode:o}");
         }

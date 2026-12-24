@@ -33,17 +33,50 @@ pub struct Installed {
     /// The hash of each role that can run.
     pub collect: String,
     pub census: String,
+    pub serve: String,
     pub maintain: String,
     /// No input of `config env` changed after its last run.
     pub current: bool,
 }
 
-/// Whether each role runs the files; `None`: a role that is stopped, whose last tick is old (late or stale), or that has
-/// given no tick since its start is not compared: its row says what an earlier run loaded.
+/// The hash that each role that runs loaded, from its row. `None`: a role that is stopped, whose last tick is old (late or
+/// stale), or that has given no tick since its start: its row says what an earlier run loaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Loaded<'a> {
+    pub collect: Option<&'a str>,
+    pub census: Option<&'a str>,
+    pub serve: Option<&'a str>,
+    pub maintain: Option<&'a str>,
+}
+
+impl<'a> Loaded<'a> {
+    pub fn of(governor: Option<&'a Governor>, roles: &'a [RoleStatus], now_ms: i64) -> Loaded<'a> {
+        let ticks = |at_ms: i64| now_ms.saturating_sub(at_ms) <= STALE_MS;
+        let of_this_run = |c: &Value| c["stopped"] != true && c.get("started_ms").is_none();
+        let collect = governor
+            .and_then(|g| g.stages.get("collect"))
+            .filter(|c| c["at_ms"].as_i64().is_some_and(ticks) && of_this_run(c));
+        let other = |role: Role| {
+            let row = roles.iter().find(|r| r.role == role)?;
+            let runs = row.state != State::Stopped && ticks(unix_ms(row.at));
+            row.fields.get(LOADED).filter(|_| runs)?.as_str()
+        };
+        Loaded {
+            // A collect that says no hash runs no file of the installation.
+            collect: collect.map(|c| c[LOADED].as_str().unwrap_or_default()),
+            census: other(Role::Census),
+            serve: other(Role::Serve),
+            maintain: other(Role::Maintain),
+        }
+    }
+}
+
+/// Whether each role runs the files; `None`: a role that `Loaded` does not name is not compared.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     pub collect: Option<bool>,
     pub census: Option<bool>,
+    pub serve: Option<bool>,
     pub maintain: Option<bool>,
     /// The start of a collect that is compared.
     pub collect_since_ms: Option<i64>,
@@ -56,27 +89,20 @@ impl Applied {
         roles: &[RoleStatus],
         now_ms: i64,
     ) -> Applied {
-        let part = governor.and_then(|g| g.stages.get("collect"));
-        let ticks = |at_ms: i64| now_ms.saturating_sub(at_ms) <= STALE_MS;
-        let of_this_run = |c: &Value| c["stopped"] != true && c.get("started_ms").is_none();
-        let collect = part.filter(|c| c["at_ms"].as_i64().is_some_and(ticks) && of_this_run(c));
-        let other = |role: Role, hash: &str| {
-            let row = roles.iter().find(|r| r.role == role)?;
-            let runs = row.state != State::Stopped && ticks(unix_ms(row.at));
-            let loaded = row.fields.get(LOADED).filter(|_| runs)?;
-            Some(loaded.as_str() == Some(hash))
-        };
+        let runs = Loaded::of(governor, roles, now_ms);
+        let since_ms = || governor?.stages.get("collect")?["since_ms"].as_i64();
         Applied {
-            collect_since_ms: collect.and_then(|c| c["since_ms"].as_i64()),
-            collect: collect.map(|c| c[LOADED].as_str() == Some(&now.collect)),
-            census: other(Role::Census, &now.census),
-            maintain: other(Role::Maintain, &now.maintain),
+            collect: runs.collect.map(|hash| hash == now.collect),
+            census: runs.census.map(|hash| hash == now.census),
+            serve: runs.serve.map(|hash| hash == now.serve),
+            maintain: runs.maintain.map(|hash| hash == now.maintain),
+            collect_since_ms: runs.collect.and_then(|_| since_ms()),
         }
     }
 
     /// Whether every role that is compared runs the files; `None` with none to compare.
     pub fn all(self) -> Option<bool> {
-        let compared = [self.collect, self.census, self.maintain];
+        let compared = [self.collect, self.census, self.serve, self.maintain];
         compared.into_iter().flatten().reduce(|a, b| a && b)
     }
 
@@ -85,6 +111,7 @@ impl Applied {
         [
             ("collect", self.collect),
             ("census", self.census),
+            ("serve", self.serve),
             ("maintain", self.maintain),
         ]
         .into_iter()

@@ -43,6 +43,7 @@
     "socket_bytes": 589824,
     "message_pool_bytes": 67108864,
     "events_per_day": 1500000,
+    "live_month_bytes": 92000000000,
     "dedupe_map_bytes": 380000000,
     "working_memory_bytes": 500000000,
     "pool_floor_bytes": 200000000,
@@ -69,8 +70,7 @@
   },
   "traffic": {
     "bandwidth_bytes_per_s": null,
-    "transfer_per_month_bytes": null,
-    "live_month_bytes": 92000000000
+    "transfer_per_month_bytes": null
   },
   "filters": {
     "live_kinds": null,

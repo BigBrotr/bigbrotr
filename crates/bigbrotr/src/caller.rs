@@ -123,6 +123,7 @@ pub(crate) fn installed() -> Option<Installed> {
     Some(Installed {
         collect: of("collect"),
         census: of("census"),
+        serve: of("serve"),
         maintain: of("maintain"),
         current: true,
     })
