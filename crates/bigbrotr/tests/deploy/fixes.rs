@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::apply::set;
 use super::stack::{Release, text};
-use super::until;
+use super::{EXEC, until};
 
 /// What a person can stop, with the command whose answer names it then: the roles at once, and each engine.
 const STOPPED: [(&[&str], &str); 3] = [
@@ -91,6 +91,22 @@ fn each_printed_repair_repairs() {
         ended_and_repaired(&release, "stop", services, command);
     }
     ended_and_repaired(&release, "kill", &["collect"], "status");
+    the_free_space_is_of_now(&release);
+}
+
+/// Property: with a last value of collect that says one free byte, `status` gives the free space of the data disk as it
+/// is, in the service `reader` and in a container of the `cli`. Source of truth: the row written here; a disk that holds
+/// this stack has more than one byte.
+fn the_free_space_is_of_now(release: &Release) {
+    text(&release.compose(&["stop", "collect"]), "stop collect");
+    let sql = "UPDATE governor SET disk_free = 1";
+    let psql = ["postgres", "psql", "-U", "bigbrotr", "-Atc", sql];
+    text(&release.compose(&[&EXEC[..], &psql].concat()), sql);
+    let cli = ["run", "--rm", "-T", "cli", "status", "--json"];
+    let cli = serde_json::from_str(&text(&release.compose(&cli), "cli status")).unwrap();
+    for doc in [answer(release, "status"), cli] {
+        assert!(doc["disk"]["free_bytes"].as_u64() > Some(1), "{doc}");
+    }
 }
 
 /// Property: the same for ClickHouse and the roles with a change of the memory that waits, which a plain `up -d` of one
