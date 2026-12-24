@@ -452,12 +452,19 @@ client accepts a value that it does not know.
 | candidate | — | `waiting`, `expired` | no |
 | outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_recorded`, `removed`, `not_covered`, `below_retention` | yes |
 | missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_measured`, `not_kept_per_insert_day`, `over_budget` | yes |
-| statistics theme | `theme` of `bigbrotr.stats/1` | the tokens of the themes of [web.md#stats-index](web.md#stats-index), their one home | yes |
+| statistics theme | `theme` of `bigbrotr.stats/1` | the list of themes of [web.md#stats-index](web.md#stats-index), its one home | yes |
 | route access | `access` of a route in `bigbrotr.index/1` | `public`, `ops` | no |
 | period | `params.period` | `day`, `week`, `month` | no |
+| storage level of a kind | `level` of `bigbrotr.kinds/1` | `full`, `lean`, `meta`, `skip` | no |
+| mark of a kind | `marks` | `encrypted`, `restricted`, `text`, `one_time_key` | yes |
 | kind class | `class` of `bigbrotr.kinds/1` | `regular`, `replaceable`, `addressable`, `ephemeral` | no |
-| kind family | `family` | the words of [data.md#kind-registry](data.md#kind-registry), their one home | yes |
-| key of an item | `by` of `events` and `author-volume` | `kind`, `nip`, `family`, `all` | yes |
+| kind family | `family` | the list of families of [data.md#kind-registry](data.md#kind-registry), its one home | yes |
+| key of an item | `by` of `events` and `author-volume`, `params.by` | `kind`, `nip`, `family`, `all` | yes |
+| axis of a question | the field axis of `bigbrotr.stats/1` | `created_at`, `insert_day` | yes |
+| counted events | `counts` of `bigbrotr.stats/1` | `published`, `standing`, `no_events` | no |
+| earlier cut of a question | the field as_of of `bigbrotr.stats/1` | `per_insert_day`, `last_state` | no |
+| headline | the names of `bigbrotr.stats.summary/1`, `--name` | the list of [statistics.md#headline-log](statistics.md#headline-log), its one home | yes |
+| unit of a headline | `unit` | `events`, `bytes`, `events_on_relays`, `authors`, `keys`, `relays`, `share` | yes |
 | headline change | `what` of `changes` | `revised`, `coverage_fell` | yes |
 | replication count | `count_by` | `seen_at_any_time`, `held_at_last_audit`, `content_groups` | yes |
 | count basis | `basis` | `distinct_ids`, `locator`, `statistics` | yes |

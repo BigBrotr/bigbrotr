@@ -5,8 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bigbrotr_core::doc::{
-    ContentGroups, Denominator, Form, Missing, MonthGroups, NotStored, OverlapDoc, OverlapFormat,
-    OverlapMeaning, OverlapPair, OverlapParams, Question, StatsPage, share,
+    ContentGroups, Denominator, Form, GROUP_CONTAINMENT, GROUP_MIN_SHARED, Missing, MonthGroups,
+    NotStored, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair, OverlapParams, Question,
+    StatsPage, share,
 };
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
@@ -14,7 +15,7 @@ use clickhouse::Row;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, Range, first_day, next_month};
+use super::ask::{Filter, LAST_MONTH, Paging, Range, first_day, next_month};
 use super::frame::{Frame, Reads, Start, Tables, bad, canonical, kept_months};
 use super::relay::is_collected;
 use crate::cursor::not_one;
@@ -22,11 +23,11 @@ use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
-const TABLES: Tables = Tables {
+pub(super) const TABLES: Tables = Tables {
     needed: &["overlap"],
     daily: &[],
     monthly: &[],
-    by_run: true,
+    by_run: Some("month"),
     sightings: true,
 };
 
@@ -64,19 +65,14 @@ pub struct OverlapAsk {
     pub as_of: Option<u16>,
 }
 
-impl OverlapAsk {
-    const CONTAINMENT: f64 = 0.99;
-    const MIN_SHARED: u64 = 10_000;
-}
-
 impl Default for OverlapAsk {
     fn default() -> OverlapAsk {
         OverlapAsk {
             range: Range::default(),
             relay: None,
             pair: None,
-            group_containment: Self::CONTAINMENT,
-            group_min_shared: Self::MIN_SHARED,
+            group_containment: GROUP_CONTAINMENT,
+            group_min_shared: GROUP_MIN_SHARED,
             as_of: None,
         }
     }
@@ -141,6 +137,7 @@ pub async fn overlap(
     let start = Start::Page(ask.as_of, page);
     let asked = (filter(ask), &ask.range);
     let mut frame: Frame<3> = Frame::open(r, Question::Overlap, asked, &TABLES, start).await?;
+    let key = frame.key.map(narrow).transpose()?;
     let end = End {
         pairs: frame.limit,
         months: MONTHS,
@@ -151,14 +148,14 @@ pub async fn overlap(
             if a.0 == b.0 {
                 return Err(bad("relay_b", "the same relay as relay_a"));
             }
-            one_pair(r, (a, b), &frame, ask.range.since.is_some()).await?
+            one_pair(r, (a, b), &frame, key, ask.range.since.is_some()).await?
         }
         (None, relay) => {
             let relay = match relay {
                 Some(url) => Some(canonical(r, url).await?),
                 None => None,
             };
-            let found = pairs(r, relay.as_ref(), &frame.runs, frame.key, end).await?;
+            let found = pairs(r, relay.as_ref(), &frame.runs, key, end).await?;
             if let Some((id, _)) = relay.filter(|_| found.0.is_empty()) {
                 frame.is_collected = is_collected(r, id).await?;
             }
@@ -171,7 +168,7 @@ pub async fn overlap(
     if let Some(last) = found.last().filter(|_| has_next) {
         // the months after the last item of the page are those of the next one
         not_stored.retain(|month| *month < last.month);
-        next = Some(frame.next([last.month, last.a.0, last.b.0]));
+        next = Some(frame.next([last.month, last.a.0, last.b.0].map(u64::from)));
     }
 
     let of_page: BTreeMap<u32, u16> = found.iter().map(|p| (p.month, p.as_of)).collect();
@@ -288,11 +285,11 @@ fn filter(ask: &OverlapAsk) -> Filter {
             filter.arg(flag, &shell_word(url.as_str()));
         }
     }
-    if ask.group_containment.to_bits() != OverlapAsk::CONTAINMENT.to_bits() {
+    if ask.group_containment.to_bits() != GROUP_CONTAINMENT.to_bits() {
         filter.word(format!("group_containment {}", ask.group_containment));
         filter.arg("--group-containment", &ask.group_containment.to_string());
     }
-    if ask.group_min_shared != OverlapAsk::MIN_SHARED {
+    if ask.group_min_shared != GROUP_MIN_SHARED {
         filter.word(format!("group_min_shared {}", ask.group_min_shared));
         filter.arg("--group-min-shared", &ask.group_min_shared.to_string());
     }
@@ -443,6 +440,15 @@ async fn direct(
     Ok(rows.into_iter().filter_map(pair).collect())
 }
 
+/// The month and the two relays of a key: `400 invalid-filter` for a number that is none of them.
+fn narrow(key: [u64; 3]) -> Result<[u32; 3], ReadError> {
+    let [month, a, b] = key.map(|n| u32::try_from(n).ok());
+    match (month, a, b) {
+        (Some(month), Some(a), Some(b)) => Ok([month, a, b]),
+        _ => Err(not_one()),
+    }
+}
+
 /// The stored pairs of `a` and `b` in the months of `frame` after its key, the oldest first, and the recorded months in
 /// which one of the two is outside the stored set, or that have none. With no `since` the first month is the first one
 /// with a stored set.
@@ -450,13 +456,14 @@ async fn one_pair(
     r: Reads<'_>,
     (a, b): ((u32, String), (u32, String)),
     frame: &Frame<3>,
+    after: Option<[u32; 3]>,
     since: bool,
 ) -> Result<(Vec<Pair>, Vec<u32>), ReadError> {
     let (ia, ib) = (a.0, b.0);
     let to = frame.months.1.min(month_of(frame.newest));
     let first = frame.runs.keys().next().copied();
-    let from = match frame.key {
-        Some([month, _, _]) => frame.months.0.max(next_month(month)),
+    let from = match after {
+        Some([month, _, _]) => frame.months.0.max(next_month(month.min(LAST_MONTH))),
         None if since => frame.months.0,
         None => first.unwrap_or(next_month(to)),
     };
