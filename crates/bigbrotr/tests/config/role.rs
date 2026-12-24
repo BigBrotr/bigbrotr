@@ -17,7 +17,7 @@ use super::keys::{self, KEYS};
 use super::kinds::Search;
 use super::rank::RankPublish;
 use super::role::{Given, for_role, role_file, role_hash};
-use super::{Census, Config, File, Finding, Identity, Publish, Rank, Service, kinds};
+use super::{Census, Config, File, Finding, Identity, Publish, Rank, Service, Split, kinds};
 use crate::date::today;
 use crate::maintain;
 
@@ -577,6 +577,36 @@ fn role_derives_what_the_file_gives() {
         }
     }
     assert_eq!(runs.len(), 2, "a file with collect and one without");
+}
+
+/// Property: the records of the NIP-77 sessions have what the part of serve holds above 128 MiB and its ranking: 128 MiB
+/// more at the default, none where the file turns the archive relay off, which leaves serve its 128 MiB, and what a part
+/// by hand adds; a part below 128 MiB has none. Source of truth: the row `serve` of docs/spec/config.md#shares, and
+/// docs/spec/api.md#sync-memory.
+#[test]
+fn sessions_have_the_rest_of_serve() {
+    let mib = 1 << 20;
+    let key = "[\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]";
+    let part = "resources.memory_parts.serve";
+    let cases: [(&[(&str, &str)], u64, u64); 6] = [
+        (&[], 256 * mib, 128 * mib),
+        (&[("rank.seeds", key)], 256 * mib + 1_000_000_000, 128 * mib),
+        (&[("serve.surfaces", "[\"web\", \"api\"]")], 128 * mib, 0),
+        (&[(part, "\"1GiB\"")], 1_024 * mib, 896 * mib),
+        (&[(part, "\"128MiB\"")], 128 * mib, 0),
+        (&[(part, "\"64MiB\"")], 64 * mib, 0),
+    ];
+    for (keys, serve, sessions) in cases {
+        let mut set = vec![("resources.memory", "\"16GB\"")];
+        set.extend(keys);
+        let config = whole("sessions", &toml(&set));
+        let split = Split::of(config.memory.unwrap(), &config.layout());
+        assert_eq!(
+            (split.serve, split.sessions()),
+            (serve, sessions),
+            "{keys:?}"
+        );
+    }
 }
 
 /// Property: maintain names the installation in its notifications with `[identity] name`, from the whole file and from

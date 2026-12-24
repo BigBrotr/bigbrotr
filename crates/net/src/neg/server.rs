@@ -32,6 +32,11 @@ impl Caps {
         per_connection: 2,
         per_instance: 16,
     };
+
+    /// The most records of one session: also one that is alone needs twice its records while it opens.
+    pub fn of_one(&self) -> usize {
+        self.records.min(self.in_memory / 2)
+    }
 }
 
 /// The bytes of a record in a set and in the list of its session: the second and the id.
@@ -54,7 +59,7 @@ pub enum Refused {
         count: usize,
         cap: usize,
     },
-    /// The other sessions hold the memory; `room` is what is left for the records of this one.
+    /// The other sessions hold the memory: a session may have `room` records now.
     Memory {
         room: usize,
     },
@@ -180,12 +185,16 @@ pub struct Seat {
 }
 
 impl Seat {
-    /// The most records that may be read for this session, whose memory it holds from now on: half of what is free, so
-    /// that the next one has room too, and never above the cap of a session.
+    /// The most records that may be read for this session now, whose memory it holds from here on: half of what is free,
+    /// for a session that opens needs twice its records, and never above the most of one.
     pub fn room(&mut self) -> usize {
-        let mut open = self.slot.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut open = self
+            .slot
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let free = self.caps.in_memory.saturating_sub(open.held);
-        let room = self.caps.records.min(free / 2);
+        let room = self.caps.of_one().min(free / 2);
         open.held += room;
         self.slot.held += room;
         room
@@ -199,7 +208,7 @@ impl Seat {
         records: impl IntoIterator<Item = (u64, EventId)>,
     ) -> Result<Session, Refused> {
         let Seat { mut slot, caps } = self;
-        let cap = caps.records;
+        let cap = caps.of_one();
         let records = records.into_iter();
         let listed = records.size_hint().0.min(cap);
         slot.hold(2 * listed, caps.in_memory)?;

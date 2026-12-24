@@ -291,7 +291,7 @@ impl Reads<'_> {
             return self.fetch(&sql, f).await;
         }
         let mut rows = Vec::new();
-        self.walk(f, None, None, None, |more| rows.extend(more))
+        self.walk(f, None, None, Some(usize::MAX), |more| rows.extend(more))
             .await?;
         Ok(rows)
     }

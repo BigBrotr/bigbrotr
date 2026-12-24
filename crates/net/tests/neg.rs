@@ -875,6 +875,24 @@ fn server_memory_is_shared() {
     drop(first);
     let (room, fourth) = open(4, 8);
     assert_eq!((room, fourth.is_ok()), (8, true), "the half of 16");
+
+    // Half of a small memory is the cap also of a session that is alone, for asking later never helps it.
+    let small = ServerSet::new(Caps {
+        in_memory: 6,
+        ..Caps::START
+    });
+    let opened = small.open(1, many(4).collect::<Vec<_>>());
+    assert_eq!(refusal(opened), Refused::Records { count: 4, cap: 3 });
+    assert!(small.open(1, many(3).collect::<Vec<_>>()).is_ok());
+    let none = ServerSet::new(Caps {
+        in_memory: 0,
+        ..Caps::START
+    });
+    assert_eq!(
+        refusal(none.open(1, many(1).collect::<Vec<_>>())),
+        Refused::Records { count: 1, cap: 0 }
+    );
+    assert!(none.open(1, []).is_ok());
 }
 
 /// 64 connections that open at once share the 16 places of the instance, and 64 openings on one connection its 2.
