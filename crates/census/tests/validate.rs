@@ -14,7 +14,6 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::alias::Tester;
@@ -34,7 +33,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::CheckKind;
 use clock::{LongWait, STILL, Virtual};
-use tokio::time::Instant as Tick;
+use tokio::sync::watch;
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary.
 const T0: i64 = 1_796_853_600_000;
@@ -757,43 +756,38 @@ async fn lock_lost_mid_attempt() {
     );
 }
 
-/// The time of a pass and of its table on tokio's paused clock, from `start`, at `base_ms` of the wall clock. Each sleep
-/// of the table keeps its deadline in `waits` until it ends or drops, so the test knows the next turn of the pace.
+/// The time of a pass and of its table, `at` after `base_ms`: it moves only by `Paused::drive`. Each sleep of the table
+/// keeps its deadline in `waits` until it ends or drops, so the test knows the next turn of the pace.
 struct Turns {
-    start: Tick,
     base_ms: i64,
-    waits: Arc<Mutex<BTreeMap<Tick, usize>>>,
+    at: watch::Sender<Duration>,
+    waits: Arc<Mutex<BTreeMap<Duration, usize>>>,
 }
 
 impl Turns {
     fn ms(&self) -> i64 {
-        self.base_ms + i64::try_from(self.start.elapsed().as_millis()).unwrap()
-    }
-
-    /// The wall time of a tokio instant of the pass, in Unix ms.
-    fn unix_ms(&self, at: Tick) -> i64 {
-        self.base_ms + i64::try_from((at - self.start).as_millis()).unwrap()
+        self.base_ms + i64::try_from(self.at.borrow().as_millis()).unwrap()
     }
 
     /// The sleeps that run now and the earliest deadline among them.
-    fn waiting(&self) -> (usize, Option<Tick>) {
+    fn waiting(&self) -> (usize, Option<Duration>) {
         let waits = self.waits.lock().unwrap();
         (waits.values().sum(), waits.keys().next().copied())
     }
-}
 
-/// A sleep of the table, counted in `waits` while it runs.
-struct Wait {
-    sleep: Pin<Box<tokio::time::Sleep>>,
-    deadline: Tick,
-    waits: Arc<Mutex<BTreeMap<Tick, usize>>>,
-}
-
-impl Future for Wait {
-    type Output = ();
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        self.sleep.as_mut().poll(cx)
+    /// Ends once the time is `deadline`.
+    fn reached(&self, deadline: Duration) -> impl Future<Output = ()> + Send + use<> {
+        let mut at = self.at.subscribe();
+        async move {
+            let _ = at.wait_for(|at| *at >= deadline).await;
+        }
     }
+}
+
+/// The place of a sleep in `Turns::waits`.
+struct Wait {
+    deadline: Duration,
+    waits: Arc<Mutex<BTreeMap<Duration, usize>>>,
 }
 
 impl Drop for Wait {
@@ -810,7 +804,7 @@ impl Drop for Wait {
 
 impl Clock for Turns {
     fn now(&self) -> Duration {
-        self.start.elapsed()
+        *self.at.borrow()
     }
 
     fn unix_ms(&self) -> i64 {
@@ -818,12 +812,16 @@ impl Clock for Turns {
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        let deadline = Tick::now() + wait;
+        let deadline = Clock::now(self) + wait;
         *self.waits.lock().unwrap().entry(deadline).or_default() += 1;
-        Box::pin(Wait {
-            sleep: Box::pin(tokio::time::sleep_until(deadline)),
+        let place = Wait {
             deadline,
             waits: Arc::clone(&self.waits),
+        };
+        let reached = self.reached(deadline);
+        Box::pin(async move {
+            let _place = place;
+            reached.await;
         })
     }
 }
@@ -834,18 +832,30 @@ impl chain::Clock for Turns {
     }
 
     fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        // The start of the round is now: a timer would fire only once the clock moves, at the end of its ms.
-        if at_ms <= self.ms() {
-            return Box::pin(std::future::ready(()));
-        }
-        let after = Duration::from_millis(u64::try_from(at_ms - self.base_ms).unwrap_or(0));
-        Box::pin(tokio::time::sleep_until(self.start + after))
+        let after = u64::try_from(at_ms - self.base_ms).unwrap_or(0);
+        Box::pin(self.reached(Duration::from_millis(after)))
     }
 }
 
-/// Tokio's clock, paused from `Paused::start` to `Paused::end`, as the clock of a dialer (`turns`), at `T0`. It moves
-/// only by `Paused::drive`: a blocking task that runs keeps the runtime from moving it by itself (tokio::time::pause,
-/// "Preventing auto-advance").
+/// The instants at which something was counted, in Unix ms: `new` at each look takes those counted since the look
+/// before. The time of `Turns` stands still from one look of `Paused::drive` to the next, so each instant is exact.
+#[derive(Default)]
+struct Stamps(Mutex<Vec<i64>>);
+
+impl Stamps {
+    fn new(&self, counted: usize, at_ms: i64) {
+        self.0.lock().unwrap().resize(counted, at_ms);
+    }
+
+    fn taken(self) -> Vec<i64> {
+        self.0.into_inner().unwrap()
+    }
+}
+
+/// The clock of a dialer (`turns`), at `T0`, which only `Paused::drive` moves, while tokio's own clock stands still from
+/// `Paused::start` to `Paused::end`: no timeout of a dial or of a read ends, however far `turns` goes on while it runs.
+/// A blocking task that runs keeps the runtime from moving tokio's clock by itself (tokio::time::pause, "Preventing
+/// auto-advance").
 struct Paused {
     turns: Arc<Turns>,
     hold: std::sync::mpsc::Sender<()>,
@@ -860,8 +870,8 @@ impl Paused {
         });
         tokio::time::pause();
         let turns = Arc::new(Turns {
-            start: Tick::now(),
             base_ms: T0,
+            at: watch::Sender::new(Duration::ZERO),
             waits: Arc::default(),
         });
         Paused {
@@ -871,21 +881,19 @@ impl Paused {
         }
     }
 
-    /// Moves the clock to the earliest deadline of the sleeps of `turns` each time `idle`, given how many of them run,
-    /// says that no work in flight waits for anything but a sleep or has a timeout running. Never ends; a test whose
-    /// work does not end fails at `DEADLINE`.
-    async fn drive(&self, idle: impl Fn(usize) -> bool) {
+    /// Moves `turns` to the earliest deadline of its sleeps each time `idle`, given how many of them run and the time to
+    /// that deadline, says so. Never ends; a test whose work does not end fails at `DEADLINE`.
+    async fn drive(&self, idle: impl Fn(usize, Duration) -> bool) {
         let first = Instant::now();
         loop {
             tokio::task::yield_now().await;
             assert!(first.elapsed() < DEADLINE, "the paused work did not end");
             let (sleeping, next) = self.turns.waiting();
-            let Some(next) = next else { continue };
-            if idle(sleeping) {
-                // tokio fires a timer at the end of the ms of its deadline: a deadline reached that has not fired yet
-                // takes one ms more.
-                let wait = next.saturating_duration_since(Tick::now());
-                tokio::time::advance(wait.max(Duration::from_millis(1))).await;
+            let now = Clock::now(self.turns.as_ref());
+            let next = next.map_or(now, |next| next.max(now));
+            // It looks at each turn of the loop, also while nothing sleeps.
+            if idle(sleeping, next - now) {
+                self.turns.at.send_replace(next);
             }
         }
     }
@@ -899,8 +907,8 @@ impl Paused {
 
 // Property: at the census gap of 200 ms (the key 20), a validation pass over the seed list of a release, 6 candidates
 // each on a host and an address of its own, opens them at least 200 ms apart, and each passes: the parallel attempts of
-// a pass (up to 200 hosts at once) never open together. The paused clock moves to the next turn only while every
-// attempt in flight waits for one or has its answer, so no timeout of an attempt runs while it moves. Source of truth:
+// a pass (up to 200 hosts at once) never open together. The clock moves to the next turn only while every attempt in
+// flight waits for one or has its answer. Source of truth:
 // docs/spec/census.md#pace, rule 6 ("Every open of the census, for a check or for a validation attempt, waits for its
 // turn ... 200 ms at the default 20"); the instants of the upgrades that the replay relays counted, on the test clock;
 // the rows read with SQL.
@@ -934,11 +942,13 @@ async fn seeds_paced() {
         coordination,
         gap,
     );
-    let drive = paused.drive(|sleeping| {
+    let upgrades = Stamps::default();
+    let drive = paused.drive(|sleeping, _| {
         let (upgraded, eoses) = nets.iter().fold((0, 0), |(u, e), n| {
             let c = n.counters(0);
             (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())
         });
+        upgrades.new(upgraded, paused.turns.ms());
         upgraded == eoses && sleeping + upgraded >= SEEDS
     });
     let tester = Tester::new(&net);
@@ -946,12 +956,7 @@ async fn seeds_paced() {
         tally = validate::pass(&tester, &store, &lock, paused.turns.as_ref()) => tally.unwrap(),
         () = drive => unreachable!(),
     };
-    let mut upgrades: Vec<i64> = nets
-        .iter()
-        .flat_map(|n| n.counters(0).upgrades)
-        .map(|at| paused.turns.unix_ms(at))
-        .collect();
-    upgrades.sort_unstable();
+    let upgrades = upgrades.taken();
     paused.end().await;
 
     assert_eq!(upgrades.len(), SEEDS);
@@ -989,10 +994,11 @@ enum Host {
 }
 
 /// A round that checks the relays of `one.test` and a second pass on that host, a validation pass of its candidate or a
-/// pass of step 1, run at once on tokio's paused clock, which moves only while each pass waits for a turn of the table
-/// or of the host, or has an answer. Returns the instants of the upgrades that the listeners of the host counted,
-/// sorted, in Unix ms of that clock; the status of each `open` row of the round; and what the second pass wrote: the
-/// candidates that passed, or the catch-all endpoints.
+/// pass of step 1, run at once on a clock of the test. The clock stands still until each of the two passes waits for it or
+/// had an answer, so both want the host at its start; and while a dial is on its way to its relay it goes on by
+/// less than the gap, as for the pace that this dial can wait for, so the instant of its upgrade is that of its start.
+/// Returns the instants of the upgrades that the listeners of the host counted, in Unix ms of that clock; the status of
+/// each `open` row of the round; and what the second pass wrote: the candidates that passed, or the catch-all endpoints.
 async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
     let db = TempDb::new().await;
     let shared = matches!(host, Host::OnePort | Host::Step1);
@@ -1031,10 +1037,12 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
         .unwrap();
     let paused = Paused::start();
     let clock: Arc<dyn Clock> = paused.turns.clone();
+    let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
+    let dials = table.new_connections();
     let dialer = Net::new(
         Guard::default(),
         hosts,
-        Table::new(Arc::clone(&clock), &NetMetrics::default()),
+        table,
         clock,
         coordination,
         Duration::from_millis(200),
@@ -1047,12 +1055,18 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
     } else {
         2
     };
-    let drive = paused.drive(|sleeping| {
-        let (upgraded, eoses) = (0..2).fold((0, 0), |(u, e), i| {
-            let c = net.counters(i);
-            (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())
-        });
-        upgraded == eoses && sleeping + eoses >= passes
+    let starts = Stamps::default();
+    let drive = paused.drive(|sleeping, wait| {
+        let counted = [0, 1].map(|i| net.counters(i));
+        starts.new(
+            counted.iter().map(|c| c.upgrades.len()).sum(),
+            paused.turns.ms(),
+        );
+        let eoses: u64 = counted.iter().map(|c| c.eoses).sum();
+        let arrived: usize = counted.iter().map(|c| c.http.len()).sum();
+        let on_the_way = dials.len() > arrived;
+        sleeping + usize::try_from(eoses).unwrap() >= passes
+            && (!on_the_way || wait < Duration::from_secs(1))
     });
     let turns = paused.turns.as_ref();
     let round = Box::pin(checks.round(&store, turns, T0, T0 + 5 * MIN));
@@ -1077,17 +1091,12 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
         both = both => both,
         () = drive => unreachable!(),
     };
-    let mut starts: Vec<i64> = (0..2)
-        .flat_map(|i| net.counters(i).upgrades)
-        .map(|at| paused.turns.unix_ms(at))
-        .collect();
-    starts.sort_unstable();
     paused.end().await;
     let opens = opens(&checked.unwrap())
         .iter()
         .map(|(_, status, _, _)| *status)
         .collect();
-    (starts, opens, second)
+    (starts.taken(), opens, second)
 }
 
 /// The `open` rows of a round, in relay id order: the relay, its status, its reason and its `host_sockets`.
@@ -1109,8 +1118,8 @@ fn opens(checked: &Checked) -> Vec<(RelayId, CheckStatus, Option<CheckReason>, u
 // over ports gets no more starts). With a gap inside each pass only, the second would start one pace turn (200 ms)
 // after the first. Each reaches its relay: the checks are `ok`, the candidate passes, the endpoint is catch-all. Source
 // of truth: docs/spec/census.md#pace, rule 2 ("in turns", "The CLI keeps 1 s", host names compared after the URL rules,
-// so with no port); the instants of the upgrades that the listeners of the host counted, on tokio's
-// paused clock.
+// so with no port); the instants of the upgrades that the listeners of the host counted, on the
+// clock of the test.
 #[tokio::test]
 async fn one_host_gap_across_passes() {
     for (host, checks, comparisons) in [
@@ -1133,8 +1142,8 @@ async fn one_host_gap_across_passes() {
 // minute. Each `REQ` goes out at the instant of its upgrade: no socket waits open and idle for it. The clock leaves 0
 // only once the check waits for the turn: the round comes to `one.test` before `two.test`, whose check has its answer
 // then. Source of truth: the census column of docs/spec/collect.md#limits (requests 2 a minute), docs/spec/census.md#pace,
-// rule 2 (1 s between two starts on a host); the upgrades and the `REQ`s that the replay relays counted, on tokio's
-// paused clock.
+// rule 2 (1 s between two starts on a host); the upgrades and the `REQ`s that the replay relays counted, on the
+// clock of the test.
 #[tokio::test]
 async fn no_socket_waits_for_room() {
     let db = TempDb::new().await;
@@ -1169,7 +1178,11 @@ async fn no_socket_waits_for_room() {
         let c = net.counters(i);
         c.http.len() - c.upgrades.len()
     };
-    let drive = paused.drive(|sleeping| {
+    let (starts, reqs) = (Stamps::default(), Stamps::default());
+    let drive = paused.drive(|sleeping, _| {
+        let (one, at_ms) = (net.counters(0), paused.turns.ms() - T0);
+        starts.new(one.upgrades.len(), at_ms);
+        reqs.new(one.requests.len(), at_ms);
         let answered = |i: usize| {
             let c = net.counters(i);
             (usize::try_from(c.eoses).unwrap() == c.requests.len()).then_some(c.eoses)
@@ -1191,13 +1204,7 @@ async fn no_socket_waits_for_room() {
         all = all => all,
         () = drive => unreachable!(),
     };
-    let counters = net.counters(0);
-    let ms = |at: Vec<Tick>| -> Vec<i64> {
-        at.into_iter()
-            .map(|at| paused.turns.unix_ms(at) - T0)
-            .collect()
-    };
-    let (starts, reqs) = (ms(counters.upgrades), ms(counters.requests));
+    let (starts, reqs) = (starts.taken(), reqs.taken());
     paused.end().await;
     assert_eq!(
         (one, two),
@@ -1212,7 +1219,7 @@ async fn no_socket_waits_for_room() {
 
 // Property: a check that makes no connection leaves no gap on its host: with the relay at its hourly ceiling of 12, its
 // check in the round is late (no row), and the validation attempt of the candidate on the same host, after it, starts at
-// once, at the start of the paused clock. Source of truth: docs/spec/census.md#pace, rule 2 (the gap is between two
+// once, at the start of the clock. Source of truth: docs/spec/census.md#pace, rule 2 (the gap is between two
 // connection starts; 12 new connections per relay per hour); the upgrades that the listener counted.
 #[tokio::test]
 async fn no_gap_without_a_connection() {
@@ -1222,7 +1229,7 @@ async fn no_gap_without_a_connection() {
 
 // Property: with Tor off, a pass takes no candidate of an onion host: it ends with the clock where it was, and each
 // stays due with no attempt counted. Source of truth: docs/spec/census.md#networks ("Tor off by default"),
-// docs/spec/census.md#pace, rule 2 (the gap is between two connection starts); tokio's paused clock, and the rows read
+// docs/spec/census.md#pace, rule 2 (the gap is between two connection starts); the clock of the test, and the rows read
 // with SQL.
 #[tokio::test]
 async fn no_gap_on_an_overlay_host() {
@@ -1248,7 +1255,7 @@ async fn no_gap_on_an_overlay_host() {
     let tester = Tester::new(&net);
     let tally = tokio::select! {
         tally = validate::pass(&tester, &store, &lock, paused.turns.as_ref()) => tally.unwrap(),
-        () = paused.drive(|_| true) => unreachable!(),
+        () = paused.drive(|_, _| true) => unreachable!(),
     };
     let ended = paused.turns.ms();
     paused.end().await;
@@ -1354,7 +1361,7 @@ impl Held {
         tokio::select! {
             all = all => all,
             // The clock of `Census` ends each wait at once, so none is left to move here: this ends a test that hangs.
-            () = self.paused.drive(|_| false) => unreachable!(),
+            () = self.paused.drive(|_, _| false) => unreachable!(),
         }
     }
 
