@@ -1277,7 +1277,8 @@ fn stop_line_of_each_long_command() {
             Plan::Stop(verify::stop(Scope::Next)),
             "safe",
             "safe",
-            "it proves the partitions whose turn it is today, then those with no passed proof, for up to 1 h; the \
+            "it proves the partitions whose turn it is today, then those with no passed proof on a \
+             backup of the last 30 days, for up to 1 h; the \
              proofs done stay, and the next run goes on with the others",
         ),
         (

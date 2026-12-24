@@ -338,6 +338,47 @@ async fn a_passed_proof_is_not_made_again() {
     clean(&target).await;
 }
 
+// Property (docs/spec/deploy.md#backup-verify, step 2): after 40 days with no backup and no verify every partition is
+// late. One daily run on the next backup proves each of them again, not a thirtieth of them, so `BackupLate` ends with
+// it, and the backup of 40 days ago goes. The run after it proves the part of the day alone. Hostile: a run on the old
+// backup itself, the newest of a target that gets no new one, proves no partition of it twice. Source of truth: the
+// days written here, the partitions of the manifest and the ids at the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_is_caught_up() {
+    const DAY: i64 = 86_400;
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    seed(&db).await;
+    let now = start() - 3_600;
+    let hour = Verify {
+        time: Duration::from_secs(3_600),
+        ..v()
+    };
+    let step = async || proven(&done_with(&db, &collect, &target, &hour).await).len();
+    let old = run(db.store(), &target, plan(now - 40 * DAY))
+        .await
+        .unwrap();
+    let n = manifest(&target, &old.id).await.tables.len();
+    assert_eq!((step().await, step().await), (n, 1));
+
+    insert(&db, DEC, 2, 9_000).await;
+    let new = run(db.store(), &target, plan(now)).await.unwrap();
+    assert_eq!(shown(&db).await.0.late, u64::try_from(n).unwrap());
+    assert_eq!(step().await, n);
+    let (cycle, _) = shown(&db).await;
+    assert_eq!((cycle.late, cycle.proven_ms()), (0, Some(started(now))));
+    assert_eq!(step().await, 1);
+    let last = run(db.store(), &target, plan(now + 60)).await.unwrap();
+    let ids: Vec<String> = all_manifests(&target)
+        .await
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(ids, [new.id, last.id]);
+    clean(&target).await;
+}
+
 // Property (docs/spec/deploy.md#backup-verify step 4): a partition with no room above the history guard holds back no
 // other one: the run names it with its size in `no_room` and in its text, and proves the next one in its place; with
 // `--all` the run proves the others and then ends with the wait. The `job` row of each names that partition and what it
@@ -566,7 +607,7 @@ fn of<'a>(doc: &'a VerifyDoc, table: &str, partition: &str) -> &'a verify::Parti
 }
 
 // Property (hostile): each damage of a chain that a target can show fails the proof of its partition with the step
-// it fails at, and only that one: a truncated data file and a missing data file fail the RESTORE; an increment whose
+// it fails at, and only that one: a truncated data file, a missing one and a changed byte of a text file beside it fail the RESTORE; an increment whose
 // base lost its `.backup` (BACKUP_NOT_FOUND), or has half of it, fails the RESTORE; a PostgreSQL file whose bytes differ from the
 // manifest fails its BLAKE3 and loads nothing. After each, the file is put back and the next proof passes. Source of
 // truth: the damage planted here with the target's own reads and writes.
@@ -610,6 +651,24 @@ async fn verify_fails_on_each_damage() {
             format!("{base}/.backup"),
             Some(Box::new(|b: &mut Vec<u8>| b.truncate(b.len() / 2))),
             "202412",
+            "restore: ",
+        ),
+        // One changed byte of the text files beside the data: the first type of the list of columns, the first `{`.
+        (
+            "events",
+            data.replace("data.bin", "columns.txt"),
+            Some(Box::new(|b: &mut Vec<u8>| {
+                let at = b.windows(4).position(|w| w == b"UInt").unwrap();
+                b[at + 1] ^= 1;
+            })),
+            "202410",
+            "restore: ",
+        ),
+        (
+            "events",
+            data.replace("data.bin", "serialization.json"),
+            Some(Box::new(|b: &mut Vec<u8>| b[0] ^= 1)),
+            "202410",
             "restore: ",
         ),
         (

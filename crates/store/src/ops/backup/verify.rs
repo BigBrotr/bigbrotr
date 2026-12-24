@@ -59,8 +59,8 @@ pub fn late(cycle: &Cycle, now_ms: i64) -> Option<String> {
     })
 }
 
-/// The time in which a daily run starts the proof of partitions beyond its part (start value): those with no passed
-/// proof. One with a passed proof waits for its turn, since each proof downloads the whole partition.
+/// The time in which a daily run starts the proof of partitions beyond its part (start value): those that are not
+/// `proven_lately`.
 pub const TIME: Duration = Duration::from_secs(3_600);
 
 /// The PostgreSQL schema that a step loads the files into, in the database of the store.
@@ -77,17 +77,24 @@ const S3_ATTEMPTS: u32 = 12;
 
 /// The codes of ClickHouse for a piece whose files are missing, cut or changed (each of the first group measured on
 /// 26.8.73.10 with a file of a piece damaged by hand).
-const DAMAGED: [u32; 17] = [
+const DAMAGED: [u32; 24] = [
+    26,  // CANNOT_PARSE_QUOTED_STRING: the list of columns
     27,  // CANNOT_PARSE_INPUT_ASSERTION_FAILED: a list of checksums
     32,  // ATTEMPT_TO_READ_AFTER_EOF: a short file in a bucket
+    50,  // UNKNOWN_TYPE: the list of columns, the definition of the table
     62,  // SYNTAX_ERROR: the definition of the table
+    69,  // ARGUMENT_OUT_OF_BOUND: the definition of the table
     107, // FILE_DOESNT_EXIST: in a folder
+    115, // UNKNOWN_SETTING: the definition of the table
     228, // BAD_SIZE_OF_FILE_IN_DATA_PART: a short file in a folder
+    376, // CANNOT_PARSE_UUID: the definition of the table, `.backup`
     599, // BACKUP_NOT_FOUND: the `.backup` of the piece or of its base
     601, // BACKUP_DAMAGED: what `.backup` says
     // Those that ClickHouse gives for other bytes of the same files.
+    6,   // CANNOT_PARSE_TEXT
     33,  // CANNOT_READ_ALL_DATA
     40,  // CHECKSUM_DOESNT_MATCH
+    72,  // CANNOT_PARSE_NUMBER
     117, // INCORRECT_DATA
     226, // NO_FILE_IN_DATA_PART
     246, // CORRUPTED_DATA
@@ -115,7 +122,7 @@ pub struct Verify {
 /// Which partitions a run proves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// Those of one day (docs/spec/deploy.md#backup-verify, step 2): their part, then those with no passed proof.
+    /// Those of one day (docs/spec/deploy.md#backup-verify, step 2): their part, then those not `proven_lately`.
     Next,
     /// Every partition of the backup, one at a time, in that order.
     All,
@@ -265,8 +272,8 @@ pub enum Point {
 pub fn stop(scope: Scope) -> Stop {
     Stop::safe(match scope {
         Scope::Next => {
-            "it proves the partitions whose turn it is today, then those with no passed proof, for up to 1 h; the proofs \
-             done stay, and the next run goes on with the others"
+            "it proves the partitions whose turn it is today, then those with no passed proof on a backup of the last 30 \
+             days, for up to 1 h; the proofs done stay, and the next run goes on with the others"
         }
         Scope::All => {
             "the proofs of the partitions done stay; run again, it proves the others first"
@@ -366,8 +373,9 @@ async fn act(
             let mut proven = 0;
             for e in queue {
                 let last = before.get(&(e.table.clone(), e.partition.clone()));
-                let has_passed = last.is_some_and(|p| p.ok);
-                if proven >= least && (started.elapsed() >= v.time || has_passed) {
+                let waits =
+                    last.is_some_and(|p| proven_lately(p, &m.id, unix_ms(SystemTime::now())));
+                if proven >= least && (started.elapsed() >= v.time || waits) {
                     break;
                 }
                 let bulk = governor::go_ahead(store, v.disk_free_min).await;
@@ -522,6 +530,16 @@ async fn proofs(pg: &tokio_postgres::Client) -> Result<Proofs, Error> {
             )
         })
         .collect())
+}
+
+/// The last proof `p` of a partition passed, on the backup `id` or on one of the last cycle: the partition waits for its
+/// turn, since each proof downloads it whole. An older one is of a time with no proofs or no backups: its turn alone
+/// would leave it late for up to a cycle more.
+fn proven_lately(p: &LastProof, id: &str, now_ms: i64) -> bool {
+    let cycle_ms = i64::try_from(CYCLE_DAYS).unwrap_or(i64::MAX) * DAY_MS;
+    p.ok && p.passed.as_deref().is_some_and(|passed| {
+        passed >= id || started_ms(passed).is_some_and(|at| now_ms.saturating_sub(at) < cycle_ms)
+    })
 }
 
 /// The partitions `tables` of a backup in the order in which a run proves them, each queue with the number that it
@@ -876,8 +894,8 @@ impl Scratch {
 }
 
 /// ClickHouse says that the data of the piece is damaged (`DAMAGED`); any other error is of the way to it, or of
-/// ClickHouse itself. A file that a bucket does not hold has the code of every error of S3, and the parser of `.backup`
-/// none of ClickHouse's.
+/// ClickHouse itself. A file that a bucket does not hold has the code of every error of S3, and the parsers of `.backup`
+/// and of `serialization.json` have none of ClickHouse's.
 fn damaged(err: &clickhouse::error::Error) -> bool {
     let clickhouse::error::Error::BadResponse(text) = err else {
         return false;
@@ -890,7 +908,7 @@ fn damaged(err: &clickhouse::error::Error) -> bool {
             text.contains("The specified key does not exist") || text.contains("NO_SUCH_KEY")
         }
         Some(code) => DAMAGED.contains(&code),
-        None => text.contains("SAXParseException"),
+        None => text.contains("SAXParseException") || text.contains("JSON Exception"),
     }
 }
 
@@ -1423,6 +1441,12 @@ mod tests {
             "Code: 62. DB::Exception: Syntax error (CREATE TABLE or ATTACH TABLE query): failed at position 1. (SYNTAX_ERROR)",
             "Code: 107. DB::ErrnoException: Cannot open file /b/x/s.bin: , errno: 2, strerror: No such file or directory.",
             "Code: 228. DB::Exception: store/x/s.bin has unexpected size: 1000 instead of 4016348.",
+            "Code: 26. DB::Exception: Cannot parse quoted string: expected opening quote '`', got 'u': Part contains files: x",
+            "Code: 50. DB::Exception: Unknown data type family: Arrty. Maybe you meant: ['Array']: Part contains files: x",
+            "Code: 69. DB::Exception: Value 530 for element 'full' exceeds range of Enum8: While creating table x.events.",
+            "Code: 115. DB::Exception: Unknown setting 'storagp_policy': for storage ReplacingMergeTree: While creating table",
+            "Code: 376. DB::Exception: Cannot parse UUID from String: invalid format. (CANNOT_PARSE_UUID)",
+            "Poco::Exception. Code: 1000, e.code() = 0, JSON Exception: JSON parser error. (version 26.8.73.10)",
         ] {
             assert!(said(text), "{text}");
         }

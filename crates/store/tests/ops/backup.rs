@@ -1919,8 +1919,9 @@ async fn unknown_part_is_copied_again() {
 
 // Property (race): while inserts, lightweight deletes and forced merges of one partition go on, each run ends with a
 // manifest whose `rows` are those that a restore of its pieces gives, whatever part was replaced between the reads of
-// the parts and the `BACKUP`. Source of truth: ClickHouse's RESTORE of each piece. The writer goes on until the last
-// run has ended, and the test holds that it wrote in the meantime.
+// the parts and the `BACKUP`. A run whose copies all met such a part ends with no manifest, the documented end of a
+// partition that never rests, and is made again. Source of truth: ClickHouse's RESTORE of each piece. The writer goes on
+// until the last run has ended, and the test holds that it wrote in the meantime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rows_while_the_parts_change() {
     let db = TempDb::new().await;
@@ -1944,9 +1945,17 @@ async fn rows_while_the_parts_change() {
     };
     let runs = async {
         let mut manifests = Vec::new();
-        for n in 0..6 {
-            let done = run(db.store(), &target, plan(t0 + 60 * n)).await.unwrap();
-            manifests.push(manifest(&target, &done.id).await);
+        let mut stopped = 0;
+        while manifests.len() < 6 {
+            let n = i64::try_from(manifests.len()).unwrap();
+            match run(db.store(), &target, plan(t0 + 60 * n)).await {
+                Ok(done) => manifests.push(manifest(&target, &done.id).await),
+                Err(e) => {
+                    assert!(e.to_string().contains("was copied 3 times"), "{e}");
+                    stopped += 1;
+                    assert!(stopped < 6, "{e}");
+                }
+            }
         }
         manifests
     };
@@ -2082,9 +2091,19 @@ async fn only_verify_needs_disk_free_min() {
         2
     );
     assert_eq!(backup_jobs(&db).await, 1);
-    // `--all` runs long, so its plan and its document say whether a person may stop it; one step has neither
-    // (docs/spec/cli.md#output).
-    for all in [true, false] {
+    // The plan and the document say whether a person may stop the run, and what a stop leaves (docs/spec/cli.md#output);
+    // those of one day also which partitions it proves (docs/spec/deploy.md#backup-verify, step 2).
+    for (all, detail) in [
+        (
+            true,
+            "the proofs of the partitions done stay; run again, it proves the others first",
+        ),
+        (
+            false,
+            "it proves the partitions whose turn it is today, then those with no passed proof on a backup of the last 30 \
+             days, for up to 1 h; the proofs done stay, and the next run goes on with the others",
+        ),
+    ] {
         let verify = BackupCmd::Verify {
             id: Some(done.id.clone()),
             all,
@@ -2092,13 +2111,10 @@ async fn only_verify_needs_disk_free_min() {
         };
         let mut plans = 0;
         let doc = verify.run(db.store(), &mut |_| plans += 1).await.unwrap();
-        assert_eq!(plans, u32::from(all));
+        assert_eq!(plans, 1);
         let doc = serde_json::to_value(&doc).unwrap();
-        let stop = serde_json::json!({
-            "state": "safe",
-            "detail": "the proofs of the partitions done stay; run again, it proves the others first"
-        });
-        assert_eq!(doc.get("stop"), all.then_some(&stop), "{doc}");
+        let stop = serde_json::json!({ "state": "safe", "detail": detail });
+        assert_eq!(doc["stop"], stop, "{doc}");
     }
     std::fs::remove_dir_all(&install).unwrap();
     clean(&target).await;
