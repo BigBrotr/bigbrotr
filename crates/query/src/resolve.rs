@@ -327,7 +327,7 @@ impl Record<'_> {
 impl Known for Record<'_> {
     async fn event(&self, id: &EventId) -> Result<bool, ReadError> {
         let sql = format!(
-            "SELECT kind FROM bb.event_by_id(id = '{}') LIMIT 1",
+            "SELECT kind FROM bigbrotr.event_found(id = '{}') LIMIT 1",
             hex::encode(id.0)
         );
         let before = self.q.look(Locator::IdIndex).await?;

@@ -3206,6 +3206,27 @@ COMMENT 'The zap receipts that count, by the key that signed them: a few servers
 
 -- Lookup views: parametric, each hits a key. The id, author and value parameters are hex.
 
+-- Not a view of bb: the row of one event by its id, with its coordinate, for bb.event_by_id and for the core, which has
+-- the marks of an event by reads of its own: the engine plans the reads of the marks in the view for them also when a
+-- statement asks for no mark.
+CREATE OR REPLACE VIEW event_found AS
+WITH
+  -- the id_index rows of the 8-byte prefix: prefixes collide, so up to 8 events (a 64-bit multi-collision of 9 ids)
+  (SELECT groupArray((kind, created_at, pk4)) FROM (
+     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index WHERE id8 = substring(unhex({id:String}), 1, 8)
+     LIMIT 8)) AS l
+SELECT e.*, if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
+                concat(toString(kind), ':', lower(hex(pubkey)), ':',
+                       if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate
+FROM bigbrotr.events AS e FINAL
+-- the events key range of each row, as in bb.feed: kind and created_at from the tuple in has(l, ...), the pubkey
+-- prefix from startsWith, one term per row
+WHERE (startsWith(e.pubkey, l[1].3) OR startsWith(e.pubkey, l[2].3) OR startsWith(e.pubkey, l[3].3) OR startsWith(e.pubkey, l[4].3)
+       OR startsWith(e.pubkey, l[5].3) OR startsWith(e.pubkey, l[6].3) OR startsWith(e.pubkey, l[7].3) OR startsWith(e.pubkey, l[8].3))
+  AND has(l, (e.kind, e.created_at, substring(e.pubkey, 1, 4)))
+  AND e.id = unhex({id:String})
+SETTINGS do_not_merge_across_partitions_select_final = 1;
+
 CREATE OR REPLACE VIEW bb.event_by_id (
   id          String                                       COMMENT 'Event id, lower-case hex.',
   pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
@@ -3222,22 +3243,8 @@ CREATE OR REPLACE VIEW bb.event_by_id (
   vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
 ) AS
 WITH
-  -- the id_index rows of the 8-byte prefix: prefixes collide, so up to 8 events (a 64-bit multi-collision of 9 ids)
-  (SELECT groupArray((kind, created_at, pk4)) FROM (
-     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index WHERE id8 = substring(unhex({id:String}), 1, 8)
-     LIMIT 8)) AS l,
   (SELECT max(done_ins) > 0 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion') AS asked,
-  page AS (
-    SELECT e.*, if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
-                    concat(toString(kind), ':', lower(hex(pubkey)), ':',
-                           if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate
-    FROM bigbrotr.events AS e FINAL
-    -- the events key range of each row, as in bb.feed: kind and created_at from the tuple in has(l, ...), the pubkey
-    -- prefix from startsWith, one term per row
-    WHERE (startsWith(e.pubkey, l[1].3) OR startsWith(e.pubkey, l[2].3) OR startsWith(e.pubkey, l[3].3) OR startsWith(e.pubkey, l[4].3)
-           OR startsWith(e.pubkey, l[5].3) OR startsWith(e.pubkey, l[6].3) OR startsWith(e.pubkey, l[7].3) OR startsWith(e.pubkey, l[8].3))
-      AND has(l, (e.kind, e.created_at, substring(e.pubkey, 1, 4)))
-      AND e.id = unhex({id:String})),
+  page AS (SELECT * FROM bigbrotr.event_found(id = {id:String})),
   -- the requests in the record now that name a row of the page: a kind 5 of its author through tags, a kind 62 by the key
   live AS (
     SELECT t[1] AS tk, if(tk = 'e', unhex(t[2]), t[2]) AS target, substring(pubkey, 1, 32) AS author, '' AS scope,
