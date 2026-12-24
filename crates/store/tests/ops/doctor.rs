@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::Store;
-use bigbrotr_store::chain::Inputs;
+use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::ops::doctor::{
     Args, Day, DoctorDoc, Invariants, RECONCILE, Severity, broken_parts, closed_days, off_days,
     put_checks, run_with,
@@ -21,7 +21,7 @@ use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
-use bigbrotr_store::testkit::{self, Manual, TempDb};
+use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{
     Block, Checkpoint, Epoch, ImportSighting, Lanes, SessionMethod, SessionRow, Writer,
 };
@@ -608,8 +608,8 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
 
 // Property: an epoch that is still in flight when the wait ends gives no document, so no invariant is printed as a 0
 // that was not checked: doctor fails with `EpochInFlight`, exit 1, and the message names the newest acknowledged
-// epoch. A real fault beside a live collect gives the same error at the bound, never a 0. The bound decides nothing
-// else: with the same wait of 0, an acknowledged epoch counts 0, and a collect that is gone (no session on the lock)
+// epoch. A real fault beside an epoch of either lane in flight gives the same error at the bound, never a 0; beside a live
+// collect with none in flight it is counted at once. The bound decides nothing else: with the same wait of 0, an acknowledged epoch counts 0, and a collect that is gone (no session on the lock)
 // leaves a count, not an error. Source of truth: docs/spec/cli.md#exit-codes (1: a retry later can succeed) and
 // #output (not measured is never 0), the epoch held here between its steps while a store holds the collect lock, and
 // the row planted here with SQL.
@@ -658,6 +658,20 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
         &mut writer.session_ids(),
     )
     .await;
+    let report = OpsReport::Doctor(Box::new(
+        run_with(db.store(), Args::waiting(Duration::ZERO))
+            .await
+            .unwrap(),
+    ));
+    assert_eq!(counts(&report), only("events_without_sighting", 1));
+    // With an epoch of history in flight, the body can be one of it.
+    db.postgres()
+        .execute(
+            "INSERT INTO open_epoch (epoch, writer) VALUES ($1, 'bulk')",
+            &[&(newest + 2)],
+        )
+        .await
+        .unwrap();
     let e = run_with(db.store(), Args::waiting(Duration::ZERO))
         .await
         .unwrap_err();
@@ -902,25 +916,23 @@ async fn batch_on(writer: &mut Writer, number: u64, ins: Day) {
     writer.commit(&epoch).await.unwrap();
 }
 
-/// Runs a chain of collect on a new writer of `store` whose input is closed at once, with its clock at second 1 of
-/// the insert day `ins`: it seals one empty epoch on `ins`, acknowledges it and ends normally, which sets the
+/// Runs both chains of collect on new writers of `store` whose input is closed at once, with their clock at second 1 of
+/// the insert day `ins`: each seals one empty epoch on `ins`, acknowledges it and ends normally, which sets the
 /// clean-stop mark.
 async fn clean_end_on(store: &Store, ins: Day) {
     let lock = store.collect_lock().await.unwrap();
-    let clock = Manual::new(i64::from(ins) * DAY_MS + 1_000);
-    let writer = store
-        .collect_writers(lock)
-        .await
-        .unwrap()
-        .live
-        .with_inputs(Inputs {
-            clock: Arc::new(clock),
-            ..Inputs::default()
-        });
-    let (items, rx) = tokio::sync::mpsc::channel(1);
-    drop(items);
-    let (acks, _) = tokio::sync::watch::channel(None);
-    within("the chain ends", testkit::one_lane(rx, writer, acks))
+    let clock = Arc::new(Manual::new(i64::from(ins) * DAY_MS + 1_000));
+    let inputs = || Inputs {
+        clock: clock.clone(),
+        ..Inputs::default()
+    };
+    let mut writers = store.collect_writers(lock).await.unwrap();
+    writers.live = writers.live.with_inputs(inputs());
+    writers.bulk = writers.bulk.with_inputs(inputs());
+    let (rows, items) = chain::queues(&writers);
+    drop(rows);
+    let acks = Lanes::each(|_| tokio::sync::watch::Sender::new(None));
+    within("the chains end", chain::run(items, writers, acks))
         .await
         .unwrap();
 }
@@ -999,7 +1011,7 @@ async fn day_closure() {
         vec![D, D + 1]
     );
     // A chain that ends normally after a batch of D + 3: its row closes D + 2, the mark closes D + 3.
-    clean_end_on(&collect, D + 3).await;
+    Box::pin(clean_end_on(&collect, D + 3)).await;
     collect_gone(&db).await;
     assert!(db.store().collect_clean().await.unwrap());
     assert_eq!(
@@ -1104,10 +1116,10 @@ fn epoch_on(number: u64, events: &[Event], relay: RelayId, ins: Day) -> Epoch {
     epoch
 }
 
-/// The pid of the session that holds the collect lock, if one does.
-async fn collect_holder(db: &TempDb) -> Option<i32> {
+/// The pids of the sessions that hold the collect lock: one for each lane.
+async fn collect_holders(db: &TempDb) -> Vec<i32> {
     db.postgres()
-        .query_opt(
+        .query(
             "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
              AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
              AND classid = x'6262636f'::bigint::oid AND objid = x'6c6c6563'::bigint::oid",
@@ -1115,11 +1127,13 @@ async fn collect_holder(db: &TempDb) -> Option<i32> {
         )
         .await
         .unwrap()
+        .iter()
         .map(|r| r.get(0))
+        .collect()
 }
 
-// Property (fault injection): a live collect without its lock session keeps the day of its sealed epoch open. The
-// writer acknowledged an epoch of day D; it seals one more on D; its backend ends and PostgreSQL refuses its
+// Property (fault injection): a live collect without its lock sessions keeps the day of its sealed epoch open. The
+// live writer acknowledged an epoch of day D; it seals one more on D; the backends of both lanes end and PostgreSQL refuses their
 // connections, so that epoch fails and the lock is free: D stays open. Connections allowed again, the same writer
 // takes the lock again and writes that epoch with `ins` D, then one of D + 1: D closes, its check is stored, and the
 // stored check equals `doctor --full`. Under the rule of a free lock D would close before the epoch landed. Source of
@@ -1143,13 +1157,17 @@ async fn lost_session_keeps_day_open() {
     let sealed = epoch_on(2, &events[5..], relay, D);
 
     db.allow_connections(false).await;
-    let pid = collect_holder(&db).await.unwrap();
+    let pids = collect_holders(&db).await;
+    assert_eq!(pids.len(), 2, "one session for each lane");
     db.postgres()
-        .execute("SELECT pg_terminate_backend($1)", &[&pid])
+        .execute(
+            "SELECT pg_terminate_backend(pid) FROM unnest($1::integer[]) AS of (pid)",
+            &[&pids],
+        )
         .await
         .unwrap();
     within("the collect lock is free", async {
-        while collect_holder(&db).await.is_some() {}
+        while !collect_holders(&db).await.is_empty() {}
     })
     .await;
     // The retry of the chain: no new connection, so no lock and no row of the epoch.
@@ -1160,7 +1178,7 @@ async fn lost_session_keeps_day_open() {
         ));
     }
     assert_eq!(data_counts(&db).await, (5, 5));
-    assert!(collect_holder(&db).await.is_none());
+    assert!(collect_holders(&db).await.is_empty());
     assert!(!db.store().collect_clean().await.unwrap());
     assert_eq!(
         closed_days(db.store(), D + 1).await.unwrap(),
@@ -1174,7 +1192,7 @@ async fn lost_session_keeps_day_open() {
     db.allow_connections(true).await;
     writers.live.commit(&sealed).await.unwrap();
     assert_eq!(data_counts(&db).await, (10, 10));
-    assert!(collect_holder(&db).await.is_some());
+    assert!(!collect_holders(&db).await.is_empty());
     batches_on(&mut writers, 3, D + 1).await;
     assert_eq!(check_closed(&db, D + 3).await, vec![D]);
     assert_eq!(
@@ -1297,7 +1315,7 @@ async fn closure_as_census() {
         closed_days(&census, D + 2).await.unwrap(),
         Vec::<Day>::new()
     );
-    clean_end_on(db.store(), D + 1).await;
+    Box::pin(clean_end_on(db.store(), D + 1)).await;
     assert_eq!(closed_days(&census, D + 2).await.unwrap(), vec![D, D + 1]);
 }
 

@@ -2131,11 +2131,12 @@ async fn arrival_walk_waits_for_its_rebuild() {
 }
 
 // Property: a backup taken while both lanes of collect have an epoch in flight, each with its bodies written and its
-// sightings not, holds two open numbers and two journal rows. After the restore the walk by arrival ends below both.
-// maintain releases both, as no collect runs, and keeps the journal rows. The next start of collect writes the
-// sightings of the bodies of both epochs and their `by_arrival` rows above the end of the walk, which a client has
-// passed by then, each once, and leaves no open number and no journal row. Source of truth: the events of the two
-// epochs, `batch`, `open_epoch` and `epoch_journal` by SQL, docs/spec/flow.md#epoch-number (rules 3 and 4).
+// sightings not, holds two open numbers and two journal rows. The restore removes those bodies, as it brings no sighting
+// of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and keeps the
+// journal rows. The next start of collect finds no body of either row, so it writes no sighting and no `by_arrival` row,
+// and leaves no open number and no journal row: no body without a sighting and no sighting without its body, in either
+// lane. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by SQL,
+// docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_numbers_of_both_lanes() {
     let a = TempDb::new().await;
@@ -2155,6 +2156,15 @@ async fn open_numbers_of_both_lanes() {
         testkit::seal(&mut epoch, W_MS + 1_000, W_MS);
         assert!(writer.commit(&epoch).await.is_err());
     }
+    let bodies = async |db: &TempDb| -> u64 {
+        let of = "SELECT count() FROM events";
+        db.clickhouse().query(of).fetch_one().await.unwrap()
+    };
+    assert_eq!(
+        bodies(&a).await,
+        30,
+        "the bodies of the cut epochs are stored"
+    );
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
 
@@ -2170,6 +2180,7 @@ async fn open_numbers_of_both_lanes() {
     };
     assert_eq!(count("SELECT count(*) FROM open_epoch").await, 2);
     assert_eq!(count(journals).await, 2);
+    assert_eq!(bodies(&b).await, 10, "the bodies with a restored sighting");
     assert_eq!(end().await, 1, "the epoch of `record` alone");
 
     let freed = b.store().free_stopped_writers(SystemTime::now()).await;
@@ -2193,32 +2204,25 @@ async fn open_numbers_of_both_lanes() {
     assert_eq!(i64::try_from(passed).unwrap(), W_MS + 60_000);
 
     let done = b.writer().await.complete_journal().await.unwrap();
-    assert_eq!(
-        done.iter().map(|d| d.sightings).collect::<Vec<_>>(),
-        [10, 10]
-    );
+    let done: Vec<_> = done.iter().map(|d| (d.sightings, d.not_found)).collect();
+    assert_eq!(done, [(0, 10), (0, 10)]);
     assert_eq!(count("SELECT count(*) FROM open_epoch").await, 0);
     assert_eq!(count(journals).await, 0);
-    let bare: u64 = b
+    assert_eq!(bodies(&b).await, 10);
+    for (left, right) in [("events", "sightings"), ("sightings", "events")] {
+        let alone =
+            format!("SELECT count() FROM {left} LEFT ANTI JOIN {right} USING (created_at, id)");
+        let alone: u64 = b.clickhouse().query(&alone).fetch_one().await.unwrap();
+        assert_eq!(alone, 0, "{left} with none in {right}");
+    }
+    let arrived: u64 = b
         .clickhouse()
-        .query("SELECT count() FROM events LEFT ANTI JOIN sightings USING (created_at, id)")
+        .query("SELECT count() FROM by_arrival WHERE epoch > ?")
+        .bind(passed)
         .fetch_one()
         .await
         .unwrap();
-    assert_eq!(bare, 0);
-    let arrived: Vec<String> = b
-        .clickhouse()
-        .query("SELECT lower(hex(id8)) FROM by_arrival WHERE epoch > ? ORDER BY id8")
-        .bind(passed)
-        .fetch_all()
-        .await
-        .unwrap();
-    let mut want: Vec<String> = events[10..]
-        .iter()
-        .map(|e| hex::encode(&e.id.0[..8]))
-        .collect();
-    want.sort();
-    assert_eq!(arrived, want);
+    assert_eq!(arrived, 0);
     clean(&target).await;
 }
 
