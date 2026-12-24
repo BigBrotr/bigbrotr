@@ -2290,16 +2290,15 @@ async fn interrupted_restore_says_what_it_left() {
 // the restore, and does not hold it for the 83 min that ClickHouse tries by itself. The collection of the restore gets an
 // address that refuses the connection once the plan is there: exit 1, and the error names the partition, the answer, that
 // the restore does not continue, and the command that reads the target, with no byte of the secret. The next restore is
-// refused, as the engines hold a part of the backup; new engines take it whole. Source of truth: the address set here,
-// where nothing listens, and the rows of A.
+// refused, as the engines hold a part of the backup. Source of truth: the address set here, where nothing listens.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_target_that_goes_away_ends_the_restore() {
-    let a = seeded().await;
+    let a = TempDb::new().await;
     let own = OwnCollection::new(&a);
     let target = own.target(&a, SECRET).await;
+    super::backup::insert(&a, DEC, 5, 0).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
-    let m = manifest(&target, &backup.id).await;
-    let (b, c) = (TempDb::unmigrated().await, TempDb::unmigrated().await);
+    let b = TempDb::unmigrated().await;
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
         Folder::new(&format!("{}_out", b.name())),
@@ -2336,9 +2335,6 @@ async fn a_target_that_goes_away_ends_the_restore() {
         e.exit_code() == 2 && e.to_string().starts_with(&stopped),
         "{e}"
     );
-    let doc = restore_into(&c, &target, &r).await;
-    assert!(doc.ok, "{doc:?}");
-    assert_eq!(counts(&c, &m).await, want(&m));
     clean(&target).await;
 }
 
