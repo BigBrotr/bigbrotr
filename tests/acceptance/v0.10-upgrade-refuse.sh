@@ -32,7 +32,8 @@ new=$(artefact candidate) || exit 1
 prev=${PREV:-}
 if [ -z "$prev" ]; then
   # The newest first; GitHub keeps an artefact for a limited time, so 20 commits with another schema file are enough.
-  for c in $(git rev-list --first-parent "$s^" -- migrations/clickhouse/0001_record.sql migrations/postgres/0001_record.sql | head -n 20); do
+  gh auth status > /dev/null 2>&1 || acc_fail "gh is not logged in: no artefact can be read"
+  for c in $(git rev-list --first-parent "$s" -- migrations/clickhouse/0001_record.sql migrations/postgres/0001_record.sql | head -n 20); do
     c=$(git rev-parse "$c^")  # the commit before that change has another schema file than the commit under test
     git diff --quiet "$c" "$s" -- migrations/clickhouse/0001_record.sql migrations/postgres/0001_record.sql && continue
     (COMMIT=$c; artefact candidate) > /dev/null 2>&1 && { prev=$c; break; }

@@ -361,6 +361,19 @@ run_commit() {
   [ -z "$ch_paths" ] || acc_fail "the record path changed since RUN_COMMIT $rc ($ch_paths): the run starts again"
 }
 
+# run_build RUN: sets COMMIT to RUN_COMMIT, the commit whose artefacts RUN installed, when it counts for the commit under
+# test: an ancestor of it, with no change since in a build path or in the test migration.
+run_build() {
+  s=$(sha) || exit 1
+  rc=$(cat "$1/RUN_COMMIT" 2> /dev/null) || rc=""
+  echo "$rc" | grep -qxE '[0-9a-f]{40}' || acc_fail "no RUN_COMMIT in $1"
+  git merge-base --is-ancestor "$rc" "$s" 2> /dev/null || acc_fail "RUN_COMMIT $rc is not an ancestor of the commit under test $s"
+  # shellcheck disable=SC2086 # the paths are words
+  ch_paths=$(git diff --name-only "$rc" "$s" -- $ACC_BUILD_PATHS tests/upgrade | head -n 3 | tr '\n' ' ')
+  [ -z "$ch_paths" ] || acc_fail "the build changed since RUN_COMMIT $rc ($ch_paths): judge the run with COMMIT=$rc, or start it again"
+  COMMIT=$rc
+}
+
 # no_oom RUN DIR: oom_kill 0 for each service of RUN/restarts, by the marks of docs/EXIT.md#runs. First oom_kill 0 in
 # the cgroup memory.events of the container of RUN_START, read from the host (the image may have no `cat`; systemd
 # cgroup driver, cgroup v2); a file that cannot be read is not 0. Then the state: the service has the same container

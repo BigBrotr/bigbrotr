@@ -4,8 +4,8 @@
 # record. Two modes:
 #   sh tests/acceptance/v1.0-upgrade-busy.sh start   installs the CI artefact `candidate` of the commit under
 #                                                    test as row 11 does, in $ACC_WORK/upgrade-busy-v1.0, and
-#                                                    writes RUN_COMMIT and RUN_START (Unix ms); the check takes
-#                                                    its commit from RUN_COMMIT
+#                                                    writes RUN_COMMIT and RUN_START (Unix ms); the check judges
+#                                                    that commit, by the rule of lib.sh run_build
 #   sh tests/acceptance/v1.0-upgrade-busy.sh         the check, at least 24 h (86,400 s) after RUN_START
 # The check:
 # 0. 24 h of collect: the sightings of this installation (src 0) first seen since RUN_START span at least 86,400 s less
@@ -73,7 +73,7 @@ test -s "$a/RUN_START" || acc_fail "no $a/RUN_START: run 'sh tests/acceptance/v1
 start=$(cat "$a/RUN_START")
 age=$(($(date +%s) - start / 1000))
 [ "$age" -ge "$COLLECT_S" ] || acc_fail "the installation collected for $age s, under the 86,400 s (24 h) of the row"
-COMMIT=$(cat "$a/RUN_COMMIT")
+run_build "$a"
 under=$(sha) || exit 1
 git cat-file -e "$under:tests/upgrade/probe.sql" 2> /dev/null || acc_fail "the commit under test has no tests/upgrade/probe.sql (docs/spec/code.md#artefacts)"
 probe=$(git show "$under:tests/upgrade/probe.sql" | sha256sum | cut -c1-64)

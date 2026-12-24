@@ -5,8 +5,9 @@
 #                                               (docs/spec/code.md#artefacts) with `init --yes` in
 #                                               $ACC_WORK/upgrade-v1.0, its own Compose project, a file:// backup
 #                                               target on another file system than /work, starts it and writes
-#                                               RUN_COMMIT and RUN_START (Unix ms) into that folder; the check takes
-#                                               its commit from RUN_COMMIT, whatever dev is then
+#                                               RUN_COMMIT and RUN_START (Unix ms) into that folder; the check
+#                                               judges that commit, and fails when the build changed since then up
+#                                               to the commit under test (lib.sh run_build)
 #   sh tests/acceptance/v1.0-upgrade.sh         the check, at least 24 h (86,400 s) after RUN_START
 # The check:
 # 0. 24 h of collect: the sightings of this installation (src 0) first seen since RUN_START span at least 86,400 s less
@@ -61,7 +62,7 @@ fi
 test -s "$a/RUN_START" || acc_fail "no $a/RUN_START: run 'sh tests/acceptance/v1.0-upgrade.sh start' first"
 age=$(($(date +%s) - $(cat "$a/RUN_START") / 1000))
 [ "$age" -ge "$COLLECT_S" ] || acc_fail "the installation collected for $age s, under the 86,400 s (24 h) of the row"
-COMMIT=$(cat "$a/RUN_COMMIT")
+run_build "$a"
 candidate ""; old=$VERSION; old_image=$IMAGE
 nx=$(artefact candidate-next) || exit 1
 candidate "$nx"; new=$VERSION
