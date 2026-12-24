@@ -172,7 +172,7 @@ The kernel doubles `SO_RCVBUF` for its metadata, and cgroup v2 charges this memo
 | live pool: 1/8 | 62 MB | 38 MB | 480 MB |
 | history cap: 2/8 | 123 MB | 75 MB | 960 MB |
 | cold buffers: 1/8 | 62 MB | 38 MB | 480 MB |
-| cold per relay, in each lane: 1/16 of the cold buffers, from 2 MiB to 32 MB | 3.9 MB | 2.4 MB | 30 MB |
+| cold per relay, in each lane: 1/16 of the cold buffers, from 2 MiB to 32 MB | 3.8 MB | 2.3 MB | 30 MB |
 | lists of the running reconciliations: 1/8 ([#neg-lists](#neg-lists)) | 62 MB | 38 MB | 480 MB |
 | lists of the history sessions: 2/8 ([#history-memory](#history-memory)) | 123 MB | 75 MB | 960 MB |
 

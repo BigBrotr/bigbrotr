@@ -423,8 +423,8 @@ async fn cold_total_holds_history() {
 
 // chain::cold_relay_quota_ends_only_its_live and chain::cold_relay_quota_at_small_memory. Property: one replay relay
 // sends events of all 242 partitions live beside 3 relays of the current month: only it reaches the cold bytes that the
-// configuration gives one relay (32 MB on the load test machine; an eighth of the total at 6 GB with every relay, where
-// a fixed 32 MB is above the whole total) and stops its reads; the total never holds; its live session ends by the
+// configuration gives one relay in a lane (32 MB at 48 GB; the least one, 2 MiB, at 6 GB with every relay, where a
+// fixed 32 MB is above the whole total) and stops its reads; the total never holds; its live session ends by the
 // pause limit and, once its rows went out and it read again, also after it filled its quota a second time, it asks its
 // gap as `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#permits (the quota of one
 // relay by memory), docs/spec/flow.md#epoch (a pause over 10 s in 60 s ends the live session and the gap returns as
@@ -436,7 +436,7 @@ async fn cold_total_holds_history() {
 // months, which sends more of them once it is read again. Restricted: the smallest memory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_relay_quota_ends_only_its_live() {
-    let share = share_of(40, 2_000, 20_000_000);
+    let share = share_of(48, 2_000, 20_000_000);
     assert_eq!(share.cold_per_relay, 32_000_000);
     Box::pin(heavy_relay(share)).await;
 }
