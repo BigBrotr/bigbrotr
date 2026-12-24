@@ -1209,7 +1209,7 @@ CREATE TABLE IF NOT EXISTS month_bodies (
   created_at  UInt64               COMMENT 'created_at of the event.',
   id          FixedString(32)      COMMENT 'Event id.',
   content_len UInt32               COMMENT 'Bytes of content as received.',
-  tags        Array(Array(String)) COMMENT 'The d and expiration tags, and the p tags of a gift wrap.',
+  tags        Array(Array(String)) COMMENT 'The d and expiration tags.',
   ver         UInt32               COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
   ins         UInt16               COMMENT 'Insert day of the row.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
@@ -1223,7 +1223,6 @@ CREATE TABLE IF NOT EXISTS month_events (
   pubkey     FixedString(32) COMMENT 'The author; 32 zero bytes: no body row.',
   size       UInt32 COMMENT 'Bytes of the content.',
   d          String COMMENT 'The d tag of an addressable event.',
-  named      Array(FixedString(32)) COMMENT 'The keys in the p tags of a gift wrap.',
   restricted UInt8 COMMENT '1: a relay serves the kind only to a party.',
   superseded UInt8 COMMENT '1: a version that is not the current one.',
   deleted    UInt8 COMMENT '1: its author asked to delete it, or it is a request to vanish.',
@@ -2993,7 +2992,7 @@ CREATE OR REPLACE VIEW bb.deletion_compliance (
   still_served    UInt64         COMMENT 'Targets that it served to a spot check after the request.',
   still_announced UInt64         COMMENT 'Targets that an audit after the request found in its NIP-77 set.',
   removed         UInt64         COMMENT 'Targets that it no longer has.',
-  unknown         UInt64         COMMENT 'The rest of told: no check and no audit after the request says what the relay did. Every target of a restricted kind is here.',
+  unknown         UInt64         COMMENT 'The rest of told: no check and no audit after the request says what the relay did.',
   as_of           Nullable(Date) COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
@@ -3004,7 +3003,7 @@ FROM bigbrotr.deletion_compliance AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.deletion_compliance GROUP BY month)
 GROUP BY t.month, r.url, t.kind
-COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here.';
+COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.';
 
 CREATE OR REPLACE VIEW bb.no_holder_left (
   month       Date           COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020.',
@@ -3661,7 +3660,7 @@ WHERE if(w.hit = 0, f.t_to = 18446744073709551615,
 -- a range of the key of `events`: whether it is a version that is not the current one, whether its author asked to delete
 -- it, the canonical relays that its author vanished from at or after it (0: every relay), and when it expires (0: never).
 -- unplaced: `current` has neither this version nor a newer one, so it is superseded when it arrived more than a day before
--- its created_at, which its sightings say. d: the d tag of an addressable event. named: the keys that a gift wrap is for.
+-- its created_at, which its sightings say. d: the d tag of an addressable event.
 -- {gone} = 1: only the events with a `gone` row whose `at` is in [since, until). {source}: the bodies, `events` or the copy
 -- of a month that is read in the order of its slices, month_bodies, as a pattern of `merge`. The flags
 -- `hit` say that a joined row is there, so the result is the same with join_use_nulls on and off. event_presence says
@@ -3677,9 +3676,6 @@ WITH
            min(e.ins) AS ins, (e.created_at, bitNot(e.id)) AS version,
            argMax(if(e.kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', e.tags)[2], ''), e.ver) AS d,
            argMax(toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]), e.ver) AS expires,
-           argMax(if(e.kind = 1059, arrayDistinct(arrayMap(t -> toFixedString(unhex(t[2]), 32),
-                                                           arrayFilter(t -> t[1] = 'p' AND match(t[2], '^[0-9a-f]{64}$'), e.tags))),
-                     []), e.ver) AS named,
            kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS repl,
            concat(toString(kind), ':', lower(hex(pubkey)), ':', d) AS coord
     FROM merge(currentDatabase(), {source:String}) AS e
@@ -3707,7 +3703,7 @@ WITH
           WHERE s.scope != '' AND has(splitByChar(' ', s.scope), r.url))
     GROUP BY author)
 SELECT ev.created_at AS created_at, ev.id AS id, ev.kind AS kind, ev.pubkey AS pubkey, ev.content_len AS content_len,
-       ev.expires AS expires, ev.d AS d, ev.named AS named,
+       ev.expires AS expires, ev.d AS d,
        ev.repl AND NOT ifNull(newest.hit = 1 AND newest.w >= ev.version, 0) AS unplaced,
        -- `current` also lacks a version that no day pass has read yet, so one that never wins is found by its arrival,
        -- which is the end of its insert day at the latest

@@ -458,7 +458,7 @@ SELECT asked, count() AS requests FROM bb.deletion GROUP BY asked ORDER BY asked
 
 Statistics view.
 
-What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here.
+What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.
 
 Answers: What did the relays that received a deletion request do with its targets?
 
@@ -477,7 +477,7 @@ SELECT relay, kind, told, still_served, still_announced, removed, unknown FROM b
 | still_served | UInt64 | Targets that it served to a spot check after the request. |
 | still_announced | UInt64 | Targets that an audit after the request found in its NIP-77 set. |
 | removed | UInt64 | Targets that it no longer has. |
-| unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. Every target of a restricted kind is here. |
+| unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.derived_state

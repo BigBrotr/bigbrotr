@@ -429,7 +429,7 @@ These tables need the whole set of relays of each event of a month, so one job b
   ```sql
   CREATE TABLE bigbrotr.month_bodies (     -- working table of the month: its body rows, one row for each row of events
     kind UInt16, pubkey FixedString(32), created_at UInt64, id FixedString(32), content_len UInt32,
-    tags Array(Array(String)),             -- the d and expiration tags, and the p tags of a gift wrap
+    tags Array(Array(String)),             -- the d and expiration tags
     ver UInt32, ins UInt16
   ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 
@@ -438,7 +438,6 @@ These tables need the whole set of relays of each event of a month, so one job b
     pubkey FixedString(32),                -- 32 zero bytes: no body row
     size UInt32,                           -- bytes of the content
     d String,                              -- the d tag of an addressable event
-    named Array(FixedString(32)),          -- the keys in the p tags of a gift wrap
     restricted UInt8,                      -- 1: a relay serves the kind only to a party
     superseded UInt8,                      -- 1: a version that is not the current one
     deleted UInt8,                         -- 1: its author asked to delete it, or it is a request to vanish
@@ -921,7 +920,7 @@ A vanish request with `ALL_RELAYS` (empty `scope`) marks the author's earlier ev
 
 The deletions resource reads only existing tables ([api.md#res-stats](api.md#res-stats)): `requests` per month is the count of kind 5 and kind 62 events of that month in `kind_day`; `targets` counts only the targets of the same author, because NIP-09 makes a request for another author's event invalid; `marked` counts current winners with a mark (`deletion` joined with `current`: 8.5 s on the test corpus, measured). The same-author rule of `targets`, by `tk`:
 
-- `e`: the stored event with the target id has the request's author. The read joins the `e` rows of `deletion` with `id_index` (the `created_at` and kind of each id) and then the `events` key `(kind, author, created_at, id)`. A target id that is not stored counts apart, as `id_not_stored`: its author is not known.
+- `e`: the stored event with the target id has the request's author. The read joins the `e` rows of `deletion` with `id_index` (the `created_at` and kind of each id) and then the `events` key `(kind, author, created_at, id)`. A target id that is not stored counts apart, as `id_not_stored`: its author is not known. So does one of a restricted kind, and `marked` leaves these kinds out: the requests are public, so a number with such events would say that their author has some ([api.md#without-a-token](api.md#without-a-token)).
 - `a`: the pubkey part of the coordinate `kind:pubkey:d` equals the author.
 - `v`: the target is the author, always. It has no `authors` column, because no table gives authors per month. The number of marked events in the whole record is a SQL recipe, not a resource.
 
@@ -2062,14 +2061,14 @@ Release: v0.8
 <a id="deletion-compliance"></a>
 ### deletion_compliance
 
-What each relay did with the published events that a deletion request of their author names, when it held them as the request reached it. R is such a relay, the request a valid one, and each of the events a target. A target that R gave before, and whose removal was in force ([data.md#presence](data.md#presence)) when the request came, is not one that R held. R counts only when R has a sighting of the request itself, because a relay that never received the request cannot comply with it. Targets are those of the same author only ([#deletion](#deletion)): the event of an `e` tag (not a kind 5 or 62: a request on a request has no effect), every version of an `a` coordinate at or before the request, and for a kind 62 scoped to R or to all relays (`ALL_RELAYS`) the author's events at or before it, with the gift wraps (kind 1059) that tag the author with `p` (NIP-62); those are restricted, so they count in `told` and read unknown. Of the requests of one author that name a target in one way, the last one counts, by `created_at`; `t_req` is the first sighting on R of any request that counts. The ways are the id, the coordinate, and each scope of a kind 62 ([#deletion](#deletion)): a request asks only the relays of its own scope, also when the author signs one per relay in the same second, and of two with one scope and one `created_at` the higher id counts. So a second request takes the place of the first: a relay that removed the target after the first one leaves the table, because it held nothing when the second one came, and so does a relay that never got the second one; a relay that kept the target and got the second one stays. Authors who ask again lower the share of the relays that complied.
+What each relay did with the published events that a deletion request of their author names, when it held them as the request reached it. R is such a relay, the request a valid one, and each of the events a target. A target that R gave before, and whose removal was in force ([data.md#presence](data.md#presence)) when the request came, is not one that R held. R counts only when R has a sighting of the request itself, because a relay that never received the request cannot comply with it. Targets are those of the same author only ([#deletion](#deletion)): the event of an `e` tag (not a kind 5 or 62: a request on a request has no effect), every version of an `a` coordinate at or before the request, and for a kind 62 scoped to R or to all relays (`ALL_RELAYS`) the author's events at or before it. An event of the `restricted` set ([collect.md#restricted](collect.md#restricted)) is no target here, and neither is a gift wrap that tags the author with `p` (NIP-62): no check samples one and no audit marks one gone, so nothing is known of it but its number, and that number beside the public request would say how many private messages its author has. Of the requests of one author that name a target in one way, the last one counts, by `created_at`; `t_req` is the first sighting on R of any request that counts. The ways are the id, the coordinate, and each scope of a kind 62 ([#deletion](#deletion)): a request asks only the relays of its own scope, also when the author signs one per relay in the same second, and of two with one scope and one `created_at` the higher id counts. So a second request takes the place of the first: a relay that removed the target after the first one leaves the table, because it held nothing when the second one came, and so does a relay that never got the second one; a relay that kept the target and got the second one stays. Authors who ask again lower the share of the relays that complied.
 
 | Class | Latest evidence on R after `t_req` + 1 h (`t_req`: the first sighting of the request on R) |
 |---|---|
 | `still_served` | a spot check of claim `deleted_target` served the target ([collect.md#spot-checks](collect.md#spot-checks)), or a `req` session got it: a `back` row of a walk |
 | `still_announced` | a `back` row of an audit, or an `ok` audit of R whose window holds the target, that did not skip its kind and that ended with no removal of it in force ([data.md#presence](data.md#presence)): the target is still in R's NIP-77 set |
 | `removed` | the check was not served; a `gone` row or a horizon of R covers the target; or such an audit ended with a removal of it in force: the audit did not find it again, and it writes no second row. None of the three counts when a sighting of the target on R is at or after it: R then gave the target again |
-| unknown | no evidence; also every target of a kind in the `restricted` set, which no check samples and no audit marks gone |
+| unknown | no evidence |
 
 ```sql
 CREATE TABLE bigbrotr.deletion_compliance (
@@ -2088,7 +2087,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 
 The month step is the job file `crates/jobs/sql/deletion_compliance.sql`. Its slices are of the targets, from `month_events`, so a target is in one slice with every request that names it, and it reads in this order: the targets and their requests, the first sighting of a request on each relay, the relays that held the target then, and the latest evidence after it. The fixture test compares it with a direct computation written apart.
 
-The read publishes, per relay and month, `still_served`, `still_announced` and `removed` with `told` as the denominator and unknown beside them. On a NIP-77 relay without an id check the answer is "still announced", never "still serves". Questions: q-30. Needs: `lean` or `full` for kinds 5 and 62, provenance `all`, from v0.5 the audit for `still_announced`. Test: `deletion_compliance_equals_direct` (a fixture with a relay that never had the request, a relay that served the target to the id check, a relay with a `gone` row, one with a `gone` row and one with a horizon over the target, each followed by an `ok` audit with no row (`removed`), a relay with a `gone` row and then a sighting by another method (not `removed`), an audit that skipped the kind (unknown), a target gone before the request (not told), and a kind 1059 target that stays unknown).
+The read publishes, per relay and month, `still_served`, `still_announced` and `removed` with `told` as the denominator and unknown beside them. On a NIP-77 relay without an id check the answer is "still announced", never "still serves". Questions: q-30. Needs: `lean` or `full` for kinds 5 and 62, provenance `all`, from v0.5 the audit for `still_announced`. Test: `deletion_compliance_equals_direct` (a fixture with a relay that never had the request, a relay that served the target to the id check, a relay with a `gone` row, one with a `gone` row and one with a horizon over the target, each followed by an `ok` audit with no row (`removed`), a relay with a `gone` row and then a sighting by another method (not `removed`), an audit that skipped the kind (unknown), a target gone before the request (not told), and gift wraps for an author who vanished (not told)).
 
 Release: v0.8
 

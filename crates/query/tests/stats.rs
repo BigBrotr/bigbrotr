@@ -2493,10 +2493,11 @@ async fn bodies(db: &TempDb, stored: &[Stored]) {
 // Property: `targets` counts each distinct target once: an event of the same author, one that is not stored, a
 // coordinate of the same author, an author; what a request says of another author's event is in none. `marked` counts the
 // current events by the rules of `bb.event`: by id whatever the times, by coordinate and by a vanish request to every
-// relay only for events not later than the request. Where the installation stores no request, or has stored them without
-// their tags, also in an earlier period, both are null with their word and the requests of each month stay; the same
-// with a budget that they do not fit, and with no word while the index of ids can lack rows. Source of truth: the
-// requests by hand; docs/spec/data.md#current-state and docs/spec/api.md#conventions.
+// relay only for events not later than the request. An event of a restricted kind is a target that is not stored, and has
+// no mark, for a token too. Where the installation stores no request, or has stored them without their tags, also in an
+// earlier period, both are null with their word and the requests of each month stay; the same with a budget that they do
+// not fit, and with no word while the index of ids can lack rows. Source of truth: the requests by hand;
+// docs/spec/data.md#current-state, docs/spec/api.md#without-a-token and #conventions.
 #[tokio::test]
 async fn targets_and_marked() {
     const AT: u64 = 1_795_824_000;
@@ -2511,6 +2512,9 @@ async fn targets_and_marked() {
             ("03", 30_023, AUTHOR, AT, "a:b"),
             ("0400", 0, OTHER, AT, ""),
             ("05", 10_002, OTHER, AT + 1, ""),
+            ("06", 30_078, AUTHOR, AT, "app"),
+            ("07", 4, AUTHOR, AT, ""),
+            ("08", 30_078, OTHER, AT, "app"),
         ],
     )
     .await;
@@ -2533,6 +2537,8 @@ async fn targets_and_marked() {
         e("0400", AUTHOR),
         e("99", AUTHOR),
         e("99", OTHER),
+        e("06", AUTHOR),
+        e("07", AUTHOR),
         a(&coordinate, AUTHOR, AT),
         a(&coordinate, OTHER, AT),
         a(&relays, OTHER, AT),
@@ -2556,7 +2562,7 @@ async fn targets_and_marked() {
     assert_eq!(items(&doc, &of), of_months);
     assert_eq!(
         doc["targets"],
-        json!({"id": 2, "id_not_stored": 1, "coordinate": 2, "vanish": 2})
+        json!({"id": 2, "id_not_stored": 3, "coordinate": 2, "vanish": 2})
     );
     let marked = json!({
         "deletion_requested_by_id": 1,
@@ -2982,6 +2988,7 @@ async fn hostile_requests() {
             "sort",
         ),
         ("delay --kinds 1,1059", "kinds"),
+        ("deletion-compliance --kinds 1059", "kinds"),
         ("no-holder-left --kinds 1,1059", "kinds"),
         ("selective-absence --kinds 1059", "kinds"),
         ("selective-absence --author-share 1.01", "author_share"),

@@ -12,7 +12,7 @@ use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, Range, kinds};
+use super::ask::{Filter, Paging, Range, unrestricted};
 use super::deletions::KINDS as REQUESTS;
 use super::events::of_kinds;
 use super::frame::{Frame, Origin, Reads, Start, Tables, canonical, kept_months};
@@ -37,7 +37,7 @@ pub struct DeletionComplianceAsk {
     /// Of the months of the targets.
     pub range: Range,
     pub relay: Option<RelayUrl>,
-    /// Of the targets; empty: every kind.
+    /// Of the targets; empty: every kind but the restricted ones, which are refused by name: no check asks for one.
     pub kinds: Vec<u16>,
     /// An insert day: refused, as the table keeps only its last state.
     pub as_of: Option<u16>,
@@ -68,7 +68,7 @@ pub async fn deletion_compliance(
     budget: Budget,
 ) -> Result<DeletionComplianceDoc, ReadError> {
     ask.range.check()?;
-    let kinds = kinds(&ask.kinds)?;
+    let kinds = unrestricted(&ask.kinds)?;
     let mut filter = Filter::default();
     filter.range(&ask.range);
     if let Some(url) = &ask.relay {
