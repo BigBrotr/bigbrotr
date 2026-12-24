@@ -4,7 +4,7 @@
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{TempDb, without_cost};
 use serde_json::Value;
 
 use super::common::terminal;
@@ -54,8 +54,7 @@ fn document(args: &[&str], env: &Env) -> Value {
     let mut doc: Value =
         serde_json::from_str(&pages::printed(&[args, &["--json"]].concat(), env)).unwrap();
     assert!(doc["as_of_ms"].take().is_i64(), "{doc}");
-    assert!(doc["cost"].take().is_object(), "{doc}");
-    doc
+    without_cost(doc)
 }
 
 /// The 32 bytes of 64 hex digits.

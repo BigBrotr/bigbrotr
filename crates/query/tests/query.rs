@@ -24,7 +24,7 @@ use bigbrotr_query::{
 };
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, Collections};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{TempDb, without_cost};
 use serde::Serialize;
 
 use common::{
@@ -42,10 +42,9 @@ fn now_ms() -> i64 {
 
 /// `doc` in JSON, without what its read cost: the lookup alone counts nothing.
 fn text<T: Serialize>(doc: &T) -> String {
-    let mut doc = serde_json::to_value(doc).unwrap();
-    if let Some(doc) = doc.as_object_mut() {
-        doc.remove("cost");
-    }
+    let doc = serde_json::to_value(doc).unwrap();
+    let has_cost = doc.get("cost").is_some();
+    let doc = if has_cost { without_cost(doc) } else { doc };
     doc.to_string()
 }
 

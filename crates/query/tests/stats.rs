@@ -30,7 +30,7 @@ use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
@@ -502,18 +502,12 @@ fn doc_of<T: serde::Serialize>(answer: Result<T, ReadError>) -> Value {
     without_cost(serde_json::to_value(answer.unwrap()).unwrap())
 }
 
-/// Two answers of one state took another time and can read other parts: `cost` is 0 here.
-fn without_cost(mut doc: Value) -> Value {
-    // the index has no path of its own
-    assert_eq!(
-        doc.get("plan").is_some(),
-        doc.get("cost").is_some(),
-        "{doc}"
-    );
-    if let Some(cost) = doc.get_mut("cost") {
-        assert!(cost["rows"].is_u64() && cost["ms"].is_u64(), "{cost}");
-        *cost = json!({ "rows": 0, "ms": 0 });
+/// `testkit::without_cost` for a document with a path of its own; the index has none.
+fn without_cost(doc: Value) -> Value {
+    if doc.get("plan").is_some() {
+        return testkit::without_cost(doc);
     }
+    assert_eq!(doc.get("cost"), None, "{doc}");
     doc
 }
 

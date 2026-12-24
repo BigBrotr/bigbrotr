@@ -18,7 +18,7 @@ use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{TempDb, without_cost};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -691,27 +691,25 @@ async fn post_equals_get() {
         in_time(async || send(addr, "POST", target, &[], body).await).await
     };
 
-    // two answers have one page, and each its own cost
-    let page = |mut page: Value| {
-        assert!(page.as_object_mut().unwrap().remove("cost").is_some());
-        page
-    };
     // with an end of its own: the one that a list gets without it moves with each minute, between two answers too
     let get = async |more: &str| {
         let list = "/v1/events?%23t=a,b&until=4102444800";
-        page(answer(addr, &format!("{list}{more}")).await.ok())
+        without_cost(answer(addr, &format!("{list}{more}")).await.ok())
     };
     let first = get("&limit=2").await;
     assert_eq!(ids(&first), [id(3), id(2)]);
     let body = r##"{"#t":["a,b"],"until":4102444800,"limit":2}"##;
-    assert_eq!(page(post("/v1/events/query", body).await.ok()), first);
+    assert_eq!(
+        without_cost(post("/v1/events/query", body).await.ok()),
+        first
+    );
 
     let next = first["next"].as_str().unwrap();
     let rest = get(&format!("&cursor={next}")).await;
     assert_eq!((ids(&rest), &rest["next"]), (vec![id(1)], &Value::Null));
     let target = format!("/v1/events/query?cursor={next}");
     let body = r##"{"#t":["a,b"],"until":4102444800}"##;
-    assert_eq!(page(post(&target, body).await.ok()), rest);
+    assert_eq!(without_cost(post(&target, body).await.ok()), rest);
 
     let split = answer(addr, "/v1/events?%23t=a&%23t=b").await.ok();
     assert_eq!(ids(&split), Vec::<Value>::new());

@@ -18,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::Provenance;
 use futures_util::{StreamExt, TryStreamExt, stream};
+use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::chain::Clock;
@@ -1113,6 +1114,15 @@ fn pair<'a>(name: &'a str, suffixes: &[&str]) -> Option<&'a str> {
     };
     let mut without = suffixes.iter().filter_map(|s| name.strip_suffix(s));
     without.find(whole)
+}
+
+/// The document `doc` without `cost`, to compare it with another answer to the same question: no two of them take the
+/// same time, and a merge of the parts between the two changes the rows that they read.
+pub fn without_cost(mut doc: Value) -> Value {
+    let cost = doc.as_object_mut().and_then(|doc| doc.remove("cost"));
+    let is_whole = cost.is_some_and(|cost| cost["rows"].is_u64() && cost["ms"].is_u64());
+    assert!(is_whole, "a document with rows and ms in its cost: {doc}");
+    doc
 }
 
 /// `t_<unix seconds>_<16 hex digits>`, the name of a test database or of a container of a test's own
