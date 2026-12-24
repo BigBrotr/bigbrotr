@@ -127,12 +127,12 @@ fn no_file(errors: &[Finding]) -> bool {
 /// The file of `service`: the keys of its rows that are not at their default, in the order of the table. Equal values
 /// give equal bytes, and `for_role` reads them back.
 pub(crate) fn role_file(config: &Config, service: Service) -> String {
-    let default = Config::default();
+    let default = super::defaults();
     let mut text = String::new();
     let mut table = "";
     for key in KEYS.iter().filter(|k| k.read_by(service)) {
         let value = (key.write)(config);
-        let Some(written) = value.as_ref().filter(|_| value != (key.write)(&default)) else {
+        let Some(written) = value.as_ref().filter(|_| value != (key.write)(default)) else {
             continue;
         };
         if key.table != table {

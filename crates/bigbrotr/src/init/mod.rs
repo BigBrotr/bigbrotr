@@ -355,7 +355,7 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
     let of_collect = |name: &str| {
         let path = format!("collect.{name}");
         let of = |config| crate::config::written_value(&path, config);
-        of(&draft.config) != of(&crate::config::Config::default())
+        of(&draft.config) != of(crate::config::defaults())
     };
     let set = ["since", "provenance", "default"].into_iter();
     keys.extend(set.filter(|name| of_collect(name)).map(str::to_owned));
