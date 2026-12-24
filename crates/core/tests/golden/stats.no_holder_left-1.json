@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.no_holder_left/1",
-  "meaning": "\"No audited holder still has it\": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there.",
+  "meaning": "\"No audited holder still has it\": published events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there.",
   "params": {},
   "items": [
     {

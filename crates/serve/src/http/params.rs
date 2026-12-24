@@ -88,7 +88,7 @@ pub struct Counted {
 }
 
 /// What only a list takes. A count that left out the bounds of the arrival in silence would be of other events.
-const OF_A_LIST: [&str; 4] = ["sort", "arrived_since", "arrived_until", "cursor"];
+const OF_A_LIST: [&str; 5] = ["sort", "arrived_since", "arrived_until", "cursor", "with"];
 
 impl<S: Sync> FromRequestParts<S> for Counted {
     type Rejection = Problem;

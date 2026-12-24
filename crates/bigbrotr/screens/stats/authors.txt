@@ -1,0 +1,19 @@
+$ bigbrotr stats authors --period month --since 2026-10 --until 2026-11
+Authors with a published event in a day, week or month of created_at, among the
+authors that this installation stored; a key with only events of the kinds that
+one-time keys sign is no author.
+
+MONTH FROM  AUTHORS  ON 2 DAYS OR MORE
+2026-10-01  412,004            263,410
+2026-11-01  431,877            274,002
+
+coverage   2026-10: relays covered 1,316 of 1,508 collected (92 % by events)
+           2026-11: relays covered 1,294 of 1,482 collected (91 % by events)
+other keys 2,940,117 one-time keys, counted apart, of no period
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.4.0 · authors 2026-10..2026-11, period month ·
+as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c ·
+schema 8 · relays covered 1,294 of 1,482 ·
+bigbrotr stats authors --period month --since 2026-10 --until 2026-11

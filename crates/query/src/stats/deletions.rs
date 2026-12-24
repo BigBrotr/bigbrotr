@@ -8,17 +8,21 @@ use bigbrotr_core::doc::{
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use super::ask::{Filter, Paging, Range};
-use super::events::{Which, per_kind};
+use super::events::{Which, of_kinds, per_group};
 use super::frame::{Frame, Reads, Start, Tables};
+use super::groups::Sort;
 use crate::denominator::{month_name, month_of};
 use crate::presence::{DELETION, Periods, VANISH};
 use crate::{Budget, Query, ReadError};
+
+/// The kinds of the requests.
+pub(super) const KINDS: [u16; 2] = [DELETION, VANISH];
 
 pub(super) const TABLES: Tables = Tables {
     needed: &["kind_day"],
     daily: &["deletion", "current"],
     monthly: &[],
-    by_run: false,
+    by_run: None,
     sightings: false,
 };
 
@@ -36,7 +40,6 @@ pub async fn deletions(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<DeletionsDoc, ReadError> {
-    const KINDS: [u16; 2] = [DELETION, VANISH];
     ask.range.check()?;
     let mut filter = Filter::default();
     filter.range(&ask.range);
@@ -47,11 +50,13 @@ pub async fn deletions(
     let frame: Frame<2> = Frame::open(r, Question::Deletions, asked, &TABLES, start).await?;
     let days = ask.range.days(frame.day);
     let which = Which::Page(frame.key, frame.limit + 1);
-    let mut found = per_kind(r, "toStartOfMonth(day)", days, &KINDS, frame.day, which).await?;
+    let periods = ("toStartOfMonth(day)", days);
+    let of = ("kind", &*of_kinds(&KINDS));
+    let mut found = per_group(r, periods, of, frame.day, (which, Sort::Start)).await?;
     let has_next = found.len() > frame.limit;
     found.truncate(frame.limit);
     let next = found.last().filter(|_| has_next);
-    let next = next.map(|e| frame.next([e.start.into(), e.kind.into()]));
+    let next = next.map(|e| frame.next([e.start.into(), e.group.into()]));
 
     let mut missing = Missing::default();
     let periods = Periods::sql();
@@ -77,7 +82,7 @@ pub async fn deletions(
 
     let items = found.into_iter().map(|e| Deletions {
         month: month_name(month_of(e.start)),
-        kind: e.kind,
+        kind: e.group,
         requests: e.events,
     });
     Ok(DeletionsDoc {
@@ -159,8 +164,7 @@ async fn marked(r: Reads<'_>) -> Result<Option<Marked>, ReadError> {
         LEFT JOIN (SELECT target, author, max(del_ca) AS last, true AS is_asked FROM bigbrotr.deletion \
                    WHERE tk = 'a' GROUP BY target, author) AS a ON a.target = w.coordinate AND a.author = w.pubkey \
         LEFT JOIN (SELECT author, max(del_ca) AS last, true AS is_asked FROM bigbrotr.deletion \
-                   WHERE tk = 'v' AND scope = '' GROUP BY author) AS v ON v.author = w.pubkey \
-        SETTINGS join_use_nulls = 0";
+                   WHERE tk = 'v' AND scope = '' GROUP BY author) AS v ON v.author = w.pubkey";
     let found: Vec<(u64, u64, u64)> = r.rows("current events marked", sql, &[]).await?;
     Ok(found.first().map(|(by_id, by_coordinate, vanish)| Marked {
         deletion_requested_by_id: *by_id,
