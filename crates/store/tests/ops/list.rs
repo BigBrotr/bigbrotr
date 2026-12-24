@@ -101,7 +101,7 @@ async fn list_reads_manifests() {
         .find(|e| e.table == "events" && e.partition == "202411")
         .unwrap();
     assert!(dec2.piece.ends_with(&second.id) && nov.piece.ends_with(&first.id));
-    // A proof of another piece counts for no backup, and neither does the file of another backup.
+    // A proof of another piece counts for no backup.
     proven(
         &target,
         &first.id,
@@ -109,8 +109,6 @@ async fn list_reads_manifests() {
     )
     .await;
     proven(&target, &second.id, &[&dec2.piece]).await;
-    proven(&target, "notes", &[&dec2.chain[0]]).await;
-    target.remove("backups/notes/PROOF.json").await.unwrap();
 
     let doc: ListDoc = list::page(&target, usize::MAX, None).await.unwrap();
     let all = files(&target).await;

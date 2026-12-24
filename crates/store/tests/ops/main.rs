@@ -11,6 +11,7 @@ mod damaged;
 mod doctor;
 mod governor;
 mod list;
+mod owner;
 mod prune;
 mod rebuild;
 mod reconcile;

@@ -48,7 +48,7 @@ async fn seed(db: &TempDb) {
 }
 
 /// The verify of a test: a guard of 1 byte, so the disk of the test engine always has room.
-fn v() -> Verify {
+pub(crate) fn v() -> Verify {
     Verify {
         disk_free_min: DiskFreeMin::Bytes(1),
         lock_wait: Duration::from_secs(5),

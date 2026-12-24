@@ -43,7 +43,7 @@ use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::derived::Derived;
-use crate::pg::rows::{job, marked_day};
+use crate::pg::rows::{installation, job, marked_day};
 use crate::{Engine, Error, Store, ch_error, count, interrupt, pg_error};
 
 /// `bigbrotr restore` (docs/spec/cli.md#command-tree): `<ID> [--confirm=<id>] [--from URL] [--dry-run]`.
@@ -129,14 +129,15 @@ fn command(id: &str, from: Option<&str>) -> String {
 pub const SAMPLE: u64 = 100_000;
 
 /// The tables that `migrate` itself fills: the ledger of each engine, `kinds` of ClickHouse and the table that a stopped
-/// write of it leaves, and three of PostgreSQL with one row each; and the mark of a restore. They are no sign of a
+/// write of it leaves, and four of PostgreSQL with one row each; and the mark of a restore. They are no sign of a
 /// running record. The test `restore::refuses_non_empty` (a pair that only `migrate` filled restores) fails when it
 /// fills another table.
-const SEEDED: [&str; 7] = [
+const SEEDED: [&str; 8] = [
     "schema_migrations",
     "chain_token",
     "collect_fence",
     "collect_stop",
+    "installation",
     "restore_mark",
     "kinds",
     "kinds_next",
@@ -827,6 +828,9 @@ async fn load_postgres(
         pg.batch_execute(NIP85_AFTER)
             .await
             .map_err(pg_error("date the NIP-85 events after the restore"))?;
+        // The installation that wrote the backup can still run: its target is not the one of this record until a person
+        // says so.
+        installation::renew(pg).await?;
         let locators = rebuild::lost(pg, &REBUILT).await?;
         let cause = serde_json::json!({ "cause": "restore" });
         let statistics = rebuild::queue_statistics(store, pg, &cause).await?;

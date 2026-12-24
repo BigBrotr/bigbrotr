@@ -104,7 +104,8 @@ impl Row<'_> {
             None | Some(State::Done) => HeavyState::Waiting,
             Some(State::Queued) => HeavyState::Queued,
             Some(State::Running) => HeavyState::Running,
-            Some(State::Failed) => HeavyState::Failed,
+            // Only a run of a backup is refused.
+            Some(State::Failed | State::Refused) => HeavyState::Failed,
         }
     }
 

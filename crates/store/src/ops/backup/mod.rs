@@ -7,8 +7,10 @@
 
 pub mod list;
 pub mod manifest;
+pub mod owner;
 pub mod piece;
 pub mod proof;
+mod room;
 pub mod target;
 pub mod verify;
 
@@ -26,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
+use self::owner::Own;
 use self::piece::{PieceFiles, Pieces};
 use self::proof::Proofs;
 use self::target::{BACKUP_TRIES, Target, failed, s3_tries, safe_segment};
@@ -35,6 +38,7 @@ use super::page::Page;
 use super::{APPLY, Begin, Facts, Hooks, Plan, restore};
 use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
+use crate::pg::rows::job::{BackupEnd, BackupError, TargetRoom};
 use crate::pg::rows::{backup_proof, job};
 use crate::{Error, Store, ch_error, interrupt, pg_error};
 
@@ -63,6 +67,9 @@ pub enum BackupCmd {
         /// A name for this backup; the newest backup with a tag is kept apart from the 35 days
         #[arg(long, value_name = "T", value_parser = tag)]
         tag: Option<String>,
+        /// Make the target of another installation the one of this: its machine is gone
+        #[arg(long)]
+        take_over: bool,
         #[arg(skip)]
         facts: Facts,
     },
@@ -110,6 +117,8 @@ pub struct Run {
     pub at: i64,
     pub tag: Option<String>,
     pub config: Vec<ConfigFile>,
+    /// The target becomes the one of this installation, whatever one it was of (docs/spec/deploy.md#target-owner).
+    pub take_over: bool,
     pub lock_wait: Duration,
     /// The daily run of maintain, which the busy message of another command names.
     pub daily: bool,
@@ -122,8 +131,13 @@ impl BackupCmd {
     /// (`install_files`), and for `verify` the checked configuration.
     pub async fn run(self, store: &Store, begin: Begin<'_>) -> Result<Report, Error> {
         match self {
-            BackupCmd::Run { tag, facts } => {
-                let (target, plan) = refused(store, planned(tag, &facts)).await?;
+            BackupCmd::Run {
+                tag,
+                take_over,
+                facts,
+            } => {
+                let (target, mut plan) = refused(store, planned(tag, &facts)).await?;
+                plan.take_over = take_over;
                 run(store, &target, plan).await.map(Report::Run)
             }
             BackupCmd::Verify { id, all, facts } => {
@@ -169,6 +183,7 @@ fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
         at,
         tag,
         config,
+        take_over: false,
         lock_wait: LOCK_WAIT,
         daily: facts.daily,
         s3_tries: BACKUP_TRIES,
@@ -176,13 +191,18 @@ fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
     Ok((target, plan))
 }
 
-/// The `result` of a check of `backup run` before the job lock. A refusal gets a `failed` row, so `status backup` names
-/// the error of a daily backup that never starts. An installation with no target has no backup to fail.
+/// The `result` of a check of `backup run` before the job lock. A refusal gets a row `refused`, so `status backup` names
+/// the reason of a daily backup that never starts. An installation with no target has no backup to refuse.
 async fn refused<T>(store: &Store, result: Result<T, Error>) -> Result<T, Error> {
     if let Err(e) = &result
         && !matches!(e, Error::NoBackupTarget)
-        && let Err(e) =
-            job::backup_refused(store.postgres(), SystemTime::now(), &e.to_string()).await
+        && let Err(e) = job::backup_refused(
+            store.postgres(),
+            SystemTime::now(),
+            &e.to_string(),
+            &e.problem().fix,
+        )
+        .await
     {
         tracing::warn!(error = %e, "the refusal of the backup was not written: `status backup` does not show it");
     }
@@ -324,6 +344,8 @@ pub struct RunDoc {
     /// The bytes that this run wrote: its own pieces, the PostgreSQL files and the config files.
     pub bytes_written: u64,
     pub expiry_after: Expired,
+    /// What the target holds after the run, and has room for.
+    pub room: TargetRoom,
     /// The seconds that the run took.
     pub elapsed_s: u64,
 }
@@ -402,22 +424,25 @@ async fn act(
     if matches!(target, Target::File { .. }) {
         refused(store, refuse_same_file_system(store).await).await?;
     }
-    let (id, cutoff) = ids(store, run.at).await?;
+    let ids = Dates::of(store, run.at).await?;
+    let id = &ids.id;
     let lock = Lock::take(
         store,
         run.lock_wait,
         job::BACKUP_RUN,
         run.daily,
-        &id,
+        id,
         run.tag.as_deref(),
     )
     .await?;
-    let result = backup(store, target, &run, &id, &cutoff, &lock, &mut hooks).await;
+    let result = backup(store, target, &run, &ids, &lock, &mut hooks).await;
+    let done = result.as_ref();
     let ended = lock
         .end(
-            result.as_ref().err(),
+            done.err(),
             None,
-            result.as_ref().map_or(&[], |(_, all)| all),
+            done.ok().map(|(doc, _)| doc.room),
+            done.map_or(&[], |(_, all)| all),
         )
         .await;
     let (mut doc, _) = result.map_err(|e| match e {
@@ -483,18 +508,38 @@ async fn refuse_same_file_system(store: &Store) -> Result<(), Error> {
     Ok(())
 }
 
-/// The backup id of `at` and the id of 35 days before it, by the clock of the caller.
-async fn ids(store: &Store, at: i64) -> Result<(String, String), Error> {
-    let keep = manifest::KEEP_DAYS * 86_400;
-    store
-        .clickhouse()
-        .query(&format!(
-            "SELECT formatDateTime(toDateTime({at}, 'UTC'), '%Y-%m-%dT%H%iZ', 'UTC'), \
-                    formatDateTime(toDateTime({at} - {keep}, 'UTC'), '%Y-%m-%dT%H%iZ', 'UTC')"
-        ))
-        .fetch_one::<(String, String)>()
-        .await
-        .map_err(ch_error("the backup id"))
+/// The ids of the times that a run works with, by the clock of the caller.
+struct Dates {
+    /// The backup id of the start.
+    id: String,
+    /// 35 days before it: expiry keeps each backup since.
+    cutoff: String,
+    /// The `cutoff` of a run 30 days later.
+    cutoff_later: String,
+}
+
+/// How far ahead the room of the target is shown.
+const ROOM_DAYS: i64 = 30;
+
+impl Dates {
+    async fn of(store: &Store, at: i64) -> Result<Dates, Error> {
+        let cutoff = at - manifest::KEEP_DAYS * 86_400;
+        let later = cutoff + ROOM_DAYS * 86_400;
+        let id =
+            |at: i64| format!("formatDateTime(toDateTime({at}, 'UTC'), '%Y-%m-%dT%H%iZ', 'UTC')");
+        let sql = format!("SELECT {}, {}, {}", id(at), id(cutoff), id(later));
+        let (id, cutoff, cutoff_later) = store
+            .clickhouse()
+            .query(&sql)
+            .fetch_one::<(String, String, String)>()
+            .await
+            .map_err(ch_error("the backup id"))?;
+        Ok(Dates {
+            id,
+            cutoff,
+            cutoff_later,
+        })
+    }
 }
 
 /// The job lock `backup` on a session of its own, and the `job` row of the command that holds it: `backup run`,
@@ -551,21 +596,32 @@ impl Lock {
     }
 
     /// The `job` row of the run gets its end with what `status` shows of it, from PostgreSQL alone: the `error`, what a
-    /// verify `waits` for, and what the proofs say of the newest backup of `all`, the complete ones, newest last, which
-    /// only a holder of this lock changes. The lock ends with the session.
+    /// verify `waits` for, the `room` of the target, and what the proofs say of the newest backup of `all`, the complete
+    /// ones, newest last, which only a holder of this lock changes. The lock ends with the session.
     pub(crate) async fn end(
         self,
         error: Option<&Error>,
         waits: Option<&str>,
+        room: Option<TargetRoom>,
         all: &[Manifest],
     ) -> Result<(), Error> {
         let Some(id) = self.job else {
             return Ok(());
         };
         let cycle = verify::cycle_of(self.pg(), all).await?;
-        let error = error.map(Error::to_string);
-        let now = SystemTime::now();
-        job::end_backup(self.pg(), id, now, cycle, waits, error.as_deref()).await
+        let said = error.map(|e| (e, e.to_string(), e.problem().fix));
+        let error = said.as_ref().map(|(e, text, fix)| BackupError {
+            text,
+            fix,
+            refused: matches!(e, Error::BackupRefused { .. }),
+        });
+        let end = BackupEnd {
+            cycle,
+            waits,
+            room,
+            error,
+        };
+        job::end_backup(self.pg(), id, SystemTime::now(), &end).await
     }
 }
 
@@ -728,20 +784,25 @@ async fn drain(store: &Store, target: &Target) -> Result<(), Error> {
 
 /// Retention (docs/spec/deploy.md#backup): the manifests outside the kept set first, then the folders of backups that
 /// never wrote their manifest, then every piece that no kept manifest names.
-async fn expire(target: &Target, cutoff: &str, lock: &Lock) -> Result<Expired, Error> {
+/// A run whose target went to another installation removes nothing more: the file of the owner is read again before each
+/// kind of delete.
+async fn expire(target: &Target, own: &Own, cutoff: &str, lock: &Lock) -> Result<Expired, Error> {
     let (all, incomplete) = manifests(target).await?;
     let kept = manifest::kept(&all, cutoff, &verify::passed(lock.pg()).await?);
     let mut done = Expired::default();
+    own.still(target).await?;
     for m in all.iter().filter(|m| !kept.contains(&m.id)) {
         remove_backup(target, &m.id).await?;
         done.backups += 1;
     }
+    own.still(target).await?;
     for id in &incomplete {
         if target.remove(&format!("backups/{id}")).await? {
             done.incomplete += 1;
         }
     }
     let needed = manifest::needed(all.iter().filter(|m| kept.contains(&m.id)));
+    own.still(target).await?;
     for table in target.children("pieces").await? {
         for partition in target.children(&format!("pieces/{table}")).await? {
             for id in target
@@ -769,12 +830,17 @@ async fn backup(
     store: &Store,
     target: &Target,
     run: &Run,
-    id: &str,
-    cutoff: &str,
+    Dates {
+        id,
+        cutoff,
+        cutoff_later,
+    }: &Dates,
     lock: &Lock,
     hooks: &mut Hooks<'_, Point>,
 ) -> Result<(RunDoc, Vec<Manifest>), Error> {
     let ch = store.clickhouse();
+    let own = Own::read(lock.pg()).await?;
+    own.claim(target, run.take_over).await?;
     target.write_collection(ch).await?;
     drain(store, target).await?;
     let record: String = ch
@@ -782,13 +848,11 @@ async fn backup(
         .fetch_one()
         .await
         .map_err(ch_error("read the name of the database"))?;
-    let expiry_before = expire(target, cutoff, lock).await?;
+    let expiry_before = expire(target, &own, cutoff, lock).await?;
     let (mut existing, _) = manifests(target).await?;
-    if existing.iter().any(|m| m.id == id) {
-        return Err(Error::BackupFailed {
-            detail: format!(
-                "backup {id} exists at the target: one backup per minute; nothing was written"
-            ),
+    if existing.iter().any(|m| m.id == *id) {
+        return Err(Error::BackupRefused {
+            reason: format!("backup {id} exists at the target: one backup per minute"),
             fix: "run it again in a minute".to_owned(),
         });
     }
@@ -808,7 +872,7 @@ async fn backup(
         (target, run.s3_tries),
         &Ids::new(&record),
         id,
-        (newest, &there),
+        (newest, &own, &there),
         hooks,
     )
     .await?;
@@ -842,6 +906,7 @@ async fn backup(
         format: ManifestFormat::V1,
         id: id.to_owned(),
         tag: run.tag.clone(),
+        installation: own.id.clone(),
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
         database: record,
         bytes_written: written + postgres.bytes + config_bytes,
@@ -862,6 +927,7 @@ async fn backup(
     // The pieces that this backup shares are proven as they were, also once the backup that proved them is gone.
     let ids: Vec<&str> = existing.iter().map(|m| m.id.as_str()).collect();
     let proofs = Proofs::read(target, &ids, unix_ms(SystemTime::now())).await?;
+    own.still(target).await?;
     proofs.write(target, &manifest).await?;
     let json = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| failed(format!("the manifest cannot be written: {e}")))?;
@@ -871,7 +937,10 @@ async fn backup(
 
     // After the manifest: a run that stops before it leaves the marks, and the next one starts the new bases again.
     backup_proof::end_marks(lock.pg()).await?;
-    let expiry_after = expire(target, cutoff, lock).await?;
+    let expiry_after = expire(target, &own, cutoff, lock).await?;
+    existing.push(manifest.clone());
+    let proven = verify::passed(lock.pg()).await?;
+    let room = room::of(store, target, &existing, cutoff_later, &proven).await?;
     let doc = RunDoc {
         format: RunFormat::V1,
         ok: true,
@@ -886,9 +955,9 @@ async fn backup(
         pieces_shared: u64::try_from(pieces_shared).unwrap_or(u64::MAX),
         bytes_written: manifest.bytes_written,
         expiry_after,
+        room,
         elapsed_s: 0,
     };
-    existing.push(manifest);
     Ok((doc, existing))
 }
 
@@ -1035,7 +1104,9 @@ const RECORD_PARTS: &str = "FROM system.parts \
 
 /// Each partition of each record table: the same piece as the newest complete manifest, or a `BACKUP` as a base or an
 /// increment on that manifest's piece. A piece of that manifest that lacks a file at the target (`there`) is no part of
-/// this backup: its partition gets a new base (docs/spec/deploy.md#backup, "The files of a piece").
+/// this backup: its partition gets a new base (docs/spec/deploy.md#backup, "The files of a piece"). A manifest of another
+/// installation than `own`, whose target this one took over, is a base for an increment and no more: the times of its
+/// parts say nothing of the parts here.
 ///
 /// `rows` of a copied partition is the rows of the parts that its piece holds (`copy_piece`), never a count of the
 /// table: the table changes under the run, in both directions. An uncopied partition keeps the `rows` of the entry it
@@ -1053,7 +1124,7 @@ async fn copy_clickhouse(
     to @ (target, _): (&Target, u32),
     ids: &Ids,
     id: &str,
-    (newest, there): (Option<&Manifest>, &Pieces),
+    (newest, own, there): (Option<&Manifest>, &Own, &Pieces),
     hooks: &mut Hooks<'_, Point>,
 ) -> Result<Copied, Error> {
     let ch = store.clickhouse();
@@ -1081,6 +1152,7 @@ async fn copy_clickhouse(
         .map(|r| (r.get(0), r.get(1)))
         .collect();
     let last = manifest::entries(newest);
+    let anothers = newest.is_some_and(|m| m.installation != own.id);
     let mut files = newest.map_or_else(BTreeMap::new, |m| m.files.clone());
     let tops: BTreeMap<(String, String), i64> = partitions
         .iter()
@@ -1137,7 +1209,7 @@ async fn copy_clickhouse(
                 );
             }
             let leaves_chain = bad.contains(&key) || missing.is_some();
-            let choice = manifest::choose(named, now, p.changed != 0, leaves_chain);
+            let choice = manifest::choose(named, now, anothers || p.changed != 0, leaves_chain);
             let (base, chain) = match choice {
                 // Not copied: the entry of the newest manifest again, with the rows of its piece.
                 Choice::Same => {

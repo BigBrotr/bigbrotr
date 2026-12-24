@@ -28,6 +28,8 @@ pub struct Manifest {
     pub id: String,
     /// The tag of the backup; null with none.
     pub tag: Option<String>,
+    /// The id of the installation that wrote it (docs/spec/deploy.md#target-owner).
+    pub installation: String,
     /// The version of the binary that wrote it.
     pub bigbrotr: String,
     /// The ClickHouse database that the pieces were taken from: a `RESTORE` names the tables as the piece holds them.
@@ -137,6 +139,7 @@ impl Manifest {
         });
         tables
             && safe_segment(&self.id)
+            && safe_segment(&self.installation)
             && safe_segment(&self.database)
             && self.postgres.iter().all(|f| {
                 safe_segment(&f.table) && f.file == format!("postgres/{}.copy.zst", f.table)
@@ -364,6 +367,9 @@ pub fn entries(manifest: Option<&Manifest>) -> BTreeMap<(String, String), TableE
 
 #[cfg(test)]
 pub(super) mod tests {
+    /// The installation of the manifests of the tests.
+    pub(in crate::ops::backup) const INSTALLATION: &str = "5e4fb6bc-0b2f-4f0e-a8b9-3c0f4f0f9a11";
+
     use super::*;
 
     fn entry(piece: &str, chain: &[&str], rows: u64) -> TableEntry {
@@ -386,6 +392,7 @@ pub(super) mod tests {
             format: ManifestFormat::V1,
             id: id.into(),
             tag: tag.map(str::to_owned),
+            installation: INSTALLATION.to_owned(),
             bigbrotr: "0.3.0".into(),
             database: "bigbrotr".into(),
             bytes_written: 0,

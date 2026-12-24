@@ -16,6 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::manifest::{Manifest, Name, PostgresFile, TableEntry, started_ms};
+use super::owner::Own;
 use super::piece::{Bring, Brought, still_there};
 use super::proof::{PieceProof, Proofs};
 use super::target::{Target, VERIFY_TRIES, failed, safe_segment};
@@ -319,6 +320,7 @@ async fn act(
             fix: "bigbrotr backup run makes one".to_owned(),
         })?,
     };
+    Own::read(store.postgres()).await?.only(target).await?;
     // Before the lock and the scratch schema: the proof builds its tables from the files of this binary.
     m.same_schema_files()?;
     let lock = Lock::take(
@@ -444,7 +446,7 @@ async fn act(
     let result = interrupt::until(stop, Box::pin(work)).await;
     let result = result.unwrap_or_else(|| Err(stopped(&doc)));
     let ended = lock
-        .end(result.as_ref().err(), waits.as_deref(), &all)
+        .end(result.as_ref().err(), waits.as_deref(), None, &all)
         .await;
     let wait = result?;
     ended?;

@@ -338,6 +338,7 @@ pub(crate) fn plan(at: i64) -> Run {
             name: "bigbrotr.toml",
             bytes: b"[collect]\n".to_vec(),
         }],
+        take_over: false,
         lock_wait: Duration::from_secs(5),
         daily: false,
         // Half a minute at a target that is away, not the ten minutes of a command.
@@ -2188,6 +2189,7 @@ fn binary_facts(db: &TempDb) -> (Facts, std::path::PathBuf) {
 /// `backup run` of the binary with `facts`.
 fn backup_run(facts: &Facts) -> BackupCmd {
     BackupCmd::Run {
+        take_over: false,
         tag: None,
         facts: facts.clone(),
     }
