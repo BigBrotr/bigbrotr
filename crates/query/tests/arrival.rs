@@ -1047,19 +1047,20 @@ async fn a_position_before_the_window_is_refused() {
     }
 }
 
-// Property: the tail of the relay gives each event of the epochs of live once and in their order, in pages of any size,
-// and none of history or of an import; an epoch that one of these two holds open below them delays nothing, though the
-// walk of `events` waits for it; a tail whose position is older than the arrivals that are kept goes on at the first
-// one. Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and the epochs written here.
+// Property: the tail of the relay gives each event of the epochs of a lane once and in their order, in pages of any
+// size, and none of the other lane or of an import; an epoch that one of these holds open below them delays nothing,
+// though the walk of `events` waits for it; with a `since` it gives the events created then or later alone, and reaches
+// the same end; a tail whose position is older than the arrivals that are kept goes on at the first one. Source of
+// truth: docs/spec/api.md#archive-relay ("The live tail"), and the epochs written here.
 #[tokio::test]
 async fn the_tail_waits_for_no_other_writer() {
     const WEEK: u64 = 604_800_000;
     let db = database().await;
     let q = query(&db).await;
     let start = E0 / WEEK * WEEK;
-    let empty = q.arrivals_end().await.unwrap();
+    let empty = q.arrivals_end(Lane::Live).await.unwrap();
     epoch_of(&db, "live", start - 5, 3).await;
-    let old = q.arrivals_end().await.unwrap();
+    let old = q.arrivals_end(Lane::Live).await.unwrap();
     db.postgres()
         .batch_execute(&format!(
             "INSERT INTO open_epoch VALUES ({start}, 'import:7'), ({start} + 1, 'bulk')"
@@ -1070,17 +1071,20 @@ async fn the_tail_waits_for_no_other_writer() {
     epoch_of(&db, "live", start + 3, 3).await;
     epoch_of(&db, "bulk", start + 4, 2).await;
     epoch_of(&db, "live", start + 5, 3).await;
-    let tail = async |mut at, bytes| {
+    let tail_of = async |lane, since, mut at, bytes| {
         let mut ids = Vec::new();
         loop {
-            let read = q.arrived(at, bytes, budget(1_000_000)).await.unwrap();
+            let budget = budget(1_000_000);
+            let read = q.arrived(lane, since, at, bytes, budget).await.unwrap();
             ids.extend(read.events.iter().map(|e| hex::encode(e.id().0)));
             if read.at == at {
+                assert_eq!(at, q.arrivals_end(lane).await.unwrap());
                 return ids;
             }
             at = read.at;
         }
     };
+    let tail = async |at, bytes| tail_of(Lane::Live, None, at, bytes).await;
     let ids = async |of: String| -> Vec<String> {
         let rows = stored(&db, &of).await;
         rows.into_iter().map(|(_, id)| id).collect()
@@ -1092,6 +1096,22 @@ async fn the_tail_waits_for_no_other_writer() {
     }
     let all = [ids(format!("epoch = {}", start - 5)).await, new.clone()].concat();
     assert_eq!(tail(empty, 1).await, all);
+    // the lane with an open epoch below; its events were created at `T0` and one second later
+    let of_bulk = ids(format!("epoch = {}", start + 4)).await;
+    let later = ids(format!("epoch = {} AND e.created_at > {T0}", start + 4)).await;
+    assert_eq!((of_bulk.len(), later.len()), (2, 1));
+    for (since, want) in [
+        (None, of_bulk.clone()),
+        (Some(T0), of_bulk),
+        (Some(T0 + 1), later),
+        (Some(T0 + 2), vec![]),
+    ] {
+        assert_eq!(
+            tail_of(Lane::Bulk, since, empty, 1).await,
+            want,
+            "{since:?}"
+        );
+    }
     // the walk of `events` ends below the open epoch
     let (items, _) = to_its_end(&q, &by_arrival("", 500)).await;
     assert_eq!(items.len(), 3);

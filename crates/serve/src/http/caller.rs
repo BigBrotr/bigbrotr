@@ -14,7 +14,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{CallerLimits, SearchSurface};
-use bigbrotr_query::live::{Arrivals, Position};
+use bigbrotr_query::live::{Arrivals, Lane, Position};
 use bigbrotr_query::{Budget, Filter, Installation, Query, RowCount, meta};
 
 use super::client::{Client, Trust};
@@ -159,13 +159,22 @@ impl App {
         self.read.stores_none_whole(filter)
     }
 
-    pub(crate) async fn arrivals_end(&self) -> Result<Position, Problem> {
-        Ok(self.read.arrivals_end().await?)
+    pub(crate) async fn arrivals_end(&self, lane: Lane) -> Result<Position, Problem> {
+        Ok(self.read.arrivals_end(lane).await?)
     }
 
     /// `Query::arrived`, for the one walker of serve: a read of its own, under no quota of a client.
-    pub(crate) async fn arrived(&self, after: Position, bytes: u64) -> Result<Arrivals, Problem> {
-        Ok(self.read.arrived(after, bytes, Budget::OPERATOR).await?)
+    pub(crate) async fn arrived(
+        &self,
+        lane: Lane,
+        since: Option<u64>,
+        after: Position,
+        bytes: u64,
+    ) -> Result<Arrivals, Problem> {
+        let read = self
+            .read
+            .arrived(lane, since, after, bytes, Budget::OPERATOR);
+        Ok(read.await?)
     }
 
     /// The key that signs the own events.

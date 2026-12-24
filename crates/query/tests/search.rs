@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{CountBasis, EventBody, EventsDoc, GroupBy, ProblemDoc};
 use bigbrotr_core::{Kind, KindRuns};
-use bigbrotr_query::live::{Arrived, Watch};
+use bigbrotr_query::live::{Arrived, Lane, Watch};
 use bigbrotr_query::search::analyzer::v1;
 use bigbrotr_query::{Budget, Filter, Newest, Party, Query, ReadError};
 use bigbrotr_store::ops::text_index::TextIndex;
@@ -267,10 +267,13 @@ fn numbers(page: &EventsDoc) -> Vec<u64> {
 
 /// The events of `db` as a live tail takes them, all under one epoch.
 async fn arrived(db: &TempDb, q: &Query) -> Vec<Arrived> {
-    let start = q.arrivals_end().await.unwrap();
+    let start = q.arrivals_end(Lane::Live).await.unwrap();
     common::arrive(db, "1795000000000", "1").await;
-    let page = q.arrived(start, 1 << 20, ANSWER).await.unwrap();
-    assert_eq!(page.at, q.arrivals_end().await.unwrap());
+    let page = q
+        .arrived(Lane::Live, None, start, 1 << 20, ANSWER)
+        .await
+        .unwrap();
+    assert_eq!(page.at, q.arrivals_end(Lane::Live).await.unwrap());
     page.events
 }
 

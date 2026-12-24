@@ -1,11 +1,12 @@
 //! What arrives, for the live tail of the archive relay (docs/spec/api.md#archive-relay): the events of each epoch of
-//! the writer of live that a relay serves, read once when the epoch is acknowledged, and the filters that each event is
-//! held against in memory.
+//! the two lanes of collect that a relay serves, read once when the epoch is acknowledged, and the filters that each
+//! event is held against in memory.
 
 use std::sync::OnceLock;
 
 use bigbrotr_core::doc::{EventBody, Stored};
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
+pub use bigbrotr_store::writer::{Lane, Lanes};
 
 use crate::cursor::Key;
 use crate::filter::{EventSort, Filter, MAX_LIMIT};
@@ -17,7 +18,7 @@ use crate::{Budget, Query, ReadError, walk};
 /// The most epochs of one read: a tail that was behind takes the next ones in its next read.
 const EPOCHS: i64 = 64;
 
-/// A place in the epochs of live: each one up to it was read.
+/// A place in the epochs of a lane: each one up to it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position(Key);
 
@@ -42,6 +43,10 @@ pub struct Arrived {
 impl Arrived {
     pub fn id(&self) -> EventId {
         self.event.id
+    }
+
+    pub fn created_at(&self) -> u64 {
+        self.event.created_at
     }
 }
 
@@ -99,9 +104,9 @@ pub(crate) fn signed(body: &EventBody) -> Option<Event> {
 }
 
 impl Query {
-    /// The last epoch of live now.
-    pub async fn arrivals_end(&self) -> Result<Position, ReadError> {
-        let end = self.coordination.lock().await.last_live_epoch().await?;
+    /// The last epoch of `lane` now.
+    pub async fn arrivals_end(&self, lane: Lane) -> Result<Position, ReadError> {
+        let end = self.coordination.lock().await.last_epoch(lane).await?;
         // no epoch yet: the start of the data
         Ok(Position(end.map_or(
             Key {
@@ -115,12 +120,14 @@ impl Query {
         )))
     }
 
-    /// The next events after `after` that a relay serves: a page of the arrivals of the epochs of live, without those that
-    /// are not stored `full` and the versions that another one has replaced. After the last epoch it has none, and `at` is
-    /// `after`. An epoch that another writer holds open does not end them, unlike the walk of `events`. A page with more
-    /// than one event has at most `bytes`.
+    /// The next events after `after` that a relay serves: a page of the arrivals of the epochs of `lane`, those created
+    /// at `since` or later, without those that are not stored `full` and the versions that another one has replaced.
+    /// After the last epoch it has none, and `at` is `after`. An epoch that another writer holds open does not end them,
+    /// unlike the walk of `events`. A page with more than one event has at most `bytes`.
     pub async fn arrived(
         &self,
+        lane: Lane,
+        since: Option<u64>,
         after: Position,
         bytes: u64,
         budget: Budget,
@@ -128,16 +135,17 @@ impl Query {
         let every = Filter {
             sort: EventSort::ArrivedMs,
             limit: MAX_LIMIT,
+            since,
             ..Filter::default()
         };
         // the epoch of the position too: a page can end inside it
         let coordination = self.coordination.lock().await;
-        let epochs = coordination.live_epochs(after.0.at, EPOCHS).await?;
+        let epochs = coordination.epochs(lane, after.0.at, EPOCHS).await?;
         drop(coordination);
         let reads = walk::Reads::new(self, Plan::Arrival, budget, None);
         let reads = reads.of_bytes(bytes).of_epochs(epochs);
         let page = match reads.by_arrival(&every, Some(after.0)).await {
-            // nothing arrived from live for longer than the table keeps an arrival
+            // nothing arrived in the lane for longer than the table keeps an arrival
             Err(ReadError::ArrivalNotKept { from }) => {
                 let id = EventId([0; 32]);
                 return Ok(Arrivals {

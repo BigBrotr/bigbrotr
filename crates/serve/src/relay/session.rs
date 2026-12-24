@@ -10,7 +10,7 @@ use std::task::{Context, Poll, ready};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::EventId;
-use bigbrotr_query::live::{Arrived, Watch};
+use bigbrotr_query::live::{Arrived, Lane, Lanes, Watch};
 use bigbrotr_query::{Filter, Party};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -46,7 +46,7 @@ const CLOSE_TIME: Duration = Duration::from_secs(2);
 /// The most bytes of live events that still wait for a client when the next ones arrive (start value).
 const TAIL_ROOM: usize = 1 << 20;
 /// An event that history gave can come with an epoch that was open then, whose number is the millisecond of its seal: the
-/// ids are kept until the walk is this long past the end of history (start value).
+/// ids are kept until the walk of each lane is this long past the end of history (start value).
 const SEAM_MS: u64 = 10_000;
 /// The most distinct events of a `COUNT` of several filters: serve holds their ids to count each once (start value).
 const COUNTED: usize = 100_000;
@@ -269,6 +269,8 @@ struct Sub {
     of: u64,
     /// One for each filter.
     watches: Vec<Watch>,
+    /// The second in which it began: an event that the lane `bulk` brings and that was created before is old.
+    began: u64,
     /// The events that history gave, while one of them can still arrive.
     sent: HashSet<EventId>,
     phase: Phase,
@@ -280,8 +282,11 @@ enum Phase {
         held: Vec<Arc<Arrived>>,
         bytes: usize,
     },
-    /// The walk is behind the seam after this epoch.
-    Live { seam_ms: u64 },
+    /// The walk of each lane is behind the seam until it has passed this epoch.
+    Live {
+        seam_ms: u64,
+        is_behind: Lanes<bool>,
+    },
 }
 
 impl Sub {
@@ -289,6 +294,23 @@ impl Sub {
         match self.phase {
             Phase::Stored { bytes, .. } => bytes,
             Phase::Live { .. } => 0,
+        }
+    }
+
+    /// Takes what arrived, and lets the ids that history gave go once each lane is past the seam.
+    fn arrive(&mut self, batch: &Batch, out: &mut Out) {
+        for event in &batch.events {
+            if batch.lane == Lane::Live || event.created_at() >= self.began {
+                self.take(event, out);
+            }
+        }
+        if let Phase::Live { seam_ms, is_behind } = &mut self.phase
+            && batch.at.epoch() > *seam_ms
+        {
+            *is_behind.of_mut(batch.lane) = false;
+            if *is_behind == Lanes::default() {
+                self.sent = HashSet::new();
+            }
         }
     }
 
@@ -311,9 +333,11 @@ impl Sub {
     fn go_live(&mut self, out: &mut Out) {
         let now_ms = u64::try_from(now_ms()).unwrap_or(0);
         let seam_ms = now_ms.saturating_add(SEAM_MS);
-        if let Phase::Stored { held, .. } =
-            std::mem::replace(&mut self.phase, Phase::Live { seam_ms })
-        {
+        let live = Phase::Live {
+            seam_ms,
+            is_behind: Lanes::each(|_| true),
+        };
+        if let Phase::Stored { held, .. } = std::mem::replace(&mut self.phase, live) {
             for event in &held {
                 self.take(event, out);
             }
@@ -555,12 +579,7 @@ impl Session {
             return self.end_subs("error: slow consumer");
         }
         for sub in &mut self.subs {
-            for event in &batch.events {
-                sub.take(event, &mut self.out);
-            }
-            if matches!(sub.phase, Phase::Live { seam_ms } if batch.at.epoch() > seam_ms) {
-                sub.sent = HashSet::new();
-            }
+            sub.arrive(batch, &mut self.out);
         }
     }
 
@@ -596,24 +615,27 @@ impl Session {
                 if let Some(of) = self.admit(&sub, &filters) {
                     let party = &self.reader.party;
                     let watch = |filter: &Filter| Watch::new(filter.clone(), party.clone());
-                    match filters.iter().map(watch).collect() {
-                        Ok(watches) => self.subs.push(Sub {
-                            name: sub.clone(),
-                            of,
-                            watches,
-                            sent: HashSet::new(),
-                            phase: Phase::Stored {
-                                held: Vec::new(),
-                                bytes: 0,
-                            },
-                        }),
+                    let watches = match filters.iter().map(watch).collect() {
+                        Ok(watches) => watches,
                         Err(e) => {
                             let why = reason(&Problem::from(e));
                             return self.out.push(0, why.closed(&sub));
                         }
-                    }
+                    };
                     let app = &self.reader.app;
                     self.tail.get_or_insert_with(|| app.relay().tail.join(app));
+                    self.subs.push(Sub {
+                        name: sub.clone(),
+                        of,
+                        watches,
+                        // after the join: the walk leaves out nothing of history that is this new
+                        began: now_s(),
+                        sent: HashSet::new(),
+                        phase: Phase::Stored {
+                            held: Vec::new(),
+                            bytes: 0,
+                        },
+                    });
                     self.ask(of, sub, Ask::Req(History::new(filters)));
                 }
             }
@@ -623,8 +645,7 @@ impl Session {
                 }
             }
             Ok(Frame::Auth(event)) => {
-                let now_s = u64::try_from(now_ms() / 1_000).unwrap_or(0);
-                let proved = auth::proved(&self.reader.app, &self.challenge, &event, now_s);
+                let proved = auth::proved(&self.reader.app, &self.challenge, &event, now_s());
                 let added = proved
                     .map_err(str::to_owned)
                     .and_then(|key| auth::add(&mut self.reader, key));
@@ -749,6 +770,10 @@ impl Session {
             self.of_running = None;
         }
     }
+}
+
+pub(super) fn now_s() -> u64 {
+    u64::try_from(now_ms() / 1_000).unwrap_or(0)
 }
 
 fn now_ms() -> i64 {

@@ -69,8 +69,8 @@ async fn next_of(client: &mut Client, sub: &str, n: usize) -> Vec<String> {
 
 // Property (`relay::live_tail_by_arrival`): after its `EOSE` a subscription gets each event of a later epoch that its
 // filter holds, once, also one that is a year old and whatever its `limit`; one that history gave does not come again
-// when its epoch is acknowledged; an epoch that an import or history holds open delays nothing, and its events are not
-// sent; the words of a search count for the kinds of the text index; an event without its content and one of another
+// when its epoch is acknowledged; an epoch that an import or history holds open delays nothing, and its events, all of
+// them old, are not sent; the words of a search count for the kinds of the text index; an event without its content and one of another
 // filter are not sent; a closed subscription gets nothing. Source of truth: docs/spec/api.md#archive-relay, and the
 // order in which this test acknowledges the epochs.
 #[tokio::test(flavor = "multi_thread")]
@@ -147,6 +147,51 @@ async fn live_tail_by_arrival() {
     rebuild(&db, &ALL).await;
     client.send(&json!(["COUNT", "c", { "kinds": [7] }])).await;
     assert_eq!(client.next().await, json!(["COUNT", "c", { "count": 3 }]));
+}
+
+// Property: an event that history stores first comes to a subscription once, when its epoch is acknowledged, if it was
+// created after the subscription began; an older one does not come, nor one of an import, nor one that the stored part
+// gave while its epoch was open. The open epoch of history holds back no event of live. With a tail of live alone the
+// first event never comes; with one place for both lanes it is passed over, as live goes on first. Source of truth:
+// docs/spec/api.md#archive-relay ("The live tail"), and the order in which this test acknowledges the epochs.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_events_of_history() {
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge(&db, &[base]).await;
+    acknowledge_of(&db, "bulk", &[base + 1]).await;
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    client.ask("REQ", &[json!({ "limit": 0 })]).await;
+    assert_eq!(client.next().await, json!(["EOSE", "s"]));
+    // created while the test runs, or an hour before the subscription
+    let now = base / 1_000;
+    let new = |n: u8| event(n, 1, now + 3_600 + u64::from(n), "full");
+    let old = event(9, 1, now - 3_600, "full");
+
+    write_of(&db, "bulk", base + 10, &[new(1), old.clone()]).await;
+    write_of(&db, "import:7", base + 11, &[new(2)]).await;
+    write(&db, base + 20, &[new(3)]).await;
+    acknowledge(&db, &[base + 20]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [new(3).id]);
+    acknowledge_of(&db, "import:7", &[base + 11]).await;
+    acknowledge_of(&db, "bulk", &[base + 10]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [new(1).id]);
+
+    write_of(&db, "bulk", base + 30, &[new(4)]).await;
+    rebuild(&db, &ALL).await;
+    client.ask("REQ", &[json!({ "limit": 1 })]).await;
+    let (got, _) = client.events("s").await;
+    assert_eq!(got, [new(4).id]);
+    // live is long past the end of the stored part, and history is not
+    let later = epoch(3_600_000);
+    write(&db, later, &[new(6)]).await;
+    acknowledge(&db, &[later]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [new(6).id]);
+    acknowledge_of(&db, "bulk", &[base + 30]).await;
+    write_of(&db, "bulk", base + 40, &[new(5)]).await;
+    acknowledge_of(&db, "bulk", &[base + 40]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [new(5).id]);
 }
 
 // Property (`relay::slow_consumer`): the subscriptions of a client that stops reading end with the reason once more than
