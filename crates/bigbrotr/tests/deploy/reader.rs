@@ -84,7 +84,9 @@ fn reads_at_once(release: &Release) {
         // 1 up to the first rebuild of the index of the day.
         (&["event", &id], &[1, 4]),
         (&["query", "{\"kinds\":[1]}"], &[0, 1]),
+        (&["kinds"], &[0]),
         (&["meta"], &[0]),
+        (&["stats"], &[0]),
         (&["sql", "SELECT count() FROM bb.event"], &[0]),
         (&["schema", "json"], &[0]),
         (&["completions", "bash"], &[0]),

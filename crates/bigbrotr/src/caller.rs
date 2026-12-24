@@ -24,11 +24,12 @@ pub(crate) const ROLE_HASHES: &str = "BIGBROTR_ROLES";
 
 /// The commands that run in the service `reader`: they write nothing, need no file of the install folder but
 /// `bigbrotr.toml`, and log in as the readers of the two engines. Every other one has a container of its own.
-pub(crate) const READS: [&str; 13] = [
+pub(crate) const READS: [&str; 14] = [
     "author",
     "completions",
     "coverage",
     "event",
+    "kinds",
     "meta",
     "query",
     "relay list",
