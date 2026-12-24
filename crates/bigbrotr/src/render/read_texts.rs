@@ -2,9 +2,10 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CoverageDoc, DeletionsDoc, EventsDoc, KindsDoc,
-    OverlapDoc, ReplicationDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc,
-    StatsSummaryDoc,
+    ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CoverageDoc, DeletionComplianceDoc,
+    DeletionsDoc, EventsDoc, KindsDoc, NoHolderLeftDoc, OverlapDoc, RelayReachDoc, ReplicationDoc,
+    SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
+    StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use serde::Serialize;
@@ -122,6 +123,36 @@ fn text_renders_from_document() {
         &golden::<StatsSummaryDoc>("stats.summary"),
         page,
     );
+    same(
+        "stats arrival-spread",
+        &golden::<ArrivalSpreadDoc>("stats.arrival_spread"),
+        page,
+    );
+    same(
+        "stats spot-checks",
+        &golden::<SpotChecksDoc>("stats.spot_checks"),
+        page,
+    );
+    same(
+        "stats deletion-compliance",
+        &golden::<DeletionComplianceDoc>("stats.deletion_compliance"),
+        page,
+    );
+    same(
+        "stats no-holder-left",
+        &golden::<NoHolderLeftDoc>("stats.no_holder_left"),
+        page,
+    );
+    same(
+        "stats selective-absence",
+        &golden::<SelectiveAbsenceDoc>("stats.selective_absence"),
+        page,
+    );
+    same(
+        "stats relay-reach",
+        &golden::<RelayReachDoc>("stats.relay_reach"),
+        page,
+    );
 }
 
 fn by_relay() -> CoverageDoc {
@@ -205,6 +236,11 @@ pub(crate) fn references() -> Vec<Reference> {
     let not_stored: OverlapDoc = changed("stats.overlap", |doc| {
         (doc["items"], doc["next"]) = (json!([]), Value::Null);
         doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
+    });
+    // an installation that runs no census
+    let no_census: RelayReachDoc = changed("stats.relay_reach", |doc| {
+        (doc["items"], doc["next"]) = (Value::Null, Value::Null);
+        doc["missing"] = json!({ "items": "not_measured" });
     });
     vec![
         Reference::new(
@@ -311,6 +347,42 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats summary --name events_total,events_month,one_relay_share",
             "stats.summary",
         ),
+        of::<ArrivalSpreadDoc>(
+            "stats/arrival-spread",
+            "stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1",
+            "stats.arrival_spread",
+        ),
+        of::<SpotChecksDoc>(
+            "stats/spot-checks",
+            "stats spot-checks --month 2026-11",
+            "stats.spot_checks",
+        ),
+        of::<DeletionComplianceDoc>(
+            "stats/deletion-compliance",
+            "stats deletion-compliance --since 2026-10 --until 2026-11",
+            "stats.deletion_compliance",
+        ),
+        of::<NoHolderLeftDoc>(
+            "stats/no-holder-left",
+            "stats no-holder-left --since 2026-10 --until 2026-11",
+            "stats.no_holder_left",
+        ),
+        of::<SelectiveAbsenceDoc>(
+            "stats/selective-absence",
+            "stats selective-absence --month 2026-11",
+            "stats.selective_absence",
+        ),
+        of::<RelayReachDoc>(
+            "stats/relay-reach",
+            "stats relay-reach --network clearnet",
+            "stats.relay_reach",
+        ),
+        Reference::new(
+            "stats/reach-not-measured",
+            "bigbrotr stats relay-reach --network clearnet",
+            &no_census,
+            page,
+        ),
     ]
 }
 
@@ -382,6 +454,96 @@ fn a_row_has_the_cells_of_its_group() {
         );
         assert_eq!(rows(by, keys), want, "{by}");
     }
+}
+
+// Property: the two shares of a spot check stand apart, each with what it is of; one of too few answers says how many it
+// needs, on a terminal and in a pipe, and is never a 0, nor is the zero that was measured called too few. Source of
+// truth: the documents written here by hand, and docs/spec/cli.md#stats.
+#[test]
+fn a_share_of_few_answers_says_so() {
+    let text = |least: u64, announced: Value, absent: Value, style: &Style| {
+        let doc: SpotChecksDoc = changed("stats.spot_checks", |doc| {
+            doc["params"]["min_answers"] = least.into();
+            doc["items"] = json!([{ "relay": "wss://a.example", "month": "2026-11",
+                                    "announced": announced, "claimed_absent": absent }]);
+        });
+        page(&doc, style)
+    };
+    let counts = |served: u64, not_served: u64, name: &str, share: Value| {
+        let mut counts = json!({ "served": served, "not_served": not_served, "not_checkable": 3 });
+        counts[name] = share;
+        counts
+    };
+    let few = counts(10, 9, "not_served_share", Value::Null);
+    let none = counts(0, 40, "served_share", json!(0.0));
+    let shown = text(20, few.clone(), none.clone(), &TTY);
+    for line in [
+        "announced: fewer than 20 answers: 10 served, 9 not served; 3 with no answer",
+        "said to be absent: 0 of 40 served (0.0 %); 3 with no answer",
+    ] {
+        assert!(shown.contains(line), "{shown}");
+    }
+    assert_eq!(
+        text(20, few, none.clone(), &PIPE),
+        "2026-11\twss://a.example\t10\t9\t3\tfewer than 20 answers\t0\t40\t3\t0\n"
+    );
+    let nothing =
+        json!({ "served": 0, "not_served": 0, "not_checkable": 3, "not_served_share": null });
+    assert!(text(0, nothing, none, &TTY).contains("announced: no answer: 0 served, 0 not served"));
+}
+
+// Property: the other explanations of a missing event stand before the first number, on a terminal and among the lines
+// of a pipe on stderr, whole; the authors stand under their relay and kind, and those that are left out are counted; a
+// pipe names the list of each row. No word of the text says why an event is missing. Source of truth:
+// docs/spec/statistics.md#selective-absence and docs/spec/cli.md#stats.
+#[test]
+fn absence_is_no_verdict() {
+    let doc: SelectiveAbsenceDoc = changed("stats.selective_absence", |doc| {
+        doc["items"][0]["authors_standing_out"] = 1_005.into();
+    });
+    let explanations = serde_json::to_value(doc.explanations).unwrap();
+    let explanations = explanations.as_array().unwrap();
+    assert_eq!(explanations.len(), 3);
+    let shown = page(&doc, &TTY);
+    let first_number = shown.find("MONTH").unwrap();
+    let before = shown[..first_number]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for explanation in explanations {
+        assert!(before.contains(explanation.as_str().unwrap()), "{shown}");
+    }
+    assert!(shown.contains("more authors"), "{shown}");
+    let notes = stats::notes(&doc, &PIPE);
+    assert!(
+        notes[0].starts_with("Other causes of a missing event\t"),
+        "{notes:?}"
+    );
+    let pipe = page(&doc, &PIPE);
+    let lists = pipe.lines().map(|line| line.split('\t').next().unwrap());
+    let mut names: Vec<&str> = lists.collect();
+    names.dedup();
+    assert_eq!(names, ["relays", "authors"]);
+    for word in ["censor", "propagat", "availab", "evidence", "lost"] {
+        assert!(!shown.to_lowercase().contains(word), "{word}: {shown}");
+    }
+}
+
+// Property (`render::v010_words`): with no census the reach of the relays has no share and no 0: the text says that this
+// installation does not measure it. Source of truth: docs/spec/web.md#states.
+#[test]
+fn reach_with_no_census() {
+    let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
+        (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_measured" }));
+    });
+    let shown = page(&doc, &TTY);
+    assert!(
+        shown.contains("items: not measured by this installation"),
+        "{shown}"
+    );
+    let rows = shown.split("cite\n").next().unwrap();
+    assert!(!rows.contains('%'), "{shown}");
+    assert_eq!(page(&doc, &PIPE), "");
 }
 
 /// The columns that a line may take: the citation keeps a longer word whole, and so does the cursor.

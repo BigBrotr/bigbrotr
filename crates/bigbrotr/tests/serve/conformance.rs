@@ -22,16 +22,7 @@ struct Pair {
 
 /// The documents whose command or route is not in this build. One that has both is compared: `cli_equals_http` is red
 /// until its name leaves this list.
-const LATER: [&str; 8] = [
-    "rank",
-    "stats.arrival_spread",
-    "stats.deletion_compliance",
-    "stats.no_holder_left",
-    "stats.relay_reach",
-    "stats.selective_absence",
-    "stats.spot_checks",
-    "stats.zaps",
-];
+const LATER: [&str; 2] = ["rank", "stats.zaps"];
 
 const HOST: &str = "relay.example.com";
 
@@ -146,6 +137,18 @@ async fn world(db: &TempDb) -> [String; 2] {
             seconds(now - 9 * DAY),
             seconds(now)
         ),
+        format!("arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
+        format!(
+            "id_checks VALUES (1, 202611, 'announced', {day}, 18, 2, 1), \
+             (1, 202611, 'deleted_target', {day}, 1, 1, 0)"
+        ),
+        format!("deletion_compliance VALUES (202611, 1, 1, 5, 1, 1, 2, {day})"),
+        format!("no_holder_left VALUES (202611, 1, 9, 3, 1, 2, {day})"),
+        format!("selective_absence VALUES (202611, 1, 1, 1000, 20, 0, 900, {day})"),
+        format!(
+            "selective_absence_author VALUES (202611, 1, unhex('{author}'), 1, 20, 5, 17, 0, 20, {day})"
+        ),
+        format!("relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
     ] {
         record::ch(db, &format!("INSERT INTO {row}")).await;
     }
@@ -299,11 +302,23 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "/format",
             "bigbrotr.stats.relay/1".into(),
         ),
-        stats("stats.arrival_spread", "arrival-spread"),
+        of(
+            "stats.arrival_spread",
+            "stats arrival-spread --month 2026-11 --kinds 1",
+            "/v1/stats/arrival-spread?month=2026-11&kinds=1".to_owned(),
+            "/items/0/p50_ms/to_ms",
+            16.into(),
+        ),
         stats("stats.author_volume", "author-volume"),
         stats("stats.authors", "authors"),
         stats("stats.delay", "delay"),
-        stats("stats.deletion_compliance", "deletion-compliance"),
+        of(
+            "stats.deletion_compliance",
+            &format!("stats deletion-compliance --relay wss://{HOST}"),
+            format!("/v1/stats/deletion-compliance?relay=wss://{HOST}"),
+            "/items/0/still_served",
+            1.into(),
+        ),
         stats("stats.deletions", "deletions"),
         of(
             "stats.events",
@@ -312,12 +327,42 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "/params/by",
             "all".into(),
         ),
-        stats("stats.no_holder_left", "no-holder-left"),
+        of(
+            "stats.no_holder_left",
+            "stats no-holder-left",
+            "/v1/stats/no-holder-left".to_owned(),
+            "/items/0/none_left",
+            2.into(),
+        ),
         stats("stats.overlap", "overlap"),
-        stats("stats.relay_reach", "relay-reach"),
+        of(
+            "stats.relay_reach",
+            &format!(
+                "stats relay-reach --days 2 --min-checks 1 --network clearnet --relay wss://{HOST}"
+            ),
+            format!(
+                "/v1/stats/relay-reach?days=2&min_checks=1&network=clearnet&relay=wss://{HOST}"
+            ),
+            "/items/0/reachable_s",
+            86_000.into(),
+        ),
         stats("stats.replication", "replication"),
-        stats("stats.selective_absence", "selective-absence"),
-        stats("stats.spot_checks", "spot-checks"),
+        // an author with 85 % missing stands out only under a lower share than that of the start
+        of(
+            "stats.selective_absence",
+            "stats selective-absence --author-share 0.8",
+            "/v1/stats/selective-absence?author_share=0.8".to_owned(),
+            "/authors/0/expected",
+            20.into(),
+        ),
+        // one answer too few
+        of(
+            "stats.spot_checks",
+            "stats spot-checks --min-answers 21 --sort relay",
+            "/v1/stats/spot-checks?min_answers=21&sort=relay".to_owned(),
+            "/items/0/announced/not_served_share",
+            Value::Null,
+        ),
         of(
             "stats.summary",
             "stats summary --name events_month",

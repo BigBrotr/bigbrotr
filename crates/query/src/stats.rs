@@ -42,7 +42,7 @@ pub use no_holder_left::{NoHolderLeftAsk, no_holder_left};
 pub use overlap::{OverlapAsk, overlap};
 pub use relay::{RelayAsk, relay};
 pub(crate) use relay_reach::reach;
-pub use relay_reach::{RelayReachAsk, relay_reach};
+pub use relay_reach::{MAX_REACH_DAYS, RelayReachAsk, relay_reach};
 pub use replication::{ReplicationAsk, replication};
 pub use selective_absence::{SelectiveAbsenceAsk, selective_absence};
 pub use spot_checks::{SpotCheckSort, SpotChecksAsk, spot_checks};

@@ -10,8 +10,10 @@ use bigbrotr_core::nip19::{Bad, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::stats::{
-    self, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk, OverlapAsk,
-    Paging, RelayAsk, ReplicationAsk, Sort, SummaryAsk, When,
+    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionComplianceAsk,
+    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, RelayAsk,
+    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotCheckSort, SpotChecksAsk,
+    SummaryAsk, When,
 };
 use bigbrotr_query::{Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Query, ReadError};
 use bigbrotr_serve::settings::{Access, Surface};
@@ -22,11 +24,11 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use schemars::JsonSchema;
 
 use crate::cli::read::{
-    self as args, Asked, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, StatsArgs, StatsCmd,
+    self as args, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, StatsArgs, StatsCmd,
 };
 use crate::cli::{self, Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
-use crate::date::now_ms;
+use crate::date::{Date, now_ms};
 use crate::login::User;
 use crate::render;
 
@@ -347,6 +349,42 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
             })
             .await
         }
+        Ask::ArrivalSpread(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::arrival_spread(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::SpotChecks(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::spot_checks(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::DeletionCompliance(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::deletion_compliance(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::NoHolderLeft(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::no_holder_left(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::SelectiveAbsence(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::selective_absence(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::RelayReach(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::relay_reach(&core, ask, after, budget).await
+            })
+            .await
+        }
         Ask::Relay(ask) => {
             let doc = stats::relay(&core, ask, budget).await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
@@ -382,6 +420,12 @@ enum Ask<'a> {
     Deletions(DeletionsAsk, &'a Page),
     Overlap(OverlapAsk, &'a Page),
     Summary(SummaryAsk, &'a Page),
+    ArrivalSpread(ArrivalSpreadAsk, &'a Page),
+    SpotChecks(SpotChecksAsk, &'a Page),
+    DeletionCompliance(DeletionComplianceAsk, &'a Page),
+    NoHolderLeft(NoHolderLeftAsk, &'a Page),
+    SelectiveAbsence(SelectiveAbsenceAsk, &'a Page),
+    RelayReach(RelayReachAsk, &'a Page),
     Relay(RelayAsk),
 }
 
@@ -426,11 +470,11 @@ fn under(out: &Out, doc: &impl render::stats::Answer, said: &mut Vec<String>) {
 
 /// The question of `cmd`, or the refusal of what no retry can change.
 fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
-    let (question, asked) = cmd.asked();
+    let (question, range, as_of) = cmd.asked();
     let command = format!("stats {}", question.word());
-    range_in_order(&asked.range)?;
-    kept_per_insert_day(question, asked, &command)?;
-    let (since, until) = ends(&asked.range);
+    range.map(range_in_order).transpose()?;
+    kept_per_insert_day(question, as_of, &command)?;
+    let (since, until) = range.map(ends).unwrap_or_default();
     let when = |end: Option<DayOrMonth>, field: &str| {
         end.map(|end| When::of(end).map_err(|e| out_of_range(e, end.first(), field)))
             .transpose()
@@ -439,8 +483,7 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
         since: when(since, "since")?,
         until: when(until, "until")?,
     };
-    let as_of = asked
-        .as_of
+    let as_of = as_of
         .map(|day| stats::day_number(day).map_err(|e| out_of_range(e, day, "as_of")))
         .transpose()?;
     let url = |url: &Option<String>| url.as_deref().map(relay_url).transpose();
@@ -554,6 +597,89 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 page,
             )
         }
+        StatsCmd::ArrivalSpread { kinds, page, .. } => {
+            let kinds = kinds.kinds.clone();
+            let ask = ArrivalSpreadAsk {
+                range,
+                kinds,
+                as_of,
+            };
+            Ask::ArrivalSpread(ask, page)
+        }
+        StatsCmd::SpotChecks {
+            relay,
+            min_answers,
+            sort,
+            page,
+            ..
+        } => {
+            let start = SpotChecksAsk::default();
+            let ask = SpotChecksAsk {
+                range,
+                relay: url(&relay.relay)?,
+                min_answers: min_answers.unwrap_or(start.min_answers),
+                sort: sort.map_or(start.sort, Into::into),
+                as_of,
+            };
+            Ask::SpotChecks(ask, page)
+        }
+        StatsCmd::DeletionCompliance {
+            relay, kinds, page, ..
+        } => {
+            let ask = DeletionComplianceAsk {
+                range,
+                relay: url(&relay.relay)?,
+                kinds: kinds.kinds.clone(),
+                as_of,
+            };
+            Ask::DeletionCompliance(ask, page)
+        }
+        StatsCmd::NoHolderLeft { kinds, page, .. } => {
+            let kinds = kinds.kinds.clone();
+            let ask = NoHolderLeftAsk {
+                range,
+                kinds,
+                as_of,
+            };
+            Ask::NoHolderLeft(ask, page)
+        }
+        StatsCmd::SelectiveAbsence {
+            relay,
+            kinds,
+            author_share,
+            relay_share,
+            page,
+            ..
+        } => {
+            let start = SelectiveAbsenceAsk::default();
+            let ask = SelectiveAbsenceAsk {
+                range,
+                relay: url(&relay.relay)?,
+                kinds: kinds.kinds.clone(),
+                author_share: author_share.unwrap_or(start.author_share),
+                relay_share: relay_share.unwrap_or(start.relay_share),
+                as_of,
+            };
+            Ask::SelectiveAbsence(ask, page)
+        }
+        StatsCmd::RelayReach {
+            relay,
+            days,
+            min_checks,
+            network,
+            page,
+            ..
+        } => {
+            let start = RelayReachAsk::default();
+            let ask = RelayReachAsk {
+                days: days.map_or(start.days, Into::into),
+                min_checks: min_checks.unwrap_or(start.min_checks),
+                network: network.map(crate::relay::network),
+                relay: url(&relay.relay)?,
+                as_of,
+            };
+            Ask::RelayReach(ask, page)
+        }
         StatsCmd::Relay { url, .. } => {
             let url = relay_url(url)?;
             Ask::Relay(RelayAsk { url, range, as_of })
@@ -573,6 +699,16 @@ fn grouped(kinds: &args::Kinds, groups: &args::KindGroups) -> (GroupsAsk, Sort) 
         Some(args::Sort::Events) => Sort::Events,
     };
     (ask, sort)
+}
+
+impl From<args::SpotCheckSort> for SpotCheckSort {
+    fn from(sort: args::SpotCheckSort) -> SpotCheckSort {
+        match sort {
+            args::SpotCheckSort::NotServedShare => SpotCheckSort::NotServedShare,
+            args::SpotCheckSort::ServedShare => SpotCheckSort::ServedShare,
+            args::SpotCheckSort::Relay => SpotCheckSort::Relay,
+        }
+    }
 }
 
 /// A day that the statistics cannot hold.
@@ -696,8 +832,12 @@ fn invalid_filter(
 }
 
 /// Refuses `--as-of` for a question that keeps only its last state (docs/spec/api.md#cut, "Where it is not").
-fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Result<(), Failure> {
-    let Some(day) = asked.as_of.filter(|_| !question.per_insert_day()) else {
+fn kept_per_insert_day(
+    question: Question,
+    as_of: Option<Date>,
+    command: &str,
+) -> Result<(), Failure> {
+    let Some(day) = as_of.filter(|_| !question.per_insert_day()) else {
         return Ok(());
     };
     let ask = format!("bigbrotr {command}");

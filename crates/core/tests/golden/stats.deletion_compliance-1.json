@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.deletion_compliance/1",
-  "meaning": "For each valid deletion request and each relay R that held a target, a published event, when the request reached R: what R did after it.",
+  "meaning": "What each relay did with the published events that a deletion request of their author names, when it held them as the request reached it.",
   "params": {},
   "items": [
     {

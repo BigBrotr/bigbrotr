@@ -7,13 +7,22 @@ use bigbrotr_core::doc::{CoverageItems, DayEvents, RelayItem, Source, YesNoUnkno
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level};
+use bigbrotr_query::stats::{
+    self, ArrivalSpreadAsk, DeletionComplianceAsk, NoHolderLeftAsk, Paging, SelectiveAbsenceAsk,
+    SpotChecksAsk,
+};
 use bigbrotr_query::{Budget, By, Collect, CoverageFilter, Query, RelayFilter, Relays};
 use bigbrotr_store::coordination::Coordination;
 use clickhouse::Row;
 use serde::Deserialize;
+use serde_json::{Value, json};
+
+use bigbrotr_jobs::stats::monthly::Run;
 
 use crate::coverage::{SINCE, Walk, config, on, sessions, walks};
-use crate::overlap::{self, monthly_rows};
+use crate::month::{TABLES, answered};
+use crate::overlap::{self, MONTH, monthly_rows};
+use crate::rebuild::{asked, days_and_months, prune_before};
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, hex32};
 
 /// 00:00 UTC of 2026-11-01, the last complete month of the insert days of the test.
@@ -384,4 +393,124 @@ async fn history_equals_coverage() {
             );
         }
     }
+}
+
+const WHOLE: Paging<'static> = Paging {
+    limit: 500,
+    after: None,
+};
+
+/// The documents of the two questions on what the relays give that keep every insert day, at the end of `as_of`.
+async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 2] {
+    let as_of = Some(u16::try_from(as_of).unwrap());
+    let spreads = ArrivalSpreadAsk {
+        as_of,
+        ..ArrivalSpreadAsk::default()
+    };
+    let checks = SpotChecksAsk {
+        as_of,
+        ..SpotChecksAsk::default()
+    };
+    let spreads = stats::arrival_spread(q, &spreads, WHOLE, ANSWER).await;
+    let checks = stats::spot_checks(q, &checks, WHOLE, ANSWER).await;
+    [
+        serde_json::to_value(spreads.unwrap()).unwrap(),
+        serde_json::to_value(checks.unwrap()).unwrap(),
+    ]
+}
+
+// Property (`stats::analytics_as_of`): the arrival spread and the spot checks at the end of an insert day are the same
+// answer again after one more insert day and a rebuild of their tables; only the newest closed day in it moves. Source
+// of truth: the answers that were saved before.
+#[tokio::test]
+async fn analytics_as_of() {
+    let (rig, _) = days_and_months().await;
+    let q = query(&rig).await;
+    let saved = [
+        kept_per_insert_day(&q, D + 1).await,
+        kept_per_insert_day(&q, D + 2).await,
+    ];
+    for doc in saved.iter().flatten() {
+        assert_eq!(doc["complete_to"], "2026-12-11");
+    }
+    // the check of the second day is not in the answer of the first one, and the spread is of the third day
+    let [[first, _], [spread, checks]] = &saved;
+    assert_eq!(first["items"], json!([]));
+    assert_ne!(spread["items"], json!([]));
+    assert_ne!(checks["items"], json!([]));
+
+    rig.ch(&format!(
+        "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
+         SELECT 1, 1, SHA256(toString(number)), {T}, 1, 'announced', 'not_served', {}, {} FROM numbers(30)",
+        T + 3 * DAY,
+        D + 3
+    ))
+    .await;
+    rig.run(D + 3).await;
+    for table in ["arrival_spread", "id_checks"] {
+        asked(&rig, table, &[], D + 3).await;
+    }
+    for (day, saved) in [(D + 1, &saved[0]), (D + 2, &saved[1])] {
+        for (mut again, saved) in kept_per_insert_day(&q, day).await.into_iter().zip(saved) {
+            assert_eq!(again["complete_to"], "2026-12-12");
+            again["complete_to"] = saved["complete_to"].clone();
+            assert_eq!(again.to_string(), saved.to_string());
+        }
+    }
+    let [_, now] = kept_per_insert_day(&q, D + 3).await;
+    assert_ne!(now["items"], saved[1][1]["items"]);
+}
+
+// Property (`stats::analytics_kept_month`): when the source of a month was removed and the job of the month ran again,
+// the three questions of the month step answer it as before, and `kept` names it with the insert day of its numbers;
+// before, `kept` is empty, and so it is in an answer over other months. Source of truth: the answers before the prune;
+// docs/spec/statistics.md#month-kept.
+#[tokio::test]
+async fn analytics_kept_month() {
+    let rig = answered().await;
+    let q = query(&rig).await;
+    let documents = async || {
+        let told = DeletionComplianceAsk::default();
+        let told = stats::deletion_compliance(&q, &told, WHOLE, ANSWER).await;
+        let holders = NoHolderLeftAsk::default();
+        let holders = stats::no_holder_left(&q, &holders, WHOLE, ANSWER).await;
+        let absence = SelectiveAbsenceAsk::default();
+        let absence = stats::selective_absence(&q, &absence, WHOLE, ANSWER).await;
+        [
+            serde_json::to_value(told.unwrap()).unwrap(),
+            serde_json::to_value(holders.unwrap()).unwrap(),
+            serde_json::to_value(absence.unwrap()).unwrap(),
+        ]
+    };
+    let before = documents().await;
+    for doc in &before {
+        assert_ne!(doc["items"], json!([]));
+        assert_eq!(doc["kept"], json!([]));
+    }
+    prune_before(&rig, "2026-12").await;
+    for table in &TABLES[..3] {
+        let ran = overlap::run(&rig, table, MONTH, ONE).await.unwrap();
+        assert!(matches!(ran, Run::Kept { .. }), "{table}");
+    }
+    for (after, before) in documents().await.into_iter().zip(before) {
+        assert_eq!(after["items"], before["items"]);
+        assert_eq!(after.get("authors"), before.get("authors"));
+        let run = &before["items"][0]["as_of"];
+        let note = format!(
+            "computed on {}, before the removal of its source",
+            run.as_str().unwrap()
+        );
+        assert_eq!(
+            after["kept"],
+            json!([{"month": "2026-11", "as_of": run, "note": note}])
+        );
+    }
+    let none = NoHolderLeftAsk {
+        range: stats::Range::month(202_610),
+        ..NoHolderLeftAsk::default()
+    };
+    let none = stats::no_holder_left(&q, &none, WHOLE, ANSWER)
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(none).unwrap()["kept"], json!([]));
 }

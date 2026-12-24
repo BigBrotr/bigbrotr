@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.selective_absence/1",
-  "meaning": "\"Author-selective absence\": standing events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out.",
+  "meaning": "\"Author-selective absence\": standing events that a relay was expected to hold and does not, by relay and kind, and the authors whose events are missing on a relay that keeps those of others.",
   "params": {
     "author_share": 0.9,
     "relay_share": 0.1
@@ -20,8 +20,8 @@
     }
   ],
   "explanations": [
-    "the author's client may not have sent the events to R",
-    "R may admit writes per author (payment, allow lists, proof of work, NIP-70 protected events, size, rate or clock limits)",
+    "the author's client may not have sent the events to the relay",
+    "the relay may admit writes per author (payment, allow lists, proof of work, NIP-70 protected events, size, rate or clock limits)",
     "a removal can have a cause that no event records"
   ],
   "items": [

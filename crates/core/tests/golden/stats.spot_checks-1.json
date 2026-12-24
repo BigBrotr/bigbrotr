@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.spot_checks/1",
-  "meaning": "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id.",
+  "meaning": "\"Answers to id checks\": what a relay did when this installation asked it for one event by its id.",
   "params": {
     "min_answers": 20
   },

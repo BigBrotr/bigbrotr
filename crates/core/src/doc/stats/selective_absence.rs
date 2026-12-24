@@ -339,10 +339,10 @@ impl TryFrom<StatedLimitFields> for StatedLimit {
 /// One of the other explanations of an expected event missing on a relay. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Explanation {
-    #[serde(rename = "the author's client may not have sent the events to R")]
+    #[serde(rename = "the author's client may not have sent the events to the relay")]
     NotSent,
     #[serde(
-        rename = "R may admit writes per author (payment, allow lists, proof of work, NIP-70 protected events, size, rate or clock limits)"
+        rename = "the relay may admit writes per author (payment, allow lists, proof of work, NIP-70 protected events, size, rate or clock limits)"
     )]
     AdmitsPerAuthor,
     #[serde(rename = "a removal can have a cause that no event records")]

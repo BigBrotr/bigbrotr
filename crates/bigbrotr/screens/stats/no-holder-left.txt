@@ -1,0 +1,19 @@
+$ bigbrotr stats no-holder-left --since 2026-10 --until 2026-11
+"No audited holder still has it": published events whose copy is gone from every
+relay seen holding them, each holder audited after its first sighting there.
+
+MONTH    KIND  EVENTS      NO HOLDER LEFT  CAUSE STATED  NOT AUDITED
+2026-09     —           —               —             —            —
+2026-10     1   8,810,204             388        19,802    5,904,113
+2026-11     1   9,104,331             412        20,410    6,120,044
+2026-11     7  15,220,456           1,033         2,210    9,800,120
+
+missing    2026-09: not recorded
+kept       2026-10: computed on 2026-11-30, before the removal of its source
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.8.0 · no-holder-left 2026-09..2026-11 ·
+as of insert days 2026-11-30 to 2026-12-09 · map 14 · imports 1 ·
+config e67d23e7820c · schema 8 · params none ·
+bigbrotr stats no-holder-left --since 2026-09 --until 2026-11

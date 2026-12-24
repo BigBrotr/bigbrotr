@@ -1,0 +1,18 @@
+$ bigbrotr stats spot-checks --month 2026-11
+"Answers to id checks": what a relay did when a spot check asked it for an id by
+id.
+
+MONTH    RELAY
+2026-11  wss://relay.example.com
+  announced: 48 of 1,200 not served (4.0 %); 12 with no answer
+  said to be absent: 3 of 300 served (1.0 %); 40 with no answer
+2026-11  wss://relay.example.net
+  announced: fewer than 20 answers: 12 served, 3 not served; 0 with no answer
+  said to be absent: 0 of 40 served (0.0 %); 2 with no answer
+
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.8.0 · spot-checks 2026-11 · as of insert day 2026-12-09 · map 14 ·
+imports 1 · config e67d23e7820c · schema 8 · min_answers 20 ·
+bigbrotr stats spot-checks --month 2026-11 --as-of 2026-12-09

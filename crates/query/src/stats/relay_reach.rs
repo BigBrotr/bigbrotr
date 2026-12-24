@@ -31,7 +31,7 @@ pub(super) const TABLES: Tables = Tables {
 const VIEW: &str = "bb.relay_reach";
 
 /// The longest window, a year.
-const MAX_DAYS: u64 = 366;
+pub const MAX_REACH_DAYS: u16 = 366;
 
 #[derive(Clone, Debug)]
 pub struct RelayReachAsk {
@@ -110,7 +110,7 @@ pub async fn relay_reach(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<RelayReachDoc, ReadError> {
-    if !(1..=MAX_DAYS).contains(&ask.days) {
+    if !(1..=MAX_REACH_DAYS.into()).contains(&ask.days) {
         return Err(bad("days", "not a number of days from 1 to 366"));
     }
     let mut filter = Filter::default();

@@ -1,0 +1,19 @@
+$ bigbrotr stats deletion-compliance --since 2026-10 --until 2026-11
+For each valid deletion request and each relay R that held a target, a published
+event, when the request reached R: what R did after it.
+
+MONTH    KIND  TOLD   STILL SERVED  STILL ANNOUNCED  REMOVED  UNKNOWN
+2026-11     1  4,120            12              301    3,650      157
+  wss://relay.example.com
+2026-11  1059     88             0                0        0       88
+  wss://relay.example.com
+2026-11     1    980             —              640      102      238
+  wss://relay.example.net
+
+missing    still served, where it has a dash: not measured by this installation
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.8.0 · deletion-compliance 2026-11 · as of insert day 2026-12-09 ·
+map 14 · imports 1 · config e67d23e7820c · schema 8 · params none ·
+bigbrotr stats deletion-compliance --month 2026-11

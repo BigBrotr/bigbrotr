@@ -353,7 +353,7 @@ pub(crate) enum RelaysBy {
     Country,
 }
 
-/// The orders of v0.3; `unexplained_share` is v0.5, `reachable_share` v0.10.
+/// The orders of the relay list; `unexplained_share` is v0.5.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub(crate) enum Sort {
@@ -362,8 +362,8 @@ pub(crate) enum Sort {
     Events30d,
     Url,
     OpenP50Ms,
-    ReachableShare,
     LastCheckMs,
+    ReachableShare,
     // No build prints this order yet.
     #[value(hide = true)]
     UnexplainedShare,

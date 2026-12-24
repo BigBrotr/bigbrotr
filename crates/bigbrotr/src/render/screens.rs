@@ -570,7 +570,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "the citation has the oldest day of the rows, and the row the relays that cover the month",
         "/overlap/*/as_of /overlap/*/form /seen_on_no_other/*/as_of /seen_on_no_other/*/weighted_share",
     ),
-    ("bigbrotr.stats.relay/1", "of v0.10", "/reach"),
+    (
+        "bigbrotr.stats.relay/1",
+        "the text is of this relay, and a pipe has what the share and the medians rest on",
+        "/reach/relay /reach/network /reach/reachable_s /reach/unreachable_s /reach/open_values /reach/read_values",
+    ),
     (
         "bigbrotr.stats.replication/1",
         "the citation has the oldest day of the rows",

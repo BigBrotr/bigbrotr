@@ -4,8 +4,12 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
+#[path = "stats/analytics.rs"]
+mod stats_analytics;
 #[path = "stats/index.rs"]
 mod stats_index;
+#[path = "stats/reach.rs"]
+mod stats_reach;
 #[path = "stats/summary.rs"]
 mod stats_summary;
 
@@ -18,8 +22,9 @@ use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{
-    self, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk, OverlapAsk,
-    Paging, Range, RelayAsk, ReplicationAsk, Sort, SummaryAsk, When,
+    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionComplianceAsk,
+    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
+    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotChecksAsk, SummaryAsk, When,
 };
 use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
 use bigbrotr_store::migrations::Target;
@@ -46,8 +51,9 @@ const OLD_B: &str = "wss://old.example.com";
 const OUTSIDE: &str = "wss://outside.example.com";
 const DORMANT: &str = "wss://dormant.example.com";
 
-/// The tables that the job of an insert day fills, and those of the job of a month.
-const DAILY: [&str; 11] = [
+/// The tables that the job of an insert day fills, `relay_reach` by the days of the census, and those of the job of a
+/// month.
+const DAILY: [&str; 14] = [
     "kind_day",
     "seen_day",
     "relay_day",
@@ -59,13 +65,20 @@ const DAILY: [&str; 11] = [
     "current",
     "relay_span",
     "delay_first",
+    "arrival_spread",
+    "id_checks",
+    "relay_reach",
 ];
-const MONTHLY: [&str; 5] = [
+const MONTHLY: [&str; 9] = [
     "overlap",
     "replication_month",
     "seen_only_here",
     "author_dist",
     "author_volume_month",
+    "deletion_compliance",
+    "no_holder_left",
+    "selective_absence",
+    "selective_absence_author",
 ];
 
 async fn insert(db: &TempDb, table: &str, columns: &str, rows: &[&str]) {
@@ -271,6 +284,8 @@ async fn world() -> TempDb {
     monthly_rows(&db).await;
     delay_rows(&db).await;
     volume_rows(&db).await;
+    stats_analytics::fill(&db).await;
+    stats_reach::fill(&db).await;
     close(&db, &DAILY, D).await;
     close(&db, &MONTHLY, D).await;
     db
@@ -541,10 +556,10 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         let family = |word: &str| -> Family { serde_json::from_value(json!(word)).unwrap() };
         words.split(',').map(family).collect()
     });
-    let sort = match flags.remove("--sort") {
-        None => Sort::Start,
+    let order = flags.remove("--sort");
+    let sort = match order {
         Some("events") => Sort::Events,
-        Some(other) => panic!("{other}"),
+        _ => Sort::Start,
     };
     let groups = GroupsAsk {
         by,
@@ -571,7 +586,15 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
     if let Some(least) = flags.remove("--group-min-shared") {
         overlap.group_min_shared = least.parse().unwrap();
     }
+    let mut number = |flag| flags.remove(flag).map(|text| text.parse::<f64>().unwrap());
+    let [min_answers, author_share, relay_share] =
+        ["--min-answers", "--author-share", "--relay-share"].map(&mut number);
+    let [days, min_checks] = ["--days", "--min-checks"].map(&mut number);
+    let network = flags
+        .remove("--network")
+        .map(|word| serde_json::from_value(json!(word)).unwrap());
     assert!(flags.is_empty(), "{command}: {flags:?}");
+    let whole = |number: f64| number as u64;
     let answer = match question.as_str() {
         "events" => {
             let ask = EventsAsk {
@@ -621,6 +644,66 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             let ask = DeletionsAsk { range, as_of };
             serde_json::to_value(stats::deletions(q, &ask, page, ANSWER).await?)
         }
+        "arrival-spread" => {
+            let ask = ArrivalSpreadAsk {
+                range,
+                kinds,
+                as_of,
+            };
+            serde_json::to_value(stats::arrival_spread(q, &ask, page, ANSWER).await?)
+        }
+        "spot-checks" => {
+            let start = SpotChecksAsk::default();
+            let sort = order.map(|word| serde_json::from_value(json!(word)).unwrap());
+            let ask = SpotChecksAsk {
+                range,
+                relay: overlap.relay,
+                min_answers: min_answers.map_or(start.min_answers, whole),
+                sort: sort.unwrap_or_default(),
+                as_of,
+            };
+            serde_json::to_value(stats::spot_checks(q, &ask, page, ANSWER).await?)
+        }
+        "deletion-compliance" => {
+            let ask = DeletionComplianceAsk {
+                range,
+                relay: overlap.relay,
+                kinds,
+                as_of,
+            };
+            serde_json::to_value(stats::deletion_compliance(q, &ask, page, ANSWER).await?)
+        }
+        "no-holder-left" => {
+            let ask = NoHolderLeftAsk {
+                range,
+                kinds,
+                as_of,
+            };
+            serde_json::to_value(stats::no_holder_left(q, &ask, page, ANSWER).await?)
+        }
+        "selective-absence" => {
+            let start = SelectiveAbsenceAsk::default();
+            let ask = SelectiveAbsenceAsk {
+                range,
+                relay: overlap.relay,
+                kinds,
+                author_share: author_share.unwrap_or(start.author_share),
+                relay_share: relay_share.unwrap_or(start.relay_share),
+                as_of,
+            };
+            serde_json::to_value(stats::selective_absence(q, &ask, page, ANSWER).await?)
+        }
+        "relay-reach" => {
+            let start = RelayReachAsk::default();
+            let ask = RelayReachAsk {
+                days: days.map_or(start.days, whole),
+                min_checks: min_checks.map_or(start.min_checks, whole),
+                network,
+                relay: overlap.relay,
+                as_of,
+            };
+            serde_json::to_value(stats::relay_reach(q, &ask, page, ANSWER).await?)
+        }
         "overlap" => {
             overlap.as_of = as_of;
             serde_json::to_value(stats::overlap(q, &overlap, page, ANSWER).await?)
@@ -648,7 +731,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 25] = [
+const COMMANDS: [&str; 39] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -674,7 +757,37 @@ const COMMANDS: [&str; 25] = [
     "relay wss://b.example.com --since 2026-10 --until 2026-11",
     "relay wss://old.example.com",
     "relay wss://dormant.example.com",
+    "arrival-spread",
+    "arrival-spread --month 2026-11 --kinds 1",
+    "spot-checks",
+    "spot-checks --month 2026-11 --relay wss://old.example.com --min-answers 21 --sort served_share",
+    "spot-checks --sort relay",
+    "deletion-compliance",
+    "deletion-compliance --month 2026-11 --relay wss://a.example.com --kinds 1",
+    "no-holder-left",
+    "no-holder-left --month 2026-11 --kinds 1",
+    "selective-absence",
+    "selective-absence --month 2026-11 --relay wss://b.example.com --kinds 1 --author-share 0.8 --relay-share 0.2",
+    "relay-reach",
+    "relay-reach --days 2 --min-checks 3 --relay wss://old.example.com",
+    "relay-reach --network clearnet",
 ];
+
+/// The first command of `COMMANDS` of the questions on what the relays give and keep.
+const FIRST_ANALYTICS: usize = 25;
+
+/// Whether the tables of the question of `command` keep every insert day.
+fn is_kept(command: &str) -> bool {
+    let last_state = [
+        "author",
+        "overlap",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
+        "relay-reach",
+    ];
+    !last_state.iter().any(|q| command.starts_with(q)) && !command.contains("--count-by")
+}
 
 // Property: the command at the end of `cite` gives the same document again, whatever the filter, also after one more
 // insert day for the questions kept per insert day, whose line carries `--as-of`, and for those of the monthly job
@@ -683,18 +796,33 @@ const COMMANDS: [&str; 25] = [
 // grammar of docs/spec/cli.md#stats read the command, not this crate; docs/spec/api.md#cut.
 #[tokio::test]
 async fn cite_repeats() {
+    cites(&COMMANDS[..FIRST_ANALYTICS]).await;
+}
+
+#[tokio::test]
+async fn cite_repeats_analytics() {
+    cites(&COMMANDS[FIRST_ANALYTICS..]).await;
+}
+
+async fn cites(commands: &[&str]) {
     let db = world().await;
     let q = query(&db).await;
     let source =
         "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr ";
     let mut answers = Vec::new();
-    for command in COMMANDS {
+    for command in commands {
         let answer = whole(&db, &q, command).await;
         let cite = answer["cite"].as_str().unwrap();
         assert!(cite.starts_with(source), "{cite}");
         let has_two_runs = command.starts_with("overlap --relay")
             || command.starts_with("overlap --since 2026-10")
-            || command == "author-volume --by family";
+            || [
+                "author-volume --by family",
+                "deletion-compliance",
+                "no-holder-left",
+                "selective-absence",
+            ]
+            .contains(command);
         let days = if has_two_runs {
             "days 2026-12-06 to 2026-12-09"
         } else {
@@ -709,9 +837,7 @@ async fn cite_repeats() {
         assert_eq!(answer.get("as_of_ms"), None);
         let again = repeat(&db, &q, cite, WHOLE).await.unwrap();
         assert_eq!(again, answer, "{command}");
-        let kept = !command.starts_with("author")
-            && !command.starts_with("overlap")
-            && !command.contains("--count-by");
+        let kept = is_kept(command);
         assert_eq!(cite.ends_with(" --as-of 2026-12-09"), kept, "{cite}");
         answers.push((command, kept, answer));
     }
@@ -720,14 +846,22 @@ async fn cite_repeats() {
     for (command, kept, answer) in answers {
         let cite = answer["cite"].as_str().unwrap();
         let mut again = repeat(&db, &q, cite, WHOLE).await.unwrap();
-        if command.starts_with("authors") {
+        if command.starts_with("authors") || command.starts_with("relay-reach") {
             assert_eq!(again["cut"]["as_of"], "2026-12-10", "{command}");
             continue;
         }
         assert_eq!(again["complete_to"], "2026-12-10", "{command}");
         again["complete_to"] = json!("2026-12-09");
         let mut first = answer.clone();
-        for part in ["targets", "marked", "since", "seen_on_no_other", "overlap"] {
+        let parts = [
+            "targets",
+            "marked",
+            "since",
+            "seen_on_no_other",
+            "overlap",
+            "reach",
+        ];
+        for part in parts {
             if kept && first.get(part).is_some() {
                 assert_eq!(again["missing"][part], "not_kept_per_insert_day");
                 assert_eq!(again[part], Value::Null);
@@ -735,7 +869,7 @@ async fn cite_repeats() {
                 first["missing"][part] = json!("not_kept_per_insert_day");
             }
         }
-        if command.starts_with("relay") {
+        if command.starts_with("relay ") {
             // its denominator is that of `seen_on_no_other`
             for doc in [&mut again, &mut first] {
                 doc.as_object_mut().unwrap().remove("cite");
@@ -789,6 +923,7 @@ async fn run_again(db: &TempDb, day: u16) {
         run(db, &format!("ALTER TABLE {table} DROP PARTITION 202610")).await;
         close(db, &[table], day).await;
     }
+    stats_analytics::run_again(db, day).await;
     let pairs = ["1, 1, 11", "2, 2, 5", "1, 2, 5", "2, 1, 5"];
     let pairs = pairs.map(|pair| format!("202610, {pair}, {day}"));
     let pairs = pairs.each_ref().map(String::as_str);
@@ -833,9 +968,7 @@ async fn walk(db: &TempDb, q: &Query, command: &str, limit: u16) -> Vec<Value> {
 // state refuses the cursor. Source of truth: the answer in one page; docs/spec/api.md#pagination.
 #[tokio::test]
 async fn pages_have_one_cut() {
-    let db = world().await;
-    let q = query(&db).await;
-    let paged = [
+    let refusals = one_cut(&[
         "events --period day --until 2030-01-31",
         "events --period month --kinds 1,5",
         "replication",
@@ -845,7 +978,29 @@ async fn pages_have_one_cut() {
         "overlap",
         "overlap --relay wss://b.example.com",
         "overlap --relay-a wss://a.example.com --relay-b wss://b.example.com",
-    ];
+    ]);
+    assert_eq!(refusals.await, 5);
+}
+
+#[tokio::test]
+async fn pages_have_one_cut_analytics() {
+    let refusals = one_cut(&[
+        "arrival-spread",
+        "spot-checks",
+        "spot-checks --sort served_share",
+        "spot-checks --sort relay",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence --author-share 0.8 --relay-share 0.2",
+        "relay-reach",
+    ]);
+    assert_eq!(refusals.await, 4);
+}
+
+/// Walks each of `paged`, and gives the number of those whose cursor is refused at the end.
+async fn one_cut(paged: &[&str]) -> usize {
+    let db = world().await;
+    let q = query(&db).await;
     let mut first_pages = Vec::new();
     for command in paged {
         let all = whole(&db, &q, command).await;
@@ -860,8 +1015,10 @@ async fn pages_have_one_cut() {
                 pages.iter().flat_map(list).collect()
             };
             assert_eq!(&of_pages("items"), items, "{command} by {limit}");
-            if all.get("not_stored").is_some() {
-                assert_eq!(json!(of_pages("not_stored")), all["not_stored"]);
+            for list in ["not_stored", "authors"] {
+                if all.get(list).is_some() {
+                    assert_eq!(json!(of_pages(list)), all[list], "{command} by {limit}");
+                }
             }
             for page in &pages {
                 assert_eq!((&page["cut"], &page["cite"]), (&all["cut"], &all["cite"]));
@@ -875,7 +1032,7 @@ async fn pages_have_one_cut() {
     for (command, all, first) in &first_pages {
         let next = first["next"].as_str().unwrap();
         let second = ask(&db, &q, command, page(500, Some(next))).await;
-        if !command.starts_with("authors") {
+        if !command.starts_with("authors") && **command != "relay-reach" {
             let second = second.unwrap();
             assert_eq!(
                 (&second["cut"], &second["cite"]),
@@ -895,12 +1052,12 @@ async fn pages_have_one_cut() {
     for (command, _, first) in &first_pages {
         let next = first["next"].as_str().unwrap();
         let second = ask(&db, &q, command, page(500, Some(next))).await;
-        if command.starts_with("overlap") || command.contains("--count-by") {
+        if !is_kept(command) {
             assert_eq!(refused(second).0, "cursor-filter-mismatch", "{command}");
             refusals += 1;
         }
     }
-    assert_eq!(refusals, 4);
+    refusals
 }
 
 // Property: a number of the monthly job is cited at the insert day of the run that counted its month, whatever month was
@@ -1949,6 +2106,9 @@ async fn kept_month_note() {
         "replication --count-by content_groups",
         "overlap",
         "relay wss://b.example.com",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
     ];
     for command in commands {
         assert_eq!(whole(&db, &q, command).await["kept"], json!([]));
@@ -2087,6 +2247,22 @@ async fn as_of_not_kept() {
             "replication --count-by content_groups --as-of 2026-12-08",
             "/docs/methods#replication-month",
         ),
+        (
+            "deletion-compliance --as-of 2026-12-08",
+            "/docs/methods#deletion-compliance",
+        ),
+        (
+            "no-holder-left --as-of 2026-12-09",
+            "/docs/methods#no-holder-left",
+        ),
+        (
+            "selective-absence --as-of 2026-12-08",
+            "/docs/methods#selective-absence",
+        ),
+        (
+            "relay-reach --as-of 2026-12-08",
+            "/docs/methods#relay-reach",
+        ),
     ] {
         let answer = ask(&db, &q, command, WHOLE).await;
         assert_eq!(answer.as_ref().unwrap_err().exit_code(), 2);
@@ -2102,6 +2278,8 @@ async fn as_of_not_kept() {
         "replication",
         "deletions",
         "relay wss://b.example.com",
+        "arrival-spread",
+        "spot-checks",
     ];
     let refuses = async |day: &str, from: &str| {
         for command in per_day {
@@ -2545,7 +2723,7 @@ async fn before_the_first_day() {
     let relay = whole(&db, &q, "relay wss://b.example.com").await;
     assert_eq!(
         relay["missing"],
-        json!({"since": not, "seen_on_no_other": not, "overlap": not})
+        json!({"since": not, "seen_on_no_other": not, "overlap": not, "reach": not})
     );
 
     assert_eq!(events["rebuilding"], Value::Null);
@@ -2563,6 +2741,7 @@ async fn before_the_first_day() {
         "deletion",
         "overlap",
         "author_dist",
+        "relay_reach",
     ] {
         done(&db, table, 0, "rebuilding").await;
     }
@@ -2657,6 +2836,15 @@ async fn hostile_requests() {
             "sort",
         ),
         ("delay --kinds 1,1059", "kinds"),
+        ("no-holder-left --kinds 1,1059", "kinds"),
+        ("selective-absence --kinds 1059", "kinds"),
+        ("selective-absence --author-share 1.01", "author_share"),
+        ("selective-absence --relay-share -0.1", "relay_share"),
+        ("selective-absence --relay-share NaN", "relay_share"),
+        ("spot-checks --since 2026-12 --until 2026-11", "since"),
+        ("arrival-spread --month 2026-13", "since"),
+        ("relay-reach --days 0", "days"),
+        ("relay-reach --days 367", "days"),
         ("events --month 2026-13", "since"),
         ("replication --until 2026-00", "until"),
         ("overlap --group-containment 1.01", "group_containment"),
@@ -2682,6 +2870,12 @@ async fn hostile_requests() {
             "delay",
             "deletions",
             "overlap",
+            "arrival-spread",
+            "spot-checks",
+            "deletion-compliance",
+            "no-holder-left",
+            "selective-absence",
+            "relay-reach",
         ] {
             field(command, limit, "limit").await;
         }
@@ -2719,6 +2913,10 @@ async fn hostile_requests() {
     for command in [
         "relay wss://nobody.example.com",
         "overlap --relay wss://nobody.example.com",
+        "spot-checks --relay wss://nobody.example.com",
+        "deletion-compliance --relay wss://nobody.example.com",
+        "selective-absence --relay wss://nobody.example.com",
+        "relay-reach --relay wss://nobody.example.com",
     ] {
         let (kind, problem) = refused(ask(&db, &q, command, WHOLE).await);
         assert_eq!(

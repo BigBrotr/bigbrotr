@@ -285,7 +285,7 @@ meanings! {
             headline: None,
         });
     ArrivalSpreadMeaning = "arrival_spread", Speed, Published,
-        "\"Arrival spread across relays\": for one published event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one, by the clock of this host, also while that clock was wrong.",
+        "\"Arrival spread across relays\": for one published event, the time between its first and its last live arrival here from distinct relays, within 7 days of the first one, by the clock of this host.",
         Some(Built {
             question: Question::ArrivalSpread,
             axis: Axis::CreatedAt,
@@ -297,7 +297,7 @@ meanings! {
             headline: None,
         });
     SpotChecksMeaning = "spot_checks", Removal, NoEvents,
-        "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id.",
+        "\"Answers to id checks\": what a relay did when this installation asked it for one event by its id.",
         Some(Built {
             question: Question::SpotChecks,
             axis: Axis::AskedAt,
@@ -309,7 +309,7 @@ meanings! {
             headline: None,
         });
     DeletionComplianceMeaning = "deletion_compliance", Removal, Published,
-        "For each valid deletion request and each relay R that held a target, a published event, when the request reached R: what R did after it.",
+        "What each relay did with the published events that a deletion request of their author names, when it held them as the request reached it.",
         Some(Built {
             question: Question::DeletionCompliance,
             axis: Axis::CreatedAt,
@@ -333,7 +333,7 @@ meanings! {
             headline: None,
         });
     SelectiveAbsenceMeaning = "selective_absence", Removal, Standing,
-        "\"Author-selective absence\": standing events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out.",
+        "\"Author-selective absence\": standing events that a relay was expected to hold and does not, by relay and kind, and the authors whose events are missing on a relay that keeps those of others.",
         Some(Built {
             question: Question::SelectiveAbsence,
             axis: Axis::CreatedAt,
@@ -345,7 +345,7 @@ meanings! {
             headline: None,
         });
     RelayReachMeaning = "relay_reach", Relays, NoEvents,
-        "Two numbers per relay, each \"from this installation\", never combined into one score. Availability: reachable time over judged time. Latency: the median of the census open and read times of the window.",
+        "Two numbers per relay, each from this installation and never combined into one score: the part of the measured time in which it could be reached, and the median time of its answers.",
         Some(Built {
             question: Question::RelayReach,
             axis: Axis::CensusDay,

@@ -1,0 +1,646 @@
+//! The five questions on what relays give and keep (docs/spec/statistics.md#v08), on tables written by hand. The tests
+//! of the jobs fill the same tables from a record.
+
+use super::*;
+
+/// Events of `arrival_spread`: month, kind, band, bucket, insert day, events.
+const SPREADS: [(u32, u16, u8, u8, u16, u32); 12] = [
+    (202_610, 1, 2, 0, FIRST, 1),
+    (202_611, 1, 2, 0, FIRST, 1),
+    (202_611, 1, 2, 3, FIRST, 4),
+    (202_611, 1, 2, 5, D - 1, 4),
+    (202_611, 1, 2, 10, D - 1, 1),
+    // one more on the last insert day moves the median of the ten before it, and the largest
+    (202_611, 1, 2, 5, D, 1),
+    (202_611, 1, 2, 11, D, 1),
+    // twenty events: the 95th percentile is the one before the largest
+    (202_611, 1, 3, 7, FIRST, 19),
+    (202_611, 1, 3, 30, D, 1),
+    // a bucket with no event left, and the last bucket that there is
+    (202_611, 7, 50, 2, FIRST, 0),
+    (202_611, 7, 50, 52, FIRST, 2),
+    (202_612, 1, 5, 1, D, 3),
+];
+
+/// Answers of `id_checks`: relay, month, claim, insert day, served, not served, not checkable.
+const ANSWERS: [(u32, u32, &str, u16, [u32; 3]); 12] = [
+    // twenty classified answers, the least that a share needs, in two insert days
+    (1, 202_611, "announced", FIRST, [18, 0, 5]),
+    (1, 202_611, "announced", D, [0, 2, 0]),
+    // an address of 1 counts as 1
+    (1, 202_611, "known", FIRST, [1, 29, 0]),
+    (4, 202_611, "known", FIRST, [2, 8, 1]),
+    (1, 202_611, "elsewhere", FIRST, [0, 10, 0]),
+    // one answer too few, and a share that is a measured 0
+    (2, 202_611, "announced", FIRST, [10, 9, 4]),
+    (2, 202_611, "known", FIRST, [0, 25, 0]),
+    (2, 202_610, "announced", FIRST, [0, 20, 0]),
+    (3, 202_611, "announced", FIRST, [15, 5, 0]),
+    (3, 202_611, "elsewhere", FIRST, [4, 15, 0]),
+    (3, 202_612, "announced", D, [20, 0, 0]),
+    // a target of a deletion request: no answer of this question
+    (2, 202_611, "deleted_target", D, [30, 30, 0]),
+];
+
+/// The rows of the month tables of 2026-10, which the job counted on the insert day `run`.
+async fn october(db: &TempDb, run: u16) {
+    insert(
+        db,
+        "deletion_compliance",
+        "month, relay, kind, told, still_served, still_announced, removed, as_of",
+        &[&format!("202610, 1, 1, 4, 0, 1, 2, {run}")],
+    )
+    .await;
+    insert(
+        db,
+        "no_holder_left",
+        "month, kind, events, not_audited, caused, none_left, as_of",
+        &[&format!("202610, 1, 2, 1, 1, 0, {run}")],
+    )
+    .await;
+    insert(
+        db,
+        "selective_absence",
+        "month, relay, kind, expected, refused_or_never, removed, audited, as_of",
+        &[&format!("202610, 1, 1, 10, 0, 0, 10, {run}")],
+    )
+    .await;
+}
+
+/// The job of the month counts 2026-10 again on the insert day `day`.
+pub(super) async fn run_again(db: &TempDb, day: u16) {
+    let tables = [
+        "deletion_compliance",
+        "no_holder_left",
+        "selective_absence",
+        "selective_absence_author",
+    ];
+    for table in tables {
+        run(db, &format!("ALTER TABLE {table} DROP PARTITION 202610")).await;
+        close(db, &[table], day).await;
+    }
+    october(db, day).await;
+}
+
+/// The rows of the tables of these questions, over the relays and the insert days of `world`.
+pub(super) async fn fill(db: &TempDb) {
+    let spreads = SPREADS
+        .map(|(month, kind, band, b, ins, n)| format!("{month}, {kind}, {band}, {b}, {ins}, {n}"));
+    let spreads = spreads.each_ref().map(String::as_str);
+    insert(db, "arrival_spread", "month, kind, kb, b, ins, n", &spreads).await;
+    let answers = ANSWERS.map(
+        |(relay, month, claim, ins, [served, not_served, unknown])| {
+            format!("{relay}, {month}, '{claim}', {ins}, {served}, {not_served}, {unknown}")
+        },
+    );
+    let answers = answers.each_ref().map(String::as_str);
+    let columns = "relay, month, claim, ins, served, not_served, not_checkable";
+    insert(db, "id_checks", columns, &answers).await;
+
+    october(db, FIRST).await;
+    insert(
+        db,
+        "deletion_compliance",
+        "month, relay, kind, told, still_served, still_announced, removed, as_of",
+        &[
+            // two slices of the month
+            "202611, 1, 1, 7, 0, 2, 3, 20796",
+            "202611, 1, 1, 3, 0, 1, 2, 20796",
+            "202611, 2, 1, 6, 2, 1, 1, 20796",
+            "202611, 2, 30023, 3, 0, 0, 3, 20796",
+            "202611, 3, 7, 5, 0, 0, 0, 20796",
+        ],
+    )
+    .await;
+    insert(
+        db,
+        "no_holder_left",
+        "month, kind, events, not_audited, caused, none_left, as_of",
+        &[
+            "202611, 1, 12, 3, 2, 1, 20796",
+            "202611, 1, 8, 2, 1, 1, 20796",
+            "202611, 7, 4, 4, 0, 0, 20796",
+        ],
+    )
+    .await;
+    insert(
+        db,
+        "selective_absence",
+        "month, relay, kind, expected, refused_or_never, removed, audited, as_of",
+        &[
+            "202611, 1, 1, 600, 20, 10, 500, 20796",
+            "202611, 1, 1, 400, 10, 0, 400, 20796",
+            "202611, 2, 1, 1000, 100, 50, 800, 20796",
+            "202611, 3, 7, 50, 0, 1, 10, 20796",
+        ],
+    )
+    .await;
+    let cell = |relay: u32, author: &str, counts: &str| {
+        format!(
+            "202611, {relay}, unhex('{}'), 1, {counts}, 20796",
+            author.repeat(32)
+        )
+    };
+    insert(
+        db,
+        "selective_absence_author",
+        "month, relay, author, kind, expected, days, refused_or_never, removed, audited, as_of",
+        &[
+            // nine tenths of the events of one author, the least that stands out, and a little less of another
+            &cell(1, "aa", "20, 5, 16, 2, 20"),
+            &cell(1, "bb", "20, 6, 17, 0, 20"),
+            // of a relay that misses a seventh of the kind anyway
+            &cell(2, "cc", "30, 7, 30, 0, 30"),
+        ],
+    )
+    .await;
+}
+
+/// The relay `relay` states `facts` in its NIP-11 document.
+async fn states(db: &TempDb, relay: u32, facts: &str) {
+    let key = format!("unhex(repeat('{relay:02x}', 32))");
+    run(
+        db,
+        &format!("INSERT INTO docs VALUES ({key}, '{{}}', now64(3), '{facts}', 1)"),
+    )
+    .await;
+    run(
+        db,
+        &format!(
+            "INSERT INTO relay_latest (host, relay, type, port, at, status, reason, ms, doc, health) \
+             VALUES (1, {relay}, 'nip11', 0, now64(3), 'ok', '', 9, {key}, '')"
+        ),
+    )
+    .await;
+}
+
+/// The item of one month, relay and kind.
+fn item<'d>(doc: &'d Value, month: &str, relay: &str, kind: u16) -> &'d Value {
+    let mut items = doc["items"].as_array().unwrap().iter();
+    let found = items.find(|i| i["month"] == month && i["relay"] == relay && i["kind"] == kind);
+    found.unwrap_or_else(|| panic!("{month} {relay} {kind}: {doc}"))
+}
+
+// Property: each month, kind and band is one item, two bands never pooled, with the buckets of the median, of the 95th
+// percentile and of the largest spread, and its whole histogram; the same at an earlier insert day. Source of truth:
+// the nearest rank in the sorted list of every single event of `SPREADS`, by hand.
+#[tokio::test]
+async fn arrival_spread_percentiles() {
+    let db = world().await;
+    let q = query(&db).await;
+    let bounds = |b: u8| {
+        let from = if b == 0 { 0 } else { 1_u64 << (b - 1) };
+        json!({"from_ms": from, "to_ms": 1_u64 << b})
+    };
+    for (command, day) in [
+        ("arrival-spread", D),
+        ("arrival-spread --as-of 2026-12-08", D - 1),
+    ] {
+        let mut events: BTreeMap<(u32, u16, u8), Vec<u8>> = BTreeMap::new();
+        for (month, kind, band, b, ins, n) in SPREADS {
+            if ins <= day && n > 0 {
+                let of = events.entry((month, kind, band)).or_default();
+                of.extend((0..n).map(|_| b));
+            }
+        }
+        let doc = whole(&db, &q, command).await;
+        let items = doc["items"].as_array().unwrap();
+        assert_eq!(items.len(), events.len(), "{doc}");
+        for (((month, kind, band), mut spreads), item) in events.into_iter().zip(items) {
+            spreads.sort_unstable();
+            let rank = |share: f64| (share * spreads.len() as f64).ceil() as usize;
+            let mut buckets = Vec::new();
+            for chunk in spreads.chunk_by(|a, b| a == b) {
+                let mut bucket = bounds(chunk[0]);
+                bucket["events"] = json!(chunk.len());
+                buckets.push(bucket);
+            }
+            let expected = json!({
+                "month": format!("{}-{}", month / 100, month % 100),
+                "kind": kind,
+                "k_band": band,
+                "events": spreads.len(),
+                "p50_ms": bounds(spreads[rank(0.5) - 1]),
+                "p95_ms": bounds(spreads[rank(0.95) - 1]),
+                "max_ms": bounds(*spreads.last().unwrap()),
+                "buckets": buckets,
+            });
+            assert_eq!(item, &expected);
+        }
+    }
+}
+
+// Property: the ids that a relay announced and those that it said not to have are two shares, over the classified
+// answers alone; a share of fewer answers than `min_answers` is null, never 0, and one with none served is 0. The pages
+// go by the asked share, the largest first, with the null ones last and two equal ones by relay and month. An answer to
+// the check of a deletion target is in no share. Source of truth: the sums of `ANSWERS` on paper.
+#[tokio::test]
+async fn spot_checks_two_shares() {
+    let db = world().await;
+    let q = query(&db).await;
+    let fields = ["relay", "month", "announced", "claimed_absent"];
+    let shares = async |command: &str| -> Value {
+        let doc = whole(&db, &q, command).await;
+        let short = |i: Value| json!([i[0], i[1], i[2]["not_served_share"], i[3]["served_share"]]);
+        let rows = items(&doc, &fields);
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .cloned()
+            .map(short)
+            .collect()
+    };
+    let doc = whole(&db, &q, "spot-checks").await;
+    assert_eq!(doc["params"], json!({"min_answers": 20}));
+    assert_eq!(
+        items(&doc, &fields)[2],
+        json!([
+            B,
+            "2026-11",
+            {"served": 18, "not_served": 2, "not_checkable": 5, "not_served_share": 0.1},
+            {"served": 3, "not_served": 47, "not_checkable": 1, "served_share": 0.06},
+        ])
+    );
+    let by_not_served = json!([
+        [A, "2026-10", 1.0, null],
+        [C, "2026-11", 0.25, null],
+        [B, "2026-11", 0.1, 0.06],
+        [C, "2026-12", 0.0, null],
+        [A, "2026-11", null, 0.0],
+    ]);
+    assert_eq!(shares("spot-checks").await, by_not_served);
+    assert_eq!(
+        shares("spot-checks --sort served_share").await,
+        json!([
+            [B, "2026-11", 0.1, 0.06],
+            [A, "2026-11", null, 0.0],
+            [A, "2026-10", 1.0, null],
+            [C, "2026-11", 0.25, null],
+            [C, "2026-12", 0.0, null],
+        ])
+    );
+    assert_eq!(
+        shares("spot-checks --sort relay --min-answers 21").await,
+        json!([
+            [A, "2026-10", null, null],
+            [A, "2026-11", null, 0.0],
+            [B, "2026-11", null, 0.06],
+            [C, "2026-11", null, null],
+            [C, "2026-12", null, null],
+        ])
+    );
+    // with one answer enough, only a group that nothing was asked of has no share
+    assert_eq!(
+        shares("spot-checks --month 2026-11 --min-answers 0").await,
+        json!([
+            [A, "2026-11", 0.47368421052631576, 0.0],
+            [C, "2026-11", 0.25, 0.21052631578947367],
+            [B, "2026-11", 0.1, 0.06],
+        ])
+    );
+    // an address of a relay asks for the relay
+    assert_eq!(
+        shares("spot-checks --relay wss://old.example.com").await,
+        json!([[B, "2026-11", 0.1, 0.06]])
+    );
+    // two of its answers came on the last insert day
+    assert_eq!(
+        shares("spot-checks --as-of 2026-12-08 --relay wss://b.example.com").await,
+        json!([[B, "2026-11", null, 0.06]])
+    );
+}
+
+// Property: `told` is the sum of what became of the targets and of `unknown`; `still_served` is null, with
+// `not_measured`, for a relay that no spot check had asked for a deleted target when its month was counted, and a number,
+// also 0, for one that a check had asked. Source of truth: the rows by hand; docs/spec/statistics.md#deletion-compliance.
+#[tokio::test]
+async fn deletion_compliance_unknown() {
+    let db = world().await;
+    let q = query(&db).await;
+    let fields = [
+        "month",
+        "as_of",
+        "relay",
+        "kind",
+        "told",
+        "still_served",
+        "still_announced",
+        "removed",
+        "unknown",
+        "missing",
+    ];
+    let not = json!({"still_served": "not_measured"});
+    let (first, last) = ("2026-12-06", "2026-12-09");
+    let doc = whole(&db, &q, "deletion-compliance").await;
+    assert_eq!(
+        items(&doc, &fields),
+        json!([
+            ["2026-10", first, B, 1, 4, null, 1, 2, 1, not],
+            ["2026-11", last, A, 1, 6, 2, 1, 1, 2, {}],
+            ["2026-11", last, A, 30023, 3, 0, 0, 3, 0, {}],
+            ["2026-11", last, B, 1, 10, null, 3, 5, 2, not],
+            ["2026-11", last, C, 7, 5, null, 0, 0, 5, not],
+        ])
+    );
+    // the check of 2026-12-09 is of no use to a month that was counted before it
+    insert(
+        &db,
+        "id_checks",
+        "relay, month, claim, ins, served, not_served, not_checkable",
+        &["1, 202612, 'deleted_target', 20796, 0, 4, 0"],
+    )
+    .await;
+    let doc = whole(&db, &q, "deletion-compliance --relay wss://b.example.com").await;
+    assert_eq!(
+        items(&doc, &["month", "still_served", "missing"]),
+        json!([["2026-10", null, not], ["2026-11", 0, {}]])
+    );
+}
+
+// Property: the numbers of a month and kind are the sums of its slices, and a month with nothing gone has a 0. Source of
+// truth: the rows by hand.
+#[tokio::test]
+async fn no_holder_left_counts() {
+    let db = world().await;
+    let q = query(&db).await;
+    let doc = whole(&db, &q, "no-holder-left").await;
+    let fields = [
+        "month",
+        "as_of",
+        "kind",
+        "events",
+        "none_left",
+        "caused",
+        "not_audited",
+    ];
+    assert_eq!(
+        items(&doc, &fields),
+        json!([
+            ["2026-10", "2026-12-06", 1, 2, 0, 1, 1],
+            ["2026-11", "2026-12-09", 1, 20, 2, 3, 5],
+            ["2026-11", "2026-12-09", 7, 4, 0, 0, 4],
+        ])
+    );
+}
+
+// Property: each month, relay and kind has its missing share; an author stands out with at least `author_share` missing
+// while the share of the item is below `relay_share`, and both change the cells and nothing else; the other
+// explanations stand in the document, and what a relay states of itself is beside its number, from its current NIP-11
+// document, null with `not_measured` when no census reads one. Source of truth: the shares of the rows by hand.
+#[tokio::test]
+async fn analytics_read_parameters() {
+    let db = world().await;
+    let limits = r#"{"limitation":{"payment_required":true,"restricted_writes":false,"min_pow_difficulty":0}}"#;
+    states(&db, 1, limits).await;
+    // a document that states no limit
+    states(&db, 2, r#"{"software":"x"}"#).await;
+    let q = query(&db).await;
+    let cells = async |command: &str| {
+        let doc = whole(&db, &q, command).await;
+        let cells = rows(&doc["authors"], &["relay", "author", "missing_share"]);
+        (cells, doc)
+    };
+    let of = |author: &str| author.repeat(32);
+    let (standing_out, doc) = cells("selective-absence").await;
+    assert_eq!(standing_out, json!([[B, of("aa"), 0.9]]));
+    assert_eq!(
+        doc["authors"][0],
+        json!({"month": "2026-11", "relay": B, "author": of("aa"), "kind": 1, "expected": 20, "days": 5,
+               "refused_or_never": 16, "removed": 2, "audited": 20, "missing_share": 0.9})
+    );
+    assert_eq!(
+        items(
+            &doc,
+            &[
+                "month",
+                "relay",
+                "kind",
+                "expected",
+                "missing_share",
+                "authors_standing_out"
+            ]
+        ),
+        json!([
+            ["2026-10", B, 1, 10, 0.0, 0],
+            ["2026-11", A, 1, 1000, 0.15, 0],
+            ["2026-11", B, 1, 1000, 0.04, 1],
+            ["2026-11", C, 7, 50, 0.02, 0],
+        ])
+    );
+    assert_eq!(doc["explanations"].as_array().unwrap().len(), 3, "{doc}");
+    let paid =
+        json!({"payment_required": true, "restricted_writes": false, "min_pow_difficulty": 0});
+    assert_eq!(item(&doc, "2026-11", B, 1)["stated_limit"], paid);
+    for relay in [(A, 1), (C, 7)] {
+        let item = item(&doc, "2026-11", relay.0, relay.1);
+        assert_eq!(
+            (&item["stated_limit"], &item["missing"]),
+            (&Value::Null, &json!({}))
+        );
+    }
+
+    let (less, _) = cells("selective-absence --author-share 0.85").await;
+    assert_eq!(less, json!([[B, of("aa"), 0.9], [B, of("bb"), 0.85]]));
+    let (more, _) = cells("selective-absence --relay-share 0.2").await;
+    assert_eq!(more, json!([[A, of("cc"), 1.0], [B, of("aa"), 0.9]]));
+    // 0.15 is not below 0.15
+    let (same, _) = cells("selective-absence --relay-share 0.15").await;
+    assert_eq!(same, standing_out);
+    let (none, doc) = cells("selective-absence --month 2026-11 --kinds 7").await;
+    assert_eq!(
+        (none, doc["items"].as_array().unwrap().len()),
+        (json!([]), 1)
+    );
+
+    db.postgres()
+        .batch_execute("UPDATE role_status SET state = 'stopped' WHERE role = 'census'")
+        .await
+        .unwrap();
+    let doc = whole(&db, &q, "selective-absence --month 2026-11").await;
+    let item = item(&doc, "2026-11", B, 1);
+    assert_eq!(
+        (&item["stated_limit"], &item["missing"]),
+        (&Value::Null, &json!({"stated_limit": "not_measured"}))
+    );
+}
+
+// Property: a page of selective absence holds 1,000 cells of authors at most: it ends before the item whose cells do not
+// fit, however many items were asked, and an item with more is a page of its own that shows those with the most missing
+// events and says how many there are. Source of truth: the authors written here.
+#[tokio::test]
+async fn cells_of_a_page() {
+    let db = world().await;
+    let q = query(&db).await;
+    run(&db, "TRUNCATE TABLE selective_absence_author").await;
+    let many = |relay: u32, n: u32| {
+        format!(
+            "INSERT INTO selective_absence_author SELECT 202611, {relay}, unhex(leftPad(hex(number), 64, '0')), \
+             {kind}, 1000 + number, 5, 1000 + number, 0, 0, {D} FROM numbers({n})",
+            kind = if relay == 3 { 7 } else { 1 },
+        )
+    };
+    run(&db, &many(1, 1_002)).await;
+    run(&db, &many(3, 999)).await;
+    let pages = walk(&db, &q, "selective-absence --month 2026-11", 500).await;
+    let of_page = |page: &Value| {
+        let shown = page["authors"].as_array().unwrap();
+        let standing_out = items(page, &["relay", "authors_standing_out"]);
+        (
+            standing_out,
+            shown.len(),
+            shown.last().map(|c| c["refused_or_never"].clone()),
+        )
+    };
+    let pages: Vec<_> = pages.iter().map(of_page).collect();
+    assert_eq!(
+        pages,
+        [
+            (json!([[A, 0]]), 0, None),
+            // the last cell shown misses more events than the two that are left out
+            (json!([[B, 1002]]), 1_000, Some(json!(1_002))),
+            (json!([[C, 999]]), 999, Some(json!(1_000))),
+        ]
+    );
+}
+
+// Property: while provenance is off a month is not known: one item stands for it in its place, with a word for each
+// column, and is a row of a page as any other; an answer of such months alone still has its list. The spot checks ask
+// relays, so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules.
+#[tokio::test]
+async fn a_month_not_recorded_is_an_item() {
+    let db = world().await;
+    let q = query(&db).await;
+    let october = |doc: &Value| -> Vec<Value> {
+        let items = doc["items"].as_array().unwrap().iter();
+        items.filter(|i| i["month"] == "2026-10").cloned().collect()
+    };
+    let sources = [
+        "arrival-spread",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
+    ];
+    let mut before = Vec::new();
+    for command in sources {
+        before.push(october(&whole(&db, &q, command).await));
+    }
+    let checks = whole(&db, &q, "spot-checks").await;
+    provenance_off(&db).await;
+    assert_eq!(
+        whole(&db, &q, "spot-checks").await["items"],
+        checks["items"]
+    );
+    for (command, recorded) in sources.iter().zip(before) {
+        let doc = whole(&db, &q, command).await;
+        assert_eq!(october(&doc), recorded, "{command}");
+        let months = doc["items"].as_array().unwrap()[recorded.len()..].to_vec();
+        let names: Vec<&Value> = months.iter().map(|i| &i["month"]).collect();
+        assert_eq!(names, ["2026-11", "2026-12"], "{command}");
+        for month in &months {
+            let columns = month.as_object().unwrap().iter();
+            let columns =
+                columns.filter(|(name, _)| !["month", "missing"].contains(&name.as_str()));
+            let mut count = 0;
+            for (name, value) in columns {
+                assert_eq!(
+                    (value, &month["missing"][name]),
+                    (&Value::Null, &json!("not_recorded"))
+                );
+                count += 1;
+            }
+            assert_eq!(
+                month["missing"].as_object().unwrap().len(),
+                count,
+                "{month}"
+            );
+            assert!(count > 4, "{month}");
+        }
+        assert_eq!((&doc["missing"], &doc["next"]), (&json!({}), &Value::Null));
+        for limit in 1..=3 {
+            let pages = walk(&db, &q, command, limit).await;
+            let list = |p: &Value| p["items"].as_array().unwrap().clone();
+            let walked: Vec<Value> = pages.iter().flat_map(list).collect();
+            assert_eq!(json!(walked), doc["items"], "{command} by {limit}");
+        }
+        // a month with no event has none to lose
+        let january = whole(&db, &q, &format!("{command} --month 2026-01")).await;
+        assert_eq!(january["items"], json!([]), "{command}");
+        let november = whole(&db, &q, &format!("{command} --month 2026-11")).await;
+        assert_eq!(november["items"], json!(months[..1]), "{command}");
+    }
+}
+
+// Property: an empty list says why it is empty, the list of the authors too: `[]` when nothing exists, `not_collected`
+// for a kind that is not stored, for requests that are not stored, and for a relay that collect does not read. Source of
+// truth: docs/spec/api.md#res-stats, "An empty answer".
+#[tokio::test]
+async fn analytics_empty_says_why() {
+    let db = world().await;
+    let q = query(&db).await;
+    let empty = async |q: &Query, command: &str, word: Option<&str>| {
+        let doc = whole(&db, q, command).await;
+        let missing = doc["missing"].get("items").and_then(Value::as_str);
+        assert_eq!(missing, word, "{command}");
+        let list = if word.is_none() {
+            json!([])
+        } else {
+            Value::Null
+        };
+        assert_eq!(doc["items"], list, "{command}");
+        if command.starts_with("selective") {
+            assert_eq!(
+                (&doc["authors"], &doc["missing"]["authors"]),
+                (&list, &json!(word))
+            );
+        }
+        assert_eq!(doc["next"], Value::Null);
+    };
+    let nothing = [
+        "arrival-spread --month 2026-01",
+        "spot-checks --month 2026-01",
+        "deletion-compliance --month 2026-01",
+        "no-holder-left --month 2026-01",
+        "selective-absence --month 2026-01",
+        "arrival-spread --kinds 8",
+        "deletion-compliance --kinds 8",
+        "no-holder-left --kinds 8",
+        "selective-absence --kinds 8",
+        "spot-checks --relay wss://outside.example.com",
+    ];
+    for command in nothing {
+        empty(&q, command, None).await;
+    }
+    let not = Some("not_collected");
+    for command in ["spot-checks", "deletion-compliance", "selective-absence"] {
+        let command = format!("{command} --relay wss://dormant.example.com");
+        empty(&q, &command, not).await;
+    }
+    let off = Collect {
+        runs: false,
+        relays: Relays::Discovered,
+    };
+    let census = query_of(&db, off).await;
+    for command in nothing {
+        empty(&census, command, not).await;
+    }
+    let skips = |kinds: &[u16]| {
+        let skip = |k: &u16| (Selector::Kind(Kind(*k)), Level::Skip);
+        let kinds: Vec<_> = kinds.iter().map(skip).collect();
+        KindPolicy::new(&kinds, Level::Full).unwrap()
+    };
+    let q = query_storing(&db, skips(&[8])).await;
+    for question in [
+        "arrival-spread",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
+    ] {
+        empty(&q, &format!("{question} --kinds 8"), not).await;
+        empty(&q, &format!("{question} --kinds 8,9"), None).await;
+    }
+    // with no request there is no target, of whatever kind
+    let q = query_storing(&db, skips(&[5, 62])).await;
+    empty(&q, "deletion-compliance --kinds 8", not).await;
+    let kept = whole(&db, &q, "deletion-compliance --month 2026-11").await;
+    assert_eq!(kept["items"].as_array().unwrap().len(), 4);
+}

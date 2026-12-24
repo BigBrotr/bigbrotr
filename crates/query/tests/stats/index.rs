@@ -28,7 +28,7 @@ fn of<'d>(index: &'d Value, question: &str) -> &'d Value {
 }
 
 /// The questions that a request can ask with no parameter.
-const ALONE: [&str; 7] = [
+const ALONE: [&str; 13] = [
     "events",
     "replication",
     "authors",
@@ -36,6 +36,12 @@ const ALONE: [&str; 7] = [
     "delay",
     "deletions",
     "overlap",
+    "arrival-spread",
+    "spot-checks",
+    "deletion-compliance",
+    "no-holder-left",
+    "selective-absence",
+    "relay-reach",
 ];
 
 /// Each question of `index` against its own document: the sentence, whether it has a list of items, the word that says
@@ -215,6 +221,12 @@ async fn available_as_the_documents() {
         "active_authors",
         "author_volume_month",
         "overlap",
+        "arrival_spread",
+        "id_checks",
+        "deletion_compliance",
+        "no_holder_left",
+        "selective_absence",
+        "relay_reach",
     ] {
         run(&db, &format!("TRUNCATE TABLE {table}")).await;
     }
@@ -223,7 +235,8 @@ async fn available_as_the_documents() {
     let no_deletions = query_storing(&db, skips(&[5, 62])).await;
     let empty = index(&no_deletions).await;
     let missing = as_the_documents(&db, &no_deletions, &empty).await;
-    assert_eq!(missing, json!({"deletions": never}));
+    let requests = json!({"deletions": never, "deletion-compliance": never});
+    assert_eq!(missing, requests);
     let census = Collect {
         runs: false,
         relays: Relays::Discovered,
@@ -231,15 +244,19 @@ async fn available_as_the_documents() {
     let census = query_of(&db, census).await;
     let empty = index(&census).await;
     let missing = as_the_documents(&db, &census, &empty).await;
-    assert_eq!(missing.as_object().unwrap().len(), 8, "{missing}");
-    assert_eq!(missing["relay"], never);
+    // every question but the reach, which the census measures
+    assert_eq!(missing.as_object().unwrap().len(), 13, "{missing}");
+    assert_eq!(
+        (&missing["relay"], &missing["relay-reach"]),
+        (&json!(never), &Value::Null)
+    );
     // the word of a question says it for its number too
     assert_eq!(empty["missing"], missing);
 
     run(&db, "TRUNCATE TABLE derived_state").await;
     let before = index(&q).await;
     let missing = as_the_documents(&db, &q, &before).await;
-    assert_eq!(missing.as_object().unwrap().len(), 8, "{missing}");
+    assert_eq!(missing.as_object().unwrap().len(), 14, "{missing}");
     assert_eq!(before["missing"], missing);
     assert!(!before.to_string().contains("1970"), "{before}");
 }

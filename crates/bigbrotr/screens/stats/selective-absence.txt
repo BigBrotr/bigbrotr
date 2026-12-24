@@ -1,0 +1,29 @@
+$ bigbrotr stats selective-absence --month 2026-11
+"Author-selective absence": standing events that relay R was expected to hold
+and does not, counted per (relay, kind) and per (relay, author, kind), so that
+an author whose events are missing on R while R keeps the events of others
+stands out.
+
+a missing event can have other causes:
+- the author's client may not have sent the events to the relay
+- the relay may admit writes per author (payment, allow lists, proof of work,
+  NIP-70 protected events, size, rate or clock limits)
+- a removal can have a cause that no event records
+
+MONTH    KIND   EXPECTED  NEVER SERVED  REMOVED  AUDITED  MISSING
+2026-11      1       800           640        0        0   80.0 %
+  wss://paid.example.net
+  the relay states: it asks for a payment
+2026-11      1    50,000         1,200       50   40,000    2.5 %
+  wss://relay.example.com
+  82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2: 38 of 40
+  missing (95.0 %), on 9 days
+2026-11  30023         0             0        0        0        —
+  wss://relay.example.org
+
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.8.0 · selective-absence 2026-11 · as of insert day 2026-12-09 ·
+map 14 · imports 1 · config e67d23e7820c · schema 8 · author_share 0.9 ·
+relay_share 0.1 · bigbrotr stats selective-absence --month 2026-11

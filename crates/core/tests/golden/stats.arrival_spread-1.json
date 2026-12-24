@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.arrival_spread/1",
-  "meaning": "\"Arrival spread across relays\": for one published event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one, by the clock of this host, also while that clock was wrong.",
+  "meaning": "\"Arrival spread across relays\": for one published event, the time between its first and its last live arrival here from distinct relays, within 7 days of the first one, by the clock of this host.",
   "params": {},
   "items": [
     {

@@ -71,7 +71,11 @@ pub(super) async fn after_relay(
             place: None,
         });
     };
-    let (text, number) = place_of(r, relay).await?;
+    // the item of a month that is not recorded is of no relay, and a month has no other item then
+    let (text, number) = match (relay, k) {
+        (0, 0) => Place::default(),
+        _ => place_of(r, relay).await?,
+    };
     Ok(After {
         condition: format!(
             "WHERE ({month}, u.place, {kind}) > ({m}, ({{place:String}}, {{number:UInt32}}), {k})"
