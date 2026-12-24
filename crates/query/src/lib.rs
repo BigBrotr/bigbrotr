@@ -462,7 +462,8 @@ impl Query {
         let (_, page, f) = &self.admit(f, after)?;
         let parts = self.parts(f, party).await?;
         let reads = self.reads_served(f, budget).await?;
-        let (events, next) = reads.served(&parts, f.limit, *page, bytes).await?;
+        // the future of a whole read is large, as in `costed`
+        let (events, next) = Box::pin(reads.served(&parts, f.limit, *page, bytes)).await?;
         Ok(Served {
             events,
             next: next.map(|key| Cursor::after(f, key)),
@@ -479,10 +480,8 @@ impl Query {
     ) -> Result<u64, ReadError> {
         let (_, _, f) = &self.admit(f, None)?;
         let parts = self.parts(f, party).await?;
-        self.reads_served(f, budget)
-            .await?
-            .served_count(&parts)
-            .await
+        let reads = self.reads_served(f, budget).await?;
+        Box::pin(reads.served_count(&parts)).await
     }
 
     /// The `created_at` and the id of the same events, in no order; more than `most` when there are more.
@@ -496,7 +495,7 @@ impl Query {
         let (_, _, f) = &self.admit(f, None)?;
         let parts = self.parts(f, party).await?;
         let reads = self.reads_served(f, budget).await?;
-        reads.served_ids(&parts, most).await
+        Box::pin(reads.served_ids(&parts, most)).await
     }
 
     /// The parts of `f` for `party`. A search finds the kinds of the text index, also where it is read by another field.
