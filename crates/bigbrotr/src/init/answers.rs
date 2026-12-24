@@ -15,6 +15,7 @@ use crate::config::kinds::{Left, SearchKinds, content_max, level_name, rank};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Derived, GB, Since, duration, kind_left, size};
 use crate::date::Date;
+use crate::render::form::thousands;
 
 /// Question 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +72,7 @@ impl Default for Answers {
 /// `discovered` or `seeds:N`. `Err` names the flag of a URL; a URL that can hold a secret is not repeated.
 pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
     if text == "discovered" {
-        return Ok(Which::Discovered);
+        return listed(seeds).map(|_| Which::Discovered);
     }
     let Some(n) = text.strip_prefix("seeds:") else {
         let url = typed(text).ok().filter(|url| !url.secret_path());
@@ -83,9 +84,17 @@ pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
     best(n, seeds)
 }
 
+/// The lines of the seed list; `Err` in a build with none.
+fn listed(seeds: &Seeds) -> Result<usize, String> {
+    match seeds.lines.len() {
+        0 => Err("this build has no seed list: name your own relays".to_owned()),
+        lines => Ok(lines),
+    }
+}
+
 /// The best `n` relays of the seed list.
 pub(super) fn best(n: &str, seeds: &Seeds) -> Result<Which, String> {
-    let most = seeds.lines.len();
+    let most = listed(seeds)?;
     match n.parse() {
         Ok(n) if (1..=most).contains(&n) => Ok(Which::Seeds(n)),
         _ => Err(format!(
@@ -340,16 +349,41 @@ impl Answers {
                 Some((config, derived)) => Ok(Draft { config, derived }),
                 None => {
                     let error = checked.errors.first();
-                    Err(self.masked(error.map_or("", |f| f.message.as_str())))
+                    Err((
+                        error.is_some_and(|f| f.rule == "collect-share"),
+                        self.masked(error.map_or("", |f| f.message.as_str())),
+                    ))
                 }
             }
         };
-        let memory = match self.memory {
-            Some(memory) => memory,
-            // No answer but the memory depends on the memory, so any size that holds them all gives the need.
-            None => read(1_000_000 * GB)?.need(),
+        // No answer but the memory depends on the memory, so any size that holds them all gives the need.
+        let whole = || read(1_000_000 * GB).map_err(|(_, why)| why);
+        let Some(memory) = self.memory else {
+            return read(whole()?.need()).map_err(|(_, why)| why);
         };
-        read(memory)
+        match read(memory) {
+            Ok(draft) => Ok(draft),
+            // `config check` names the parts of the share; the answer to a question is a number.
+            Err((true, _)) => {
+                let whole = whole()?;
+                let need = whole.need();
+                let least = (memory.div_ceil(GB)..need.div_ceil(GB))
+                    .map(|gb| gb * GB)
+                    .find(|least| read(*least).is_ok());
+                let relays = whole.derived.load.relays;
+                Err(format!(
+                    "{} relay{} {}{}",
+                    thousands(relays),
+                    if relays == 1 { " needs" } else { "s need" },
+                    size::text(need),
+                    least.map_or(String::new(), |gb| format!(
+                        "; {} is the least",
+                        size::text(gb)
+                    ))
+                ))
+            }
+            Err((false, why)) => Err(why),
+        }
     }
 
     /// `--relays` and the other flags of the answers that differ from their default, each a word of a shell. A relay

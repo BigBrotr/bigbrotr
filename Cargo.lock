@@ -434,6 +434,7 @@ dependencies = [
  "hyper-util",
  "instant-xml",
  "nostr",
+ "postgres-protocol",
  "prometheus-client",
  "proptest",
  "regex",

@@ -100,8 +100,8 @@ pub use problem::{
     ProblemType, Quota, Sought,
 };
 pub use rank::{
-    EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
-    RankFormat, RankedKey, RankedRun,
+    EstimateMeaning, EstimateRun, EstimatedKey, RankDoc, RankEstimateDoc, RankEstimateFormat,
+    RankFormat, RankedKey,
 };
 pub use relay::{
     AddressCounts, Announced, Asked, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection,
@@ -354,6 +354,11 @@ pub const DOCUMENTS: &[Document] = &[
         name: "rank",
         major: 1,
         schema: schema_of::<RankDoc>,
+    },
+    Document {
+        name: "rank_estimate",
+        major: 1,
+        schema: schema_of::<RankEstimateDoc>,
     },
 ];
 

@@ -42,7 +42,9 @@ pub(super) fn head(host: &Host<'_>, session: bool) -> String {
         }
         s.line("Four questions. Enter keeps the default. Every answer has a flag.");
         s.line("The machine facts are shown to check the answers, never to choose them.");
-        s.line("To try it small first, answer 2 with 20 relays, then 7d.");
+        if !host.seeds.lines.is_empty() {
+            s.line("To try it small first, answer 2 with 20 relays, then 7d.");
+        }
     }
     s.end()
 }
@@ -77,14 +79,15 @@ fn facts(s: &mut Screen<'_>, host: &Host<'_>) {
     let none = || "no relays that are supported".to_owned();
     s.row("carries", &[vec![carries.unwrap_or_else(none)]]);
     let seeds = host.seeds;
-    s.row(
-        "network rate",
-        &[vec![format!(
+    let rate = match &seeds.date {
+        Some(date) => format!(
             "{} new events a day (seed list of {})",
             millions(seeds.network_rate),
-            inert(&seeds.date)
-        )]],
-    );
+            inert(date)
+        ),
+        None => "not known: this build has no seed list".to_owned(),
+    };
+    s.row("network rate", &[vec![rate]]);
 }
 
 /// The data folder with its disk: `./data on /dev/nvme0n1p2 (ext4, NVMe)`, `3.6 TB free`.
@@ -110,20 +113,81 @@ fn data(host: &Host<'_>) -> Vec<String> {
     ]
 }
 
-/// What `init` did: with `yes` the facts first, as a session has shown them before its questions.
-pub(super) fn installed(doc: &InitDoc, host: &Host<'_>, yes: bool, style: &Style) -> String {
+/// What `init` did: with `first` the facts first, as a session has shown them before its questions.
+pub(super) fn installed(doc: &InitDoc, host: &Host<'_>, first: bool, style: &Style) -> String {
     if style.quiet {
         return format!("{} bigbrotr.toml{DOT}hash {}\n", style.ok(), doc.hash);
     }
     let mut s = Screen::new(style, FACTS);
-    if yes {
+    if first {
         facts(&mut s, host);
         s.gap();
     }
     let mut text = s.end();
+    if let Some(kept) = &doc.kept {
+        text.push_str(&to_restore(doc, kept, style));
+        return text;
+    }
     text.push_str(&summary(doc, host, style));
     text.push_str(&written(doc, host, style));
     text
+}
+
+/// The folder of `init --restore`: what it takes from the old installation, and the commands of the restore.
+fn to_restore(doc: &InitDoc, kept: &[String], style: &Style) -> String {
+    let mut s = Screen::new(style, FACTS);
+    let one = |text: &str| vec![text.to_owned()];
+    let has = |name: &str| kept.iter().any(|k| k == name);
+    let url = "the target in BIGBROTR_BACKUP_URL of .env";
+    let mut backup = vec![one(url)];
+    if doc.backup.as_deref() == Some("s3") && !has("backup_credentials") {
+        backup.push(one("first write secrets/backup_credentials, mode 0600"));
+    }
+    s.row("backup", &backup);
+    s.row(
+        "keys",
+        &[if has(super::files::IDENTITY) {
+            vec!["that of the old host: secrets/identity_key was here".to_owned()]
+        } else {
+            vec![
+                "a new identity".to_owned(),
+                "for the old one copy its identity_key to secrets/, then: ./bigbrotr config env"
+                    .to_owned(),
+            ]
+        }],
+    );
+    s.row(
+        "bigbrotr.toml",
+        &[one(
+            "a placeholder until the restore puts that of the backup here",
+        )],
+    );
+    s.row(
+        "memory",
+        &[one(&format!(
+            "{} for the restore; after it the size in the file of the backup",
+            size::text(doc.answers.memory_bytes)
+        ))],
+    );
+    s.row(
+        "wrote",
+        &[one(&format!("{} files, as init does", doc.files.len()))],
+    );
+    for folder in &doc.not_mounted {
+        let what = "is not mounted here, so it was neither made nor checked";
+        s.text(
+            &format!("{} ", style.attention()),
+            &format!("{} {what}", inert(folder)),
+        );
+    }
+    for warning in &doc.warnings {
+        s.text(&format!("{} ", style.attention()), warning);
+    }
+    block(&mut s, style, "next:", &doc.next);
+    if style.tty {
+        s.line("run the restore in tmux: one that stops starts again from its beginning");
+    }
+    s.end()
 }
 
 fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
@@ -146,7 +210,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     let relays = match answers.relays.strip_prefix("seeds:") {
         Some(n) => format!(
             "the best {n} of seeds.txt ({}), written as a list",
-            inert(&host.seeds.date)
+            inert(host.seeds.date.as_deref().unwrap_or_default())
         ),
         None if answers.relays == "discovered" => format!("discovered{DOT}{count} now"),
         None if estimate.relays <= 3 => answers.relays.replace(' ', DOT),
@@ -279,9 +343,9 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         )
     } else {
         format!(
-            "{}; the computed need is {} GB",
+            "{}; the computed need is {}",
             size::text(answers.memory_bytes),
-            gb1(need)
+            size::text(super::whole_need(need))
         )
     };
     let available = format!("{} GB available", gb1(host.memory.available));
@@ -308,7 +372,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
 }
 
 fn unknown(estimate: &EstimateDoc) -> String {
-    if estimate.bytes_per_event.is_some() {
+    if estimate.bytes_per_event.is_some() || estimate.seeds_date.is_none() {
         "size unknown until 24 h of collection".to_owned()
     } else {
         "size unknown: the seed list has no bytes".to_owned()

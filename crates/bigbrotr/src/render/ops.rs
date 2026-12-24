@@ -381,10 +381,15 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
         ),
     );
     let mut next = Vec::new();
-    if let Some(path) = &doc.config {
+    // The restore of a folder of `init --restore` has put it there, and ran config env.
+    let placed = doc.config.as_deref() == Some("bigbrotr.toml");
+    if let Some(path) = doc.config.as_ref().filter(|_| !placed) {
         next.push(inert(&format!("mv {} bigbrotr.toml", shell_word(path))));
     }
-    next.push("bigbrotr config env && docker compose up -d".to_owned());
+    next.push(match placed {
+        true => "docker compose up -d".to_owned(),
+        false => "bigbrotr config env && docker compose up -d".to_owned(),
+    });
     next.push("bigbrotr doctor".to_owned());
     for command in &next {
         match style.tty {
@@ -399,6 +404,10 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
     s.row(
         "config",
         &[vec![match &doc.config {
+            Some(_) if placed => {
+                "bigbrotr.toml is the file of the backup: read its memory and its folders"
+                    .to_owned()
+            }
             Some(path) => format!(
                 "{} is the file of the backup: compare it first",
                 inert(path)

@@ -989,14 +989,15 @@ Followers gained and lost by key P in the window [t0, t1), for the author page:
 ```sql
 WITH s AS (SELECT author, t_from, t_to FROM bigbrotr.list_span FINAL
            WHERE kind = 3 AND target = unhex({P:String}) AND t_from < t_to),
- v AS (SELECT author, t_to FROM bigbrotr.list_span FINAL
-       WHERE kind = 3 AND target = toFixedString('', 32) AND t_from < t_to)
+ v AS (SELECT author, t_from, t_to FROM bigbrotr.list_span FINAL
+       WHERE kind = 3 AND target = toFixedString('', 32) AND t_from < t_to AND tags_known = 1)
 SELECT (SELECT count() FROM s WHERE t_from >= {t0:UInt64} AND t_from < {t1:UInt64}
-          AND (author, t_from) IN (SELECT author, t_to FROM v)) AS gained,     -- a list of the author existed before
-       (SELECT count() FROM s WHERE t_to >= {t0:UInt64} AND t_to < {t1:UInt64}) AS lost;
+          AND (author, t_from) IN (SELECT author, t_to FROM v)) AS gained,      -- after a list that did not name it
+       (SELECT count() FROM s WHERE t_to >= {t0:UInt64} AND t_to < {t1:UInt64}
+          AND (author, t_to) IN (SELECT author, t_from FROM v)) AS lost;           -- before a list that does not
 ```
 
-A follow is gained when a version names P and the version before it of the same author did not; the first list of an author is not a gain, because nothing tells when the author first followed. A follow is lost when the next version does not name P, an empty list included. **Limit, stated wherever the table is used: only the versions that this installation stored count;** a version that no relay served is not known, and the spans before it hold longer. So it is with a version whose `created_at` month was removed ([#write-relay-span](#write-relay-span)).
+A follow is gained when a version names P and the version before it of the same author did not; the first list of an author is not a gain, because nothing tells when the author first followed. A follow is lost when the next version does not name P, an empty list included. A version at `meta` says neither: the follow before it is not lost, and the one after it is not gained. **Limit, stated wherever the table is used: only the versions that this installation stored count;** a version that no relay served is not known, and the spans before it hold longer. So it is with a version whose `created_at` month was removed ([#write-relay-span](#write-relay-span)).
 
 Fixture (`graph::follow_span_equals_direct`): author A with three versions (B and C; then B and D with a duplicate, a value that is not hex, a self-follow and the zero key; then an empty list), author E with a version stored two days after its `created_at`, two versions of one author at the same `created_at`, a version at `meta`, a version dated in the future, and keys with no list (B, C, D). At the cuts 2026-11-10, 11-11, 11-12 and 11-13 the graph has 5, 5, 3 and 4 edges, each equal to a direct query on `events` and `sightings`.
 
@@ -2506,18 +2507,18 @@ Release: v0.10
 
 A personalized PageRank over the follow graph, from the seed keys that the user declares in `[rank] seeds` ([config.md#rank](config.md#rank)). It says how close a key is to the seeds in the declared follows of this record, from the point of view of the seeds. It is an opinion of the seeds, shown beside measured counts (followers, muted by, reports, the age of lists), never in place of them. With no seeds there is no rank, and the `setup` line of `status` says: "set `[rank] seeds`, for example your own key".
 
-**The cut.** A run reads the graph at a cut: an insert day C (`as_of`). T is the first second of day C + 1 in Unix seconds. The kind 3 winner of an author at the cut is its version with the greatest `created_at` (at equal `created_at` the lowest id) among the version rows of `list_span` with `t_from < T` and `ins ≤ C`. A run of the day takes C = the last closed day that `list_span` and `author_counts` both hold. The same C gives the same graph when it is read again later, except after a `prune` or `keep` that removed kind 3 versions; an import of a later day does not change it, because the future rule reads the pairs known by the first insert day of a version ([#follow-span](#follow-span)).
+**The cut.** A run reads the graph at a cut: an insert day C (`as_of`). T is the first second of day C + 1 in Unix seconds. The kind 3 winner of an author at the cut is its version with the greatest `created_at` (at equal `created_at` the lowest id) among the version rows of `list_span` with `t_from < T` and `ins ≤ C`. A run of the day takes C = the last closed day that `list_span`, `author_kind` and `author_counts` all hold. The same C gives the same graph when it is read again later, except after a `prune` or `keep` that removed kind 3 versions or lowered them to `meta`, and after a level raise that gave them their tags; an import of a later day does not change it, because the future rule reads the pairs known by the first insert day of a version ([#follow-span](#follow-span)).
 
 ```sql
--- lists_at(cut): the winner of each author at the cut; known = 0: it is stored at meta, or no version competes.  T = (cut + 1) × 86400
+-- lists_at(kind = 3, cut): the winner of each author at the cut; known = 0: it is stored at meta, or no version competes.  T = (cut + 1) × 86400
 SELECT author, win.1 AS list, win.2 AS t_from, win.3 AS t_to, win.4 AS known
 FROM (SELECT author, argMaxIf((list, t_from, t_to, tags_known), (t_from, bitNot(list)), t_from < T AND ins <= {cut}) AS win
       FROM bigbrotr.list_span FINAL WHERE kind = 3 AND target = toFixedString('', 32) GROUP BY author);
 
--- follows_at(cut): the edges of the graph at the cut
+-- named_at(kind = 3, cut): the edges of the graph at the cut
 SELECT f.target, f.author
 FROM bigbrotr.list_span AS f FINAL                                             -- kind = 3 AND target != the zero key
-LEFT JOIN (SELECT *, 1 AS hit FROM lists_at(cut = {cut})
+LEFT JOIN (SELECT *, 1 AS hit FROM lists_at(kind = 3, cut = {cut})
            WHERE author IN (SELECT author FROM bigbrotr.list_span              -- a version after the cut
                             WHERE kind = 3 AND target = toFixedString('', 32) AND (t_from >= T OR ins > {cut}))) AS w
   ON w.author = f.author
@@ -2526,9 +2527,9 @@ WHERE if(w.hit = 0, f.t_to = 18446744073709551615,
          w.known = 1 AND if(w.t_to > w.t_from, f.t_from <= w.t_from AND w.t_from < f.t_to, f.list = w.list));
 ```
 
-Both are views of the database `bigbrotr`, the one place of the rule. The winner of an author with no version after the cut is its current list, so its edges are its open rows. Only the authors with a later version, those of one day at the usual cut, need the state of the past: the read is one pass over the table, and the join holds these authors alone.
+Both are views of the database `bigbrotr`, the one place of the rule, for a kind of list: 3 gives the graph, 10000 the public mutes that the author document counts at the cut of its run ([api.md#res-author](api.md#res-author)). The winner of an author with no version after the cut is its current list, so its edges are its open rows. Only the authors with a later version, those of one day at the usual cut, need the state of the past: the read is one pass over the table, and the join holds these authors alone.
 
-**The graph.** One edge per row of that answer, from the follower to the followed key, unweighted; the mass of a node is split evenly over its out-edges. The nodes are the keys of an edge and the seeds, numbered 0 to n − 1 in ascending byte order of the key. A winner at `meta` or an empty winner gives no edge. A node with no out-edge is *dangling*: its mass goes back to the seeds. Mutes and reports are not edges ([#later](#later)). ClickHouse gives the job the edges as pairs of node numbers, sorted by (target, source), so the job holds no keys.
+**The graph.** One edge per row of that answer, from the follower to the followed key, unweighted; the mass of a node is split evenly over its out-edges. The nodes are the keys of an edge and the seeds, numbered 0 to n − 1 in ascending byte order of the key. A winner at `meta` or an empty winner gives no edge. So a list that `prune --marked --to meta` lowered ([data.md#marked-level](data.md#marked-level)) names nobody from the rebuild of `list_span` on: its author follows no one, and the version before it does not come back; a deletion request alone changes no edge (test `stats::rank::a_lowered_list_follows_nobody`). A follow of a one-time key gives no edge either: a followed key whose every stored event with an insert day up to C is of `one_time_kinds` ([#author-kind](#author-kind)) is no node. The lists still say what their authors declared, in `bb.follows`, `bb.follow_span` and their files. A node with no out-edge is *dangling*: its mass goes back to the seeds. Mutes and reports are not edges ([#later](#later)). ClickHouse gives the job the edges as pairs of node numbers, sorted by (target, source), so the job holds no keys.
 
 **The computation.** s is the uniform vector over the seeds; r₀ = s; r_{t+1} = α · M · r_t + ((1 − α) + α · D_t) · s, where α = 0.85, M moves the score of each node evenly to its out-edges, and D_t is the score of the dangling nodes in r_t. The scores sum to 1. It stops when the L1 change ‖r_{t+1} − r_t‖₁ is below 10⁻⁸, or after 256 passes. Without convergence the run row says so (`converged = 0`, `passes = 256`) and no `rank` row is written: the newest converged run stays in force on every surface, and with no converged run at all the state is `no_converged_run`. `status` prints the last run with its number, `passes` and `converged: false` (`roles.maintain.rank` of [api.md#res-status](api.md#res-status)); no alert fires for it, because the next run starts from a newer cut ([api.md#res-rank](api.md#res-rank)). A pass takes the L1 change times α or less, so the change of pass t is at most 2 × 0.85ᵗ and every graph converges by pass 118: the limit of 256 passes ends a run whose arithmetic is wrong, never one of a hard graph. A run that stops at the change l₁ leaves each score at most α / (1 − α) × l₁ from the exact solution: 5.7 × 10⁻⁸ at 10⁻⁸ (2.7 × 10⁻⁸ the largest on 400 random graphs, measured). So a reference that the scores must equal to 10⁻¹² stops at the same pass. Each pass is a pull over the in-edges of each node in source order, and every sum is taken in chunks of 65,536 nodes whose sums are added in chunk order, so the result is the same bytes for any number of threads.
 
@@ -2565,15 +2566,15 @@ On that run the keys at positions 1, 10, 100, 1,000 and 10,000 have rank 100, 99
 <a id="rank-steps"></a>**The steps.** The numbers of the nodes are made in ClickHouse, in working tables that each run makes new ([#working-new](#working-new)):
 
 1. `rank_seeds`: the seeds. A list of seeds can be longer than a parameter.
-2. `rank_targets`: the followed keys at the cut, each with its place among them and its followers.
-3. `rank_follows`: the same follows, each as the follower and the place of the followed key, now in the order of the follower.
+2. `rank_targets`: the followed keys at the cut, the one-time keys left out, each with its place among them and its followers.
+3. `rank_follows`: the follows of these keys, each as the follower and the place of the followed key, now in the order of the follower.
 4. `rank_nodes`: the keys of 2 and 3 and the seeds in byte order, each with its number, its two degrees and its list at the cut. Its counts are the columns of `rank_runs`, and the need against the bound.
 5. `rank_edges`: the follows as two node numbers, under the number of the run. The computation reads them by followed key; the walks of serve read them by follower.
 6. `rank_scores`: what the computation gives, by node: the score, the scaled rank and the position.
 7. `rank`: the keys with 6, their followers and the counts of `author_counts` with `ins ≤ C` ([#author-counts](#author-counts)).
 8. The row of `rank_runs`. It comes last, and only it makes the rows of 5 and 7 count: a run that stops or is killed before it leaves nothing that a reader takes, and the next run drops its rows.
 
-Each step from 2 to 7 goes in parts of the keys, a part for each 2 K rows of the follows, and a part that does not fit is cut in two halves of its range, down to one key ([#slice-cut](#slice-cut)). Each part reads its range by the key of its tables and holds the keys of its range alone, so the memory of a statement does not grow with the graph; step 5 also holds the numbers of the followed keys, 48 B each. The sort of step 5 for the computation goes to disk as any other ([#limits](#limits)). A run counts the follows after steps 2, 3 and 5 and the keys after step 7, and fails when two counts differ. The job lock `rank` keeps a second run out, `day:list_span` and `day:author_counts` the day job; a rebuild that puts another table in place meanwhile ends the run with no row.
+Each step from 2 to 7 goes in parts of the keys, a part for each 2 K rows of the follows, and a part that does not fit is cut in two halves of its range, down to one key ([#slice-cut](#slice-cut)). Each part reads its range by the key of its tables and holds the keys of its range alone, so the memory of a statement does not grow with the graph; step 5 also holds the numbers of the followed keys, 48 B each. The sort of step 5 for the computation goes to disk as any other ([#limits](#limits)). A run counts the follows after steps 2, 3 and 5 and the keys after step 7, and fails when two counts differ. The job lock `rank` keeps a second run out, `day:list_span`, `day:author_kind` and `day:author_counts` the day job; a rebuild that puts another table in place meanwhile ends the run with no row.
 
 Measured on random rows of the size of the test corpus (6.8 M nodes, 52.7 M edges, 58.9 M rows of `list_span`, own engine, 4 threads, limit 800 MB as at `"6GB"`, 15 parts): 178 s of CPU for steps 2 to 7, at most 373 MB for one statement, 435 MB for the sort of step 5; `rank_edges` takes 176 MB on disk and `rank` 318 MB per run, the working tables 1.4 GB, which are free again when the run ends.
 
@@ -2602,6 +2603,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in full
   run            UInt32 CODEC(ZSTD(3)),
+  below          UInt8 CODEC(ZSTD(3)),                  -- 1: the score is not above 1/n
   pubkey         FixedString(32) CODEC(ZSTD(3)),
   node           UInt32 CODEC(ZSTD(3)),                 -- the node number: position of the key in byte order
   score          Float64 CODEC(ZSTD(3)),
@@ -2613,9 +2615,10 @@ CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in
   replies        UInt64 CODEC(ZSTD(3)),
   reactions_recd UInt64 CODEC(ZSTD(3)),
   reports_recd   UInt64 CODEC(ZSTD(3)),
-  reports_sent   UInt64 CODEC(ZSTD(3))
-) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+  reports_sent   UInt64 CODEC(ZSTD(3)),
+  INDEX node node TYPE minmax GRANULARITY 1
+) ENGINE = MergeTree PARTITION BY run ORDER BY (below, pubkey)
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.rank_edges (               -- the graphs of the same 2 runs
   run    UInt32 CODEC(ZSTD(3)),
@@ -2658,11 +2661,13 @@ CREATE TABLE bigbrotr.rank_scores (
 ) ENGINE = MergeTree ORDER BY node SETTINGS storage_policy = 'derived';
 ```
 
+The keys above 1/n come first in `rank`, those of `floor`: 1.2% of the keys on the test corpus (measured). They are what a page of the ranking and the signing of the assertions read, so neither grows with the graph. A key is found by its bytes in both parts of the order, and a node by the index, because in each part the nodes follow the keys.
+
 Before and after each run maintain drops every partition of `rank` and `rank_edges` but those of the two newest converged runs (with the drop settings of [data.md#drop-limits](data.md#drop-limits)), each after its rows of `part_snapshot`, so `doctor` takes none for a lost part, and then `rank_slice` and `rank_edges_slice`, which lie on the disks of the record. `rank_runs` is never truncated or rebuilt; the backup copies the three tables with the record. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.
 
 **From another key, on request.** `GET /v1/rank?from=<pubkey>` ([api.md#res-rank](api.md#res-rank)) and `bigbrotr rank --from <key>` estimate the personalized PageRank from one key over the graph of the last converged run, by Monte Carlo walks. The rule, exact so that two implementations give the same counts:
 
-1. The graph: the out-edges of each node, sorted by target number, from the rows of the run in `rank_edges`: the graph that the run itself read, whatever a prune or an import changed since. serve loads it once per run: about 230 MB for the test corpus graph (estimate: 4 B per edge and per node), memory that the shares add to serve when seeds are set ([config.md#shares](config.md#shares)).
+1. The graph: the out-edges of each node, sorted by target number, from the rows of the run in `rank_edges`: the graph that the run itself read, whatever a prune or an import changed since. serve reads it once per run: about 230 MB for the test corpus graph (estimate: 4 B per edge and per node). With the counters of two requests, 16 B per node, it needs less than the computation of the run did, and the shares give serve that much when seeds are set ([config.md#shares](config.md#shares)).
 2. The generator is SplitMix64 on 64-bit words with wrapping arithmetic: `state += 0x9E3779B97F4A7C15; z = state; z = (z ^ (z >> 30)) × 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) × 0x94D049BB133111EB; output z ^ (z >> 31)`.
 3. The seed s₀ is the first 8 bytes, read little-endian, of SHA-256(`"bigbrotr/rank-walk/1"` ‖ the source key, 32 bytes ‖ the run, 4 bytes big-endian). Walk w (from 0) uses its own SplitMix64 whose state starts at output w of a SplitMix64 started at s₀.
 4. Walk: v = the source. Repeat: add 1 to `visits[v]`; stop when this walk has 1,000 visits; draw r₁ and stop when r₁ < 2,767,011,611,056,432,742 (⌊0.15 × 2⁶⁴⌋, an integer constant); if v has no out-edge, v = the source with no draw; else draw r₂ and go to out-edge ⌊r₂ × d / 2⁶⁴⌋ of v (128-bit product), d being its out-degree.

@@ -2,7 +2,7 @@
 //! logs on stderr; with `--json` one document on stdout, a `bigbrotr.problem/1` for a failed command.
 
 use std::borrow::Cow;
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
@@ -18,6 +18,7 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::caller;
 use crate::render::form::Listing;
 use crate::render::screen::WIDTH;
 use crate::render::{self, mark::Mark};
@@ -36,7 +37,7 @@ pub(crate) use args::{
 pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
 };
-use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, StatsArgs};
+use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, RankArgs, StatsArgs};
 pub(crate) use reference::relay_reference;
 
 #[derive(Parser, Debug)]
@@ -166,12 +167,24 @@ pub(crate) enum Command {
     Kinds(KindsArgs),
     /// Every statistic with its answer now, or one question
     Stats(StatsArgs),
+    /// The newest ranking run, one key in it, or --from a key
+    Rank(RankArgs),
     /// The references that come from the code
     #[command(subcommand)]
     Schema(SchemaCmd),
+    /// Stay up: Compose runs it in the service reader
+    Wait,
 }
 
 impl Command {
+    /// It shows texts that strangers wrote: a name of a relay, a content.
+    pub(crate) fn shows_strangers(&self) -> bool {
+        matches!(
+            self,
+            Command::Event(_) | Command::Author(_) | Command::Query(_) | Command::Relay(_)
+        )
+    }
+
     /// The role that it runs, `None` for a command: a role runs until a signal and logs from `info`, a command from
     /// `warn` (docs/spec/code.md#roles).
     pub(crate) fn role(&self) -> Option<&'static str> {
@@ -373,6 +386,8 @@ pub(crate) struct Out {
     clears: bool,
     style: Style,
     stderr_style: Style,
+    /// The document holds texts of strangers, which stay as they are: only the ways forward are commands.
+    strangers: bool,
     /// `kept`: what the command prints on stdout goes here, and what it prints on stderr goes nowhere.
     kept: Option<Mutex<String>>,
 }
@@ -393,6 +408,7 @@ impl Out {
             clears: false,
             style: plain(),
             stderr_style: plain(),
+            strangers: false,
             kept: Some(Mutex::default()),
         }
     }
@@ -412,10 +428,7 @@ impl Out {
             Color::Never => false,
             Color::Auto => tty && !no_color() && !dumb,
         };
-        let (out_tty, err_tty) = (
-            std::io::stdout().is_terminal(),
-            std::io::stderr().is_terminal(),
-        );
+        let (out_tty, err_tty) = (caller::stdout_is_terminal(), caller::stderr_is_terminal());
         let size = rustix::termios::tcgetwinsize(std::io::stdout()).ok();
         let width = terminal_width(&env, size.map(|s| s.ws_col));
         Out {
@@ -436,8 +449,14 @@ impl Out {
                 detail: global.verbose > 0,
                 width,
             },
+            strangers: false,
             kept: None,
         }
+    }
+
+    /// This output, for a command that shows what strangers wrote.
+    pub(crate) fn of_strangers(self, strangers: bool) -> Out {
+        Out { strangers, ..self }
     }
 
     /// The result of a command: its JSON document with `--json`, else its text, rendered from the same document.
@@ -476,7 +495,12 @@ impl Out {
         text: impl FnOnce(&Style) -> String,
     ) -> Result<String, u8> {
         if !self.json {
-            return Ok(self.people(text(&self.style)));
+            let text = text(&self.style);
+            return Ok(if self.strangers {
+                self.shown(text)
+            } else {
+                self.people(text)
+            });
         }
         json_line(doc).map_err(|e| {
             self.stderr(&format!(
@@ -487,8 +511,13 @@ impl Out {
         })
     }
 
-    /// Text for people as this terminal shows it: ASCII when it wants ASCII.
+    /// Text for people, each command with the name that the person typed.
     fn people(&self, text: String) -> String {
+        self.shown(caller::named(&text).into_owned())
+    }
+
+    /// Text as this terminal shows it: ASCII when it wants ASCII.
+    fn shown(&self, text: String) -> String {
         if self.ascii {
             render::ascii(&text)
         } else {
@@ -523,7 +552,7 @@ impl Out {
         let text = if self.json {
             Cow::Borrowed(text)
         } else {
-            Cow::Owned(self.people(text.to_owned()))
+            Cow::Owned(self.shown(text.to_owned()))
         };
         self.write(&text)
     }
@@ -692,10 +721,11 @@ fn closed(e: &std::io::Error) -> u8 {
 /// The help or the version, printed before a command is known.
 pub(crate) fn own_text(text: &str) -> u8 {
     let env = |name: &str| std::env::var(name).ok();
+    let text = caller::named(text);
     let done = if ascii_terminal(&env) {
-        write(&render::ascii(text))
+        write(&render::ascii(&text))
     } else {
-        write(text)
+        write(&text)
     };
     done.map_or_else(|e| closed(&e), |()| 0)
 }

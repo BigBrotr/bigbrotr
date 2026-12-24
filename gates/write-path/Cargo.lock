@@ -119,6 +119,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "instant-xml",
+ "postgres-protocol",
  "prometheus-client",
  "rustls",
  "rusty-s3",

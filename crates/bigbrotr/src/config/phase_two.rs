@@ -26,6 +26,13 @@ impl File {
                 "collect does not run: every kind is skip; census measures the relays of [collect] relays".into(),
             );
         }
+        if derived.seeds_date.is_none() && config.census.canary.is_empty() {
+            self.notes.push(
+                "this build has no seed list: the census proves its own network with your relays; [census] canary names \
+                 others"
+                    .into(),
+            );
+        }
         let sized = collects
             && self.reads(&[
                 "collect.relays",
@@ -49,14 +56,21 @@ impl File {
                 Relays::Discovered => "active relays",
                 Relays::Listed(_) => "listed relays",
             };
+            let ranking = derived.split.ranking();
+            let (of_ranking, no_ranking) = if ranking > 0 {
+                let part = format!(" ({} GB of it for the ranking)", gb(ranking));
+                (part, ", or set no [rank] seeds")
+            } else {
+                (String::new(), "")
+            };
             let why = match config.connections {
                 Connections::Fixed(n) if n < c.socket_room => format!(
                     "connections = {n} gives {} live sockets and a history pool of {}",
                     c.live, c.history_pool
                 ),
                 _ => format!(
-                    "the collect share of memory {} GB holds {} sockets: {} live and the history floor of \
-                     {HISTORY_FLOOR}",
+                    "the collect share of memory {} GB{of_ranking} holds {} sockets: {} live and the history floor \
+                     of {HISTORY_FLOOR}",
                     gb(derived.memory),
                     c.socket_room,
                     c.live
@@ -64,7 +78,7 @@ impl File {
             };
             let message = format!(
                 "{} of {} {what} get no live socket, only the daily req revisit: {why}; the computed need is {} \
-                 GB: write memory = \"{}GB\" for every relay live, or list fewer relays",
+                 GB: write memory = \"{}GB\" for every relay live, or list fewer relays{no_ranking}",
                 thousands(relays - c.live),
                 thousands(relays),
                 gb1(derived.need),
@@ -79,11 +93,11 @@ impl File {
         {
             let message = format!(
                 "expected live traffic is about {} GB a month (estimate: {} copies a day, 2,500 B a copy, 30.4 days; \
-                 seed list {}), above transfer_per_month = {} GB; live is never limited, so history gets no quota. \
+                 {}), above transfer_per_month = {} GB; live is never limited, so history gets no quota. \
                  Raise transfer_per_month or list fewer relays",
                 gb(live_month),
                 thousands(derived.load.copies_per_day),
-                derived.seeds_date,
+                Seeds::name(derived.seeds_date.as_deref()),
                 gb(cap),
             );
             self.warn("resources.transfer_per_month", "transfer", message);
@@ -140,12 +154,12 @@ impl File {
             return;
         }
         let parts = format!(
-            "{} GB of message pool, {} GB of dedupe map ({} events a day, seed list {}), {} GB of working memory \
+            "{} GB of message pool, {} GB of dedupe map ({} events a day, {}), {} GB of working memory \
              and the {} GB pool floor",
             gb(MESSAGE_POOL),
             gb(c.map_bytes),
             thousands(c.events_per_day),
-            derived.seeds_date,
+            Seeds::name(derived.seeds_date.as_deref()),
             gb(WORKING_MEMORY),
             gb(POOL_FLOOR),
         );
@@ -267,13 +281,13 @@ impl File {
         let last = fixes.pop().unwrap_or_default();
         format!(
             "memory = \"{}GB\" gives collect {} GB; with relays = \"discovered\" ({} active relays, {} events a day, \
-             seed list {}) its fixed parts need {} GB: message pool {}, dedupe map {}, work {}, pool floor {}, \
+             {}) its fixed parts need {} GB: message pool {}, dedupe map {}, work {}, pool floor {}, \
              history floor {HISTORY_FLOOR} × 576 KiB = {}. Write {}, or {last}",
             gb_short(derived.memory),
             gb(derived.split.collect),
             thousands(load.relays),
             millions(load.events_per_day),
-            derived.seeds_date,
+            Seeds::name(derived.seeds_date.as_deref()),
             gb(fixed),
             gb(MESSAGE_POOL),
             gb(c.map_bytes),

@@ -123,10 +123,12 @@ write the keys:
 seeds = ["npub1…"]
 ```
 
-The ranking takes a sixteenth of `memory`: with `memory = "6GB"`, the smallest, write `"7GB"` too.
+The ranking takes an eighth of `memory`: with `memory = "6GB"`, the smallest, write `"7GB"` too.
 
 Apply it as [every change of the file](operate.md#change-what-is-collected). The ranking is made once a day, after midnight
-UTC, from the follow lists that you have by then. The first 20 of it, and no row before the first run:
+UTC, from the follow lists that you have by then. `./bigbrotr rank` prints it, `./bigbrotr rank npub1…` the place of one
+key, and `./bigbrotr rank --from npub1…` the keys closest to any key, your seeds or not. Until the first run they say that
+there is none yet. The first 20 in SQL:
 
 <!-- test: run:install -->
 ```sh
@@ -139,23 +141,24 @@ UTC, from the follow lists that you have by then. The first 20 of it, and no row
 and nobody has to change them. After a leak of the folder, make new ones, and also a new key for the backup target and
 new URLs for the messages, at their services.
 
-**ClickHouse and the pages.** Delete the files, and `init --secrets` writes new ones. The tokens that you made for
-others end with them:
+**All but the first user of PostgreSQL.** Delete the files, and `init --secrets` writes new ones. The tokens that you
+made for others end with them:
 
 <!-- test: run:install -->
 ```sh
-rm secrets/ch_* secrets/serve_*
+rm secrets/ch_* secrets/pg_reader secrets/serve_*
 ./bigbrotr init --secrets
 ./bigbrotr config env
 docker compose down
 docker compose up -d
 ```
 
-A role reads its secrets at its start, so the block stops everything. To end only the open sessions of the pages: delete
-`secrets/serve_cookie_key`, then `./bigbrotr config env`, which writes a new one, and `docker compose restart serve`.
+A role reads its secrets at its start, and the start gives the user `reader` of PostgreSQL its new password, so the
+block stops everything. To end only the open sessions of the pages: delete `secrets/serve_cookie_key`, then
+`./bigbrotr config env`, which writes a new one, and `docker compose restart serve`.
 
-**PostgreSQL.** The password also lives in the database, so a new file alone changes nothing, and no role can log in
-until the database has the new one:
+**The first user of PostgreSQL**, `bigbrotr`. Its password also lives in the database, so a new file alone changes
+nothing, and no role can log in until the database has the new one:
 
 <!-- test: run:install -->
 ```sh

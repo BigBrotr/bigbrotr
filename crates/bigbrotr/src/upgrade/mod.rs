@@ -32,13 +32,19 @@ use crate::{deploy, render};
 
 const COMPOSE: &str = "compose.yaml";
 const SUMS: &str = "SHA256SUMS";
-/// The commands after the exchange of the file, which the new binary runs.
+/// The commands after the exchange of the file, which the new binary runs. `./bigbrotr` runs the first one itself.
 pub(crate) const STEPS: [&str; 4] = [
     "bigbrotr config env",
     "bigbrotr migrate --dry-run",
     "docker compose up -d",
     "bigbrotr doctor",
 ];
+
+/// What the person runs of `STEPS`.
+fn steps() -> Vec<String> {
+    let mine = usize::from(crate::caller::is_wrapper());
+    STEPS[mine..].iter().map(|s| (*s).to_owned()).collect()
+}
 
 /// `bigbrotr.upgrade/1`: with no argument the release that this installation can take; with one what the upgrade
 /// checked and wrote.
@@ -389,7 +395,7 @@ async fn plan(here: &Here<'_>, to: &To<'_>, github: &GitHub) -> Result<Planned, 
         images: images.collect(),
         kept: Some(here.kept()),
         wrote: Some(COMPOSE.to_owned()),
-        next: STEPS.map(str::to_owned).to_vec(),
+        next: steps(),
         to: Some(build.name),
         ..document(here)
     };

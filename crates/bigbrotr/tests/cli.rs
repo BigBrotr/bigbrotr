@@ -1284,7 +1284,6 @@ fn v04_tree() {
         "stats overlap --group-min-shared -1",
         "stats relay",
         "stats relay wss://relay.example.com --limit 3",
-        "rank",
         "query",
         "query --limit 2",
         "query --month 2026-11 --since 2026-11-01",
@@ -1515,6 +1514,27 @@ fn v05_app_tree() {
     ] {
         refuses(&line.split_whitespace().collect::<Vec<_>>(), "usage");
     }
+}
+
+/// Property: `rank` of the command tree parses with every flag it names, and asks for the file next; the help lists it.
+/// What it refuses is in `v010_exit_codes`. Source of truth: the row of docs/spec/cli.md#command-tree marked v0.10 and
+/// docs/spec/cli.md#rank (the forms of a key, the flags, the largest `--limit` of an estimate).
+#[test]
+fn v010_tree() {
+    let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+    let npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
+    for line in [
+        "rank",
+        "rank --all",
+        "rank --min-rank 100 --limit 500 --cursor abc",
+        &format!("rank {hex}"),
+        &format!("rank {npub}"),
+        &format!("rank --from {hex}"),
+        &format!("rank --from {npub} --limit 1000"),
+    ] {
+        reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());
+    }
+    assert!(listed(&["--help"]).iter().any(|name| name == "rank"));
 }
 
 /// Property: `kinds` answers with no engine: with no argument one item per line of the registry, at the level that the

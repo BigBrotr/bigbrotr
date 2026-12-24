@@ -526,9 +526,13 @@ const SILENT: &[(&str, &str, &str)] = &[
     ("bigbrotr.backups/1", "the list has one page", "/next"),
     (
         "bigbrotr.author/1",
-        "the counts and the ranking run of v0.10",
-        "/counts /follows_change/since /rank/score /rank/run/converged /rank/run/dangling /rank/run/edges \
-         /rank/run/listed /rank/run/nodes /rank/run/passes /rank/run/seeds /rank/run/seeds_hash",
+        "the run of a rank is one that converged, and `rank` names its seeds",
+        "/rank/run/converged /rank/run/seeds /rank/run/seeds_hash",
+    ),
+    (
+        "bigbrotr.rank/1",
+        "a person reads whose opinion a rank is, over which graph and of which day: how it was computed is in the JSON",
+        "/algorithm /ended_ms /floor /l1 /max_score /seeds_hash /started_ms",
     ),
     (
         "bigbrotr.author/1",

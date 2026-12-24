@@ -513,7 +513,7 @@ Open: the kind of the probe event and its AUTH behaviour wait for a test on live
 |---|---|---|---|
 | `seeds` | array of keys (`npub1…` or hex) | the keys whose point of view the ranking takes: the personalized PageRank restarts at these keys ([statistics.md#rank](statistics.md#rank)); empty: no ranking | v0.10 |
 
-With no seeds there is no ranking job and no rank on any surface; `status` and `doctor` print on their `setup` line: "ranking off: set `[rank] seeds`, for example your own key". The job runs in maintain once a day, under the governor. Its memory bound is `memory` / 16 (start value): with seeds set, the fixed amount of maintain grows by the bound, so the shares of the other roles shrink by it ([Shares](#shares)); at `memory = "6GB"` the bound is 375 MB, which holds the graph of the test corpus, 6.7 M keys and 50.7 M edges, in about 0.37 GB (estimate: 4 B per edge, 24 B per key, [statistics.md#rank](statistics.md#rank)). Before it loads the graph, the job counts keys and edges; over the bound it does not run, and `status` says so with the counts, the need and the bound. `config check` prints the number of seeds, their hash and the bound, and the floor set of the last run.
+With no seeds there is no ranking job and no rank on any surface; `status` and `doctor` print on their `setup` line: "ranking off: set `[rank] seeds`, for example your own key". The job runs in maintain once a day, under the governor. Its memory bound is `memory` / 16 (start value): with seeds set, the fixed amount of maintain grows by the bound and serve gets it once more for the estimates from one key, so the shares shrink by twice the bound ([Shares](#shares)); at `memory = "6GB"` the bound is 375 MB, which holds the graph of the test corpus, 6.7 M keys and 50.7 M edges, in about 0.37 GB (estimate: 4 B per edge, 24 B per key, [statistics.md#rank](statistics.md#rank)). Before it loads the graph, the job counts keys and edges; over the bound it does not run, and `status` says so with the counts, the need and the bound. `config check` prints the number of seeds, their hash and the bound, and the floor set of the last run.
 
 `[rank.publish]` (v0.10, [nip85.md#enable](nip85.md#enable)):
 
@@ -524,7 +524,7 @@ With no seeds there is no ranking job and no rank on any surface; `status` and `
 
 The NIP-85 secret (`BIGBROTR_NIP85_KEY_FILE`, `nip85_key`) never signs: the service key of each view is derived from it, the algorithm version and the seed hash ([nip85.md#service-key](nip85.md#service-key)). It is never the identity key, the probe key or the `key_file` key: the separation rule covers all four. A change of `[rank] seeds` gives a new service key; `config check` says so and prints the new npub. `config check` prints where the events go (served, pushed, or both) and warns, with the size of the floor set of the last run, for each listed relay that is not the operator's own.
 
-Restart: maintain (the next run uses the new seeds and settings); census (the push list).
+Restart: maintain (the next run uses the new seeds and settings); census (the push list); serve, and with the first seed or without the last one the whole stack, whose memory limits change.
 
 Release: v0.10
 
@@ -535,7 +535,7 @@ The keys are limits, not targets, but `quiet_hour`. When one bites, the program 
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
-| `memory` | size, at least `"6GB"` | the whole stack, engines included; every memory limit comes from it ([Shares](#shares)) | v0.1 |
+| `memory` | size, at least `"6GB"` | the whole stack, engines included, but for the three small services of [Shares](#shares), point 4; every other memory limit comes from it | v0.1 |
 | `cores` | `"auto"` or a whole number from 1 | the processor that ClickHouse and collect may use together ([below](#cores)) | v0.3 |
 | `disk_free_min` | `"auto"`, a size (`"200GB"`), or a percent (`"10%"` to `"50%"`) | free space on the ClickHouse volume where inserts are refused; history stops at × 5/3, live at × 4/3 ([flow.md#disk](flow.md#disk)) | v0.2 (size and percent), v0.3 (`"auto"`) |
 | `bandwidth` | rate (`"5MB/s"`), `"0"` = no limit | ceiling of history and audit download; live has no ceiling | v0.2 |
@@ -584,9 +584,10 @@ Release: per row
 <a id="shares"></a>
 ## Shares: how memory becomes limits
 
-1. A fixed amount comes off first for each running helper role: census 1 GiB, maintain 1 GiB, and 256 MiB for the Tor proxy when it runs (start values; each constant becomes p99 × 1.25 of a 24-hour measurement, rounded to 64 MiB). With `[rank] seeds` set (v0.10), maintain adds the ranking bound, `memory` / 16 ([[rank]](#rank)), and serve adds the walk graph that it holds for rank from another key: 4 B per edge and per node of the last converged run, rounded up to 64 MiB, about 230 MB for the test corpus graph (estimate, [statistics.md#rank](statistics.md#rank)); before the first run `config env` uses 256 MiB (start value). The serve share below never has to hold the graph: at `"6GB"` it is 0.27 GB. The table below is without seeds.
+1. A fixed amount comes off first for each running helper role: census 1 GiB, maintain 1 GiB, and 256 MiB for the Tor proxy when it runs (start values; each constant becomes p99 × 1.25 of a 24-hour measurement, rounded to 64 MiB). With `[rank] seeds` set (v0.10), maintain adds the ranking bound, `memory` / 16 ([[rank]](#rank)), and serve adds the same amount beside its share, for the graph of rank from another key and the counters of its walks: 4 B per edge and 20 B per node, about 0.34 GB for the test corpus graph (estimate, [statistics.md#rank](statistics.md#rank)). The computation needs 4 B per edge and 24 B per node, so a run that maintain could compute always fits in serve, and `config env` needs no number of a run. The serve share below never has to hold the graph: at `"6GB"` it is 0.27 GB. The table below is without seeds.
 2. The rest is split by fixed shares: ClickHouse 62%, collect 28%, serve 7%, PostgreSQL 3%.
 3. `bigbrotr config env` writes each limit in bytes into its marked block of `.env` (`BIGBROTR_MEM_<SERVICE>`), which the release `compose.yaml` reads as `mem_limit`, and writes the settings of ClickHouse and PostgreSQL that follow the shares ([deploy.md#sizing](deploy.md#sizing)). It never touches a line of `.env` outside its block; `config check` and `status` report a block that differs from the one the file computes.
+4. Three services have a fixed limit that is not a part of `memory`: `reader` 256 MiB, always; Caddy 256 MiB, with the profile `proxy`; Prometheus 512 MiB, with the profile `observe` ([deploy.md#compose-yaml](deploy.md#compose-yaml)). `init` compares only `memory` with the available memory of the machine. At `"6GB"` the limits with `reader` and Caddy are 6.54 GB together: more than the 6 GB available that `init` accepts, and inside the 8 GB of RAM of the smallest supported machine. `reader` was far below its limit in each measurement ([deploy.md#reader-service](deploy.md#reader-service)).
 
 | `memory` | fixed (census + maintain) | ClickHouse | collect | serve | PostgreSQL |
 |---|---|---|---|---|---|
@@ -625,7 +626,7 @@ The computed need gives every active relay a live socket and the full history po
 
 **Events per day.** The dedupe map uses the events per day measured over the last 7 days. Before there is data, `init` and `config check` scale the network rate in the header of the seed list by the coverage share of the chosen relays: for `seeds:N` the cumulative share of the first N lines ([census.md#seeds](census.md#seeds)); for `"discovered"` the whole network rate. A listed URL that is not in the seed list counts at the rate of the first line (the relay with the most events), as an upper bound for one relay (estimate); `status` prints the measured need after 24 h of collection.
 
-**Before the seed list.** `config/seeds.txt` ships from v0.3, so v0.1 and v0.2 have no header to read. Until then the dedupe map uses an upper bound with the values of the worked cases below: each listed URL counts as a URL outside the seed list, at the rate of the first line, 534,000 events a day (17.8% of 3 M), and all listed URLs together at most the whole network rate of 3 M a day, because the map holds each distinct event once. So 1 relay at `"6GB"` has the socket room 412 of the table, and 1,812 relays at `"11GB"` the room 2,250. At `"6GB"`, 5 or more listed relays leave no socket: `config check` exits 2 and names the largest number of listed relays that fits (4) and the memory that the listed relays need. From v0.3 the header gives both rates, and the two constants go.
+**Without a seed list.** A build can have no `config/seeds.txt`: every development build before the first list. A file that names its relays needs none there. The dedupe map then uses an upper bound with the values of the worked cases below: each listed URL counts as a URL outside the seed list, at the rate of the first line, 534,000 events a day (17.8% of 3 M), and all listed URLs together at most the whole network rate of 3 M a day, because the map holds each distinct event once. The disk and the traffic of these relays are not known, as for each URL outside a list. The census proves its own network with the listed relays, and `config check` says so with the key that names others (`[census] canary`). `relays = "discovered"` starts from the list, so there it is an error (rule `seeds`) that names both ways out. So 1 relay at `"6GB"` has the socket room 412 of the table, and 1,812 relays at `"11GB"` the room 2,250. At `"6GB"`, 5 or more listed relays leave no socket: `config check` exits 2 and names the largest number of listed relays that fits (4) and the memory that the listed relays need. With a list its header gives both rates. Test: `init::own_relays_need_no_list`.
 
 Worked cases at a network rate of 3 M new events a day, `bandwidth = "5MB/s"` (all estimates; the coverage shares are measured by host on bucket 00 of the test corpus):
 
@@ -893,7 +894,7 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | Sockets per relay | 1 live, 1 history (one subscription, one page in flight) | respect for relays; at network scale bandwidth is the limit, and parallel requests only load one relay more |
 | Per resolved address | at most 4 opens per second, 32 live sockets and 16 other sockets (history, audit, body fetch, census checks: collect 12, census 4) per non-CDN address; CDN addresses (the ranges in `config/cdn-ranges.txt`) are exempt from the socket caps; one table for collect and census ([collect.md#limits](collect.md#limits)) | many relays share one machine: 52 hosts (1,522 URLs) sit on one address (measured on the test corpus) |
 | New connections | at most 12 an hour per relay and 60 an hour per host, from all roles together; census lengthens its interval for a crowded host; of these, history leaves live 6 to a relay and 30 to a host; a `refused` pause wins over the budget ([collect.md#limits](collect.md#limits)) | a polite crawler on hosts that carry many relays |
-| Requests per host | at most 20 a minute, halved on a refusal, raised slowly | the khatru default is 20 filters a minute per address (from its code) |
+| Requests per host | at most 20 a minute from all roles together: 18 of collect and 2 of the census ([collect.md#limits](collect.md#limits)); a refusal halves the part of collect, which then rises slowly | the khatru default is 20 filters a minute per address (from its code) |
 | Refusal pause | `Retry-After` when present, else 60 s, doubling to 6 h, shared by collect and census per host; a `refused` answer never changes health | a rate limit is "slow down", not "broken" |
 | Relay life cycle | `down` after 3 failed rounds in a row, `dormant` after 7 days `down` (reason `down-7d`); "waiting (rate limit)" for a run of refused rounds shorter than 7 days, "refuses this installation" from 7 days, `dormant` after 30 days (reason `refused-30d`); an HTTP 503 without `Retry-After` is `limited` for at most 7 days after the last answered round ([census.md#life-cycle](census.md#life-cycle)) | one rule on every surface; the 7-day run of v1.0 sets the values |
 | Published RTT | `rtt-open` and `rtt-read` are the medians of the `ok` census checks of the 24 h before `created_at` ([nip66.md](nip66.md)) | one slow round must not move a published value |
@@ -1393,7 +1394,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
 [rank]
-# seeds = []                         # npub1… or hex keys whose point of view the ranking takes; empty: no ranking
+# seeds = []                         # npub1… or hex keys whose view the ranking takes, for 1/8 of memory; empty: none
 
 [rank.publish]
 # enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85

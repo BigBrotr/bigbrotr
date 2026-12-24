@@ -21,6 +21,7 @@ hyper.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
 instant-xml.workspace = true
+postgres-protocol.workspace = true
 prometheus-client.workspace = true
 rustls.workspace = true
 rusty-s3.workspace = true

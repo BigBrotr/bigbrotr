@@ -67,7 +67,7 @@ Compose. First delete what is left of the block, with its two marks. Then:
 
 <!-- test: run:install -->
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 -c bigbrotr.toml config env
 docker compose up -d
 ```

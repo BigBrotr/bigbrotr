@@ -17,6 +17,7 @@ pub mod missing;
 pub mod plan;
 mod presence;
 mod provenance;
+mod rank;
 pub mod resolve;
 pub mod search;
 mod slice;
@@ -57,6 +58,7 @@ pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS};
 pub use installation::{Frame, Installation};
 pub use kinds::{KindsAsk, kinds};
 pub use plan::{Path, Plan};
+pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
 
 use filter::invalid;
 use search::Question;
@@ -97,6 +99,8 @@ pub struct Query {
     kinds: KindPolicy,
     /// The name of the installation in the cut of a statistic.
     source: Source,
+    /// `[rank] seeds` holds a key.
+    ranks: bool,
     /// The looks at the locators and the end of the walk by arrival; one connection for every request.
     coordination: Arc<Mutex<Coordination>>,
     /// The profile of the user holds the limits of a statement and takes no setting (`readonly = 1`).
@@ -123,10 +127,18 @@ impl Query {
             collect,
             kinds,
             source,
+            ranks: false,
             coordination: Arc::new(Mutex::new(coordination)),
             limits_in_profile: false,
             hides_paths: false,
         })
+    }
+
+    /// This core of an installation whose file has `[rank] seeds`, or none (`ranks`): with none a ranking of an earlier
+    /// file is not shown.
+    #[must_use]
+    pub fn ranking(self, ranks: bool) -> Query {
+        Query { ranks, ..self }
     }
 
     /// This core, on the same connections, for callers who see no secret path of a relay (docs/spec/api.md#access): a
@@ -140,6 +152,7 @@ impl Query {
             collect: self.collect.clone(),
             kinds: self.kinds.clone(),
             source: self.source.clone(),
+            ranks: self.ranks,
             coordination: Arc::clone(&self.coordination),
             limits_in_profile: self.limits_in_profile,
             hides_paths: true,

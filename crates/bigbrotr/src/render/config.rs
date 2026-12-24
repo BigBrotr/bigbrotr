@@ -665,7 +665,7 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     ];
     let memory = memory.into_iter().chain((m.rank_bytes > 0).then(|| {
         format!(
-            "(maintain with {} for the ranking, 1/16 of memory)",
+            "(maintain and serve with {} each for the ranking, 1/16 of memory)",
             gb(m.rank_bytes)
         )
     }));
@@ -730,7 +730,11 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         }
     }
     if let Some(search) = &e.search {
-        let lines = search_lines(search, m.clickhouse_bytes, &e.seeds_date);
+        let lines = search_lines(
+            search,
+            m.clickhouse_bytes,
+            e.seeds_date.as_deref().unwrap_or_default(),
+        );
         summary(s, style, "search", &lines);
     }
     if let Some(keep) = &doc.keep {
@@ -1051,10 +1055,13 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
     } else if free_known && e.history_guard_bytes.is_some() {
         then.push("less free space than history needs".to_owned());
     }
-    [Some(first), Some(then.join(DOT)), target]
+    let seeds = match &e.seeds_date {
+        Some(date) => format!("(estimate; seeds.txt {date})"),
+        None => "(this build has no seed list)".to_owned(),
+    };
+    [Some(first), Some(then.join(DOT)), target, Some(seeds)]
         .into_iter()
         .flatten()
-        .chain([format!("(estimate; seeds.txt {})", e.seeds_date)])
         .collect()
 }
 
