@@ -389,14 +389,11 @@ async fn bodies_are_halved() {
     assert_eq!(got, expected[..got.len()]);
 }
 
-// Property: with a `relay`, whose sightings cost more than the bodies, each matching row comes once, in order, with no
-// `422`, and a request reads the bodies of exactly the rows that its position moved over: none for a row that it did
-// not decide. Source of truth: a direct query over `events`, `by_arrival` and `sightings`, and the statements of
-// `system.query_log`, as admin.
-#[tokio::test]
-async fn relay_condition_moves() {
+/// The rows of `relay_month` that relay 1 has seen, too many pages for one test: 2,000 events of the whole month, 21
+/// minutes apart, in turn in one of 4 epochs. `relay_condition_moves` walks up to the end of the second epoch,
+/// `relay_condition_moves_from_middle` from there. Gives the filter and the rows of each.
+async fn on_a_relay() -> (TempDb, Filter, Vec<Arrived>, Vec<Arrived>) {
     let db = relay_month().await;
-    // 2,000 events of the whole month, 21 minutes apart, in turn in one of 4 epochs
     run(
         &db,
         &format!(
@@ -407,12 +404,36 @@ async fn relay_condition_moves() {
     )
     .await;
     acknowledge(&db, &[E0, E0 + 1, E0 + 2, E0 + 3]).await;
-    let q = query(&db).await;
-    let expected = stored(&db, "e.id IN (SELECT id FROM sightings WHERE relay = 1)").await;
-    assert!((800..1_200).contains(&expected.len()), "{}", expected.len());
+    let mut first = stored(&db, "e.id IN (SELECT id FROM sightings WHERE relay = 1)").await;
+    assert!((800..1_200).contains(&first.len()), "{}", first.len());
+    let second = first.split_off(first.partition_point(|(epoch, _)| *epoch < E0 + 2));
+    for half in [&first, &second] {
+        assert!((400..600).contains(&half.len()), "{}", half.len());
+    }
     let f = by_arrival(r#""relay": "wss://r1.example.com""#, 500);
+    (db, f, first, second)
+}
+
+// Property: with a `relay`, whose sightings cost more than the bodies, each matching row comes once, in order, with no
+// `422`, and a request reads the bodies of exactly the rows that its position moved over: none for a row that it did
+// not decide. The third epoch, still open, ends this walk before it, at the cursor from which the next test goes on.
+// Source of truth: a direct query over `events`, `by_arrival` and `sightings`, and the statements of `system.query_log`,
+// as admin.
+#[tokio::test]
+async fn relay_condition_moves() {
+    let (db, f, expected, _) = on_a_relay().await;
+    let q = query(&db).await;
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO open_epoch VALUES ({}, 'import:1')",
+            E0 + 2
+        ))
+        .await
+        .unwrap();
     let got = walk(&db, &q, &f, None, 1_000_000).await;
     assert_eq!(got.items, expected);
+    let end = moved(&db, &got.next, E0 + 1, &"ff".repeat(32)).await;
+    assert_eq!(got.next, end);
 
     let mut after = moved(&db, &got.next, E0, &"00".repeat(32)).await;
     for _ in 0..3 {
@@ -446,6 +467,17 @@ async fn relay_condition_moves() {
         assert_eq!(u64::try_from(bodies).unwrap(), decided);
         after = next;
     }
+}
+
+// Property and source of truth: those of `relay_condition_moves`, from its last cursor to the end of the data.
+#[tokio::test]
+async fn relay_condition_moves_from_middle() {
+    let (db, f, _, expected) = on_a_relay().await;
+    let q = query(&db).await;
+    let first = q.events(&f, None, budget(1_000_000)).await.unwrap();
+    let middle = moved(&db, &next_of(&first).unwrap(), E0 + 1, &"ff".repeat(32)).await;
+    let got = walk(&db, &q, &f, Some(middle), 1_000_000).await;
+    assert_eq!(got.items, expected);
 }
 
 // Property: a row of `by_arrival` gives the items of its body and nothing else: two ids with one 8-byte prefix in one

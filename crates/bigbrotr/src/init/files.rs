@@ -220,7 +220,7 @@ fn key(answers: &Answers, draft: &Draft, host: &Host<'_>, table: &str, name: &st
     let path = format!("{table}.{name}");
     let value =
         |config: &Config| config::written_value(&path, config).unwrap_or_else(|| "\"\"".to_owned());
-    let default = value(&Config::default());
+    let default = value(config::defaults());
     let now = match path.as_str() {
         "resources.quiet_hour" => format!("\"{}\"", host.quiet_hour),
         _ => value(&draft.config),
