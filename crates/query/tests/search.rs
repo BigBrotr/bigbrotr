@@ -466,6 +466,75 @@ async fn common_word_answers() {
     }
 }
 
+// Property: a count of a search that does not fit the budget is refused with the `since` that fits, also where it asks for
+// whole days of kinds: `kind_day` knows no word. Source of truth: docs/spec/api.md#counts, and a table with other numbers.
+#[tokio::test]
+async fn count_over_the_budget() {
+    let (db, q) = archive().await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+             SELECT toDate(intDiv(created_at, 86400)), kind, {}, uniqExact(id), 0, 0 FROM events GROUP BY 1, 2",
+            common::INS
+        ),
+    )
+    .await;
+    common::done(&db, "kind_day", common::INS, "ok").await;
+    let small = common::budget(100_000);
+    for (fields, kinds) in [("", ""), (r#", "kinds": [1]"#, " AND kind = 1")] {
+        let f = filter(&format!(r#"{{"search": "common"{fields}}}"#));
+        let refused = refusal(q.count(&f, None, small).await);
+        assert_eq!(refused.kind, "/docs/problems#query-too-broad", "{fields}");
+        let since = refused.fits.unwrap().unwrap().since;
+        let f = filter(&format!(
+            r#"{{"search": "common"{fields}, "since": {since}}}"#
+        ));
+        let cond = format!("content LIKE '% common%' AND created_at >= {since}{kinds}");
+        let scan = common::direct(&db, &cond).await;
+        assert!(!scan.is_empty(), "{fields} {since} {cond}");
+        let counted = q.count(&f, None, small).await.unwrap();
+        assert_eq!(counted.count, Some(count(&scan)), "{fields}");
+    }
+}
+
+// Property: a page of a word that every event of a large month holds keeps a small part of its rows in memory: the
+// anonymous reader has 1 GB for a statement. An event that is stored twice is there once, also where the reads of the
+// bodies cut the rows of the index between its two rows. Source of truth: `system.query_log`, and the ids written here.
+#[tokio::test]
+async fn common_word_in_little_memory() {
+    let (db, q) = searching("['nothing']").await;
+    run(&db, "SYSTEM STOP MERGES events").await;
+    let n = 400_000;
+    for (from, rows) in [(0, n), (n - 40, 40)] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SETTINGS exclude_materialize_skip_indexes_on_insert = '', max_insert_threads = 1 \
+                 SELECT 1, SHA256(toString(number % 100)), {T0} - 1000000 + number, SHA256(toString(number)), \
+                 toFixedString('', 64), [], 'gm', 2, 'full', {} FROM numbers({from}, {rows})",
+                common::INS
+            ),
+        )
+        .await;
+    }
+    let f = filter(r#"{"search": "gm", "limit": 4}"#);
+    let pages = pages(&q, &f, ANSWER, 3).await;
+    let got: Vec<String> = pages.iter().flat_map(common::ids_of).collect();
+    let newest = format!(
+        "content = 'gm' AND created_at >= {T0} - 1000000 + {}",
+        n - 12
+    );
+    assert_eq!(got, common::direct(&db, &newest).await);
+    let sql = "SELECT memory_usage FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+               AND log_comment = 'query search read' AND position(query, 'hasAllTokens') > 0 \
+               AND position(query, 'ORDER BY') > 0 ORDER BY event_time_microseconds";
+    for bytes in db.query_log::<u64>(sql, 3).await {
+        assert!(bytes < 50 * n, "{bytes} bytes for {n} rows");
+    }
+}
+
 // search::lowered_event. Property: an event that lost its content is in no answer and in no count though its old row is
 // still there, and one that is stored twice is there once; the number of the page is an upper bound: it counts these
 // rows. Source of truth: the rows written here.
@@ -630,7 +699,10 @@ async fn index_is_used() {
         .fetch_all()
         .await
         .unwrap();
-    let index = plan.iter().skip_while(|l| l.trim() != "Name: search_text");
+    // a plan of more than one branch is drawn as a tree, with its lines before the text
+    let index = plan
+        .iter()
+        .skip_while(|l| !l.ends_with(" Name: search_text"));
     let granules = index.into_iter().find(|l| l.contains("Granules: "));
     assert!(granules.unwrap().contains(" 0/"), "{plan:?}");
 }

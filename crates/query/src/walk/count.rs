@@ -149,15 +149,17 @@ impl Reads<'_> {
             (Slicer::of_count(f.since, now(), most), 1)
         };
         let cost = |rows: &[Option<u64>]| sum(rows).map(|rows| rows.saturating_mul(times));
+        // The most rows of an estimate whose cost is inside the budget and at most `cost`.
+        let estimate_of = |cost: u64| cost.min(most) / times;
         let whole = slicer.whole(f.until);
         let rows = self.rows_of(&source, f, &whole).await?;
         let Some(all) = cost(&rows).filter(|rows| self.has_room(*rows)) else {
             if let Some(counted) = self.of_statistics(f, by).await? {
                 return Ok(counted);
             }
-            let most = in_time(PACE, Duration::from_secs(1), self.budget.max_time);
+            let paced = in_time(PACE, Duration::from_secs(1), self.budget.max_time);
             let since = self
-                .since_of(&source, f, &slicer, whole, most / times)
+                .since_of(&source, f, &slicer, whole, estimate_of(paced))
                 .await?;
             return Err(self.over(cost(&rows), fix(f)).with_fits(since));
         };
@@ -180,9 +182,9 @@ impl Reads<'_> {
                 if let Some(counted) = self.of_statistics(f, by).await? {
                     return Ok(counted);
                 }
-                let most = in_time(n, took, self.budget.max_time) / 2;
+                let paced = in_time(n, took, self.budget.max_time) / 2;
                 let since = self
-                    .since_of(&source, f, &slicer, whole, most / times)
+                    .since_of(&source, f, &slicer, whole, estimate_of(paced))
                     .await?;
                 let cause = TooBroad::OverBudget(self.rows(all));
                 return Err(self.too_broad(cause, fix(f)).with_fits(since));

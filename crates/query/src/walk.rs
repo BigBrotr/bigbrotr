@@ -157,7 +157,7 @@ impl Item for Id {
 }
 
 /// A locator row: the key range of one body in `events`, and its group (`created_at`, id prefix).
-#[derive(Clone, Debug, clickhouse::Row, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Deserialize)]
 struct Loc {
     kind: u16,
     created_at: u64,
@@ -603,8 +603,12 @@ impl Source {
         } else {
             ""
         };
+        // For `DISTINCT` the engine holds each key of the range in memory, 1 GB for about 5 million (measured on
+        // 26.8.73), and a word can be in more events of one month. A row is there twice only up to a merge: `Batch::once`.
+        let is_of_events = self.main.bytes == 32 && self.main.pk.is_some();
+        let distinct = if is_of_events { "" } else { "DISTINCT" };
         format!(
-            "SELECT DISTINCT {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties} {settings}",
+            "SELECT {distinct} {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties} {settings}",
             self.rows(slice, start)
         )
     }
@@ -620,6 +624,24 @@ enum Batch {
 }
 
 impl Batch {
+    fn len(&self) -> usize {
+        match self {
+            Batch::Locs(rows) => rows.len(),
+            Batch::Seen(rows) => rows.len(),
+        }
+    }
+
+    /// Each row once: equal ones follow each other.
+    fn once(self) -> Batch {
+        match self {
+            Batch::Locs(mut rows) => {
+                rows.dedup();
+                Batch::Locs(rows)
+            }
+            seen => seen,
+        }
+    }
+
     fn part(&self, of: Range<usize>) -> Batch {
         match self {
             Batch::Locs(rows) => Batch::Locs(rows[of].to_vec()),
@@ -1042,6 +1064,8 @@ impl<'q> Reads<'q> {
                     Table::Sightings => Batch::Seen(self.fetch(&sql, f).await?),
                     _ => Batch::Locs(self.fetch(&sql, f).await?),
                 };
+                let is_full = batch.len() >= n_rows;
+                let batch = batch.once();
                 let groups = batch.groups();
                 if groups.is_empty() {
                     break;
@@ -1068,7 +1092,7 @@ impl<'q> Reads<'q> {
                     }
                     n = BATCH;
                 };
-                more = decided < groups.len() || groups.len() >= n_rows;
+                more = decided < groups.len() || is_full;
                 // For a rare match the next statement is longer. A sorted one costs its range whatever its rows; one in
                 // key order costs its rows, so it grows by steps.
                 n = if way.source.is_lazy() { n * 2 } else { BATCH }.min(BATCH);

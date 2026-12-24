@@ -130,8 +130,8 @@ impl Reads<'_> {
         Ok(rows)
     }
 
-    /// The oldest `since` with which the count reads at most `most` rows, and fits the budget, as the estimates of the
-    /// halves of `slice` say it.
+    /// The oldest `since` with which the estimate of the count is at most `most` rows, as the estimates of the halves of
+    /// `slice` say it.
     pub(super) async fn since_of(
         &self,
         source: &Source,
@@ -140,7 +140,6 @@ impl Reads<'_> {
         mut slice: Slice,
         most: u64,
     ) -> Result<Option<u64>, ReadError> {
-        let most = most.min(self.budget.max_rows_to_read);
         while let Some(half) = slicer.halved(&slice) {
             let rows = self.rows_of(source, f, &half).await?;
             if sum(&rows).is_some_and(|rows| rows <= most) {

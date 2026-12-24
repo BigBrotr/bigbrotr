@@ -161,13 +161,13 @@ impl Slicer {
     /// `s` without the older half of its time before the request; `None` when that is one second, or one month of a
     /// search.
     pub(crate) fn halved(&self, s: &Slice) -> Option<Slice> {
-        let half = self.slice(s.to, s.len.div_ceil(2));
-        let shorter = |half: &Slice| half.from > s.from;
-        // the half of two months can start in the older one
-        let month = || self.of_months.then(|| self.month(s.to));
-        Some(half)
-            .filter(shorter)
-            .or_else(|| month().filter(shorter))
+        let (mut len, mut half) = (s.len, *s);
+        // The half of a search can start in the partition where `s` does: then its quarter, down to one month.
+        while half.from == s.from && len > 1 {
+            len = len.div_ceil(2);
+            half = self.slice(s.to, len);
+        }
+        (half.from > s.from).then_some(half)
     }
 
     /// Whether `s` is longer than the first slice of a request can be.
@@ -422,6 +422,8 @@ mod tests {
             assert_eq!(half.from, start_of_partition(half.from));
             halves.push(half);
         }
+        // the sixteenth of it, for the longer ones start before 2020: 2023-06-01
+        assert_eq!(halves[1].from, 1_685_577_600);
         let month = halves[halves.len() - 1];
         // 2026-12-01
         assert_eq!((month.from, month.to), (1_796_083_200, Some(jan - 1)));
