@@ -4,7 +4,8 @@
 //! Two proofs. The mark: the comment of the database says that this tool made it, in which run, on which host and since
 //! when. The lock: a file of this host for each record, which the kernel frees at the end of a run, however it ends; so a
 //! marked copy that a run finds while it holds the lock is one that a killed run of this host left. The lock says nothing
-//! of a run on another host, so a copy with the name of another host in its mark stays.
+//! of a run on another host, so a copy with the name of another host in its mark stays. And it is of one server: an
+//! installation that is installed again on empty engines during a pass has another one, whose lock another run can have.
 
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
@@ -29,6 +30,8 @@ pub struct Hold {
     /// The scratch database. That of a test goes with its record (`pair_of_database` of the testkit of store).
     pub name: String,
     pub path: PathBuf,
+    /// The id of the ClickHouse server, which is new when its data folder is.
+    pub server: String,
     host: String,
     _lock: File,
 }
@@ -67,6 +70,7 @@ impl Hold {
             name: format!("{record}_seeds"),
             record,
             host: host()?,
+            server,
             path,
             _lock: lock,
         })
@@ -91,15 +95,21 @@ impl Hold {
     /// that is no more, since this one has the lock.
     pub async fn discard(&self, ch: &Client) -> Result<(), String> {
         let name = &self.name;
-        let comment: Option<String> = ch
-            .query("SELECT comment FROM system.databases WHERE name = {n:String}")
+        let (server, there, comment): (String, u64, String) = ch
+            .query("SELECT toString(serverUUID()), count(), any(comment) FROM system.databases WHERE name = {n:String}")
             .param("n", name.as_str())
-            .fetch_optional()
+            .fetch_one()
             .await
             .map_err(|e| format!("the mark of the scratch database {name}: {e}"))?;
-        let Some(comment) = comment else {
+        if server != self.server {
+            return Err(format!(
+                "the installation has new engines since this run began, and its hold is not of them: no database {name} was \
+                 made or dropped there. Give the same command again"
+            ));
+        }
+        if there == 0 {
             return Ok(());
-        };
+        }
         let run = comment
             .strip_prefix(MARK)
             .and_then(|run| run.strip_prefix(": "));

@@ -669,7 +669,7 @@ pub async fn run() -> Result<String, String> {
 /// host: while a run measures, another one ends at once and leaves the copy; a killed run frees the record, and the next
 /// run drops its copy; a database of somebody else, or of a run of another host, stays with its rows. `dir` holds the list
 /// of the relays that asked to leave.
-async fn alone(db: &TempDb, hold: Hold, dir: &Path) -> Result<(), String> {
+async fn alone(db: &TempDb, mut hold: Hold, dir: &Path) -> Result<(), String> {
     let ch = db.clickhouse();
     let (name, lock) = (hold.name.clone(), hold.path.clone());
     let says = |got: Result<Hold, String>, words: &[&str]| match got {
@@ -685,13 +685,32 @@ async fn alone(db: &TempDb, hold: Hold, dir: &Path) -> Result<(), String> {
         build::may_build(ch).await,
         &["another run", "changed nothing"],
     )?;
+    // A run whose installation got new engines meanwhile has no hold on them: it makes no copy there, and drops none.
+    let server = std::mem::replace(&mut hold.server, "another".to_owned());
+    for there in [false, true] {
+        for got in [hold.make(ch).await, hold.discard(ch).await] {
+            match got {
+                Err(e) if e.contains("has new engines") => {}
+                got => return Err(format!("build self-test: on new engines: {got:?}")),
+            }
+        }
+        if there {
+            break;
+        }
+        leftover(ch).await?;
+        hold.server.clone_from(&server);
+        hold.make(ch).await?;
+        hold.server = "another".to_owned();
+    }
+    hold.server = server;
+    hold.discard(ch).await?;
+    leftover(ch).await?;
     drop(hold);
 
-    // A run of its own process, stopped by a signal while it measures the first group: it holds the record and goes no
-    // further.
+    // A run of its own process, stopped by a signal while it measures a group: it holds the record and goes no further.
+    // Its first look at the record makes no table.
     let mut first = Killed(process(db, dir)?);
-    let table =
-        "SELECT count() FROM system.tables WHERE database = {n:String} AND name = 'encrypted'";
+    let table = "SELECT count() FROM system.tables WHERE database = {n:String}";
     loop {
         let table = ch.query(table).param("n", name.as_str());
         if table.fetch_one::<u64>().await.map_err(|e| e.to_string())? > 0 {
