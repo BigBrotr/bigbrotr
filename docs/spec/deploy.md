@@ -36,7 +36,7 @@ Release: v0.1 (engines, migrate, collect), v0.3 (the first stage that installs),
 <a id="compose"></a>
 ## Install with Compose
 
-Requirements: Linux x86_64 with Docker Engine 27 or newer and the Compose v2 plugin. Docker 27 is the first engine that gives the IPv6 network of the release `compose.yaml` an address range and a NAT by itself ([The network](#network)); some distributions ship an older one (Debian 13: 26.1), so an install takes Docker's own packages (`https://docs.docker.com/engine/install/`). A laptop runs the same Compose stack as a server, with real ClickHouse and PostgreSQL: there is no embedded or lighter engine mode, so there is one code path and one test path. An idle ClickHouse uses a few hundred MB (estimate). An empty folder, no file to fetch, one command that asks four questions, one to start.
+Requirements: Linux on x86_64 or aarch64 ([Platforms](#platforms)) with Docker Engine 27 or newer and the Compose v2 plugin. Docker 27 is the first engine that gives the IPv6 network of the release `compose.yaml` an address range and a NAT by itself ([The network](#network)); some distributions ship an older one (Debian 13: 26.1), so an install takes Docker's own packages (`https://docs.docker.com/engine/install/`). A laptop runs the same Compose stack as a server, with real ClickHouse and PostgreSQL: there is no embedded or lighter engine mode, so there is one code path and one test path. An idle ClickHouse uses a few hundred MB (estimate). An empty folder, no file to fetch, one command that asks four questions, one to start.
 
 What it needs and what it costs, before the first command (the numbers of [cli.md#init](cli.md#init) and [Sizing](#sizing), estimates):
 
@@ -44,8 +44,9 @@ What it needs and what it costs, before the first command (the numbers of [cli.m
 |---|---|---|
 | Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 11 GB of memory available to BigBrotr, and an SSD for the disk row |
 | Memory for BigBrotr | 6 GB | 11 GB |
-| Disk | about 149 GB once, then about 25 GB a month | about 673 GB once, then about 44 GB a month |
-| Traffic | about 0.23 TB a month | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
+| Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
+| Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
+| Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
 
 To try it first: `init --yes --relays seeds:20 --since 7d` collects within a minute; to leave: [Remove an installation](#remove).
@@ -1085,8 +1086,9 @@ Release: v0.3
 
 Everything of an installation on the host is in two folders, and nothing of it is under `/var/lib/docker` but the images:
 
-1. `docker compose down --rmi all` in the install folder: the containers, the networks and the images that this installation uses go, and no image of another project.
-2. Delete the install folder, and the data folder when `BIGBROTR_DATA` is outside it. The files belong to the operator, so no `sudo` is needed.
+1. `docker compose down --rmi all` in the install folder: the containers, the networks and the image names of this installation go. The name of an engine image goes also when another project of the host uses it: a container that runs keeps its image, and the next start of that project downloads the image again when no other name holds it.
+2. `docker rmi` with the image that ran `init`: the services run another one, so Compose does not know it.
+3. Delete the install folder, and the data folder when `BIGBROTR_DATA` is outside it. The files belong to the operator, so `sudo` is needed only for a data folder in a folder of root, such as a mount point.
 
 What stays outside the host: the backups at the backup target, until the operator deletes them there; the off-host copy of the keys; the checks at the receivers of `notify_url` and `heartbeat_url` (a dead-man service alarms when the requests stop: remove the check there first). The events that an installation published stay on the relays that took them; no command of BigBrotr removes them.
 
