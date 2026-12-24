@@ -111,17 +111,16 @@ pub(crate) async fn port() -> Port {
     Port::of(of_serve.await, of_env)
 }
 
-/// The port of the host in the row of a serve that runs: one in a container of the release writes it.
+/// The port of the host in the row of a serve that runs: one in a container of the release writes it. With port 0
+/// Docker chose one that serve does not know.
 fn applied(rows: &[RoleStatus]) -> Option<String> {
     let serve = rows
         .iter()
         .find(|r| r.role == Role::Serve && r.state != State::Stopped)?;
     let listen = serve.fields.get("listen")?.as_str()?;
     let address: SocketAddr = listen.parse().ok()?;
-    address
-        .ip()
-        .is_loopback()
-        .then(|| address.port().to_string())
+    let known = address.ip().is_loopback() && address.port() != 0;
+    known.then(|| address.port().to_string())
 }
 
 impl Port {
@@ -316,8 +315,9 @@ mod tests {
     use super::*;
 
     // Property: the link has the port of the serve that runs; the one of `.env` that no container has yet comes beside
-    // it, with nothing to say when they are the same. A serve that stopped, that never ran, or whose address is none of
-    // this computer gives no port, so the link has that of `.env`. Source of truth: the ports typed here.
+    // it, with nothing to say when they are the same. A serve that stopped, that never ran, whose address is none of
+    // this computer, or whose port Docker chose gives no port, so the link has that of `.env`. Source of truth: the
+    // ports typed here.
     #[test]
     fn the_link_has_the_port_that_answers() {
         let row = |state: State, fields: serde_json::Value| RoleStatus {
@@ -333,6 +333,7 @@ mod tests {
             (vec![row(State::Running, on("127.0.0.1:7070"))], old),
             (vec![row(State::Stopped, on("127.0.0.1:7070"))], None),
             (vec![row(State::Running, on("0.0.0.0:7070"))], None),
+            (vec![row(State::Running, on("127.0.0.1:0"))], None),
             (vec![row(State::Running, json!({}))], None),
             (Vec::new(), None),
         ] {
