@@ -741,7 +741,10 @@ async fn a_prune_is_not_down() {
     );
     assert_eq!(
         verdict["fix"],
-        json!(["docker compose up -d --no-recreate collect"])
+        json!([
+            "docker compose up -d --no-recreate collect",
+            "docker compose logs collect --tail 50"
+        ])
     );
     assert_eq!(doc["roles"]["collect"]["state"], "stale");
 }
