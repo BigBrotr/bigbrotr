@@ -19,6 +19,7 @@ use super::{Missing, MissingWord, sum};
 
 mod arrival_spread;
 mod authors;
+mod cited;
 mod delay;
 mod deletion_compliance;
 mod deletions;
@@ -38,6 +39,7 @@ pub use arrival_spread::{
     KBand, SpreadBounds, SpreadBucket,
 };
 pub use authors::{AuthorsDoc, AuthorsFormat, AuthorsPerPeriod};
+pub use cited::{CitedDoc, CitedEvent, CitedFormat, CitedParams, Reference};
 pub use delay::{DelayBucket, DelayFields, Late, StatsDelayDoc, StatsDelayFormat};
 pub use deletion_compliance::{
     DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
@@ -46,7 +48,7 @@ pub use deletion_compliance::{
 pub use deletions::{Deletions, DeletionsDoc, DeletionsFormat, Marked, Targets};
 pub use events::{EventsPerPeriod, StatsEventsDoc, StatsEventsFormat};
 pub use meaning::{
-    ArrivalSpreadMeaning, AuthorsMeaning, DelayMeaning, DeletionComplianceMeaning,
+    ArrivalSpreadMeaning, AuthorsMeaning, CitedMeaning, DelayMeaning, DeletionComplianceMeaning,
     DeletionsMeaning, EventsMeaning, MEANINGS, NoHolderLeftMeaning, OverlapMeaning, RelayMeaning,
     RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning, ZapsMeaning,
 };

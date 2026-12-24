@@ -6,6 +6,6 @@ SELECT {period:String}, toDate(dateTrunc({period:String}, day)) AS start, uniqEx
 FROM author_day
 WHERE ({every:Bool} OR toDate(dateTrunc({period:String}, day)) IN (
     SELECT toDate(dateTrunc({period:String}, toDate(toDateTime(least(created_at, 4294967295)))))
-    FROM day_new WHERE readded = 0 AND kind != 1059))
+    FROM day_new WHERE readded = 0 AND kind NOT IN one_time_kinds))
   AND NOT has({without:Array(UInt32)}, multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day)))
 GROUP BY start

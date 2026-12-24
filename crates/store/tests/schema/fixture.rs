@@ -612,7 +612,7 @@ fn statements() -> Vec<String> {
     out.push("INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4) FROM events".to_owned());
     out.push("INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events".to_owned());
     out.push(
-        "INSERT INTO tags SELECT t[1], t[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4), ins \
+        "INSERT INTO tags SELECT t[1], t[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
          FROM events ARRAY JOIN tags AS t WHERE length(t[1]) = 1"
             .to_owned(),
     );

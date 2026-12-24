@@ -7,9 +7,9 @@
 {%- if let Some(events) = doc.events %}<li><span class="d nowrap">{{ self.day(events.first_created_at) }}</span> to <span class="d nowrap">{{ self.day(events.last_created_at) }}</span></li>{% endif -%}
 </ul>
 <section class="answer" aria-label="The answer in short">
-{%- if doc.gift_wrap_key %}
-<p class="first">Every event of this key is a kind <span class="d">1059</span> gift wrap: it is in no author statistic</p>
-<p>Each gift wrap is signed by a fresh random key, so such a key is not a person.</p>
+{%- if doc.one_time_key %}
+<p class="first">Every event of this key is of a kind that a fresh key signs each time: it is in no author statistic</p>
+<p>Each gift wrap (kind <span class="d">1059</span>) and each group message (kind <span class="d">445</span>) is signed by a random key of its own, so such a key is not a person.</p>
 {%- else if doc.relay_list.is_none() %}
 <p class="first">{% if let Some(word) = self.no_list() %}The relay list of this key: {{ self.unknown(word) }}{% else %}No relay list of this key is stored here{% endif %}</p>
 <p>So this page cannot say whether the relays that the author names have the events.</p>

@@ -102,6 +102,39 @@ async fn level_raise_marks() {
     assert_eq!((facet.len(), of_default.count()), (55_536, 55_536));
 }
 
+// Property: a higher `content_max`, or none, marks `facet_month` for each kind that it limits and that is stored
+// `full`, as the content of its larger events can come back; not for a kind that people read, nor for one below `full`.
+// A lower limit, and the same one again, mark nothing. Source of truth: docs/spec/config.md#content-max, and the rows
+// of
+// `config_log` written here.
+#[tokio::test]
+async fn a_higher_content_max_is_a_raise() {
+    let rig = Rig::new().await;
+    let with = |most: &str| format!(r#"{{"0-9":"full","30078":"full",{most}"default":"skip"}}"#);
+    for (n, most) in ["", r#""content_max":4096,"#, r#""content_max":1024,"#]
+        .iter()
+        .enumerate()
+    {
+        levels(&rig, T + u64::try_from(n).unwrap(), &with(most)).await;
+    }
+    rig.run(D).await;
+    assert_eq!(marks(&rig, "facet_month").await, Vec::<String>::new());
+    let marked = |at: u64| {
+        // Of kinds 0 to 9, people read the content of 0, 1 and 9.
+        let kinds = (2..=8).chain([30_078]);
+        kinds
+            .map(|k| format!("facet_month {k} waiting 0 {at} false"))
+            .collect::<Vec<_>>()
+    };
+    levels(&rig, T + 3, &with(r#""content_max":2048,"#)).await;
+    rig.run(D).await;
+    assert_eq!(marks(&rig, "facet_month").await, marked(T + 3));
+    levels(&rig, T + 4, &with("")).await;
+    rig.run(D).await;
+    assert_eq!(marks(&rig, "facet_month").await, marked(T + 4));
+    assert_eq!(marks(&rig, "facet_day").await, Vec::<String>::new());
+}
+
 // Property: a raise of kind 1 from `lean` to `full` writes one mark, for `facet_month`, and one of kind 5 from `meta`
 // writes one for `facet_month` and one for `facet_day` beside that of `deletion`; a raise with its mark is not marked again, and a lowered level
 // marks nothing. One day after the raise the trigger rebuilds the three tables: an event whose richer row came meanwhile
@@ -171,28 +204,37 @@ async fn facet_month_marked() {
 }
 
 // Property: a raise of kind 30023 from `meta` to `full` marks both tables of the tag facets; one of kind 30078 from
-// `lean` to `full` brings no tag that was not there, so it marks `facet_month` only, whose facet `level` it changes.
+// `lean` to `full` brings no tag that was not there, so it marks `facet_month` only, whose facet `level` it changes; and
+// `cited_day` has a mark for a kind that refers to events, kind 16 here, and for no other one.
 // Source of truth: docs/spec/statistics.md#level-raise, and the rows of `config_log` written here.
 #[tokio::test]
 async fn facet_tables_marked() {
     let rig = Rig::new().await;
-    let low = r#"{"30023":"meta","30078":"lean","default":"full"}"#;
+    let low = r#"{"16":"meta","30023":"meta","30078":"lean","default":"full"}"#;
     levels(&rig, T, low).await;
-    let tags = r#"{"30023":"full","30078":"lean","default":"full"}"#;
+    let tags = r#"{"16":"lean","30023":"full","30078":"lean","default":"full"}"#;
     levels(&rig, T + 1, tags).await;
-    levels(&rig, T + 2, r#"{"default":"full"}"#).await;
+    levels(&rig, T + 2, r#"{"16":"lean","default":"full"}"#).await;
     rig.run(D).await;
     let mark = |table: &str, kind: u16, at: u64| format!("{table} {kind} waiting 0 {at} false");
     assert_eq!(
         marks(&rig, "facet_month").await,
         [
+            mark("facet_month", 16, T + 1),
             mark("facet_month", 30_023, T + 1),
             mark("facet_month", 30_078, T + 2)
         ]
     );
     assert_eq!(
         marks(&rig, "facet_day").await,
-        [mark("facet_day", 30_023, T + 1)]
+        [
+            mark("facet_day", 16, T + 1),
+            mark("facet_day", 30_023, T + 1)
+        ]
+    );
+    assert_eq!(
+        marks(&rig, "cited_day").await,
+        [mark("cited_day", 16, T + 1)]
     );
 }
 

@@ -83,7 +83,7 @@ fn first_cut(day: &str) -> Vec<String> {
 }
 
 /// The rows of D + 1: those of the monthly tables are of their runs after D.
-const SECOND_CUT: [&str; 28] = [
+const SECOND_CUT: [&str; 30] = [
     "authors_day 2026-12-10 1 0 2 true",
     "authors_day 2026-12-09 2 0 2 true",
     "authors_month 2026-11-01 4 2 2 false",
@@ -94,6 +94,8 @@ const SECOND_CUT: [&str; 28] = [
     "authors_note_month 2026-10-01 2 1 2 true",
     "authors_one_event all 1 - - -",
     "authors_total all 4 - - -",
+    "authors_two_days_month 2026-11-01 1 2 2 false",
+    "authors_two_days_month 2026-10-01 0 1 2 true",
     "authors_week 2026-11-30 2 2 2 false",
     "authors_week 2026-11-23 1 2 2 false",
     "content_bytes_total all 13 - - -",
@@ -103,9 +105,9 @@ const SECOND_CUT: [&str; 28] = [
     "events_month 2026-10-01 2 1 2 true",
     "events_on_relays_total all 15 - - -",
     "events_total all 13 - - -",
-    "gift_wrap_keys all 1 - - -",
     "one_relay_share 2026-11-01 0.75 2 2 false",
     "one_relay_share 2026-10-01 0.5 1 2 true",
+    "one_time_keys all 1 - - -",
     "relays_90 2026-11-01 2 2 2 false",
     "relays_90 2026-10-01 1 1 2 true",
     "relays_half 2026-11-01 1 2 2 false",
@@ -287,6 +289,7 @@ async fn no_table_no_row() {
     job(&rig, D + 1).await;
     let gone = [
         "authors_new_month",
+        "authors_two_days_month",
         "relays_month",
         "relays_half",
         "relays_90",

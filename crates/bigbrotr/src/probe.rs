@@ -709,7 +709,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             let answer = match refusal {
                 Refusal::Http(status) => format!("http {status}"),
                 Refusal::ClosedRateLimited => "CLOSED rate-limited".to_owned(),
-                Refusal::Notice => "a rate NOTICE".to_owned(),
+                Refusal::Notice(_) => "a rate NOTICE".to_owned(),
             };
             let wait =
                 retry_after_s.map_or(String::new(), |s| format!(", and asked to wait {s} s"));
@@ -932,7 +932,7 @@ pub(crate) mod tests {
 
     use bigbrotr_core::Event;
     use bigbrotr_core::RelayId;
-    use bigbrotr_core::refusal::Refusal;
+    use bigbrotr_core::refusal::{RateWord, Refusal};
     use bigbrotr_core::url::canonical;
     use bigbrotr_core::{Class, EventId, Kind};
     use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
@@ -1764,7 +1764,7 @@ pub(crate) mod tests {
     fn problem_names_only_a_written_count() {
         let url = canonical("wss://relay.test").unwrap();
         let refused = NoClass::Refused {
-            refusal: Refusal::Notice,
+            refusal: Refusal::Notice(RateWord::Rate),
             retry_after_s: None,
         };
         for no in [

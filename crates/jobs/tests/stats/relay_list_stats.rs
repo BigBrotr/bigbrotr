@@ -35,7 +35,7 @@ SELECT * FROM (
   FROM urls LEFT JOIN known USING url LEFT JOIN latest ON latest.relay = known.relay GROUP BY key
   UNION ALL
   SELECT 'active', if(pubkey IN (SELECT pubkey FROM lists), 'listed', 'not_listed') AS key, uniqExact(pubkey), 0, 0, 0
-  FROM events WHERE kind != 1059 AND toStartOfMonth(toDate(toDateTime(least(created_at, 4294967295)))) = '2026-11-01'
+  FROM events WHERE kind NOT IN (445, 1059) AND toStartOfMonth(toDate(toDateTime(least(created_at, 4294967295)))) = '2026-11-01'
   GROUP BY key)
 ORDER BY c, key";
 
@@ -169,6 +169,7 @@ async fn active_share() {
         note(4, 1, first - 1),
         list(5, T, &[(A, "")]),
         note(5, 1059, first),
+        note(5, 445, first),
     ])
     .await;
     rig.run(D).await;

@@ -288,6 +288,39 @@ fn precedence_table() {
     }
 }
 
+/// `content_max` (docs/spec/config.md#content-max): below the limit and at it an event of a kind that people do not
+/// read is `full`, one byte above it `lean`. A kind that people read has no limit, and a kind below `full` keeps its
+/// level at any size. Source of truth: the lengths written here, and the kinds with the flag `text` of
+/// config/kinds.tsv.
+#[test]
+fn content_max_limits_what_nobody_reads() {
+    let rules = [(k(7), Meta), (k(6300), Lean), (k(9), Skip)];
+    let p = KindPolicy::new(&rules, Full).unwrap();
+    let limited = p.clone().with_content_max(Some(16_384));
+    for (kind, len, want) in [
+        (30_078, 0, Full),
+        (30_078, 16_384, Full),
+        (30_078, 16_385, Lean),
+        (30_078, usize::MAX, Lean),
+        (65_535, 16_385, Lean),
+        (1, 16_385, Full),
+        (30_023, 16_385, Full),
+        (7, 16_385, Meta),
+        (6_300, 1, Lean),
+        (9, 16_385, Skip),
+    ] {
+        let kind = Kind(kind);
+        assert_eq!(limited.level_of(kind, len), want, "{kind:?} {len}");
+        assert_eq!(p.level_of(kind, len), p.level(kind), "{kind:?} {len}");
+        assert_eq!(limited.level(kind), p.level(kind), "{kind:?}");
+    }
+    let has_limit = |n: u16| limited.content_max(Kind(n)).is_some();
+    assert_eq!(
+        [30_078, 1, 7, 6_300].map(has_limit),
+        [true, false, false, false]
+    );
+}
+
 /// The kinds of the table of config.md#encrypted.
 const ENCRYPTED_TABLE: [u16; 12] = [
     4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234,

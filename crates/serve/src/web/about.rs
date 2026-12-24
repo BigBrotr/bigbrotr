@@ -6,8 +6,8 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::State;
 use bigbrotr_core::doc::{
-    AccessMode, CensusSurface, CollectPeriod, CollectionOf, CollectionRole, MetaDoc, Nip85Surface,
-    Provenance, RankSurface, SearchSurface,
+    AccessMode, CensusSurface, CollectPeriod, CollectionOf, CollectionRole, LevelRule, MetaDoc,
+    Nip85Surface, Provenance, RankSurface, SearchSurface,
 };
 
 use super::blocks::{Source, Title};
@@ -137,23 +137,32 @@ impl<'a> AboutPage<'a> {
             .then_some(contact)
     }
 
-    /// The levels: the default first, then the encrypted kinds, then the others.
-    fn levels(&self) -> Vec<(&'a str, &'a str, &'static str)> {
+    /// The levels: the default first, then the encrypted kinds, then the others and the limit of a large content.
+    fn levels(&self) -> Vec<(&'a str, &'a str, String)> {
         let Some(now) = self.now else {
             return Vec::new();
         };
         let mut levels: Vec<_> = now
             .levels
             .iter()
-            .map(|(kinds, level)| {
-                let kept = match (level.as_str(), kinds.as_str()) {
+            .map(|(kinds, rule)| {
+                let level = match rule {
+                    LevelRule::Level(level) => level.as_str(),
+                    LevelRule::Bytes(_) => {
+                        let kept = format!(
+                            "a content above {rule} is not kept, of a kind that people do not read"
+                        );
+                        return (kinds.as_str(), "lean", kept);
+                    }
+                };
+                let kept = match (level, kinds.as_str()) {
                     ("full", _) => "the whole event",
                     ("lean", "encrypted") => "kept without content: the ciphertext is not stored",
                     ("lean", _) => "kept without content",
                     ("meta", _) => "kept: id, author, kind, time and a few tags",
                     _ => "not kept: not collected",
                 };
-                (kinds.as_str(), level.as_str(), kept)
+                (kinds.as_str(), level, kept.to_owned())
             })
             .collect();
         levels.sort_by_key(|(kinds, ..)| (*kinds != "default", *kinds != "encrypted"));
@@ -476,6 +485,12 @@ mod tests {
         );
         doc.imports = Some(Vec::<ImportRun>::new());
         says(&doc, "imports", &["No import"]);
+
+        let now = doc.collect.as_mut().unwrap().last_mut().unwrap();
+        now.levels
+            .insert("content_max".to_owned(), LevelRule::Bytes(16_384));
+        let row = "content_max lean a content above 16,384 bytes is not kept, of a kind that people do not read";
+        says(&doc, "levels", &[row]);
 
         let mut down: Value = serde_json::from_str(DOC).unwrap();
         for field in ["collect", "record", "imports", "statistics"] {

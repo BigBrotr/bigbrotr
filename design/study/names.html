@@ -84,8 +84,8 @@
 <tbody>
 <tr><td>event</td><td data-label="Definition">A signed Nostr event (NIP-01). Its id is the sha256 of its fields; two events with the same id are the same event.</td><td data-label="Where">all</td></tr>
 <tr><td>kind</td><td data-label="Definition">The kind number of an event, 0 to 65535.</td><td data-label="Where">all</td></tr>
-<tr><td>author (<code>pubkey</code>)</td><td data-label="Definition">A key with at least one stored event that is not a kind 1059 gift wrap. The command and the resource are <code>author</code>; the field is <code>pubkey</code>, as in NIP-01.</td><td data-label="Where">all</td></tr>
-<tr><td>gift-wrap key</td><td data-label="Definition">A key whose every stored event is a kind 1059 gift wrap. NIP-59 signs each wrap with a fresh random key, so it is not a person; counted apart, in no author statistic.</td><td data-label="Where">all</td></tr>
+<tr><td>author (<code>pubkey</code>)</td><td data-label="Definition">A key with at least one stored event of another kind than 445 and 1059, which one-time keys sign. The command and the resource are <code>author</code>; the field is <code>pubkey</code>, as in NIP-01.</td><td data-label="Where">all</td></tr>
+<tr><td>one-time key</td><td data-label="Definition">A key whose every stored event is a group message (445) or a gift wrap (1059). Each is signed with a fresh random key, so it is not a person; counted apart, in no author statistic.</td><td data-label="Where">all</td></tr>
 <tr><td>body</td><td data-label="Definition">The stored fields of an event, as its storage level allows. One per id.</td><td data-label="Where">docs, code</td></tr>
 <tr><td>storage level (<code>level</code>)</td><td data-label="Definition">How much of a kind is stored: <code>full</code>, <code>lean</code>, <code>meta</code>, <code>skip</code>. The same names answer the <code>init</code> store question.</td><td data-label="Where">all</td></tr>
 <tr><td>encrypted kinds</td><td data-label="Definition">The kinds whose content is ciphertext by their NIP; the left side <code>encrypted</code> in <code>[collect.kinds]</code>, default <code>lean</code>. A storage group only.</td><td data-label="Where">config, docs</td></tr>
@@ -1060,7 +1060,7 @@ COMMENT 'Which relays had event {id}, by method, access and source, first seen w
 <p class="rule">Only <code>memory</code> is required. A missing key takes its default; <code>bigbrotr config check</code> prints every value used with its origin: a line of the file, the default, or a computation.</p>
 <p class="rule">An unknown key is an error; a renamed key is an error that names the new key.</p>
 <p class="rule">There is one set of defaults: the default installation is the key defaults, and <code>init</code> writes no value in place of a default. There are no presets.</p>
-<p class="rule">The file never deletes data; only <code>bigbrotr prune</code> deletes, and <code>keep</code> is the one automatic form, off by default (<span class="nowrap">R-14</span>). <code>marked</code>, off by default too, lowers the level of deleted, vanished and expired events.</p>
+<p class="rule">The file never deletes data; only <code>bigbrotr prune</code> deletes, and <code>keep</code> is the one automatic form, off by default (<span class="nowrap">R-14</span>).</p>
 
 <h3>Value forms</h3>
 <div class="scroll-x"><table class="k2">
@@ -1087,7 +1087,6 @@ COMMENT 'Which relays had event {id}, by method, access and source, first seen w
 <tr><td><code>[collect] networks</code></td><td data-label="Default"><code>["clearnet"]</code></td></tr>
 <tr><td><code>[collect] since</code></td><td data-label="Default"><code>"all"</code></td></tr>
 <tr><td><code>[collect] keep</code></td><td data-label="Default"><code>"off"</code></td></tr>
-<tr><td><code>[collect] marked</code></td><td data-label="Default"><code>"full"</code></td></tr>
 <tr><td><code>[collect] provenance</code></td><td data-label="Default"><code>"all"</code></td></tr>
 <tr><td><code>[collect] default</code></td><td data-label="Default"><code>"full"</code></td></tr>
 <tr><td><code>[collect] max_event_size</code></td><td data-label="Default"><code>"512KiB"</code></td></tr>

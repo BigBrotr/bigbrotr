@@ -50,6 +50,10 @@ impl Group {
     }
 }
 
+/// The content that the header counts as large, in bytes, and the value of `content_max` that leaves it out: of a kind
+/// that people do not read, a content above it (docs/spec/config.md#content-max).
+pub(crate) const LARGE: u32 = 16 * 1024;
+
 /// The `bytes` lines of the header: what a stored event takes at the default levels, by kind group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bytes {
@@ -57,6 +61,9 @@ pub(crate) struct Bytes {
     pub(crate) share: [u64; 4],
     /// The bytes of the `events` rows of each group, per event of the group.
     pub(crate) events: [u64; 4],
+    /// The part of `events` that is large content (`LARGE`). A few authors write most of it, so it is another one in
+    /// each archive: the numbers with it and without it are the range of the estimate.
+    pub(crate) large: [u64; 4],
     /// The bytes of the whole record, per event.
     pub(crate) total: u64,
 }
@@ -164,9 +171,9 @@ fn content(n: usize, value: &str) -> Result<[u64; 2], String> {
     }
 }
 
-/// The five `bytes` lines, each `<group> <share> <bytes>` with its line number.
+/// The five `bytes` lines, each with its line number: `<group> <share> <bytes> <large>`, and `total 1 <bytes>`.
 fn bytes(lines: &[(usize, &str)]) -> Result<Bytes, String> {
-    let read = |name: &str| -> Result<(usize, u64, u64), String> {
+    let read = |name: &str| -> Result<(usize, u64, u64, u64), String> {
         let mut named = lines
             .iter()
             .filter(|(_, l)| l.split_whitespace().next() == Some(name));
@@ -176,19 +183,28 @@ fn bytes(lines: &[(usize, &str)]) -> Result<Bytes, String> {
             ));
         };
         let mut words = line.split_whitespace().skip(1);
-        let (share, bytes) = (words.next().and_then(decimal), words.next());
-        match (share, bytes.and_then(|b| b.parse().ok()), words.next()) {
-            (Some(share), Some(bytes), None) if share <= PPM => Ok((*n, share, bytes)),
+        let is_group = name != "total";
+        let share = words.next().and_then(decimal).filter(|s| *s <= PPM);
+        let bytes: Option<u64> = words.next().and_then(|b| b.parse().ok());
+        let large: Option<u64> = match words.next() {
+            None if !is_group => Some(0),
+            large => large.filter(|_| is_group).and_then(|b| b.parse().ok()),
+        };
+        match (share, bytes, large, words.next()) {
+            (Some(share), Some(bytes), Some(large), None) if large <= bytes => {
+                Ok((*n, share, bytes, large))
+            }
             _ => Err(format!(
-                "line {n}: write \"# bytes: {name} <share> <bytes>\", the share at most 1"
+                "line {n}: write \"# bytes: {name} <share> <bytes>{}\", the share at most 1",
+                if is_group { " <large>" } else { "" }
             )),
         }
     };
-    let (mut share, mut events) = ([0; 4], [0; 4]);
+    let (mut share, mut events, mut large) = ([0; 4], [0; 4], [0; 4]);
     for (i, group) in Group::ALL.into_iter().enumerate() {
-        (_, share[i], events[i]) = read(group.name())?;
+        (_, share[i], events[i], large[i]) = read(group.name())?;
     }
-    let (n, _, total) = read("total")?;
+    let (n, _, total, _) = read("total")?;
     // The shares are written with three decimals each, so their sum can miss 1 by a little.
     let sum: u64 = share.iter().sum();
     if !(PPM - PPM / 100..=PPM + PPM / 100).contains(&sum) {
@@ -197,6 +213,7 @@ fn bytes(lines: &[(usize, &str)]) -> Result<Bytes, String> {
     let bytes = Bytes {
         share,
         events,
+        large,
         total,
     };
     if bytes.of_events() > total {
@@ -343,15 +360,27 @@ mod tests {
         // Only the disk estimates need the bytes, so a header without all of them still reads.
         assert!(seeds.bytes.unwrap_err().contains("encrypted"));
         let with = |total: &str| {
-            let lines = "# bytes: encrypted 0.098 169\n# bytes: app 0.026 600\n# bytes: social 0.764 245\n\
-                         # bytes: other 0.112 559\n";
+            let lines = "# bytes: encrypted 0.098 169 0\n# bytes: app 0.026 600 480\n# bytes: social 0.764 245 0\n\
+                         # bytes: other 0.112 559 559\n";
             let text = text.replace("# bytes: total 1 478\n", &format!("{lines}{total}"));
             parse(&text).unwrap().bytes
         };
         let bytes = with("# bytes: total 1 481\n").unwrap();
         assert_eq!(bytes.share, [98_000, 26_000, 764_000, 112_000]);
         assert_eq!(bytes.events, [169, 600, 245, 559]);
+        assert_eq!(bytes.large, [0, 480, 0, 559]);
         assert_eq!(bytes.total, 481);
+        for wrong in ["169", "169 170", "169 x", "169 0 0"] {
+            let text = text.replace(
+                "# bytes: total 1 478\n",
+                &format!("# bytes: encrypted 0.098 {wrong}\n"),
+            );
+            let e = parse(&text).unwrap().bytes.unwrap_err();
+            assert!(
+                e.contains("line 5") && e.contains("<large>"),
+                "{wrong}: {e}"
+            );
+        }
         for (total, why) in [
             ("# bytes: total 1 x\n", "line 9"),
             ("# bytes: total 1.1 481\n", "line 9"),
