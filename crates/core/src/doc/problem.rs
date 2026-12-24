@@ -229,6 +229,9 @@ problem_types! {
     BackupFailed = "backup-failed", 503,
         "A backup did not complete.",
         "Run `bigbrotr backup run` again.";
+    RestoreFailed = "restore-failed", 503,
+        "A restore did not complete.",
+        "Do what `fix` names.";
     ReleaseUnavailable = "release-unavailable", 503,
         "GitHub did not give the list of the releases or a file of one.",
         "Try again later.";

@@ -54,7 +54,9 @@ Then write the key id and the secret, on one line with a space between them, int
 can read is refused. Go on with `config env` as above. Give this key access to the backup bucket only: ClickHouse keeps it
 in the data folder.
 
-One target belongs to one installation. Two that run on one target damage the backups of each other.
+One target belongs to one installation. The backup of a second one there is refused, because each would delete the old
+backups of the other. `./bigbrotr status` says `backup off` while each backup is refused, as [after a
+restore](restore.md#take-over), and `./bigbrotr status backup` says why.
 
 From now on there is a backup every day ([Backup](backup.md)).
 

@@ -51,6 +51,7 @@ summary
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need · 58.2 GB available
   setup     backup none · notify off · heartbeat off
+            a backup target needs about 730 GB, then about 44 GB a month
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
 ✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 18903be3
