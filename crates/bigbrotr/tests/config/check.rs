@@ -17,7 +17,7 @@ use crate::doc::{ConfigCheckDoc, Source};
 use crate::render::screens::Reference;
 
 #[path = "../common/seed_list.rs"]
-pub(super) mod seed_list;
+pub(crate) mod seed_list;
 
 #[path = "outward.rs"]
 mod outward;

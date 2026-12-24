@@ -11,8 +11,8 @@ use clap::Parser;
 
 use super::*;
 use crate::cli::{Cli, Command};
-use crate::config::check_tests::{block, fixture, large_machine, spec};
-use crate::config::{GB, QuietHour};
+use crate::config::check_tests::{block, fixture, large_machine, seed_list, spec};
+use crate::config::{Finding, GB, QuietHour};
 use crate::render::screens::{Reference, TTY};
 
 /// The bytes of a release `compose.yaml` that is no other file.
@@ -376,6 +376,60 @@ fn every_answer_keeps_the_requests_whole() {
         let (config, _) = checked.valid.unwrap();
         let levels = [5, 62].map(|kind| config.kinds.level(kind));
         assert_eq!(levels, [both; 2], "{flags:?}");
+    }
+}
+
+/// Property (#2774): `init` proposes for 1, 100, 1,000 and 2,000 relays the smallest memory that holds a live socket and
+/// a history socket for each. `config check` finds nothing in that file and says one GB below it what is missing: an
+/// error below what the services need together, else a warning with the relays out of live or the sockets that history
+/// lacks; each names the memory that `init` wrote. Source of truth: the table of docs/spec/config.md#shares, and the
+/// sockets by hand from its constants.
+#[test]
+fn smallest_memory_of_the_answers() {
+    // The fixture and, after its last line, relays that add nothing but themselves.
+    let mut list = seed_list::text(3_000_000);
+    let last = list.trim_end().lines().last().unwrap();
+    let numbers = last.split_once("  #").unwrap().1.to_owned();
+    for i in 0..2_000 {
+        list.push_str(&format!("wss://r{i}.example.net  #{numbers}\n"));
+    }
+    let seeds = crate::config::seeds::parse(&list).unwrap();
+    let host = host(&seeds);
+    for (relays, gb, says) in [
+        (1, 3, "below the 2.87 GB that the services need together"),
+        // 127 sockets at 3 GB.
+        (100, 4, "history 27 of the 100 sockets"),
+        // 779 sockets at 4 GB, 20 of them for history.
+        (1_000, 5, "241 of 1,000 listed relays get no live socket"),
+        // 2,084 sockets at 6 GB.
+        (2_000, 7, "history 84 of the 400 sockets"),
+    ] {
+        let toml = planned(&["--relays", &format!("seeds:{relays}")], &host);
+        let written = format!("memory = \"{gb}GB\"");
+        assert_eq!(toml.matches(&written).count(), 1, "{relays}: {toml}");
+        let check = |toml: String| {
+            let checked = crate::config::check_text(toml, host.today, &seeds);
+            let of = |found: &[Finding]| -> Vec<String> {
+                found.iter().map(|f| f.message.clone()).collect()
+            };
+            (of(&checked.errors), of(&checked.warnings))
+        };
+        let none = Vec::<String>::new();
+        assert_eq!(
+            check(toml.clone()),
+            (none.clone(), none.clone()),
+            "{relays}"
+        );
+        let below = check(toml.replace(&written, &format!("memory = \"{}GB\"", gb - 1)));
+        let [found] = &[&below.0[..], &below.1[..]].concat()[..] else {
+            panic!("{relays}: {below:?}");
+        };
+        assert_eq!(below.0.len(), usize::from(relays == 1), "{found}");
+        assert!(found.contains(says), "{relays}: {found}");
+        assert!(
+            found.contains(&format!("write {written}")),
+            "{relays}: {found}"
+        );
     }
 }
 

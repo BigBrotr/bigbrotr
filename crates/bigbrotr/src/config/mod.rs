@@ -464,7 +464,7 @@ pub(crate) struct Finding {
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
     /// `url-rules`, `credentials`, `required`, `alert-target`, `time-window`, `since-future`,
     /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `seeds`, `collect-share`,
-    /// `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
+    /// `duplicate-relay`, `out-of-live`, `history-pool`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
     /// `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`, `bind-folder`, `generated-files`,
     /// `relay-state`, `machine-memory`, `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`,
     /// `directory`, `geohash`, `geo-places`, `network`, `publish-relays`, `key-file`, `key-separation`, `vantage`,

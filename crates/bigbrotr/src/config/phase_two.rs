@@ -15,7 +15,7 @@ use super::kinds::{Left, Rule, SearchKinds};
 use super::{
     Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR,
     MESSAGE_POOL, POOL_FLOOR, Part, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window,
-    build, census, derived, keys, kinds, serve, size,
+    build, census, derived, derived::history_wanted, keys, kinds, serve, size,
 };
 
 impl File {
@@ -88,6 +88,18 @@ impl File {
                 derived.need.div_ceil(GB),
             );
             self.warn("resources.connections", "out-of-live", message);
+        } else if sized && derived.memory < derived.need && c.sockets() >= c.socket_room {
+            let message = format!(
+                "every relay gets a live socket, and history {} of the {} sockets that it would use: memory {} GB is \
+                 below the computed need of {} GB; write memory = \"{}GB\" for the full speed of history, or list \
+                 fewer relays",
+                thousands(c.history_pool),
+                thousands(relays.min(history_wanted(config.bandwidth))),
+                gb(derived.memory),
+                gb1(derived.need),
+                derived.need.div_ceil(GB),
+            );
+            self.warn("resources.memory", "history-pool", message);
         }
         let live_month = derived.load.live_month();
         if let Some(cap) = derived.transfer_per_month
