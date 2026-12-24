@@ -1420,7 +1420,9 @@ async fn sums_by_hand() {
             ["2026-11", C, 40, 0.4, 0.4, 1.0, "table"]
         ])
     );
-    for part in ["arrival_delay", "removals", "reach"] {
+    // 90,000 s of the 100,000 s that were judged
+    assert_eq!(doc["reach"]["reachable_share"], 0.9);
+    for part in ["arrival_delay", "removals"] {
         assert_eq!(doc[part], Value::Null);
     }
 }

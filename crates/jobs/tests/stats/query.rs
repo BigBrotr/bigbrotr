@@ -209,9 +209,6 @@ async fn relay_collection() {
         .await
         .unwrap();
 
-    // the health of a relay is known while the census runs
-    rig.pg("INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{}')")
-        .await;
     let q = query(&rig).await;
     let before = now();
     let list = q

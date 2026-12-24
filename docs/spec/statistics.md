@@ -2471,7 +2471,7 @@ Release: v0.10
 
 Two numbers per relay, each from this installation and never combined into one score: the part of the measured time in which it could be reached, and the median time of its answers.
 
-- **Availability**: reachable time over judged time, `reachable_s / (reachable_s + unreachable_s)`, from the intervals of `relay_state_log`, which both writers feed (the census rounds and collect's own connections, [census.md#life-cycle](census.md#life-cycle)). Time with health `unknown`, before the first health, in a census round with status `unknown`, outside every `rounds` slice (a census gap: the census did not run, so nothing was judged, [census.md#canary](census.md#canary)), and while the host was paused for a refusal, is left out of both terms and printed beside the share.
+- **Availability**: reachable time over judged time, `reachable_s / (reachable_s + unreachable_s)`, from the intervals of `relay_state_log`, which both writers feed (the census rounds and collect's own connections, [census.md#life-cycle](census.md#life-cycle)). Time with health `unknown`, before the first health, in a census round with status `unknown`, outside every `rounds` slice (a census gap: the census did not run, so nothing was judged, [census.md#canary](census.md#canary)), and while the host was paused for a refusal, is left out of both terms: the answer has it beside the share, as `unknown_s` and `refused_s`.
 - **Latency**: the median of the census `open` and `read` times of the window, the clock of [census.md#checks](census.md#checks). It is compared only between relays of one network (clearnet, Tor): a Tor circuit adds seconds that say nothing about the relay.
 
 ```sql
