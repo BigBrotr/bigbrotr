@@ -1867,7 +1867,7 @@ async fn backup_between_steps_of_the_ranking() {
         let before = fills[0].2 <= first;
         assert_eq!(before, is_before, "{table}: {fills:?}, {heavy:?}");
     }
-    let sql = "SELECT toUInt64(converged), (SELECT count() FROM rank) FROM rank_runs FINAL";
+    let sql = "SELECT toUInt64(converged), assumeNotNull((SELECT count() FROM rank)) FROM rank_runs FINAL";
     let runs: Vec<(u64, u64)> = ch.query(sql).fetch_all().await.unwrap();
     assert_eq!(runs, [(1, 3)]);
     let ids = s3.target.children("backups").await.unwrap();
