@@ -119,7 +119,15 @@ impl BackupCmd {
         match self {
             BackupCmd::Run { tag, facts } => {
                 let (target, plan) = refused(store, planned(tag, &facts)).await?;
-                run(store, &target, plan).await.map(Report::Run)
+                let work = Box::pin(act(store, &target, plan, begin, Hooks::default()));
+                // maintain ends its own jobs when it stops.
+                if facts.daily {
+                    return work.await.map(Report::Run);
+                }
+                interrupt::until(interrupt::ctrl_c(), work)
+                    .await
+                    .unwrap_or_else(|| Err(stopped()))
+                    .map(Report::Run)
             }
             BackupCmd::Verify { id, all, facts } => {
                 let scope = if all { Scope::All } else { Scope::Next };
@@ -182,6 +190,16 @@ async fn refused<T>(store: &Store, result: Result<T, Error>) -> Result<T, Error>
         tracing::warn!(error = %e, "the refusal of the backup was not written: `status backup` does not show it");
     }
     result
+}
+
+/// Ctrl-C in `backup run`. The process ends, and the job lock with its session.
+fn stopped() -> Error {
+    Error::Interrupted {
+        done: "backup run stopped before its end: only a backup that `bigbrotr backup list` names is complete, and the \
+               next run removes what another one wrote"
+            .to_owned(),
+        fix: "run it again".to_owned(),
+    }
 }
 
 /// The document of a backup command.
@@ -363,7 +381,7 @@ pub struct TableDone {
 
 /// One backup to `target`. A `file://` target on the file system of the ClickHouse data is refused before the lock.
 pub async fn run(store: &Store, target: &Target, run: Run) -> Result<RunDoc, Error> {
-    act(store, target, run, Hooks::default()).await
+    act(store, target, run, &mut |_| {}, Hooks::default()).await
 }
 
 /// `run` with the hooks of a test: an `Await` at a `Point` acts in the middle of a run. A backup has no kill point.
@@ -373,12 +391,14 @@ pub async fn run_with(
     run: Run,
     hooks: Hooks<'_, Point>,
 ) -> Result<RunDoc, Error> {
-    act(store, target, run, hooks).await
+    act(store, target, run, &mut |_| {}, hooks).await
 }
 
-/// A point of the copy of the record tables; only the testkit names one, so a release build constructs no variant.
+/// A point of a run; only the testkit names one, so a release build constructs no variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {
+    /// Before the wait for the next minute (`later`), whose bound is `Hooks::bound`.
+    NextMinute,
     /// After the `count()` of this table, before the first `BACKUP` of its partitions.
     Counted(&'static str),
     /// After a `BACKUP` of a partition of this table, before the parts of its piece are read.
@@ -391,23 +411,33 @@ async fn act(
     store: &Store,
     target: &Target,
     run: Run,
+    begin: Begin<'_>,
     mut hooks: Hooks<'_, Point>,
 ) -> Result<RunDoc, Error> {
     let started = Instant::now();
     if matches!(target, Target::File { .. }) {
         refused(store, refuse_same_file_system(store).await).await?;
     }
-    let (id, cutoff) = ids(store, run.at).await?;
+    let mut dates = ids(store, run.at).await?;
     let lock = Lock::take(
         store,
         run.lock_wait,
         job::BACKUP_RUN,
         run.daily,
-        &id,
+        &dates.0,
         run.tag.as_deref(),
     )
     .await?;
-    let result = backup(store, target, &run, &id, &cutoff, &lock, &mut hooks).await;
+    let result = async {
+        if manifest_of(target, &dates.0).await?.is_some() {
+            let clock = (run.at, started);
+            dates = later(store, target, clock, &lock, begin, &mut hooks).await?;
+        }
+        let (id, cutoff) = &dates;
+        backup(store, target, &run, id, cutoff, &lock, &mut hooks).await
+    }
+    .await;
+    let id = dates.0;
     let ended = lock
         .end(
             result.as_ref().err(),
@@ -492,6 +522,38 @@ async fn ids(store: &Store, at: i64) -> Result<(String, String), Error> {
         .map_err(ch_error("the backup id"))
 }
 
+/// The dates of a run that found a complete backup of its minute: those of the time now, and when that minute has one
+/// too, those of the next minute, which it waits for. It waits once, and holds the job lock: no other run of this
+/// installation takes that minute. `clock`: the `at` of the run, and the `Instant` of it.
+async fn later(
+    store: &Store,
+    target: &Target,
+    (at, started): (i64, Instant),
+    lock: &Lock,
+    begin: Begin<'_>,
+    hooks: &mut Hooks<'_, Point>,
+) -> Result<(String, String), Error> {
+    let now = at + i64::try_from(started.elapsed().as_secs()).unwrap_or(0);
+    let dates = ids(store, now).await?;
+    if manifest_of(target, &dates.0).await?.is_none() {
+        lock.works_on(&dates.0).await?;
+        return Ok(dates);
+    }
+    let next = (now.div_euclid(60) + 1) * 60;
+    let dates = ids(store, next).await?;
+    lock.works_on(&dates.0).await?;
+    begin(&Plan::NextMinute(next));
+    tracing::info!(
+        backup = dates.0,
+        "a backup of this minute exists: the next one starts with the next minute"
+    );
+    hooks.reached(|p| *p == Point::NextMinute).await;
+    let wait = Duration::from_secs(u64::try_from(next - at).unwrap_or(0));
+    let wait = wait.saturating_sub(started.elapsed());
+    tokio::time::sleep(hooks.bound.unwrap_or(wait)).await;
+    Ok(dates)
+}
+
 /// The job lock `backup` on a session of its own, and the `job` row of the command that holds it: `backup run`,
 /// `backup verify` or `restore` (docs/spec/deploy.md#backup, "One writer at the target").
 pub(crate) struct Lock {
@@ -537,6 +599,14 @@ impl Lock {
         match JobLock::take_within(store, Key::BACKUP, wait).await? {
             Some(lock) => Ok(Lock { lock, job: None }),
             None => Err(busy(store.postgres(), wait).await),
+        }
+    }
+
+    /// The backup of the `job` row becomes `id`: the busy message of another command and `status backup` name it.
+    async fn works_on(&self, id: &str) -> Result<(), Error> {
+        match self.job {
+            Some(job) => job::backup_of(self.pg(), job, id).await,
+            None => Ok(()),
         }
     }
 

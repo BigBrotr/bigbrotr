@@ -2807,6 +2807,60 @@ async fn long_commands_say_stop() {
     );
 }
 
+/// Property: SIGINT ends `backup run` with exit 130, here while it waits for the job lock that the test holds: the text
+/// says how to tell whether the backup is complete, stdout holds the problem alone, and no `job` row is left. Source of
+/// truth: docs/spec/cli.md#exit-codes and #backup.
+#[tokio::test]
+async fn backup_run_ends_at_ctrl_c() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("backup_{}", db.name()));
+    std::fs::create_dir_all(home.join("deploy/config")).unwrap();
+    for name in bigbrotr_store::ops::backup::COPIED {
+        std::fs::write(home.join("deploy/config").join(name), "").unwrap();
+    }
+    let secrets = Secrets(home.clone());
+    secrets.file("credentials", b"id secret\n", 0o600);
+    let credentials = home.join("credentials");
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        (
+            "BIGBROTR_BACKUP_URL",
+            "s3://bucket/x?endpoint=http://127.0.0.1:9",
+        ),
+        (
+            "BIGBROTR_BACKUP_CREDENTIALS_FILE",
+            credentials.to_str().unwrap(),
+        ),
+    ];
+    let rows = db.postgres();
+    rows.batch_execute("SELECT pg_advisory_lock(hashtext('backup'))")
+        .await
+        .unwrap();
+    let mut run = command(&["backup", "run", "--json"], &env);
+    let child = run
+        .current_dir(&home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let waits = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+    while !rows.query_one(waits, &[]).await.unwrap().get::<_, bool>(0) {}
+    let pid = child.id().to_string();
+    let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    assert!(sent.success());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(130), "{out:?}");
+    let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let detail = problem["detail"].as_str().unwrap();
+    assert!(detail.contains("stopped before its end"), "{problem}");
+    let jobs = "SELECT count(*) FROM job WHERE name = 'backup'";
+    let jobs: i64 = rows.query_one(jobs, &[]).await.unwrap().get(0);
+    assert_eq!(jobs, 0);
+}
+
 /// Property: `export` reads the npub of its folder from the key file: one that breaks a file rule ends it with exit 2
 /// before an engine is asked, the text names the file and no byte of it, and with no key file the engine is the next
 /// thing that is missing. Source of truth: docs/spec/data.md#export, "From where the source observed".
