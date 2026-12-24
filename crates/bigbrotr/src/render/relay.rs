@@ -10,6 +10,7 @@ use bigbrotr_core::doc::{
     RelayItem, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::{Failing, Standing, Words, sentence};
+use bigbrotr_core::service::Service;
 use bigbrotr_query::missing;
 use bigbrotr_store::lookup::Candidates;
 
@@ -22,7 +23,7 @@ use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words, wrap};
 use super::status::relays::beyond;
-use super::status::{duration, reads_nothing, runs, start};
+use super::status::{Next, duration, reads_nothing, runs};
 use crate::cli::Style;
 use crate::relay::RelayShown;
 use crate::site::here;
@@ -519,14 +520,18 @@ fn standing(r: &RelayItem) -> Standing<'_> {
 fn held(collect: Option<&CollectNow>) -> Option<(String, Vec<String>)> {
     let Some(c) = collect else {
         let why = "Collect has not started yet: it reads no relay.";
-        return Some((why.to_owned(), start("collect").to_vec()));
+        return Some((why.to_owned(), vec![Service::Collect.start()]));
     };
     if !runs(c.state) {
         let why = "Collect does not run: it reads no relay.";
-        return Some((why.to_owned(), start("collect").to_vec()));
+        return Some((why.to_owned(), vec![Service::Collect.start()]));
     }
-    let (why, fix) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref())?;
-    Some((why, fix.map(str::to_owned).into_iter().collect()))
+    let (why, next) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref())?;
+    let fix = match next {
+        Next::Run(fix) => fix,
+        Next::Nothing | Next::Said => Vec::new(),
+    };
+    Some((why, fix))
 }
 
 /// How the relay is, what collect does with it, and the way forward.
@@ -535,7 +540,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
     let refusing = doc.refused.words.is_some_and(Words::refuses);
     let is = match doc.state {
         RelayState::Alias => {
-            let is = "This URL is another address of a relay. Nothing to do.";
+            let is = "This URL is another address of a relay.";
             return (is.to_owned(), Vec::new());
         }
         RelayState::Blocked => {
@@ -552,6 +557,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
             Some(Health::Up) if doc.failing.is_some() => "is up, but not always",
             Some(Health::Up) => "is up",
             Some(Health::Down) => "is down",
+            Some(Health::Unknown) if doc.latest.open.is_some() => "has no check of the last hours",
             Some(Health::Unknown) => "was not checked yet",
             None => "is not checked by this installation",
         },
@@ -571,7 +577,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         Some("backoff") => ": it is asked again by itself",
         Some(_) => ", and collect connects to it now",
     };
-    (format!("This relay {is}{read}. Nothing to do."), Vec::new())
+    (format!("This relay {is}{read}."), Vec::new())
 }
 
 /// The URL, `204 · clearnet · class nip77`, then the line `state` with its mark and the sentence of the relay

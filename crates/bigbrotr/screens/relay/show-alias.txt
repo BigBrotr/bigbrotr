@@ -1,5 +1,5 @@
 $ bigbrotr relay show wss://relay.example.com/inbox
-This URL is another address of a relay. Nothing to do.
+This URL is another address of a relay.
 relay       wss://relay.example.com/inbox
             204 · clearnet
 state       ○ alias     it is a copy of wss://relay.example.com

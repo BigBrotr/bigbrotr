@@ -25,6 +25,7 @@ pub fn label(word: MissingWord) -> &'static str {
         MissingWord::NotYet => "not yet: after the next closed day",
         MissingWord::NotKeptPerInsertDay => "not kept per insert day",
         MissingWord::OverBudget => "over budget",
+        MissingWord::NotRead => "unknown: ClickHouse did not give it",
         MissingWord::RestrictedKind => "restricted kind",
     }
 }
@@ -41,7 +42,7 @@ pub const FIRST_COUNT: &str =
     "counted once a day, after midnight UTC: the numbers of a day are there at 00:30 UTC";
 
 /// The command that starts the census again.
-pub const START_CENSUS: &str = "docker compose up -d census";
+pub const START_CENSUS: &str = "docker compose up -d --no-recreate census";
 
 /// Why `part` has the `word` in an installation with `here`, the `collection` of its `bigbrotr.meta/1`.
 pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
@@ -88,6 +89,10 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
         (MissingWord::OverBudget, _) => {
             ("it does not fit the budget of one request".to_owned(), None)
         }
+        (MissingWord::NotRead, _) => (
+            "ClickHouse is down or slow, or it refused the read".to_owned(),
+            None,
+        ),
         (MissingWord::RestrictedKind, _) => (
             "events of these kinds (private messages and the data of applications) are shown only with a token"
                 .to_owned(),

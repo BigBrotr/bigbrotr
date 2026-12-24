@@ -20,6 +20,8 @@ use serde_json::json;
 #[path = "alerts/clock.rs"]
 mod clock;
 mod common;
+#[path = "alerts/disk.rs"]
+mod disk;
 #[path = "alerts/doctor.rs"]
 mod doctor;
 #[path = "../../census/tests/common/clock.rs"]
@@ -126,17 +128,27 @@ async fn governor_ticks(db: &TempDb) {
 }
 
 /// `governor_ticks`, beside a census whose host clock is off by 2 min: `ClockOffset` fires at once, and its severity
-/// `warn` keeps the heartbeat.
+/// `warn` keeps the heartbeat; and beside a serve that its operator stopped, so it is not down.
 async fn collect_ticks(db: &TempDb) {
     governor_ticks(db).await;
-    let census = RoleStatus {
-        role: Role::Census,
-        at: SystemTime::now(),
-        state: State::Running,
-        since: SystemTime::now(),
-        fields: serde_json::Map::from_iter([("clock_offset_s".to_owned(), json!(120))]),
-    };
-    role_status::upsert(db.postgres(), &census).await.unwrap();
+    let off = [("clock_offset_s".to_owned(), json!(120))];
+    for (role, state, fields) in [
+        (
+            Role::Census,
+            State::Running,
+            serde_json::Map::from_iter(off),
+        ),
+        (Role::Serve, State::Stopped, serde_json::Map::new()),
+    ] {
+        let row = RoleStatus {
+            role,
+            at: SystemTime::now(),
+            state,
+            since: SystemTime::now(),
+            fields,
+        };
+        role_status::upsert(db.postgres(), &row).await.unwrap();
+    }
 }
 
 /// `docker compose` on the compose.yaml of this checkout.

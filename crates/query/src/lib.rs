@@ -23,6 +23,7 @@ mod provenance;
 mod rank;
 pub mod resolve;
 pub mod search;
+mod sightings;
 mod slice;
 mod so_far;
 pub mod stats;
@@ -65,6 +66,7 @@ pub use party::Party;
 pub use plan::{Path, Plan};
 pub use presence::{FoundEvent, SeenEvent};
 pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
+pub use sightings::sightings;
 pub use so_far::KindsSoFar;
 
 use filter::invalid;

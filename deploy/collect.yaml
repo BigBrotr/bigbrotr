@@ -1,5 +1,5 @@
 # The Compose piece of the collect role (docs/spec/deploy.md#compose-yaml, #services): the service as the release
-# compose.yaml holds it under `services:`, after the anchor `&bb` of the settings that every role shares. Its metrics,
+# compose.yaml holds it under `services:`, after the anchors `&bb` and `&health` of what every role shares. Its metrics,
 # /healthz and /readyz listen on port 9464 of the internal network; nothing is published on the host.
 collect:                          # v0.1
   <<: *bb
@@ -8,4 +8,4 @@ collect:                          # v0.1
   mem_limit: ${BIGBROTR_MEM_COLLECT:?run bigbrotr config env}
   secrets: [ch_collect, pg_bigbrotr]
   ulimits: {nofile: {soft: 65536, hard: 65536}}
-  healthcheck: {test: ["CMD", "bigbrotr", "health", "collect"], interval: 15s, timeout: 10s}   # health waits on an engine that hangs; the timeout ends the try
+  healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "collect"]}

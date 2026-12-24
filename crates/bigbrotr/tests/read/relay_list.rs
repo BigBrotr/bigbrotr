@@ -9,7 +9,7 @@ use super::record::{self, Chk, DAY, HOUR, MIN, SLICE};
 use super::{bigbrotr, pages, problem, text};
 
 /// Four relays that collect reads: 1 connected, 2 in backoff after failures and down, 3 refused, 4 with no status row;
-/// 1 asks for AUTH. A census runs, and its newest round found relay 2 down 3 h ago.
+/// 1 asks for AUTH. A census runs, its newest round found relay 2 down 3 h ago, and it has not checked relay 4.
 async fn installed(now: i64) -> (TempDb, pages::Env) {
     let (db, env) = pages::installed(4, now).await;
     record::rounds(&db, now - DAY, now).await;
@@ -25,6 +25,7 @@ async fn installed(now: i64) -> (TempDb, pages::Env) {
                     (2, now(), 'backoff', 14, to_timestamp({}), 'dns', NULL, NULL, false), \
                     (3, now(), 'refused', 1, NULL, 'http', to_timestamp({}), to_timestamp({}), false); \
              UPDATE relay SET health = 'down' WHERE id = 2; \
+             UPDATE relay SET health_until = NULL WHERE id = 4; \
              INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason) \
              VALUES (2, to_timestamp({}), 'active', 'active', 'up', 'failed', 'round'), \
                     (2, to_timestamp({}), 'active', 'active', 'up', 'answered', 'round'), \

@@ -206,6 +206,7 @@ fn the_reader_cannot_write(release: &Release) {
         })
         .collect();
     let files = [
+        "/disk",
         "/etc/bigbrotr/install",
         "/run/secrets/ch_reader",
         "/run/secrets/pg_reader",

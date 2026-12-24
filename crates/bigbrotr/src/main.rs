@@ -49,9 +49,10 @@ use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
-use bigbrotr_store::migrations::Machine;
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::reader::{POSTGRES_READER, set_reader};
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
+use bigbrotr_store::migrations::{self, Machine};
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::backup::{self, BackupCmd};
 use bigbrotr_store::ops::doctor::{HostProbe, WrongFolder};
@@ -80,7 +81,9 @@ fn main() -> ExitCode {
     };
     logs::init(&cli.global, cli.command.role().is_some());
     caller::follow();
-    let out = Out::new(&cli.global).of_strangers(cli.command.shows_strangers());
+    let out = Out::new(&cli.global)
+        .of_strangers(cli.command.shows_strangers())
+        .of_command(&cli.command.words());
     if let Some(role) = cli.command.role() {
         out.role(role);
     }
@@ -466,13 +469,9 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) => facts.folders.first().cloned(),
         _ => None,
     };
-    // `doctor --probe`, and whether its warnings count (`--strict`).
-    let probe = match &cmd {
-        StoreCmd::Ops(OpsCmd::Doctor {
-            probe: true,
-            strict,
-            ..
-        }) => Some(*strict),
+    // `doctor`: whether its warnings count (`--strict`), and whether it measures the host (`--probe`).
+    let doctor = match &cmd {
+        StoreCmd::Ops(OpsCmd::Doctor { strict, probe, .. }) => Some((*strict, *probe)),
         _ => None,
     };
     let dry_run = matches!(&cmd, StoreCmd::Migrate(m) if m.dry_run);
@@ -487,7 +486,12 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     };
     // Every error of the command is a `UserError::Engine`; only the user step gives a `UserError::Secret`.
     let report = runtime.block_on(async {
-        let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
+        // A dead engine is an answer of `doctor`; any other command waits for one that starts again.
+        let store = match doctor {
+            Some(_) => Store::connect_now(&ch, &pg).await,
+            None => Store::connect(&ch, &pg).await,
+        };
+        let store = store.map_err(UserError::Engine)?;
         if users {
             whole(&store).await.map_err(UserError::Engine)?;
         }
@@ -512,9 +516,16 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             out.document(&doc, |style| render::migrate::migrate(&doc, style))
         }
         Ok(Report::Ops(mut report)) => {
-            if let (Some(strict), OpsReport::Doctor(doc)) = (probe, &mut report) {
-                let (host, short) = probed(global, out);
-                doc.probed(host, short.into_iter().map(Short::finding).collect(), strict);
+            if let (Some((strict, probe)), OpsReport::Doctor(doc)) = (doctor, &mut report) {
+                let ((verdict, census, stopped), sightings) = runtime.block_on(async {
+                    tokio::join!(status::judged(global, pg), status::sightings(Some(&ch)))
+                });
+                doc.installation((verdict, census, &stopped), sightings, strict);
+                if probe {
+                    let (host, short) = probed(global, out);
+                    let short = short.into_iter().map(Short::finding).collect();
+                    doc.probed(host, short, strict);
+                }
             }
             match out.document(&report, |style| render::ops(&report, style)) {
                 0 => report.exit_code(),
@@ -528,7 +539,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         Err(UserError::Engine(e)) => {
             let mut failure = stopped(wrong_folder, &e);
             // A slow disk can be why an engine does not answer.
-            if probe.is_some() && e.problem().engine.is_some() {
+            if doctor.is_some_and(|(_, probe)| probe) && e.problem().engine.is_some() {
                 let (host, short) = probed(global, out);
                 let problem = &mut failure.problem;
                 let speeds = render::host::speeds(&host).join(", ");
@@ -717,6 +728,16 @@ fn engines(user: User, out: &Out) -> Result<(String, String), u8> {
 /// `BIGBROTR_POSTGRES_URL` with its login, for a command that reads PostgreSQL alone.
 fn postgres_url() -> Result<String, Failure> {
     login::postgres(&env)?.ok_or_else(|| no_installation("BIGBROTR_POSTGRES_URL"))
+}
+
+/// Why the engines of the environment hold a record that this binary cannot use; `None` also where none answers.
+fn refused_record(out: &Out) -> Option<bigbrotr_store::Error> {
+    let postgres = login::postgres(&env).ok()??;
+    let clickhouse = login::clickhouse(User::Reader, &env).ok().flatten();
+    runtime(out).ok()?.block_on(async {
+        let c = Coordination::connect_now(&postgres).await.ok()?;
+        migrations::refused(&c, clickhouse.as_deref()).await
+    })
 }
 
 /// The async runtime of a command that talks to the engines or the relays.

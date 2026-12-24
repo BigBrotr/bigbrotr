@@ -5,6 +5,7 @@
 use std::fmt::Write;
 
 use bigbrotr_query::config::{CollectPlan, FilterPlan, MemorySplit, Threshold, TrafficPlan};
+use bigbrotr_store::applied::engines;
 use serde_json::Value;
 
 use super::form::{
@@ -79,7 +80,7 @@ fn answer(doc: &ConfigCheckDoc, style: &Style) -> String {
     let next = match (doc.errors.is_empty(), doc.warnings.is_empty()) {
         (true, _) if !doc.not_applied.is_empty() => " It is not applied yet.",
         (true, _) if !doc.apply.is_empty() => " The files that config env made of it are old.",
-        (true, true) => " Nothing to do.",
+        (true, true) => " The file needs no change.",
         (true, false) => " The roles can run with it.",
         (false, _) => {
             // The checks across keys give `collect-share`; `secret-file` and the rules of the install folder are no
@@ -543,7 +544,8 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         return;
     }
     let mut lines = vec![doc.apply.join(" && ")];
-    let mut roles: Vec<&str> = doc.not_applied.iter().map(String::as_str).collect();
+    let services: Vec<&str> = doc.not_applied.iter().map(String::as_str).collect();
+    let mut roles = services.clone();
     let collect = roles.contains(&"collect");
     let stops = collect && doc.estimate.as_ref().is_some_and(|e| !e.collects);
     if stops {
@@ -556,8 +558,10 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         } else {
             format!("{} and {last}", others.join(", "))
         };
-        // Only collect holds live sockets.
-        let gap = if collect && !stops {
+        // Only collect holds live sockets, and it waits for each engine.
+        let gap = if !engines(&services).is_empty() {
+            ": no relay is read until the engines answer again, and the gap is fetched again as req"
+        } else if collect && !stops {
             ": live sockets close for a few seconds, and the gap is fetched again as req"
         } else {
             ""

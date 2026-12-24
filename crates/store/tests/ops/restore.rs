@@ -2032,7 +2032,7 @@ async fn locators_state_ends_by_whole_rebuild() {
             assert!(rest.contains("\"index incomplete\""), "{rest}");
             assert!(rest.contains("maintain rebuilds each one whole"), "{rest}");
             let logs = "docker compose logs maintain --tail 50";
-            assert_eq!(f.fix, ["docker compose up -d maintain", logs]);
+            assert_eq!(f.fix, ["docker compose up -d --no-recreate maintain", logs]);
             named.extend(locators.split(", ").map(str::to_owned));
         }
         named

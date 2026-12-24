@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
+use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::testkit::TempDb;
 use common::closed_port;
 use common::role::{Collect as Role, clickhouse_url, get, listening, postgres_url, wait_until};
@@ -18,8 +19,12 @@ use serde_json::Value;
 mod common;
 #[path = "serve/conformance.rs"]
 mod conformance;
+#[path = "serve/one_count.rs"]
+mod one_count;
 #[path = "common/record.rs"]
 mod record;
+#[path = "serve/relays.rs"]
+mod relays;
 #[path = "serve/token.rs"]
 mod token;
 
@@ -123,7 +128,7 @@ fn open_needs_a_serve() {
         assert_eq!(doc["fix"][0], fix[0], "{doc}");
         assert!(!format!("{stdout}{stderr}").contains(&secret[..8]));
     };
-    let up = "docker compose up -d serve";
+    let up = "docker compose up -d --no-recreate serve";
     refused(
         &closed_port().to_string(),
         "serve does not run",
@@ -297,6 +302,12 @@ async fn public_without_proxy() {
         });
         (code, warns.count(), doc["summary"]["warn"].clone())
     };
+    // Each role runs: one that does not is a warning of its own.
+    let mut running = Vec::new();
+    for role in ["collect", "census", "maintain", "serve"] {
+        let lock = SchemaLock::shared(db.store(), role).await.unwrap();
+        running.push(lock.unwrap());
+    }
     let public = "access = \"public\"";
     assert_eq!(doctor(public, &[], &[]), (Some(0), 1, 1.into()));
     assert_eq!(doctor(public, &["--strict"], &[]), (Some(3), 1, 1.into()));

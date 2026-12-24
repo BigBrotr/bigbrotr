@@ -36,7 +36,7 @@ pub(super) async fn status(
         _ => Err("the one value is off".to_owned()),
     });
     p.done()?;
-    let doc = app.installation.status().await?;
+    let doc = app.status().await?;
     let lines = app.installation.screen(&doc);
     Ok(page(context, &doc, &lines, refresh.is_none()))
 }
@@ -414,7 +414,7 @@ impl StatusPage<'_> {
         [
             (Lens::Ok, "up", r.up),
             (Lens::Down, "down", r.down),
-            (Lens::Unknown, "unknown", r.unknown),
+            (Lens::Unknown, "not checked yet", r.unknown),
         ]
     }
 

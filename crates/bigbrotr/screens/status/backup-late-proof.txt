@@ -1,4 +1,5 @@
 $ bigbrotr status backup
+verdict   warn · BackupVerifyFailed: a partition has had no proof for 34 d
 The check of the backup is late: a part of it did not pass one for 34 d. The
 newest good one is 7 h old.
 fix: bigbrotr status disk

@@ -1,9 +1,9 @@
 //! The `checks` rows of one relay as the relay documents read them (docs/spec/api.md#res-relay): the facts of each
-//! relay (the time of the latest census check that ran, the medians of 24 h, the tested NIPs, the times of both writers that the
-//! health word reads), and the rounds of the relay judged by `core::relay_state`, the rule the census runs, from the
-//! rows of both writers and the `rounds` slices. The rounds give `open_success`, `limited` and the run of refusals with
-//! its words; the rows give the refused answers of `refused` and the run of failed connections of the pace of a `down`
-//! relay. No rule of a round is here: each outcome is the one `relay_state::judge` gives.
+//! relay (the latest census check that ran, the medians of 24 h, the tested NIPs, the newest address), and the rounds
+//! of the relay judged by `core::relay_state`, the rule the census runs, from the rows of both writers and the `rounds`
+//! slices. The rounds give `open_success`, `limited` and the run of refusals with its words; the rows give the refused
+//! answers of `refused` and the run of failed connections of the pace of a `down` relay. No rule of a round is here:
+//! each outcome is the one `relay_state::judge` gives.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -30,8 +30,7 @@ pub(super) const DAY_MS: i64 = 24 * HOUR_MS;
 pub(super) const WEEK_MS: i64 = 7 * DAY_MS;
 /// The window of the AUTH challenge that puts 42 in `tested_nips` (start value, docs/spec/census.md#checks).
 const TESTED_42_MS: i64 = 30 * DAY_MS;
-/// The checks that the relay list reads (docs/spec/api.md#res-relays): those of the longest window of its items. The
-/// evidence of a health word is never older, but on a host with more than 14,400 `active` relays.
+/// The checks that the relay list reads (docs/spec/api.md#res-relays): those of the longest window of its items.
 const LIST_MS: i64 = TESTED_42_MS;
 /// A `live` row starts at most one bucket before a slice that it overlaps (docs/spec/census.md#health-evidence).
 const LIVE_BUCKET_MS: i64 = 300_000;
@@ -145,38 +144,24 @@ pub(super) fn delivers(rounds: &[census_reads::Round], lines: &[Line]) -> bool {
 }
 
 /// The rows of `checks` that `facts` reads.
-pub(super) enum Rows<'r> {
-    /// Every `open`, `read` and `live` row of one relay (id, host).
+pub(super) enum Rows {
+    /// Every `open` and `read` row of one relay (id, host).
     Relay(u32, u32),
-    /// The `open` and `read` rows of every relay in `LIST_MS`. The `live` rows are the most of the table, and few words
-    /// hang on them (`relay::live_from`).
+    /// Those of every relay in `LIST_MS`.
     List,
-    /// The `live` rows of these relays (id, host) with a message at or after this time.
-    Live(&'r [(u32, u32)], i64),
 }
 
-impl Rows<'_> {
+impl Rows {
     /// The condition on the rows, on the key of `checks` (type, host, relay, at).
     fn sql(&self, now_ms: i64) -> String {
         match self {
             Rows::Relay(relay, host) => {
-                format!("type IN ('open', 'read', 'live') AND host = {host} AND relay = {relay}")
+                format!("type IN ('open', 'read') AND host = {host} AND relay = {relay}")
             }
             Rows::List => format!(
                 "type IN ('open', 'read') AND relay != 0 AND at >= fromUnixTimestamp64Milli({})",
                 now_ms - LIST_MS
             ),
-            Rows::Live(relays, from_ms) => {
-                let keys: Vec<String> = relays
-                    .iter()
-                    .map(|(relay, host)| format!("({host},{relay})"))
-                    .collect();
-                format!(
-                    "type = 'live' AND (host, relay) IN ({}) AND at >= fromUnixTimestamp64Milli({})",
-                    keys.join(","),
-                    from_ms - LIVE_BUCKET_MS
-                )
-            }
         }
     }
 }
@@ -189,17 +174,6 @@ pub(super) struct Facts {
     /// rows of a check ran).
     pub(super) last_ms: Option<i64>,
     pub(super) last: (String, String),
-    /// What the health read rule reads (`relay::health`; docs/spec/api.md#conventions, Relay words). The newest
-    /// evidence of the census: its `open` or `read` that is `ok` or `fail`.
-    pub(super) checked_ms: Option<i64>,
-    /// The newest evidence of collect, only of rows in the slice of a round stored `ok`: the `last_at` of a `live` row;
-    /// and an `open` that failed or a `read` (a successful `open` with no `read` proves no answer).
-    pub(super) live_ms: Option<i64>,
-    pub(super) collect_ms: Option<i64>,
-    /// The newest census `open` that the pause of its host skipped (reason `monitor`), and the newest `open` or `read`
-    /// of collect in any round.
-    pub(super) paused_ms: Option<i64>,
-    pub(super) contact_ms: Option<i64>,
     /// The `ok` census `open` and `read` checks of 24 h, and the median `ms` of each (nearest rank).
     pub(super) opens: u64,
     pub(super) open_p50: u32,
@@ -249,12 +223,11 @@ pub(super) fn tested_nips(facts: Option<&Facts>, class: Option<Class>) -> Vec<u1
     out
 }
 
-/// The `Facts` of every relay with a row in `rows`, at `now_ms`, from one read of `checks`, each row beside the newest
-/// round stored `ok` that started at or before it: the row lies in that round when the round ended after it. The
+/// The `Facts` of every relay with a row in `rows`, at `now_ms`, from one read of `checks`. The
 /// medians are of the nearest rank (`quantileExactLow`), so a median is a measured `ms`.
 pub(super) async fn facts(
     reads: &Reads<'_>,
-    rows: &Rows<'_>,
+    rows: &Rows,
     now_ms: i64,
 ) -> Result<Vec<Facts>, Error> {
     let day = format!("at >= fromUnixTimestamp64Milli({})", now_ms - DAY_MS);
@@ -273,13 +246,6 @@ pub(super) async fn facts(
                toUnixTimestamp64Milli(maxIfOrNull(at, census AND status != 'skip')) AS last_ms, \
                argMaxIf(tuple(toString(status), toString(reason)), tuple(at, toInt8(type)), \
                         census AND status != 'skip') AS last, \
-               toUnixTimestamp64Milli(maxIfOrNull(at, census AND status IN ('ok', 'fail'))) AS checked_ms, \
-               toUnixTimestamp64Milli(maxIfOrNull(seen, type = 'live' AND in_round)) AS live_ms, \
-               toUnixTimestamp64Milli(maxIfOrNull(at, NOT census AND in_round AND ((type = 'open' AND status = 'fail') \
-                                                 OR (type = 'read' AND status IN ('ok', 'fail'))))) AS collect_ms, \
-               toUnixTimestamp64Milli(maxIfOrNull(at, census AND type = 'open' AND status = 'skip' \
-                                                 AND reason = 'monitor')) AS paused_ms, \
-               toUnixTimestamp64Milli(maxIfOrNull(at, NOT census AND type IN ('open', 'read'))) AS contact_ms, \
                countIf({ok_open}) AS opens, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_open}) AS open_p50, \
                countIf({ok_read}) AS reads, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_read}) AS read_p50, \
                maxIf(auth_challenge, type = 'read' AND at >= fromUnixTimestamp64Milli({month})) AS auth, \
@@ -287,14 +253,10 @@ pub(super) async fn facts(
                argMaxIf(tuple(ip, CAST(cdn AS String)), at, {open}) AS address, \
                if(countIf(census AND {day} AND {failed}) = 0, [], \
                   arraySort(groupArrayIf(tuple(toUnixTimestamp64Milli(at), {failed}), {tried}))) AS tried \
-             FROM (SELECT c.*, c.seen < r.finished AS in_round \
-                   FROM (SELECT relay, type, at, status, reason, ms, auth_challenge, ip, cdn, 1 AS one, \
-                                coalesce(last_at, at) AS seen, {refused} AS refused, \
-                                type = 'read' AND (auth_challenge OR reason IN ({answers})) AS answers, \
-                                method < {COLLECT_METHOD} AND type != 'live' AS census \
-                         FROM checks WHERE {rows}) AS c \
-                   ASOF LEFT JOIN (SELECT started, finished, 1 AS one FROM rounds WHERE status = 'ok') AS r \
-                     ON c.one = r.one AND c.seen >= r.started) \
+             FROM (SELECT relay, type, at, status, reason, ms, auth_challenge, ip, cdn, {refused} AS refused, \
+                          type = 'read' AND (auth_challenge OR reason IN ({answers})) AS answers, \
+                          method < {COLLECT_METHOD} AS census \
+                   FROM checks WHERE {rows}) \
              GROUP BY relay ORDER BY relay",
             month = now_ms - TESTED_42_MS,
             rows = rows.sql(now_ms),

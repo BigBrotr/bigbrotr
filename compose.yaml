@@ -16,6 +16,8 @@
 # the two commands of docs/spec/data.md#earlier-database.
 name: bigbrotr-dev
 
+# The one health check of every role, as the release has it (docs/spec/deploy.md#ready).
+x-health: &health {interval: 30s, timeout: 10s, start_period: 2m, start_interval: 2s}
 # What every role shares: the image, built here, and the container settings.
 x-bigbrotr: &bigbrotr
   build: .
@@ -160,10 +162,7 @@ services:
     ulimits: {nofile: {soft: 65536, hard: 65536}}
     # The clean stop ends within 30 s (docs/spec/collect.md#start-stop-crash); Compose kills after this.
     stop_grace_period: 35s
-    # Healthy while the last epoch was acknowledged in the last 30 s (docs/spec/collect.md#start-stop-crash), so
-    # up --wait returns after the first epoch. The release form of docs/spec/deploy.md#compose-yaml: health has no
-    # timeout of its own and waits on an engine that hangs, so the timeout ends it, and the try counts as a failure.
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "collect"], interval: 15s, timeout: 10s}
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "collect"]}
     restart: unless-stopped
     depends_on:
       migrate: {condition: service_completed_successfully}

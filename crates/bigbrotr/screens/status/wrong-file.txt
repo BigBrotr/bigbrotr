@@ -1,0 +1,20 @@
+$ bigbrotr status
+verdict   ok · it works; its setup has a part left
+setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
+bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 · 2027-05-18 07:40 UTC
+config    bigbrotr.toml has an error, and the roles run on without the edit:
+          line 4: [collect] since: expected a value !
+          fix: bigbrotr config check
+collect   ● running   1,642 of 1,812 relays answer · 158 do not connect now
+                      9 wait · 3 refuse
+                      34.7 events/s stored · live 1.9 s behind
+census    ● running   last check 12 min ago
+maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
+stored    about 857 M events on 1,688 relays · today 1.2 M · yesterday 3.0 M
+          8.30 billion sightings up to 2027-05-17
+history   1,211 of 1,812 relays done · about 9 days left
+disk      412 GB used · 3.19 TB free · about 6 years left
+backup    s3 · last ok 3 h ago · last proven 12 d ago
+alerts    none · ended in the last 24 h: none
+notify    on · heartbeat off
+more      bigbrotr status collect|history|relays|census|disk|backup

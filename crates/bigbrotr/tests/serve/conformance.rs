@@ -34,7 +34,7 @@ fn sha256(byte: &str) -> String {
 }
 
 /// The row that collect writes at each tick, without which there is no status.
-async fn tick(db: &TempDb) {
+pub(super) async fn tick(db: &TempDb) {
     let row = Governor {
         at: SystemTime::now(),
         credit: 1 << 29,
@@ -60,7 +60,7 @@ async fn tick(db: &TempDb) {
 /// Three relays, one of them collected, with rounds, checks, a session and two versions of its NIP-11 document; four
 /// events, of which one is on two relays and one on none that is collected; and the statistics of the last day that
 /// ended.
-async fn world(db: &TempDb) -> [String; 2] {
+pub(super) async fn world(db: &TempDb) -> [String; 2] {
     let now = record::now_ms();
     let relays = [
         R::active(1, "wss://relay.example.com", 1, "up"),

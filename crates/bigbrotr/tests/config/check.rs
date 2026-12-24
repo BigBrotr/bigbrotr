@@ -1549,7 +1549,7 @@ fn default_example() {
     };
     let (text, short) = keys(style);
     assert!(
-        text.starts_with("0 errors, 0 warnings in bigbrotr.toml. Nothing to do.\n"),
+        text.starts_with("0 errors, 0 warnings in bigbrotr.toml. The file needs no change.\n"),
         "{text}"
     );
     assert_eq!(short, ["relays", "memory"], "{text}");

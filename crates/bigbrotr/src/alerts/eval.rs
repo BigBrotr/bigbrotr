@@ -2,69 +2,25 @@
 //! ticks before left (`Previous`) and the clock, so a test drives it over any span of injected time. It gives the
 //! `alert_state` row of each rule (kept in `Previous`), the rules that started or ended at this tick and the verdict.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{Pending, Verdict};
+use bigbrotr_query::status::roles::COLLECTION_PAUSED;
 use bigbrotr_query::status::verdict;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
-use super::{
-    Inputs, MAINTAIN, NOTHING_LIVE, RESTARTS_MS, RULES, RoleRow, Rule, Severity, rule, said,
-};
-
-/// The rule that compares an engine counter with its last reading, which its row keeps.
-const COUNTED: &str = "InsertRejected";
+use super::{INSERT_REJECTED, Inputs, NOTHING_LIVE, REFUSED_MS, RULES, Rule, Severity, rule, said};
 
 /// What the evaluation keeps from one tick to the next: per rule the onset of its condition and its row, the last
-/// reading of the engine counter of rejected inserts, and the starts of each role.
+/// reading of the engine counter of rejected inserts, and the refusals that have not ended their alert.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Previous {
     rules: BTreeMap<&'static str, Held>,
     /// The column `rejected` of the `governor` row at the last reading that had one.
     rejected: Option<u64>,
-    starts: Starts,
-}
-
-/// The starts of the roles as the ticks of this process saw them.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Starts {
-    /// The first reading, Unix ms: no start before it is here.
-    first_ms: Option<i64>,
-    /// Per role: the start of its run at the last reading, and when each start of the last 10 min was seen.
-    roles: BTreeMap<&'static str, (i64, VecDeque<i64>)>,
-}
-
-impl Starts {
-    /// The first reading; `now_ms` is it when there is none.
-    pub(super) fn first(&mut self, now_ms: i64) -> i64 {
-        *self.first_ms.get_or_insert(now_ms)
-    }
-
-    /// Takes the starts of `roles` as read at `now_ms`, and gives each its starts of the last 10 min. The first
-    /// reading of a role is no start: nothing tells whether it is one.
-    pub(super) fn count<'a>(
-        &mut self,
-        roles: impl IntoIterator<Item = &'a mut RoleRow>,
-        now_ms: i64,
-    ) {
-        let first = self.first(now_ms);
-        for r in roles {
-            let (since, seen) = self
-                .roles
-                .entry(r.role)
-                .or_insert_with(|| (r.since_ms, VecDeque::new()));
-            if *since != r.since_ms {
-                *since = r.since_ms;
-                seen.push_back(now_ms);
-            }
-            while seen.front().is_some_and(|t| now_ms - t > RESTARTS_MS) {
-                seen.pop_front();
-            }
-            r.restarts = seen.len();
-            r.restarts_known |= now_ms - first > RESTARTS_MS;
-        }
-    }
+    /// The refusals with less than `REFUSED_MS` between one and the next, and the time of the last.
+    refused: Option<(u64, i64)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -114,7 +70,7 @@ impl Previous {
         let mut previous = Previous::default();
         for row in stored {
             let Some(r) = rule(&row.alert) else { continue };
-            if r.name == COUNTED {
+            if r.name == INSERT_REJECTED {
                 previous.rejected = row.reading.and_then(|n| u64::try_from(n).ok());
             }
             previous.rules.insert(
@@ -218,23 +174,29 @@ impl Previous {
     }
 
     /// The inputs with what only the ticks before tell, and the memory of this tick: the rejected inserts since the
-    /// last reading (a value below it is a server restart: the new value), and the starts of each role but maintain in
-    /// the last 10 min: this process sees one start of maintain, its own.
+    /// last reading (a value below it is a server restart: the new value), with those of the 10 min before it. A
+    /// process that finds the alert firing saw no refusal: the 10 min count from its first tick.
     fn count(&self, i: &Inputs, now_ms: i64) -> (Inputs, Previous) {
         let mut next = self.clone();
         let mut counted = i.clone();
-        counted.rejected_inserts = match (self.rejected, i.rejected_total) {
-            (Some(last), Some(now)) if now < last => Some(now),
-            (Some(last), Some(now)) => Some(now - last),
-            _ => None,
+        let new = match (self.rejected, i.rejected_total) {
+            (Some(last), Some(now)) if now < last => now,
+            (Some(last), Some(now)) => now - last,
+            _ => 0,
         };
+        let told = || {
+            let row = self.rules.get(INSERT_REJECTED)?.row.as_ref()?;
+            let n = row.value.as_deref()?.split(' ').next()?.parse().ok();
+            (row.state == State::Firing).then_some((n.unwrap_or(1), now_ms))
+        };
+        let before = self.refused.or_else(told);
+        let before = before.filter(|(_, last)| now_ms - last < REFUSED_MS);
+        next.refused = match (new, before) {
+            (0, before) => before,
+            (n, before) => Some((before.map_or(0, |(n, _)| n).saturating_add(n), now_ms)),
+        };
+        counted.refused = next.refused.map(|(inserts, _)| inserts);
         next.rejected = i.rejected_total.or(self.rejected);
-        // The first row of a role is no restart.
-        let others = counted
-            .roles
-            .iter_mut()
-            .filter(|r| r.role != MAINTAIN && !r.no_row);
-        next.starts.count(others, now_ms);
         (counted, next)
     }
 }
@@ -261,19 +223,42 @@ fn hold_ms(r: &Rule) -> i64 {
 /// for the hold time of the rule, a clause `at_once` at once; a firing rule ends at the first tick its condition does
 /// not hold. `since` is the instant the rule fired and never moves while it fires; `resolved_at` the instant it ended.
 /// A rule that does not exist here (a backup rule with no target) has no row, and ends when it fired before. A rule
-/// that fires goes on, with its row as it was, at a tick that did not read its input (`Rule::read`). The verdict:
-/// `fail` when a row that fires is `critical` (a stale role is `RoleDown`), `warn` when any other rule or warning fires,
-/// else `ok`; its reason is the first firing `critical` row in the order of `RULES`, else the first firing one.
+/// goes on as it was, firing or not, at a tick that did not read its input (`Rule::read`): a value that was not read is
+/// not a good one. While a rule holds that explains it (`Rule::because`) it does not start: one fault wakes a person
+/// once, with its cause. The verdict: `fail` when a row that fires is `critical` (a stale role is `RoleDown`), `warn`
+/// when any other rule or warning fires, else `ok`; its reason is the first firing `critical` row in the order of
+/// `RULES`, else the first firing one.
 pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
     let (i, mut next) = prev.count(i, now_ms);
     let mut changes = Vec::new();
+    // The rules that hold at this tick; a cause stands before what it explains.
+    let mut hold: Vec<&str> = Vec::new();
     for r in RULES {
         let held = next.rules.remove(r.name).unwrap_or_default();
-        let exists = (r.exists)(&i);
-        let holds = if exists { (r.condition)(&i) } else { None };
-        let onset = holds.as_ref().map(|_| held.onset.unwrap_or(now_ms));
         let firing = held.row.as_ref().is_some_and(|w| w.state == State::Firing);
-        let value = exists
+        // Without the rows a tick knows of the free space alone.
+        if !i.rows && r.name != COLLECTION_PAUSED {
+            next.rules.insert(r.name, held);
+            continue;
+        }
+        let exists = (r.exists)(&i);
+        let explained = !firing && r.because.iter().any(|cause| hold.contains(cause));
+        if explained && r.name == INSERT_REJECTED {
+            // The refusals are of the cause: none starts this rule when the cause has ended.
+            (next.refused, next.rejected) = (None, i.rejected_total);
+        }
+        let holds = if exists && !explained {
+            (r.condition)(&i)
+        } else {
+            None
+        };
+        let unread = |w: &Alert| exists && !explained && !(r.read)(&i, w);
+        let onset = if holds.is_some() {
+            Some(held.onset.unwrap_or(now_ms))
+        } else {
+            held.onset.filter(|_| held.row.as_ref().is_some_and(unread))
+        };
+        let value = (exists && !explained)
             .then(|| r.at_once.and_then(|f| f(&i)))
             .flatten()
             .or_else(|| {
@@ -333,10 +318,13 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
         let row = row.map(|w| Alert {
             reading: next
                 .rejected
-                .filter(|_| r.name == COUNTED)
+                .filter(|_| r.name == INSERT_REJECTED)
                 .and_then(|n| i64::try_from(n).ok()),
             ..w
         });
+        if row.as_ref().is_some_and(|w| w.state == State::Firing) {
+            hold.push(r.name);
+        }
         next.rules.insert(r.name, Held { onset, row });
     }
     let verdict = verdict(said(), &next.rows());

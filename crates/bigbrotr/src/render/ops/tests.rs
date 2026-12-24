@@ -38,9 +38,11 @@ fn healthy() -> Value {
                     "postgres": { "applied": 9, "expected": 9, "hashes_match": true } },
         "config": { "path": "bigbrotr.toml", "hash": "5e1d07c2", "valid": true, "config_applied": true,
                     "generated_current": true },
-        "data": { "exact": true, "events": 857_204_118, "sightings": 8_301_557_004_u64, "relays_with_sightings": 1688,
-                  "first_seen_min": "2027-05-12T09:11:41Z", "first_seen_max": "2027-05-18T07:40:09Z",
-                  "span_s": 512_308 },
+        "census": { "last_round_ms": 1_810_625_700_000_i64 },
+        "data": { "exact": true, "events": 857_204_118, "sightings":
+                  { "count": 8_301_557_004_u64, "relays": 1688, "first_seen_ms": 1_810_113_101_000_i64,
+                    "last_seen_ms": 1_810_598_289_000_i64, "span_s": 485_188, "as_of": "2027-05-17", "so_far_ms": null,
+                    "missing": {} } },
         "invariants": { "sightings_without_event": 0, "events_without_sighting": 0, "sessions_beyond_data": 0,
                         "cursors_beyond_acknowledged": 0, "relays_missing_in_clickhouse": 0,
                         "identity_sequences_behind_data": 0 },
@@ -94,8 +96,10 @@ fn first_doctor() -> Value {
     let mut doc = with(
         healthy(),
         json!({
-            "data": { "exact": true, "events": 0, "sightings": 0, "relays_with_sightings": 0, "first_seen_min": null,
-                      "first_seen_max": null, "span_s": null },
+            "census": { "last_round_ms": null },
+            "data": { "exact": true, "events": 0, "sightings":
+                      { "count": 0, "relays": 0, "first_seen_ms": null, "last_seen_ms": null, "span_s": null, "as_of": null,
+                        "so_far_ms": 1_810_625_990_000_i64, "missing": {} } },
             "setup": [ { "id": "backup", "state": "none", "fix": [] }, { "id": "notify", "state": "off", "fix": [] },
                        { "id": "heartbeat", "state": "off", "fix": [] },
                        { "id": "ranking", "state": "off", "fix": [] } ],
@@ -115,8 +119,11 @@ fn sampled() -> Value {
         healthy(),
         json!({
             "ok": false,
-            "data": { "exact": false, "events": 857_204_118, "sightings": 8_301_557_004_u64,
-                      "relays_with_sightings": null, "first_seen_min": null, "first_seen_max": null, "span_s": null },
+            "data": { "exact": false, "events": 857_204_118, "sightings":
+                      { "count": 8_301_557_004_u64, "relays": null, "first_seen_ms": null, "last_seen_ms": null,
+                        "span_s": null, "as_of": "2027-05-17", "so_far_ms": null,
+                        "missing": { "relays": "not_yet", "first_seen_ms": "not_yet", "last_seen_ms": "not_yet",
+                                     "span_s": "not_yet" } } },
             "invariants_part": { "epochs": 4_012, "epochs_checked": 16, "events_checked": 512 },
             "wrong_folders": [ folder ],
             "findings": [
@@ -165,9 +172,10 @@ fn largest_doctor() -> Value {
             "invariants_not_checked": { "from": "2027-05-15", "to": "2027-05-17" },
             "schema": { "clickhouse": { "applied": 13, "expected": 14, "hashes_match": false },
                         "postgres": { "applied": 8, "expected": 9, "hashes_match": false } },
-            "data": { "exact": true, "events": MOST, "sightings": MOST, "relays_with_sightings": MOST,
-                      "first_seen_min": "2020-01-01T00:00:00Z", "first_seen_max": "2039-12-31T23:59:59Z",
-                      "span_s": 631_151_999 },
+            "data": { "exact": true, "events": MOST, "sightings":
+                      { "count": MOST, "relays": MOST, "first_seen_ms": 1_577_836_800_000_i64,
+                        "last_seen_ms": 2_208_988_799_000_i64, "span_s": 631_151_999, "as_of": "2039-12-31",
+                        "so_far_ms": null, "missing": {} } },
             "parts": { "snapshot_ms": 1_810_609_200_000_i64, "uncovered": MOST },
             "disk": { "free_bytes": MOST, "free_ratio": 0.999_999, "refuse_bytes": MOST,
                       "collection_guard_bytes": MOST, "history_guard_bytes": MOST },
@@ -749,10 +757,11 @@ ok\tschema\thashes_match\ttrue
 ok\tconfig\tvalid\ttrue
 ok\tconfig\tapplied\ttrue
 ok\tconfig\tgenerated\ttrue
+census\tlast_round\t1810625700000
 data\tevents\t857204118
-data\tsightings\t8301557004
+data\tsightings\t8301557004 sightings up to 2027-05-17
 data\trelays_with_sightings\t1688
-data\tfirst_seen\t2027-05-12T09:11:41Z\t2027-05-18T07:40:09Z\t512308
+data\tfirst_seen\t2027-05-12 09:11:41 UTC\t2027-05-17 23:58:09 UTC\t485188
 invariants\tchecked_to\t2027-05-17
 invariants\tsightings_without_event\t0\tprune in progress
 invariants\tevents_without_sighting\t6\tprune in progress

@@ -5,6 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::testkit::TempDb;
 use tokio::task::JoinHandle;
 
@@ -247,14 +248,10 @@ fn listen_address() {
     const { assert!(COLLECT_PORT > 1023) };
 }
 
-// Property: `/readyz` follows the engine: ready with a W that is not old; not ready, naming PostgreSQL, while
-// PostgreSQL does not answer, with the text of `bigbrotr health collect`, which holds the cause under the error of the
-// engine client; ready again when it is back; not ready with the age when the `batch` row is 31 s old or older.
-// Source of truth: docs/spec/deploy.md#monitoring (`/readyz`: engines reachable and an epoch acknowledged in the
-// last 30 s; else 503 with the reason); the owner's choice of 2026-12-18 on #1671 (`/readyz` uses the check of
-// `health collect` with its cause text); the error of `Store::connect` on the same URL, read here; `batch` rows
-// written by this SQL with the clock of PostgreSQL, the clock of this host. The first W is an hour ahead, so no load of
-// the host makes it old.
+// Property: `/readyz` follows the role and the engine: not ready, with the reason, while no collect runs; ready while one
+// holds its lock session; not ready, naming PostgreSQL, while PostgreSQL does not answer, with the text of
+// `bigbrotr health collect`, which holds the cause under the error of the engine client; ready again when it is back.
+// Source of truth: docs/spec/deploy.md#ready; the error of `Store::connect` on the same URL, read here.
 #[tokio::test]
 async fn readyz_follows_the_engine() {
     let db = TempDb::new().await;
@@ -273,13 +270,9 @@ async fn readyz_follows_the_engine() {
         )),
     );
     let (addr, _stop, _task) = server(ready).await;
-    db.postgres()
-        .execute(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now() + interval '1 h', 0, 0, 0)",
-            &[],
-        )
-        .await
-        .unwrap();
+    let gone = "collect is not ready: it does not run\n";
+    assert_eq!(get(addr, "/readyz").await, (503, gone.into()));
+    let _lock = SchemaLock::shared(db.store(), "collect").await.unwrap();
     assert_eq!(get(addr, "/readyz").await, (200, "ready\n".into()));
 
     proxy.set(false);
@@ -291,22 +284,6 @@ async fn readyz_follows_the_engine() {
     proxy.set(true);
     assert_eq!(get(addr, "/readyz").await, (200, "ready\n".into()));
 
-    db.postgres()
-        .execute("UPDATE batch SET w = now() - interval '31 s'", &[])
-        .await
-        .unwrap();
-    let (status, body) = get(addr, "/readyz").await;
-    assert_eq!(status, 503);
-    let age: u64 = body
-        .strip_prefix("collect is not ready: W is ")
-        .and_then(|rest| rest.split_once(" ms old, over 30,000 ms"))
-        .unwrap_or_else(|| panic!("{body}"))
-        .0
-        .replace(',', "")
-        .parse()
-        .unwrap();
-    assert!(age >= 31_000, "{body}");
-
     // PostgreSQL at port 0, where no socket can listen: every connection is refused, the same way each time, also
     // while other tests take ports.
     let urls = (
@@ -316,7 +293,7 @@ async fn readyz_follows_the_engine() {
     let (addr, _stop, _task) = server(Readiness::new(Role::Collect, Ok(urls.clone()))).await;
     let (status, body) = get(addr, "/readyz").await;
     assert_eq!(status, 503);
-    let health = crate::collect::readiness(&urls.0, &urls.1)
+    let health = super::readiness(Role::Collect, &urls.0, &urls.1)
         .await
         .unwrap_err();
     assert_eq!(body, format!("{health}\n"));

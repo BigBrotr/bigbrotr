@@ -1236,7 +1236,6 @@ impl Writer {
             .collect();
         seen::Added {
             events: count(epoch.written(found).count()).saturating_sub(raised),
-            sightings: count(epoch.sightings.len()),
             relays: relays.into_iter().collect(),
             ins: epoch.ins,
             at: epoch.sealed_at(),

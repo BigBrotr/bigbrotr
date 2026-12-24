@@ -18,8 +18,8 @@ use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::governor::{Every, TICK};
+use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
-use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::{Error, Store};
 use tokio::net::TcpListener;
@@ -50,6 +50,16 @@ const COOKIE_KEY: &str = "serve_cookie_key";
 const PUBLIC_USER: &str = "reader_public";
 /// At the stop, the answers in flight get this long: under the 10 s after which Compose kills the process.
 const STOP_WAIT: Duration = Duration::from_secs(8);
+
+/// The address of `addr` for a person at this computer: in a container of the release that is the port which Compose
+/// publishes (`port`), because the one of the listener is known in the container alone.
+fn on_host(addr: SocketAddr, port: Option<String>) -> String {
+    let port = port.and_then(|port| port.trim().parse::<u16>().ok());
+    match port.filter(|_| addr.ip().is_unspecified()) {
+        Some(port) => format!("127.0.0.1:{port}"),
+        None => addr.to_string(),
+    }
+}
 
 /// `bigbrotr serve`: exit 0 after SIGTERM once the open answers are written, 130 after SIGINT; 2 with a file that
 /// `config check` refuses, with a secret file that is missing or breaks a rule, and with a listen address that is none,
@@ -179,7 +189,7 @@ async fn run(
     let addr = listener.local_addr().unwrap_or(addr);
     say(config, &names, addr, edge);
     let fields = {
-        let (app, listen) = (Arc::clone(&app), addr.to_string());
+        let (app, listen) = (Arc::clone(&app), on_host(addr, crate::env(env::HTTP_PORT)));
         move || serve_fields(&listen, app.installation.about.access_mode, app.requests())
     };
     let role = role_status::Role::Serve;
@@ -404,20 +414,26 @@ fn password(path: &Path) -> Result<String, Failure> {
     Ok(line.to_owned())
 }
 
-/// The check of `/readyz` and `bigbrotr health serve`: both engines answer and hold the schema of this binary. `Err` is
-/// the line that says why serve is not ready.
-pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
-    let pending = async {
-        let store = Store::connect(ch, pg).await?;
-        migrations::migrate(&store, Mode::Check).await
-    };
-    match pending.await {
-        Ok(pending) if pending.is_empty() => Ok(()),
-        Ok(_) => Err("serve is not ready: the schema is older than this binary".into()),
-        Err(e) => Err(format!(
-            "serve is not ready: {}: {}",
-            e.problem().title,
-            cause(&e)
-        )),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: in a container of the release serve names the port that Compose publishes on this computer, not the one
+    // of its listener, which nothing outside the container reaches; with a port that is none, or on a computer with no
+    // container, it names its listener. Source of truth: the lines `ports` and `BIGBROTR_HTTP_PORT` of the release
+    // compose.yaml (docs/spec/deploy.md#compose-yaml).
+    #[test]
+    fn listens_where_a_person_finds_it() {
+        let all: SocketAddr = "0.0.0.0:7070".parse().unwrap();
+        let one: SocketAddr = "127.0.0.1:7171".parse().unwrap();
+        for (addr, port, said) in [
+            (all, Some("8080"), "127.0.0.1:8080"),
+            (all, Some(" 8080\n"), "127.0.0.1:8080"),
+            (all, Some("no port"), "0.0.0.0:7070"),
+            (all, None, "0.0.0.0:7070"),
+            (one, Some("8080"), "127.0.0.1:7171"),
+        ] {
+            assert_eq!(on_host(addr, port.map(str::to_owned)), said, "{port:?}");
+        }
     }
 }

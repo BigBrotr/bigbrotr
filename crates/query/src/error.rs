@@ -8,10 +8,11 @@ use bigbrotr_core::doc::{
     self, AvailableDays, Instead, ProblemDoc, ProblemField, ProblemType, RankOver, RankRun,
     RankSurface, Sought,
 };
+use bigbrotr_core::service::Service;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::locator::Incomplete;
 
-use crate::status::{Unread, setup_gaps, start};
+use crate::status::{Unread, setup_gaps};
 use crate::{Budget, Plan};
 
 /// The rows of the reads of a plan, as the core estimated them.
@@ -181,7 +182,7 @@ pub enum ReadError {
     /// `404 not-found`: the URL waits for its first check, and is a relay of the registry only after it.
     RelayWaits { url: RelayUrl },
     /// `503 no-status` or `500 status-row`: the `governor` row, which `writer` writes, gives no status.
-    Status { why: Unread, writer: &'static str },
+    Status { why: Unread, writer: Service },
     /// `503 store-unavailable`: a view of the store gave a row outside its words, a bug of the view.
     Row { view: &'static str, detail: String },
     /// An engine did not answer (`503 store-unavailable`), refused the read (`503 store-refused`) or lacks a grant
@@ -423,9 +424,12 @@ impl ReadError {
                 writer,
             } => ProblemDoc::new(
                 ProblemType::NoStatus,
-                format!("{writer} has written no status row yet"),
-                format!("{writer} writes the first one about 10 s after its start"),
-                start(writer).to_vec(),
+                format!("{} has written no status row yet", writer.name()),
+                format!(
+                    "{} writes the first one about 10 s after its start",
+                    writer.name()
+                ),
+                vec![writer.start(), writer.log()],
             ),
             ReadError::Status { why, writer } => {
                 let (part, detail) = match why {
@@ -440,7 +444,7 @@ impl ReadError {
                     ProblemType::StatusRow,
                     format!("the part of {part} in the governor row cannot be read"),
                     detail,
-                    vec![format!("docker compose logs {writer} --tail 50")],
+                    vec![writer.log()],
                 )
             }
             ReadError::Store(e) if e.is_busy() => ProblemDoc::new(

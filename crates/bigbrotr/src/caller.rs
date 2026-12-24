@@ -20,7 +20,7 @@ use crate::cli::{Cli, Failure, Out};
 const TERMINALS: &str = "BIGBROTR_TERMINALS";
 /// How the person called the wrapper: `bigbrotr`, `./bigbrotr` or a path.
 const NAME: &str = "BIGBROTR_NAME";
-/// In the service `reader`: the hash of each role, from the install folder that it does not see.
+/// In the service `reader`: the hash of each role and engine, from the install folder that it does not see.
 pub(crate) const ROLE_HASHES: &str = "BIGBROTR_ROLES";
 
 /// The commands that run in the service `reader`: they write nothing, need no file of the install folder but
@@ -139,8 +139,8 @@ pub(crate) fn wait(out: &Out) -> Result<u8, Failure> {
     stopped.map_err(|e| Failure::internal("this program cannot wait".into(), e.to_string()))
 }
 
-/// What the service `reader` knows of the install folder: the hash of each role. The files are those of the last
-/// `config env`, else the wrapper gives the command a container of its own. `None`: not that service.
+/// What the service `reader` knows of the install folder: the hash of each role and engine. The files are those of the
+/// last `config env`, else the wrapper gives the command a container of its own. `None`: not that service.
 pub(crate) fn installed() -> Option<Installed> {
     if !is_in_reader() {
         return None;
@@ -156,6 +156,8 @@ pub(crate) fn installed() -> Option<Installed> {
         census: of("census"),
         serve: of("serve"),
         maintain: of("maintain"),
+        clickhouse: of("clickhouse"),
+        postgres: of("postgres"),
         current: true,
     })
 }

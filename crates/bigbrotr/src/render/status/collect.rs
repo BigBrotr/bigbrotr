@@ -2,6 +2,7 @@
 //! with `-v` each stage of the flow and the bottleneck, then what the engine feels of it.
 
 use bigbrotr_core::doc::{CollectStatus, MemoryLimit, MemoryUse, RoleState};
+use bigbrotr_core::service::Service;
 
 use super::super::form::{
     DASH, age, age_between, bytes, clock, count, float, gb, or_dash, percent, percent_whole, ratio,
@@ -11,8 +12,8 @@ use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{
-    LABEL, LIVE_LAG_S, NO_COLLECT, last_tick, memory_high, memory_use, reads_nothing, relay_facts,
-    runs, start, state_mark,
+    LABEL, LIVE_LAG_S, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use,
+    reads_nothing, relay_facts, runs, state_mark,
 };
 use crate::cli::Style;
 use crate::config::size;
@@ -21,6 +22,8 @@ use crate::status::stages::{DEDUPE_WAITING, PARTS_HOT, PARTS_STOP, Stages, at_ba
 
 /// The columns of the table: the stage, what is in flight, the oldest item, the rate; the use takes the rest.
 const COLUMNS: [usize; 4] = [10, 18, 8, 18];
+/// The command of the screen.
+const OWN: &str = "bigbrotr status collect";
 /// The columns of the last cell.
 const USE: usize = WIDTH - 54;
 /// The cells of a bar.
@@ -33,10 +36,11 @@ type Row = (&'static str, [Vec<String>; 4]);
 pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     if !doc.collects {
-        s.answer::<&str>(NO_COLLECT, &[]);
+        super::answer(&mut s, Some(&doc.verdict), OWN, NO_COLLECT, Next::Nothing);
         return s.end();
     }
-    answer(&mut s, doc);
+    let (sentence, next) = answer(doc);
+    super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
     head(&mut s, doc);
     if !style.detail {
         plain(&mut s, doc, style);
@@ -66,39 +70,38 @@ pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
 }
 
 /// Whether collect keeps up, and what sets the speed of history.
-fn answer(s: &mut Screen<'_>, doc: &CollectDoc) {
+fn answer(doc: &CollectDoc) -> (String, Next) {
+    let start = || Next::Run(vec![Service::Collect.start()]);
     let Some(c) = &doc.collect else {
-        s.answer(
-            "Collect has not started yet: nothing is stored.",
-            &start("collect"),
-        );
-        return;
+        let why = "Collect has not started yet: nothing is stored.";
+        return (why.to_owned(), start());
     };
     if !runs(c.state) {
-        s.answer(
-            "Collect does not run: no new event is stored.",
-            &start("collect"),
+        let why = "Collect does not run: no new event is stored.";
+        return (why.to_owned(), start());
+    }
+    if let Some(waits) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
+        return waits;
+    }
+    if c.relays.live == 0 && collected(&c.relays) > 0 {
+        let why = "No relay is read live now, so no new event comes in.";
+        return (
+            why.to_owned(),
+            Next::Run(vec!["bigbrotr status relays".to_owned()]),
         );
-        return;
     }
-    if let Some((why, fix)) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
-        s.answer(&why, fix.as_slice());
-        return;
-    }
-    let lag = doc.lag.live_p95_s;
-    let after = lag.map_or_else(String::new, |lag| {
-        let lag = duration(whole((lag * 1000.0).round()));
-        format!(": a new event is stored {lag} after it arrives")
-    });
     let (speed, cause, fix) = limit(doc, c);
-    if lag.is_some_and(|lag| lag > LIVE_LAG_S) {
-        s.answer(&format!("Collect is behind{after}. {cause}"), &[fix]);
-    } else {
-        s.answer::<&str>(
-            &format!("Collect keeps up{after}. {speed} Nothing to do."),
-            &[],
-        );
+    let Some(lag) = doc.lag.live_p95_s else {
+        let why = "Collect waits for new events: none came in the last minute.";
+        return (format!("{why} {speed}"), Next::Nothing);
+    };
+    let after = duration(whole((lag * 1000.0).round()));
+    let after = format!("a new event is stored {after} after it arrives");
+    if lag > LIVE_LAG_S {
+        let why = format!("Collect is behind: {after}. {cause}");
+        return (why, Next::Run(vec![fix.to_owned()]));
     }
+    (format!("Collect keeps up: {after}. {speed}"), Next::Nothing)
 }
 
 /// What limits collect now, by the stage of the bottleneck rule: the sentence while live keeps up, the one while it

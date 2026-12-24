@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemType;
+use bigbrotr_store::migrations::{self, Mode};
+use bigbrotr_store::{Error, Store};
 use prometheus_client::registry::Registry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -18,6 +20,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::cli::{Class, Failure, Out, Role};
+use crate::host::cause;
 use crate::login::{self, User};
 
 use super::Handles;
@@ -142,14 +145,23 @@ const fn user(role: Role) -> User {
     }
 }
 
-/// Why `role` is not ready, by the engines at these URLs: the one check of `/readyz` and `bigbrotr health <role>`.
+/// Why `role` is not ready, by the engines at these URLs: the one check of `/readyz` and `bigbrotr health <role>`, and
+/// the one rule of every role (docs/spec/deploy.md#ready). It asks for no work that the role has done, so a start waits
+/// for no relay; a role that lives and does nothing is a matter of the verdict. Each check connects anew.
 async fn readiness(role: Role, ch: &str, pg: &str) -> Result<(), String> {
-    match role {
-        Role::Collect => crate::collect::readiness(ch, pg).await,
-        Role::Census => crate::census::readiness(ch, pg).await,
-        Role::Maintain => crate::maintain::readiness(ch, pg).await,
-        Role::Serve => crate::serve::readiness(ch, pg).await,
-    }
+    let read = async {
+        let store = Store::connect_once(ch, pg).await?;
+        let pending = migrations::migrate(&store, Mode::Check).await?;
+        let (_, sessions) = store.roles_alive().await?;
+        Ok::<_, Error>((pending.is_empty(), sessions.live.contains_key(role.name())))
+    };
+    let why = match read.await {
+        Ok((true, true)) => return Ok(()),
+        Ok((true, false)) => "it does not run".to_owned(),
+        Ok((false, _)) => "the schema is older than this binary".to_owned(),
+        Err(e) => format!("{}: {}", e.problem().title, cause(&e)),
+    };
+    Err(format!("{} is not ready: {why}", role.name()))
 }
 
 /// The metrics port of a role.

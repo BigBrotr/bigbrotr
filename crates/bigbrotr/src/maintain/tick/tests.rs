@@ -19,6 +19,7 @@ use crate::alerts::notify::tests::{Answering, Got, all_answered, courier, idle, 
 use crate::alerts::notify::{Kind, NotifyDoc};
 use crate::collect::Collecting;
 use crate::render;
+use crate::status::Engines;
 use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, monitor_only, part};
 
 #[path = "../../../tests/maintain/held.rs"]
@@ -45,7 +46,7 @@ async fn admin(db: &TempDb) -> Store {
 }
 
 /// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job, beside a
-/// census that its operator stopped, so no rule speaks of it.
+/// census and a serve that their operator stopped, so no rule speaks of them.
 pub(in crate::maintain) async fn maintain<'a>(
     db: &'a TempDb,
     url: &str,
@@ -53,16 +54,19 @@ pub(in crate::maintain) async fn maintain<'a>(
 ) -> Maintain<'a> {
     let coordination = Coordination::connect(url).await.unwrap();
     crate::status::tests::stopped(db, Role::Census).await;
+    crate::status::tests::stopped(db, Role::Serve).await;
     Maintain {
         store: db.store(),
         coordination,
         keys: derived().keys,
         listed: None,
         target: None,
+        guards: None,
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
         since: at(NOW - 60_000),
         config: String::new(),
+        clickhouse: None,
         previous: Previous::default(),
         courier,
         loaded: false,
@@ -73,7 +77,6 @@ pub(in crate::maintain) async fn maintain<'a>(
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
         answer_wait: Duration::from_secs(86_400),
-        answered_ms: None,
         waits: false,
         silent_ms: None,
         evaluated_ms: None,
@@ -518,9 +521,10 @@ async fn tick_writes_its_row() {
 // through a restart stays, and each change reaches the webhook. Run 1 fires `ClockOffset` and dies while the webhook
 // holds the post: run 2 posts it, with the times of run 1. The engine refuses 2 inserts while no maintain runs: run 3
 // fires `InsertRejected` at its first tick, and `ClockOffset` ended while it was down. Run 3 dies while the webhook
-// holds both posts: run 4 posts both ends. Run 5 posts nothing. The heartbeat goes in run 1, and not in run 2, 60 s
-// later: a maintain that starts again and again does not feed the dead-man service faster than one that runs. Run 6
-// fires `ClockOffset` again and the host stops for 90 s: run 7 finds the row of before, and posts nothing, also once
+// holds both posts: run 4 posts them, and the end of `InsertRejected` 10 min after its first tick. Run 5 posts nothing.
+// The heartbeat goes in run 1, and not in run 2, 60 s later: a maintain that starts again and again does not feed the
+// dead-man service faster than one that runs; nor in run 4 before `InsertRejected` has ended. Run 6 fires
+// `ClockOffset` again and the host stops for 90 s: run 7 finds the row of before, and posts nothing, also once
 // collect ticks. The host stops again and collect does not come back: run 8 posts `RoleDown` 30 s after its start, and
 // its end when collect ticks. `ClockOffset` goes on through both runs with its `since`. Source of truth:
 // docs/spec/flow.md#alerts (the alert state, one post when an alert starts and when it ends, a value that was not read,
@@ -584,7 +588,7 @@ async fn state_survives_a_restart() {
             (
                 "InsertRejected".to_owned(),
                 Kind::Firing,
-                "rejected inserts since the last tick: 2".to_owned()
+                "2 inserts refused".to_owned()
             ),
         ]
     );
@@ -594,14 +598,14 @@ async fn state_survives_a_restart() {
     ticks(&db, fourth, 7, 0).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats.clone()))).await;
     m.tick(at(fourth)).await;
-    let mut ends = Vec::new();
+    let mut posts = Vec::new();
     for _ in 0..2 {
         let d = doc(&got.recv().await.unwrap());
-        ends.push((d.alert, d.kind, d.at));
+        posts.push((d.alert, d.kind, d.at));
     }
-    ends.sort_by(|a, b| a.0.cmp(&b.0));
+    posts.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
-        ends,
+        posts,
         [
             (
                 "ClockOffset".to_owned(),
@@ -610,29 +614,41 @@ async fn state_survives_a_restart() {
             ),
             (
                 "InsertRejected".to_owned(),
-                Kind::Resolved,
-                "2027-05-12T08:59:03Z".to_owned()
+                Kind::Firing,
+                "2027-05-12T08:56:03Z".to_owned()
             ),
         ]
     );
-    assert_eq!(beat.recv().await.unwrap().method, "GET");
-    for _ in 0..3 {
+    for _ in 0..2 {
         answered(&mut m).await;
     }
-    m.stop(at(fourth + 5_000)).await;
+    assert!(beat.try_recv().is_err(), "a heartbeat beside a fault");
+    let ended = fourth + 600_000;
+    ticks(&db, ended, 7, 0).await;
+    m.tick(at(ended)).await;
+    let end = doc(&got.recv().await.unwrap());
+    assert_eq!(
+        (end.alert.as_str(), end.kind, end.at.as_str()),
+        ("InsertRejected", Kind::Resolved, "2027-05-12T09:09:03Z")
+    );
+    assert_eq!(beat.recv().await.unwrap().method, "GET");
+    for _ in 0..2 {
+        answered(&mut m).await;
+    }
+    m.stop(at(ended + 5_000)).await;
     unlock(m).await;
 
-    let fifth = NOW + 310_000;
+    let fifth = ended + 10_000;
     ticks(&db, fifth, 7, 0).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats))).await;
     m.tick(at(fifth)).await;
     assert!(idle(&m.courier), "a change posted twice");
     assert_eq!(firing(&db).await, Vec::<String>::new());
     let r = stored_row(&db, "heartbeat").await;
-    assert_eq!((r.notified_at, r.notify_error), (Some(at(fourth)), None));
+    assert_eq!((r.notified_at, r.notify_error), (Some(at(ended)), None));
     unlock(m).await;
 
-    let sixth = NOW + 320_000;
+    let sixth = ended + 20_000;
     ticks(&db, sixth, 7, 120).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), None)).await;
     m.tick(at(sixth)).await;
@@ -1165,27 +1181,30 @@ async fn warnings_wake_nobody() {
     unlock(m).await;
 }
 
-// alerts::restarts_of_maintain_stop_the_heartbeat. Property: when the part of collect counts 4 starts of maintain in 10
-// min, maintain itself fires `RoleDown` at its first tick, on the row that collect wrote before the start (a maintain
-// that dies within 10 s of each start has no second tick), posts it once and sends no heartbeat, as `status` says
-// `fail` on the same part; the next maintain goes on with it while a collect that started again has no count, with no second post and no
-// heartbeat; with a count of 3 it ends, with one post, and the heartbeat goes. What collect said of the age of the row
-// of maintain, and a count in a part older than 30 s, fire nothing for maintain. Source of truth: docs/spec/flow.md
-// #alerts (`RoleDown`; the heartbeat goes "while the status verdict is not `fail`"), the requests the receivers read.
+// alerts::restarts_of_maintain_stop_the_heartbeat. Property: after 4 starts of maintain in 10 min, each after a run
+// with no clean stop, maintain itself fires `RoleDown` at its first tick (one that dies within 10 s of each start has
+// no second tick), posts it once and sends no heartbeat, as `status` says `fail` on the same rows; the next maintain
+// goes on with it, with no second post and no heartbeat; when only 3 starts are left in the 10 min it ends, with one
+// post, and the heartbeat goes. Source of truth: docs/spec/flow.md#alerts (`RoleDown`; the heartbeat goes "while the
+// status verdict is not `fail`"), the requests the receivers read.
 #[tokio::test]
 async fn restarts_of_maintain_stop_the_heartbeat() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
-    let put = async |ms: i64, part_ms: i64, down: Option<&str>, restarts: Option<u32>| {
-        let mut g = collect(ms, part_ms);
-        g.stages["collect"]["maintain"] = serde_json::json!({ "down": down, "restarts": restarts });
-        row::upsert(db.postgres(), &g).await.unwrap();
+    let put = async |ms: i64, part_ms: i64| {
+        row::upsert(db.postgres(), &collect(ms, part_ms))
+            .await
+            .unwrap();
     };
+    // Four starts of maintain after a run with no clean stop.
+    let starts: Vec<SystemTime> = [440, 300, 200, 100].map(|s| at(NOW - s * 1_000)).into();
+    let sql = "INSERT INTO role_start (role, unclean) VALUES ('maintain', $1)";
+    db.postgres().execute(sql, &[&starts]).await.unwrap();
     let again = Some("maintain restarted 4 times in 10 min");
 
-    put(NOW - 3_000, NOW - 3_000, again, Some(4)).await;
+    put(NOW - 3_000, NOW - 3_000).await;
     let rows = crate::status::read(&mut Coordination::connect(&url).await.unwrap(), at(NOW))
         .await
         .unwrap();
@@ -1209,42 +1228,21 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     let mut m = maintain(&db, &url, targets()).await;
     m.since = at(NOW + 110_000);
     let second = NOW + 120_000;
-    put(second, second, None, None).await;
+    put(second, second).await;
     m.tick(at(second)).await;
-    assert_eq!(
-        stored_row(&db, "RoleDown").await.value.as_deref(),
-        again,
-        "a count that nobody made ended it"
-    );
+    assert_eq!(stored_row(&db, "RoleDown").await.value.as_deref(), again);
     assert_eq!(firing(&db).await, ["RoleDown"]);
     assert!(idle(&m.courier), "a second post");
     // A request counts in this row before it goes.
     assert_eq!(m.courier.heartbeat_row(), None, "a heartbeat in `fail`");
 
-    let third = NOW + 130_000;
-    put(third, third, None, Some(3)).await;
+    // The first of the four is 601 s old.
+    let third = NOW + 161_000;
+    put(third, third).await;
     m.tick(at(third)).await;
     let d = doc(&got.recv().await.unwrap());
     assert_eq!((d.alert.as_str(), d.kind), ("RoleDown", Kind::Resolved));
     assert_eq!(beat.recv().await.unwrap().method, "GET");
-
-    let fourth = NOW + 140_000;
-    put(
-        fourth,
-        fourth,
-        Some("maintain status row 40 s old"),
-        Some(1),
-    )
-    .await;
-    m.tick(at(fourth)).await;
-    assert_eq!(firing(&db).await, Vec::<String>::new());
-    let fifth = NOW + 180_000;
-    put(fifth, fourth, again, Some(4)).await;
-    m.tick(at(fifth)).await;
-    assert_eq!(
-        stored_row(&db, "RoleDown").await.value.as_deref(),
-        Some("collect status row 40 s old")
-    );
     unlock(m).await;
 }
 
@@ -1286,6 +1284,7 @@ async fn a_prune_is_no_alert() {
         .await
         .unwrap()
         .1
+        .live
         .contains_key("collect")
     {
         tokio::task::yield_now().await;
@@ -1352,7 +1351,7 @@ async fn migrate_under(replaced: bool) {
     let mut m = maintain(&db, &url, targets()).await;
     m.coordination.put_alerts(&[low]).await.unwrap();
     let mut g = collect(NOW, NOW);
-    g.disk_free = 5_000_000_000;
+    g.disk_free = 18_000_000_000;
     put(g).await;
     m.tick(at(NOW)).await;
     assert_eq!(firing(&db).await, ["DiskLow"]);
@@ -2037,7 +2036,7 @@ async fn keep_announcement() {
             .unwrap();
         m.status(at(NOW), State::Idle).await;
         let view = crate::status::view(
-            &db.postgres_url(),
+            &Engines::of_postgres(db.postgres_url()),
             &derived().limits(),
             crate::status::tests::no_file(),
             NOW,
@@ -2106,7 +2105,7 @@ async fn setup_gaps_do_not_set_verdict() {
     m.tick(at(NOW)).await;
     unlock(m).await;
     let v = crate::status::view(
-        &url,
+        &Engines::of_postgres(&url),
         &derived().limits(),
         crate::status::tests::no_file(),
         NOW,

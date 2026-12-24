@@ -2,11 +2,15 @@
 //! three groups, each with its reason. A terminal shows the first of a long group, a pipe every record.
 
 use bigbrotr_core::doc::RoleState;
+use bigbrotr_core::service::Service;
 
 use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
-use super::{LABEL, NO_COLLECT, last_tick, reads_nothing, relays as relay_count, runs, start};
+use super::{
+    LABEL, NO_COLLECT, Next, collected, last_tick, reads_nothing, relay_facts,
+    relays as relay_count, runs,
+};
 use crate::cli::Style;
 use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit};
 
@@ -15,7 +19,14 @@ const SHOWN: usize = 10;
 
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
-    answer(&mut s, doc, style);
+    let (sentence, next) = answer(doc, style);
+    super::answer(
+        &mut s,
+        Some(&doc.verdict),
+        "bigbrotr status relays",
+        &sentence,
+        next,
+    );
     // The pause of a host holds for the census too; the other two groups are of the sockets of collect.
     if doc.collects {
         group(
@@ -61,68 +72,55 @@ fn n(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }
 
-/// How many relays are not read live, and why.
-fn answer(s: &mut Screen<'_>, doc: &RelaysDoc, style: &Style) {
+/// How many relays are read live, and why the others are not.
+fn answer(doc: &RelaysDoc, style: &Style) -> (String, Next) {
     if !doc.collects {
-        s.answer::<&str>(NO_COLLECT, &[]);
-        return;
+        return (NO_COLLECT.to_owned(), Next::Nothing);
     }
-    let Some(state) = doc.collect else {
-        s.answer(
-            "Collect has not started yet: it reads no relay.",
-            &start("collect"),
-        );
-        return;
+    let start = || Next::Run(vec![Service::Collect.start()]);
+    let (Some(state), Some(of)) = (doc.collect, &doc.relays) else {
+        let why = "Collect has not started yet: it reads no relay.";
+        return (why.to_owned(), start());
     };
-    if !runs(state) {
-        let tick = last_tick(doc.heartbeat_age_s.unwrap_or(0));
-        s.answer(
-            &format!("Collect does not run: it reads no relay. The lists are of its {tick}."),
-            &start("collect"),
-        );
-        return;
-    }
     let tick_age_s = doc.heartbeat_age_s.unwrap_or(0);
-    if let Some((why, fix)) = reads_nothing(state, tick_age_s, doc.held_by.as_deref()) {
+    if !runs(state) {
+        let tick = last_tick(tick_age_s);
+        let why = format!("Collect does not run: it reads no relay. The lists are of its {tick}.");
+        return (why, start());
+    }
+    if let Some((why, next)) = reads_nothing(state, tick_age_s, doc.held_by.as_deref()) {
         let old = match state {
             RoleState::Late => " The lists are of its last tick.",
             _ => "",
         };
-        s.answer(&format!("{why}{old}"), fix.as_slice());
-        return;
+        return (format!("{why}{old}"), next);
     }
-    let hosts = |state: PauseState| {
-        let of = doc.paused.iter().filter(|p| p.state == state);
-        of.map(|p| n(p.relays.len())).sum::<u64>()
-    };
-    let parts = [
-        (
-            n(doc.revisit.len()),
-            "is read once a day",
-            "are read once a day",
-        ),
-        (hosts(PauseState::Paused), "waits", "wait"),
-        (hosts(PauseState::Refusing), "refuses", "refuse"),
-        (n(doc.backoff.len()), "is down", "are down"),
-    ];
-    let all: u64 = parts.iter().map(|(n, ..)| n).sum();
+    let all = collected(of);
+    let live = u64::from(of.live);
     if all == 0 {
-        s.answer::<&str>("Every relay is read live. Nothing to do.", &[]);
-        return;
+        return (
+            "Collect has no relay to read yet.".to_owned(),
+            Next::Nothing,
+        );
     }
-    let named: Vec<String> = parts
-        .into_iter()
-        .filter(|(n, ..)| *n > 0)
-        .map(|(n, one, many)| counted(style, n, one, many))
-        .collect();
-    s.answer::<&str>(
-        &format!(
-            "{} not read live now: {}. Nothing to do: each is asked again by itself.",
-            counted(style, all, "relay is", "relays are"),
-            named.join(", ")
-        ),
-        &[],
+    if live == all {
+        return ("Every relay is read live.".to_owned(), Next::Nothing);
+    }
+    // The first fact is the total, which the sentence has.
+    let others = relay_facts(style, of).split_off(1).join(", ");
+    if live == 0 {
+        let why = format!(
+            "No relay is read live now, of {}: {others}. Look at the network and the DNS of this host first.",
+            relay_count(style, all)
+        );
+        return (why, Next::Said);
+    }
+    let why = format!(
+        "{} of {} are read live now: {others}. Each of these is asked again by itself.",
+        count(style, live),
+        relay_count(style, all),
     );
+    (why, Next::Nothing)
 }
 
 /// A name and the facts beside it.

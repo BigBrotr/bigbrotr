@@ -7,16 +7,16 @@
 //! drives the tick over any span of time.
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{RelayState, VerdictState};
 use bigbrotr_jobs::io::keep;
 use bigbrotr_query::search::TEXT_INDEX;
-use bigbrotr_store::applied::LOADED;
+use bigbrotr_store::applied::{ENGINES, LOADED};
 use bigbrotr_store::canon;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::disk::{self, DiskFreeMin};
+use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
 use bigbrotr_store::governor;
 use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
@@ -27,10 +27,9 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
-use crate::alerts::{self, Backup, Beside, Change, Evaluation, Previous, RelayDown};
+use crate::alerts::{self, Backup, Beside, Change, Evaluation, Inputs, Previous, RelayDown};
 use crate::config::FromKeys;
 use crate::date::unix_ms;
-use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
 use crate::status::{
@@ -58,11 +57,15 @@ pub(crate) struct Maintain<'a> {
     /// the backup rules do not exist.
     pub(crate) target: Option<&'static str>,
     pub(crate) disk_free_min: DiskFreeMin,
+    /// The free-space thresholds of the last evaluation; `None` before one that had the row of a governor.
+    pub(crate) guards: Option<Guards>,
     /// The boot id of the host; `None` when this host gives none, so the repair check does not run.
     pub(crate) boot_id: Option<String>,
     pub(crate) since: SystemTime,
     /// The hash of what this maintain runs (`config::Start`).
     pub(crate) config: String,
+    /// The hash of what ClickHouse started with, at the last tick that it answered.
+    pub(crate) clickhouse: Option<String>,
     /// The state of the rules after the last evaluation, and the targets of their posts.
     pub(crate) previous: Previous,
     pub(crate) courier: Courier,
@@ -83,8 +86,6 @@ pub(crate) struct Maintain<'a> {
     pub(crate) lock_wait: Duration,
     /// `ANSWER_WAIT`.
     pub(crate) answer_wait: Duration,
-    /// The end of the last tick that both engines answered, Unix ms, which the readiness reads from the status row.
-    pub(crate) answered_ms: Option<i64>,
     /// The first of the last ticks that ClickHouse did not answer, Unix ms; `None` after one that it answered. Counted
     /// over ticks, so the time that maintain itself was held is no silence of the engine.
     pub(crate) silent_ms: Option<i64>,
@@ -136,7 +137,6 @@ impl Engine<'_> {
 impl Maintain<'_> {
     /// The tick at `now`, and its end in the status row when both engines answer then.
     pub(crate) async fn tick(&mut self, now: SystemTime) {
-        let began = Instant::now();
         let mut engine = Engine {
             store: self.store,
             wait: self.answer_wait,
@@ -146,11 +146,13 @@ impl Maintain<'_> {
         Box::pin(self.steps(now, &mut engine)).await;
         match engine.of(self.store.clickhouse_answers()).await {
             Some(Ok(())) => {
+                let hash = engine.of(self.store.clickhouse_loaded()).await;
+                self.clickhouse = hash.and_then(Result::ok).flatten();
                 self.silent_ms = None;
-                self.answered_ms = Some(unix_ms(now + began.elapsed()));
                 self.status(now, self.state()).await;
             }
             no => {
+                self.clickhouse = None;
                 self.silent_ms.get_or_insert(unix_ms(now));
                 if let Some(Err(e)) = no {
                     tracing::warn!(error = %e, "ClickHouse did not answer at the end of the tick");
@@ -175,6 +177,8 @@ impl Maintain<'_> {
     /// unknown to the maintain that Compose starts next, which would post no end of it, or its start again.
     async fn steps(&mut self, now: SystemTime, engine: &mut Engine<'_>) {
         let now_ms = unix_ms(now);
+        // First: the engines on a full disk can be slow or gone, and each other step asks one.
+        self.full_disk(now_ms);
         self.jobs.reap(now_ms).await;
         self.last_row().await;
         self.status(now, self.state()).await;
@@ -223,23 +227,7 @@ impl Maintain<'_> {
             }
         };
         if let Some(e) = &evaluation {
-            for c in &e.changes {
-                let state = if c.row.resolved_at.is_some() {
-                    "resolved"
-                } else {
-                    "firing"
-                };
-                // No value names a relay but by its id (`alerts::RULES`), so the line holds no relay byte
-                // (docs/spec/security.md#logs).
-                tracing::warn!(
-                    alert = c.rule.name,
-                    state,
-                    value = c.row.value.as_deref().unwrap_or_default(),
-                    "alert"
-                );
-            }
-            self.previous = e.next.clone();
-            self.courier.metrics.firing.set(&self.previous.firing());
+            self.keep(e);
             self.evaluated_ms = Some(now_ms);
         }
         let verdict = evaluation.as_ref().map(|e| &e.verdict);
@@ -276,10 +264,51 @@ impl Maintain<'_> {
         engine.of(self.jobs.start(self.store, now)).await;
     }
 
+    /// The state of the rules after `e`, and a line of the log for each change.
+    fn keep(&mut self, e: &Evaluation) {
+        for c in &e.changes {
+            let state = if c.row.resolved_at.is_some() {
+                "resolved"
+            } else {
+                "firing"
+            };
+            // No value names a relay but by its id (`alerts::RULES`), so the line holds no relay byte
+            // (docs/spec/security.md#logs).
+            tracing::warn!(
+                alert = c.rule.name,
+                state,
+                value = c.row.value.as_deref().unwrap_or_default(),
+                "alert"
+            );
+        }
+        self.previous = e.next.clone();
+        self.courier.metrics.firing.set(&self.previous.firing());
+    }
+
+    /// The alert of a disk below the collection guard, from the file system alone: a tick that no engine answers posts
+    /// it too, and keeps it here until PostgreSQL takes a write (docs/spec/flow.md#disk). Only under the schema lock,
+    /// as every evaluation.
+    fn full_disk(&mut self, now_ms: i64) {
+        let Some(guards) = self.guards.filter(|_| self.loaded && self.lock.is_some()) else {
+            return;
+        };
+        let Some(volume) = (self.keys.limits().disk)() else {
+            return;
+        };
+        let inputs = Inputs::of_disk(self.keys.collects, volume.free, guards);
+        let e = alerts::evaluate(&inputs, &self.previous, now_ms);
+        if !e.changes.is_empty() {
+            self.keep(&e);
+            self.courier
+                .send(Some((&e.changes[..], &e.verdict)), false, now_ms);
+        }
+    }
+
     /// The verdict that `status` gives now, from the rows that this tick wrote; `unknown` when they give none.
     async fn verdict(&mut self, now: SystemTime) -> VerdictState {
-        let rows = status::read(&mut self.coordination, now).await.ok();
-        rows.and_then(|rows| status::build(&rows, &self.keys.limits(), unix_ms(now)).ok())
+        let rows = status::read(&mut self.coordination, now).await;
+        rows.ok()
+            .and_then(|rows| status::build(&rows, &self.keys.limits(), unix_ms(now)).ok())
             .map_or(VerdictState::Unknown, |view| view.doc.verdict.state)
     }
 
@@ -464,7 +493,7 @@ impl Maintain<'_> {
     ) -> Result<Option<Evaluation>, String> {
         self.load().await.map_err(|e| e.to_string())?;
         let now_ms = unix_ms(now);
-        let rows = crate::status::read(&mut self.coordination, now)
+        let rows = status::read(&mut self.coordination, now)
             .await
             .map_err(|e| e.to_string())?;
         let relays = self
@@ -523,6 +552,7 @@ impl Maintain<'_> {
         let inputs = alerts::inputs(&rows, &relays, &self.keys, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
         self.jobs.clock(inputs.clock_offset_s);
+        self.guards = inputs.guards.or(self.guards);
         let held_ms = now_ms - self.locked_ms;
         if (0..STALE_MS).contains(&held_ms) && inputs.silent() {
             return Ok(None);
@@ -576,11 +606,13 @@ impl Maintain<'_> {
         fields.insert(KEEP.into(), serde_json::json!(keep));
         let index = self.jobs.text_index().flatten();
         fields.insert(TEXT_INDEX.into(), serde_json::json!(index));
-        fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
         fields.insert(EVALUATED.into(), serde_json::json!(self.evaluated_ms));
         fields.insert(WAITS.into(), serde_json::json!(self.waits));
         fields.insert(PENDING.into(), serde_json::json!(self.previous.pending()));
         fields.insert(LOADED.into(), serde_json::json!(self.config));
+        let postgres = self.coordination.postgres_loaded().await?;
+        let engines = serde_json::json!({ "clickhouse": self.clickhouse, "postgres": postgres });
+        fields.insert(ENGINES.into(), engines);
         let row = RoleStatus {
             role: Role::Maintain,
             at: now,

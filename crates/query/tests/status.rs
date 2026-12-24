@@ -5,9 +5,11 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{AccessMode, RoleState, VerdictState};
+use bigbrotr_core::service::Service;
 use bigbrotr_query::status::{Limits, Unread, serve_fields};
 use bigbrotr_query::{Query, ReadError};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
@@ -29,6 +31,8 @@ const LIMITS: Limits = Limits {
     postgres_memory: 300_000_000,
     collects: false,
     rules: &[],
+    disk: || None,
+    relays: Relays::Discovered,
 };
 
 /// The row that the governor writes where no collect is to run.
@@ -83,7 +87,7 @@ async fn status_without_clickhouse() {
         Err(ReadError::Status { why, writer }) => (why, writer),
         other => panic!("{other:?}"),
     };
-    assert_eq!(why, (Unread::NoRow, "maintain"));
+    assert_eq!(why, (Unread::NoRow, Service::Maintain));
 
     governor::upsert(db.postgres(), &row()).await.unwrap();
     let alone = Query::status(&mut c, &LIMITS, now()).await.unwrap();

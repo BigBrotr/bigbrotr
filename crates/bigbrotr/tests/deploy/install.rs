@@ -777,9 +777,8 @@ fn changed(mut text: String, pairs: &[(&str, &str)]) -> String {
 }
 
 /// A repository with the staging scripts for a project of the test: its name, a free port, the first two cores, health
-/// checks each second; the census is healthy at once, because its first round can take 5 minutes. Two commits, each
-/// with the seed list `seeds`, and the image `dev-<commit>` of each: the binary of this build and the release Compose
-/// file, with the images of the test host in place of the pinned ones.
+/// checks each second. Two commits, each with the seed list `seeds`, and the image `dev-<commit>` of each: the binary
+/// of this build and the release Compose file, with the images of the test host in place of the pinned ones.
 fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
     let of = format!("{project}/bigbrotr");
     let names = [
@@ -787,15 +786,11 @@ fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
         ("ghcr.io/bigbrotr/bigbrotr", of.as_str()),
     ];
     let quick = "healthcheck: {interval: 1s, timeout: 10s, retries: 90}";
-    let role = |name: &str, check: &str| {
+    let role = |name: &str| {
         let line = format!("  {name}: *role\n");
-        (line, format!("  {name}: {{<<: *role, {check}}}\n"))
+        (line, format!("  {name}: {{<<: *role, {quick}}}\n"))
     };
-    let [collect, maintain, serve] = ["collect", "maintain", "serve"].map(|name| role(name, quick));
-    let census = role(
-        "census",
-        "healthcheck: {test: [CMD, \"true\"], interval: 1s, start_period: 1s}",
-    );
+    let [collect, census, maintain, serve] = ["collect", "census", "maintain", "serve"].map(role);
     let staging = at.join("deploy/staging");
     std::fs::create_dir_all(&staging).unwrap();
     // The ports and the networks of the host are for the real staging stack.

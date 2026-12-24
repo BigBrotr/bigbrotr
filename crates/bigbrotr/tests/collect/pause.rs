@@ -642,6 +642,7 @@ async fn status_now(db: &TempDb, urls: &[String]) -> Value {
     let evaluated = json!({ "evaluated_ms": ms, "setup": [] });
     for (role, state, fields) in [
         (Role::Census, State::Stopped, json!({})),
+        (Role::Serve, State::Stopped, json!({})),
         (Role::Maintain, State::Idle, evaluated),
     ] {
         let fields = fields.as_object().unwrap().clone();
@@ -738,7 +739,13 @@ async fn a_prune_is_not_down() {
         (&verdict["state"], &verdict["reason"]),
         (&json!("fail"), &json!("RoleDown"))
     );
-    assert_eq!(verdict["fix"], json!(["docker compose up -d collect"]));
+    assert_eq!(
+        verdict["fix"],
+        json!([
+            "docker compose up -d --no-recreate collect",
+            "docker compose logs collect --tail 50"
+        ])
+    );
     assert_eq!(doc["roles"]["collect"]["state"], "stale");
 }
 

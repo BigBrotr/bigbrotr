@@ -18,7 +18,6 @@ mod admit;
 mod budget;
 mod evidence;
 mod flow;
-mod health;
 pub(crate) mod history;
 mod lists;
 mod memory;
@@ -67,7 +66,6 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
-use crate::alerts::Starts;
 use crate::cli::{Failure, Out};
 use crate::config::kinds;
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
@@ -76,9 +74,7 @@ use crate::host::{
 };
 use crate::login::User;
 use crate::metrics::Handles;
-use crate::status::stages::MaintainSeen;
 
-pub(crate) use health::readiness;
 pub(crate) use scheduler::samples;
 
 /// The live reports, the history reports and the rows of the chain wait in channels of this many messages; a full
@@ -242,7 +238,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             ProblemType::SchemaLost,
             "collect lost its schema lock and ended with no clean stop".into(),
             format!("{why}; its last epoch would be written with no hold of the schema lock"),
-            vec!["docker compose ps collect migrate".into()],
+            vec!["docker compose ps -a collect migrate".into()],
         )
         .print(out),
         Err(why @ Ended::NotStored) => Failure::unavailable(
@@ -429,7 +425,7 @@ impl Inputs<'_> {
 
         let (sinks, inbox) = admit::Inbox::new(QUEUE);
         let (items, items_rx) = mpsc::channel(QUEUE);
-        // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
+        // The stage confirms the ids of each acknowledged epoch in the dedupe map.
         let (acks, acks_rx) = watch::channel(None);
         // The inputs of the chain (docs/spec/flow.md#epoch): the epoch length of the governor, the hot months of the
         // history windows, the cold quota of the collector share and the wall clock.
@@ -964,8 +960,6 @@ fn governed_flow(
         cold: chain.cold,
         running: chain.running,
         rows: rows.begin(refused, summary.tally.clone()),
-        starts: Starts::default(),
-        maintain: MaintainSeen::default(),
         summary,
         transfer,
         dedupe_entries: metrics.dedupe_entries.clone(),

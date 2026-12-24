@@ -451,8 +451,8 @@ fn compose_pins_the_runtime_image() {
 }
 
 // Property: `init --yes` from the image of the tag, then `docker compose up`, starts every role on the runtime image:
-// each container of a role runs, was never started again, and collect and maintain are healthy (the census is so only
-// after its first round of 5 minutes). Source of truth: the state of the containers as Docker keeps it.
+// each container of a role runs, was never started again, and is healthy. Source of truth: the state of the containers
+// as Docker keeps it.
 #[test]
 #[ignore = "release build: ci.yml release-build"]
 fn init_from_the_tag_image() {
@@ -465,6 +465,7 @@ fn init_from_the_tag_image() {
     for role in ["collect", "census", "maintain"] {
         let state = release.inspect(role);
         assert_eq!(state["State"]["Status"], "running", "{role}");
+        assert_eq!(state["State"]["Health"]["Status"], "healthy", "{role}");
         assert_eq!(state["RestartCount"], 0, "{role}");
         assert_eq!(state["Config"]["Image"], own[0], "{role}");
     }
