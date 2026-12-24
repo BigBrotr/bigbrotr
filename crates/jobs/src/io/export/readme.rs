@@ -259,8 +259,8 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
     if let Some(last_ms) = manifest.removed.iter().map(|one| one.last_ms).max() {
         let what: Vec<String> = manifest.removed.iter().map(removed::words).collect();
         limits.push(format!(
-            "This installation removed on purpose (`prune`, `keep`), the last time on {}: {}. That they are not here says \
-             nothing about a relay.",
+            "This installation removed on purpose (`prune`, `keep`), the last time on {}: {}. An import can have \
+             brought some of it back; what is not here says nothing about a relay.",
             time::date(u64::try_from(last_ms / 86_400_000).unwrap_or(0)),
             what.join("; ")
         ));

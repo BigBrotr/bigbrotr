@@ -14,13 +14,6 @@ fn says(file: &[u8]) -> Result<(), String> {
     parquet::check(&mut Cursor::new(file), MOST)
 }
 
-/// The seed file whose name ends with `name`.
-pub(crate) fn seed(name: &str) -> Vec<u8> {
-    let named = |path: &PathBuf| path.to_str().unwrap().ends_with(&format!("-{name}"));
-    let path = seeds().into_iter().find(named).unwrap();
-    std::fs::read(path).unwrap()
-}
-
 fn seeds() -> Vec<PathBuf> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/parquet_pages");
     let files = std::fs::read_dir(folder).unwrap();
@@ -41,6 +34,10 @@ fn varint(mut n: u64) -> Vec<u8> {
         }
         out.push(low | 0x80);
     }
+}
+
+fn size(n: usize) -> Vec<u8> {
+    varint(u64::try_from(n).unwrap())
 }
 
 fn zigzag(n: i64) -> Vec<u8> {
@@ -132,15 +129,9 @@ fn fields(fields: &[(u8, Of)]) -> Vec<u8> {
             Of::False => (2, Vec::new()),
             Of::I32(n) => (5, zigzag(*n)),
             Of::I64(n) => (6, zigzag(*n)),
-            Of::Text(text) => (
-                8,
-                [varint(text.len() as u64), text.as_bytes().to_vec()].concat(),
-            ),
+            Of::Text(text) => (8, [size(text.len()), text.as_bytes().to_vec()].concat()),
             Of::Struct(bytes) => (12, bytes.clone()),
-            Of::Structs(of) => (
-                9,
-                [vec![0xfc], varint(of.len() as u64), of.concat()].concat(),
-            ),
+            Of::Structs(of) => (9, [vec![0xfc], size(of.len()), of.concat()].concat()),
         };
         match id.checked_sub(last).filter(|more| (1..16).contains(more)) {
             Some(more) => out.push(more << 4 | kind),

@@ -3756,7 +3756,7 @@ async fn a_pruned_month_says_removed() {
     assert!(all.iter().all(|r| r.last_ms >= started), "{all:?}");
     let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = format!(
-        "removed on purpose here, so not in it: {} format",
+        "removed on purpose here, so in it only where an import brought it back: {} format",
         texts.join("; ")
     );
     assert!(flat.contains(&line), "{said}");

@@ -1147,7 +1147,10 @@ impl fmt::Display for Plan {
         }
         if !self.removed.is_empty() {
             let what: Vec<String> = self.removed.iter().map(removed::words).collect();
-            let text = format!("on purpose here, so not in it: {}", what.join("; "));
+            let text = format!(
+                "on purpose here, so in it only where an import brought it back: {}",
+                what.join("; ")
+            );
             f.write_str(&labelled("removed", TEXT, &text))?;
         }
         writeln!(f, "          format {}", self.form.as_str())?;
