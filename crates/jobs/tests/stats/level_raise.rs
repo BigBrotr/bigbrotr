@@ -206,8 +206,8 @@ async fn facet_month_marked() {
 // Property (race): the marks of a raise and the end of their rebuild lock the rows of `level_raise` in the order in which
 // an epoch transaction of collect adds its late rows, by kind. So a transaction that has the mark of a low kind takes
 // each higher one while the job waits for the first, and neither ends in a deadlock. Source of truth: the deadlock check
-// of PostgreSQL on two real transactions. The marks that are there before let the plan of the first statement give the
-// kinds in the order of a hash, and those of the second one lie on disk with the higher kind first.
+// of PostgreSQL on two real transactions. The rows that stand there make the order of the plan another one: a raise of
+// ten kinds, beside a hundred marks, comes out of a hash; the two marks that end lie on disk with the higher kind first.
 #[tokio::test]
 async fn raises_wait_in_no_cycle() {
     let rig = Rig::new().await;
@@ -248,20 +248,19 @@ async fn raises_wait_in_no_cycle() {
         Box::pin(async { tokio::join!(job, later) }).await;
     };
 
-    rig.pg(
-        "INSERT INTO level_raise (tbl, kind, raised, state) \
-         SELECT 'facet_month', kind, to_timestamp(0), 'done' FROM generate_series(0, 9999) AS kind; \
-         ANALYZE level_raise",
-    )
-    .await;
-    levels(&rig, T, r#"{"default":"meta"}"#).await;
-    levels(&rig, T + 1, r#"{"default":"lean"}"#).await;
-    beside("facet_month", 2, Job::Mark).await;
+    rig.pg("INSERT INTO level_raise (tbl, kind, raised, state) \
+         SELECT 'facet_month', kind, to_timestamp(0), 'done' FROM generate_series(0, 99) AS kind; \
+         ANALYZE level_raise")
+        .await;
+    levels(&rig, T, r#"{"10-19":"meta","default":"full"}"#).await;
+    levels(&rig, T + 1, r#"{"default":"full"}"#).await;
+    beside("facet_month", 10, Job::Mark).await;
 
     rig.pg(
-        "DELETE FROM level_raise; \
+        "TRUNCATE level_raise; \
          INSERT INTO level_raise (tbl, kind, raised, state) \
-         VALUES ('deletion', 62, to_timestamp(0), 'waiting'), ('deletion', 5, to_timestamp(0), 'waiting')",
+         VALUES ('deletion', 62, to_timestamp(0), 'waiting'), ('deletion', 5, to_timestamp(0), 'waiting'); \
+         ANALYZE level_raise",
     )
     .await;
     beside("deletion", 5, Job::End).await;
