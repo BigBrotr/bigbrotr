@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, HashSet};
 
 use bigbrotr_core::PubKey;
 use bigbrotr_jobs::stats::day;
-use bigbrotr_jobs::stats::rebuild::{self, Removed, Report};
+use bigbrotr_jobs::stats::rebuild::{self, Removed, Report, Said};
 use bigbrotr_store::ops::prune::{self, Action};
 use serde_json::json;
+use tokio::sync::Notify;
 
 use crate::rebuild::prune_before;
 use crate::rig::{D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
@@ -343,11 +344,11 @@ fn receipts() -> Vec<Written> {
 
 // Property: a month has, for each receiver, zapped event and stated sender, the receipts that count with their amounts,
 // and each other class apart: a request with another receiver or another amount, a testnet invoice, an invoice that
-// counted before, 2,000,000 sats, a self-zap with and with no `P`, a receipt that the receiver signed; an anonymous zap has
-// no stated sender; and for each signer every receipt once, one at `meta` as unknown. One invoice counts once over the three months and the three insert days,
-// whichever receipt comes first. Day by day, three days in one pass, a rebuild in small slices, and a second run of a day
-// give the same rows. The rebuild copies no other body than those of the receipts. Source of truth:
-// the receipts written here, counted one by one.
+// counted before, 2,000,000 sats, a self-zap with and with no `P`, a receipt that the receiver signed; an anonymous zap
+// has no stated sender; and for each signer every receipt once, one at `meta` as unknown. One invoice counts once over the
+// three months and the three insert days, whichever receipt comes first. Day by day, three days in one pass, a rebuild in
+// small slices, and a second run of a day give the same rows. The rebuild copies no other body than those of the
+// receipts. Source of truth: the receipts written here, counted one by one.
 #[tokio::test]
 async fn zap_month_equals_direct() {
     let written = receipts();
@@ -831,6 +832,56 @@ async fn an_invoice_of_a_removed_month() {
     assert_eq!(rig.read(rows).await, want, "the month dropped");
     run(&rig, &TABLES, Removed::Keep, D + 2, ONE).await;
     assert_eq!(rig.read(rows).await, want, "the rebuild after it");
+}
+
+// Property: a run that drops a removed month and stops when the invoices of the month are gone leaves no row of that month,
+// so the next rebuild, which asks nobody, counts each invoice once. Source of truth: the receipts written here.
+#[tokio::test]
+async fn a_dropped_month_and_a_stop() {
+    let rig = new_rig().await;
+    let numbers = &mut Numbers(1_202);
+    let receipt = Receipt::new(&format!("lnbc10n1{}", data(numbers)), 1_000);
+    rig.write(&[
+        receipt.at(NOVEMBER, &numbers.id(), D),
+        receipt.at(DECEMBER, &numbers.id(), D + 1),
+    ])
+    .await;
+    rig.run(D + 1).await;
+    prune_before(&rig, "2026-12").await;
+
+    let in_place = Notify::new();
+    let tell = |said| {
+        if matches!(said, Said::InPlace) {
+            in_place.notify_one();
+        }
+    };
+    let asked = rebuild::asked(rig.job(), "zap_month", &[202_611], after(D + 1), ONE, &tell);
+    tokio::select! {
+        _ = rig.beside_collect(Box::pin(asked)) => panic!("the run ended before the test stopped it"),
+        () = in_place.notified() => {}
+    }
+    let invoices = "SELECT count() FROM zap_invoice WHERE first.2 < 1796083200";
+    assert_eq!(rig.read(invoices).await, ["0"], "the first of the three");
+
+    // The locks of the stopped run end with its session.
+    let next = async {
+        loop {
+            let run = rebuild::run(rig.job(), &TABLES, Removed::Keep, after(D + 1), ONE);
+            if let Some(report) = run.await.unwrap() {
+                break report;
+            }
+        }
+    };
+    let report = rig.beside_collect(Box::pin(next)).await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    for counts in [
+        "zap_month FINAL WHERE target_type = 'p'",
+        "zap_signer_month FINAL",
+    ] {
+        let rows = format!("SELECT month, ins, receipts, repeated FROM {counts} ORDER BY month");
+        let once = [format!("202612 {} 1 0", D + 1)];
+        assert_eq!(rig.read(&rows).await, once, "{counts}");
+    }
 }
 
 // Property: a rebuild of any one of the three tables counts what the record still has: after `prune --author` took

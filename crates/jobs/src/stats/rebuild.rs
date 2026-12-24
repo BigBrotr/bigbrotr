@@ -1069,6 +1069,9 @@ impl Rebuild<'_> {
             step::sum(self.job, self.session, filled.step, self.limits).await?;
         }
         self.session.prove().await?;
+        if name == ZAPS[0] && !filled.dropped.is_empty() {
+            self.forget(&filled.dropped).await?;
+        }
         place::exchange(self.job.store, filled.next).await?;
         (self.tell)(Said::InPlace);
         if in_parts {
@@ -1082,6 +1085,27 @@ impl Rebuild<'_> {
         let step = Table::Day(filled.step);
         self.end(step, filled.read, filled.canon_removed, lost)
             .await
+    }
+
+    /// Takes the months `dropped` out of the counts of zap receipts, before the invoices of these months go. Else a run
+    /// that stops before it has made the counts again leaves them, and the next receipt of such an invoice counts beside
+    /// them.
+    async fn forget(&self, dropped: &[u32]) -> Result<(), Error> {
+        let gone: Vec<String> = dropped.iter().map(u32::to_string).collect();
+        for step in STEPS.iter().filter(|step| step.after.contains(&ZAPS[0])) {
+            let Some(month) = step.month else { continue };
+            let table = step.table;
+            let sql = format!("DELETE FROM {table} WHERE {month} IN ({})", gone.join(", "));
+            run::statement(
+                self.job,
+                self.session,
+                &sql,
+                &[],
+                &format!("{table}.forget"),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Makes the table of `step` whole by the step itself: from every row of the tables that it reads, or from every
