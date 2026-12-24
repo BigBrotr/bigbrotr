@@ -214,10 +214,13 @@ pub(crate) async fn prune_m(store: &Store) -> Result<PruneDoc, Error> {
     prune::before(store, month(M), History::LiveOnly, Some(M), false).await
 }
 
+/// `doctor --full`: no day job runs in these tests, so no closed day has a stored check, and a plain run does not count it.
 async fn doctor(db: &TempDb) -> (u8, DoctorDoc) {
-    let doc = doctor::run_with(db.store(), doctor::Args::waiting(Duration::ZERO))
-        .await
-        .unwrap();
+    let args = doctor::Args {
+        full: true,
+        ..doctor::Args::waiting(Duration::ZERO)
+    };
+    let doc = doctor::run_with(db.store(), args).await.unwrap();
     (OpsReport::Doctor(Box::new(doc.clone())).exit_code(), doc)
 }
 
@@ -2692,7 +2695,9 @@ async fn a_lost_sighting_after_an_import_went() {
                 assert!(check_closed(&db, day + 1).await.contains(&day));
             }
             for full in [false, true] {
-                let (code, doc) = doctor_on(&db, day + 1, full).await;
+                // Until its check is stored a plain run counts the day only while it is open.
+                let today = if stored { day + 1 } else { day };
+                let (code, doc) = doctor_on(&db, today, full).await;
                 let faults = doc.invariants.unwrap().events_without_sighting;
                 let found = (code, faults, doc.events_kept_by_prune);
                 assert_eq!(found, (3, 1, kept), "stored {stored}, --full {full}");

@@ -4,7 +4,7 @@
 use bigbrotr_jobs::stats::monthly::{self, Run, Table};
 use bigbrotr_jobs::stats::run::Session;
 
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
+use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, hex32};
 use crate::run::{Sent, limited, memory, sent};
 
 /// The first second of 2026-10 and of 2026-11.
@@ -57,7 +57,7 @@ async fn due(rig: &Rig, day: i32) -> Vec<u32> {
 /// Runs `month` once `kind_day` holds the insert day `day`, in ranges of at most `k` events.
 async fn run_k(rig: &Rig, month: u32, day: i32, k: u64) {
     rig.checkpoint("kind_day", day, "ok").await;
-    let run = monthly::run(rig.job(), &session(rig).await, volume(), month, k).await;
+    let run = rig::month(rig.job(), &session(rig).await, volume(), month, k).await;
     assert_eq!(run.unwrap(), Some(Run::Done { as_of: day }));
 }
 
@@ -323,7 +323,7 @@ async fn cut_ranges_equal_one() {
     assert_eq!(one, rig.read(DIRECT).await);
 
     let store = limited(&rig, &memory(50_000_000)).await;
-    let ran = monthly::run(
+    let ran = rig::month(
         rig.job_on(&store),
         &session(&rig).await,
         volume(),
@@ -400,17 +400,17 @@ async fn a_failed_or_held_run_changes_no_row() {
     let mine = session(&rig).await;
     let other = session(&rig).await;
     assert!(other.try_lock("rebuild:author_volume_month").await.unwrap());
-    let held = monthly::run(rig.job(), &mine, volume(), 202_611, ONE).await;
+    let held = rig::month(rig.job(), &mine, volume(), 202_611, ONE).await;
     assert_eq!(held.unwrap(), None);
     other.unlock("rebuild:author_volume_month").await.unwrap();
     let collect = rig.db.store_as("collect").await;
-    let refused = monthly::run(rig.job_on(&collect), &mine, volume(), 202_611, ONE).await;
+    let refused = rig::month(rig.job_on(&collect), &mine, volume(), 202_611, ONE).await;
     assert!(refused.unwrap_err().to_string().contains("privileges"));
 
     // It fails in the second step, with the working table full.
     rig.ch("ALTER TABLE author_volume_month ADD CONSTRAINT held CHECK kind != 7")
         .await;
-    let failed = monthly::run(rig.job(), &mine, volume(), 202_611, ONE).await;
+    let failed = rig::month(rig.job(), &mine, volume(), 202_611, ONE).await;
     assert!(failed.unwrap_err().to_string().contains("held"));
     let state = "SELECT state FROM derived_state FINAL WHERE tbl = 'author_volume_month'";
     assert_eq!(rig.read(state).await, ["failed"]);
@@ -440,7 +440,7 @@ async fn a_failed_or_held_run_changes_no_row() {
     )
     .await;
     rig.ch("DELETE FROM events WHERE kind = 7").await;
-    let kept = monthly::run(rig.job(), &mine, volume(), 202_611, ONE).await;
+    let kept = rig::month(rig.job(), &mine, volume(), 202_611, ONE).await;
     assert_eq!(kept.unwrap(), Some(Run::Kept { prune: 77 }));
     assert_eq!(rig.read(ROWS).await, second);
     run(&rig, 202_610, D).await;
