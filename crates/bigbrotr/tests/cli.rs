@@ -1769,14 +1769,14 @@ fn refused_login_names_the_url() {
             wrong(&ch),
             pg.clone(),
             "BIGBROTR_CLICKHOUSE_URL",
-            "secrets/ch_",
+            "secrets/ch_<user>",
         ),
         (
             "PostgreSQL",
             ch.clone(),
             wrong(&pg),
             "BIGBROTR_POSTGRES_URL",
-            "secrets/pg_bigbrotr",
+            "secrets/pg_<user>",
         ),
     ] {
         let out = bigbrotr(
