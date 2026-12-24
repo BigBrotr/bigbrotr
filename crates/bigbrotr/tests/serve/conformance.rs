@@ -79,6 +79,11 @@ async fn world(db: &TempDb) -> [String; 2] {
         record::answered(3, 3, now - 5 * MIN),
     ];
     record::checks(db, &rounds.concat()).await;
+    // the health and the reach of a relay are known while the census runs
+    db.postgres()
+        .batch_execute("INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{}')")
+        .await
+        .unwrap();
     record::status(db, 1, ("connected", now), None, None).await;
     let seconds = |ms: i64| u64::try_from(ms / 1000).unwrap();
     record::session(db, 7, 1, (seconds(now - 9 * DAY), seconds(now)), now - MIN).await;
