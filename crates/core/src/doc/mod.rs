@@ -438,6 +438,8 @@ pub enum MissingWord {
     NotKeptPerInsertDay,
     /// The count does not fit the budget of the request.
     OverBudget,
+    /// Every kind of the filter is one that a public installation shows only with a token.
+    RestrictedKind,
 }
 
 /// `missing`: the path of each `null` field that is missing for a known cause, with its word, in the order of the

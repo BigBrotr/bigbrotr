@@ -414,9 +414,9 @@ async fn found(db: &TempDb, rows: &[(u32, u64, u64)]) {
     for (relay, events, share) in rows {
         for sql in [
             // in two insert days, the later one first
-            format!("INSERT INTO author_relay VALUES (unhex('{key}'), {relay}, {D}, 1)"),
+            format!("INSERT INTO author_relay VALUES (unhex('{key}'), {relay}, {D}, 0, 1)"),
             format!(
-                "INSERT INTO author_relay VALUES (unhex('{key}'), {relay}, {}, {})",
+                "INSERT INTO author_relay VALUES (unhex('{key}'), {relay}, {}, 0, {})",
                 D - 7,
                 events - 1
             ),
@@ -1370,7 +1370,7 @@ async fn one_time_key() {
     }
     run(
         &db,
-        "INSERT INTO author_relay SELECT substring(e.pubkey, 1, 8), s.relay, s.ins, count() \
+        "INSERT INTO author_relay SELECT substring(e.pubkey, 1, 8), s.relay, s.ins, 0, count() \
          FROM sightings AS s INNER JOIN events AS e ON e.id = s.id GROUP BY 1, 2, 3",
     )
     .await;

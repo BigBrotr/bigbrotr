@@ -91,7 +91,7 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| {
 });
 
 /// The normal form of `text`, as [`NORMAL_SQL`].
-fn normal(text: &str) -> String {
+pub fn normal(text: &str) -> String {
     let known = PATTERNS.too_new.replace_all(text, " ");
     ComposingNormalizerBorrowed::new_nfkc()
         .normalize(&known)

@@ -54,7 +54,7 @@ summary
             a backup target needs about 730 GB, then about 44 GB a month
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 18903be3
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 10dcdd76
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        7 engine passwords and the identity key, mode 0600

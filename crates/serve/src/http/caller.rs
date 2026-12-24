@@ -12,18 +12,21 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use bigbrotr_core::doc::CallerLimits;
-use bigbrotr_query::{Budget, Installation, Query, RowCount, meta};
+use bigbrotr_core::PubKey;
+use bigbrotr_core::doc::{CallerLimits, SearchSurface};
+use bigbrotr_query::live::{Arrivals, Position};
+use bigbrotr_query::{Budget, Filter, Installation, Query, RowCount, meta};
 
 use super::client::{Client, Trust};
 use super::origins::Operator;
 use super::problem::Problem;
 use super::share::{Limits, Open, Pass, Shares, Standing};
-use crate::access::{Access, Holder};
+use crate::access::{Access, Holder, Ticket};
 use crate::rank_from::RankFrom;
+use crate::relay::{self, Relay};
 use crate::settings::Origin;
 use crate::tokens::Scope;
-use crate::web::{self, Reader};
+use crate::web::Reader;
 
 /// The state of the surfaces: who may ask, and a query core for each class of caller. It gives no core by itself; a
 /// handler gets one from its `Caller`.
@@ -42,6 +45,7 @@ pub struct App {
     /// `[serve] allowed_origins`.
     origins: Vec<Origin>,
     shares: Arc<Shares>,
+    relay: Relay,
     pub(crate) rank_from: RankFrom,
 }
 
@@ -60,6 +64,7 @@ impl App {
             trust: Trust::default(),
             origins: Vec::new(),
             shares: Arc::new(Shares::new(Limits::START)),
+            relay: Relay::default(),
         }
     }
 
@@ -71,7 +76,7 @@ impl App {
         installation: Installation,
     ) -> App {
         App {
-            anonymous: Some(Arc::new(anonymous.anonymous())),
+            anonymous: Some(Arc::new(anonymous.anonymous(&operator))),
             ..App::private(access, operator, installation)
         }
     }
@@ -113,7 +118,7 @@ impl App {
     }
 
     /// Whether a request with no token is one of an anonymous reader.
-    pub(super) fn is_public(&self) -> bool {
+    pub(crate) fn is_public(&self) -> bool {
         self.anonymous.is_some()
     }
 
@@ -124,6 +129,52 @@ impl App {
             shares: Arc::new(Shares::new(limits)),
             ..self
         }
+    }
+
+    /// The settings and the limits of the archive relay, in place of the start values with no `url`.
+    #[must_use]
+    pub fn relaying(self, settings: relay::Settings, limits: relay::Limits) -> App {
+        App {
+            relay: Relay::new(settings, limits),
+            ..self
+        }
+    }
+
+    pub(crate) fn relay(&self) -> &Relay {
+        &self.relay
+    }
+
+    /// Ends the connections of the archive relay, at the stop of serve: they are no requests that end by themselves.
+    pub async fn stop_relay(&self) {
+        self.relay.stop().await;
+    }
+
+    /// Whether a relay has nothing to serve for `filter`, whatever is stored later.
+    pub(crate) async fn serves_none(&self, filter: &Filter) -> Result<bool, Problem> {
+        Ok(self.read.serves_none(filter).await?)
+    }
+
+    /// Whether no kind of `filter` is stored in full: then nobody gets an event of it, with any key.
+    pub(crate) fn stores_none_whole(&self, filter: &Filter) -> bool {
+        self.read.stores_none_whole(filter)
+    }
+
+    pub(crate) async fn arrivals_end(&self) -> Result<Position, Problem> {
+        Ok(self.read.arrivals_end().await?)
+    }
+
+    /// `Query::arrived`, for the one walker of serve: a read of its own, under no quota of a client.
+    pub(crate) async fn arrived(&self, after: Position, bytes: u64) -> Result<Arrivals, Problem> {
+        Ok(self.read.arrived(after, bytes, Budget::OPERATOR).await?)
+    }
+
+    /// The key that signs the own events.
+    pub(crate) async fn own_key(&self) -> Result<Option<PubKey>, Problem> {
+        Ok(self.read.own_key().await?)
+    }
+
+    pub(crate) async fn has_search(&self) -> Result<bool, Problem> {
+        Ok(self.read.search_state().await? != SearchSurface::Disabled)
     }
 
     pub(crate) fn limits(&self) -> Limits {
@@ -140,43 +191,63 @@ impl App {
         self.shares.log_in(address)
     }
 
-    /// The caller of a request from `address` for the raw `path`, at `now_s`. `None`: a request without a token in `private` mode, for
-    /// one of the few files that everybody gets.
+    /// The caller of a request from `address` at `now_s`. `None`: a request without a token in `private` mode, for a path
+    /// that `is_open` to everybody.
     pub(super) fn admit(
         &self,
         headers: &HeaderMap,
-        path: &str,
+        is_open: bool,
         address: IpAddr,
         now_s: u64,
     ) -> Result<Option<Caller>, Problem> {
-        let public = self.is_public();
         let holder = self.access.holder(headers, now_s)?;
+        match self.caller_of(holder, address) {
+            None if !is_open => Err(Problem::token_required()),
+            caller => Ok(caller),
+        }
+    }
+
+    /// The caller of one read of a connection of the archive relay, which showed `ticket` at its start.
+    pub(crate) fn caller(
+        &self,
+        ticket: Option<&Ticket>,
+        address: IpAddr,
+    ) -> Result<Caller, Problem> {
+        let holder = match ticket {
+            Some(ticket) => {
+                let holder = self.access.renewed(ticket);
+                Some(holder.ok_or_else(Problem::token_required)?)
+            }
+            None => None,
+        };
+        let caller = self.caller_of(holder, address);
+        caller.ok_or_else(Problem::token_required)
+    }
+
+    /// The one rule of who asks: a token reads as `reader`, nobody as `reader_public` in `public` mode alone.
+    fn caller_of(&self, holder: Option<Holder>, address: IpAddr) -> Option<Caller> {
+        let public = self.is_public();
         let visit = Arc::new(Visit {
             shares: Arc::clone(&self.shares),
             address,
             rows: RowCount::new(budget(holder.is_some()).max_rows_to_read),
             pass: Mutex::default(),
         });
-        let caller = match (holder, &self.anonymous) {
+        let (query, reader) = match (&holder, &self.anonymous) {
             (Some(holder), _) => {
                 let ops = holder.scope == Scope::Ops;
-                Caller {
-                    holder: Some(holder),
-                    query: Arc::clone(if ops { &self.ops } else { &self.read }),
-                    reader: Reader::Token { public, ops },
-                    visit,
-                }
+                let query = if ops { &self.ops } else { &self.read };
+                (query, Reader::Token { public, ops })
             }
-            (None, Some(query)) => Caller {
-                holder: None,
-                query: Arc::clone(query),
-                reader: Reader::Visitor,
-                visit,
-            },
-            (None, None) if web::is_open(path) => return Ok(None),
-            (None, None) => return Err(Problem::token_required()),
+            (None, Some(query)) => (query, Reader::Visitor),
+            (None, None) => return None,
         };
-        Ok(Some(caller))
+        Some(Caller {
+            query: Arc::clone(query),
+            holder,
+            reader,
+            visit,
+        })
     }
 
     /// The reader of a page for a request that has no caller.
@@ -243,7 +314,7 @@ impl Caller {
     }
 
     /// Enters the queue of its class, once for a request. The slot is free again when its reads end (`leave`).
-    async fn enter(&self) -> Result<(), Problem> {
+    pub(crate) async fn enter(&self) -> Result<(), Problem> {
         if self.visit.pass().is_some() {
             return Ok(());
         }
@@ -278,13 +349,13 @@ impl Caller {
     }
 
     /// The count of the rows of this request.
-    pub(super) fn rows(&self) -> &RowCount {
+    pub(crate) fn rows(&self) -> &RowCount {
         &self.visit.rows
     }
 
     /// Ends the reads of this request. The quota of its token after them, if it has one, and its place among the
     /// requests of its address, which the answer keeps.
-    pub(super) fn leave(&self) -> (Option<Standing>, Option<Open>) {
+    pub(crate) fn leave(&self) -> (Option<Standing>, Option<Open>) {
         let open = self.visit.pass().take().and_then(Pass::end);
         let holder = self.holder.as_ref();
         (holder.and_then(|h| self.visit.shares.of_token(h)), open)

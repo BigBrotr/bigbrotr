@@ -64,19 +64,18 @@ pub(super) async fn slice(store: &Store, target: Target) -> Result<(), Error> {
     empty_copy(store, &target.name(), target.table(), "slice").await
 }
 
-/// Adds the rows of `<table>_slice` to `target`, all at once. `ALL`: a monthly table has a partition key, a working table
-/// has none.
+/// Adds the rows of `<table>_slice` to `target`, all at once.
 pub(super) async fn add_slice(store: &Store, target: Target) -> Result<(), Error> {
     let (table, name) = (target.table(), target.name());
     let add = format!("ALTER TABLE {name} ATTACH PARTITION ALL FROM {table}_slice");
     run(store, &add, table, "add_slice").await
 }
 
-/// The step of an insert day: adds the rows of `<table>_next` to the table, which has no partition key. An empty
-/// `<table>_next` changes nothing.
+/// The step of an insert day: adds the rows of `<table>_next` to the table, all at once. An empty `<table>_next` changes
+/// nothing.
 pub async fn attach(store: &Store, next: Next) -> Result<(), Error> {
     let table = next.table;
-    let attach = format!("ALTER TABLE {table} ATTACH PARTITION tuple() FROM {table}_next");
+    let attach = format!("ALTER TABLE {table} ATTACH PARTITION ALL FROM {table}_next");
     run(store, &attach, table, "attach").await
 }
 

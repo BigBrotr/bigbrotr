@@ -444,6 +444,144 @@ pub async fn delete_keys(c: &impl GenericClient, pubkeys: &[[u8; 32]]) -> Result
     .map_err(pg_error("remove the own events of keys"))
 }
 
+/// The condition that the event `o` is of the publication that runs: its key signed the announcement of the monitor,
+/// which every monitor has (docs/spec/nip66.md#announcement). The kind 0 of the probe key is so none.
+const OF_THE_MONITOR: &str = "o.publication = 'nip66' AND EXISTS (SELECT FROM own_events s \
+                              WHERE s.pubkey = o.pubkey AND s.addr = '10166:' AND s.publication = 'nip66')";
+
+/// The key that signs the events of the monitor; `None`: it has announced nothing.
+pub async fn signer(c: &impl GenericClient) -> Result<Option<[u8; 32]>, Error> {
+    let at = "read the key of the own events";
+    c.query_opt(
+        "SELECT pubkey FROM own_events WHERE publication = 'nip66' AND addr = '10166:' \
+         ORDER BY created_at DESC LIMIT 1",
+        &[],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .map(|r| Ok(get::<Id>(&r, 0, at)?.0))
+    .transpose()
+}
+
+/// Those of `pubkeys` that sign the events of the monitor.
+pub async fn monitor_signers(
+    c: &impl GenericClient,
+    pubkeys: &[[u8; 32]],
+) -> Result<Vec<[u8; 32]>, Error> {
+    let at = "read the keys of the own events";
+    let pubkeys: Vec<&[u8]> = pubkeys.iter().map(|k| &k[..]).collect();
+    c.query(
+        "SELECT pubkey FROM own_events \
+         WHERE publication = 'nip66' AND addr = '10166:' AND pubkey = ANY($1::bytea[])",
+        &[&pubkeys],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| Ok(get::<Id>(r, 0, at)?.0))
+    .collect()
+}
+
+/// Which events of the monitor a read wants; an empty list and `None` leave their field open.
+#[derive(Clone, Debug, Default)]
+pub struct Wanted {
+    pub pubkeys: Vec<[u8; 32]>,
+    pub ids: Vec<[u8; 32]>,
+    pub kinds: Vec<i32>,
+    pub addrs: Vec<String>,
+    /// `created_at`, both inclusive.
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+    /// Only what comes after this `created_at` and id.
+    pub after: Option<(i64, [u8; 32])>,
+    pub limit: i64,
+}
+
+/// One of them: its address and its exact bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stored {
+    pub addr: String,
+    pub event: Vec<u8>,
+}
+
+/// The events of the monitor that `w` names, newest first, the lower id first in one second.
+pub async fn wanted(c: &impl GenericClient, w: &Wanted) -> Result<Vec<Stored>, Error> {
+    let at = "read the own events";
+    let keys = |of: &[[u8; 32]]| -> Vec<Vec<u8>> { of.iter().map(|k| k.to_vec()).collect() };
+    let (after_at, after_id) = w.after.map(|(at, id)| (at, id.to_vec())).unzip();
+    c.query(
+        &format!(
+            "SELECT o.addr, o.event FROM own_events o WHERE {OF_THE_MONITOR} \
+               AND (cardinality($1::bytea[]) = 0 OR o.pubkey = ANY($1)) \
+               AND (cardinality($2::bytea[]) = 0 OR o.id = ANY($2)) \
+               AND (cardinality($3::int[]) = 0 OR o.kind = ANY($3)) \
+               AND (cardinality($4::text[]) = 0 OR o.addr = ANY($4)) \
+               AND ($5::bigint IS NULL OR o.created_at >= $5) AND ($6::bigint IS NULL OR o.created_at <= $6) \
+               AND ($7::bigint IS NULL OR o.created_at < $7 OR (o.created_at = $7 AND o.id > $8::bytea)) \
+             ORDER BY o.created_at DESC, o.id LIMIT $9"
+        ),
+        &[
+            &keys(&w.pubkeys),
+            &keys(&w.ids),
+            &w.kinds,
+            &w.addrs,
+            &w.since,
+            &w.until,
+            &after_at,
+            &after_id,
+            &w.limit,
+        ],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| {
+        Ok(Stored {
+            addr: get(r, 0, at)?,
+            event: get(r, 1, at)?,
+        })
+    })
+    .collect()
+}
+
+/// The version of an address that the table holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub pubkey: [u8; 32],
+    pub addr: String,
+    pub created_at: i64,
+    pub id: [u8; 32],
+}
+
+/// The versions of the monitor at `addrs` of `pubkeys`; with no `addrs`, at every address.
+pub async fn versions(
+    c: &impl GenericClient,
+    pubkeys: &[[u8; 32]],
+    addrs: Option<&[String]>,
+) -> Result<Vec<Version>, Error> {
+    let at = "read the versions of the own events";
+    let pubkeys: Vec<&[u8]> = pubkeys.iter().map(|k| &k[..]).collect();
+    c.query(
+        &format!(
+            "SELECT o.pubkey, o.addr, o.created_at, o.id FROM own_events o \
+             WHERE o.pubkey = ANY($1::bytea[]) AND ($2::text[] IS NULL OR o.addr = ANY($2)) AND {OF_THE_MONITOR}"
+        ),
+        &[&pubkeys, &addrs],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| {
+        Ok(Version {
+            pubkey: get::<Id>(r, 0, at)?.0,
+            addr: get(r, 1, at)?,
+            created_at: get(r, 2, at)?,
+            id: get::<Id>(r, 3, at)?.0,
+        })
+    })
+    .collect()
+}
+
 /// The keys that signed an own event, of every publication.
 pub async fn signers(c: &impl GenericClient) -> Result<Vec<[u8; 32]>, Error> {
     let at = "read the keys of the own events";

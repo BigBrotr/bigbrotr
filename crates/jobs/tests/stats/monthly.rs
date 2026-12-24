@@ -446,7 +446,7 @@ async fn whole_tables_at_month_end() {
         ))
         .await;
         rig.ch(&format!(
-            "INSERT INTO author_relay VALUES (toFixedString(char({n}), 8), 1, {D}, 1)"
+            "INSERT INTO author_relay VALUES (toFixedString(char({n}), 8), 1, {D}, 0, 1)"
         ))
         .await;
     };
