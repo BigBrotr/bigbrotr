@@ -303,7 +303,7 @@ pub struct Window { pub t_from: u64, pub t_to: u64 }   // created_at range [t_fr
 pub struct Received { pub relay: RelayId, pub session: SessionId, pub method: Method, pub raw: bytes::Bytes,
                       pub recv_ms: i64, pub permit: permit::Permit }
 pub mod permit {
-    pub struct Pool;     // live reserve + history credit, in bytes; no history grant while the cold total is at its quota
+    pub struct Pool;     // live reserve + history credit, in bytes; no history grant while the cold total of history is at its quota
     pub struct Permit;   // held from socket read to acknowledged epoch; Drop returns the bytes
     pub struct Credit;   // set by the governor every 10 s
 }
@@ -450,7 +450,7 @@ impl Writer {
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
     /// The epoch is borrowed, so a retry sends the same rows without a copy of them.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error>;
-    pub fn cold(&self) -> tokio::sync::watch::Receiver<ColdBytes>;          // per relay and in total (flow.md#cold-quota)
+    pub fn cold(&self) -> tokio::sync::watch::Receiver<ColdBytes>;          // of its lane, per relay and in total (flow.md#cold-quota)
 }
 pub mod dedupe {
     pub enum Seen { New, Known { sig8: Option<[u8; 8]> }, Unsure }  // New: a miss in a proven range (collect.md#proven-ranges);
