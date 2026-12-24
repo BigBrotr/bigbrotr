@@ -87,7 +87,8 @@ impl Drop for Project {
 /// which is not mounted and gets its command; a second run changes nothing and exits 2, and without `--yes` a run with
 /// no terminal writes nothing. The wrapper then prints the answer of the binary and nothing else, with its exit code:
 /// from `/` by its path, through a link in another folder, and into a pipe of a shell. Source of truth: the files on
-/// the host, the same command of the binary with no container, docs/spec/deploy.md#static-binary.
+/// the host, the same command of the binary with no container and with the address of an engine, the version line of
+/// docs/spec/cli.md, docs/spec/deploy.md#static-binary.
 #[test]
 fn wrapper_from_any_folder() {
     let name = fresh_name();
@@ -174,12 +175,19 @@ fn wrapper_from_any_folder() {
             text(out.stderr),
         )
     };
-    let binary = answer(project.run(
-        Path::new(env!("CARGO_BIN_EXE_bigbrotr")),
-        &["--version"],
-        Path::new("/"),
-    ));
-    assert_eq!((binary.0, binary.1.is_empty()), (0, false), "{binary:?}");
+    // The service has the address of an engine, so the line of its binary names the schema.
+    let binary = answer(
+        Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .arg("--version")
+            .env_clear()
+            .env("BIGBROTR_CLICKHOUSE_URL", "http://clickhouse:8123/bigbrotr")
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        binary.0 == 0 && binary.1.contains(" · schema ch "),
+        "{binary:?}"
+    );
     assert_eq!(
         answer(project.run(&wrapper, &["--version"], Path::new("/"))),
         binary
