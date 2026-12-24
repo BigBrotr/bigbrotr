@@ -1,0 +1,15 @@
+$ bigbrotr stats overlap --month 2026-11 --relay wss://relay.example.org
+Pairs of relays by month of created_at, by the published events that this
+installation saw on both.
+
+—  no rows
+
+groups     2026-11: 912 distinct content groups
+           one group: wss://a.relay.example.org, wss://b.relay.example.org
+missing    2026-11: not in the stored set (SQL recipe 13)
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.4.0 · overlap 2026-11 · as of insert day 2026-12-09 · map 14 ·
+imports 1 · config e67d23e7820c · schema 8 · denominator none ·
+bigbrotr stats overlap --month 2026-11

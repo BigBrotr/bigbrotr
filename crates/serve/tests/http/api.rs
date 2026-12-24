@@ -4,18 +4,23 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{CheckType, CountBy, GroupBy, PresenceWord, RelayState, RelaysBy};
+use bigbrotr_core::doc::{
+    By as CountedPer, CheckType, CountBy, GroupBy, Headline, Period, PresenceWord, RelayState,
+    RelaysBy,
+};
+use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{EventId, Method, PubKey};
 use bigbrotr_query::meta;
 use bigbrotr_query::stats::{
-    self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk,
+    self, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk, OverlapAsk,
+    Paging, Range, RelayAsk, ReplicationAsk, SummaryAsk,
 };
 use bigbrotr_query::{
-    By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter, Scope,
-    SessionFilter, Sort,
+    By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, KindsAsk, ReadError, RelayFilter,
+    Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::ops::{Hooks, repair};
@@ -193,6 +198,27 @@ async fn data_routes_equal_query() {
     .await;
 }
 
+// Property: the same for the kind registry. Source of truth: as above.
+#[tokio::test]
+async fn kinds_equal_query() {
+    let db = TempDb::new().await;
+    let app = app(&db).await;
+    let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;
+    let q = &query(&db, &db.reader().await).await;
+    let ask = KindsAsk {
+        kinds: vec![1, 40_404],
+        families: Vec::new(),
+    };
+    let target = "/v1/kinds?kinds=40404,1";
+    same(addr, target, q.kinds(&ask, 0), "\"kind_min\":40404").await;
+    let ask = KindsAsk {
+        kinds: Vec::new(),
+        families: vec![Family::Note],
+    };
+    let target = "/v1/kinds?family=note";
+    same(addr, target, q.kinds(&ask, 0), "\"family\":\"note\"").await;
+}
+
 // Property: the same for each statistics question. Source of truth: as above.
 #[tokio::test]
 async fn stats_routes_equal_query() {
@@ -206,11 +232,16 @@ async fn stats_routes_equal_query() {
         after: None,
     };
 
+    let kinds = |kinds: &[u16]| GroupsAsk {
+        kinds: kinds.to_vec(),
+        ..GroupsAsk::default()
+    };
     let ask = EventsAsk {
         range: month,
-        kinds: vec![1],
-        period: Some(bigbrotr_core::doc::Period::Month),
+        groups: kinds(&[1]),
+        period: Some(Period::Month),
         as_of: Some(20_796),
+        ..EventsAsk::default()
     };
     let doc = stats::events(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/events?month=2026-11&kinds=1&period=month&as_of=2026-12-09";
@@ -233,6 +264,46 @@ async fn stats_routes_equal_query() {
     let target = format!("/v1/stats/events?limit=1&cursor={next}");
     same(addr, &target, doc, "\"kind\":5").await;
 
+    let ask = EventsAsk {
+        range: month,
+        groups: GroupsAsk {
+            by: CountedPer::Family,
+            ..GroupsAsk::default()
+        },
+        sort: stats::Sort::Events,
+        period: Some(Period::Month),
+        as_of: None,
+    };
+    let doc = stats::events(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/events?month=2026-11&by=family&sort=events&period=month";
+    same(addr, target, doc, "\"family\":\"note\"").await;
+    let ask = AuthorVolumeAsk {
+        range: month,
+        groups: kinds(&[1]),
+        ..AuthorVolumeAsk::default()
+    };
+    let doc = stats::author_volume(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/author-volume?month=2026-11&kinds=1";
+    same(addr, target, doc, "\"authors\":4").await;
+    let ask = DelayAsk {
+        range: month,
+        kinds: vec![1],
+        as_of: None,
+    };
+    let doc = stats::delay(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/delay?month=2026-11&kinds=1";
+    same(addr, target, doc, "\"events_live\":7").await;
+    let ask = SummaryAsk {
+        names: vec![Headline::EventsMonth],
+        range: month,
+        as_of: Some(20_796),
+    };
+    let doc = stats::summary(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/summary?name=events_month&month=2026-11&as_of=2026-12-09";
+    same(addr, target, doc, "\"value\":10").await;
+    let doc = stats::index(q, ANSWER).await;
+    same(addr, "/v1/stats", doc, "\"value\":10").await;
+
     let ask = ReplicationAsk {
         range: month,
         ..ReplicationAsk::default()
@@ -252,7 +323,7 @@ async fn stats_routes_equal_query() {
 
     let ask = AuthorsAsk {
         range: month,
-        period: Some(bigbrotr_core::doc::Period::Month),
+        period: Some(Period::Month),
         as_of: None,
     };
     let doc = stats::authors(q, &ask, page, ANSWER).await;
@@ -460,6 +531,24 @@ async fn refused_by_name() {
         ),
         ("/v1/stats/events?period=week".to_owned(), json!(["period"])),
         ("/v1/stats/authors?kinds=1".to_owned(), json!(["kinds"])),
+        ("/v1/stats/events?by=author".to_owned(), json!(["by"])),
+        (
+            "/v1/stats/events?kinds=1&family=note".to_owned(),
+            json!(["family"]),
+        ),
+        (
+            "/v1/stats/author-volume?sort=start&family=marker".to_owned(),
+            json!(["family"]),
+        ),
+        ("/v1/stats/summary?name=marker".to_owned(), json!(["name"])),
+        ("/v1/stats?limit=1".to_owned(), json!(["limit"])),
+        (
+            "/v1/kinds?kinds=1&family=note".to_owned(),
+            json!(["family"]),
+        ),
+        ("/v1/kinds?kinds=65536".to_owned(), json!(["kinds"])),
+        ("/v1/events?with=marker".to_owned(), json!(["with"])),
+        ("/v1/events/count?with=relays".to_owned(), json!(["with"])),
         (
             "/v1/stats/deletions?period=day".to_owned(),
             json!(["period"]),

@@ -193,7 +193,7 @@ impl Reads<'_> {
     ) -> Result<Read, ReadError> {
         let before = self.q.look(Locator::ByArrival).await?;
         before.complete()?;
-        self.keep_for_marks();
+        self.keep_for_items();
         let mut out = Arrivals {
             items: Vec::new(),
             at: page,
@@ -446,16 +446,16 @@ impl Reads<'_> {
         items.sort_by_key(|(key, _)| *key);
         items.truncate(want - out.items.len());
         let of_items: Vec<&Body> = items.iter().map(|(_, b)| *b).collect();
-        let marks = self.marks(f, &of_items).await?;
-        let is_cut = marks.len() < items.len();
-        items.truncate(marks.len());
+        let beside = self.beside(f, &of_items).await?;
+        let is_cut = beside.len() < items.len();
+        items.truncate(beside.len());
         let last = items.last().map(|(key, _)| *key);
-        for ((key, body), marks) in items.into_iter().zip(marks) {
+        for ((key, body), beside) in items.into_iter().zip(beside) {
             self.held += body.bytes();
             let arrived_ms = i64::try_from(key.at).ok();
-            out.items.push(body.clone().item(marks, arrived_ms)?);
+            out.items.push(body.clone().item(beside, arrived_ms)?);
         }
-        // a full page ends at its last item, and so does one whose other marks do not fit
+        // a full page ends at its last item, and so does one whose other items do not fit
         let is_done = is_cut || out.items.len() == want;
         // one with no room for all of its bodies ends once it has an item
         let is_short = !is_all || (n < rows.len() && !out.items.is_empty());

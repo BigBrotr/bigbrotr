@@ -281,7 +281,8 @@ mod tests {
     // Property: a hostile string in any string field of any document of a reference screen leaves the text with no
     // control byte but the line feeds and the tabs of the form, no listed code point, the same count of lines and tabs
     // as the document with a plain word there, and, but in `-q`, no line on a terminal longer than 1,000 characters: the
-    // one line of the cursor of the next page is whole, because a part of a cursor is none. A string that is a word of
+    // one line of the cursor of the next page is whole, because a part of a cursor is none, and so is each word of a
+    // citation, whose longest is a relay URL. A string that is a word of
     // a closed list or a hex key is refused by the parser before any render. Source of truth: the lists of
     // docs/spec/security.md#output and ECMA-48, docs/spec/cli.md#first-screen (rule 4: a cursor is never broken), and
     // the text of the document with the plain word; `no_value_is_lost` finds a string that no document has.
@@ -309,6 +310,8 @@ mod tests {
                 "prune/",
                 "scrub/",
                 "key/",
+                "stats/stats",
+                "stats/first",
             ]
             .iter()
             .any(|n| screen.name.starts_with(n));
@@ -318,6 +321,8 @@ mod tests {
                 false if path.starts_with("/fix/") => 5,
                 // The keys of the file, and under them the message of each.
                 false if path.starts_with("/config/") => 2,
+                // The citation goes on at the start of the line.
+                false if path == "/cite" => 0,
                 false => 9,
             };
             let mut paths = Vec::new();
@@ -360,10 +365,12 @@ mod tests {
                     }
                     // `-q` is for scripts: it keeps each value whole (a relay URL is at most 2,048 characters).
                     if style.tty && !style.quiet {
-                        let cursor =
-                            |l: &&str| path.ends_with("/next") && l.starts_with("next: --cursor ");
+                        let whole = |l: &&str| {
+                            path == "/cite"
+                                || path.ends_with("/next") && l.starts_with("next: --cursor ")
+                        };
                         let long = text.lines().filter(|l| l.chars().count() > 1000);
-                        assert_eq!(long.filter(|l| !cursor(l)).count(), 0, "{name}: {text}");
+                        assert_eq!(long.filter(|l| !whole(l)).count(), 0, "{name}: {text}");
                     }
                 }
             }

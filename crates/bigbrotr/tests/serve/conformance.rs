@@ -22,27 +22,14 @@ struct Pair {
 
 /// The documents whose command or route is not in this build. One that has both is compared: `cli_equals_http` is red
 /// until its name leaves this list.
-const LATER: [&str; 21] = [
-    "author",
-    "coverage",
-    "kinds",
+const LATER: [&str; 8] = [
     "rank",
-    "stats",
     "stats.arrival_spread",
-    "stats.author_volume",
-    "stats.authors",
-    "stats.delay",
     "stats.deletion_compliance",
-    "stats.deletions",
-    "stats.events",
     "stats.no_holder_left",
-    "stats.overlap",
-    "stats.relay",
     "stats.relay_reach",
-    "stats.replication",
     "stats.selective_absence",
     "stats.spot_checks",
-    "stats.summary",
     "stats.zaps",
 ];
 
@@ -76,8 +63,9 @@ async fn tick(db: &TempDb) {
     governor::upsert(db.postgres(), &row).await.unwrap();
 }
 
-/// Three relays, one of them collected, with rounds, checks, a session and two versions of its NIP-11 document; and four
-/// events, of which one is on two relays and one on none that is collected.
+/// Three relays, one of them collected, with rounds, checks, a session and two versions of its NIP-11 document; four
+/// events, of which one is on two relays and one on none that is collected; and the statistics of the last day that
+/// ended.
 async fn world(db: &TempDb) -> [String; 2] {
     let now = record::now_ms();
     let relays = [
@@ -139,6 +127,28 @@ async fn world(db: &TempDb) -> [String; 2] {
             record::sighting(db, &e, *relay, at + 250).await;
         }
     }
+    let day = now / DAY - 1;
+    record::closed(db, u64::try_from(day).unwrap()).await;
+    for row in [
+        format!(
+            "kind_day VALUES ({day}, 1, {day}, 3, 30, 0), ({}, 7, {day}, 1, 10, 0)",
+            day - 6
+        ),
+        format!(
+            "author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), {day} FROM events \
+             GROUP BY pubkey, kind"
+        ),
+        format!(
+            "headline_log SELECT {day}, 'events_month', addMonths(toStartOfMonth(toDate({day})), -1), 40, 1, 1, 0, now64(3)"
+        ),
+        format!(
+            "coverage_span VALUES (1, 'anon', 'req', [({}, {}, [])], [], [], {day})",
+            seconds(now - 9 * DAY),
+            seconds(now)
+        ),
+    ] {
+        record::ch(db, &format!("INSERT INTO {row}")).await;
+    }
     [record::hex_of(1, 1), author]
 }
 
@@ -152,12 +162,11 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         path,
         holds: (pointer, value),
     };
-    let stats = |schema, question: &str, rest: &str| {
-        let args = format!("stats {question}");
+    let stats = |schema, question: &str| {
         of(
             schema,
-            &args,
-            format!("/v1/stats/{question}{rest}"),
+            &format!("stats {question}"),
+            format!("/v1/stats/{question}"),
             "/format",
             format!("bigbrotr.{schema}/1").into(),
         )
@@ -266,8 +275,8 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "kinds",
             "kinds",
             "/v1/kinds".to_owned(),
-            "/format",
-            "bigbrotr.kinds/1".into(),
+            "/items/0/kind_min",
+            0.into(),
         ),
         of(
             "rank",
@@ -280,8 +289,8 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "stats",
             "stats",
             "/v1/stats".to_owned(),
-            "/format",
-            "bigbrotr.stats/1".into(),
+            "/items/0/now/value",
+            40.into(),
         ),
         of(
             "stats.relay",
@@ -290,21 +299,33 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "/format",
             "bigbrotr.stats.relay/1".into(),
         ),
-        stats("stats.arrival_spread", "arrival-spread", ""),
-        stats("stats.author_volume", "author-volume", ""),
-        stats("stats.authors", "authors", ""),
-        stats("stats.delay", "delay", ""),
-        stats("stats.deletion_compliance", "deletion-compliance", ""),
-        stats("stats.deletions", "deletions", ""),
-        stats("stats.events", "events", ""),
-        stats("stats.no_holder_left", "no-holder-left", ""),
-        stats("stats.overlap", "overlap", ""),
-        stats("stats.relay_reach", "relay-reach", ""),
-        stats("stats.replication", "replication", ""),
-        stats("stats.selective_absence", "selective-absence", ""),
-        stats("stats.spot_checks", "spot-checks", ""),
-        stats("stats.summary", "summary", ""),
-        stats("stats.zaps", "zaps", ""),
+        stats("stats.arrival_spread", "arrival-spread"),
+        stats("stats.author_volume", "author-volume"),
+        stats("stats.authors", "authors"),
+        stats("stats.delay", "delay"),
+        stats("stats.deletion_compliance", "deletion-compliance"),
+        stats("stats.deletions", "deletions"),
+        of(
+            "stats.events",
+            "stats events --by all --period month",
+            "/v1/stats/events?by=all&period=month".to_owned(),
+            "/params/by",
+            "all".into(),
+        ),
+        stats("stats.no_holder_left", "no-holder-left"),
+        stats("stats.overlap", "overlap"),
+        stats("stats.relay_reach", "relay-reach"),
+        stats("stats.replication", "replication"),
+        stats("stats.selective_absence", "selective-absence"),
+        stats("stats.spot_checks", "spot-checks"),
+        of(
+            "stats.summary",
+            "stats summary --name events_month",
+            "/v1/stats/summary?name=events_month".to_owned(),
+            "/items/0/last/value",
+            40.into(),
+        ),
+        stats("stats.zaps", "zaps"),
     ]
 }
 
@@ -426,9 +447,9 @@ fn pair_list_complete() {
 }
 
 /// Property: a command with `--json` and its request with an `ops` token give one document, byte for byte but for the
-/// escapes of the terminal, and each page after the first with the same cursor, to the last. Two answers of the command that are equal have the
-/// answer of the route between them, so what a role writes meanwhile is no difference. What is not here exits 4 and is
-/// `404` alike. Source of truth: the two surfaces, each against the other, and the rows written here.
+/// escapes of the terminal, and each page after the first with the same cursor, to the last. Two answers of the command
+/// that are equal have the answer of the route between them, so what a role writes meanwhile is no difference. What is
+/// not here exits 4 and is `404` alike. Source of truth: the two surfaces, each against the other, and the rows written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_equals_http() {
     let db = record::database().await;

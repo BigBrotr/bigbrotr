@@ -9,13 +9,14 @@ mod schema;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_core::doc::{DOCUMENTS, EventItem, EventsDoc, Marks, MissingWord};
+use bigbrotr_core::doc::{DOCUMENTS, EventItem, EventsDoc, Marks, MissingWord, SeenOn};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::{Filter, Query};
+use bigbrotr_store::testkit::TempDb;
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, database, direct, done, filter,
-    ids_of, merge, next_of, now, query, query_storing, rebuild, rows, run,
+    ids_of, merge, next_of, now, query, query_storing, rebuild, rebuild_day, rows, run,
 };
 use serde_json::Value;
 
@@ -666,4 +667,232 @@ async fn marks_inside_the_budget() {
         }
     }
     assert_eq!(got, direct(&db, "1").await);
+}
+
+mod events {
+    use super::*;
+
+    /// The sightings of the event `id` by relay and method, from the view.
+    async fn of_view(db: &TempDb, id: &str) -> Vec<(String, String, i64)> {
+        let sql = format!(
+            "SELECT relay, method, toUnixTimestamp64Milli(min(first_seen)) AS ms \
+             FROM bb_sightings_of(id = '{id}') GROUP BY relay, method ORDER BY ms, relay, method"
+        );
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    }
+
+    fn of_item(item: &EventItem) -> Option<Vec<(String, String, i64)>> {
+        let seen = item.relays.as_ref().unwrap().as_ref()?;
+        let row = |s: &SeenOn| {
+            (
+                s.relay.clone(),
+                s.method.as_str().to_owned(),
+                s.first_seen_ms,
+            )
+        };
+        Some(seen.iter().map(row).collect())
+    }
+
+    // Property: with `with=relays` each item of a page, by `created_at` and by arrival, has the sightings that
+    // `bb.sightings_of` gives for its id, one per relay and method: the addresses of one relay, the accesses and the
+    // import runs are one row with the first time, and an event with no sighting has an empty list. An event that
+    // arrived on a day with provenance `off` has `null` and the page says `not_recorded`; one with a sighting of that day
+    // is recorded. Without `with` no item has the key, and the page is the same. Source of truth: the view, and the rows
+    // written here.
+    #[tokio::test]
+    async fn with_relays_equals_sightings() {
+        let db = database().await;
+        let author = format!("unhex('{A1}')");
+        bodies(
+            &db,
+            "w",
+            12,
+            ["1", &author, &format!("{T0} + number"), "[]"],
+        )
+        .await;
+        let off = i64::from(INS + 2) * 86_400_000;
+        for sql in [
+            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+             (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
+             (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test'), \
+             (3, 'wss://r1.example.com/other', 'clearnet', 1, now64(3), 'test')"
+                .to_owned(),
+            "INSERT INTO relay_canon VALUES (3, 1, 1, now64(3), 'alias-test')".to_owned(),
+            format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+            // two more arrive on a day without provenance
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, {author}, {T0} + 100 + number, SHA256(concat('off', toString(number))), \
+                 unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS} + 2 FROM numbers(2)"
+            ),
+            format!(
+                "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+                 (fromUnixTimestamp64Milli(1), 'all', '{{\"default\":\"full\"}}', 0), \
+                 (fromUnixTimestamp64Milli({off} + 5), 'off', '{{\"default\":\"full\"}}', 0)"
+            ),
+        ] {
+            run(&db, &sql).await;
+        }
+        let sighted = |relay: u8, method: &str, src: u8, ms: u32, ins: i32, cond: &str| {
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT created_at, id, {relay}, '{method}', {src}, \
+                 fromUnixTimestamp64Milli(toInt64(created_at) * 1000 + {ms}), {ins}, kind FROM events WHERE {cond}"
+            )
+        };
+        for sql in [
+            // three addresses and accesses of one relay, two methods, an import, and the twelfth event on none
+            sighted(1, "live", 0, 50, INS, &format!("created_at < {T0} + 11")),
+            sighted(3, "live", 0, 20, INS, &format!("created_at < {T0} + 4")),
+            sighted(
+                1,
+                "live_auth",
+                0,
+                10,
+                INS,
+                &format!("created_at < {T0} + 2"),
+            ),
+            sighted(1, "req", 0, 70, INS, &format!("created_at < {T0} + 6")),
+            sighted(2, "import", 4, 5, INS, &format!("created_at < {T0} + 3")),
+            sighted(2, "neg", 0, 5, INS + 1, &format!("created_at < {T0} + 3")),
+            // on the day without provenance: an import says nothing of this installation, a sighting of it does
+            sighted(
+                2,
+                "import",
+                4,
+                9,
+                INS + 2,
+                &format!("created_at = {T0} + 100"),
+            ),
+            sighted(
+                2,
+                "live",
+                0,
+                9,
+                INS + 2,
+                &format!("created_at = {T0} + 101"),
+            ),
+        ] {
+            run(&db, &sql).await;
+        }
+        done(&db, "deletion", INS, "ok").await;
+        rebuild(&db, &ALL).await;
+        rebuild_day(&db, &ALL, INS + 2).await;
+        arrive(&db, &format!("{E0} + created_at % 3"), "1").await;
+        let mut viewed = BTreeMap::new();
+        for id in direct(&db, "1").await {
+            let seen = of_view(&db, &id).await;
+            viewed.insert(id, seen);
+        }
+        let q = query(&db).await;
+        for json in [
+            r#"{"kinds": [1], "limit": 100, "with": ["relays"]}"#,
+            r#"{"sort": "arrived_ms", "limit": 100, "with": ["relays"]}"#,
+        ] {
+            let page = q.events(&filter(json), None, ANSWER).await.unwrap();
+            let doc = valid("events", &page);
+            let items = page.items.as_ref().unwrap();
+            assert_eq!(items.len(), 14, "{json}");
+            for item in items {
+                let of = viewed[&item.event.id].clone();
+                let want = (item.event.created_at != T0 + 100).then_some(of);
+                assert_eq!(of_item(item), want, "{json} {}", item.event.created_at);
+            }
+            let first = items.iter().find(|i| i.event.created_at == T0).unwrap();
+            let at = |ms: i64| i64::try_from(T0).unwrap() * 1000 + ms;
+            let row = |relay: &str, method: &str, ms: i64| {
+                (
+                    format!("wss://{relay}.example.com"),
+                    method.to_owned(),
+                    at(ms),
+                )
+            };
+            assert_eq!(
+                of_item(first).unwrap(),
+                [
+                    row("r2", "import", 5),
+                    row("r2", "neg", 5),
+                    row("r1", "live", 10),
+                    row("r1", "req", 70)
+                ]
+            );
+            let none = items.iter().find(|i| i.event.created_at == T0 + 11);
+            assert_eq!(of_item(none.unwrap()), Some(Vec::new()));
+            assert_eq!(
+                doc["missing"],
+                serde_json::json!({"items.relays": "not_recorded"})
+            );
+
+            let without = Filter {
+                with_relays: false,
+                ..filter(json)
+            };
+            let mut page = page;
+            page.missing = Default::default();
+            for item in page.items.iter_mut().flatten() {
+                item.relays = None;
+            }
+            let plain = q.events(&without, None, ANSWER).await.unwrap();
+            assert_eq!(plain, page, "{json}");
+        }
+    }
+
+    // Property: a page with the sightings stays inside its budget: where they do not fit, it ends after the first items
+    // whose sightings do, and the walk gives every event once with its own. Source of truth: the sightings written here,
+    // one relay for each event by its `created_at`, and `system.query_log`, as admin.
+    #[tokio::test]
+    async fn relays_inside_the_budget() {
+        let db = database().await;
+        let author = format!("unhex('{A1}')");
+        bodies(
+            &db,
+            "b",
+            200,
+            ["1", &author, &format!("{T0} + number"), "[]"],
+        )
+        .await;
+        for sql in [
+            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) SELECT \
+             number + 1, concat('wss://r', toString(number), '.example.com'), 'clearnet', 1, now64(3), 'test' \
+             FROM numbers(7)"
+                .to_owned(),
+            // 4,000 rows of other events in each second: about one granule for each event of the page
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT {T0} + number % 200, SHA256(toString(number)), 1, 'live', 0, now64(3), {INS}, 1 FROM numbers(800000)"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT created_at, id, created_at % 7 + 1, 'live', 0, now64(3), {INS}, kind FROM events"
+            ),
+        ] {
+            run(&db, &sql).await;
+        }
+        done(&db, "deletion", INS, "ok").await;
+        rebuild(&db, &ALL).await;
+        merge(&db, &["events", "by_time", "sightings"]).await;
+        let q = query(&db).await;
+        let max = 200_000;
+        let f = filter(r#"{"kinds": [1], "limit": 100, "with": ["relays"]}"#);
+        let (mut got, mut after, mut is_cut) = (Vec::new(), None, false);
+        loop {
+            let reads = Reads::from_now(&db).await;
+            let page = q.events(&f, after.as_ref(), budget(max)).await.unwrap();
+            let reads = reads.so_far(&db).await;
+            assert!(rows(&reads) <= max, "{reads:?}");
+            for item in page.items.iter().flatten() {
+                let relay = format!("wss://r{}.example.com", item.event.created_at % 7);
+                let seen = of_item(item).unwrap();
+                assert_eq!(seen.iter().map(|s| &s.0).collect::<Vec<_>>(), [&relay]);
+            }
+            is_cut |= page.items.as_ref().is_some_and(|i| i.len() < 100);
+            got.extend(ids_of(&page));
+            after = next_of(&page);
+            if after.is_none() {
+                break;
+            }
+        }
+        assert!(is_cut);
+        assert_eq!(got, direct(&db, "1").await);
+    }
 }

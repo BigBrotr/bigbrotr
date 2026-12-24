@@ -307,7 +307,7 @@ fn exist_where_printed() {
         .map(|(name, _)| name.to_owned())
         .filter(|name| name != "x")
         .collect();
-    assert!(unbuilt.len() > 4, "{unbuilt:?}");
+    assert!(!unbuilt.is_empty());
 
     let mut bad = Vec::new();
     let mut check = |of: &str, command: &str| {

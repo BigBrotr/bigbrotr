@@ -15,7 +15,7 @@ pub(crate) const AUTHOR: &str = "11111111111111111111111111111111111111111111111
 /// The time of the last acknowledged batch: the `as_of_ms` of an answer that reads the record.
 pub(crate) const AS_OF: u64 = 1_796_860_000_000;
 
-const DAILY: [&str; 12] = [
+const DAILY: [&str; 14] = [
     "kind_day",
     "seen_day",
     "relay_day",
@@ -28,8 +28,11 @@ const DAILY: [&str; 12] = [
     "deletion",
     "current",
     "relay_span",
+    "delay_first",
+    "headline_log",
 ];
-const MONTHLY: [&str; 4] = [
+const MONTHLY: [&str; 5] = [
+    "author_volume_month",
     "overlap",
     "replication_month",
     "seen_only_here",
@@ -182,6 +185,24 @@ async fn statistics(db: &TempDb) {
         (
             "replication_month (month, kind, count_by, k, n, as_of)",
             format!("(202611, 1, 'content_groups', 1, 7, {D})"),
+        ),
+        (
+            "author_volume_month (month, scope, kind, label, b, authors, events, in_no_other, top, as_of)",
+            // 4 authors of 10 events: one of 1 event, two of 2 and 3, one of 4
+            format!(
+                "('2026-11-01', 'kind', 1, '', 0, 4, 10, 2, [4, 3, 2, 1], {D}), \
+                 ('2026-11-01', 'kind', 1, '', 1, 1, 1, 0, [], {D}), \
+                 ('2026-11-01', 'kind', 1, '', 2, 2, 5, 0, [], {D}), \
+                 ('2026-11-01', 'kind', 1, '', 3, 1, 4, 0, [], {D})"
+            ),
+        ),
+        (
+            "delay_first (month, kind, b, late, ins, n)",
+            format!("(202611, 1, 0, 'no', {D}, 6), (202611, 1, 3, 'no', {D}, 1)"),
+        ),
+        (
+            "headline_log",
+            format!("({D}, 'events_month', '2026-11-01', 10, 2, 2, 0, now64(3))"),
         ),
         (
             "seen_only_here (relay, month, declared, n, as_of)",

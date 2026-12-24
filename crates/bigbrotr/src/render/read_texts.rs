@@ -1,0 +1,782 @@
+//! The texts of the read commands on the documents of docs/spec/api.md, and their reference screens.
+
+use bigbrotr_core::PubKey;
+use bigbrotr_core::doc::{
+    AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CoverageDoc, DeletionsDoc, EventsDoc, KindsDoc,
+    OverlapDoc, ReplicationDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc,
+    StatsSummaryDoc,
+};
+use bigbrotr_core::nip19::{Input, encode};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::examples::golden;
+use super::form::Listing;
+use super::screen::{WIDTH, width};
+use super::screens::{PIPE, Reference, TTY};
+use super::stats::Paged;
+use super::{author, coverage, kinds, query, stats};
+use crate::cli::Style;
+
+fn of_author(doc: &AuthorDoc, style: &Style) -> String {
+    // The command makes the npub from the key that it asked for. The rules of every screen spoil the key of the document.
+    let key = hex::decode(&doc.pubkey)
+        .ok()
+        .and_then(|key| key.try_into().ok());
+    let npub = key.map_or(String::new(), |key| encode(&Input::Author(PubKey(key))));
+    author::author(doc, &npub, style)
+}
+
+fn of_events(doc: &EventsDoc, style: &Style) -> String {
+    query::events(doc, 100, style, &mut Listing::default())
+}
+
+fn of_coverage(doc: &CoverageDoc, style: &Style) -> String {
+    coverage::coverage(doc, style, &mut Listing::default())
+}
+
+fn page<D: Paged>(doc: &D, style: &Style) -> String {
+    stats::answer(doc, style, &mut Listing::default())
+}
+
+/// The example document of `name` with `change` made to it.
+fn changed<D: Serialize + DeserializeOwned>(name: &str, change: impl FnOnce(&mut Value)) -> D {
+    let mut doc = serde_json::to_value(golden::<D>(name)).unwrap();
+    change(&mut doc);
+    serde_json::from_value(doc).unwrap()
+}
+
+fn events_page() -> EventsDoc {
+    let author = "52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1";
+    let item = |at: u64, kind: u16, level: &str, content: &str| {
+        json!({ "event": { "id": "7c0f3e91".repeat(8), "pubkey": author, "created_at": at, "kind": kind, "tags": [],
+                           "content": content, "sig": "00".repeat(64) },
+                "level": level,
+                "marks": { "deletion_requested": false, "expired": false, "vanish_requested": false, "replaced": false } })
+    };
+    serde_json::from_value(json!({
+        "format": "bigbrotr.events/1",
+        "items": [
+            item(1_810_285_101, 1, "full", "first light from the relay in the attic. bigbrotr on an old laptop"),
+            item(1_810_278_729, 7, "full", "+"),
+            item(1_810_234_964, 30_078, "full", "app data"),
+        ],
+        "skipped_kinds": [], "missing": {}, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
+        "plan": "by_author", "as_of_ms": 1_810_285_200_000_i64,
+    }))
+    .unwrap()
+}
+
+// Property: each text is a function of its document: the one written as JSON and read back prints the same, on a terminal
+// and in a pipe, and is not empty. Source of truth: docs/spec/cli.md#rules.
+#[test]
+fn text_renders_from_document() {
+    fn same<D: Serialize + DeserializeOwned>(name: &str, doc: &D, text: fn(&D, &Style) -> String) {
+        let saved: D = serde_json::from_str(&serde_json::to_string(doc).unwrap()).unwrap();
+        for style in [&TTY, &PIPE] {
+            assert_eq!(text(doc, style), text(&saved, style), "{name}");
+            assert!(!text(doc, style).is_empty(), "{name}");
+        }
+    }
+    same("author", &golden("author"), of_author);
+    same("coverage --by month", &golden("coverage"), of_coverage);
+    same("coverage --by relay", &by_relay(), of_coverage);
+    same("query", &events_page(), of_events);
+    same(
+        "stats events",
+        &golden::<StatsEventsDoc>("stats.events"),
+        page,
+    );
+    same(
+        "stats replication",
+        &golden::<ReplicationDoc>("stats.replication"),
+        page,
+    );
+    same(
+        "stats authors",
+        &golden::<AuthorsDoc>("stats.authors"),
+        page,
+    );
+    same(
+        "stats author-volume",
+        &golden::<AuthorVolumeDoc>("stats.author_volume"),
+        page,
+    );
+    same("stats delay", &golden::<StatsDelayDoc>("stats.delay"), page);
+    same("kinds", &golden("kinds"), kinds::kinds);
+    same(
+        "stats deletions",
+        &golden::<DeletionsDoc>("stats.deletions"),
+        page,
+    );
+    same(
+        "stats overlap",
+        &golden::<OverlapDoc>("stats.overlap"),
+        page,
+    );
+    same("stats relay", &golden("stats.relay"), stats::relay);
+    same("stats", &golden("stats"), stats::index);
+    same(
+        "stats summary",
+        &golden::<StatsSummaryDoc>("stats.summary"),
+        page,
+    );
+}
+
+fn by_relay() -> CoverageDoc {
+    changed("coverage", |doc| {
+        let window = |from: u64, to: u64, status: &str| json!({ "t_from": from, "t_to": to, "status": status });
+        doc["items"] = json!([
+            { "relay": "wss://relay.nostr.bg", "method": "req", "covered_share": 0.846_581, "refused": 0,
+              "windows": [window(1_704_067_200, 1_796_083_200, "ok"), window(1_688_169_600, 1_704_067_200, "interrupted")] },
+            { "relay": format!("wss://{}.example", "a".repeat(200)), "method": "neg", "covered_share": null, "refused": 3,
+              "windows": [] },
+        ]);
+    })
+}
+
+/// The screens of the read commands, most of them from the documents of docs/spec/api.md.
+pub(crate) fn references() -> Vec<Reference> {
+    fn of<D: Paged + Serialize + DeserializeOwned + 'static>(
+        name: &'static str,
+        typed: &str,
+        document: &str,
+    ) -> Reference {
+        Reference::new(
+            name,
+            format!("bigbrotr {typed}"),
+            &golden::<D>(document),
+            page::<D>,
+        )
+    }
+    let doc: AuthorDoc = golden("author");
+    let npub = of_author(&doc, &PIPE);
+    let npub = npub.lines().next().unwrap();
+    let npub = npub.strip_prefix("npub\t").unwrap().to_owned();
+    let author = "52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1";
+    let query = format!("bigbrotr query --authors {author} --limit 3");
+    let relays = format!("{query} --with relays");
+    let month = "bigbrotr coverage --by month --month 2026-11";
+    // the first closed day has an answer to each question, and no number of a period that ended
+    let first: StatsIndexDoc = changed("stats", |doc| {
+        let mut missing = json!({});
+        for item in doc["items"].as_array_mut().unwrap() {
+            if !item["now"].is_null() {
+                let question = item["question"].as_str().unwrap();
+                missing[format!("{question}.now")] = "not_measured".into();
+            }
+            (item["available"], item["now"], item["links"]["now"]) =
+                (true.into(), Value::Null, Value::Null);
+            item["complete_to"] = "2026-11-14".into();
+        }
+        doc["missing"] = missing;
+    });
+    let only_wraps: AuthorDoc = changed("author", |doc| {
+        for key in [
+            "profile",
+            "events",
+            "marked",
+            "kinds",
+            "months",
+            "follows",
+            "relay_list",
+            "found_on",
+        ] {
+            doc[key] = Value::Null;
+        }
+        (doc["rank"], doc["follows_change"], doc["gift_wrap_key"]) =
+            (Value::Null, Value::Null, true.into());
+    });
+    // the budget ended after one event
+    let mut short = events_page();
+    short.items.as_mut().unwrap().truncate(1);
+    short.read_to = Some(1_810_200_000);
+    let mut skipped = events_page();
+    (skipped.items, skipped.page.next, skipped.skipped_kinds) = (None, None, vec![1059, 1060]);
+    let rebuilding: ReplicationDoc = changed("stats.replication", |doc| {
+        doc["rebuilding"] =
+            json!({ "since_ms": 1_796_812_937_104_i64, "good_as_of": "2026-12-08" });
+        doc["not_recorded"] = json!(["2026-09"]);
+        let note = "computed on 2026-12-01, before the removal of its source";
+        doc["kept"] = json!([{ "month": "2026-10", "as_of": "2026-12-01", "note": note }]);
+        doc["next"] = "eyJrIjpbMjAyNjExLDFdfQ".into();
+    });
+    let not_stored: OverlapDoc = changed("stats.overlap", |doc| {
+        (doc["items"], doc["next"]) = (json!([]), Value::Null);
+        doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
+    });
+    vec![
+        Reference::new(
+            "stats/rebuilding",
+            "bigbrotr stats replication --since 2026-09 --until 2026-11",
+            &rebuilding,
+            page,
+        ),
+        Reference::new(
+            "stats/not-stored",
+            "bigbrotr stats overlap --month 2026-11 --relay wss://relay.example.org",
+            &not_stored,
+            page,
+        ),
+        Reference::new(
+            "author/author",
+            format!("bigbrotr author {npub}"),
+            &doc,
+            of_author,
+        ),
+        Reference::new("query/events", query.clone(), &events_page(), of_events),
+        Reference::new("query/relays", relays, &events_with_relays(), of_events),
+        Reference::new(
+            "author/gift-wraps",
+            format!("bigbrotr author {npub}"),
+            &only_wraps,
+            of_author,
+        ),
+        Reference::new("query/short", query, &short, of_events),
+        Reference::new(
+            "query/skipped",
+            "bigbrotr query --kinds 1059,1060",
+            &skipped,
+            of_events,
+        ),
+        Reference::new(
+            "coverage/month",
+            month,
+            &golden::<CoverageDoc>("coverage"),
+            of_coverage,
+        ),
+        Reference::new(
+            "coverage/relay",
+            "bigbrotr coverage",
+            &by_relay(),
+            of_coverage,
+        ),
+        Reference::new(
+            "kinds/kinds",
+            "bigbrotr kinds --kinds 1,1059,30023",
+            &golden::<KindsDoc>("kinds"),
+            kinds::kinds,
+        ),
+        Reference::new(
+            "stats/stats",
+            "bigbrotr stats",
+            &golden::<StatsIndexDoc>("stats"),
+            stats::index,
+        ),
+        Reference::new("stats/first", "bigbrotr stats", &first, stats::index),
+        of::<StatsEventsDoc>(
+            "stats/events",
+            "stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
+            "stats.events",
+        ),
+        of::<ReplicationDoc>(
+            "stats/replication",
+            "stats replication --month 2026-11 --kinds 1",
+            "stats.replication",
+        ),
+        of::<AuthorsDoc>(
+            "stats/authors",
+            "stats authors --period month --since 2026-10 --until 2026-11",
+            "stats.authors",
+        ),
+        of::<AuthorVolumeDoc>(
+            "stats/author-volume",
+            "stats author-volume --month 2026-11 --kinds 1",
+            "stats.author_volume",
+        ),
+        of::<StatsDelayDoc>(
+            "stats/delay",
+            "stats delay --month 2026-11 --kinds 1",
+            "stats.delay",
+        ),
+        of::<DeletionsDoc>(
+            "stats/deletions",
+            "stats deletions --month 2026-11",
+            "stats.deletions",
+        ),
+        of::<OverlapDoc>(
+            "stats/overlap",
+            "stats overlap --month 2026-11",
+            "stats.overlap",
+        ),
+        Reference::new(
+            "stats/relay",
+            "bigbrotr stats relay wss://relay.example.com --since 2026-10 --until 2026-11",
+            &golden::<StatsRelayDoc>("stats.relay"),
+            stats::relay,
+        ),
+        of::<StatsSummaryDoc>(
+            "stats/summary",
+            "stats summary --name events_total,events_month,one_relay_share",
+            "stats.summary",
+        ),
+    ]
+}
+
+/// `events_page` of `--with relays`: seen on two relays, on none that is known, and on none.
+fn events_with_relays() -> EventsDoc {
+    let mut doc = serde_json::to_value(events_page()).unwrap();
+    let seen = |relay: &str| json!({ "relay": relay, "first_seen_ms": 1_810_285_102_250_i64, "method": "live" });
+    let items = doc["items"].as_array_mut().unwrap();
+    items[0]["relays"] = json!([
+        seen("wss://relay.damus.io"),
+        seen("wss://relay.example.net")
+    ]);
+    items[1]["relays"] = Value::Null;
+    items[2]["relays"] = json!([]);
+    doc["missing"] = json!({ "items.relays": "not_recorded" });
+    serde_json::from_value(doc).unwrap()
+}
+
+// Property: a row has the cells of the group that `by` asks for: a kind with its name, a NIP, a family or none; a word
+// that the registry does not have is a dash; a pipe has the cells bare. Source of truth: the document written here by
+// hand, and docs/spec/api.md#res-stats, "The key of an item".
+#[test]
+fn a_row_has_the_cells_of_its_group() {
+    let rows = |by: &str, keys: Value| {
+        let doc: StatsEventsDoc = changed("stats.events", |doc| {
+            doc["params"]["by"] = by.into();
+            let mut item =
+                json!({ "start": "2026-11-28", "events": 1_500, "content_bytes": 2_000 });
+            let of = item.as_object_mut().unwrap();
+            of.extend(keys.as_object().unwrap().clone());
+            doc["items"] = json!([item]);
+        });
+        let text = page(&doc, &TTY);
+        let header = text.lines().find(|l| l.starts_with("DAY")).unwrap();
+        let words: Vec<String> = header.split_whitespace().map(str::to_owned).collect();
+        (words.join(" "), page(&doc, &PIPE))
+    };
+    let unknown = json!({ "kind": 65_000, "name": null, "nip": null, "family": "other" });
+    for (by, keys, header, cells) in [
+        (
+            "kind",
+            unknown,
+            "DAY KIND NAME EVENTS CONTENT",
+            "\t65000\t—",
+        ),
+        (
+            "nip",
+            json!({ "nip": "25" }),
+            "DAY NIP EVENTS CONTENT",
+            "\t25",
+        ),
+        (
+            "nip",
+            json!({ "nip": null }),
+            "DAY NIP EVENTS CONTENT",
+            "\t—",
+        ),
+        (
+            "family",
+            json!({ "family": "note" }),
+            "DAY FAMILY EVENTS CONTENT",
+            "\tnote",
+        ),
+        ("all", json!({}), "DAY EVENTS CONTENT", ""),
+    ] {
+        let want = (
+            header.to_owned(),
+            format!("2026-11-28{cells}\t1500\t2000\n"),
+        );
+        assert_eq!(rows(by, keys), want, "{by}");
+    }
+}
+
+/// The columns that a line may take: the citation keeps a longer word whole, and so does the cursor.
+fn fits(name: &str, text: &str) {
+    let text = text.split("\ncite\n").next().unwrap();
+    for line in text.lines().filter(|line| !line.starts_with("next: ")) {
+        assert!(width(line) <= WIDTH, "{name}: {line}");
+    }
+}
+
+// Property: no line of the five texts, and of the other answers, is wider than 80 columns, with a relay URL of 200
+// characters, an author with 30 write relays, counts of 13 digits, and a month of 49,995 relays and 99.99 billion events. Source of truth: docs/spec/cli.md#first-screen,
+// rule 1.
+#[test]
+fn first_screen_fits() {
+    let far = format!("wss://{}.example.org/", "a".repeat(181));
+    assert_eq!(far.len(), 200);
+    let large = 9_999_999_999_999_u64;
+    let doc: AuthorDoc = changed("author", |doc| {
+        let relay = doc["relay_list"][0].clone();
+        let relays = (0..30).map(|i| {
+            let mut relay = relay.clone();
+            relay["relay"] = if i == 0 {
+                far.clone()
+            } else {
+                format!("wss://r{i}.example.org")
+            }
+            .into();
+            relay
+        });
+        doc["relay_list"] = relays.collect();
+        doc["found_on"][1]["relay"] = far.clone().into();
+        doc["found_on"][1]["events"] = large.into();
+        doc["profile"]["content"] =
+            json!({ "name": "n ".repeat(80), "about": "words ".repeat(90), "nip05": far })
+                .to_string()
+                .into();
+        doc["events"]["total"] = large.into();
+        doc["marked"] = json!({ "deletion_requested": large, "vanish_requested": large, "expired": large, "replaced": large });
+    });
+    let text = of_author(&doc, &TTY);
+    fits("author", &text);
+    let first = text
+        .lines()
+        .position(|line| line.starts_with("writes to  "))
+        .unwrap();
+    let relays = text
+        .lines()
+        .skip(first)
+        .take_while(|line| !line.starts_with("found on"));
+    assert_eq!(
+        relays.filter(|line| line.contains("wss://r")).count(),
+        29,
+        "{text}"
+    );
+
+    let mut doc = events_page();
+    doc.items.as_mut().unwrap()[0].event.content = Some(format!("{far} ").repeat(3));
+    fits("query", &of_events(&doc, &TTY));
+    let month = |doc: &mut Value| {
+        let item = &mut doc["items"][0];
+        for field in [
+            "relays_covered",
+            "partial",
+            "refused",
+            "paused",
+            "not_asked",
+        ] {
+            item[field] = 9_999.into();
+        }
+        (item["relays_collected"], item["low_coverage"]) = (49_995.into(), true.into());
+        item["events"] = 99_990_000_000_u64.into();
+    };
+    fits(
+        "coverage --by month",
+        &of_coverage(&changed("coverage", month), &TTY),
+    );
+    fits("coverage --by relay", &of_coverage(&by_relay(), &TTY));
+    let doc: StatsEventsDoc = changed("stats.events", |doc| {
+        (doc["items"][0]["events"], doc["items"][0]["content_bytes"]) =
+            (large.into(), large.into());
+        doc["coverage"][0]["low_coverage"] = true.into();
+    });
+    fits("stats events", &page(&doc, &TTY));
+    let doc: AuthorVolumeDoc = changed("stats.author_volume", |doc| {
+        for field in ["authors", "events", "in_no_other"] {
+            doc["items"][0][field] = large.into();
+        }
+        doc["items"][0]["name"] = "a name of the registry with many words".into();
+    });
+    fits("stats author-volume", &page(&doc, &TTY));
+    let doc: StatsDelayDoc = changed("stats.delay", |doc| {
+        for field in ["events", "events_live"] {
+            doc["items"][0][field] = 99_990_000_000_u64.into();
+        }
+        let month = json!({ "from_s": 2_097_152, "to_s": 4_194_304 });
+        doc["items"][0]["p95_s"] = month;
+        doc["not_recorded"] = json!(["2026-08", "2026-09"]);
+    });
+    fits("stats delay", &page(&doc, &TTY));
+    let doc: KindsDoc = changed("kinds", |doc| {
+        doc["items"][0]["name"] = "a name of the registry with many words".into();
+        doc["items"][1]["kind_max"] = 65_535.into();
+    });
+    fits("kinds", &kinds::kinds(&doc, &TTY));
+    let doc: ReplicationDoc = changed("stats.replication", |doc| {
+        doc["coverage"][0]["low_coverage"] = true.into();
+        doc["not_recorded"] = json!(["2026-08", "2026-09"]);
+    });
+    fits("stats replication", &page(&doc, &TTY));
+    let doc: OverlapDoc = changed("stats.overlap", |doc| {
+        (doc["items"][0]["relay_a"], doc["items"][0]["shared"]) =
+            (far.clone().into(), large.into());
+        doc["groups"]["months"][0]["joined"] = json!(vec![[far.clone(), far.clone()]; 9]);
+        doc["not_stored"] = json!([{ "month": "2026-10", "recipe": 13 }]);
+    });
+    fits("stats overlap", &page(&doc, &TTY));
+    let doc: StatsRelayDoc = changed("stats.relay", |doc| doc["relay"] = far.clone().into());
+    let text = stats::relay(&doc, &TTY);
+    // the relay itself is the object of the text: it stands whole on the first line
+    fits("stats relay", text.split_once('\n').unwrap().1);
+    fits(
+        "stats authors",
+        &page(&golden::<AuthorsDoc>("stats.authors"), &TTY),
+    );
+    fits(
+        "stats deletions",
+        &page(&golden::<DeletionsDoc>("stats.deletions"), &TTY),
+    );
+    let doc: StatsIndexDoc = changed("stats", |doc| {
+        for i in 0..4 {
+            let now = &mut doc["items"][i]["now"];
+            (now["low_coverage"], now["coverage_changed"]) = (true.into(), true.into());
+            now["change"] = json!(1234.5);
+        }
+        doc["items"][0]["now"]["value"] = large.into();
+        let every = [
+            "events.now",
+            "replication",
+            "authors.now",
+            "author-volume.now",
+            "delay",
+            "deletions",
+            "overlap",
+            "relay",
+        ];
+        doc["missing"] = every
+            .map(|q| (q.to_owned(), json!("not_measured")))
+            .into_iter()
+            .collect();
+    });
+    fits("stats", &stats::index(&doc, &TTY));
+    let doc: StatsSummaryDoc = changed("stats.summary", |doc| {
+        doc["items"][2]["name"] = "events_on_relays_total".into();
+        doc["items"][2]["coverage_changed"] = true.into();
+        for end in ["first", "last"] {
+            doc["items"][2][end]["value"] = large.into();
+            doc["changes"][0][end.replace("first", "before")]["value"] = large.into();
+        }
+    });
+    fits("stats summary", &page(&doc, &TTY));
+}
+
+// Property: `stats` has a line for each question with its number now, the unit in words, and under it what it counts; a
+// number that is not there is a dash with its reason, never a zero, and a change over two coverages says so. `stats
+// summary` prints the first value where it is another one, and what changed. A pipe has the bare values, and no unit in
+// them. Source of truth: the golden documents, whose numbers are by hand; docs/spec/web.md#states.
+#[test]
+fn headlines_in_words() {
+    let index: StatsIndexDoc = changed("stats", |doc| {
+        doc["items"][0]["now"]["coverage_changed"] = true.into();
+        doc["items"][2]["now"] = Value::Null;
+        doc["missing"]["authors.now"] = "not_measured".into();
+    });
+    let text = stats::index(&index, &TTY);
+    let line = |start: &str| text.lines().find(|l| l.starts_with(start)).unwrap();
+    let cells = |start: &str| line(start).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        cells("events "),
+        "events 2026-11-01 56,204,118 events +7.7 % 2026-12-09"
+    );
+    assert_eq!(
+        cells("replication "),
+        "replication 2026-11-01 46.6 % one relay share -3.0 % 2026-12-09"
+    );
+    assert_eq!(cells("authors "), "authors — — — 2026-12-09");
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        words
+            .matches("so the change can be that of the collector")
+            .count(),
+        1,
+        "{text}"
+    );
+    for item in &index.items {
+        assert!(words.contains(&item.meaning), "{}", item.meaning);
+    }
+    assert_eq!(
+        text.lines()
+            .skip_while(|l| !l.starts_with("missing"))
+            .collect::<Vec<_>>(),
+        [
+            "missing    authors.now: not measured by this installation",
+            "           delay: not recorded"
+        ]
+    );
+    assert_eq!(
+        stats::no_answer(&index),
+        [
+            "missing\tauthors.now: not measured by this installation",
+            "missing\tdelay: not recorded"
+        ]
+    );
+    let piped = stats::index(&index, &PIPE);
+    assert_eq!(piped.lines().count(), 8, "{piped}");
+    let first = "events\t2026-11-01\t56204118\t0.07696657988331673\t2026-12-09\tevents\tsize\tPublished events by kind";
+    assert!(piped.starts_with(first), "{piped}");
+    assert!(
+        piped.contains("\nauthors\t—\t—\t—\t2026-12-09\t—\tkeys\t"),
+        "{piped}"
+    );
+
+    let summary: StatsSummaryDoc = changed("stats.summary", |doc| {
+        doc["items"][0]["first"] = doc["items"][0]["last"].clone();
+        let shares = |value: f64| json!({ "value": value, "as_of": "2026-12-09" });
+        doc["changes"].as_array_mut().unwrap().push(json!({
+            "what": "coverage_fell", "name": null, "start": "2026-11-01", "before": shares(0.9), "last": shares(0.84)
+        }));
+    });
+    let text = page(&summary, &TTY);
+    assert_eq!(text.matches("first shown as").count(), 4, "{text}");
+    for line in [
+        "\nevents_total     —            684,120,977  2026-12-09       —\n",
+        "\n  first shown as 51,004,118 on 2026-11-01\n",
+        "\nrevised    events_month from 2026-10-01: 51,640,022 on 2026-12-02, 52,187,430 on\n           2026-12-09\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fell =
+        " coverage month from 2026-11-01: 84 % of the relays covered, 90 % the month before ";
+    assert!(words.contains(fell), "{text}");
+    let piped = page(&summary, &PIPE);
+    let last = piped.lines().last().unwrap();
+    let want = "one_relay_share\t2026-11-01\t0.46578774811643026\t2026-12-09\t-0.029608858090770265\tshare\t0.47\t2026-12-01\tfalse\t1294\t1482\tfalse";
+    assert_eq!(last, want);
+}
+
+// Property: the lines of the citation, joined by a space, are the `cite` of the document, a name of many words and a
+// relay longer than a line included; in a pipe it is one line, for stderr. Source of truth: the field.
+#[test]
+fn cite_is_whole() {
+    let long = format!("wss://{}.example.org", "a".repeat(200));
+    let named = "An observatory with a name of many words that is longer than a line of the terminal (npub1x)";
+    for cite in [
+        golden::<StatsEventsDoc>("stats.events").citation.cite,
+        format!("{named} · bigbrotr 0.4.0 · bigbrotr stats relay {long} --as-of 2026-12-09"),
+        "one".to_owned(),
+    ] {
+        let doc: StatsEventsDoc = changed("stats.events", |doc| doc["cite"] = cite.clone().into());
+        let text = page(&doc, &TTY);
+        let (_, lines) = text.split_once("\ncite\n").unwrap();
+        assert_eq!(
+            lines.lines().collect::<Vec<&str>>().join(" "),
+            cite,
+            "{text}"
+        );
+        let over = lines.lines().filter(|line| width(line) > WIDTH);
+        assert!(over.clone().all(|line| line == long), "{text}");
+        assert!(!page(&doc, &PIPE).contains("cite"));
+        assert_eq!(
+            stats::notes(&doc, &PIPE).last(),
+            Some(&format!("cite\t{cite}"))
+        );
+    }
+}
+
+// Property: a pipe has the rows alone, bare and tab-separated, a page after another too; what stands under them on a
+// terminal comes once, after the last page. Source of truth: docs/spec/cli.md#output.
+#[test]
+fn rows_of_a_pipe() {
+    let doc: StatsEventsDoc = golden("stats.events");
+    let rows = [
+        (28, 502_118, 141_204_410),
+        (29, 488_904, 130_512_004),
+        (30, 471_330, 127_903_311),
+    ]
+    .map(|(day, events, bytes)| format!("2026-11-{day}\t1\tshort text note\t{events}\t{bytes}\n"))
+    .concat();
+    assert_eq!(page(&doc, &PIPE), rows);
+    let mut listing = Listing::default();
+    (listing.all, listing.more) = (true, true);
+    let first = stats::answer(&doc, &TTY, &mut listing);
+    listing.more = false;
+    let last = stats::answer(&doc, &TTY, &mut listing);
+    assert!(
+        first.contains("DAY") && !first.contains("coverage"),
+        "{first}"
+    );
+    assert!(
+        !last.contains("DAY") && last.matches("coverage ").count() == 1,
+        "{last}"
+    );
+    let relay = stats::relay(&golden("stats.relay"), &PIPE);
+    assert!(
+        relay.starts_with("events\t2026-11-30\t1302118\nkinds\t2026-11\t1\t9104331\n"),
+        "{relay}"
+    );
+    let parts: Vec<&str> = stats_parts(&relay);
+    assert_eq!(
+        parts,
+        [
+            "events",
+            "kinds",
+            "seen on no other",
+            "arrival delay",
+            "removals",
+            "overlap"
+        ]
+    );
+}
+
+fn stats_parts(text: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = text
+        .lines()
+        .map(|l| l.split('\t').next().unwrap())
+        .collect();
+    parts.dedup();
+    parts
+}
+
+// Property: what has no number has its word and never a zero: a part that is missing, a month with provenance off, an
+// answer with no row, a table that is being rebuilt. Source of truth: docs/spec/web.md#states.
+#[test]
+fn words_of_what_is_missing() {
+    let doc: DeletionsDoc = changed("stats.deletions", |doc| {
+        (doc["targets"], doc["marked"], doc["items"]) = (Value::Null, Value::Null, json!([]));
+        doc["missing"] =
+            json!({ "targets": "not_kept_per_insert_day", "marked": "not_kept_per_insert_day" });
+        doc["rebuilding"] =
+            json!({ "since_ms": 1_796_812_937_104_i64, "good_as_of": "2026-12-08" });
+    });
+    let text = page(&doc, &TTY);
+    for line in [
+        "\n—  no rows\n",
+        "\nmissing    marked, targets: not kept per insert day\n",
+        "rebuilding since 2026-12-09 10:42:17 UTC; numbers as of 2026-12-08\n",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    let doc: ReplicationDoc = changed("stats.replication", |doc| {
+        doc["not_recorded"] = json!(["2026-08", "2026-09"]);
+    });
+    let text = page(&doc, &TTY);
+    assert!(
+        text.contains("\nmissing    2026-08, 2026-09: not recorded\n"),
+        "{text}"
+    );
+    let doc: AuthorDoc = changed("author", |doc| {
+        (doc["marked"], doc["months"], doc["found_on"]) = (Value::Null, Value::Null, Value::Null);
+        doc["missing"] =
+            json!({ "marked": "over_budget", "found_on": "not_recorded", "months": "over_budget" });
+    });
+    let text = of_author(&doc, &TTY);
+    assert!(text.contains("\nevents     1,840 published\n"), "{text}");
+    let missing = "missing    found on: not recorded
+           marked, months: over the budget of the request
+";
+    assert!(text.contains(missing), "{text}");
+    let quiet = Style { quiet: true, ..TTY };
+    assert!(of_author(&doc, &quiet).starts_with("npub1"));
+}
+
+// Property: a profile is stranger text: no byte of it moves the cursor or hides a character, and a content that is no
+// object of NIP-01 is left out. Source of truth: docs/spec/security.md#output.
+#[test]
+fn profile_is_inert() {
+    let hostile = "\u{1b}[2J\u{202e}mara\n\tfake line";
+    let doc: AuthorDoc = changed("author", |doc| {
+        doc["profile"]["content"] = json!({ "name": hostile, "about": hostile })
+            .to_string()
+            .into();
+    });
+    for style in [&TTY, &PIPE] {
+        let text = of_author(&doc, style);
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text}");
+        assert!(
+            !text.lines().any(|line| line.starts_with("\tfake")),
+            "{text}"
+        );
+    }
+    let doc: AuthorDoc = changed("author", |doc| doc["profile"]["content"] = "[1, 2".into());
+    let text = of_author(&doc, &TTY);
+    assert!(
+        text.contains("\nprofile    kind 0 of 2026-11-18 · 4 versions\n"),
+        "{text}"
+    );
+}

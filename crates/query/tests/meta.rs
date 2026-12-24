@@ -186,6 +186,7 @@ async fn fields_per_installation() {
         "active_authors",
         "coverage_month",
         "current",
+        "delay_first",
         "deletion",
         "kind_day",
         "relay_day",

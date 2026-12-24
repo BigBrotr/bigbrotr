@@ -23,7 +23,13 @@ Relays:
                 discover
 Read (read-only ClickHouse user):
   event         One event with its provenance (hex, note, nevent, naddr)
+  author        An author's summary (hex, npub, nprofile)
+  kinds         The kind registry: name, NIP, family and the storage level here
   query         Run a NIP-01 filter through the query core
+  coverage      What was collected per relay and month, and what is unknown
+  stats         Every statistic with its answer now, or one question
+                events | replication | authors | author-volume | delay |
+                deletions | overlap | summary | relay
   sql           Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
   export        Write Parquet or JSONL into a folder, with a manifest

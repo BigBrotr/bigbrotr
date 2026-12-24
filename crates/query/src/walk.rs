@@ -16,13 +16,14 @@ mod arrival;
 mod count;
 mod estimate;
 mod marks;
+mod seen;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, Sought, Stored};
+use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Sought, Stored};
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::url::RelayUrl;
@@ -101,14 +102,24 @@ pub(crate) struct Body {
     content: Option<String>,
     sig: Option<String>,
     level: String,
+    /// The insert day.
+    ins: u16,
     bytes: u64,
     found: u64,
+}
+
+/// What an item of a page has beside its body.
+pub(crate) struct Beside {
+    marks: Marks,
+    /// With `with=relays` alone.
+    relays: Option<Option<Vec<SeenOn>>>,
 }
 
 impl Item for Body {
     const COLUMNS: &'static str = "lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, \
         e.created_at AS created_at, e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content, \
         if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, toString(e.level) AS level, \
+        e.ins AS ins, \
         length(toJSONString(e.content)) + length(toJSONString(e.tags)) AS bytes, count() OVER () AS found";
     const IS_CUT: bool = true;
     fn created_at(&self) -> u64 {
@@ -130,7 +141,7 @@ impl Body {
     /// (docs/spec/api.md#conventions).
     pub(crate) fn item(
         self,
-        marks: Marks,
+        beside: Beside,
         arrived_ms: Option<i64>,
     ) -> Result<EventItem, ReadError> {
         let level = match self.level.as_str() {
@@ -155,8 +166,9 @@ impl Body {
                 sig: self.sig,
             },
             level,
-            marks,
+            marks: beside.marks,
             arrived_ms,
+            relays: beside.relays,
         })
     }
 }
@@ -879,7 +891,7 @@ impl<'q> Reads<'q> {
         path: Option<Path>,
     ) -> Result<Read, ReadError> {
         let limit = usize::from(f.limit);
-        self.keep_for_marks();
+        self.keep_for_items();
         let mut rows: Vec<Body> = Vec::new();
         let mut next = None;
         if limit > 0 {
@@ -906,15 +918,15 @@ impl<'q> Reads<'q> {
         };
         let has_more = rows.len() > limit;
         rows.truncate(limit);
-        let marks = self.marks(f, &rows.iter().collect::<Vec<_>>()).await?;
-        // The marks have used their part: what is left of it is for the count below.
+        let beside = self.beside(f, &rows.iter().collect::<Vec<_>>()).await?;
+        // What the items have beside their bodies used its part: what is left of it is for the count below.
         self.kept = (0, Duration::ZERO);
-        if has_more || marks.len() < rows.len() {
-            rows.truncate(marks.len());
+        if has_more || beside.len() < rows.len() {
+            rows.truncate(beside.len());
             next = rows.last().map(Body::key).transpose()?;
         }
-        let items = rows.into_iter().zip(marks);
-        let items = items.map(|(body, marks)| body.item(marks, None));
+        let items = rows.into_iter().zip(beside);
+        let items = items.map(|(body, beside)| body.item(beside, None));
         let items: Vec<EventItem> = items.collect::<Result<_, _>>()?;
         let plan = self.first.unwrap_or(self.plan);
         Ok(Read {

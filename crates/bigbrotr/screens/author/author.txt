@@ -1,0 +1,23 @@
+$ bigbrotr author npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6
+npub       npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6
+hex        74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742
+profile    mara · mara@example.org
+           "…"
+           kind 0 of 2026-11-18 · 4 versions
+events     1,840 published, 21 of them with a deletion request · 2 expired
+           37 replaced
+           created 2023-01-01 to 2026-12-08
+kinds      1: 1,203 · 7: 590 (meta) · 3: 41 · 0: 4 · 10002: 2
+months     2026-12: 14 · 2026-11: 61
+follows    412 keys
+writes to  wss://relay.damus.io · seen 54 of 61 in 90 d (89 %)
+           wss://paid.example.net · not covered
+reads from wss://inbox.example.org
+found on   wss://relay.damus.io · 1,771 events
+           wss://relay.example.net · 1,102 events · not declared
+           41 % of the authors with events there declare it
+rank       25 of 100 · position 20,518 · run 412 of 2026-12-09
+followers  41 gained · 9 lost
+complete   to insert day 2026-12-09
+more:      bigbrotr query --authors
+           74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742

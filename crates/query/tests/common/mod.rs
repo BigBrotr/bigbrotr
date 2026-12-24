@@ -42,8 +42,12 @@ pub(crate) async fn run(db: &TempDb, sql: &str) {
 
 /// Builds the rows of `locators` for the insert day as maintain does: a mark, then the rebuild of the marked days.
 pub(crate) async fn rebuild(db: &TempDb, locators: &[Locator]) {
+    rebuild_day(db, locators, INS).await;
+}
+
+pub(crate) async fn rebuild_day(db: &TempDb, locators: &[Locator], ins: i32) {
     for l in locators {
-        marked_day::mark(db.postgres(), *l, INS, SystemTime::now())
+        marked_day::mark(db.postgres(), *l, ins, SystemTime::now())
             .await
             .unwrap();
     }

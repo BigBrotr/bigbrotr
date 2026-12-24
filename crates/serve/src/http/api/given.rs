@@ -4,11 +4,13 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    CheckType, CountBy, GroupBy, Health, Network, Period, PresenceWord, RelayScope, RelayState,
-    RelaysBy, words,
+    By, CheckType, CountBy, GroupBy, Headline, Health, Network, Period, PresenceWord, RelayScope,
+    RelayState, RelaysBy, words,
 };
+use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
+use bigbrotr_query::stats::Sort as StatsSort;
 use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Requires, Sort};
 use serde_json::{Value, json};
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
@@ -71,7 +73,18 @@ sets! {
     AsOf = [query("as_of", "As of", "The insert day whose numbers are asked, `2026-12-09`: the same day gives the same \
         numbers. Without it: the last complete day.",
         ObjectBuilder::new().schema_type(Type::String).pattern(Some(r"^\d{4}-\d{2}-\d{2}$")).into())];
-    Kinds = [query("kinds", "Kinds", "The event kinds, 0 to 65535. Without it: every kind.", list(whole(0, 65_535)))];
+    Kinds = [kinds()];
+    /// The kinds of a question that counts them alone or together.
+    OfKinds = [
+        query("by", "Per", "What one item counts together. Without it: `kind`.", one_of(words::<By>())),
+        kinds(),
+        families("The families of kinds of the registry; only with `by=kind`, and not beside `kinds`."),
+        query("sort", "Sort", "The order: `start`, the oldest period first, or `events`, the most events first, for one \
+            period alone. Without it: `start`.", one_of(words::<StatsSort>())),
+    ];
+    /// The lines of the kind registry.
+    Registry = [kinds(), families("The families of kinds; not beside `kinds`.")];
+    Headlines = [query("name", "Headlines", "The numbers. Without it: every one.", list(one_of(words::<Headline>())))];
     Grouped = [query("period", "Period", "The length of the period of one item.", one_of(words::<Period>()))];
     CountedBy = [query("count_by", "Counted by", "How a relay counts as one that has the event.",
         one_of(words::<CountBy>()))];
@@ -142,6 +155,8 @@ sets! {
             one_of(EventSort::ALL.iter().map(|s| json!(s.as_str())).collect())),
         query("arrived_since", "Arrived from", "The first arrival, on the clock of this installation; only with \
             `sort=arrived_ms`.", time()),
+        query("with", "With", "What each event has beside it: `relays`, the relays that it was seen on. A page then has \
+            at most 100 events.", list(one_of(vec![json!("relays")]))),
         query("arrived_until", "Arrived to", "The last arrival, itself included; only with `sort=arrived_ms`.", time()),
     ];
     /// The page of a list of events; a limit of 0 asks only for the state of the list.
@@ -183,6 +198,24 @@ impl PartialSchema for FilterBody {
 }
 
 impl ToSchema for FilterBody {}
+
+fn kinds() -> Parameter {
+    query(
+        "kinds",
+        "Kinds",
+        "The event kinds, 0 to 65535. Without it: every kind.",
+        list(whole(0, 65_535)),
+    )
+}
+
+fn families(meaning: &str) -> Parameter {
+    query(
+        "family",
+        "Families",
+        meaning,
+        list(one_of(words::<Family>())),
+    )
+}
 
 /// The name of the parameters of the tags, which have names of their own.
 const TAGS: &str = "tags";

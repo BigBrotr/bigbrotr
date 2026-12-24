@@ -15,14 +15,19 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
-use super::{Missing, MissingWord, sum};
+use super::{Missing, MissingWord, present, sum};
+use crate::Kind;
+use crate::kinds::Family;
 
 mod arrival_spread;
+mod author_volume;
 mod authors;
 mod delay;
 mod deletion_compliance;
 mod deletions;
 mod events;
+mod headline;
+mod index;
 mod meaning;
 mod no_holder_left;
 mod overlap;
@@ -37,18 +42,33 @@ pub use arrival_spread::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem,
     KBand, SpreadBounds, SpreadBucket,
 };
+pub use author_volume::{
+    AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, ByParams, VolumeBucket, top_shares,
+};
 pub use authors::{AuthorsDoc, AuthorsFormat, AuthorsPerPeriod};
-pub use delay::{DelayBucket, DelayFields, Late, StatsDelayDoc, StatsDelayFormat};
+pub use delay::{
+    Delay, DelayBounds, DelayBoundsFields, DelayBucket, Late, StatsDelayDoc, StatsDelayFormat,
+};
 pub use deletion_compliance::{
     DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
     DeletionComplianceItem,
 };
 pub use deletions::{Deletions, DeletionsDoc, DeletionsFormat, Marked, Targets};
-pub use events::{EventsPerPeriod, StatsEventsDoc, StatsEventsFormat};
+pub use events::{EventsParams, EventsPerPeriod, StatsEventsDoc, StatsEventsFormat};
+pub use headline::{
+    Change, Compared, Grain, Headline, Moved, Number, Shown, ShownCoverage, StatsSummaryDoc,
+    StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, Unit,
+};
+pub use index::{
+    Axis, IndexItem, IndexOfStatsLinks, IndexParam, KeptState, Now, ParamValue, QuestionLinks,
+    StatsIndexDoc, StatsIndexFormat,
+};
 pub use meaning::{
-    ArrivalSpreadMeaning, AuthorsMeaning, DelayMeaning, DeletionComplianceMeaning,
-    DeletionsMeaning, EventsMeaning, MEANINGS, NoHolderLeftMeaning, OverlapMeaning, RelayMeaning,
-    RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning, ZapsMeaning,
+    ArrivalSpreadMeaning, AuthorVolumeMeaning, AuthorsMeaning, Built, Counted, DelayMeaning,
+    DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning, GROUP_CONTAINMENT,
+    GROUP_MIN_SHARED, NoHolderLeftMeaning, OverlapMeaning, QUESTIONS, RelayMeaning,
+    RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning,
+    StatsQuestion, Theme, ZapsMeaning, built as questions_of_the_build,
 };
 pub use no_holder_left::{
     NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem,
@@ -108,6 +128,85 @@ pub enum Period {
     Day,
     Week,
     Month,
+}
+
+/// What one item of `events` and of `author-volume` counts together. An open list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum By {
+    #[default]
+    Kind,
+    Nip,
+    Family,
+    /// Every kind.
+    All,
+}
+
+/// The group of an item: the keys that `by` asks for, and no other.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KindGroup {
+    /// With `by=kind` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u16")]
+    pub kind: Option<u16>,
+    /// With `by=kind` alone: the name of the kind in the kind registry; null for a kind that no line of it names.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub name: Option<Option<String>>,
+    /// With `by=kind` and `by=nip`: the NIP that defines the kind, or the kinds; null when none does.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub nip: Option<Option<String>>,
+    /// With `by=kind` and `by=family`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Family")]
+    pub family: Option<Family>,
+}
+
+impl KindGroup {
+    /// The keys that an item has with `by`, in their order.
+    pub fn keys(by: By) -> &'static [&'static str] {
+        match by {
+            By::Kind => &["kind", "name", "nip", "family"],
+            By::Nip => &["nip"],
+            By::Family => &["family"],
+            By::All => &[],
+        }
+    }
+
+    /// The group of one kind, with what the registry says of it.
+    pub fn of_kind(kind: Kind) -> KindGroup {
+        let word = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+        KindGroup {
+            kind: Some(kind.0),
+            name: Some(word(kind.name())),
+            nip: Some(word(kind.nip())),
+            family: Some(kind.family()),
+        }
+    }
+
+    /// The kinds of one NIP; `None`: those that no NIP defines.
+    pub fn of_nip(nip: Option<String>) -> KindGroup {
+        KindGroup {
+            nip: Some(nip),
+            ..KindGroup::default()
+        }
+    }
+
+    pub fn of_family(family: Family) -> KindGroup {
+        KindGroup {
+            family: Some(family),
+            ..KindGroup::default()
+        }
+    }
 }
 
 /// `params` of a question whose one read parameter is `period`: an item has only its `start`.

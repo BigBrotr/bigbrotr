@@ -2,13 +2,15 @@
 //! (docs/spec/cli.md#author-coverage-query, #stats). A flag that a question does not take is no flag of its variant,
 //! so clap refuses it.
 
-use bigbrotr_core::doc::{CountBy as Counted, GroupBy, Question};
+use bigbrotr_core::doc::{self, CountBy as Counted, GroupBy, Headline, Question};
+use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_store::ops::page::Page;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 use clap::{Subcommand, ValueEnum};
 
+use super::Failure;
 use super::args::{Network, State, parse_month};
 use crate::date::Date;
 
@@ -39,8 +41,8 @@ pub(crate) struct CoverageArgs {
     #[arg(long, value_enum)]
     pub(crate) method: Option<Method>,
     /// Statuses of a window, comma-separated
-    #[arg(long, value_delimiter = ',', value_parser = status())]
-    pub(crate) status: Vec<Status>,
+    #[arg(long, value_parser = status())]
+    pub(crate) status: Option<Status>,
     #[command(flatten)]
     pub(crate) range: Range,
     #[command(flatten)]
@@ -57,6 +59,15 @@ pub(crate) enum By {
 pub(crate) enum Method {
     Req,
     Neg,
+}
+
+impl From<Method> for bigbrotr_core::Method {
+    fn from(method: Method) -> bigbrotr_core::Method {
+        match method {
+            Method::Req => bigbrotr_core::Method::Req,
+            Method::Neg => bigbrotr_core::Method::Neg,
+        }
+    }
 }
 
 /// The words of `core::session::Status`.
@@ -108,6 +119,9 @@ pub(crate) struct QueryArgs {
     /// With --count, the count of each UTC day, UTC month or kind too
     #[arg(long, value_enum, requires = "count")]
     pub(crate) by: Option<Groups>,
+    /// Give each event its relays too, 100 events a page at most
+    #[arg(long, value_name = "relays", conflicts_with = "count")]
+    pub(crate) with: Option<String>,
 }
 
 /// The groups of `--count`.
@@ -223,20 +237,31 @@ impl From<EventSort> for bigbrotr_query::EventSort {
     }
 }
 
+/// `stats [<question>]`: with none the list of the questions.
+#[derive(clap::Args, Debug)]
+pub(crate) struct StatsArgs {
+    #[command(subcommand)]
+    pub(crate) question: Option<StatsCmd>,
+}
+
 /// `stats <question>`.
 #[derive(Subcommand, Debug)]
 pub(crate) enum StatsCmd {
-    /// How many events, per day or month and kind
+    /// How many events, per day or month, by kind, NIP or family
     Events {
         #[command(flatten)]
         asked: Asked,
         #[command(flatten)]
         kinds: Kinds,
+        #[command(flatten)]
+        groups: KindGroups,
         /// The period of a row
         #[arg(long, value_enum)]
         period: Option<EventsPeriod>,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// On how many relays the events of a month were seen
     Replication {
@@ -250,6 +275,8 @@ pub(crate) enum StatsCmd {
         count_by: CountBy,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// Active authors per day, week and month, the gift-wrap keys apart
     Authors {
@@ -260,6 +287,21 @@ pub(crate) enum StatsCmd {
         period: Option<Period>,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+    /// How many authors signed an event of a kind, a NIP or a family in a month, and the share of the most active
+    AuthorVolume {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        kinds: Kinds,
+        #[command(flatten)]
+        groups: KindGroups,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// How long after its created_at an event first arrives
     Delay {
@@ -269,6 +311,8 @@ pub(crate) enum StatsCmd {
         kinds: Kinds,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// Deletion and vanish requests, and the stored events that they mark
     Deletions {
@@ -276,6 +320,8 @@ pub(crate) enum StatsCmd {
         asked: Asked,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// Which relays hold the same events
     Overlap {
@@ -298,6 +344,20 @@ pub(crate) enum StatsCmd {
         group_min_shared: Option<u64>,
         #[command(flatten)]
         page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+    /// The headline numbers over time: each period as shown first and last, and what changed
+    Summary {
+        #[command(flatten)]
+        asked: Asked,
+        /// Headlines, comma-separated (default: all)
+        #[arg(long, value_name = "NAME", value_delimiter = ',', value_parser = headline())]
+        name: Vec<Headline>,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
     },
     /// The statistics of one relay
     Relay {
@@ -309,6 +369,21 @@ pub(crate) enum StatsCmd {
 }
 
 impl StatsCmd {
+    /// The form of the items; the one relay has more than one list, so it takes no `--format`.
+    pub(crate) fn file(&self) -> Option<&AsFile> {
+        match self {
+            StatsCmd::Events { file, .. }
+            | StatsCmd::Replication { file, .. }
+            | StatsCmd::Authors { file, .. }
+            | StatsCmd::AuthorVolume { file, .. }
+            | StatsCmd::Delay { file, .. }
+            | StatsCmd::Deletions { file, .. }
+            | StatsCmd::Overlap { file, .. }
+            | StatsCmd::Summary { file, .. } => Some(file),
+            StatsCmd::Relay { .. } => None,
+        }
+    }
+
     /// The question in the words of the documents, and what every question takes.
     pub(crate) fn asked(&self) -> (Question, &Asked) {
         match self {
@@ -317,12 +392,41 @@ impl StatsCmd {
                 asked, count_by, ..
             } => (Question::Replication((*count_by).into()), asked),
             StatsCmd::Authors { asked, .. } => (Question::Authors, asked),
+            StatsCmd::AuthorVolume { asked, .. } => (Question::AuthorVolume, asked),
             StatsCmd::Delay { asked, .. } => (Question::Delay, asked),
             StatsCmd::Deletions { asked, .. } => (Question::Deletions, asked),
             StatsCmd::Overlap { asked, .. } => (Question::Overlap, asked),
             StatsCmd::Relay { asked, .. } => (Question::Relay, asked),
+            StatsCmd::Summary { asked, .. } => (Question::Summary, asked),
         }
     }
+}
+
+/// The form of a list as a file, in place of the text and of `--json`.
+#[derive(clap::Args, Debug, Default)]
+pub(crate) struct AsFile {
+    /// One row per item as CSV, under one header
+    #[arg(long, value_enum, value_name = "FORM")]
+    pub(crate) format: Option<FileForm>,
+}
+
+impl AsFile {
+    /// Whether the list is asked as CSV, with `--json` or not.
+    pub(crate) fn is_csv(&self, json: bool) -> Result<bool, Failure> {
+        if json && self.format.is_some() {
+            return Err(Failure::usage(
+                "--format csv and --json are two forms of one list".into(),
+                "a command prints one form".into(),
+                vec!["leave out one of the two".into()],
+            ));
+        }
+        Ok(self.format == Some(FileForm::Csv))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum FileForm {
+    Csv,
 }
 
 /// The flags of every question.
@@ -346,6 +450,76 @@ pub(crate) struct Kinds {
     pub(crate) kinds: Vec<u16>,
 }
 
+/// What a row of a question by kind counts together, and the order of the rows.
+#[derive(clap::Args, Debug)]
+pub(crate) struct KindGroups {
+    /// What a row counts together (default kind)
+    #[arg(long, value_enum)]
+    pub(crate) by: Option<GroupedBy>,
+    #[command(flatten)]
+    pub(crate) families: Families,
+    /// start: the oldest first (default); events: the most events first, within one period
+    #[arg(long, value_enum)]
+    pub(crate) sort: Option<Sort>,
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct Families {
+    /// The kinds of these families, comma-separated
+    #[arg(long, value_name = "FAMILY", value_delimiter = ',', conflicts_with = "kinds", value_parser = family())]
+    pub(crate) family: Vec<Family>,
+}
+
+fn family() -> impl TypedValueParser<Value = Family> {
+    let words = PossibleValuesParser::new(Family::ALL.map(Family::as_str));
+    words.try_map(|word| {
+        let family = Family::ALL.into_iter().find(|f| f.as_str() == word);
+        family.ok_or("not a family")
+    })
+}
+
+fn headline() -> impl TypedValueParser<Value = Headline> {
+    let words = PossibleValuesParser::new(Headline::ALL.map(Headline::as_str));
+    words.try_map(|word| {
+        let headline = Headline::ALL.into_iter().find(|h| h.as_str() == word);
+        headline.ok_or("not a headline")
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum GroupedBy {
+    Kind,
+    Nip,
+    Family,
+    All,
+}
+
+impl From<GroupedBy> for doc::By {
+    fn from(by: GroupedBy) -> doc::By {
+        match by {
+            GroupedBy::Kind => doc::By::Kind,
+            GroupedBy::Nip => doc::By::Nip,
+            GroupedBy::Family => doc::By::Family,
+            GroupedBy::All => doc::By::All,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Sort {
+    Start,
+    Events,
+}
+
+/// `kinds`: the registry, or the kinds asked for.
+#[derive(clap::Args, Debug)]
+pub(crate) struct KindsArgs {
+    #[command(flatten)]
+    pub(crate) kinds: Kinds,
+    #[command(flatten)]
+    pub(crate) families: Families,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum EventsPeriod {
     Day,
@@ -357,6 +531,25 @@ pub(crate) enum Period {
     Day,
     Week,
     Month,
+}
+
+impl From<EventsPeriod> for doc::Period {
+    fn from(period: EventsPeriod) -> doc::Period {
+        match period {
+            EventsPeriod::Day => doc::Period::Day,
+            EventsPeriod::Month => doc::Period::Month,
+        }
+    }
+}
+
+impl From<Period> for doc::Period {
+    fn from(period: Period) -> doc::Period {
+        match period {
+            Period::Day => doc::Period::Day,
+            Period::Week => doc::Period::Week,
+            Period::Month => doc::Period::Month,
+        }
+    }
 }
 
 /// What `stats replication` counts per event.

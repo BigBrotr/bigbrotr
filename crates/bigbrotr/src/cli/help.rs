@@ -38,7 +38,9 @@ const GROUPS: [(&str, &[&str]); 8] = [
     ("Relays", &["relay"]),
     (
         "Read (read-only ClickHouse user)",
-        &["event", "author", "query", "coverage", "stats", "sql"],
+        &[
+            "event", "author", "kinds", "query", "coverage", "stats", "sql",
+        ],
     ),
     ("Data in and out", &["export", "import"]),
     ("Care", &["backup", "restore", "upgrade", "prune", "scrub"]),
@@ -234,6 +236,70 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ),
         ],
     ),
+    ("author", &[("author npub1…", "")]),
+    (
+        "kinds",
+        &[
+            ("kinds", "every line of the registry"),
+            ("kinds --family note", ""),
+        ],
+    ),
+    (
+        "coverage",
+        &[
+            ("coverage", "each relay"),
+            ("coverage --by month --since 2026-01", ""),
+        ],
+    ),
+    (
+        "stats",
+        &[
+            ("stats", "every question with its answer now"),
+            ("stats events --month 2026-11", "one question"),
+        ],
+    ),
+    (
+        "stats events",
+        &[
+            ("stats events --kinds 1 --since 2026-11-01", ""),
+            (
+                "stats events --by all --period month --format csv",
+                "the whole past as a file",
+            ),
+        ],
+    ),
+    (
+        "stats replication",
+        &[("stats replication --month 2026-11 --kinds 1", "")],
+    ),
+    ("stats authors", &[("stats authors --period month", "")]),
+    (
+        "stats author-volume",
+        &[("stats author-volume --month 2026-11 --by family", "")],
+    ),
+    (
+        "stats delay",
+        &[("stats delay --month 2026-11 --kinds 1", "")],
+    ),
+    (
+        "stats deletions",
+        &[("stats deletions --since 2026-01", "")],
+    ),
+    (
+        "stats overlap",
+        &[("stats overlap --month 2026-11 --relay nos.lol", "")],
+    ),
+    (
+        "stats summary",
+        &[
+            ("stats summary --name events_month", ""),
+            (
+                "stats summary --as-of 2026-11-30",
+                "the numbers as shown on that day",
+            ),
+        ],
+    ),
+    ("stats relay", &[("stats relay nos.lol", "")]),
     (
         "sql",
         &[
