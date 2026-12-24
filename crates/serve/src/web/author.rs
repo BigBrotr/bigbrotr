@@ -30,8 +30,10 @@ use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/authors/{pubkey}";
-/// The relays of the first line; the part under it has them all.
+/// The relays of the first line; the part under it has more of them.
 const NAMED: usize = 8;
+/// The relays of the list that the page has: one kind 10002 can name 25,000.
+const DECLARED: usize = 100;
 /// The relays of "Where the events are", the most events first.
 const RELAYS: usize = 10;
 const LATEST: u16 = 10;
@@ -194,6 +196,7 @@ impl<'a> AuthorPage<'a> {
             named: list.iter().take(NAMED).map(named).collect(),
             declared: list
                 .iter()
+                .take(DECLARED)
                 .map(|item| declared(item, seen_on(&item.relay)))
                 .collect(),
             found: found.collect(),
@@ -226,7 +229,12 @@ impl<'a> AuthorPage<'a> {
     }
 
     fn unnamed(&self) -> usize {
-        self.declared.len().saturating_sub(NAMED)
+        self.listed().saturating_sub(NAMED)
+    }
+
+    /// The relays of the list.
+    fn listed(&self) -> usize {
+        self.doc.relay_list.as_ref().map_or(0, Vec::len)
     }
 
     fn day(&self, seconds: &u64) -> String {
@@ -561,6 +569,21 @@ mod tests {
         for words in all {
             assert!(text.contains(words), "{id}: {words}: {text}");
         }
+    }
+
+    // Property: a list of more relays than the page has shows the first ones, and says how many more the list has.
+    // Source of truth: the list written here.
+    #[test]
+    fn a_long_relay_list_is_cut() {
+        let mut doc = golden();
+        let one = doc.relay_list.as_ref().unwrap()[0].clone();
+        doc.relay_list = Some(vec![one; 1_100]);
+        let page = html(&doc, Some("declared"), Operator::default());
+        assert_eq!(page.matches("<tr><td").count(), 100);
+        says(&doc, "declared", &["1,000 more relays in the JSON."]);
+        let page = text(&doc, None, Operator::default());
+        assert!(page.contains("Declares 1,100 write relays"), "{page}");
+        assert!(page.contains("· and 1,092 more"), "{page}");
     }
 
     // Property (`web::author_rank_counts`): the block prints the counts, then the rank, the position and the score with

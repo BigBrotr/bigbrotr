@@ -34,6 +34,7 @@
   <tr><td class="lead">{{ r.relay }}</td><td class="r" data-k="marker">{% if r.marker == "none" %}<span class="words muted">none</span>{% else %}<span class="d">{{ r.marker }}</span>{% endif %}</td><td data-k="declared since">{% if let Some(day) = r.since %}<span class="d nowrap">{{ day }}</span>{% else %}<span class="muted">–</span>{% endif %}</td><td class="w" data-k="seen of expected"><span class="say">{% if let Some((seen, expected)) = r.counts %}<span class="with-meter"><span class="nowrap">{% if let Some(events) = r.events %}<a href="{{ events }}">{{ fmt::number(seen) }}</a>{% else %}{{ fmt::number(seen) }}{% endif %} of {{ fmt::number(expected) }}</span>{{ r.meter }}</span>{% else %}{{ self.unknown(r.reason) }}{% endif %}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
+  {%- if self.listed() > declared.len() %}<p class="cap">{{ fmt::number(self.listed() - declared.len()) }} more relays in the JSON.</p>{% endif %}
   <p class="cap">The relays of the current kind <span class="d">10002</span>. A relay with no marker is declared for reading and for writing. Each relay has its own base: the events outside its covered windows or below its retention horizon are not expected there.</p>
   {%- endif %}
   {{ source }}
@@ -119,7 +120,7 @@
   <div class="head"><h2 id="h-profile">Profile</h2>{% if let Some(profile) = doc.profile %}<span class="aside">kind <span class="d">0</span>&nbsp;· event <a href="/events/{{ profile.id }}">{{ fmt::short_id(profile.id) }}</a></span>{% endif %}</div>
   {%- if let Some(profile) = doc.profile %}
   {%- if let Some(about) = about %}
-  <p class="p-about" lang="">{{ about }}</p>
+  <p class="p-about" lang="" dir="auto">{{ about }}</p>
   {%- else %}
   <p class="say">{% if profile.content.is_some() %}The profile has no text about its author.{% else %}{{ self.unknown("content not kept") }}{% endif %}</p>
   {%- endif %}

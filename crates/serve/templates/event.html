@@ -51,7 +51,7 @@
   <p class="say">The content is empty.</p>
   {%- when Content::Text { parts, is_cut } %}
   {%- if kind.is_encrypted() %}<p class="say"><b>Encrypted kind.</b> This is the ciphertext as stored. BigBrotr never decrypts.</p>{% endif %}
-  <div class="content" lang="">{% for (text, is_link) in parts %}{% if *is_link %}<span class="ln">{{ text }}</span>{% else %}{{ text }}{% endif %}{% endfor %}{% if *is_cut %}…{% endif %}</div>
+  <div class="content" lang="" dir="auto">{% for (text, is_link) in parts %}{% if *is_link %}<span class="ln">{{ text }}</span>{% else %}{{ text }}{% endif %}{% endfor %}{% if *is_cut %}…{% endif %}</div>
   {%- if *is_cut %}<p class="more"><a href="{{ path }}?content=all#content">Show all of the content</a></p>{% endif %}
   {%- endmatch %}
   <p class="content-meta"><code>created_at</code> <span class="d">{{ doc.event.created_at }}</span>&nbsp;· {{ self.created() }}
@@ -59,7 +59,7 @@
   {%- if doc.event.tags.is_none() %}&nbsp;· tags not kept{% else if tag_names.is_empty() %}&nbsp;· no tags{% else %}&nbsp;· tags: {% for (name, count) in tag_names %}{% if loop.index0 < 20 %}{% if !loop.first %}, {% endif %}<code>{{ name }}</code>{% if *count > 1 %} ×{{ fmt::number(count) }}{% endif %}{% endif %}{% endfor %}{% if tag_names.len() > 20 %}, …{% endif %}{% endif %}</p>
   {%- if !tags.is_empty() %}
   <table class="tbl dense tags" lang=""><thead><tr><th class="idx">#</th><th class="tn">Name</th><th>Values</th></tr></thead><tbody>
-  {%- for tag in tags %}<tr><td class="idx">{{ tag.at }}</td><td>{{ tag.name }}</td><td class="wrap vals">{% for value in tag.values %}<span>{{ value }}</span>{% endfor %}</td></tr>{% endfor -%}
+  {%- for tag in tags %}<tr><td class="idx">{{ tag.at }}</td><td>{{ tag.name }}</td><td class="wrap vals">{% for value in tag.values %}<span>{{ value }}</span>{% endfor %}{% if tag.more > 0 %}<span class="muted">and {{ fmt::number(tag.more) }} more</span>{% endif %}</td></tr>{% endfor -%}
   </tbody></table>
   {%- if self.tags_left() > 0 %}<p class="cap">{{ fmt::number(self.tags_left()) }} more tags in the JSON.</p>{% endif %}
   {%- endif %}
@@ -109,12 +109,13 @@
 </section>
 {%- if !gone.is_empty() %}
 <section class="block" id="gone" aria-labelledby="h-gone">
-  <div class="head"><h3 id="h-gone">Not returned when asked again: {{ fmt::number(gone.len()) }} {% if gone.len() == 1 %}relay{% else %}relays{% endif %}</h3><span class="aside">an audit after a sighting</span></div>
+  <div class="head"><h3 id="h-gone">Not returned when asked again: {{ fmt::number(gone_count) }} {% if self.gone_count == 1 %}relay{% else %}relays{% endif %}</h3><span class="aside">an audit after a sighting</span></div>
   <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Served first <span class="unit">(UTC)</span></th><th>Not returned <span class="unit">(UTC)</span></th><th class="num">Audit session</th><th>Change</th><th>Cause</th></tr></thead><tbody>
   {%- for row in self.gone_shown() -%}
   <tr><td class="lead">{{ row.relay }}</td><td data-k="served first (UTC)"><span class="d">{{ row.served }}</span></td><td data-k="not returned (UTC)"><span class="d">{{ row.at }}</span></td><td class="num" data-k="audit session"><span class="d">{{ row.session }}</span></td><td data-k="change"><span class="d">gone</span></td><td class="w" data-k="cause"><span class="say">{{ row.cause }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
+  {%- if self.is_gone_cut() %}<p class="more">The first {{ fmt::number(self.gone_shown().len()) }}: <a href="{{ path }}?presence=absent">all the absent relays</a></p>{% endif %}
   <p class="say">An audit asked again over the time of the event, and the event was not in the answer. The relay counts as <code>absent</code> from that moment. Whether it serves the event to another reader is not known, and a <code>back</code> row can follow.</p>
   {{ of_relays }}
 </section>

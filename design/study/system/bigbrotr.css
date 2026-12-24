@@ -1083,6 +1083,7 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .inline > li { position: relative; margin-right: 1.2em; white-space: normal; }
 .inline > li:last-child { margin-right: 0; }
 .d, .inline .state { white-space: nowrap; }
+.d[lang] { white-space: normal; overflow-wrap: anywhere; }   /* a name that a stranger wrote is as long as they like */
 .state.w { white-space: normal; }   /* a phrase after a lens may wrap; the lens holds to its first word */
 .nowrap > .state.w, .nowrap > a > .state.w { white-space: nowrap; }   /* a part that must stay whole stays whole */   /* a value, a date or a number with its unit never breaks */
 .inline > li + li::before { content: "\00B7"; position: absolute; left: -0.72em; color: var(--muted); }
