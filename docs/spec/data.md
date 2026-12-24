@@ -347,7 +347,7 @@ Release: v0.1. The columns, types, key, `method` values and `src` meaning, and t
 <a id="sessions"></a>
 ## sessions: the proof of coverage
 
-"We do not have it" and "we did not ask" are two answers. `sessions` is the only proof of coverage: what was asked of which relay, with which filter, over which window, and how it ended. One row is written at open with `ended = 0` (1970-01-01); the final row has the close time in `ended`, so it replaces the open row in the merge. A history session that asked its relay nothing has no row ([collect.md#asked](collect.md#asked)). <a id="sessions-key"></a>The key starts with the month of `started`, and `ended` has an index: so the sessions since a day, and the open ones, are found without the months before, in the biggest part too. Every count asks for those ([api.md#counts](api.md#counts)): with 2.4 million sessions of a year its read of the coverage takes 116 ms of CPU, and 594 with the key `(relay, method, id)`; a read of all sessions of one relay takes a granule of each month, 22 in place of 11 (measured). A last row replaces its open row only in one month, so **every writer gives both rows of a session the same `started`**, also when the session ends in a later month: collect takes it once, when the session opens, and the start after a crash or a stop that gave up copies it from the open row. Test: `chain_1::a_session_over_the_end_of_a_month`.
+"We do not have it" and "we did not ask" are two answers. `sessions` is the only proof of coverage: what was asked of which relay, with which filter, over which window, and how it ended. One row is written at open with `ended = 0` (1970-01-01); the final row has the close time in `ended`, so it replaces the open row in the merge. A history session that asked its relay nothing has no row ([collect.md#asked](collect.md#asked)).
 
 ```sql
 CREATE TABLE bigbrotr.sessions (
@@ -382,6 +382,8 @@ CREATE TABLE bigbrotr.sessions (
 ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
+
+<a id="sessions-key"></a>The key starts with the month of `started`, and `ended` has an index: so the sessions since a day, and the open ones, are found without the months before, in the biggest part too. Every count asks for those ([api.md#counts](api.md#counts)): with 2.4 million sessions of a year its read of the coverage takes 116 ms of CPU, and 594 with the key `(relay, method, id)`; a read of all sessions of one relay takes a granule of each month, 22 in place of 11 (measured). A last row replaces its open row only in one month, so **every writer gives both rows of a session the same `started`**, also when the session ends in a later month: collect takes it once, when the session opens, and the start after a crash or a stop that gave up copies it from the open row. Test: `chain_1::a_session_over_the_end_of_a_month`.
 
 | `status` | What happened | Does it cover the window? |
 |---|---|---|
