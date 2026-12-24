@@ -1965,7 +1965,7 @@ SELECT target, receipts, msat, p50_msat FROM bb.zap_month WHERE month = '2026-11
 | Column | Type | Comment |
 |---|---|---|
 | month | Date | Month of created_at of the receipts, UTC, as its first day. |
-| target_type | Enum8('p' = 1, 'e' = 2, 'P' = 3) | What target is: p the receiver, e the zapped event, P the stated sender. A receipt has a row under each that it names: never add two types. |
+| target_type | Enum8('p' = 1, 'e' = 2, 'P' = 3) | What target is: p the receiver, e the zapped event, P the stated sender, which an anonymous zap does not have. A receipt has a row under each that it names: never add two types. |
 | target | String | The key or the event id, lower-case hex. |
 | receipts | UInt64 | Receipts that count: a valid amount, a request that matches, an invoice not seen before, and none of the classes below. |
 | msat | UInt64 | The sum of the amounts that they state, millisatoshi. |

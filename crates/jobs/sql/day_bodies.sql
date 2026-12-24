@@ -23,7 +23,8 @@ WITH
                     key_of(first_of(list, 'p')), key_of(first_of(list, 'e')), key_of(first_of(list, 'P'))),
            if({receipts:Bool} AND kind = 9735 AND level != 'meta', [tags], [])) AS receipt_1,
   -- the invoice in lower case, mixed case is none; head: up to its last 1, which ends the readable part; the request,
-  -- which has to be an object, because the engine reads an array by position
+  -- which has to be an object, because the engine reads an array by position. An anonymous request has a key of that zap
+  -- alone, which is no sender
   arrayMap((bolt11, description, p, e, sender) -> (
       if(bolt11 = lower(bolt11) OR bolt11 = upper(bolt11), lower(bolt11), ''),
       length(bolt11) - position(reverse(bolt11), '1') + 1,
@@ -33,7 +34,8 @@ WITH
   arrayMap((invoice, head, request, p, e, sender) -> (
       invoice, head, extractGroups(substring(invoice, 1, head), '^lnbc([1-9][0-9]{0,19})([munp]?)1$'),
       request.1 = '9734', first_of(request.3, 'p'), arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'amount', request.3)),
-      p, e, if(sender = '' AND request.1 = '9734', key_of(request.2), sender)), receipt_2) AS receipt_3,
+      p, e, multiIf(request.1 != '9734', sender, arrayExists(t -> t[1] = 'anon', request.3), '', sender = '', key_of(request.2),
+                    sender)), receipt_2) AS receipt_3,
   -- the amount in tenths of a millisatoshi, the unit p
   arrayMap((invoice, head, amount, is_request, request_p, request_amounts, p, e, sender) -> (
       invoice, head,

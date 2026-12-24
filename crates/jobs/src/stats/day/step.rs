@@ -138,7 +138,7 @@ impl Step {
         match self.table {
             "deletion" => &[5, 62],
             "cited_day" => &[1, 6, 7, 16, 1111, 9735],
-            "zap_invoice" | "zap_month" | "zap_signer_month" => &[9735],
+            _ if ZAPS.contains(&self.table) => &[9735],
             _ => &[],
         }
     }
@@ -223,6 +223,10 @@ impl Step {
         Some((month, counts))
     }
 }
+
+/// The tables of the zap receipts. The counts are right only beside the invoices of the same record, so a rebuild makes
+/// the three together (docs/spec/statistics.md#zap-month).
+pub(in crate::stats) const ZAPS: [&str; 3] = ["zap_invoice", "zap_month", "zap_signer_month"];
 
 /// The rows that one fill of a step writes, and where.
 #[derive(Clone, Copy, Debug)]

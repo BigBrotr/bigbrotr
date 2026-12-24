@@ -14,7 +14,7 @@ use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::pg::rows::job;
 
 use crate::Error;
-use crate::stats::day::step::{self, Place, Rows, STEPS, Step, census_days};
+use crate::stats::day::step::{self, Place, Rows, STEPS, Step, ZAPS, census_days};
 use crate::stats::day::{Failure, LOCK, last_closed, pass};
 use crate::stats::monthly::{self, whole};
 use crate::stats::run::place::{self, Next};
@@ -199,6 +199,7 @@ impl Table {
     fn step(self) -> Vec<&'static str> {
         match self {
             Table::Month(table) => table.step(),
+            Table::Day(step) if ZAPS.contains(&step.table) => ZAPS.to_vec(),
             _ => vec![self.name()],
         }
     }
@@ -265,6 +266,10 @@ pub async fn leaving(job: Job<'_>, name: &str) -> Result<Leaving, Error> {
     };
     if !leaving.months.is_empty() {
         leaving.tables = losing_with(table)?;
+        if ZAPS.contains(&name) {
+            // Without the invoices of these months a later receipt of one of them counts.
+            leaving.depends_on = Some("the first receipt of its invoice");
+        }
         for read in table.after().iter().filter(|_| !table.keeps()) {
             let (held, _) = counted(job, find(read)?, &gone).await?;
             if leaving.months.iter().all(|month| held.contains(month)) {

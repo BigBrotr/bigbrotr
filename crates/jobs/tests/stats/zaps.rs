@@ -3,8 +3,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use bigbrotr_core::PubKey;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed, Report};
+use bigbrotr_store::ops::prune::{self, Action};
 use serde_json::json;
 
 use crate::rebuild::prune_before;
@@ -37,6 +39,8 @@ struct Receipt {
     request_p: String,
     request_by: String,
     request_amount: Option<String>,
+    /// The tag `anon` in the request.
+    anonymous: bool,
 }
 
 impl Receipt {
@@ -51,6 +55,7 @@ impl Receipt {
             request_p: hex32(0xb0, 1),
             request_by: hex32(0xa0, 1),
             request_amount: Some(msat.to_string()),
+            anonymous: false,
         }
     }
 
@@ -70,6 +75,9 @@ impl Receipt {
         ];
         if let Some(amount) = &self.request_amount {
             tags.push(json!(["amount", amount]));
+        }
+        if self.anonymous {
+            tags.push(json!(["anon", ""]));
         }
         json!({"kind": 9734, "pubkey": self.request_by, "content": "\"thanks\" \u{26a1}", "tags": tags}).to_string()
     }
@@ -296,6 +304,10 @@ fn receipts() -> Vec<Written> {
             9 => r.e = None,
             10 => r.request_amount = None,
             11 => r.bolt11 = Some(bolt11.to_uppercase()),
+            13 | 14 => {
+                r.anonymous = true;
+                r.sender = r.sender.filter(|_| shape == 13);
+            }
             _ => {}
         }
         let at = [T - 60 * DAY, NOVEMBER, DECEMBER][usize::try_from(numbers.below(3)).unwrap()]
@@ -304,6 +316,9 @@ fn receipts() -> Vec<Written> {
         let mut ev = r.at(at, &numbers.id(), ins);
         let sender = r.sender.clone().unwrap_or(r.request_by.clone());
         let mut targets = vec![("p", p), ("P", sender)];
+        if r.anonymous {
+            targets.truncate(1);
+        }
         targets.extend(r.e.clone().map(|e| ("e", e)));
         if shape == 12 {
             ev = ev.level("meta");
@@ -328,10 +343,10 @@ fn receipts() -> Vec<Written> {
 
 // Property: a month has, for each receiver, zapped event and stated sender, the receipts that count with their amounts,
 // and each other class apart: a request with another receiver or another amount, a testnet invoice, an invoice that
-// counted before, 2,000,000 sats, a self-zap with and with no `P`, a receipt that the receiver signed; and for each signer
-// every receipt once, one at `meta` as unknown. One invoice counts once over the three months and the three insert days,
-// whichever receipt comes first. Day by day, three days in one pass, a rebuild in one slice and in small ones, and a
-// second run of a day give the same rows. The rebuild copies no other body than those of the receipts. Source of truth:
+// counted before, 2,000,000 sats, a self-zap with and with no `P`, a receipt that the receiver signed; an anonymous zap has
+// no stated sender; and for each signer every receipt once, one at `meta` as unknown. One invoice counts once over the three months and the three insert days,
+// whichever receipt comes first. Day by day, three days in one pass, a rebuild in small slices, and a second run of a day
+// give the same rows. The rebuild copies no other body than those of the receipts. Source of truth:
 // the receipts written here, counted one by one.
 #[tokio::test]
 async fn zap_month_equals_direct() {
@@ -381,28 +396,17 @@ async fn zap_month_equals_direct() {
     same(&rig.read(MONTHS).await, &months, "the last day again");
     same(&rig.read(SIGNERS).await, &signers, "the last day again");
 
-    // Each month in one slice, then in about three.
-    for k in [ONE, 150] {
-        run(&rig, &TABLES, Removed::Keep, D + 2, k).await;
-        same(&rig.read(MONTHS).await, &months, &format!("a rebuild, {k}"));
-        same(
-            &rig.read(SIGNERS).await,
-            &signers,
-            &format!("a rebuild, {k}"),
-        );
-    }
-    assert_eq!(
-        rig.read("SELECT DISTINCT kind FROM day_bodies").await,
-        ["9735"]
-    );
-    // Each one alone: the invoices are there.
-    run(&rig, &["zap_month"], Removed::Keep, D + 2, ONE).await;
-    run(&rig, &["zap_signer_month"], Removed::Keep, D + 2, ONE).await;
-    same(&rig.read(MONTHS).await, &months, "alone");
-    same(&rig.read(SIGNERS).await, &signers, "alone");
+    // Each month in about three slices.
+    run(&rig, &TABLES, Removed::Keep, D + 2, 150).await;
+    same(&rig.read(MONTHS).await, &months, "a rebuild");
+    same(&rig.read(SIGNERS).await, &signers, "a rebuild");
+    let kinds = "SELECT DISTINCT kind FROM day_bodies";
+    assert_eq!(rig.read(kinds).await, ["9735"]);
 
-    let rig = new_rig().await;
-    rig.write(&events).await;
+    for table in TABLES {
+        rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+        rig.checkpoint(table, D - 1, "ok").await;
+    }
     rig.run(D + 2).await;
     same(&rig.read(MONTHS).await, &months, "three days in one pass");
     same(&rig.read(SIGNERS).await, &signers, "three days in one pass");
@@ -773,19 +777,21 @@ async fn text_of_a_stranger() {
 }
 
 // Property: an invoice that counted in a month that a prune removed is not counted again: a later receipt of it stays a
-// repeat, also after a rebuild, and the rows of the removed month stay. A receipt of that month that comes again counts in
-// nothing. `rebuild --drop-removed` takes the rows of the month, and no row of another month changes. Source of truth:
+// repeat, also after a rebuild, and the rows of the removed month stay. A receipt of that month that comes later, again or
+// for the first time, counts in nothing and takes no invoice. `rebuild --drop-removed` of any one of the three tables takes
+// the month out of all of them: its plan says so, and then the next receipt of the invoice counts, once. Source of truth:
 // the receipts written here, and the rows before the prune.
 #[tokio::test]
 async fn an_invoice_of_a_removed_month() {
     let rig = new_rig().await;
     let numbers = &mut Numbers(2_120);
     let receipt = Receipt::new(&format!("lnbc10n1{}", data(numbers)), 1_000);
+    let other = Receipt::new(&format!("lnbc10n1{}", data(numbers)), 1_000);
     let first = receipt.at(NOVEMBER, &numbers.id(), D);
     rig.write(&[first.clone(), receipt.at(DECEMBER, &numbers.id(), D + 1)])
         .await;
     rig.run(D + 1).await;
-    let rows = "SELECT month, ins, receipts, repeated FROM zap_month FINAL WHERE target_type = 'p' ORDER BY month";
+    let rows = "SELECT month, ins, receipts, repeated FROM zap_month FINAL WHERE target_type = 'p' ORDER BY month, ins";
     let [november, december] = [format!("202611 {D} 1 0"), format!("202612 {} 0 1", D + 1)];
     assert_eq!(rig.read(rows).await, [november.clone(), december.clone()]);
 
@@ -796,18 +802,70 @@ async fn an_invoice_of_a_removed_month() {
             ..first
         },
         receipt.at(DECEMBER + 9, &numbers.id(), D + 2),
+        other.at(NOVEMBER + 9, &numbers.id(), D + 2),
+        other.at(DECEMBER + 9, &numbers.id(), D + 2),
     ])
     .await;
     rig.run(D + 2).await;
-    let again = format!("202612 {} 0 1", D + 2);
+    let again = format!("202612 {} 1 1", D + 2);
     let want = [november, december, again];
     assert_eq!(rig.read(rows).await, want, "the day job");
     for nth in ["first", "second"] {
         run(&rig, &TABLES, Removed::Keep, D + 2, ONE).await;
         assert_eq!(rig.read(rows).await, want, "the {nth} rebuild");
     }
-    run(&rig, &["zap_month"], Removed::Drop(&[202_611]), D + 2, ONE).await;
-    assert_eq!(rig.read(rows).await, want[1..]);
+    let plan = rebuild::leaving(rig.job(), "zap_invoice").await.unwrap();
+    assert_eq!((plan.months, plan.rows), (vec![202_611], 1));
+    assert_eq!(plan.tables, TABLES[1..]);
+    assert_eq!(plan.depends_on, Some("the first receipt of its invoice"));
+    run(
+        &rig,
+        &["zap_invoice"],
+        Removed::Drop(&[202_611]),
+        D + 2,
+        ONE,
+    )
+    .await;
+    let [_, _, again] = want;
+    let want = [format!("202612 {} 1 0", D + 1), again];
+    assert_eq!(rig.read(rows).await, want, "the month dropped");
+    run(&rig, &TABLES, Removed::Keep, D + 2, ONE).await;
+    assert_eq!(rig.read(rows).await, want, "the rebuild after it");
+}
+
+// Property: a rebuild of any one of the three tables counts what the record still has: after `prune --author` took
+// the receipt that counted, the next one of its invoice counts. Source of truth: the receipt that is left, written here.
+#[tokio::test]
+async fn one_table_after_a_prune() {
+    let numbers = &mut Numbers(889);
+    for table in ["zap_month", "zap_signer_month", "zap_invoice"] {
+        let rig = new_rig().await;
+        let receipt = Receipt::new(&format!("lnbc10n1{}", data(numbers)), 1_000);
+        let first = Receipt {
+            signer: hex32(0x52, 1),
+            ..receipt.clone()
+        }
+        .at(NOVEMBER, &numbers.id(), D);
+        rig.write(&[first.clone(), receipt.at(DECEMBER, &numbers.id(), D + 1)])
+            .await;
+        rig.run(D + 1).await;
+        let signer = Action::Author(PubKey(
+            hex::decode(&first.author).unwrap().try_into().unwrap(),
+        ));
+        let name = signer.name();
+        let pruned = prune::apply(rig.db.store(), signer, Some(&name), false).await;
+        assert_eq!(pruned.unwrap().events, Some(1));
+        run(&rig, &[table], Removed::Keep, D + 1, ONE).await;
+        let left = [format!("202612 {} 1 0", D + 1)];
+        for counts in [
+            "zap_month FINAL WHERE target_type = 'p'",
+            "zap_signer_month FINAL",
+        ] {
+            let rows =
+                format!("SELECT month, ins, receipts, repeated FROM {counts} ORDER BY month");
+            assert_eq!(rig.read(&rows).await, left, "{table}: {counts}");
+        }
+    }
 }
 
 // Property: a day whose receipts do not fit one statement is counted in parts, and the rows are those of one statement.
