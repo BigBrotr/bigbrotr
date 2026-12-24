@@ -5,13 +5,13 @@
 //! (`provenance`); `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
 //! sightings and transitions (`keys`); `--import` deletes the sightings of one import run and the events that only it
 //! brought (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
-//! (`level`), and `--marked --to` a lowered row for each event that is deleted, expired or vanished (`marked`). A list of
-//! kinds is one action per kind, in the order typed, under one plan and one question. `keep` drops one whole month by the
-//! same steps, for the key `keep` of the file (docs/spec/config.md#keep). The `prune_log` row is
-//! written first, so a removed window answers `unknown` with the reason `removed` from step 0 on. A drop waits for no
-//! go-ahead of the governor: it is the way out of a full disk (docs/spec/flow.md#disk). Every form that removes events
-//! runs its steps inside the pause of the writers (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a
-//! new token of the collect fence, and a collect and imports that have stopped.
+//! (`level`), and `--marked --to` a lowered row for each event that is deleted, expired or vanished (`marked`). A list
+//! of kinds is one action per kind, in the order typed, under one plan and one question. `keep` drops one whole month
+//! by the same steps, for the key `keep` of the file (docs/spec/config.md#keep). The `prune_log` row is written first,
+//! so a removed window answers `unknown` with the reason `removed` from step 0 on. A drop waits for no go-ahead of the
+//! governor: it is the way out of a full disk (docs/spec/flow.md#disk). Every form that removes events runs its steps
+//! inside the pause of the writers (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a new token of
+//! the collect fence, and a collect and imports that have stopped.
 
 mod import;
 pub(super) mod kept;
@@ -1865,9 +1865,9 @@ fn now_ms() -> i64 {
 /// The steps after the last one logged, each idempotent: it names its rows by the arguments of the row and by
 /// `prune_keys`, so a step that ran in part runs again whole (docs/spec/data.md#prune-restart). Step 1 writes the keys
 /// of a form by key, and the other forms skip it; step 2 removes the rows that point to an event (`--to`: writes the
-/// poorer rows); step 3 removes the events (`--to`: the richer rows; `--marked`: nothing, as the lowered row wins). A form
-/// that removes events runs them inside `pause`, which the end proves before the row `done`. Returns the rebuild jobs
-/// queued; `None` where a `Kill` of `hooks` stopped it.
+/// poorer rows); step 3 removes the events (`--to`: the richer rows; `--marked`: nothing, as the lowered row wins). A
+/// form that removes events runs them inside `pause`, which the end proves before the row `done`. Returns the rebuild
+/// jobs queued; `None` where a `Kill` of `hooks` stopped it.
 async fn steps(
     store: &Store,
     lock: &Lock,

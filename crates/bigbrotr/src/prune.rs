@@ -134,11 +134,11 @@ mod tests {
 
     // Property: the question names the object of the form and the answer it waits for is the name of the form: the
     // month of `--before` and of `--provenance`, the number of `--import`, the kinds of `--kinds` as typed, also beside
-    // `--before`, the word `marked`, the npub of an author given in hex, the id of `--id`; a wrong name and the end of the input are
-    // refused with the whole command of the form. Source of truth: docs/spec/cli.md#prune ("Type the month to confirm:
-    // 2025-01", "Type the import number to confirm: 2", "Type the kinds to confirm: 4"; name: the month, the import
-    // number, the kinds as typed, the npub or the id), #rules (a way forward is a whole command) and the key pair of the
-    // NIP-19 text (hex 3bf0c63f… is npub180cvv07t…).
+    // `--before`, the word `marked`, the npub of an author given in hex, the id of `--id`; a wrong name and the end of
+    // the input are refused with the whole command of the form. Source of truth: docs/spec/cli.md#prune ("Type the
+    // month to confirm: 2025-01", "Type the import number to confirm: 2", "Type the kinds to confirm: 4"; name: the
+    // month, the import number, the kinds as typed, the npub or the id), #rules (a way forward is a whole command) and
+    // the key pair of the NIP-19 text (hex 3bf0c63f… is npub180cvv07t…).
     #[test]
     fn the_question_names_the_object() {
         let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";

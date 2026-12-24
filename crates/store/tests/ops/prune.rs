@@ -4043,11 +4043,13 @@ async fn kinds_stop_names_what_is_left() {
     doctor_clean(&db).await;
 }
 
-// Property: a kind lowered with `--kinds K --to` never takes the mark of a lowered row away. Rows of one event that wait
-// for a merge, as an earlier level of the kind, a later copy and a lowering leave them (`meta`, `full` and lowered `lean`;
-// `full` and lowered `meta`; `full` and lowered `full`): after `--to meta`, and after `--to lean`, and a full copy after
-// it, the event is still lowered, at the lower of the two levels; an event with no lowered row is not, and its later copy
-// wins. Source of truth: docs/spec/data.md#marked-level ("A prune by kind keeps it"), the rows planted here with SQL.
+// Property: a kind lowered with `--kinds K --to` never takes the mark of a lowered row away. Rows of one event that
+// wait for a merge, as an earlier level of the kind, a later copy and a lowering leave them (`meta`, `full` and lowered
+// `lean`;
+// `full` and lowered `meta`; `full` and lowered `full`): after `--to meta`, and after `--to lean`, and a full copy
+// after it, the event is still lowered, at the lower of the two levels; an event with no lowered row is not, and its
+// later copy wins. Source of truth: docs/spec/data.md#marked-level ("A prune by kind keeps it"), the rows planted here
+// with SQL.
 #[tokio::test]
 async fn level_keeps_lowered() {
     let events = form_events(&[4]);
@@ -4112,8 +4114,9 @@ fn to_level(to: Poorer) -> Level {
     }
 }
 
-// Property: step 1 of `--kinds`, `--author` and `--id` writes the whole key of `events` of each event that the form finds,
-// once, and no other key. Source of truth: the keys of the events of the fixture; docs/spec/data.md#marked-level.
+// Property: step 1 of `--kinds`, `--author` and `--id` writes the whole key of `events` of each event that the form
+// finds, once, and no other key. Source of truth: the keys of the events of the fixture;
+// docs/spec/data.md#marked-level.
 #[tokio::test]
 async fn keys_have_full_key() {
     let (db, events) = form_setup().await;

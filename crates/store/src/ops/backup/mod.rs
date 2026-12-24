@@ -30,7 +30,7 @@ use super::page::Page;
 use super::{APPLY, Begin, Facts, Hooks, Plan, restore};
 use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
-use crate::pg::rows::{backup_proof, job};
+use crate::pg::rows::{backup_proof, job, repeats};
 use crate::{Error, Store, ch_error, interrupt, pg_error};
 
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
@@ -999,6 +999,17 @@ async fn copy_clickhouse(
         .iter()
         .map(|r| (r.get(0), r.get(1)))
         .collect();
+    // By the minute of the id, like the parts: a compaction in the minute of the manifest can be older than its pieces,
+    // and one more base costs a copy, where a missing one keeps rows that a prune took.
+    let start = newest.and_then(|m| manifest::started_ms(&m.id));
+    let start = u64::try_from(start.unwrap_or(0)).unwrap_or(0);
+    let start = SystemTime::UNIX_EPOCH + Duration::from_millis(start);
+    let compacted: BTreeSet<(String, String)> = repeats::list(store.postgres())
+        .await?
+        .into_iter()
+        .filter(|r| r.compacted_at.is_some_and(|at| at >= start))
+        .map(|r| (r.table.as_str().to_owned(), r.part.to_string()))
+        .collect();
     let last = manifest::entries(newest);
     let tops: BTreeMap<(String, String), i64> = partitions
         .iter()
@@ -1043,11 +1054,11 @@ async fn copy_clickhouse(
                 )));
             }
             let key = (p.table.clone(), p.partition_id.clone());
-            let chain_bad = bad.contains(&key);
+            let leaves_chain = bad.contains(&key) || compacted.contains(&key);
             let piece = manifest::piece_path(&p.table, &p.partition_id, id);
             let now = counts.get(&p.partition_id).copied().unwrap_or(0);
             let named = last.get(&key);
-            let choice = manifest::choose(named, now, p.changed != 0, chain_bad);
+            let choice = manifest::choose(named, now, p.changed != 0, leaves_chain);
             let (base, chain) = match choice {
                 // Not copied: the entry of the newest manifest again, with the rows of its piece.
                 Choice::Same => {

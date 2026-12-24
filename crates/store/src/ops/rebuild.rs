@@ -8,7 +8,7 @@ use serde::Serialize;
 use tokio_postgres::{Client, GenericClient};
 
 use super::bulk::Ids;
-use super::{Hooks, REBUILT, open_postgres};
+use super::{Hooks, PER_PARTITION, REBUILT, open_postgres};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Turns};
 use crate::pg::Again;
@@ -44,8 +44,9 @@ impl Rows {
 
     /// The statement that inserts the rows of the rows of `events` that `filter` keeps: those that the chain writes for
     /// these body rows, but the epoch of `by_arrival` (`last_epochs`). `tags` holds the single-letter tags with a value,
-    /// NIP-01's `[A-Za-z]`, that the row keeps at its level. The prefixes are the first bytes of the id and the pubkey. A
-    /// row already there has the same key, and the two merge (`ReplacingMergeTree`).
+    /// NIP-01's `[A-Za-z]`, that the row keeps at its level: of the row that wins (`FINAL`), as a lowered row beside
+    /// its old one has fewer tags (docs/spec/data.md#marked-gone). The prefixes are the first bytes of the id and the
+    /// pubkey. A row already there has the same key, and the two merge (`ReplacingMergeTree`).
     pub(super) fn insert(&self, filter: &str) -> String {
         let arrival = format!(
             "{}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4)",
@@ -61,7 +62,7 @@ impl Rows {
             Locator::Tags => (
                 "name, value, created_at, kind, pk4, id4, ins",
                 "tag[1], tag[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4), ins",
-                "events ARRAY JOIN tags AS tag",
+                "events FINAL ARRAY JOIN tags AS tag",
             ),
             Locator::ByTime => (
                 "kind, created_at, id8, pk4",
@@ -80,14 +81,25 @@ impl Rows {
             ),
         };
         let tags_only = if tbl == Locator::Tags {
-            " AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$')"
+            format!(" AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$') {PER_PARTITION}")
         } else {
-            ""
+            String::new()
         };
         format!(
             "INSERT INTO {} ({columns}) SELECT {select} FROM {from} WHERE ({filter}){tags_only}",
             tbl.as_str()
         )
+    }
+
+    /// `insert` for the rows in some parts of `events` alone, which `filter` names. The row that wins can be in another
+    /// part, so `tags` reads every row of their keys.
+    pub(super) fn insert_of_parts(&self, filter: &str) -> String {
+        match self.tbl {
+            Locator::Tags => self.insert(&format!(
+                "(kind, pubkey, created_at, id) IN (SELECT kind, pubkey, created_at, id FROM events WHERE {filter})"
+            )),
+            _ => self.insert(filter),
+        }
     }
 }
 

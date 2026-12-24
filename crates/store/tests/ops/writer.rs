@@ -1,5 +1,5 @@
-//! A lowered row beside every later writer of its event (docs/spec/data.md#marked-level, "The lowered row"): the chain of
-//! collect, an import and a second lowering. The rows are read with SQL written here.
+//! A lowered row beside every later writer of its event (docs/spec/data.md#marked-level, "The lowered row"): the chain
+//! of collect, an import and a second lowering. The rows are read with SQL written here.
 
 use bigbrotr_core::{Event, KindPolicy, Level};
 use bigbrotr_replay::fixtures::{keys, signed};
@@ -74,9 +74,10 @@ fn day(days: i64) -> u16 {
 
 // writer::lowered_row_wins. Property: an event lowered from `full` keeps its lowered row, with its first insert day, by
 // `FINAL` and after the merge, whatever comes later: a full body with an earlier and one with a later insert day, as a
-// writer that has not read the row leaves them, and an import of the full event. A copy whose key the chain reads writes
-// neither a body nor a row of `tags`, so a tag that the lowering took out does not come back; a new event of the same
-// epoch does. Source of truth: docs/spec/data.md#marked-level and #events (the version rule), the events sent here.
+// writer that has not read the row leaves them, and an import of the full event. A copy whose key the chain reads
+// writes neither a body nor a row of `tags`, so a tag that the lowering took out does not come back; a new event of the
+// same epoch does. Source of truth: docs/spec/data.md#marked-level and #events (the version rule), the events sent
+// here.
 #[tokio::test]
 async fn lowered_row_wins() {
     let db = TempDb::new().await;
@@ -144,9 +145,10 @@ async fn lowered_row_wins() {
 }
 
 // writer::lowered_poorest_wins. Property: of two lowered rows of one event the poorer one wins: `lean` then `meta`, and
-// `meta` then `lean`, which writes nothing; an event stored at `meta` and lowered to `lean` stays at `meta`, for good. A
-// second run of each copy writes no row, and no copy lowers a kind 5 or a kind 62, whatever the keys name. Source of
-// truth: docs/spec/data.md#marked-level ("the lower of the stored level and `--to`", "Kinds 5 and 62 are never lowered").
+// `meta` then `lean`, which writes nothing; an event stored at `meta` and lowered to `lean` stays at `meta`, for good.
+// A second run of each copy writes no row, and no copy lowers a kind 5 or a kind 62, whatever the keys name. Source of
+// truth: docs/spec/data.md#marked-level ("the lower of the stored level and `--to`", "Kinds 5 and 62 are never
+// lowered").
 #[tokio::test]
 async fn lowered_poorest_wins() {
     let db = TempDb::new().await;

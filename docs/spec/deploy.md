@@ -772,7 +772,7 @@ Release: v0.3 (the daily step, proven on a small data set); v1.0 (a whole cycle 
 
 The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back.
 
-**A restore brings back what was removed after the backup.** The record is as the backup holds it, so the rows of each later `prune` are there again, `prune --marked` included: `restore` ends with a line that says so, and the operator runs those prunes again.
+**A restore brings back what was removed after the backup.** The record is as the backup holds it, so the rows of each later `prune` are there again, `prune --marked` included: `restore` ends with a line that says so, and the operator runs those prunes again (test `restore_says_what_is_back`).
 
 After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: a table `[census.publish]` or `[rank.publish]` that the backup has with `enabled = true` is in `bigbrotr.toml.restored` with `enabled = false`, below a comment line that names the restore; nothing else of the file changes ([security.md#secrets](security.md#secrets)). `restore` removes the NIP-66 own events of the backup: the relays can hold newer ones, so a publication that is turned on again signs each anew and sends none of the backup.
 

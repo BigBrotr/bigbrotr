@@ -218,9 +218,9 @@ async fn a_prune_of_sightings_rebuilds_the_lists() {
     follows_stand(&rig, D + 3).await;
 }
 
-// Property: a list that `prune --marked --to meta` lowered asks for a rebuild, after which its keys follow nobody, and the
-// next list of the author counts from there; at `lean`, where every tag stays, no rebuild is asked for and the keys stand.
-// Source of truth: the lists written here, docs/spec/data.md#marked-level, and a rebuild.
+// Property: a list that `prune --marked --to meta` lowered asks for a rebuild, after which its keys follow nobody, and
+// the next list of the author counts from there; at `lean`, where every tag stays, no rebuild is asked for and the keys
+// stand. Source of truth: the lists written here, docs/spec/data.md#marked-level, and a rebuild.
 #[tokio::test]
 async fn a_lowered_list_rebuilds_the_lists() {
     let rig = whole_rig().await;

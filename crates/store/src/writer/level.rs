@@ -61,8 +61,9 @@ pub(crate) async fn lower_to(
 /// events come from their tags (docs/spec/data.md#marked-level).
 pub(crate) const REQUESTS: &str = "(5, 62)";
 
-/// The columns that a copy at `to` writes in place of the stored `sig`, `tags` and `content`, as `Epoch::body` strips a new
-/// row (docs/spec/data.md#levels): `lean` has no content; `meta` has no content, a signature of zeros, and the tags of
+/// The columns that a copy at `to` writes in place of the stored `sig`, `tags` and `content`, as `Epoch::body` strips a
+/// new row (docs/spec/data.md#levels): `lean` has no content; `meta` has no content, a signature of zeros, and the tags
+/// of
 /// `Level::tags`. A row that is at `to` or below it already keeps what it has.
 fn poorer_columns(to: Poorer) -> &'static str {
     match to {
@@ -132,10 +133,10 @@ impl Rewrite {
         )
     }
 
-    /// The keys in `window` with a copy, each with the `lowered` of the rows that it stands for (docs/spec/data.md#marked-level,
-    /// "A prune by kind keeps it"): a row at the target, or a lowered row below it, which wins over one at the target. A
-    /// lowered row stands for both, any other only for a row that is not lowered: else the copy of a marked event could
-    /// lose its mark.
+    /// The keys in `window` with a copy, each with the `lowered` of the rows that it stands for
+    /// (docs/spec/data.md#marked-level, "A prune by kind keeps it"): a row at the target, or a lowered row below it,
+    /// which wins over one at the target. A lowered row stands for both, any other only for a row that is not lowered:
+    /// else the copy of a marked event could lose its mark.
     fn copies(self, window: &str) -> String {
         let to = self.to.as_str();
         let below = match self.to {
@@ -167,8 +168,8 @@ impl Rewrite {
         )
     }
 
-    /// Writes the poorer copy of each row of `partition` above the target that has none yet; a lowered row stays lowered.
-    /// The caller has checked the room of the partition and proved its lock.
+    /// Writes the poorer copy of each row of `partition` above the target that has none yet; a lowered row stays
+    /// lowered. The caller has checked the room of the partition and proved its lock.
     pub(crate) async fn copy(self, store: &Store, partition: u32) -> Result<(), Error> {
         let to = self.to.as_str();
         let level = format!("'{to}'");

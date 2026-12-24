@@ -738,9 +738,9 @@ async fn prune_row(db: &TempDb, id: u64, at: i64, what: &str, arg: &str, state: 
         .unwrap();
 }
 
-// presence::level_removes_nothing. Property: a row of `prune_log` that lowered a level, of a kind or of the marked events, running or
-// done, changes no answer: a lowered event keeps its sightings. Source of truth: docs/spec/data.md#presence, and the
-// answers before the rows.
+// presence::level_removes_nothing. Property: a row of `prune_log` that lowered a level, of a kind or of the marked
+// events, running or done, changes no answer: a lowered event keeps its sightings. Source of truth:
+// docs/spec/data.md#presence, and the answers before the rows.
 #[tokio::test]
 async fn level_removes_nothing() {
     let db = TempDb::new().await;

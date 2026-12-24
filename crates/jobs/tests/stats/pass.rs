@@ -282,8 +282,9 @@ async fn facets_of_each_event() {
     assert_eq!(rig.read(left).await, [format!("{} 0 0", expected.len())]);
 }
 
-// stats::day_new_reads_winner. Property: an event with a `full` row and a lowered `meta` row, which no merge has joined, has
-// in `day_new` the level and the tags of the lowered row and no facet, in the day job as in a rebuild; an event with a
+// stats::day_new_reads_winner. Property: an event with a `full` row and a lowered `meta` row, which no merge has
+// joined, has in `day_new` the level and the tags of the lowered row and no facet, in the day job as in a rebuild; an
+// event with a
 // `meta` row that is not lowered has those of its `full` row. Source of truth: docs/spec/data.md#events (the version
 // rule), the rows written here.
 #[tokio::test]

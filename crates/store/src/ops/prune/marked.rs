@@ -1,7 +1,8 @@
-//! `prune --marked --to lean|meta` (docs/spec/data.md#marked-level): the level of the events that are deleted, expired or
-//! vanished at the end of the last insert day that the table `deletion` has done. The plan counts them; step 1 writes
-//! their keys, once; step 2 writes the lowered row of each key, one partition at a time; the end marks the partitions for
-//! the compaction. The old row loses at every read from then on, so nothing is deleted and collect is not paused.
+//! `prune --marked --to lean|meta` (docs/spec/data.md#marked-level): the level of the events that are deleted, expired
+//! or vanished at the end of the last insert day that the table `deletion` has done. The plan counts them; step 1
+//! writes their keys, once; step 2 writes the lowered row of each key, one partition at a time; the end marks the
+//! partitions for the compaction. The old row loses at every read from then on, so nothing is deleted and collect is
+//! not paused.
 
 use std::time::SystemTime;
 
@@ -92,8 +93,8 @@ impl Marks {
         }))
     }
 
-    /// The marked events of the authors `slice` that are not lowered to `to` yet, each once with its key, its level and the
-    /// first of its reasons. The marks are those of the view `bb.event`, at the end of the day `day`.
+    /// The marked events of the authors `slice` that are not lowered to `to` yet, each once with its key, its level and
+    /// the first of its reasons. The marks are those of the view `bb.event`, at the end of the day `day`.
     fn select(&self, (lowest, highest): (u8, u8), to: Poorer) -> String {
         let authors = |column: &str| {
             format!(
@@ -140,8 +141,8 @@ impl Marks {
     }
 }
 
-/// The 256 first bytes of an author in ranges with at most `most` rows of `requests` each, one byte at least: `requests`
-/// has the rows by first byte, in the order of the bytes.
+/// The 256 first bytes of an author in ranges with at most `most` rows of `requests` each, one byte at least:
+/// `requests` has the rows by first byte, in the order of the bytes.
 fn slices(requests: &[(u8, u64)], most: u64) -> Vec<(u8, u8)> {
     let mut slices = Vec::new();
     let (mut first, mut held) = (0u8, 0u64);
@@ -221,8 +222,8 @@ pub(super) async fn plan(store: &Store, to: Poorer) -> Result<Plan, Error> {
     })
 }
 
-/// Step 1: the keys of the marked events, into `prune_keys` with `run` = `id`, under a proof of the lock. The row does not
-/// hold the selection, so a run that stopped here ends with the keys that it has, and the next command selects the
+/// Step 1: the keys of the marked events, into `prune_keys` with `run` = `id`, under a proof of the lock. The row does
+/// not hold the selection, so a run that stopped here ends with the keys that it has, and the next command selects the
 /// rest (docs/spec/data.md#marked-level).
 pub(super) async fn write(store: &Store, lock: &Lock, id: u64, to: Poorer) -> Result<(), Error> {
     let Some(marks) = Marks::read(store).await? else {
@@ -244,7 +245,8 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, to: Poorer) -> Re
     Ok(())
 }
 
-/// The partitions with a key that has no lowered row yet, each with the number of these keys, the smallest partition first.
+/// The partitions with a key that has no lowered row yet, each with the number of these keys, the smallest partition
+/// first.
 async fn left(store: &Store, lowering: Lowering) -> Result<Vec<(u32, u64)>, Error> {
     let mut left = Vec::new();
     let partitions = keys::months(store, lowering.run).await?;
@@ -277,8 +279,8 @@ pub(super) async fn next(
     Ok(left(store, lowering).await?.first().copied())
 }
 
-/// Step 2: the lowered row of each key, one partition at a time, each under a check of the room of its rows and a proof of
-/// the lock. A step that runs again writes only the rows still missing.
+/// Step 2: the lowered row of each key, one partition at a time, each under a check of the room of its rows and a proof
+/// of the lock. A step that runs again writes only the rows still missing.
 pub(super) async fn lower(store: &Store, lock: &Lock, lowering: Lowering) -> Result<(), Stop> {
     for (p, rows) in left(store, lowering).await? {
         room::check(store, "events", p, Some(rows)).await?;
@@ -291,9 +293,9 @@ pub(super) async fn lower(store: &Store, lock: &Lock, lowering: Lowering) -> Res
     Ok(())
 }
 
-/// The end: the mark `repeats.pruned_at` of each partition of the keys, so that maintain compacts it and the old rows leave
-/// the disk; before the keys go, so a run that stops between its last row and here marks them when it goes on. Returns
-/// the partitions and the events lowered.
+/// The end: the mark `repeats.pruned_at` of each partition of the keys, so that maintain compacts it and the old rows
+/// leave the disk; before the keys go, so a run that stops between its last row and here marks them when it goes on.
+/// Returns the partitions and the events lowered.
 pub(super) async fn mark(store: &Store, lock: &Lock, id: u64) -> Result<(Vec<u32>, u64), Error> {
     let months = keys::months(store, id).await?;
     lock.prove().await?;
@@ -316,8 +318,8 @@ mod tests {
     use super::{arg, parse, slices};
     use crate::ops::prune::Poorer;
 
-    // Property: the slices hold each first byte of an author once, in order, and none holds more requests than the limit,
-    // but one of a single byte with requests that is above it alone. Source of truth: the counts written here.
+    // Property: the slices hold each first byte of an author once, in order, and none holds more requests than the
+    // limit, but one of a single byte with requests that is above it alone. Source of truth: the counts written here.
     #[test]
     fn slices_hold_each_author_once() {
         assert_eq!(slices(&[], 10), [(0, 255)]);

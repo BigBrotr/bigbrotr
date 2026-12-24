@@ -1,6 +1,6 @@
-//! `prune --marked --to lean|meta` (docs/spec/data.md#marked-level): which events it lowers, what it leaves, the restart,
-//! and the room. Each event of the fixture has its reason written beside it, and the marks that the selection reads are
-//! rows of `deletion` planted here, as docs/spec/statistics.md#deletion says that the day job writes them.
+//! `prune --marked --to lean|meta` (docs/spec/data.md#marked-level): which events it lowers, what it leaves, the
+//! restart, and the room. Each event of the fixture has its reason written beside it, and the marks that the selection
+//! reads are rows of `deletion` planted here, as docs/spec/statistics.md#deletion says that the day job writes them.
 
 use bigbrotr_core::Kind;
 use bigbrotr_replay::fixtures::{keys, signed};
@@ -256,8 +256,8 @@ async fn stored(db: &TempDb) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// What a lowered row of `e` at `to` holds in the form of `stored`, by docs/spec/data.md#levels. The tags are those of the
-/// fixture: at `meta` the first `d` of an addressable event and the first `expiration` stay, two elements each.
+/// What a lowered row of `e` at `to` holds in the form of `stored`, by docs/spec/data.md#levels. The tags are those of
+/// the fixture: at `meta` the first `d` of an addressable event and the first `expiration` stay, two elements each.
 fn lowered(e: &Event, to: &str) -> String {
     let first = |name: &str| {
         let tag = e.tags.iter().find(|t| t[0] == name);
@@ -334,13 +334,13 @@ async fn fill_statistics(db: &TempDb) {
 
 const PARTS: [i32; 3] = [202_411, 202_412, 202_501];
 
-// prune::marked_form. Property: `--marked --to lean`, then `--to meta`, lowers exactly the events whose mark holds at the end
-// of the last closed day, each for the reason beside it: not one that another author asked for, one newer than the
-// request, one that expires a second later or whose `expiration` is no positive number of up to 19 digits, one of a
-// vanish that names a relay, a request, an event of this installation, nor one that came a day later. A lowered row
-// has the columns of its level and its first insert day; every other row of `events`, every sighting and every other
-// table of the record is as before, column by column, and the marks of `bb.event` are the same. Source of truth: the
-// reasons written in `cases`, docs/spec/data.md#marked-level and #levels, and the rows read before.
+// prune::marked_form. Property: `--marked --to lean`, then `--to meta`, lowers exactly the events whose mark holds at
+// the end of the last closed day, each for the reason beside it: not one that another author asked for, one newer than
+// the request, one that expires a second later or whose `expiration` is no positive number of up to 19 digits, one of a
+// vanish that names a relay, a request, an event of this installation, nor one that came a day later. A lowered row has
+// the columns of its level and its first insert day; every other row of `events`, every sighting and every other table
+// of the record is as before, column by column, and the marks of `bb.event` are the same. Source of truth: the reasons
+// written in `cases`, docs/spec/data.md#marked-level and #levels, and the rows read before.
 #[tokio::test]
 async fn marked_form() {
     let (db, cases) = setup().await;
@@ -380,10 +380,10 @@ async fn marked_form() {
     }
 }
 
-// prune::marked_dry_run. Property: the plan counts the events of each reason, one with two reasons once, and the partitions, and
-// writes nothing; with no confirmation and with another name the command is refused with exit 2 and changes nothing;
-// before the first closed day no event is marked, and nothing is written with the confirmation either. Source of truth:
-// the reasons written in `cases`; docs/spec/cli.md#prune; the bytes that `system.parts` has.
+// prune::marked_dry_run. Property: the plan counts the events of each reason, one with two reasons once, and the
+// partitions, and writes nothing; with no confirmation and with another name the command is refused with exit 2 and
+// changes nothing; before the first closed day no event is marked, and nothing is written with the confirmation either.
+// Source of truth: the reasons written in `cases`; docs/spec/cli.md#prune; the bytes that `system.parts` has.
 #[tokio::test]
 async fn marked_dry_run() {
     let (db, cases) = setup().await;
@@ -443,8 +443,9 @@ async fn marked_dry_run() {
     );
 }
 
-// prune::lower_by_keys. Property: the action is one row of `prune_log`, `done` at step 3 with the rows written, whose arguments
-// name the level; it marks each partition of its events in `repeats` with the rows it wrote there, and leaves no key; at
+// prune::lower_by_keys. Property: the action is one row of `prune_log`, `done` at step 3 with the rows written, whose
+// arguments name the level; it marks each partition of its events in `repeats` with the rows it wrote there, and leaves
+// no key; at
 // `meta` it queues the rebuild of `tags`, and at `lean`, where every tag stays, no job. `--id` of a lowered event then
 // removes it as any other. Source of truth: docs/spec/data.md#marked-level ("The action"), the partitions of `cases`.
 #[tokio::test]
@@ -502,8 +503,8 @@ async fn lower_by_keys() {
     doctor_clean(&db).await;
 }
 
-// prune::marked_twice_writes_nothing. Property: a second run finds nothing: no row of `events`, no key, no row of `prune_log` and no
-// mark; neither does a run at `lean` after one at `meta`. Source of truth: the rows read before it.
+// prune::marked_twice_writes_nothing. Property: a second run finds nothing: no row of `events`, no key, no row of
+// `prune_log` and no mark; neither does a run at `lean` after one at `meta`. Source of truth: the rows read before it.
 #[tokio::test]
 async fn marked_twice_writes_nothing() {
     let (db, _) = setup().await;
@@ -530,10 +531,11 @@ async fn marked_twice_writes_nothing() {
     assert_eq!(keys_left(&db).await, 0);
 }
 
-// prune::lower_finishes_running_row. Property: a run that stopped at step 0 with a part of its keys ends with these keys, at the
-// start of maintain and before the next command, which then lowers the rest under a row of its own; one that stopped at
-// step 1 or 2 ends whole, and the next command finds nothing. After each the record is that of one run without a stop, no
-// key is left, and every partition is marked for its compaction. Source of truth: docs/spec/data.md#marked-level (a
+// prune::lower_finishes_running_row. Property: a run that stopped at step 0 with a part of its keys ends with these
+// keys, at the start of maintain and before the next command, which then lowers the rest under a row of its own; one
+// that stopped at step 1 or 2 ends whole, and the next command finds nothing. After each the record is that of one run
+// without a stop, no key is left, and every partition is marked for its compaction. Source of truth:
+// docs/spec/data.md#marked-level (a
 // `running` row at step 0), and a twin record lowered here without a stop.
 #[tokio::test]
 async fn lower_finishes_running_row() {
@@ -582,9 +584,9 @@ async fn lower_finishes_running_row() {
     }
 }
 
-// Property (restricted: a full disk): under the collection guard the command exits 1, also as a dry run, and writes no row; a
-// run that has its keys stops with its row `running` and waits, beside the start of maintain; once the engine has room,
-// the start ends it. Source of truth: docs/spec/flow.md#disk, docs/spec/data.md#marked-level ("The room").
+// Property (restricted: a full disk): under the collection guard the command exits 1, also as a dry run, and writes no
+// row; a run that has its keys stops with its row `running` and waits, beside the start of maintain; once the engine
+// has room, the start ends it. Source of truth: docs/spec/flow.md#disk, docs/spec/data.md#marked-level ("The room").
 #[tokio::test]
 async fn lower_waits_for_room() {
     let (db, cases) = setup().await;
@@ -630,10 +632,11 @@ async fn lower_waits_for_room() {
     assert_eq!(changed, marked_ids(&cases).len());
 }
 
-// The other half of `prune_keeps_statistics`. Property: after `--provenance`, `--marked` at both levels, `--kinds --to lean`,
+// The other half of `prune_keeps_statistics`. Property: after `--provenance`, `--marked` at both levels, `--kinds --to
+// lean`,
 // `--kinds`, `--author` and `--id`, every statistics table and every table that a prune does not name equals its value
-// before; the rows change only when maintain builds the table again. Source of truth: docs/spec/config.md#prune, and the
-// tables that `system.tables` lists.
+// before; the rows change only when maintain builds the table again. Source of truth: docs/spec/config.md#prune, and
+// the tables that `system.tables` lists.
 #[tokio::test]
 async fn rewrites_keep_statistics() {
     let (db, cases) = setup().await;

@@ -112,8 +112,8 @@ pub(super) async fn smallest_first(
     Ok(order(partitions, &sizes(store, table).await?))
 }
 
-/// Why the write into partition `p` of `table` may not start now; `None` when it may. `rows`: it writes these rows beside
-/// those of the partition; `None`: it writes the partition again.
+/// Why the write into partition `p` of `table` may not start now; `None` when it may. `rows`: it writes these rows
+/// beside those of the partition; `None`: it writes the partition again.
 async fn refusal(
     store: &Store,
     table: &str,
@@ -267,8 +267,8 @@ mod tests {
         );
     }
 
-    // Property: the rows that a prune adds to a partition take its bytes per row, rounded up, at the largest sizes too; a
-    // partition with no row counts as one of a row. Source of truth: docs/spec/data.md#marked-level ("times its bytes
+    // Property: the rows that a prune adds to a partition take its bytes per row, rounded up, at the largest sizes too;
+    // a partition with no row counts as one of a row. Source of truth: docs/spec/data.md#marked-level ("times its bytes
     // per row").
     #[test]
     fn rows_take_the_bytes_of_the_partition() {

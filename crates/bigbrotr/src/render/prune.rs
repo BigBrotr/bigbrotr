@@ -372,7 +372,8 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
 /// (docs/spec/data.md#compaction).
 const COMPACTS_BYTES_PER_S: u64 = 99_000_000;
 
-/// `--marked --to`: what goes and stays of each event, by which mark, when the rest is gone, and what the command does not do.
+/// `--marked --to`: what goes and stays of each event, by which mark, when the rest is gone, and what the command does
+/// not do.
 fn marked_plan(s: &mut Screen<'_>, doc: &PruneDoc, marked: &MarkedDoc, style: &Style) {
     let to = doc.to.as_deref().unwrap_or_default();
     let what: &[&str] = match to {

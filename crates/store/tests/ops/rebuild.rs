@@ -11,7 +11,7 @@ use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::governor::{Bulk, Disk};
-use bigbrotr_store::ops::prune::Month;
+use bigbrotr_store::ops::prune::{Month, Poorer};
 use bigbrotr_store::ops::rebuild::{self, Lacking, Rebuild, RebuildDoc, Step};
 use bigbrotr_store::ops::{Hooks, LOCATORS, REBUILT};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
@@ -357,6 +357,43 @@ async fn locator_equals_events() {
         .collect();
     assert_eq!(meta.len(), 1, "{meta:?}");
     assert!(meta[0].starts_with("d/k/"), "{meta:?}");
+}
+
+// rebuild::tags_reads_winner. Property: after `--marked --to meta` a rebuild of `tags` leaves of a lowered event the
+// row of its
+// `d` alone, and none of an event of a kind that is not addressable, although the old rows are still in `events`; the
+// rows of every other event stay. Source of truth: docs/spec/data.md#marked-gone and #levels, and the events written
+// here.
+#[tokio::test]
+async fn tags_reads_winner() {
+    let db = TempDb::new().await;
+    let event = |n: u64, kind: u16| {
+        let tags = [["d", "name"], ["t", "topic"], ["p", "aa"]];
+        let tags = tags.map(|t| t.map(str::to_owned).to_vec()).to_vec();
+        let key = &bigbrotr_replay::fixtures::keys()[0];
+        let at = month_start("2024-12") + n;
+        bigbrotr_replay::fixtures::signed(key, at, bigbrotr_core::Kind(kind), tags, String::new())
+    };
+    let events = [event(1, 30_023), event(2, 1), event(3, 30_023), event(4, 1)];
+    commit(&db, 1, &events, 20_796).await;
+    let merges = "SYSTEM STOP MERGES events";
+    db.clickhouse().query(merges).execute().await.unwrap();
+    db.lower_to(&[events[0].id, events[1].id], Poorer::Meta)
+        .await;
+    let rows = async || -> Vec<(u16, u64, String)> {
+        let sql = "SELECT kind, created_at, arrayStringConcat(arraySort(groupUniqArray(toString(name))), '') FROM tags \
+                   GROUP BY kind, created_at ORDER BY created_at";
+        db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    let of = |e: &Event, names: &str| (e.kind.0, e.created_at, names.to_owned());
+    assert_eq!(rows().await, events.each_ref().map(|e| of(e, "dpt")));
+    rebuild_on(db.store(), Locator::Tags, Hooks::default()).await;
+    let want = [
+        of(&events[0], "d"),
+        of(&events[2], "dpt"),
+        of(&events[3], "dpt"),
+    ];
+    assert_eq!(rows().await, want);
 }
 
 // Property: a whole rebuild of a locator closes the marks of that locator, and of no other, before it reads `events`:
