@@ -265,7 +265,9 @@ async fn list_ends_at_now() {
     assert_eq!(shown.len(), 6, "{shown:?}");
     assert!(!shown.contains(&ahead), "{shown:?}");
     let text = words(within(&all, "list"));
-    assert!(text.contains("6 events 1 event is dated later"), "{text}");
+    let total =
+        "6 events, stored here so far; no relay was read for this time 1 event is dated later";
+    assert!(text.contains(total), "{text}");
     assert!(text.contains("1 event is dated later than"), "{text}");
     let link = all.iter().find(|t| t.text == "show it").unwrap();
     let later = page(get(addr, link.get("href").unwrap()).await);

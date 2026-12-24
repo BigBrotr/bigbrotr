@@ -102,7 +102,7 @@ impl Behind {
             None => "stored here so far".to_owned(),
         };
         let read = match self.0 {
-            Ok(c) if c.relays_collected == 0 => "no relay was read since then".to_owned(),
+            Ok(c) if c.relays_collected == 0 => format!("no relay was read for this {}", c.of()),
             Ok(c) => format!(
                 "{} of {} relays read for this {}{}",
                 thousands(c.relays_covered),
