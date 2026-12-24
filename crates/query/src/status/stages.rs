@@ -333,6 +333,8 @@ pub const MERGES_HOT: f64 = 0.9;
 pub const MERGES_CALM: f64 = 0.7;
 pub const CHAIN_HOT: f64 = 0.5;
 pub const CHAIN_CALM: f64 = 0.25;
+/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
+pub const LIVE_LAG_S: f64 = 5.0;
 
 /// The answer of the rule: a name of the `STAGE` column of `status collect` (`derived` is in the column but never
 /// an answer: it is past the writer), or one of the two answers that are no stage.
@@ -384,8 +386,10 @@ pub struct Inputs {
     pub merges: Option<f64>,
     /// Delayed inserts in the last governor tick; `None` when the tick did not measure them.
     pub delayed: Option<u64>,
-    /// L.
+    /// L, of the chain of history.
     pub chain: Option<f64>,
+    /// The time of the chain of live, seconds (`lag.chain_s`).
+    pub live_chain_s: Option<f64>,
     /// The cold quota holds history (docs/spec/flow.md#cold-quota).
     pub cold_holds: bool,
     pub waiting: u64,
@@ -428,8 +432,13 @@ impl Inputs {
             || self.delayed.is_some_and(|d| d > 0)
     }
 
+    /// The chain of live alone makes live late.
+    fn live_chain_hot(&self) -> bool {
+        above(self.live_chain_s, LIVE_LAG_S)
+    }
+
     pub fn chain_hot(&self) -> bool {
-        above(self.chain, CHAIN_HOT)
+        above(self.chain, CHAIN_HOT) || self.live_chain_hot()
     }
 
     /// Step 2: the stage at its limit furthest down the path.
@@ -457,7 +466,8 @@ impl Inputs {
 
     /// The rule of docs/spec/flow.md#status, in its order.
     pub fn bottleneck(&self) -> Stage {
-        if at_bandwidth(self.history_bytes_60s, self.bandwidth) {
+        // The bandwidth of history makes no live event late.
+        if !self.live_chain_hot() && at_bandwidth(self.history_bytes_60s, self.bandwidth) {
             return if self.work_left {
                 Stage::Sockets
             } else {
@@ -493,6 +503,7 @@ mod tests {
             merges: Some(0.31),
             delayed: Some(0),
             chain: Some(0.16),
+            live_chain_s: Some(0.31),
             cold_holds: false,
             waiting: 1_204,
             verify_busy: Some(0.2),
@@ -584,6 +595,26 @@ mod tests {
                 },
                 Stage::Chain,
                 false,
+            ),
+            (
+                "the chain of live above 5 s, with history at 95% of bandwidth",
+                Inputs {
+                    live_chain_s: Some(5.01),
+                    history_bytes_60s: at_95,
+                    ..calm()
+                },
+                Stage::Chain,
+                false,
+            ),
+            (
+                "the chain of live at 5 s, with history at 95% of bandwidth",
+                Inputs {
+                    live_chain_s: Some(5.0),
+                    history_bytes_60s: at_95,
+                    ..calm()
+                },
+                Stage::Sockets,
+                true,
             ),
             (
                 "cold total at its quota",
@@ -757,6 +788,7 @@ mod tests {
                 share(),
                 prop_oneof![Just(None), (0..3u64).prop_map(Some)],
                 share(),
+                prop_oneof![Just(None), (0.0..10.0f64).prop_map(Some)],
             ),
             (
                 any::<bool>(),
@@ -780,6 +812,7 @@ mod tests {
                 merges: b.1,
                 delayed: b.2,
                 chain: b.3,
+                live_chain_s: b.4,
                 cold_holds: c.0,
                 waiting: c.1,
                 verify_busy: c.2,

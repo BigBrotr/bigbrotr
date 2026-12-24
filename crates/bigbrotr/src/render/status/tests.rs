@@ -1617,7 +1617,7 @@ fn each_hold_has_its_fix() {
         (Input::Parts, Some("bigbrotr config check")),
         (Input::Merges, Some("bigbrotr config check")),
         (Input::Delayed, Some("bigbrotr config check")),
-        (Input::Chain, Some("bigbrotr status collect -v")),
+        (Input::Chain, Some("bigbrotr config check")),
         (Input::Wanted, None),
         (Input::Disk, Some("bigbrotr status disk")),
         (Input::Cold, Some("bigbrotr config check")),

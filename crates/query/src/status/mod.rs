@@ -43,10 +43,10 @@ use crate::search::TEXT_INDEX;
 use crate::{Query, ReadError};
 pub use roles::PRUNE;
 use roles::{
-    COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix,
-    of_part,
+    COLLECT, COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow,
+    down_fix, of_part,
 };
-use stages::{Collect, Inputs};
+use stages::{Collect, Inputs, LIVE_LAG_S};
 
 /// The roles of an installation whose file runs collect (`collects`) and whose process does not live, by the sessions
 /// of one read. While a `migrate` lives they wait for it.
@@ -884,6 +884,11 @@ fn chain_p95(epochs: &[Batch]) -> Option<f64> {
     times.get(rank - 1).map(|t| f64::from((*t).max(0)) / 1000.0)
 }
 
+/// The longer of two times, of those that are known.
+fn longer(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    a.into_iter().chain(b).reduce(f64::max)
+}
+
 /// What collect wrote of itself into the `governor` row.
 pub fn collect_part(g: &Governor) -> Result<Option<Collect>, Unread> {
     let part = g.stages.get("collect").cloned();
@@ -982,6 +987,22 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     };
     let lives = roles::roles(rows, limits.runs(), collect.as_ref(), now_ms);
     let judge = |name: &str| lives.iter().find(|r| r.role == name);
+    // A chain that stands still ends no epoch, so the times of the epochs before it say nothing of now: the age of its
+    // own epoch does. The epoch of a process that is gone has nothing to tell: its role is down.
+    let stands = rows
+        .open_epoch
+        .live
+        .filter(|_| judge(COLLECT).is_some_and(|r| r.alive))
+        .map(|epoch| float(unsigned(now_ms.saturating_sub(epoch))) / 1000.0)
+        .filter(|age_s| *age_s > LIVE_LAG_S);
+    let measured = collect.as_ref().map(Collect::measured);
+    let lag = Lag {
+        admit_s: measured.and_then(|lag| lag.admit_s),
+        epoch_s: Some(Lane::Live.epoch().as_secs_f64()),
+        chain_s: longer(chain_p95(&rows.epochs), stands),
+        derived_s: measured.and_then(|lag| lag.derived_s),
+        live_p95_s: measured.and_then(|lag| longer(lag.live_p95_s, stands)),
+    };
     let role = collect.as_ref().map(|c| {
         let CollectNow {
             state,
@@ -989,7 +1010,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             held_by,
         } = collect_now(c, judge("collect"), g.live, now_ms);
         let left = work_left(&c.relays, &governor_doc);
-        let bottleneck = inputs(c, state, &governor, limits, left).bottleneck();
+        let bottleneck = inputs(c, state, &governor, lag.chain_s, limits, left).bottleneck();
         CollectStatus {
             state,
             config_applied: None,
@@ -1046,7 +1067,6 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         .filter(|free| *free < guards.collection)
         .map(|free| paused_value(free, guards));
     let verdict = judged(limits.rules, full, &lives, maintain_row, fired, now_ms);
-    let measured = collect.as_ref().map(Collect::measured);
     let cycle = rows.backup.cycle.as_ref();
     let part = |n: Option<u64>| u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX);
     let backup = maintain_row.and_then(|r| field::<Option<String>>(r, BACKUP_TARGET));
@@ -1087,13 +1107,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         traffic: limits
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),
-        lag: Lag {
-            admit_s: measured.and_then(|lag| lag.admit_s),
-            epoch_s: Some(Lane::Live.epoch().as_secs_f64()),
-            chain_s: chain_p95(&rows.epochs),
-            derived_s: measured.and_then(|lag| lag.derived_s),
-            live_p95_s: measured.and_then(|lag| lag.live_p95_s),
-        },
+        lag,
         disk: governor
             .guards()
             .status(governor.tables_bytes, governor.disk, rows.growth_per_day),
@@ -1201,6 +1215,7 @@ fn inputs(
     c: &Collect,
     state: RoleState,
     g: &GovernorRow,
+    live_chain_s: Option<f64>,
     limits: &Limits,
     work_left: bool,
 ) -> Inputs {
@@ -1212,6 +1227,7 @@ fn inputs(
         merges: g.merges,
         delayed: g.delayed,
         chain: g.chain,
+        live_chain_s,
         cold_holds: c.stages.writer.cold_holds,
         waiting: u64::from(c.stages.dedupe.waiting),
         verify_busy: c.stages.admission.verify_busy_share,
@@ -1234,6 +1250,7 @@ impl View {
             c,
             role.state,
             &self.governor,
+            self.doc.lag.chain_s,
             &self.limits,
             work_left(&role.relays, &role.governor),
         ))

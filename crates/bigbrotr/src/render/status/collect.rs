@@ -12,13 +12,15 @@ use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{
-    LABEL, LIVE_LAG_S, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use,
-    reads_nothing, relay_facts, runs, state_mark,
+    LABEL, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use, reads_nothing,
+    relay_facts, runs, state_mark,
 };
 use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
-use crate::status::stages::{DEDUPE_WAITING, PARTS_HOT, PARTS_STOP, Stages, at_bandwidth};
+use crate::status::stages::{
+    DEDUPE_WAITING, LIVE_LAG_S, PARTS_HOT, PARTS_STOP, Stages, at_bandwidth,
+};
 
 /// The columns of the table: the stage, what is in flight, the oldest item, the rate; the use takes the rest.
 const COLUMNS: [usize; 4] = [10, 18, 8, 18];
@@ -313,6 +315,17 @@ fn rows(doc: &CollectDoc, style: &Style) -> Vec<Row> {
             },
         ],
     ));
+    if let Some(share) = doc.history_chain_share {
+        rows.push((
+            "chain",
+            [
+                one("history"),
+                none(),
+                none(),
+                meter(style, share, &format!("{} s", doc.history_epoch_s)),
+            ],
+        ));
+    }
     if let Some(g) = g {
         rows.push((
             "engine",
@@ -551,7 +564,7 @@ fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     s.row(
         "chain",
         &[vec![format!(
-            "{} of the {} epoch ({})",
+            "live {} of its {} epoch ({})",
             or_dash(lag.chain_s, |v| format!("{v:.2} s")),
             or_dash(lag.epoch_s, |v| format!("{v} s")),
             or_dash(share, percent_whole)

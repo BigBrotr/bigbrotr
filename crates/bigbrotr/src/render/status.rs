@@ -37,6 +37,7 @@ use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
+use crate::status::stages::LIVE_LAG_S;
 use crate::status::{PRUNE, index_stopped};
 
 /// The column of the text of the first screen and of each part.
@@ -48,8 +49,6 @@ const DISK: &str = "bigbrotr status disk";
 const DAY_MS: i64 = 86_400_000;
 /// The rule of an installation that asks relays and reads none.
 const NOTHING_LIVE: &str = "NothingLive";
-/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
-const LIVE_LAG_S: f64 = 5.0;
 /// What a stop at a disk guard and a pause leave as it was.
 pub(super) const NOTHING_LOST: &str = "Nothing was deleted, and nothing stored was lost.";
 

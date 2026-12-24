@@ -863,7 +863,7 @@ mod tests {
             fix: "run it again".into(),
         };
         let in_flight = Error::EpochInFlight {
-            after: 1,
+            epoch: Some(1),
             waited_s: 300,
         };
         for (e, class) in [
@@ -921,7 +921,7 @@ mod tests {
                 after_s: 5,
             },
             Error::EpochInFlight {
-                after: 1,
+                epoch: Some(1),
                 waited_s: 300,
             },
             Error::Behind { details: vec![] },

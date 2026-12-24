@@ -34,6 +34,10 @@ pub(crate) struct CollectDoc {
     /// The newest acknowledged epoch: its number is the time of its seal, Unix ms; null with none.
     pub(crate) epoch: Option<i64>,
     pub(crate) lag: Lag,
+    /// The chain time of history as a share of its epoch; null when no governor of collect measured it.
+    pub(crate) history_chain_share: Option<f64>,
+    /// The time that an epoch of history is open, in seconds.
+    pub(crate) history_epoch_s: f64,
     pub(crate) memory: Memory,
     /// The history credit, bytes.
     pub(crate) credit_bytes: u64,
@@ -277,6 +281,8 @@ impl Parts for View {
             stages: self.collect.as_ref().map(|c| c.stages.clone()),
             epoch: self.epoch,
             lag: self.doc.lag,
+            history_chain_share: self.governor.chain,
+            history_epoch_s: Lane::Bulk.epoch().as_secs_f64(),
             memory: self.doc.memory,
             credit_bytes: self.governor.credit,
             marked_days: self.marked_days,

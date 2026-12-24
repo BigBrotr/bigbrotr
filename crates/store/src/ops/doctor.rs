@@ -1518,14 +1518,10 @@ fn read_at(check: DayCheck, memory: u64) -> String {
 /// `system.processes`; its error is the error of the call, never a stopped writer.
 async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
     let pg = store.postgres();
-    let State {
-        acked,
-        mut open,
-        live,
-    } = epoch_state(pg).await?;
+    let State { mut open, live } = epoch_state(pg).await?;
     let called = tokio::time::Instant::now();
-    let in_flight = |waited: Duration| Error::EpochInFlight {
-        after: acked,
+    let in_flight = |open: &[i64], waited: Duration| Error::EpochInFlight {
+        epoch: open.first().copied(),
         waited_s: waited.as_secs(),
     };
     // A writer that has stopped at the call ends the wait before its bound, so a bound of 0 still gives the count. The
@@ -1534,7 +1530,7 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
     if !live
         && tokio::time::timeout(ACK_WAIT, store.chain_inserts_running())
             .await
-            .map_err(|_| in_flight(ACK_WAIT))??
+            .map_err(|_| in_flight(&open, ACK_WAIT))??
             == 0
     {
         return Ok(Ended::Stopped);
@@ -1543,7 +1539,7 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
         return Ok(Ended::Acknowledged);
     }
     tracing::info!(
-        after = acked,
+        epochs = ?open,
         "waiting for collect to acknowledge the epochs in flight"
     );
     let over = async {
@@ -1561,16 +1557,13 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
             }
         }
     };
-    tokio::time::timeout(wait.saturating_sub(called.elapsed()), over)
-        .await
-        .unwrap_or(Err(in_flight(wait)))
+    let ended = tokio::time::timeout(wait.saturating_sub(called.elapsed()), over).await;
+    ended.unwrap_or_else(|_| Err(in_flight(&open, wait)))
 }
 
 /// What PostgreSQL says of the epochs of collect.
 struct State {
-    /// The newest acknowledged epoch of both lanes, 0 before the first.
-    acked: i64,
-    /// The open numbers of both lanes.
+    /// The open numbers of both lanes, the oldest first.
     open: Vec<i64>,
     /// A session holds the collect lock of this database.
     live: bool,
@@ -1580,8 +1573,7 @@ async fn epoch_state(pg: &tokio_postgres::Client) -> Result<State, Error> {
     let row = pg
         .query_one(
             &format!(
-                "SELECT (SELECT coalesce(max(epoch), 0) FROM batch WHERE writer IN ('live', 'bulk')), \
-                 ARRAY(SELECT epoch FROM open_epoch WHERE writer IN ('live', 'bulk')), {}",
+                "SELECT ARRAY(SELECT epoch FROM open_epoch WHERE writer IN ('live', 'bulk') ORDER BY epoch), {}",
                 lock::Key::COLLECT.held_sql()
             ),
             &[],
@@ -1589,9 +1581,8 @@ async fn epoch_state(pg: &tokio_postgres::Client) -> Result<State, Error> {
         .await
         .map_err(pg_error("read the epochs in flight and the collect lock"))?;
     Ok(State {
-        acked: row.get(0),
-        open: row.get(1),
-        live: row.get(2),
+        open: row.get(0),
+        live: row.get(1),
     })
 }
 

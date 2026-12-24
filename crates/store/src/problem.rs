@@ -695,7 +695,7 @@ mod errors {
             ),
             (
                 Error::EpochInFlight {
-                    after: 7,
+                    epoch: Some(7),
                     waited_s: 30,
                 },
                 ("epoch-in-flight", 503, 1),

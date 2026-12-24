@@ -26,7 +26,7 @@ use bigbrotr_store::pg::rows::role_status::Role;
 use crate::config::FromKeys;
 use crate::render::form::{age, size};
 use crate::site::here;
-use crate::status::stages::{CHAIN_HOT, PARTS_HOT};
+use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, PARTS_HOT};
 use crate::status::{self, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
@@ -135,7 +135,7 @@ pub(crate) struct Inputs {
     /// The role state of collect is `paused` by the collection guard, which holds its live subscriptions closed. `None`
     /// for a collect that does not tick: one that is late, that a prune has wait, or that is stopped.
     pub(crate) paused: Option<bool>,
-    /// `lag.live_p95_s` of the part of collect.
+    /// `lag.live_p95_s` of the document.
     pub(crate) live_lag_p95_s: Option<f64>,
     /// The history credit of collect, bytes; `None` without a fresh part of collect: the tick of a job writes credit 0
     /// into a fresh row (docs/spec/flow.md#governor).
@@ -317,7 +317,7 @@ pub(crate) const RULES: &[Rule] = &[
         severity: Severity::Warn,
         when: "live lag above 5 s for 5 min",
         condition: |i| {
-            let lag = i.live_lag_p95_s.filter(|s| *s > 5.0)?;
+            let lag = i.live_lag_p95_s.filter(|s| *s > LIVE_LAG_S)?;
             Some(format!("live lag {lag:.2} s"))
         },
         hold_s: 5 * 60,
@@ -826,9 +826,10 @@ pub(crate) fn inputs(
         live,
         paused,
         // With a live relay 0 says that no copy waits; with none it says nothing.
-        live_lag_p95_s: collect
-            .filter(|c| c.relays.live > 0 || c.lag.live_p95_s > 0.0)
-            .map(|c| c.lag.live_p95_s),
+        live_lag_p95_s: collect.and_then(|c| {
+            let lag = view.as_ref().and_then(|v| v.doc.lag.live_p95_s);
+            lag.or((c.relays.live > 0).then_some(0.0))
+        }),
         credit: collect.and(g).map(|g| g.credit),
         rejected_total: rows
             .governor

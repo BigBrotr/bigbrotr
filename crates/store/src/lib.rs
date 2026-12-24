@@ -129,9 +129,10 @@ pub enum Error {
     /// PostgreSQL did not answer a step in `after_s` seconds: the transaction of an epoch (5 s,
     /// docs/spec/flow.md#epoch) or a new connection (its connect timeout).
     Timeout { at: String, after_s: u64 },
-    /// Collect holds this database and acknowledged no epoch after `after` in `waited_s` seconds, so `doctor` cannot
-    /// tell the bodies of the epoch in flight from a fault (docs/spec/data.md#write-chain).
-    EpochInFlight { after: i64, waited_s: u64 },
+    /// An epoch of collect is not over after `waited_s` seconds, so `doctor` cannot tell its bodies from a fault
+    /// (docs/spec/data.md#write-chain). `epoch`: the oldest one in flight at the call; `None` when no number is open and
+    /// an insert of a collect that is gone still runs.
+    EpochInFlight { epoch: Option<i64>, waited_s: u64 },
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
@@ -247,11 +248,17 @@ impl fmt::Display for Error {
             Error::Import { run, reason } => write!(f, "import {run}: {reason}"),
             Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
             Error::Timeout { at, after_s } => write!(f, "postgres: {at}: no answer in {after_s} s"),
-            Error::EpochInFlight { after, waited_s } => write!(
-                f,
-                "collect acknowledged no epoch after epoch {after} in {waited_s} s: the epoch in flight can have its \
-                 events written and its sightings not yet, so the events without sighting cannot be counted now"
-            ),
+            Error::EpochInFlight { epoch, waited_s } => {
+                match epoch {
+                    Some(epoch) => write!(f, "epoch {epoch} of collect")?,
+                    None => f.write_str("an insert of a collect that is gone")?,
+                }
+                write!(
+                    f,
+                    " is still in flight after {waited_s} s: its events can be written and its sightings not yet, so \
+                     the events without sighting cannot be counted now"
+                )
+            }
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
             Error::NoBackupTarget => f.write_str(
                 "no backup target is set: BIGBROTR_BACKUP_URL in .env is empty",

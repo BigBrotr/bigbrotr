@@ -1221,7 +1221,10 @@ async fn sessions_of_the_roles() {
         .await
         .unwrap();
     let s = c.snapshot(1).await.unwrap();
-    assert_eq!((s.sessions, s.open_epoch), (Sessions::new(), Lanes::default()));
+    assert_eq!(
+        (s.sessions, s.open_epoch),
+        (Sessions::new(), Lanes::default())
+    );
 
     let collect = SchemaLock::shared(db.store(), "collect").await.unwrap();
     let census = SchemaLock::shared(db.store(), "census").await.unwrap();

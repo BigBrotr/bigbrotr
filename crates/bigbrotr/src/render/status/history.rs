@@ -214,17 +214,12 @@ fn held(doc: &HistoryDoc) -> Vec<(String, Option<&'static str>)> {
             Some("bigbrotr status disk"),
         ));
     }
-    if held(Input::Parts) || held(Input::Merges) || held(Input::Delayed) {
+    let slow = [Input::Parts, Input::Merges, Input::Chain, Input::Delayed];
+    if slow.into_iter().any(held) {
         why.push((
             "the database cannot keep up with the writes, mostly because of a slow disk or too little memory"
                 .to_owned(),
             Some("bigbrotr config check"),
-        ));
-    }
-    if held(Input::Chain) {
-        why.push((
-            "each write takes too long".to_owned(),
-            Some("bigbrotr status collect -v"),
         ));
     }
     if held(Input::Cold) {

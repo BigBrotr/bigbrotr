@@ -592,8 +592,8 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
 }
 
 // Property: an epoch that is still in flight when the wait ends gives no document, so no invariant is printed as a 0
-// that was not checked: doctor fails with `EpochInFlight`, exit 1, and the message names the newest acknowledged
-// epoch. A real fault beside an epoch of either lane in flight gives the same error at the bound, never a 0; beside a
+// that was not checked: doctor fails with `EpochInFlight`, exit 1, and the message names the epoch in
+// flight, so a second run shows whether it is the same one. A real fault beside an epoch of either lane in flight gives the same error at the bound, never a 0; beside a
 // live collect with none in flight it is counted at once. The bound decides nothing else: with the same wait of 0, an
 // acknowledged epoch counts 0, and a collect that is gone (no session on the lock) leaves a count, not an error. Source
 // of truth: docs/spec/cli.md#exit-codes (1: a retry later can succeed) and
@@ -602,7 +602,7 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
 #[tokio::test]
 async fn epoch_in_flight_past_the_wait_is_exit_1() {
     let in_flight = |e: &bigbrotr_store::Error| match e {
-        bigbrotr_store::Error::EpochInFlight { after, waited_s: 0 } => *after,
+        bigbrotr_store::Error::EpochInFlight { epoch, waited_s: 0 } => *epoch,
         other => panic!("{other:?}"),
     };
     let events = synthetic(25);
@@ -622,11 +622,13 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
     let e = run_with(db.store(), Args::waiting(Duration::ZERO))
         .await
         .unwrap_err();
-    assert_eq!(in_flight(&e), newest);
+    assert_eq!(in_flight(&e), Some(newest + 1));
     assert_eq!(e.exit_code(), 1);
     assert!(
-        e.to_string()
-            .contains(&format!("after epoch {newest} in 0 s")),
+        e.to_string().starts_with(&format!(
+            "epoch {} of collect is still in flight after 0 s",
+            newest + 1
+        )),
         "{e}"
     );
 
@@ -661,7 +663,7 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
     let e = run_with(db.store(), Args::waiting(Duration::ZERO))
         .await
         .unwrap_err();
-    assert_eq!(in_flight(&e), newest + 1);
+    assert_eq!(in_flight(&e), Some(newest + 2));
 
     // Collect is gone: the bound is not reached, and the planted body is a fault with its count.
     drop(collect);
@@ -3231,7 +3233,7 @@ async fn waits_for_a_running_chain_insert() {
         matches!(
             e,
             bigbrotr_store::Error::EpochInFlight {
-                after: 0,
+                epoch: None,
                 waited_s: 0
             }
         ),
