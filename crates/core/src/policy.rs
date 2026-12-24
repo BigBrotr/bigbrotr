@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::RangeInclusive;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -122,16 +122,56 @@ pub enum PolicyError {
 #[derive(Clone, PartialEq, Eq)]
 pub struct KindPolicy {
     levels: Box<[Level; 1 << 16]>,
+    /// `levels` as `runs` gives them.
+    runs: Vec<(RangeInclusive<u16>, Level)>,
     content_max: Option<u32>,
 }
+
+/// The kinds of each class, as runs.
+static CLASSES: LazyLock<Vec<(KindClass, RangeInclusive<usize>)>> = LazyLock::new(|| {
+    let class = |kind: u16| Some((Kind(kind).class()?, usize::from(kind)));
+    let all: Vec<_> = (0..=u16::MAX).filter_map(class).collect();
+    let runs = all.chunk_by(|a, b| a.0 == b.0 && a.1 + 1 == b.1);
+    runs.map(|run| (run[0].0, run[0].1..=run[run.len() - 1].1))
+        .collect()
+});
 
 impl KindPolicy {
     /// One level for every kind, the ephemeral ones too (v0.1: `Level::Full`).
     pub fn all(level: Level) -> Self {
+        Self::of(Box::new([level; 1 << 16]))
+    }
+
+    fn of(levels: Box<[Level; 1 << 16]>) -> Self {
+        let kind = |at: usize| u16::try_from(at).unwrap_or(u16::MAX);
+        let (first, last) = (
+            usize::from(*EPHEMERAL.start()),
+            usize::from(*EPHEMERAL.end()),
+        );
+        let parts = [&levels[..first], &levels[first..=last], &levels[last + 1..]];
+        let mut runs = Vec::new();
+        let mut at = 0;
+        for run in parts.into_iter().flat_map(|part| part.chunk_by(Level::eq)) {
+            runs.push((kind(at)..=kind(at + run.len() - 1), run[0]));
+            at += run.len();
+        }
         Self {
-            levels: Box::new([level; 1 << 16]),
+            levels,
+            runs,
             content_max: None,
         }
+    }
+
+    /// The policy as sorted runs of kinds with one level, which hold every kind; the ephemeral kinds are in runs of
+    /// their own. A question about the whole policy reads these few in place of 65,536 levels.
+    pub fn runs(&self) -> impl Iterator<Item = (RangeInclusive<u16>, Level)> + '_ {
+        self.runs.iter().cloned()
+    }
+
+    /// The runs of kinds at a level other than `skip`.
+    fn kept(&self) -> impl Iterator<Item = RangeInclusive<u16>> + '_ {
+        let kept = self.runs().filter(|(_, level)| *level != Level::Skip);
+        kept.map(|(run, _)| run)
     }
 
     /// This policy with `[collect] content_max` (docs/spec/config.md#content-max), in bytes; `None`: no limit.
@@ -175,21 +215,20 @@ impl KindPolicy {
             }
         }
 
-        let mut policy = Self::all(default);
-        for (kind, level) in (0..=u16::MAX).zip(policy.levels.iter_mut()) {
-            match Kind(kind).class() {
-                Some(KindClass::Ephemeral) => *level = Level::Skip,
-                Some(class) => {
-                    if let Some((_, l)) = rules.iter().find(|(s, _)| *s == Selector::Class(class)) {
-                        *level = *l;
-                    }
-                }
-                None => {}
+        let mut levels = Box::new([default; 1 << 16]);
+        for (class, run) in CLASSES.iter() {
+            let rule = rules.iter().find(|(s, _)| *s == Selector::Class(*class));
+            let level = match class {
+                KindClass::Ephemeral => Some(Level::Skip),
+                _ => rule.map(|(_, level)| *level),
+            };
+            if let Some(level) = level {
+                levels[run.clone()].fill(level);
             }
         }
         if let Some((_, level)) = rules.iter().find(|(s, _)| *s == Selector::Encrypted) {
             for kind in ENCRYPTED {
-                policy.levels[usize::from(kind.0)] = *level;
+                levels[usize::from(kind.0)] = *level;
             }
         }
         // Ranges nest or are apart, so the wider one is written first and each narrower one inside it after.
@@ -199,9 +238,9 @@ impl KindPolicy {
             _ => None,
         });
         for ((lo, hi), level) in ranges.iter().map(|&(_, span, l)| (span, l)).chain(kinds) {
-            policy.levels[usize::from(lo)..=usize::from(hi)].fill(level);
+            levels[usize::from(lo)..=usize::from(hi)].fill(level);
         }
-        Ok(policy)
+        Ok(Self::of(levels))
     }
 
     /// The level of the kind: the highest that an event of it can have.
@@ -262,7 +301,7 @@ impl Kinds {
     /// listed are those at a level other than `skip`, which are at most `KEPT_MAX` with `default = "skip"` and a short
     /// list, and with another default only when its rules skip all but `KEPT_MAX` kinds.
     pub fn of(policy: &KindPolicy) -> Self {
-        Self::kept_by(|k| policy.level(k) != Level::Skip)
+        Self::of_kept(policy.kept())
     }
 
     /// The kinds of a history session, a REQ walk or a NIP-77 session, and the note of every `req` or `neg` row: those
@@ -271,21 +310,19 @@ impl Kinds {
     /// (docs/spec/collect.md#levels). The `req` rows of the live socket (its recovery, its early events) note these
     /// kinds too, though their requests ask those of `of`.
     pub fn history(policy: &KindPolicy) -> Self {
-        Self::kept_by(|k| policy.level(k) != Level::Skip && k.class() != Some(KindClass::Ephemeral))
+        Self::of_kept(policy.kept().filter(|run| !EPHEMERAL.contains(run.start())))
     }
 
-    fn kept_by(kept: impl Fn(Kind) -> bool) -> Self {
+    /// `kept`: sorted runs, apart.
+    fn of_kept(kept: impl Iterator<Item = RangeInclusive<u16>>) -> Self {
+        let kept: Vec<_> = kept.collect();
         // Only the first `KEPT_MAX` + 1 kept kinds: one more says that the `REQ` asks for all kinds.
-        let listed: Vec<Kind> = (0..=u16::MAX)
-            .map(Kind)
-            .filter(|&k| kept(k))
-            .take(KEPT_MAX + 1)
-            .collect();
+        let first = kept.iter().cloned().flatten().take(KEPT_MAX + 1);
+        let listed: Vec<Kind> = first.map(Kind).collect();
         if listed.len() <= KEPT_MAX {
             return Self::Kept(listed.into());
         }
-        let skipped = (0..=u16::MAX).filter(|&k| !kept(Kind(k)));
-        Self::Skipped(at_most(runs(skipped), RUNS_MAX))
+        Self::Skipped(at_most(outside(&kept), RUNS_MAX))
     }
 
     /// The `kinds` of the request: of the live `REQ` and its recovery, or of a REQ walk; `None` asks for all kinds.
@@ -368,11 +405,12 @@ impl LiveLists {
     /// would leave out some that the installer named; or it keeps more than `KEPT_MAX` ephemeral kinds.
     pub fn of(policy: &KindPolicy, record: impl IntoIterator<Item = Kind>) -> Option<Self> {
         let kept = |k: &Kind| policy.level(*k) != Level::Skip;
-        let (ephemeral, stored): (Vec<Kind>, Vec<Kind>) = (0..=u16::MAX)
-            .map(Kind)
-            .partition(|k| k.class() == Some(KindClass::Ephemeral));
-        let ephemeral: Vec<Kind> = ephemeral.into_iter().filter(kept).collect();
-        let open = stored.iter().filter(|k| kept(k)).count() * 2 > stored.len();
+        let (ephemeral, stored): (Vec<_>, Vec<_>) = policy
+            .kept()
+            .partition(|run| EPHEMERAL.contains(run.start()));
+        let ephemeral: Vec<Kind> = ephemeral.into_iter().flatten().map(Kind).collect();
+        let stored: usize = stored.iter().map(ExactSizeIterator::len).sum();
+        let open = stored * 2 > policy.levels.len() - EPHEMERAL.len();
         if !open || ephemeral.len() > KEPT_MAX {
             return None;
         }
@@ -460,6 +498,22 @@ fn runs(kinds: impl Iterator<Item = u16>) -> Vec<RangeInclusive<u16>> {
         }
     }
     runs
+}
+
+/// The kinds in none of `runs` (sorted, apart), as closed runs.
+fn outside(runs: &[RangeInclusive<u16>]) -> Vec<RangeInclusive<u16>> {
+    let mut out = Vec::new();
+    // The first kind after the runs so far; `None` after 65535.
+    let mut next = Some(0);
+    for run in runs {
+        out.extend(
+            next.filter(|k| k < run.start())
+                .map(|k| k..=*run.start() - 1),
+        );
+        next = run.end().checked_add(1);
+    }
+    out.extend(next.map(|k| k..=u16::MAX));
+    out
 }
 
 /// `runs` (sorted, apart) in at most `max` runs: the gaps with the fewest kinds are filled, the first one on a tie.

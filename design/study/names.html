@@ -340,7 +340,6 @@
 <tr><td><code>ScrubFailed</code></td><td data-label="severity">critical</td><td data-label="Condition (start value)">the daily scrub sample found a stored event that does not verify</td></tr>
 <tr><td><code>LiveLagHigh</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">live lag p95 over 5 s for 5 min</td></tr>
 <tr><td><code>HistoryCreditZero</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">credit 0 for 30 min</td></tr>
-<tr><td><code>RepeatedBodies</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">over 1&nbsp;%</td></tr>
 <tr><td><code>DerivedLag</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">read indexes or statistics more than 24 h behind</td></tr>
 <tr><td><code>DiskLow</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">the 7-day growth reaches the history guard in less than 14 days, or free space below 2 × <code>disk_free_min</code></td></tr>
 <tr><td><code>ClockOffset</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">clock offset over 60 s</td></tr>
@@ -456,7 +455,10 @@ on your own machine.
   coverage      What was collected per relay and month, and what is unknown
   stats         Every statistic with its answer now, or one question
                 events | replication | authors | author-volume | cited | delay |
-                deletions | overlap | summary | relay
+                deletions | overlap | summary | relay | arrival-spread |
+                spot-checks | deletion-compliance | no-holder-left |
+                selective-absence | relay-reach
+  rank          The newest ranking run, one key in it, or --from a key
   sql           Run SQL, or open the ClickHouse client, as the reader user
 <b>Data in and out:</b>
   export        Write Parquet or JSONL into a folder, with a manifest
@@ -472,7 +474,7 @@ on your own machine.
 <b>Roles</b> (Compose runs them, one per service):
   collect       Read the relays and write the record
   census        Keep the relay registry: checks, health, discovery, NIP-66
-  serve         HTTP API and web interface
+  serve         HTTP API, web interface and archive relay
   maintain      Compaction, backups, verify, alerts, statistics, repairs
 
 <b>Global options:</b>
@@ -1063,7 +1065,7 @@ COMMENT 'Which relays had event {id}, by method, access and source, first seen w
 <p>Use this section to write or check <code>bigbrotr.toml</code>, and to know which settings live outside it.</p>
 <p>This is the contract for <code>bigbrotr.toml</code>: its tables, its keys, the form of every value, and what is never in the file. The file holds two families of settings: what to collect and measure (<code>[collect]</code>, <code>[census]</code>), and how much of the machine to use (<code>[resources]</code>); <code>[serve]</code> holds who may read (<span class="nowrap">R-44</span>, <span class="nowrap">C-OUT-4</span>). Everything else is a constant of the program. No command writes the file after <code>init</code>; state that changes at run time goes through the command line (<span class="nowrap">R-40</span>).</p>
 <p class="rule">A key is lower snake_case and says what it controls; its table gives the scope: <code>[resources] bandwidth</code>.</p>
-<p class="rule">Every size, rate, share and duration carries its unit in the value; a bare number is an error, except a count (<code>connections</code>, <code>geohash_precision</code>).</p>
+<p class="rule">Every size, rate, share and duration carries its unit in the value; a bare number is an error, except a count (<code>connections</code>).</p>
 <p class="rule">Only <code>memory</code> is required. A missing key takes its default; <code>bigbrotr config check</code> prints every value used with its origin: a line of the file, the default, or a computation.</p>
 <p class="rule">An unknown key is an error; a renamed key is an error that names the new key.</p>
 <p class="rule">There is one set of defaults: the default installation is the key defaults, and <code>init</code> writes no value in place of a default. There are no presets.</p>
@@ -1104,7 +1106,6 @@ COMMENT 'Which relays had event {id}, by method, access and source, first seen w
 <tr><td><code>[census] directories</code></td><td data-label="Default"><code>[]</code></td></tr>
 <tr><td><code>[census] write_probe</code></td><td data-label="Default"><code>false</code></td></tr>
 <tr><td><code>[census] geo_database</code>, <code>asn_database</code></td><td data-label="Default"><code>""</code>: the check is <code>skip</code></td></tr>
-<tr><td><code>[census] geohash_precision</code></td><td data-label="Default"><code>4</code></td></tr>
 <tr><td><code>[census.publish] enabled</code></td><td data-label="Default"><code>false</code></td></tr>
 <tr><td><code>[census.publish] relays</code></td><td data-label="Default"><code>[]</code></td></tr>
 <tr><td><code>[census.publish] key_file</code></td><td data-label="Default">unset: the identity key</td></tr>
@@ -1129,7 +1130,7 @@ COMMENT 'Which relays had event {id}, by method, access and source, first seen w
 <h3>The default installation</h3>
 <pre class="code" data-lang="toml"># bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-11-12
 # this machine: 16 cores · 64.0 GB RAM (58.2 GB available) · 3.6 TB free on ./data (NVMe)
-# answers: relays discovered · store full · since all · memory 11GB
+# answers: relays discovered · store full · since all · memory 9GB
 # same file: bigbrotr init --yes
 # A line that starts with "#" shows the default and why. Every key: docs/config.md
 # Check a change before a restart: bigbrotr config check
@@ -1158,9 +1159,8 @@ relays = "discovered"                # every active relay; the census adds new o
 # canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # write_probe = false                # test writes with the probe key; first: bigbrotr key new probe
 # directories = []                   # external relay lists as a discovery source
-# geo_database = ""                  # your own MaxMind country file; empty: no geo check
+# geo_database = ""                  # your own MaxMind city file; empty: no geo check
 # asn_database = ""                  # your own MaxMind ASN file; empty: no net check
-# geohash_precision = 4              # a cell of about 39 × 20 km
 
 [census.publish]
 # enabled = false                    # publish NIP-66 with the identity key; pushed to relays below
@@ -1170,7 +1170,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
 [resources]
-memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
+memory = "9GB"                       # the whole installation; computed need for these answers: 8.6 GB
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
@@ -1240,7 +1240,6 @@ memory = "11GB"                      # the whole installation; computed need for
 <tr><td><code>HistoryCreditZero</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">credit 0 for 30 min</td><td data-label="Fix"><code>bigbrotr status history</code></td></tr>
 <tr><td><code>CollectionPaused</code></td><td data-label="Severity"><code>critical</code></td><td data-label="Condition (start value)">collect has closed its live subscriptions at the collection guard; its state is <code>paused</code></td><td data-label="Fix"><code>bigbrotr status disk</code></td></tr>
 <tr><td><code>InsertRejected</code></td><td data-label="Severity"><code>critical</code></td><td data-label="Condition (start value)">any rejected insert</td><td data-label="Fix"><code>bigbrotr status disk</code>; free space with <code>bigbrotr prune --before</code> or more disk</td></tr>
-<tr><td><code>RepeatedBodies</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">&gt; 1%</td><td data-label="Fix"><code>bigbrotr status collect</code> (dedupe line); report it with <code>bigbrotr doctor --report</code></td></tr>
 <tr><td><code>DerivedLag</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">read indexes or statistics &gt; 24 h behind</td><td data-label="Fix"><code>bigbrotr status</code> (derived line); check that maintain runs: <code>docker compose ps maintain</code></td></tr>
 <tr><td><code>DiskLow</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">the 7-day growth reaches the history guard in less than 14 days, or free below 2 × <code>disk_free_min</code> for 10 min</td><td data-label="Fix"><code>bigbrotr status disk</code></td></tr>
 <tr><td><code>ClockOffset</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">absolute offset &gt; 60 s</td><td data-label="Fix">check time synchronisation on the host (<code>timedatectl status</code>)</td></tr>

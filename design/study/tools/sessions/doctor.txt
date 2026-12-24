@@ -20,8 +20,8 @@ The record is whole: 13 checks passed. Nothing to do.
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
-{err}✗{/} cursors beyond acknowledged: 41 cursors claim history that the record does not
-  hold: the record lost rows after they were acknowledged, or a restore was
+{err}✗{/} cursors beyond acknowledged: 41 cursors claim live events that the record does
+  not hold: the record lost rows after they were acknowledged, or a restore was
   partial
   ways forward, none deletes anything:
     bigbrotr reconcile

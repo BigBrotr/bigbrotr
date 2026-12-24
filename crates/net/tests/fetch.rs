@@ -661,7 +661,7 @@ mod fetch {
     }
 
     /// Property: a fetch gives collect each body that it asked of a kind at `skip`, an ephemeral one too
-    /// (docs/spec/collect.md#dedupe-map, fill rule 4), under the policy that skips no other kind; one that comes before
+    /// (docs/spec/collect.md#skipped-id), under the policy that skips no other kind; one that comes before
     /// the relay refuses the request goes too. Hostile: an ephemeral event that nobody asked is counted and goes
     /// nowhere, so a relay cannot fill the dedupe map with them. Source of truth: the frames that the test gives the tap.
     #[tokio::test(start_paused = true)]
@@ -1224,7 +1224,7 @@ mod fetch {
     /// Property: each copy of a fetch that the fetch does not keep counts once in `Fetched::rejected`, under the key
     /// of its reason as a session row keys it: one message per reject reason of the chain, `too_large` by the kind of
     /// its event, and a body of a kind at `skip` as `skipped`, whose id is then `missed`, and whose copy goes to
-    /// collect before the end (`Report::Skipped`, docs/spec/collect.md#dedupe-map, fill rule 4); the valid copies are
+    /// collect before the end (`Report::Skipped`, docs/spec/collect.md#skipped-id); the valid copies are
     /// the copies of the fetch. Hostile: the relay plays `Malformed`, which answers the request first with one message per
     /// reject reason made from the newest asked event, then a valid copy of it with an extra key, then the stored
     /// events. Restricted: the kind policy skips the kind of one asked event. Source of truth: the mode text of

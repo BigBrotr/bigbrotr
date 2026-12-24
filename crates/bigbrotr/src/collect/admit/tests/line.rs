@@ -42,6 +42,7 @@ async fn row_on_disk_before_a_later_body_reads() {
         .await
         .unwrap();
     run.send(need_list(3, &[e.id, e.id])).await;
+    run.until("the insert held", || waits_on_lock(&db)).await;
     let recv = now_ms();
     run.send(copy(&e, b, 1, Method::Live, recv)).await;
     run.send(end_with(3, a, Method::Neg, (now, recv), 0, BTreeMap::new()))
@@ -51,7 +52,7 @@ async fn row_on_disk_before_a_later_body_reads() {
         sightings_of(&db, &e).await == 1 && acks.borrow().is_some_and(|a| a.w_ms > recv)
     })
     .await;
-    assert!(waits_on_lock(&db).await, "the insert is held");
+    assert!(waits_on_lock(&db).await, "the insert is still held");
     db.postgres().batch_execute("COMMIT").await.unwrap();
     run.until("A's neg sighting, its row gone", || async {
         let neg = format!(
@@ -85,10 +86,23 @@ fn ids(from: u8, to: u8) -> Vec<EventId> {
     (from..to).map(|n| EventId([n; 32])).collect()
 }
 
-/// The answer to the need list `ids` of the piece `window`: taken, its ids without a body, the room left.
+/// Runs the read of the need list that came last, and leaves the steps before it in the line.
+async fn answer_list(s: &mut Stage) {
+    let before: Vec<Step> = s.line.drain(..s.line.len() - 1).collect();
+    let read = s.next_statement().await.ok().unwrap().unwrap();
+    let answer = read.await;
+    assert!(s.executed(answer).await.is_ok());
+    for step in before.into_iter().rev() {
+        s.line.push_front(step);
+    }
+}
+
+/// The answer to the need list `ids` of the piece `window`: taken, its ids without a body, the room left. What it adds to
+/// the line stays there.
 async fn took(s: &mut Stage, n: u64, window: Window, ids: &[EventId]) -> (bool, u64, u64) {
     let (need, took) = piece(n, window, u64::try_from(ids.len()).unwrap(), ids);
     assert!(s.report(need).await.is_ok());
+    answer_list(s).await;
     let took = took.await.unwrap();
     (took.taken, took.wanted, took.room)
 }
@@ -201,6 +215,7 @@ async fn ids_of_two_pieces_count_once() {
     for (window, remote) in [(high, 17), (low, 27)] {
         let (need, took) = piece(7, window, remote, &named);
         assert!(s.report(need).await.is_ok());
+        answer_list(&mut s).await;
         assert!(took.await.unwrap().taken);
     }
     let (reply, given) = oneshot::channel();
@@ -256,7 +271,7 @@ async fn waiting_bodies_share_a_read() {
     known(&map, &events);
     for e in &events {
         hub.state().leaves(std::iter::once(&e.id));
-        s.rows(vec![body_of(e, server)], Vec::new());
+        s.rows(vec![body_of(e, server)]);
     }
     assert!(!hub.page(1_200), "1,200 wait");
     assert!(hub.page(1_201));

@@ -207,7 +207,6 @@ mod nip66 {
 
     fn publish() -> Publish {
         Publish {
-            geohash_precision: 4,
             ..Publish::default()
         }
     }
@@ -1161,18 +1160,15 @@ mod nip66 {
     // Property: `net` and `geo` have the time of the latest `dns` check that returned the address that the newest `open`
     // reached; an address of the URL has the time of the `open`. An address that no `dns` check of the last 28,800 s
     // returned has neither, one that a database does not hold is `ok` with no value. The first `g` is as long as leaves
-    // the cell not smaller than the accuracy radius, at most the setting, and each shorter prefix follows. Source of
-    // truth: docs/spec/census.md#checks, #geo (20 km → 4, 200 km → 3, 1,000 km → 2); the geohash alphabet of the place.
+    // the cell not smaller than the accuracy radius, at most 4, and 2 where the file gives no radius; each shorter
+    // prefix follows. Source of truth: docs/spec/census.md#checks, #geo (20 km → 4, 200 km → 3, 1,000 km → 2); the
+    // geohash alphabet of the place.
     #[test]
     fn address_and_place() {
         let first = content(&spec_examples()[0]);
         let mut w = healthy(&first);
-        let ladder = |w: &World, geohash_precision| {
-            let p = Publish {
-                geohash_precision,
-                ..publish()
-            };
-            let event = w.build(&p).unwrap().event;
+        let ladder = |w: &World| {
+            let event = w.build(&publish()).unwrap().event;
             named(&event, "g").concat().join(" ")
         };
         for (km, g) in [
@@ -1181,19 +1177,16 @@ mod nip66 {
             (Some(50), "u0y u0 u"),
             (Some(20), "u0yj u0y u0 u"),
             (Some(1), "u0yj u0y u0 u"),
-            (None, "u0yj u0y u0 u"),
+            (None, "u0 u"),
+            (Some(0), "u0 u"),
             (Some(u16::MAX), ""),
         ] {
             w.geo[0].accuracy_km = km;
-            assert_eq!(ladder(&w, 4), g, "{km:?}");
+            assert_eq!(ladder(&w), g, "{km:?}");
         }
-        w.geo[0].accuracy_km = Some(20);
-        assert_eq!(ladder(&w, 2), "u0 u");
-        assert_eq!(ladder(&w, 0), "");
         w.geo[0].accuracy_km = Some(1);
-        assert_eq!(ladder(&w, 9).split(' ').next().unwrap().len(), 6);
         w.geo[0].lat = None;
-        assert_eq!(ladder(&w, 4), "");
+        assert_eq!(ladder(&w), "");
         let times = |w: &World| {
             let c = named(&w.event(), "c");
             let of = |name: &str| c.iter().find(|c| c[0] == name).map(|c| c[2].clone());

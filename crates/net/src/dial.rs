@@ -49,6 +49,10 @@ pub const RECEIVE_BUFFER: usize = 128 * 1024;
 /// The most bytes the WebSocket layer holds unsent (docs/spec/flow.md#path, step 2). A relay that pings and reads
 /// nothing gets one pong held and the rest dropped, and a send over it fails, which ends the socket.
 const SEND_BUFFER: usize = 1 << 20;
+/// The bytes that tungstenite takes from the layer below at once, a buffer that each socket holds and that the library
+/// fills with zeros before each read (its default is 128 KiB). `limit` hands over at most `CHUNK`.
+const READ_BUFFER: usize = 16 * 1024;
+const _: () = assert!(READ_BUFFER >= limit::CHUNK);
 
 /// What an installation may dial, whom a `wss` dial trusts, and how the installation names itself. `Guard::default()`
 /// is the guard of the binary; `Guard::strict()` is the address table alone in every build. Both trust the
@@ -1073,6 +1077,7 @@ async fn upgrade(
     let config = WebSocketConfig::default()
         .max_message_size(Some(message_max))
         .max_frame_size(Some(message_max))
+        .read_buffer_size(READ_BUFFER)
         .max_write_buffer_size(SEND_BUFFER);
     // `client_async_with_config` takes the `Host` header from the URL and returns any status other than 101 as an
     // error: it follows no redirect.

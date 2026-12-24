@@ -39,8 +39,8 @@ const RESULTS: [&str; 12] = [
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AdmitMetrics {
     pub(crate) admitted: Family<Verdict, Counter>,
-    /// The ids that wait for the answer of the fallback read, the one in flight included.
-    pub(crate) fallback_queue: Gauge,
+    /// The ids that wait for the answer of the known read, the one in flight included.
+    pub(crate) known_queue: Gauge,
     /// The `missing` of each final `neg` row: ids announced by NIP-77 and not served after 3 attempts
     /// (`scheduler::unserved`).
     pub(crate) unserved_ids: Counter,
@@ -75,9 +75,9 @@ pub(crate) fn register(r: &mut Registry) -> AdmitMetrics {
         m.admitted.clone(),
     );
     r.register(
-        "fallback_queue",
-        "Ids that wait for the batched fallback read of the events key, the read in flight included",
-        m.fallback_queue.clone(),
+        "known_queue",
+        "Ids that wait for the known read, the read in flight included",
+        m.known_queue.clone(),
     );
     r.register(
         "unserved_ids",

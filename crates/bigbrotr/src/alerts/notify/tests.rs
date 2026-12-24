@@ -404,7 +404,7 @@ async fn heartbeat_stops_when_unhealthy() {
     let mut c = courier(None, Some(url));
     let ok = calm();
     let mut warn = calm();
-    warn.repeated_bodies = Some(0.5);
+    warn.clock_offset_s = Some(120);
     let mut fail = calm();
     fail.roles = vec![crate::alerts::tests::role("collect", 31_000)];
     let mut paused = calm();

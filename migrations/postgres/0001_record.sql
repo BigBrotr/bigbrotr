@@ -34,12 +34,10 @@ CREATE TABLE relay (
   last_mentioned_at timestamptz
 );
 
-CREATE TABLE cursor (
-  relay  integer REFERENCES relay(id),
-  stream text CHECK (stream IN ('live', 'history')),  -- one history subscription per relay
-  pos    bigint,                         -- created_at reached (history) or receive time (live)
-  pinned bigint,                         -- oldest receive time not yet acknowledged of a cold partition
-  PRIMARY KEY (relay, stream)
+CREATE TABLE cursor (                    -- live: what history has of a relay is in sessions
+  relay  integer PRIMARY KEY REFERENCES relay(id),
+  pos    bigint,                         -- start of the oldest gap that no recovery answered, a receive time (Unix ms)
+  pinned bigint                          -- oldest receive time not yet acknowledged of a cold partition
 );
 
 CREATE TABLE batch (                     -- one row per acknowledged epoch: the history of W
@@ -270,7 +268,7 @@ CREATE TABLE level_raise (               -- a derived table to rebuild after a l
   kind       integer,
   raised     timestamptz NOT NULL,       -- the config_log time of the raise
   state      text NOT NULL CHECK (state IN ('waiting', 'rebuilding', 'done')),
-  late       bigint NOT NULL DEFAULT 0,  -- richer rows of the kind written after the last rebuild (import, refetch, a live copy treated as new)
+  late       bigint NOT NULL DEFAULT 0,  -- richer rows of the kind written after the last rebuild (import, refetch, a live copy richer than its stored row)
   rebuilt_at timestamptz,
   PRIMARY KEY (tbl, kind)
 );

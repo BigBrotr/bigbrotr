@@ -1,0 +1,312 @@
+//! The local set of a history session (docs/spec/collect.md#nip77): the ids that a relay gave this installation, without
+//! those that an `ok` session recorded as removed there (docs/spec/collect.md#audit, "Returns"). Whether an id is removed
+//! is the rule of docs/spec/data.md#presence: a removal of it, a `gone` row or a horizon above its `created_at`, has no
+//! `back` after it and is newer than the first time of the id with each method.
+
+use std::collections::HashMap;
+
+use bigbrotr_core::{EventId, Kind, RelayId};
+use clickhouse::query::RowCursor;
+use serde::Deserialize;
+
+use crate::{Error, Store, ch_error};
+
+/// The ids of the newest part of a range of `created_at`, down to `from`, a whole number of seconds: each once, sorted by
+/// `created_at` then id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewestIds {
+    pub from: u64,
+    pub ids: Vec<(u64, EventId)>,
+}
+
+/// The rows that a read gave, newest first.
+#[derive(Default)]
+struct Rows {
+    count: usize,
+    /// The seconds of the first and of the last row.
+    seconds: Option<(u64, u64)>,
+    ids: Vec<(u64, EventId)>,
+}
+
+impl Rows {
+    fn count(&mut self, created_at: u64) {
+        self.count += 1;
+        self.seconds = Some((self.seconds.map_or(created_at, |s| s.0), created_at));
+    }
+
+    /// The newest part, from `from` up, of a read of `most` rows and one more; `Err`: its top second alone has more rows
+    /// than that, so this second is read whole. A part is never shorter.
+    fn newest(mut self, from: u64, most: usize) -> Result<NewestIds, u64> {
+        match self.seconds {
+            Some((first, last)) if self.count > most => {
+                if first == last {
+                    return Err(last);
+                }
+                // The last second of a list that the limit ended can lack ids.
+                self.ids.retain(|(at, _)| *at > last);
+                Ok(self.whole(last + 1))
+            }
+            _ => Ok(self.whole(from)),
+        }
+    }
+
+    /// Every row from `from` up is here.
+    fn whole(self, from: u64) -> NewestIds {
+        let mut ids = self.ids;
+        ids.reverse();
+        // The rows of one id, one for each method or part not merged, come one after the other.
+        ids.dedup();
+        NewestIds { from, ids }
+    }
+}
+
+/// The kinds of a read, in its `WHERE`.
+fn of_kinds(kinds: Option<&[Kind]>) -> String {
+    let list = |kinds: &[Kind]| {
+        let kinds: Vec<String> = kinds.iter().map(|k| k.0.to_string()).collect();
+        format!(" AND has([{}], kind)", kinds.join(","))
+    };
+    kinds.map(list).unwrap_or_default()
+}
+
+/// The ids that `relay` gave this installation (`src = 0`) and still has, as far as the record knows, of the kinds
+/// `kinds`: those of the newest part of `[from, to)` that takes at most `most` rows. ClickHouse drops the rows of the
+/// other relays, so they cost no transfer and no memory here, and it stops where the list ends.
+pub async fn relay_ids(
+    store: &Store,
+    (from, to): (u64, u64),
+    relay: RelayId,
+    kinds: Option<&[Kind]>,
+    most: usize,
+) -> Result<NewestIds, Error> {
+    let removals = Removals::of(store, (from, to), relay).await?;
+    let first = relay_rows(
+        store,
+        (from, to),
+        relay,
+        kinds,
+        most.saturating_add(1),
+        &removals,
+    );
+    match first.await?.newest(from, most) {
+        Ok(part) => Ok(part),
+        Err(second) => {
+            let range = (second, second + 1);
+            let rows = relay_rows(store, range, relay, kinds, usize::MAX, &removals);
+            Ok(rows.await?.whole(second))
+        }
+    }
+}
+
+/// The `limit` newest rows of `relay_ids` in `[from, to)`.
+async fn relay_rows(
+    store: &Store,
+    (from, to): (u64, u64),
+    relay: RelayId,
+    kinds: Option<&[Kind]>,
+    limit: usize,
+    removals: &Removals,
+) -> Result<Rows, Error> {
+    let at = "read the ids of a relay";
+    // No `DISTINCT`: ClickHouse runs it in this order at 50 to 60 us per id. The order names the whole id.
+    let read = |columns: &str| {
+        store
+            .clickhouse()
+            .query(&format!(
+                "SELECT {columns} FROM sightings \
+                 WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0{} \
+                 ORDER BY created_at DESC, id DESC LIMIT ?",
+                of_kinds(kinds)
+            ))
+            .bind(from)
+            .bind(to)
+            .bind(relay.0)
+            .bind(limit)
+    };
+    // Most relays lost nothing in the range: then the read takes no column of the removals.
+    if removals.lost_none() {
+        return listed(read("created_at, id").fetch(), at).await;
+    }
+    let rows = read("created_at, id, kind, method, first_seen").fetch::<Sighting>();
+    let mut rows = rows.map_err(ch_error(at))?;
+    let (mut got, mut open) = (Rows::default(), Open::default());
+    while let Some(s) = rows.next().await.map_err(ch_error(at))? {
+        got.count(s.created_at);
+        let id = (s.created_at, EventId(s.id));
+        if open.id != Some(id) {
+            got.ids.extend(open.settle());
+            open.id = Some(id);
+            open.gone = removals.removal(&s);
+        }
+        open.first(s.method, s.first_seen);
+    }
+    got.ids.extend(open.settle());
+    Ok(got)
+}
+
+/// The ids of `events` of the kinds `kinds`, of the newest part of `[from, to)` that takes at most `most` rows: the local
+/// set of every relay with provenance `off`, when no sighting says who gave an id.
+pub async fn stored_ids(
+    store: &Store,
+    (from, to): (u64, u64),
+    kinds: Option<&[Kind]>,
+    most: usize,
+) -> Result<NewestIds, Error> {
+    let read = |(from, to): (u64, u64), limit: usize| {
+        let rows = store
+            .clickhouse()
+            .query(&format!(
+                "SELECT created_at, id FROM events WHERE created_at >= ? AND created_at < ?{} \
+                 ORDER BY created_at DESC, id DESC LIMIT ?",
+                of_kinds(kinds)
+            ))
+            .bind(from)
+            .bind(to)
+            .bind(limit)
+            .fetch();
+        listed(rows, "read the ids of events")
+    };
+    let first = read((from, to), most.saturating_add(1)).await?;
+    match first.newest(from, most) {
+        Ok(part) => Ok(part),
+        Err(second) => Ok(read((second, second + 1), usize::MAX).await?.whole(second)),
+    }
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Held {
+    created_at: u64,
+    id: [u8; 32],
+}
+
+/// Every row of `rows` is an id of the list.
+async fn listed(
+    rows: Result<RowCursor<Held>, clickhouse::error::Error>,
+    at: &'static str,
+) -> Result<Rows, Error> {
+    let mut rows = rows.map_err(ch_error(at))?;
+    let mut got = Rows::default();
+    while let Some(k) = rows.next().await.map_err(ch_error(at))? {
+        got.count(k.created_at);
+        got.ids.push((k.created_at, EventId(k.id)));
+    }
+    Ok(got)
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Sighting {
+    created_at: u64,
+    id: [u8; 32],
+    kind: u16,
+    method: i8,
+    first_seen: i64,
+}
+
+/// The id whose rows come, one after the other.
+#[derive(Default)]
+struct Open {
+    id: Option<(u64, EventId)>,
+    /// The time of its removal.
+    gone: Option<i64>,
+    /// Its first time with each method: rows of one method that are not merged yet have more than one.
+    firsts: Vec<(i8, i64)>,
+}
+
+impl Open {
+    fn first(&mut self, method: i8, seen: i64) {
+        match self.firsts.iter_mut().find(|(m, _)| *m == method) {
+            Some((_, first)) => *first = seen.min(*first),
+            None => self.firsts.push((method, seen)),
+        }
+    }
+
+    /// Every row of the id came: the id, when the relay has it. A removal that is not newer than the first time of some
+    /// method is older than what the relay gave then.
+    fn settle(&mut self) -> Option<(u64, EventId)> {
+        let newest = self.firsts.drain(..).map(|(_, first)| first).max();
+        let gone = self.gone.take();
+        let removed = gone.is_some_and(|at| newest.is_some_and(|seen| at > seen));
+        self.id.take().filter(|_| !removed)
+    }
+}
+
+/// What the record holds of the removals of one relay in a range.
+struct Removals {
+    /// The horizons that meet the range, each cut to it, so all those that cover the whole range are one.
+    horizons: Vec<Horizon>,
+    /// The last `gone` and the last `back` of each id that has one, in milliseconds; 0 for none.
+    marks: HashMap<[u8; 32], (i64, i64)>,
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Horizon {
+    lo: u64,
+    hi: u64,
+    last: i64,
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Mark {
+    id: [u8; 32],
+    gone: i64,
+    back: i64,
+}
+
+impl Removals {
+    /// The removals of `relay` in `[from, to)` that the record holds now.
+    async fn of(store: &Store, (from, to): (u64, u64), relay: RelayId) -> Result<Removals, Error> {
+        let ch = store.clickhouse();
+        let horizons = ch
+            .query(
+                "SELECT greatest(t_from, ?) AS lo, least(t_min, ?) AS hi, max(at) AS last FROM retention \
+                 WHERE relay = ? AND t_from < ? AND t_min > ? GROUP BY lo, hi",
+            )
+            .bind(from)
+            .bind(to)
+            .bind(relay.0)
+            .bind(to)
+            .bind(from)
+            .fetch_all::<Horizon>();
+        let marks = ch
+            .query(
+                "SELECT id, maxIf(at, state = 'gone') AS gone, maxIf(at, state = 'back') AS back FROM transitions \
+                 WHERE created_at >= ? AND created_at < ? AND relay = ? GROUP BY id",
+            )
+            .bind(from)
+            .bind(to)
+            .bind(relay.0)
+            .fetch_all::<Mark>();
+        let (horizons, marks) = tokio::join!(horizons, marks);
+        let marks = marks.map_err(ch_error("read the transitions of the relay"))?;
+        Ok(Removals {
+            horizons: horizons.map_err(ch_error("read the horizons of the relay"))?,
+            marks: marks
+                .into_iter()
+                .map(|m| (m.id, (m.gone, m.back)))
+                .collect(),
+        })
+    }
+
+    /// The record holds no removal of the relay in the range.
+    fn lost_none(&self) -> bool {
+        self.horizons.is_empty() && self.marks.is_empty()
+    }
+
+    /// The time of the last removal of the id of `s` with no `back` after it. None for a kind of the restricted set: no
+    /// session proves its absence, so no horizon counts for it (docs/spec/collect.md#restricted, rule 3).
+    fn removal(&self, s: &Sighting) -> Option<i64> {
+        if Kind(s.kind).is_restricted() {
+            return None;
+        }
+        let (gone, back) = self.marks.get(&s.id).copied().unwrap_or_default();
+        let horizon = self
+            .horizons
+            .iter()
+            .filter(|h| h.lo <= s.created_at && s.created_at < h.hi)
+            .map(|h| h.last)
+            .max()
+            .unwrap_or_default();
+        let at = gone.max(horizon);
+        (at > 0 && at >= back).then_some(at)
+    }
+}

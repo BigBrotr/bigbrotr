@@ -1,8 +1,8 @@
 $ bigbrotr reconcile
 ✓ PostgreSQL is repaired but for the relays that were not copied; nothing was
   deleted
-cursors     9,999,999,999,999 of 9,999,999,999,999 moved back to what the
-            sessions prove
+cursors     9,999,999,999,999 of 9,999,999,999,999 moved back to the last live
+            moment that is stored
 relays      9,999,999,999,999 copied to clickhouse
             9,999,999,999,999 copied to postgres
             not copied: relay 4294967295, 4294967294, 4294967293 … 37 more

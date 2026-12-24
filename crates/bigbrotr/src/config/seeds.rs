@@ -127,9 +127,9 @@ impl Seeds {
             .then(|| parse(SHIPPED).map_err(|e| format!("the shipped config/seeds.txt: {e}")))
     }
 
-    /// What stands for the list in a build with none, when the file names its relays: no line, and two numbers for the
-    /// memory (docs/spec/config.md#shares, "Without a seed list"). Every estimate of the disk and the traffic of such a
-    /// relay is not known, as for each relay outside a list.
+    /// What stands for the list in a build with none, when the file names its relays: no line, and two bounds
+    /// (docs/spec/config.md#shares, "Without a seed list"). Every estimate of the disk and the traffic of such a relay is
+    /// not known, as for each relay outside a list.
     pub(crate) fn none() -> Seeds {
         let why = || "unknown until 24 h of collection".to_owned();
         Seeds {

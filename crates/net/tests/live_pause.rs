@@ -302,7 +302,7 @@ mod live {
         let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
         assert_eq!(subs, ["live", "gap"]);
         let since = unix_s(ended.ended_ms) - 120;
-        let until = unix_s(next.started_ms);
+        let until = unix_s(next.started_ms) + 900;
         let want = Filter {
             since: Some(since),
             until: Some(until),
@@ -393,7 +393,7 @@ mod live {
         assert!(asked_ms - first.ended_ms <= 3_600_000 + 31_000);
         let want = Filter {
             since: Some(unix_s(first.ended_ms) - 120),
-            until: Some(unix_s(asked_ms)),
+            until: Some(unix_s(asked_ms) + 900),
             limit: Some(500),
             ..Filter::default()
         };

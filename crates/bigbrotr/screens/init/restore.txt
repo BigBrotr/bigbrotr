@@ -4,7 +4,7 @@ this machine   4 cores · 8.0 GB RAM, 6.9 GB available
 data folder    ./data on /dev/sda2 (ext4, SSD) · 466 GB free
 speed          disk 1,000 synced writes a second (200 needed)
                processor 14,200 signature checks a second for each core
-carries        the best 20 relays of the seed list, with 6GB of memory
+carries        the best 327 relays of the seed list, with 6GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 
 backup         the target in BIGBROTR_BACKUP_URL of .env, to restore from
