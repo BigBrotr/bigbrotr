@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    MIN_CHECKS, Missing, Network, Question, REACH_DAYS, Reach, RelayReach, RelayReachDoc,
-    RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams, StatsPage, share,
+    MIN_CHECKS, Missing, MissingWord, Network, Question, REACH_DAYS, Reach, RelayReach,
+    RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams,
+    StatsPage, share,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
@@ -312,22 +313,31 @@ async fn items(
 }
 
 /// The reach of the relay with the registry number `relay` in the window of a request with no parameter, up to the last
-/// day of the census; `None` when it is not measured.
-pub(super) async fn of_relay(r: Reads<'_>, relay: u32) -> Result<Option<RelayReach>, ReadError> {
-    let Some(days) = last_days(r).await? else {
-        return Ok(None);
+/// day of the census, or why there is none.
+pub(super) async fn of_relay(
+    r: Reads<'_>,
+    relay: u32,
+) -> Result<Result<RelayReach, MissingWord>, ReadError> {
+    let days = match last_days(r).await? {
+        Ok(days) => days,
+        Err(word) => return Ok(Err(word)),
     };
     let sql = by_share(&seconds(days, &of_relays([relay])), MIN_CHECKS, "");
     let found: Vec<Time> = r.rows("reach of one relay", &sql, &[]).await?;
-    Ok(items(r, found, days, MIN_CHECKS).await?.pop())
+    let item = items(r, found, days, MIN_CHECKS).await?.pop();
+    Ok(item.ok_or(MissingWord::NotMeasured))
 }
 
 /// The reach of every relay that has a share in the window of a request with no parameter, by its registry number, as the
-/// relay list shows it; none while the census does not run.
-pub(crate) async fn reach(q: &Query, rest: Rest) -> Result<HashMap<u32, Reach>, ReadError> {
+/// relay list shows it, or why no relay has one.
+pub(crate) async fn reach(
+    q: &Query,
+    rest: Rest,
+) -> Result<Result<HashMap<u32, Reach>, MissingWord>, ReadError> {
     let r = Reads::of_part(q, rest);
-    let Some(days) = last_days(r).await? else {
-        return Ok(HashMap::new());
+    let days = match last_days(r).await? {
+        Ok(days) => days,
+        Err(word) => return Ok(Err(word)),
     };
     let sql = format!(
         "SELECT canonical, up, down, unknown FROM {} WHERE n >= {MIN_CHECKS}",
@@ -343,18 +353,19 @@ pub(crate) async fn reach(q: &Query, rest: Rest) -> Result<HashMap<u32, Reach>, 
         };
         Some((relay, reach))
     });
-    Ok(of.collect())
+    Ok(Ok(of.collect()))
 }
 
-/// The window of a request with no parameter, up to the last day of the census that the table holds. `None` before the
-/// first one, and while the census does not run: the window is then of days gone by.
-async fn last_days(r: Reads<'_>) -> Result<Option<Days>, ReadError> {
+/// The window of a request with no parameter, up to the last day of the census that the table holds, or why there is
+/// none: before the first day, and while the census does not run, when the window would be of days gone by.
+async fn last_days(r: Reads<'_>) -> Result<Result<Days, MissingWord>, ReadError> {
     if !r.within(async { Ok(r.q.runs_census().await?) }).await? {
-        return Ok(None);
+        return Ok(Err(MissingWord::NotMeasured));
     }
     let last = r.within(r.q.last_day(&[TABLE], r.rest)).await?.ok();
-    Ok(last.map(|last| Days {
+    let days = last.map(|last| Days {
         last,
         count: REACH_DAYS,
-    }))
+    });
+    Ok(days.ok_or(MissingWord::NotYet))
 }

@@ -52,9 +52,9 @@ async fn run(db: &TempDb, sql: &str) {
     done.unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-/// The id of the event `n`: its number.
+/// The id of the event `n`. Its first 8 bytes are of no other event: `bb.event_by_id` reads 8 events of one prefix.
 pub(crate) fn id(n: u32) -> String {
-    format!("{n:064x}")
+    format!("{n:016x}{n:048x}")
 }
 
 /// The events `1` to `n` of `AUTHOR`, one second apart from 2026-11-28 on, with their locators and their arrival. The
@@ -65,12 +65,18 @@ pub(crate) async fn events(db: &TempDb, n: u32) {
         &format!(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              SELECT if(number = 40, 30023, 1), unhex('{AUTHOR}'), 1795824000 + number, \
-                    unhex(leftPad(lower(hex(number)), 64, '0')), unhex(repeat('00', 64)), \
+                    unhex(concat(leftPad(lower(hex(number)), 16, '0'), leftPad(lower(hex(number)), 48, '0'))), \
+                    unhex(repeat('00', 64)), \
                     [[if(number = 40, 'd', 't'), 'a,b']], 'text', 4, 'full', {D} \
              FROM numbers(1, {n})"
         ),
     )
     .await;
+    located(db).await;
+}
+
+/// The locators and the arrival of the events of `db`, all of the insert day `D`.
+pub(crate) async fn located(db: &TempDb) {
     run(
         db,
         &format!(

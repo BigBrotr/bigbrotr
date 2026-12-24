@@ -11,7 +11,7 @@ use super::page::Reader;
 use crate::http::{Problem, link};
 
 /// The paths that no index holds in `public` mode, each with what is below it.
-const CLOSED: [&str; 6] = ["/events", "/authors", "/search", "/go", "/rank", "/v1/"];
+const CLOSED: [&str; 5] = ["/events", "/authors", "/go", "/rank", "/v1/"];
 
 /// The pages of the sitemap beside those of the relays, each when this serve has it.
 const PAGES: [&str; 7] = [

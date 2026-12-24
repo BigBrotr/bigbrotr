@@ -27,11 +27,20 @@
   <div class="head"><h2 id="h-why">Why it can be missing</h2></div>
   <ul class="marks">
   {% call b::line() %}No collected relay served it: an event that none of them gave is not here.{% endcall %}
-  {% call b::line() %}Its kind is not kept here: <a href="/about#levels">About</a> has the level of each kind.{% endcall %}
+  {% call b::line() %}Its kind is not kept here{% if page.context.leads("/about") %}: <a href="/about#levels">About</a> has the level of each kind{% endif %}.{% endcall %}
   {% call b::line() %}It is a hash of something else: then it never was an event or an author.{% endcall %}
   </ul>
 </section>
 </div>
+{%- when Answer::Waits(url) %}
+<section class="block" id="next" aria-labelledby="h-next">
+  <div class="head"><h2 id="h-next">Ways forward</h2></div>
+  <ul class="marks">
+  {% call b::line() %}Come back later: the first checks of a new installation take some hours.{% endcall %}
+  {% call b::line() %}The operator of this installation can check it now, on the host. This page changes nothing.{% endcall %}
+  </ul>
+  <p class="ways">On the host:<code>{{ self.command("check", url) }}</code></p>
+</section>
 {%- when Answer::NoRelay with { url, rules } %}
 {%- if !rules.is_empty() %}
 <section class="block" id="rules" aria-labelledby="h-rules">
@@ -42,10 +51,10 @@
 <section class="block" id="next" aria-labelledby="h-next">
   <div class="head"><h2 id="h-next">Ways forward</h2></div>
   <ul class="marks">
-  {% call b::line() %}<a href="{{ self.known(url) }}">The known relays with this host</a>: a relay can stand here with another path or port.{% endcall %}
+  {% if let Some(known) = self.known(url) %}{% call b::line() %}<a href="{{ known }}">The known relays with this host</a>: a relay can stand here with another path or port.{% endcall %}{% endif %}
   {% call b::line() %}To collect this relay, the operator of this installation adds it on the host. This page changes nothing.{% endcall %}
   </ul>
-  <p class="ways">On the host:<code>{{ self.add(url) }}</code></p>
+  <p class="ways">On the host:<code>{{ self.command("add", url) }}</code></p>
 </section>
 {%- when Answer::Secret %}
 <section class="block" id="instead" aria-labelledby="h-instead">
@@ -57,8 +66,8 @@
   </ul>
 </section>
 {%- when _ %}
-{%- if self.is_unknown() %}
-<p class="lede"><b>Not a form this box knows.</b> It opens one thing by its identifier, and searches no text.</p>
+{%- if let Some(search) = search %}
+<p class="say"><a href="{{ search }}">Search the stored events for these words</a></p>
 {%- endif %}
 <section class="block" id="forms" aria-labelledby="h-forms">
   <div class="head"><h2 id="h-forms">The forms it takes</h2><span class="aside"><code>nsec1…</code> is refused, never stored</span></div>
@@ -68,15 +77,17 @@
     ("note1…, nevent1…", "an event", "the event page; the relay hints are not used"),
     ("naddr1…, kind:pubkey:d", "a coordinate", "the current version of the coordinate"),
     ("npub1…, nprofile1…", "a public key", "the author page; the relay hints are not used"),
-    ("wss://…, ws://…, a host name", "a relay", "the relay page; wss:// for a bare host"),
-    ("kind 1, kind:1, a whole number from 0 to 65535", "a kind", "the kind page"),
-    ("#nostr", "a hashtag", "the event list with the tag filter"),
+    ("nostr:note1…, https://site.example/nevent1…", "one of these inside another text", "the first one in the text; the other site is not asked"),
+    ("wss://…, ws://…, a host name, https://…", "a relay", "what this installation has of the relay; wss:// for a bare host"),
+    ("kind 1, 1, follow list", "a kind, by number or by name", "the events of the kind"),
+    ("#nostr", "a hashtag", "the events with this tag"),
     ("name@example.org", "a NIP-05 name", "nothing: a NIP-05 name is not resolved. Paste the npub"),
+    ("any other words", "a search", "the events that hold all the words, where the search is on"),
   ] -%}
   <tr><td class="w lead"><code>{{ forms }}</code></td><td class="w" data-k="what it is"><span class="say">{{ what }}</span></td><td class="w br" data-k="opens"><span class="say">{{ opens }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
 </section>
 {%- endmatch %}
-<p class="cap">The request log holds the route, never what was typed into the box.</p>
+<p class="cap">The log of this installation holds no word that was typed into the box.</p>
 {% endblock %}

@@ -29,11 +29,41 @@ fn words(tags: &[Tag]) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The first cell of each row: a relay.
+fn leads(list: &[Tag]) -> Vec<String> {
+    let cells = list.iter().enumerate().filter(|(_, t)| t.is("lead"));
+    cells
+        .map(|(at, _)| {
+            let cell = list[at..].iter().take_while(|t| t.name != "/td");
+            words(&cell.cloned().collect::<Vec<_>>())
+        })
+        .collect()
+}
+
 async fn page(addr: SocketAddr, target: &str) -> (Answer, Vec<Tag>) {
     let page = asked(addr, target, OPS).await;
     assert_eq!(page.status, 200, "{target}: {}", page.text());
     let tags = tags(page.text());
     (page, tags)
+}
+
+// Property: the page of an event asks the views of its presence and of its sightings once each, the longest reads that it
+// makes. Source of truth: the statements that ClickHouse logged for two requests.
+#[tokio::test]
+async fn event_page_reads_each_view_once() {
+    let db = story("mara", "a text").await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    for _ in 0..2 {
+        page(addr, &format!("/events/{}", id(NOTE))).await;
+    }
+    for view in ["bb_presence_of", "bb_sightings_of"] {
+        let sql = format!(
+            "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND query_kind = 'Select' AND query LIKE '%.{view}(id = %' AND query NOT LIKE '%query_log%'"
+        );
+        let asked: Vec<String> = db.query_log(&sql, 2).await;
+        assert_eq!(asked.len(), 2, "{view}: {asked:#?}");
+    }
 }
 
 // Property (`web::event_presence_line`): the line of the presence and its meter say the counts of the document, each
@@ -74,6 +104,9 @@ async fn event_presence_line() {
         by("not_provable")
     );
     assert!(answer.contains(&line), "{line}: {answer}");
+    // on a phone the cell has its label in place of the header of the column
+    let mut labels = shown.iter().filter_map(|t| t.get("data-k"));
+    assert!(labels.any(|label| label == "how it is known:"));
     let meter = shown.iter().find(|t| t.is("meter")).unwrap();
     assert_eq!(
         meter.get("aria-label"),
@@ -85,12 +118,12 @@ async fn event_presence_line() {
     for relay in [
         "· absent as of 2026-12-01 on wss://r5.example",
         "· not asked on wss://r9.example",
-        "· not collected by this installation on wss://not.collected.example",
+        "· not read by this installation on wss://not.collected.example",
     ] {
         assert!(answer.contains(relay), "{relay}: {answer}");
     }
     assert!(
-        answer.contains("< 2 s first live sighting after created_at"),
+        answer.contains("first seen live < 2 s after its date"),
         "{answer}"
     );
     assert!(
@@ -145,11 +178,7 @@ async fn event_presence_line() {
         let doc = asked(addr, &format!("/v1/events/{query}"), OPS).await.ok();
         let (_, shown) = page(addr, &format!("/events/{note}?presence={word}&at={at}")).await;
         let list = within(&shown, "list");
-        let relays: Vec<String> = list
-            .iter()
-            .filter_map(|t| t.get("href").filter(|h| h.starts_with("/relays/")))
-            .map(|href| href.replace("/relays/wss/", "wss://"))
-            .collect();
+        let relays = leads(list);
         let wanted: Vec<&str> = doc["items"]
             .as_array()
             .unwrap()
@@ -175,19 +204,9 @@ async fn event_presence_line() {
         .find(|t| t.is("btn") && t.text == "Next page")
         .unwrap();
     let (_, next) = page(addr, next.get("href").unwrap()).await;
-    let relays = |page: &[Tag]| -> Vec<String> {
-        let links = page.iter().filter_map(|t| t.get("href"));
-        links
-            .filter(|h| h.starts_with("/relays/"))
-            .map(str::to_owned)
-            .collect()
-    };
-    assert_eq!(relays(&two).len(), 2);
-    assert!(
-        relays(&next)
-            .iter()
-            .all(|relay| !relays(&two).contains(relay))
-    );
+    let (two, next) = (leads(&two), leads(&next));
+    assert_eq!(two.len(), 2);
+    assert!(next.iter().all(|relay| !two.contains(relay)));
 }
 
 // Property (`web::event_levels_and_marks`): a page says which fields are not kept and why, and shows no text that could
@@ -280,7 +299,8 @@ async fn event_levels_and_marks() {
 #[tokio::test]
 async fn one_url_per_thing() {
     let db = story("mara", "a text").await;
-    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let pages = web::with_api(web::pages());
+    let addr = start(app(&db).await, http::api(), pages).await;
     let (_, shown) = page(addr, &format!("/events/{}", id(NOTE))).await;
     let note = shown
         .iter()
