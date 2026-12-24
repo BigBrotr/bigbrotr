@@ -174,6 +174,7 @@ async fn steps_in_order() {
         ("relay_declared", "write_relay_span.attach"),
         ("relay_declared", "author_relay.attach"),
         ("relay_lag", "write_relay_span.attach"),
+        ("relay_first", "write_relay_span.attach"),
     ] {
         assert!(last(before) < first(table), "{table}: {sent:?}");
     }
@@ -613,6 +614,7 @@ async fn a_table_that_waits_holds_the_export() {
     let waits = [
         ("write_relay_span", D, "failed"),
         ("relay_lag", D, "ok"),
+        ("relay_first", D, "ok"),
         ("relay_list_stats", D, "ok"),
         ("relay_declared", D, "ok"),
     ];

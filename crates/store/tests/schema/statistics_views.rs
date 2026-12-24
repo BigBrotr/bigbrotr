@@ -251,8 +251,8 @@ async fn v08_views_sum_over_ins() {
 
 // Property: bb.relay_first and bb.restricted_served sum the insert days up to as_of: a key written twice counts once,
 // the day after the checkpoint is not in, a class and a kind stay apart, and the two overflow months of mon_date keep
-// their dates. bb.gone_month gives the newest run of a key, and its share only where a relay was audited, over the
-// audited relays alone; bb.relay_census_day gives NULL for no value and as_of only after a checkpoint. Source of truth:
+// their dates. bb.gone_month sums relay_removal_month over the relays, with the ids of one pass of each relay, and its
+// share only where a relay was audited, over the audited relays alone; bb.relay_census_day gives NULL for no value and as_of only after a checkpoint. Source of truth:
 // the rows written here, summed by hand; docs/spec/statistics.md#relay-first, #restricted-served, #gone-month and
 // #relay-census-day.
 #[tokio::test]
@@ -308,22 +308,22 @@ async fn v05_question_views_exact() {
         ]
     );
 
-    for sql in [
-        format!(
-            "INSERT INTO gone_month VALUES ('2026-11-01', '2026-10-01', 1, 2, 3, 4, 5, 6, 100, 5, 2, {D1}), \
-             ('2026-11-01', '2026-11-01', 0, 0, 0, 0, 3, 0, 0, 0, 0, {D1})"
+    // Relay 1 has 100 ids in one pass and 90 in the next one; relay 3 is paged in one window, so nothing there has a share.
+    run(
+        &db,
+        &format!(
+            "INSERT INTO relay_removal_month VALUES (1, 202611, 202610, {D1}, 1, 2, 3, 4, 1, 5, 100), \
+             (1, 202611, 202610, {D2}, 0, 0, 0, 0, 0, 0, 90), (3, 202611, 202610, {D1}, 0, 0, 0, 0, 5, 0, 0), \
+             (3, 202611, 202611, {D2}, 2, 0, 0, 0, 0, 0, 40), (1, 202611, 202610, {D3}, 50, 0, 0, 0, 0, 0, 900)"
         ),
-        format!(
-            "INSERT INTO gone_month VALUES ('2026-11-01', '2026-10-01', 10, 20, 30, 40, 50, 60, 200, 25, 3, {D2})"
-        ),
-    ] {
-        run(&db, &sql).await;
-    }
+    )
+    .await;
+    done(&db, "relay_removal_month", D2).await;
     assert_eq!(
         read(&db, "gone_month").await,
         [
-            "2026-11-01 2026-10-01 10 20 30 40 50 60 200 25 0.125 3 2026-11-04",
-            "2026-11-01 2026-11-01 0 0 0 0 3 0 0 0 \\N 0 2026-11-03",
+            "2026-11-01 2026-10-01 1 2 3 4 6 5 100 1 0.01 1 2026-11-04",
+            "2026-11-01 2026-11-01 2 0 0 0 0 0 40 0 0 1 2026-11-04",
         ]
     );
 

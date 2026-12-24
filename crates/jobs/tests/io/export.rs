@@ -1087,6 +1087,8 @@ async fn filters() {
             // the counts of the whole installation
             ("bb.kind_day", false),
             ("bb.relay_day('')", false),
+            ("bb.relay_first", false),
+            ("bb.restricted_served", false),
             ("bb.relay_kind_month('')", false),
             ("bb.delay_first", false),
             ("bb.relay_lag", false),
@@ -2201,7 +2203,7 @@ async fn no_name_no_licence() {
 }
 
 /// The columns of the statistics files, a Float64 as both engines print it.
-const STATS: [(&str, &str, &str); 7] = [
+const STATS: [(&str, &str, &str); 9] = [
     (
         "delay_first",
         "month, kind, from_s, to_s, late, events, as_of",
@@ -2213,6 +2215,11 @@ const STATS: [(&str, &str, &str); 7] = [
         "",
     ),
     ("relay_day", "relay, day, events, as_of", ""),
+    (
+        "relay_first",
+        "relay, month, declared, arrived_first, arrived_live, as_of",
+        "",
+    ),
     ("relay_kind_month", "relay, month, kind, events, as_of", ""),
     (
         "relay_lag",
@@ -2229,6 +2236,7 @@ const STATS: [(&str, &str, &str); 7] = [
         "month, kind, relays, events, relays_collected, relays_covered, low_coverage, as_of",
         "weighted_share",
     ),
+    ("restricted_served", "relay, month, kind, events, as_of", ""),
 ];
 
 /// The rows of these statistics views of the installation, in the order of `STATS`.
@@ -2831,6 +2839,8 @@ pub(crate) async fn with_secret_paths() -> TempDb {
         "INSERT INTO relay_day SELECT 6, * EXCEPT relay FROM relay_day FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO relay_kind_month SELECT 6, * EXCEPT relay FROM relay_kind_month FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO relay_lag SELECT 6, * EXCEPT relay FROM relay_lag FINAL WHERE relay = 3".to_owned(),
+        "INSERT INTO relay_first SELECT 6, * EXCEPT relay FROM relay_first FINAL WHERE relay = 3".to_owned(),
+        "INSERT INTO restricted_served SELECT 6, * EXCEPT relay FROM restricted_served FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO relay_removal_month SELECT 6, * EXCEPT relay FROM relay_removal_month FINAL WHERE relay = 3"
             .to_owned(),
         "INSERT INTO sessions SELECT id + 10, 6, * EXCEPT (id, relay) FROM sessions FINAL WHERE relay = 3".to_owned(),
@@ -2880,7 +2890,7 @@ pub(crate) async fn with_secret_paths() -> TempDb {
 /// have `/…` for it (`sql/urls.sql`), and the words of a relay are NULL where they can name one (`sql/texts.sql`). In the
 /// third list no relay writes a word: closed lists, ids, hashes, addresses and names of the DNS; and, of `events`, what an
 /// author signed, which stays (docs/spec/data.md#export).
-const TEXTS: [(&str, &str, &str, &str); 18] = [
+const TEXTS: [(&str, &str, &str, &str); 20] = [
     (
         "relays",
         "url relay alias_of",
@@ -2908,6 +2918,8 @@ const TEXTS: [(&str, &str, &str, &str); 18] = [
     ("stats/delay_first", "", "", "late"),
     ("stats/kind_day", "", "", "name nip family"),
     ("stats/relay_day", "relay", "", ""),
+    ("stats/relay_first", "relay", "", "declared"),
+    ("stats/restricted_served", "relay", "", ""),
     ("stats/relay_kind_month", "relay", "", ""),
     ("stats/relay_lag", "relay", "", ""),
     ("stats/relay_removal_month", "relay", "", ""),
@@ -3059,10 +3071,12 @@ async fn public_leaves_out() {
             "month=2026-11",
             "month=2040-01",
             "relay_day",
+            "relay_first",
             "relay_kind_month",
             "relay_lag",
             "relay_removal_month",
             "relays",
+            "restricted_served",
             "retention",
             "samples",
             "sessions",
@@ -3166,6 +3180,8 @@ async fn public_leaves_out() {
         ("bb.relay_day('')", "relay, day", "events"),
         ("bb.relay_kind_month('')", "relay, month, kind", "events"),
         ("bb.relay_lag", "relay, month, from_ms, to_ms", "events"),
+        ("bb.relay_first", "relay, month, declared", "arrived_live"),
+        ("bb.restricted_served", "relay, month, kind", "events"),
         // two relays under one name have twice the copies gone, and one share
         (
             "bb.relay_removal_month",
@@ -3268,7 +3284,10 @@ async fn public_keeps_the_record() {
             continue;
         }
         let lines = |text: &str| sorted(text.lines().map(str::to_owned).collect());
-        if path.starts_with("stats/relay_") {
+        if ["stats/relay_", "stats/restricted_served/"]
+            .iter()
+            .any(|of_relays| path.starts_with(of_relays))
+        {
             // one row for the two relays: `public_leaves_out`
             let others = |text: &str| -> Vec<String> {
                 lines(text)
