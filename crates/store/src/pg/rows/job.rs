@@ -321,6 +321,17 @@ pub async fn start(
     get(&row, 0, &step)
 }
 
+/// `args.id` of the row `id` becomes `backup`: the backup that its run makes.
+pub async fn backup_of(c: &impl GenericClient, id: i64, backup: &str) -> Result<(), Error> {
+    c.execute(
+        "UPDATE job SET args = jsonb_set(args, '{id}', to_jsonb($2::text)) WHERE id = $1",
+        &[&id, &backup],
+    )
+    .await
+    .map_err(pg_error("name the backup of a job row"))?;
+    Ok(())
+}
+
 /// The rows of `name` that a run starting at `at` answers: each `queued` one, and each `running` one, whose process is
 /// dead when the caller holds the job lock of `name`. They become `running`; with none, a new row. A row queued later
 /// stays queued. One statement; returns the ids, for `end`.

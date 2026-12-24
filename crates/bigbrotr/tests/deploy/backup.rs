@@ -9,9 +9,9 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use super::EXEC;
 use super::apply::set;
 use super::stack::{BUCKET, KEY, Release, text, with_object_store};
-use super::{EXEC, until};
 
 /// The file system of the ClickHouse data, and the rows of the month, which takes 145 MB of it.
 const DISK: u64 = 256 << 20;
@@ -65,21 +65,13 @@ fn month<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
         .find(|e| e["table"] == "events" && e["partition"] == MONTH)
 }
 
-/// `backup run --json`. The id of a backup is its minute, so a run in the minute of the one before is refused.
+/// `backup run --json`: its document, which is all that stdout holds, also of a run that waits for the next minute.
 fn backup(release: &Release) -> Value {
-    let mut doc = Value::Null;
-    until("a minute with no backup", || {
-        let mut run = release.command("./bigbrotr", &["backup", "run", "--json"]);
-        let out = run.output().unwrap();
-        let error = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success() || error.contains("one backup per minute"),
-            "{error}"
-        );
-        doc = serde_json::from_slice(&out.stdout).unwrap_or_default();
-        out.status.success()
-    });
-    doc
+    let mut run = release.command("./bigbrotr", &["backup", "run", "--json"]);
+    let out = run.output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{error}");
+    serde_json::from_slice(&out.stdout).unwrap()
 }
 
 /// `backup verify ARGS --json`: its exit code and its document.

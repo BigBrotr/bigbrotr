@@ -140,7 +140,16 @@ impl BackupCmd {
             } => {
                 let (target, mut plan) = refused(store, planned(tag, &facts)).await?;
                 plan.take_over = take_over;
-                run(store, &target, plan).await.map(Report::Run)
+                let work = Box::pin(act(store, &target, plan, begin, Hooks::default()));
+                // maintain ends its own jobs when it stops.
+                if facts.daily {
+                    return work.await.map(Report::Run);
+                }
+                let Some(done) = interrupt::until(interrupt::ctrl_c(), work).await else {
+                    end_stopped(store).await;
+                    return Err(stopped());
+                };
+                done.map(Report::Run)
             }
             BackupCmd::Verify { id, all, facts } => {
                 let scope = if all { Scope::All } else { Scope::Next };
@@ -209,6 +218,31 @@ async fn refused<T>(store: &Store, result: Result<T, Error>) -> Result<T, Error>
         tracing::warn!(error = %e, "the refusal of the backup was not written: `status backup` does not show it");
     }
     result
+}
+
+/// How long the end of the session of a stopped run may take to free the job lock.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// Ends the row of a run that Ctrl-C stopped, so `status backup` does not say that it still runs. Its session is gone, so
+/// under the job lock each `running` row is of a run that ended. A command that has the lock by now did this itself.
+async fn end_stopped(store: &Store) {
+    let ended = async {
+        let lock = Lock::bare(store, STOP_WAIT).await?;
+        job::fail_running(lock.pg(), job::BACKUP, SystemTime::now()).await
+    };
+    if let Err(e) = ended.await {
+        tracing::info!(error = %e, "the row of the stopped run was not ended: the next command of the backups ends it");
+    }
+}
+
+/// Ctrl-C in `backup run`: its work is dropped, and the job lock ends with its session.
+fn stopped() -> Error {
+    Error::Interrupted {
+        done: "backup run stopped before its end: only a backup that `bigbrotr backup list` names is complete, and the \
+               next run removes the files of one that is not"
+            .to_owned(),
+        fix: "run it again".to_owned(),
+    }
 }
 
 /// The document of a backup command.
@@ -392,7 +426,7 @@ pub struct TableDone {
 
 /// One backup to `target`. A `file://` target on the file system of the ClickHouse data is refused before the lock.
 pub async fn run(store: &Store, target: &Target, run: Run) -> Result<RunDoc, Error> {
-    act(store, target, run, Hooks::default()).await
+    act(store, target, run, &mut |_| {}, Hooks::default()).await
 }
 
 /// `run` with the hooks of a test: an `Await` at a `Point` acts in the middle of a run. A backup has no kill point.
@@ -402,12 +436,14 @@ pub async fn run_with(
     run: Run,
     hooks: Hooks<'_, Point>,
 ) -> Result<RunDoc, Error> {
-    act(store, target, run, hooks).await
+    act(store, target, run, &mut |_| {}, hooks).await
 }
 
-/// A point of the copy of the record tables; only the testkit names one, so a release build constructs no variant.
+/// A point of a run; only the testkit names one, so a release build constructs no variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {
+    /// Before the wait for the next minute (`later`), whose bound is `Hooks::bound`.
+    NextMinute,
     /// After the `count()` of this table, before the first `BACKUP` of its partitions.
     Counted(&'static str),
     /// After a `BACKUP` of a partition of this table, before the parts of its piece are read.
@@ -420,24 +456,38 @@ async fn act(
     store: &Store,
     target: &Target,
     run: Run,
+    begin: Begin<'_>,
     mut hooks: Hooks<'_, Point>,
 ) -> Result<RunDoc, Error> {
     let started = Instant::now();
     if matches!(target, Target::File { .. }) {
         refused(store, refuse_same_file_system(store).await).await?;
     }
-    let ids = Dates::of(store, run.at).await?;
-    let id = &ids.id;
+    let mut dates = Dates::of(store, run.at).await?;
     let lock = Lock::take(
         store,
         run.lock_wait,
         job::BACKUP_RUN,
         run.daily,
-        id,
+        &dates.id,
         run.tag.as_deref(),
     )
     .await?;
-    let result = backup(store, target, &run, &ids, &lock, &mut hooks).await;
+    // Before that a failure says nothing of the backup `dates.id`: another run may have made it, whole.
+    let mut begun = false;
+    let result = async {
+        // Before the wait for a minute: a target of another installation is refused at once.
+        let own = Own::read(lock.pg()).await?;
+        own.claim(target, run.take_over).await?;
+        if manifest_of(target, &dates.id).await?.is_some() {
+            let clock = (run.at, started);
+            dates = later(store, target, clock, &lock, begin, &mut hooks).await?;
+        }
+        begun = true;
+        backup(store, target, &run, &dates, (&lock, &own), &mut hooks).await
+    }
+    .await;
+    let id = dates.id;
     let done = result.as_ref();
     let ended = lock
         .end(
@@ -449,7 +499,7 @@ async fn act(
         .await;
     let (mut doc, _) = result.map_err(|e| match e {
         // A failure after the first write says what is left at the target.
-        Error::BackupFailed { detail, fix } if !detail.contains("nothing was") => Error::BackupFailed {
+        Error::BackupFailed { detail, fix } if begun && !detail.contains("nothing was") => Error::BackupFailed {
             detail: format!(
                 "{detail}; backup {id} is not complete: no manifest was written, and the next run removes what it wrote"
             ),
@@ -544,6 +594,38 @@ impl Dates {
     }
 }
 
+/// The dates of a run that found a complete backup of its minute: those of the time now, and when that minute has one
+/// too, those of the next minute, which it waits for. It waits once, and holds the job lock: no other run of this
+/// installation takes that minute. `clock`: the `at` of the run, and the `Instant` of it.
+async fn later(
+    store: &Store,
+    target: &Target,
+    (at, started): (i64, Instant),
+    lock: &Lock,
+    begin: Begin<'_>,
+    hooks: &mut Hooks<'_, Point>,
+) -> Result<Dates, Error> {
+    let now = at + i64::try_from(started.elapsed().as_secs()).unwrap_or(0);
+    let dates = Dates::of(store, now).await?;
+    if manifest_of(target, &dates.id).await?.is_none() {
+        lock.works_on(&dates.id).await?;
+        return Ok(dates);
+    }
+    let next = (now.div_euclid(60) + 1) * 60;
+    let dates = Dates::of(store, next).await?;
+    lock.works_on(&dates.id).await?;
+    begin(&Plan::NextMinute(next));
+    tracing::info!(
+        backup = dates.id,
+        "a backup of this minute exists: the next one starts with the next minute"
+    );
+    hooks.reached(|p| *p == Point::NextMinute).await;
+    let wait = Duration::from_secs(u64::try_from(next - at).unwrap_or(0));
+    let wait = wait.saturating_sub(started.elapsed());
+    tokio::time::sleep(hooks.bound.unwrap_or(wait)).await;
+    Ok(dates)
+}
+
 /// The job lock `backup` on a session of its own, and the `job` row of the command that holds it: `backup run`,
 /// `backup verify` or `restore` (docs/spec/deploy.md#backup, "One writer at the target").
 pub(crate) struct Lock {
@@ -589,6 +671,14 @@ impl Lock {
         match JobLock::take_within(store, Key::BACKUP, wait).await? {
             Some(lock) => Ok(Lock { lock, job: None }),
             None => Err(busy(store.postgres(), wait).await),
+        }
+    }
+
+    /// The backup of the `job` row becomes `id`: the busy message of another command and `status backup` name it.
+    async fn works_on(&self, id: &str) -> Result<(), Error> {
+        match self.job {
+            Some(job) => job::backup_of(self.pg(), job, id).await,
+            None => Ok(()),
         }
     }
 
@@ -837,12 +927,10 @@ async fn backup(
         cutoff,
         cutoff_later,
     }: &Dates,
-    lock: &Lock,
+    (lock, own): (&Lock, &Own),
     hooks: &mut Hooks<'_, Point>,
 ) -> Result<(RunDoc, Vec<Manifest>), Error> {
     let ch = store.clickhouse();
-    let own = Own::read(lock.pg()).await?;
-    own.claim(target, run.take_over).await?;
     target.write_collection(ch).await?;
     drain(store, target).await?;
     let record: String = ch
@@ -850,11 +938,13 @@ async fn backup(
         .fetch_one()
         .await
         .map_err(ch_error("read the name of the database"))?;
-    let expiry_before = expire(target, &own, cutoff, lock).await?;
+    let expiry_before = expire(target, own, cutoff, lock).await?;
     let (mut existing, _) = manifests(target).await?;
     if existing.iter().any(|m| m.id == *id) {
-        return Err(Error::BackupRefused {
-            reason: format!("backup {id} exists at the target: one backup per minute"),
+        return Err(Error::BackupFailed {
+            detail: format!(
+                "backup {id} exists at the target: one backup per minute; nothing was written"
+            ),
             fix: "run it again in a minute".to_owned(),
         });
     }
@@ -874,7 +964,7 @@ async fn backup(
         (target, run.s3_tries),
         &Ids::new(&record),
         id,
-        (newest, &own, &there),
+        (newest, own, &there),
         hooks,
     )
     .await?;
@@ -939,7 +1029,7 @@ async fn backup(
 
     // After the manifest: a run that stops before it leaves the marks, and the next one starts the new bases again.
     backup_proof::end_marks(lock.pg()).await?;
-    let expiry_after = expire(target, &own, cutoff, lock).await?;
+    let expiry_after = expire(target, own, cutoff, lock).await?;
     existing.push(manifest.clone());
     let proven = verify::passed(lock.pg()).await?;
     let room = room::of(store, target, &existing, cutoff_later, &proven).await?;

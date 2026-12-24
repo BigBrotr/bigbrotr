@@ -187,10 +187,10 @@ async fn two_installations_at_once() {
     clean(&target).await;
 }
 
-// Property (docs/spec/deploy.md#backup, "A refused run"): a `backup run` in the minute of a complete backup, one with no
-// copy of the configuration and one at a target of another installation are refused with exit 2 and are no failed
+// Property (docs/spec/deploy.md#backup, "A refused run"): a `backup run` at a target of another installation is refused
+// with exit 2, also in the minute of a complete backup there: it does not wait for the next minute first. It is no failed
 // backup: the last run is the complete one, the refusal stands apart with its reason and its ways on, no alert sees a
-// change, and the next complete run ends it. Source of truth: the row of the first run and the error of each command.
+// change, and the next complete run ends it. Source of truth: the row of the first run and the error of the command.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refused_run_is_no_failure() {
     let a = TempDb::new().await;
@@ -205,18 +205,14 @@ async fn refused_run_is_no_failure() {
     assert_eq!((good.refused.clone(), good.room), (None, Some(first.room)));
     assert_eq!(good.runs[0].state, State::Done);
 
-    let same_minute = run(a.store(), &target, plan(t0)).await.unwrap_err();
     let elsewhere = TempDb::new().await;
     let of_b = super::backup::target(&elsewhere).await;
     run(elsewhere.store(), &of_b, plan(t0)).await.unwrap();
-    let owned = run(a.store(), &of_b, plan(t0 + 60)).await.unwrap_err();
-    for (e, at) in [
-        (same_minute, "one backup per minute"),
-        (owned, "another installation"),
-    ] {
-        assert_eq!(e.exit_code(), 2, "{e}");
-        assert!(e.to_string().contains(at), "{e}");
-    }
+    let no_wait = Hooks::awaiting(Point::NextMinute, async { panic!("it waits") });
+    let e = run_with(a.store(), &of_b, plan(t0), no_wait).await;
+    let e = e.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    assert!(e.to_string().contains("another installation"), "{e}");
     let got = c.backup_status(now()).await.unwrap();
     let refusal = got.refused.clone().unwrap();
     assert!(
