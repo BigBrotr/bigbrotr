@@ -31,5 +31,5 @@ latency     24 h median from this installation · 48 checks
 rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
 asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals
 alerts      none
-more:       bigbrotr stats relay wss://relay.example.com · bigbrotr relay show
-            wss://relay.example.com -v
+more:       bigbrotr stats relay wss://relay.example.com
+            bigbrotr relay show wss://relay.example.com -v

@@ -1,6 +1,6 @@
 $ bigbrotr relay show wss://relay.example.com
-This relay asks for a login (NIP-42): nothing can be read without it; [collect]
-auth = "on" answers it with the identity key of this installation.
+This relay asks for a login (NIP-42): nothing can be read without it, and this
+version of bigbrotr answers no such request. Nothing to do.
 relay       wss://relay.example.com
             204 · clearnet · class nip77
 state       ◌ active    it asks for a login (NIP-42): nothing can be read
@@ -27,5 +27,5 @@ latency     24 h median from this installation · 48 checks
 rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
 asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals
 alerts      none
-more:       bigbrotr stats relay wss://relay.example.com · bigbrotr relay show
-            wss://relay.example.com -v
+more:       bigbrotr stats relay wss://relay.example.com
+            bigbrotr relay show wss://relay.example.com -v

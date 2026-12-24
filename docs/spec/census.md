@@ -484,7 +484,7 @@ So **`up` means: the relay answered this installation, and no 3 rounds in a row 
 | `alias` | "it is a copy of wss://relay.example.com" |
 | `blocked` | "you blocked it" |
 | in a run of refusals ([refusals](#refusals)) | "it refuses this installation since 2026-11-02 14:05 UTC (HTTP 403)", from the first refused round, with the last answer |
-| `active`, `up` or `unknown` or with the census off, that asked for a login the last time that a session or a check read it | "it asks for a login (NIP-42): nothing can be read without it"; `relay show` adds the key of the file that answers it, `[collect] auth = "on"` |
+| `active`, `up` or `unknown` or with the census off, that asked for a login the last time that a session or a check read it | "it asks for a login (NIP-42): nothing can be read without it"; `relay show` adds that this version answers no such request, until collect applies `[collect] auth` ([collect.md#auth](collect.md#auth)) |
 | `active`, `up` | "it answers", or "it answers, but 2 of 3 checks failed since 2026-12-09 14:05 UTC" ([a failure](#failing)) |
 | `active`, `down`, and `dormant` | "it does not answer since 2026-12-09 14:05 UTC", from the first failed round after its last answer; without the time when no round tells it |
 | `active`, `unknown` | "not known yet" |

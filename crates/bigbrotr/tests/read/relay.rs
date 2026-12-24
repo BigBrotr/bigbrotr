@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use bigbrotr_replay::{Config, Rate, Server};
 use bigbrotr_store::testkit::TempDb;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::common::role::{RELAYS_AT, hosts, urls};
 use super::common::schema::validate;
@@ -51,9 +51,9 @@ fn document(args: &[&str], env: &[(&str, String)]) -> Value {
     doc
 }
 
-// Property: a relay that asks for a login in the place of an event is named so, and not as one that nobody checked, with
-// the key of the file that answers it; its refusals are counted by word, those of collect with those of the census. A
-// login that was asked before the relay gave something is no wall. A session that is open is not counted yet, and is no 0.
+// Property: a relay that asks for a login in the place of an event is named so, and not as one that nobody checked; its
+// refusals are counted by word, those of collect with those of the census. A login that was asked before the relay gave
+// something is no wall. A session that is open is not counted yet, and is no 0.
 // Source of truth: docs/spec/api.md#res-relay (`refused`, `received`), docs/spec/census.md#sentence and the rows written
 // here.
 #[tokio::test]
@@ -112,11 +112,11 @@ async fn login_wall_is_named() {
 }
 
 // Property: a relay is named by its URL, its host (`host[:port][/path]`, read as `wss://`, the host in any case) or
-// its number, and each form gives the document of the same relay: another port or path is another relay, never a guess
-// among the relays of a host. A number of no relay, one with more digits than a number can have, and the number of the
-// pseudo relay of an import exit 4 as a URL of no relay does; a text of no form exits 2, and `://` in a path makes no
-// scheme. `relay add` takes the bare host too. Source of truth: docs/spec/cli.md#grammar and
-// #exit-codes, docs/spec/census.md#url-rules, and the rows written here.
+// its number, and each form gives the document of the same relay, and names the same relay to `query`: another port or
+// path is another relay, never a guess among the relays of a host. A number of no relay, one with more digits than a
+// number can have, and the number of the pseudo relay of an import exit 4 as a URL of no relay does; a text of no form
+// exits 2, and `://` in a path makes no scheme. `relay add` takes the bare host too. Source of truth:
+// docs/spec/cli.md#grammar and #exit-codes, docs/spec/census.md#url-rules, and the rows written here.
 #[tokio::test]
 async fn reference_forms() {
     let (db, env) = installed().await;
@@ -135,6 +135,7 @@ async fn reference_forms() {
                 "NOS.lol/",
                 " Nos.Lol:443 ",
                 "17",
+                " 17 ",
                 "0017",
             ][..],
             "wss://nos.lol",
@@ -151,6 +152,13 @@ async fn reference_forms() {
         assert_eq!(docs[0]["relay_id"], id);
         for (doc, name) in docs.iter().zip(names) {
             assert_eq!(doc, &docs[0], "{name}");
+            // the citation names the relay that `query` read
+            let count = document(&["query", "--relay", name, "--count"], &env);
+            let cite = count["cite"].as_str().unwrap();
+            assert!(
+                cite.contains(&format!(" · count on {url} · ")),
+                "{name}: {cite}"
+            );
         }
     }
     for name in [
@@ -263,7 +271,8 @@ async fn header_names_url_and_number() {
 
 // Property: `relay show` of a relay that collect does not read says why in its first sentence and exits 0; a URL that a
 // discovery named and the census has not checked exits 4 with the command that checks it, not with the one that adds it.
-// Source of truth: docs/spec/cli.md#relay and docs/spec/census.md#life-cycle, and the rows written here.
+// Such a URL can be blocked as one that nobody named: the plan and the question come before anything is written. Source of
+// truth: docs/spec/cli.md#relay and docs/spec/census.md#life-cycle, and the rows written here.
 #[tokio::test]
 async fn show_says_why_a_relay_is_not_read() {
     let (db, env) = installed().await;
@@ -303,6 +312,17 @@ async fn show_says_why_a_relay_is_not_read() {
             said.contains(&format!("\n    bigbrotr relay {fix} {of}\n")),
             "{said}"
         );
+        let plan = document(&["relay", "block", of, "--dry-run"], &env);
+        assert_eq!(
+            (&plan["relay"], &plan["was"], &plan["relay_id"]),
+            (&json!(of), &json!("unknown"), &Value::Null)
+        );
+        let (code, question) = terminal::run(&["relay", "block", of], "", |script| {
+            script.envs(env.iter().map(|(k, v)| (*k, v)));
+        });
+        assert_eq!(code, Some(2), "{question}");
+        let asks = format!("Block {of} (no relay of the registry)?");
+        assert_eq!(question.lines().next(), Some(asks.as_str()), "{question}");
     }
 }
 

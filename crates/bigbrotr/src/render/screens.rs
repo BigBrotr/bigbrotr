@@ -12,7 +12,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::ascii;
-use super::form::DOT;
 use super::mark::Mark;
 use super::screen::width;
 use crate::cli::Style;
@@ -511,8 +510,8 @@ fn the_command_of_a_screen_parses() {
     }
 }
 
-// Property: on a terminal the last line of `relay show` names the statistics of the relay and its details, and both are
-// commands of this binary. Source of truth: the command tree.
+// Property: on a terminal the last lines of `relay show` name the statistics of the relay and its details, each command
+// whole on a line of its own, and both are commands of this binary. Source of truth: the command tree.
 #[test]
 fn relay_show_names_the_other_views() {
     let tree = crate::cli::help::command();
@@ -528,8 +527,8 @@ fn relay_show_names_the_other_views() {
             .split_once("\nmore: ")
             .unwrap_or_else(|| panic!("{}: {text}", screen.name));
         let commands: Vec<String> = more
-            .split(DOT)
-            .map(|command| command.split_whitespace().collect::<Vec<_>>().join(" "))
+            .lines()
+            .map(|command| command.trim().to_owned())
             .collect();
         let of_relay = ["bigbrotr", "stats", "relay"];
         assert!(commands[0].split(' ').take(3).eq(of_relay), "{more}");

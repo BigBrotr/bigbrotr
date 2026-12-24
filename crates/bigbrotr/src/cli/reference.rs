@@ -41,15 +41,20 @@ pub(crate) fn relay_named(input: &str) -> Result<RelayUrl, Failure> {
     }
 }
 
-/// Whether `text` is the number of a relay: digits only.
-pub(crate) fn is_relay_number(text: &str) -> bool {
+/// `input` without the spaces that URL rule R1 removes.
+fn trimmed(input: &str) -> &str {
+    input.trim_matches(|c: char| c <= ' ')
+}
+
+/// Whether `input` is the number of a relay: digits only.
+pub(crate) fn is_relay_number(input: &str) -> bool {
+    let text = trimmed(input);
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// What `input` is.
 fn named(input: &str) -> Result<Named, Failure> {
-    // The spaces that URL rule R1 removes.
-    let text = input.trim_matches(|c: char| c <= ' ');
+    let text = trimmed(input);
     if is_relay_number(text) {
         return match text.parse() {
             Ok(number) => Ok(Named::Number(RelayId(number))),

@@ -12,5 +12,5 @@ latency     24 h median from this installation · 0 checks
             open — · read —
 rounds      7 d: 0 ok · 0 limited · 0 refused · 0 unknown of 0
 alerts      none
-more:       bigbrotr stats relay wss://relay.example.com · bigbrotr relay show
-            wss://relay.example.com -v
+more:       bigbrotr stats relay wss://relay.example.com
+            bigbrotr relay show wss://relay.example.com -v

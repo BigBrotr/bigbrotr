@@ -33,5 +33,5 @@ rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
 asked       today: 31 connections · 412 requests · 17 MB of history
             3 refusals (429 × 2, notice_slow × 1)
 alerts      CertExpiry since 2026-12-04 16:00 UTC: in 9 days
-more:       bigbrotr stats relay wss://relay.example.com · bigbrotr relay show
-            wss://relay.example.com -v
+more:       bigbrotr stats relay wss://relay.example.com
+            bigbrotr relay show wss://relay.example.com -v

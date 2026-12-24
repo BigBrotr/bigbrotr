@@ -460,12 +460,12 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     }
     s.row("alerts", &alerts);
     if style.tty {
+        // a command that goes on in the next line is no command that a person can copy
         let relay = inert(&shell_word(&doc.url));
-        let mut more = format!("bigbrotr stats relay {relay}");
+        s.whole("more:", &format!("bigbrotr stats relay {relay}"));
         if !style.detail {
-            let _ = write!(more, " · bigbrotr relay show {relay} -v");
+            s.whole("", &format!("bigbrotr relay show {relay} -v"));
         }
-        s.whole("more:", &more);
     }
     s.end()
 }
@@ -559,7 +559,14 @@ fn standing(r: &RelayItem) -> Standing<'_> {
         copy_of: None,
         silent_since_ms: r.down_since_ms,
         refused,
-        login: live.is_some_and(|l| l.last_error.as_deref() == Some("auth-required")),
+        // a socket that is connected again keeps its last error, which says nothing about now
+        login: live.is_some_and(|l| {
+            let asks = matches!(
+                l.last_error.as_deref(),
+                Some("auth-required" | "restricted")
+            );
+            asks && l.socket != "connected"
+        }),
         failing: r.failing,
     }
 }
@@ -616,8 +623,11 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         return (format!("This relay {is}. {why}"), fix);
     }
     if asks_login && doc.state == RelayState::Active && doc.refused.words.is_none() {
-        let auth = "[collect] auth = \"on\" answers it with the identity key of this installation";
-        return (format!("This relay {is}; {auth}."), Vec::new());
+        let none = "this version of bigbrotr answers no such request";
+        return (
+            format!("This relay {is}, and {none}. Nothing to do."),
+            Vec::new(),
+        );
     }
     let read = match doc.live.as_ref().map(|l| l.socket.as_str()) {
         _ if doc.state == RelayState::Dormant => ": it is checked once a day",

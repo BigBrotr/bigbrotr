@@ -513,7 +513,8 @@ fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
     from_core(&config::Config::default(), out, async |core| {
         let relay = match core.relay(url, Budget::OPERATOR).await {
             Ok(relay) => Some(relay),
-            Err(ReadError::NoRelay { .. }) => None,
+            // a URL that waits for its first check is no relay yet, and a person can block it
+            Err(ReadError::NoRelay { .. } | ReadError::RelayWaits { .. }) => None,
             Err(e) => return Err(Failure::read(&e)),
         };
         Ok(BlockDoc {

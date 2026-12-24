@@ -866,6 +866,34 @@ fn relay_sockets_in_a_pipe_and_with_no_status() {
     );
 }
 
+/// Property: a row says that its relay asks for a login while collect is kept out by one, for each word of such a
+/// refusal, and not once the socket is open again: a relay that gives events is behind no wall. Source of truth: the
+/// refusals that end a session `refused_auth` (docs/spec/collect.md#backoff), and docs/spec/census.md#sentence.
+#[test]
+fn login_of_a_row_ends_with_the_next_connection() {
+    let asks = "it asks for a login (NIP-42)";
+    for (state, error, wall) in [
+        ("backoff", "auth-required", true),
+        ("backoff", "restricted", true),
+        ("backoff", "timeout", false),
+        ("connected", "auth-required", false),
+        ("connected", "restricted", false),
+    ] {
+        let live = socket(state, 1, MINUTE, None, error);
+        let mut page = socket_page(1, &[("wss://a.example", "up", None, live)]);
+        page.items[0].failing = serde_json::from_value(
+            json!({ "failed": 1, "checks": 2, "since_ms": READ_AT - 60 * MINUTE }),
+        )
+        .unwrap();
+        for text in [relays(&page, &TTY), sockets(&page, &TTY)] {
+            let text = content(&text).join(" ");
+            assert_eq!(text.contains(asks), wall, "{state} {error}: {text}");
+            let fails = "it answers, but 1 of 2 checks failed";
+            assert_eq!(text.contains(fails), !wall, "{state} {error}: {text}");
+        }
+    }
+}
+
 fn candidate(
     url: &str,
     source: &str,
