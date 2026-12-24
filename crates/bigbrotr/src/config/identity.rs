@@ -65,13 +65,13 @@ impl Identity {
     }
 }
 
-/// The identity in the file at `path`, for a command that needs no more of it; nobody is named with no file. `Err`:
-/// the errors of the file.
-pub(crate) fn identity(path: &Path) -> Result<Identity, Vec<Finding>> {
+/// The file at `path`, for a command that needs a few of its keys and nothing of the machine; the defaults with no file.
+/// `Err`: the errors of the file.
+pub(crate) fn alone(path: &Path) -> Result<super::Config, Vec<Finding>> {
     let mut file = File::read(path, crate::date::today(), None);
     match file.config() {
-        Some(config) if file.errors.is_empty() => Ok(config.identity),
-        _ if file.errors.iter().all(|f| f.rule == NO_FILE) => Ok(Identity::default()),
+        Some(config) if file.errors.is_empty() => Ok(config),
+        _ if file.errors.iter().all(|f| f.rule == NO_FILE) => Ok(super::Config::default()),
         _ => Err(file.errors),
     }
 }

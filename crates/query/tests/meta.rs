@@ -34,10 +34,11 @@ fn about() -> About {
         contact: Some("mailto:ops@example.org".to_owned()),
         api: true,
         web: false,
+        relay: false,
         geo: false,
         nip66: true,
-        relay: false,
         nip85: false,
+        nip85_served: false,
         nip85_relays: false,
     }
 }
@@ -278,7 +279,7 @@ async fn rank_and_nip85_values() {
         assert_eq!(surfaces(&none, &about()).await.0, "no_seeds", "{word}");
     }
 
-    for (nip85, relay, nip85_relays, word) in [
+    for (nip85, nip85_served, nip85_relays, word) in [
         (false, false, false, "off"),
         (false, true, true, "off"),
         (true, true, false, "served"),
@@ -286,8 +287,8 @@ async fn rank_and_nip85_values() {
         (true, true, true, "served_and_pushed"),
     ] {
         let about = About {
-            relay,
             nip85,
+            nip85_served,
             nip85_relays,
             ..about()
         };

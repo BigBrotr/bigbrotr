@@ -91,7 +91,7 @@ SELECT notes, replies, reactions_recd, reports_recd, reports_sent, first_created
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of kind 445 and of the restricted kinds left out; NULL when none is stored. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |
 
 ## bb.author_day
@@ -118,9 +118,9 @@ SELECT count(DISTINCT pubkey_prefix) AS authors FROM bb.author_day WHERE day >= 
 
 Statistics view.
 
-How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays. The authors in all are the sum of one of the first four. A removed month leaves it at the next run.
+How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays, and the keys of the current lists over their follows, mutes and reports. The authors in all are the sum of one of the first four, the keys of the follow graph that of followers, and the follows that of mutual. A metric with no row: the record has nothing to count, as when the kind (3 follows, 10000 mutes, 1984 reports) is not stored, or for all but list_age stored at meta. A removed month leaves it at the next run.
 
-Answers: How many authors are there in all, and how many events, kinds and relays does each have?
+Answers: How many authors are there in all, and how many events, kinds, relays, followers and follows does each have?
 
 Cost: ms: some hundred rows.
 
@@ -130,11 +130,11 @@ SELECT value_min, value_max, authors FROM bb.author_dist WHERE metric = 'events'
 
 | Column | Type | Comment |
 |---|---|---|
-| metric | String | What is measured of an author: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in no other row. |
+| metric | String | What is measured. Of the authors: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on; list_age, whole years since the current follow list. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in none of these rows. Of the keys in bb.follows: followers; follows, 0 also for a key with no list in the record. mutual: the follows with (1) and without (0) the follow back. muted_by: of the keys in bb.mutes, the lists that name the key. reports_recd: of the keys in bb.author_counts, the reports of others that name the key. |
 | value_min | Nullable(UInt64) | The row counts the authors whose metric has this value or more; NULL for first_ins and one_time_keys. |
 | value_max | Nullable(UInt64) | And this value or less; NULL: no upper bound, and for first_ins and one_time_keys. |
 | insert_month | Nullable(Date) | Metric first_ins: the month of the insert day, as its first day; else NULL. |
-| authors | UInt64 | Authors; keys in the row one_time_keys. |
+| authors | UInt64 | Authors; keys in the rows of one_time_keys, followers, follows, muted_by and reports_recd; follows in those of mutual. |
 | as_of | Nullable(Date) | The insert day of the run that counted the table, UTC. |
 
 ## bb.author_kind
@@ -458,7 +458,7 @@ SELECT asked, count() AS requests FROM bb.deletion GROUP BY asked ORDER BY asked
 
 Statistics view.
 
-What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here.
+What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.
 
 Answers: What did the relays that received a deletion request do with its targets?
 
@@ -477,7 +477,7 @@ SELECT relay, kind, told, still_served, still_announced, removed, unknown FROM b
 | still_served | UInt64 | Targets that it served to a spot check after the request. |
 | still_announced | UInt64 | Targets that an audit after the request found in its NIP-77 set. |
 | removed | UInt64 | Targets that it no longer has. |
-| unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. Every target of a restricted kind is here. |
+| unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.derived_state
@@ -1048,7 +1048,7 @@ SELECT pubkey, position, rank, score, followers, run, as_of FROM bb.rank WHERE p
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the restricted kinds and of the kinds that one-time keys sign left out; NULL when no other is stored. |
 | run | UInt32 | The run, and with the columns after it what bb.rank_runs says of it. |
 | as_of | Nullable(Date) | The cut of the graph and of the counts: the last insert day in them, UTC. |
 | started | DateTime64(3) | Start of the computation, UTC milliseconds. |
@@ -1965,7 +1965,7 @@ SELECT target, receipts, msat, p50_msat FROM bb.zap_month WHERE month = '2026-11
 | Column | Type | Comment |
 |---|---|---|
 | month | Date | Month of created_at of the receipts, UTC, as its first day. |
-| target_type | Enum8('p' = 1, 'e' = 2, 'P' = 3) | What target is: p the receiver, e the zapped event, P the stated sender. A receipt has a row under each that it names: never add two types. |
+| target_type | Enum8('p' = 1, 'e' = 2, 'P' = 3) | What target is: p the receiver, e the zapped event, P the stated sender, which an anonymous zap does not have. A receipt has a row under each that it names: never add two types. |
 | target | String | The key or the event id, lower-case hex. |
 | receipts | UInt64 | Receipts that count: a valid amount, a request that matches, an invoice not seen before, and none of the classes below. |
 | msat | UInt64 | The sum of the amounts that they state, millisatoshi. |
@@ -1983,7 +1983,7 @@ SELECT target, receipts, msat, p50_msat FROM bb.zap_month WHERE month = '2026-11
 
 Statistics view.
 
-The zap receipts that count, by the key that signed them: a few servers sign most of them, so read the share of the largest signers beside every sum of bb.zap_month.
+The zap receipts by the key that signed them, each one in one row and in one count: a few servers sign most of them, so read the share of the largest signers beside every sum of bb.zap_month.
 
 Answers: Which servers signed the zap receipts of a month?
 
@@ -1998,4 +1998,10 @@ SELECT signer, receipts FROM bb.zap_signer_month WHERE month = '2026-11-01' ORDE
 | month | Date | Month of created_at of the receipts, UTC, as its first day. |
 | signer | String | The key that signed the receipts, lower-case hex. |
 | receipts | UInt64 | Receipts of the signer that count, as in bb.zap_month. |
+| invalid | UInt64 | Receipts with no valid amount or with a request that does not match, also those that name no key. |
+| repeated | UInt64 | Receipts of an invoice that counted before. |
+| implausible | UInt64 | Receipts above 1,000,000 sats. |
+| self_count | UInt64 | Receipts whose stated sender is the receiver. |
+| receiver_signed_count | UInt64 | Receipts that the receiver signed: signer is the receiver. |
+| unknown | UInt64 | Receipts stored with no tags (level meta): what they state is not known. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |

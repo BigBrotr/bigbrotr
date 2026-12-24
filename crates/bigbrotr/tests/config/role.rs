@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 43] = [
+pub(super) const SET: [(&str, &str); 44] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -84,6 +84,7 @@ pub(super) const SET: [(&str, &str); 43] = [
     ("serve.allowed_origins", "[\"https://App.example.org:443\"]"),
     ("serve.trusted_proxies", "[\"10.0.0.5\", \"2001:db8::/32\"]"),
     ("serve.surfaces", "[\"api\"]"),
+    ("serve.url", "\"wss://own.example.org/relay\""),
     ("search.enabled", "false"),
     ("search.kinds", "[1, \"30000-30009\"]"),
 ];
@@ -139,6 +140,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
                 allowed_origins,
                 trusted_proxies,
                 surfaces,
+                url,
             },
         memory,
         disk_free_min,
@@ -192,6 +194,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("allowed_origins", format!("{allowed_origins:?}")),
         ("trusted_proxies", format!("{trusted_proxies:?}")),
         ("surfaces", format!("{surfaces:?}")),
+        ("url", format!("{url:?}")),
         ("memory", format!("{memory:?}")),
         ("disk_free_min", format!("{disk_free_min:?}")),
         ("bandwidth", format!("{bandwidth:?}")),
@@ -310,12 +313,9 @@ fn table_of_the_spec() -> Vec<(String, BTreeSet<String>)> {
                 None if !table.is_empty() => format!("{table}.{name}"),
                 None => {
                     let known = KEYS.iter().map(|k| k.path());
-                    let later = keys::LATER.iter().map(|(path, _)| (*path).to_owned());
-                    let mut paths = known
-                        .chain(later)
-                        .filter(|p| p.ends_with(&format!(".{name}")));
-                    paths
-                        .next()
+                    known
+                        .into_iter()
+                        .find(|p| p.ends_with(&format!(".{name}")))
                         .unwrap_or_else(|| panic!("no table holds the key {name}"))
                 }
             };
@@ -327,8 +327,7 @@ fn table_of_the_spec() -> Vec<(String, BTreeSet<String>)> {
 }
 
 /// Property: every field of the configuration type is set by a key of the table, and the table in the code equals the
-/// one of the specification: each key of this build has the readers of its row, each other row is a key of a later
-/// release. A changed key changes the file of the services of its row and of no other; a comment, the order of the keys,
+/// one of the specification: each key has the readers of its row, and each row names a key. A changed key changes the file of the services of its row and of no other; a comment, the order of the keys,
 /// another spelling of a value and a default that is written out change none. Source of truth: the fields of `Config`,
 /// which the pattern in `fields` names with no `..`, and the table of docs/spec/config.md#reload, read from the text,
 /// where every row also names serve and only the rows of `[serve]` say so.
@@ -361,14 +360,9 @@ fn role_files_follow_the_table() {
         assert_eq!(rows.len(), 1, "{path} has one row: {rows:?}");
         assert_eq!(rows[0].1, readers, "{path}");
     }
-    let later: Vec<&str> = keys::LATER.iter().map(|(p, _)| *p).collect();
     for (path, _) in &spec {
-        let now = KEYS.iter().any(|k| k.path() == *path || k.table == path);
-        let table = path.split('.').next().unwrap();
-        let is_later = [path.clone(), format!("[{path}]"), format!("[{table}]")]
-            .iter()
-            .any(|p| later.contains(&p.as_str()));
-        assert!(now != is_later, "{path}: now {now}, later {is_later}");
+        let is_key = KEYS.iter().any(|k| k.path() == *path || k.table == path);
+        assert!(is_key, "{path}");
     }
 
     let files = |config: &Config| SERVICES.map(|(service, _)| role_file(config, service));

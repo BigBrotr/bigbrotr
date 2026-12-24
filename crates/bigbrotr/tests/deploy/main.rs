@@ -9,7 +9,8 @@
 //! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the release compose.yaml, and its stack on
 //! real containers: stack.rs, how an edit reaches its roles: apply.rs, its backup on a
 //! full disk: backup.rs, its network: network.rs, and what each role of
-//! it sends and logs: security_run.rs; the scripts of the builds of hosted CI: builds.rs.
+//! it sends and logs: security_run.rs; the scripts of the builds of hosted CI: builds.rs; the rules of the shipped seed
+//! list: seeds.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -40,6 +41,7 @@ mod postgres;
 mod reader;
 mod release;
 mod security_run;
+mod seeds;
 mod serve;
 mod services;
 mod stack;
@@ -472,7 +474,7 @@ fn dev_clickhouse_health_needs_the_container_address() {
 // Property: a command that a deploy test runs in a container with `EXEC` reads /dev/null as its stdin, never
 // a pipe that the engine has to end. With the stdin of the caller passed on, the engine sometimes never ended that
 // pipe, and clickhouse-client, which reads stdin to its end after the rows of an INSERT ... VALUES, then waited until
-// nextest stopped the test (#2043). Hostile: `cat`, which reads stdin to its end, ends at once with no byte.
+// nextest stopped the test. Hostile: `cat`, which reads stdin to its end, ends at once with no byte.
 // Restricted: the same as an unprivileged user (exec --user, as postgres.rs runs it). Sources of truth: the file of
 // descriptor 0 in the kernel's table of the command (/proc/self/fd/0), the user that `id` names, and the bytes and the
 // exit code of `cat`.

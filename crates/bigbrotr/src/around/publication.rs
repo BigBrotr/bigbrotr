@@ -104,6 +104,7 @@ fn plan(
         key_file: config.publish.key_file.clone(),
         key_mode,
         key: npub_text(signer),
+        served: super::served(config),
         relays: relays.collect(),
         smallest_tags: smallest.tags.len(),
         smallest_bytes: message_length(&smallest),

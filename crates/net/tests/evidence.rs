@@ -417,10 +417,9 @@ async fn a_lost_socket_gives_no_first_answer() {
     assert_eq!(net.counters(0).reqs.len(), 1);
 }
 
-/// Restricted (review of #1850, must-fix 2): the `EOSE` that answers the live `REQ` after 1 s waits for its live
-/// permit, because the test holds the whole live pool. A wait of ours is no delay of the relay: the first answer is
-/// the `EOSE` after 1,000 ms, not 30 s of silence. Source of truth: the wait that the tap plays, and the pool that
-/// the test holds.
+/// Restricted: the `EOSE` that answers the live `REQ` after 1 s waits for its live permit, because the test holds the
+/// whole live pool. A wait of ours is no delay of the relay: the first answer is the `EOSE` after 1,000 ms, not 30 s of
+/// silence. Source of truth: the wait that the tap plays, and the pool that the test holds.
 #[tokio::test(start_paused = true)]
 async fn a_first_answer_that_waits_for_its_permit_is_no_silence() {
     let net = replay(config(Vec::new(), 1, Vec::new())).await;
@@ -442,13 +441,13 @@ async fn a_first_answer_that_waits_for_its_permit_is_no_silence() {
     run.stop(Stop::Removed).await;
 }
 
-/// Restricted (review of #1850, must-fix 2, and round 2, must-fix 1): collect holds the reads of the relay
-/// (`Handle::hold_reads`) for 60 s, and the answer that the relay sends in that time waits unread. That is no silence
-/// of the relay: when the hold ends the first answer is the one that the relay sent. Its time is not known, so it has
-/// no delay (docs/spec/census.md#check-result): never 0 ms, also not for a `CLOSED` failure. The cases: the `REQ` goes
-/// out while the reads are held, the relay answers 1 s later with `EOSE`, or with `CLOSED` and an error; the `REQ`
-/// goes out before the hold, the hold starts 2 s later, and the relay answers 5 s after the `REQ`. Source of truth:
-/// the waits that the tap plays and the test's own paused clock, which only `advance` moves past the hold.
+/// Restricted: collect holds the reads of the relay (`Handle::hold_reads`) for 60 s, and the answer that the relay
+/// sends in that time waits unread. That is no silence of the relay: when the hold ends the first answer is the one
+/// that the relay sent. Its time is not known, so it has no delay (docs/spec/census.md#check-result): never 0 ms, also
+/// not for a `CLOSED` failure. The cases: the `REQ` goes out while the reads are held, the relay answers 1 s later with
+/// `EOSE`, or with `CLOSED` and an error; the `REQ` goes out before the hold, the hold starts 2 s later, and the relay
+/// answers 5 s after the `REQ`. Source of truth: the waits that the tap plays and the test's own paused clock, which
+/// only `advance` moves past the hold.
 #[tokio::test(start_paused = true)]
 async fn a_first_answer_held_unread_has_no_delay() {
     // The case, whether the hold starts before the `REQ`, the answer of the relay (after its wait in seconds), the
@@ -510,12 +509,12 @@ async fn a_first_answer_held_unread_has_no_delay() {
     }
 }
 
-/// Hostile (review of #1850, round 3): the system clock steps between the live `REQ` and its first answer, as at an
-/// NTP step or a VM resume. The delay of the answer is the wait that the tap played, on the monotonic clock: never
-/// negative (a step back of 5 s), never 0 ms for a `CLOSED` failure (a step back of 3 s), never an hour (a step
-/// forward of 1 h); so for an event above the message limit, whose answer is its mark, and for the 30 s of silence.
-/// `asked_ms` stays the Unix time of the `REQ` before the step. Source of truth: the waits that the tap plays on the
-/// tokio clock; the test steps only the Unix time of the actor's clock (`Paused::step`), 1 s after the `REQ`.
+/// Hostile: the system clock steps between the live `REQ` and its first answer, as at an NTP step or a VM resume. The
+/// delay of the answer is the wait that the tap played, on the monotonic clock: never negative (a step back of 5 s),
+/// never 0 ms for a `CLOSED` failure (a step back of 3 s), never an hour (a step forward of 1 h); so for an event above
+/// the message limit, whose answer is its mark, and for the 30 s of silence. `asked_ms` stays the Unix time of the
+/// `REQ` before the step. Source of truth: the waits that the tap plays on the tokio clock; the test steps only the
+/// Unix time of the actor's clock (`Paused::step`), 1 s after the `REQ`.
 #[tokio::test(start_paused = true)]
 async fn a_clock_step_moves_no_first_answer_delay() {
     const BACK_5_S: i64 = -5_000;

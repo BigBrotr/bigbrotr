@@ -8,7 +8,7 @@
 # CLICKHOUSE_DO_NOT_CHOWN keeps the start of the image from changing its owner.
 # The data is on the disk, not in memory as in the root file: it is larger than the memory of the containers.
 # The measurement keeps the server defaults of the system logs and a durable PostgreSQL, not the test-server settings of
-# the root file (#1695): its reads of system.query_log span days, and its PostgreSQL step is part of what it measures.
+# the root file: its reads of system.query_log span days, and its PostgreSQL step is part of what it measures.
 services:
   clickhouse:
     ports: !override ["127.0.0.1:18423:8123"]

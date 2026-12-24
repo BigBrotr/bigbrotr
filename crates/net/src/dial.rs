@@ -67,6 +67,8 @@ pub struct Guard {
     agent: HeaderValue,
     /// The way to Tor relays; `None`: they are not dialled.
     tor: Option<socks::Proxy>,
+    /// The archive relay of this installation, which it never reads (docs/spec/config.md#serve, `url`).
+    own: Option<RelayUrl>,
 }
 
 impl Default for Guard {
@@ -95,6 +97,7 @@ impl Guard {
             engines: Vec::new(),
             tls: WEBPKI.clone(),
             roots: Arc::clone(&ROOTS),
+            own: None,
             agent: HeaderValue::from_static(crate::USER_AGENT),
             tor: None,
         }
@@ -145,6 +148,18 @@ impl Guard {
         self
     }
 
+    /// Also refuses `own`, the archive relay of this installation: a sighting there would say that a relay holds what
+    /// this one stores.
+    #[must_use]
+    pub fn with_own(self, own: Option<RelayUrl>) -> Self {
+        Guard { own, ..self }
+    }
+
+    /// Whether `url` is the archive relay of this installation.
+    pub fn is_own(&self, url: &RelayUrl) -> bool {
+        self.own.as_ref() == Some(url)
+    }
+
     /// Whether a connection may go to `addr`.
     pub fn check(&self, addr: SocketAddr) -> Result<(), DialError> {
         let target = url::reached(addr.ip());
@@ -185,7 +200,7 @@ impl Guard {
         url: &RelayUrl,
         resolver: &impl Resolve,
     ) -> Result<Vec<SocketAddr>, DialError> {
-        if url.network() != Network::Clearnet {
+        if url.network() != Network::Clearnet || self.is_own(url) {
             return Err(DialError::NotApplicable);
         }
         let ips = match url.ip() {
@@ -293,7 +308,8 @@ pub enum Why {
 /// Why a dial failed. `Display` gives the reason of docs/spec/collect.md#dial-guard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialError {
-    /// An overlay name (`.onion`, `.i2p`, `.loki`) of a network that the guard does not dial, or that has no address.
+    /// An overlay name (`.onion`, `.i2p`, `.loki`) of a network that the guard does not dial, or that has no address; or
+    /// the archive relay of this installation.
     NotApplicable,
     /// The proxy of the network took no connection, or gave no SOCKS5 answer about the relay: a local fault, never
     /// relay evidence.
@@ -777,7 +793,9 @@ pub(crate) async fn reach(
 ) -> Result<Reached, Box<Failed>> {
     let (tcp, wire) = match (url.network(), &guard.tor) {
         (Network::Clearnet, _) => direct(url, guard, resolver, table, kind, timeout).await?,
-        (Network::Tor, Some(proxy)) => proxied(url, proxy, table, kind, timeout).await?,
+        (Network::Tor, Some(proxy)) if !guard.is_own(url) => {
+            proxied(url, proxy, table, kind, timeout).await?
+        }
         _ => return Err(Failed::new(DialError::NotApplicable, Phases::default())),
     };
     if !url.tls() {

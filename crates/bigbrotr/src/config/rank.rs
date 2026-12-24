@@ -70,9 +70,8 @@ impl File {
     pub(super) fn ranking(&mut self, config: &Config) {
         let publish = &config.rank.publish;
         if publish.enabled && publish.relays.is_empty() {
-            let message = "enabled = true with no relays, so no NIP-85 event reaches a reader; write relays = \
-                           [\"wss://…\"] in [rank.publish], or enabled = false (the relay interface, which serves them \
-                           with no relay, comes with v0.9)";
+            let message = "enabled = true with no relays, so no NIP-85 event reaches a reader: the relay interface does \
+                           not serve them yet; write relays = [\"wss://…\"] in [rank.publish], or enabled = false";
             let f = self.finding(ENABLED, self.at(ENABLED), "publish-relays", message.into());
             self.errors.push(f);
         }

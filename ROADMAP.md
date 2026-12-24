@@ -1,37 +1,37 @@
 # Roadmap
 
-The whole product as an ordered train: every goal has a row or a trigger. Mechanisms: `docs/spec/`. Exit tables: [docs/EXIT.md](docs/EXIT.md), run by `tests/acceptance/run vX.Y`.
+The whole product as an ordered train: every goal has a row or a trigger. Mechanisms: `docs/spec/`. Exit tables: [docs/EXIT.md](docs/EXIT.md), run by `tests/acceptance/run vX.Y`. A stage name (v0.1 to v1.0) is a group of work, no version, and stands only in this file, in the exit tables and in the milestones.
 
 ## Product
 
-Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. Releases (`DECISIONS.md`, "Everything may change until `1.0.0`"): `0.1.0` at the end of the harden phase, for the owner's production; `0.1.1`, `0.2.0` and on, what that production shows; `1.0.0`, stable, for others. A stage name (v0.1 to v1.0) is no version.
+Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. The releases and what is free until `1.0.0`: `DECISIONS.md`, "Everything may change until `1.0.0`".
 
 ## Release train
 
-v0.1 to v0.10 are build stages; v1.0 "validate" is the harden phase and ends with the release `0.1.0`. Until `1.0.0` everything may change: each engine has one schema file, edited in place, and an earlier database is made new. At `1.0.0` the schema and the formats freeze; from it on, a schema change is a migration that keeps data.
+v0.1 to v0.10 are build stages; v1.0 "validate" is the harden phase and ends with the release `0.1.0`.
 
 | Release | A user can | Exit, short |
 |---|---|---|
 | v0.1 tracer | run `collect` on 20 relays for an hour and get a verified record that an independent oracle confirms | [table](docs/EXIT.md#v0.1): record, oracle, scrub, vectors, CI |
 | v0.2 engine | collect live and history (paged REQ, NIP-77) from 200 relays under flow control | [table](docs/EXIT.md#v0.2): load test, crash drill, 65 min run with the history and NIP-77 oracles |
 | v0.3 keep | install with Compose on amd64, answer four questions, collect from every relay of the registry and store the data: backup and restore, alerts, `status`, `bigbrotr sql`, `event`, `relay show` | [table](docs/EXIT.md#v0.3): 65 min run; install, upgrade, restore on a data set of minutes |
-| v0.4 read | read with the query core (`author`, `coverage`, `stats`, `query`), the first statistics, current state; `export` and `import`; `keep` by duration or size | [table](docs/EXIT.md#v0.4): migrations apply to an empty database; an earlier database is refused with the rebuild message; export then import gives equal rows; each statistics table equals its reference query |
-| v0.5 observatory | run the full census, publish NIP-66, reach Tor relays, AUTH with `[identity]`, the audit and the removals by cause, `refetch`, `prune` by kind, mark, author, id and provenance, a monitor-only install | [table](docs/EXIT.md#v0.5): an earlier database is refused with the rebuild message; the audit on replay relays; a local outage publishes nothing |
-| v0.6 surfaces | read through the HTTP API, OpenAPI and the web pages; publish an instance in public mode; run on arm64 | [table](docs/EXIT.md#v0.6): an earlier database is refused with the rebuild message; public load test; API equals CLI on every resource |
-| v0.7 stable | use the `--json`, API and configuration formats (frozen at `1.0.0`); verify release attestations and the SBOM | [table](docs/EXIT.md#v0.7): an earlier database is refused with the rebuild message; every remaining critical mechanism reviewed; every threat has its test |
+| v0.4 read | read with the query core (`author`, `coverage`, `stats`, `query`), the first statistics, current state; `export` and `import`; `keep` by duration or size | [table](docs/EXIT.md#v0.4): export then import gives equal rows; each statistics table equals its reference query |
+| v0.5 observatory | run the full census, publish NIP-66, reach Tor relays, AUTH with `[identity]`, the audit and the removals by cause, `refetch`, `prune` by kind, mark, author, id and provenance, a monitor-only install | [table](docs/EXIT.md#v0.5): the audit on replay relays; the census on real relays |
+| v0.6 surfaces | read through the HTTP API, OpenAPI and the web pages; publish an instance in public mode; run on arm64 | [table](docs/EXIT.md#v0.6): public load test; API equals CLI on every resource |
+| v0.7 stable | use the `--json`, API and configuration formats (frozen at `1.0.0`); verify release attestations and the SBOM | [table](docs/EXIT.md#v0.7): every remaining critical mechanism reviewed; every threat has its test |
 | v0.8 analytics | read arrival spread, answers to id checks, deletion compliance, events no audited holder has, author-selective absence | [table](docs/EXIT.md#v0.8): each table equals its reference query on a fixture |
 | v0.9 protocols | sync from an archive relay (NIP-77 server), search with NIP-50 | [table](docs/EXIT.md#v0.9): relay equals HTTP on 1,000 filters; strfry syncs from the archive relay |
-| v0.10 graph | follow history, counts per key, relay reach, zap amounts, ranking, NIP-85 | [table](docs/EXIT.md#v0.10): rank equals a reference at a past cut; NIP-85 served equals pushed; one schema file |
+| v0.10 graph | follow history, counts per key, relay reach, zap amounts, ranking, NIP-85 | [table](docs/EXIT.md#v0.10): rank equals a reference at a past cut; NIP-85 served equals pushed; one schema file, and a database of another build is refused |
 | v1.0 validate | install the release `0.1.0` (the owner's production); upgrade a candidate with its data | [table](docs/EXIT.md#v1.0): every long proof |
 
 ## How the work is ordered
 
 - Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Two phases (`phase` of `tools/project.json`; `DECISIONS.md`, "Build first, harden after").
-- **Build**: every feature of every stage up to v0.10 starts when it is ready and its lanes and locks are free, the longest chain first, then the earlier stage. A feature is done when it works in normal use and its main tests pass. The milestones v0.2 to v0.10 hold only build work; the owner closes one when it has no open issue: no close pass, no exit exam, no tag.
-- **Harden** (the milestone v1.0), after the last feature: the reviews per lane, the long proofs, the extreme cases, every exit table, then the one close: the run reports, the owner tags `0.1.0`. Every parked issue is there, not started in the build phase: one "Hardening v1.0: <lane>" per lane, "Close v1.0", the `Run:` and `Study:` issues, the label `harden`. Then the order of starts is `DECISIONS.md`, "Plan ahead".
-- The planner writes the issues of each decided stage; the coordinator publishes them.
+- **Build**: every feature up to v0.10 starts when it is ready and its lanes and locks are free, the longest chain first, then the earlier stage. A feature is done when it works in normal use and its main tests pass. The milestones v0.2 to v0.10 hold only build work; the owner closes one when it has no open issue: no close pass, no exit exam, no tag.
+- **Harden** (the milestone v1.0), after the last feature: the reviews per lane, the long proofs, the extreme cases, every exit table, then the one close: the run reports, the owner tags `0.1.0`. Every parked issue is there, not started in the build phase: one "Hardening v1.0: <lane>" per lane, "Close v1.0", the `Run:` and `Study:` issues, the label `harden`. The order of starts is at the head of `tools/next`.
+- The planner writes each decided stage's issues; the coordinator publishes them.
 - The soak: staging runs the newest green `dev` build; the lead reads it in the build phase, after it the sweeper opens one `correctness` issue per defect. It gates nothing.
-- A longer proof is a v1.0 row, run in the harden phase ([early proofs](docs/EXIT.md#early-proofs)).
+- A longer proof is a v1.0 row ([early proofs](docs/EXIT.md#early-proofs)).
 
 ## Later, each with its trigger
 
@@ -44,39 +44,34 @@ v0.1 to v0.10 are build stages; v1.0 "validate" is the harden phase and ends wit
 | NIP-66 as a project-signed profile article | the NIP-66 author agrees on the form |
 | DVM read gateway; LNURL lookups; author filter | a user asks |
 | PoW write probes | PoW-for-write relays become a measurable share of the census |
-| Loss estimate on paged relays from `missing_known` | the first months of v0.8 data |
+| Loss estimate on paged relays from `missing_known` | the first months of data of the spot checks |
 | Rank history; other edge kinds; a graph page; NIP-85 kinds 30383 to 30385, per-user keys, zap tags | a user asks |
 | I2P, Lokinet | a measurable relay population on them (today 0 in the NIP-66 feed) |
-| Read replica; ClickHouse object storage disk | an installation outgrows one host or one disk |
-| Bitmaps of sightings | a direct count over sightings is measured too slow |
 | NIP-46 remote signing | a publisher of NIP-66 or NIP-85 will not keep the key on the host |
 | Stand-alone dashboard; client libraries; Helm chart; Grafana dashboards; packages; crates.io | a user asks, or a maintainer offers |
 
 ## Studies
 
-Each study is a `Study:` issue of v1.0, with no lane, run by the planner in the harden phase, in [that order](#how-the-work-is-ordered) (a long measurement: `tools/longrun` or staging); a result that changes a decision is a plan PR.
+Each is a `Study:` issue of v1.0, but #2114, a box of a hardening issue; a result that changes a decision is a plan PR.
 
 | Study | Question | Informs |
 |---|---|---|
-| Full-density month | 10 G sightings in a month: write rate, merges, reads; one `OPTIMIZE` (time, peak free space); lookups at 1 to 100 parts | partitions, compaction |
-| Write path at p95 1 s | chain p95 at most 1 s at 300,000 sightings/s | fsync policy |
-| Multi-month | 6 full months, then one history sync into all 6 | partitions |
-| Live `first_seen` in ms | the cost per sighting at every relay (19 relays: +1.53 B) | codecs |
-| Sessions bytes per day | `sessions` bytes per day on the soak (estimate 15 B per event) | codecs |
-
-Also: reader CPU limits; for v0.5, on live relays: transitions per sighting on 20 relays for 14 days.
+| #949 | what one census pass over the 19,286 relays of the test corpus costs | the pace of the census |
+| #954 | whether the CPU limits of the readers keep reads from slowing the writer | the reader limits |
+| #955 | how many bytes of `sessions` a day the soak writes (estimate 15 B per event) | codecs, the size budget |
+| #2114 | which codec of `first_seen` is smallest at every relay | codecs |
 
 ## Lanes
 
 | Lane | Paths | Owns the interface | Critical | From |
 |---|---|---|---|---|
-| gates | `gates/` | studies and their results; the project tools `gates/seeds/`, `gates/corpus/` | no | v0.1 |
+| gates | `gates/` | measuring harnesses; the project tools `gates/seeds/`, `gates/corpus/` | no | v0.1 |
 | measure | `crates/replay/`, `tests/load/` | replay server, load test report | no | v0.1 |
 | core | `crates/core/` | the event, `Admitted`, URL rules, permits, the documents | yes | v0.1 |
 | net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client and server set | yes | v0.1 |
 | store | `crates/store/` | the writer and chain, dedupe, governor, lookups, `sql`, the relay map, the census writer, `StoreCmd`, the test kit | yes | v0.1 |
-| store-schema | `migrations/`, `deploy/clickhouse/`, `crates/store/src/migrations/`, `crates/store/src/pg/rows/`, `crates/store/tests/schema/`, `crates/store/tests/migrate.rs` | the migrations (tables, users, `bb.*` views), the ledger and `migrate`, the DDL tests, `SCHEMA.md`, the coordination row functions | yes | v0.1 |
-| store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/`, `crates/store/schemas/doctor-1.json`, `crates/store/schemas/scrub-1.json`, `crates/store/schemas/backup-1.json`, `crates/store/schemas/backup.run-1.json`, `crates/store/schemas/backup.list-1.json`, `crates/store/schemas/backups-1.json`, `crates/store/schemas/restore-1.json` | backup and its manifest, `backup verify`, restore, compaction, prune, the repair, `doctor`, `scrub` (`OpsCmd`) | yes | v0.1 |
+| store-schema | `migrations/`, `crates/store/src/migrations/`, `crates/store/src/pg/rows/`, `crates/store/tests/schema/`, `crates/store/tests/migrate.rs` | the schema files (tables, users, `bb.*` views), the ledger and `migrate`, the DDL tests, `SCHEMA.md`, the coordination row functions | yes | v0.1 |
+| store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/`, `crates/store/schemas/doctor-1.json`, `crates/store/schemas/scrub-1.json`, `crates/store/schemas/backup-1.json`, `crates/store/schemas/backup.run-1.json`, `crates/store/schemas/backups-1.json`, `crates/store/schemas/restore-1.json` | backup and its manifest, `backup verify`, restore, compaction, prune, the repair, `doctor`, `scrub` (`OpsCmd`) | yes | v0.1 |
 | app | `crates/bigbrotr/` | the CLI, the configuration file, `init`, render, status, alerts, `maintain`, keys | no | v0.1 |
 | deploy | `crates/bigbrotr/src/deploy/`, `crates/bigbrotr/tests/deploy/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/maintain.yaml`, `deploy/observe/`, `deploy/proxy/`, `deploy/staging/`, `tests/upgrade/` | Compose, the image, `config env`, the shipped lists (`config/`), staging | no | v0.1 |
 | collect | `crates/bigbrotr/src/collect/`, `crates/bigbrotr/tests/collect.rs`, `crates/bigbrotr/tests/collect/` | the scheduler, admission, the collect wiring | yes | v0.1 |
@@ -84,9 +79,9 @@ Also: reader CPU limits; for v0.5, on live relays: transitions per sighting on 2
 | data | `crates/jobs/` | job SQL, the day job, rebuilds, the graph job | yes | v0.4 |
 | data-io | `crates/jobs/src/io/`, `crates/jobs/tests/io/` | export and import formats, `export`, `import`, `keep`, `refetch` (`IoCmd`) | yes | v0.4 |
 | serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | no | v0.4 |
-| web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/static/`, `crates/serve/tests/web/` | the web pages, templates, charts, the demo | no | v0.6 |
+| web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/tests/web/` | the web pages, templates, charts, the demo | no | v0.6 |
 
-A file is in one lane, that of the longest path that holds it ([code.md](docs/spec/code.md#lanes)). A lane takes at most `lane_cap` workers at once; from cap 2, one defect more (`DECISIONS.md`, lane capacity). A sub-lane's first own issue is in the stage of its From cell; its paths are in force now. Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
+A file is in one lane, that of the longest path that holds it ([code.md](docs/spec/code.md#lanes)). A lane takes at most its `lane_cap` of `tools/project.json` in workers at once; from cap 2, one defect more. From: the stage of the first own issue of the lane; its paths are in force now. Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
 
 ## Locks
 
@@ -100,29 +95,33 @@ A file is in one lane, that of the longest path that holds it ([code.md](docs/sp
 
 ## Reserved mechanisms
 
-Each comes in when its trigger is measured (threshold: `DECISIONS.md`).
+None is built: each waits for its trigger.
 
-| Mechanism | Trigger |
-|---|---|
-| Id store in front of `events` | event by id p95 above 200 ms cold on the target disk class |
-| NVMe for open months | the full-density study misses the write targets |
-| Group fsync | ClickHouse 26.11 or later, and the chain p95 above 1 s |
-| permessage-deflate on relay sockets | inbound bytes above the bandwidth share |
-| Second observer with its own tables | a user runs two vantage points |
-| Old months on a slow volume (age tiering) | record bytes above half the disk, and a second disk class |
+| Mechanism | Trigger | Room that the design keeps |
+|---|---|---|
+| Id store in front of `events` (never RocksDB beside the engines) | event by id p95 above 200 ms cold on the target disk class | none needed: built from `events` |
+| NVMe for open months | the full-density run below 300,000 sightings/s, or above 300 parts | the storage policy `record` |
+| Group fsync | ClickHouse 26.11 or later, and the chain p95 above 1 s | none needed |
+| permessage-deflate on relay sockets | inbound bytes above the bandwidth share | none needed |
+| Second observer with its own tables | a user runs two vantage points | none needed |
+| Old months on a slow volume (age tiering) | record bytes above half the disk, and a second disk class | `record` can take a second volume; whole months move by age |
+| ClickHouse object storage disk | an installation outgrows its local disks | `record` can take an S3 disk |
+| Read replica | reads slow the writer under the [reader limits](docs/spec/flow.md#reader-limits) | the reader user and the `bb.*` views are the only read contract |
+| Bitmaps of events per relay | a question needs set operations on many relays at once, and a direct count over sightings is measured too slow | none needed: built from `sightings` |
+| A level between two levels | a user needs a storage depth that no level gives | the gaps of 10 between `meta`, `lean` and `full` |
 
 ## Owner steps
 
-Each is a `needs-owner` issue of its stage.
+Each is an open `needs-owner` issue.
 
-| Step | Stage |
-|---|---|
-| GitHub labels, rulesets, `dev` branch (`docs/LOOP.md`, Handoff) | v0.1 |
-| Read and merge the drafted held-out scripts | each |
-| Public visibility of the `ghcr.io/bigbrotr/bigbrotr` image | v0.3 |
-| The small upstream NIP-66 PR, after v0.5; close PR #2241 when ready | v0.6 |
-| At the tag `0.1.0`: the old site redirects [`/docs/`](docs/spec/product.md#smaller-outputs) to that version | v1.0 |
-| The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | v1.0 |
-| Propose archive facts to NIP-85 (tags only an archive can measure), beside the NIP-66 PR | v1.0 |
-| Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | v1.0 |
-| The production install and its `identity_key` | v1.0 |
+| Step | Issue | Stage |
+|---|---|---|
+| Read and merge the drafted held-out scripts | #1976, #2077 to #2081, #2083, #2129 | v1.0 |
+| Public visibility of the `ghcr.io/bigbrotr/bigbrotr` image | #566 | v0.3 |
+| The old site redirects [`/docs/<version>/`](docs/spec/product.md#smaller-outputs) to the built documentation, so every link that the binary prints opens | #2473 | v0.3 |
+| The first install of the new staging stack, with a file system for its backups | #2654 | v0.3 |
+| The small upstream NIP-66 pull request | #1187 | v0.6 |
+| The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | #2085 | v1.0 |
+| Propose archive facts to NIP-85 (tags only an archive can measure) | #916 | v1.0 |
+| Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | #784 | v1.0 |
+| The production install and its `identity_key` | #927 | v1.0 |

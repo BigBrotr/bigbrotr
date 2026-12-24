@@ -685,7 +685,7 @@ async fn restricted() {
     assert_eq!(ch_count(&db, "SELECT count() FROM relays FINAL").await, 1);
     assert_eq!(ch_count(&db, "SELECT count() FROM hosts FINAL").await, 1);
 
-    // The reader of this test: a refused query takes one of the 16 slots of its user too (#1937).
+    // The reader of this test: a refused query takes one of the 16 slots of its user too.
     let reader = db.reader().await;
     for (user, table, row) in [
         (

@@ -4,7 +4,7 @@
 -- tags those that event_causes reads.
 INSERT INTO month_bodies_slice
 SELECT kind, pubkey, created_at, id, content_len,
-       arrayFilter(t -> t[1] IN ('d', 'expiration') OR kind = 1059 AND t[1] = 'p', tags), ver, ins
+       arrayFilter(t -> t[1] IN ('d', 'expiration'), tags), ver, ins
 FROM events
 WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
   AND events.ins <= {d:UInt16}

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Limits;
 
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::rig::{D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 
 /// The kinds of a reference, in the order of the columns.
 const REFS: [&str; 5] = ["reply", "quote", "reaction", "repost", "zap"];
@@ -13,27 +13,6 @@ const REPLY: usize = 0;
 const QUOTE: usize = 1;
 const REACTION: usize = 2;
 const REPOST: usize = 3;
-
-/// The same numbers on each run (SplitMix64).
-struct Numbers(u64);
-
-impl Numbers {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
-    }
-
-    /// An id whose first 8 bytes are of no other event, as those of a hash.
-    fn id(&mut self) -> String {
-        (0..4).map(|_| format!("{:016x}", self.next())).collect()
-    }
-}
 
 /// An event that refers to `target` as `reference`. Only the tag of the target counts: `other` is the root of the thread,
 /// a mention, or the first of two e tags of a reaction.
@@ -107,7 +86,8 @@ const LOCATE: &str = "INSERT INTO id_index SELECT substring(id, 1, 8), created_a
 // referred to, equal numbers by id, up to the bound: the parent of a reply by its marker, else its last e tag, each
 // quote of an event, the last e tag of a reaction, that of a repost and of a zap receipt. An author counts once for an
 // event, a day and a kind of reference, also with 1,000 replies and with the same reaction again, and never for an own
-// event; an event that the record does not hold and one that its author deleted have their places; a reference dated long
+// event; an own event of a restricted kind counts as one that the record does not hold, which has its place, as one that
+// its author deleted has; a reference dated long
 // ago counts on the day that it came, one that came twice on the first of them, and one at `meta`, whose tags are not
 // known, nowhere. The slices of a day add up, and a rebuild gives the same rows. Source of truth: the
 // references that this test wrote, counted here.
@@ -122,10 +102,13 @@ async fn equals_direct_count() {
     let targets: Vec<String> = (0..25).map(|_| numbers.id()).collect();
     for (n, target) in targets.iter().enumerate() {
         let author = &authors[n % authors.len()];
-        // The record has never seen the last five.
+        // The record has never seen the last five, and says nothing of one of a restricted kind.
         if n < 20 {
-            events.push(Ev::new(1, author, T, target, D));
-            direct.authors.insert(target.clone(), author.clone());
+            let kind = if n % 5 == 4 { 4 } else { 1 };
+            events.push(Ev::new(kind, author, T, target, D));
+            if kind == 1 {
+                direct.authors.insert(target.clone(), author.clone());
+            }
         }
         if n < 3 {
             let deletion = Ev::new(5, author, T + 9, &numbers.id(), D);

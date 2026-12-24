@@ -6,7 +6,8 @@
 # - the relay returns the events HTTP returns on the 1,000 filters of crates/serve/tests/data/filters-1000.jsonl (read
 #   from the commit under test), by the rule of docs/spec/api.md#relay-equals-http: for each filter (one NIP-01 filter
 #   object per line, `limit` at most 500, default 100), the events the relay sends up to EOSE equal, field by field and
-#   in order, the first `limit` servable items of POST /v1/events/query with the same filter: the items whose event
+#   in order, the first `limit` servable items of POST /v1/events/query with the same filter, and with `until` =
+#   18446744073709551615 where the filter has none: the items whose event
 #   document (GET /v1/events/{id}) has a `level` other than `full`, or `marks.replaced`
 #   true, are taken out, and the next pages are read by the cursor until `limit` items remain or the pages end;
 # - own events are the events whose id is a row of PostgreSQL own_events, read by the script's own SQL: the rows of the
@@ -309,7 +310,9 @@ def judge(n, f, stats):
     authors = [a for a in f.get("authors") or [] if isinstance(a, str)]
     own = own_rows("pubkey", authors)    # before the REQ: a row census replaces or removes during it stays known
     evs, closed = req("f%d" % n, f)
-    status, page = http("POST", "/v1/events/query", {"filter": f})
+    # A list over HTTP with no `until` ends 15 minutes after its request; the relay has no such end (api.md#newest).
+    asked = {"until": 18446744073709551615, **f}
+    status, page = http("POST", "/v1/events/query", {"filter": asked})
     lean = lean_only(f)
     if status in (400, 422):
         prefix = "invalid:" if status == 400 else "blocked:"
@@ -336,7 +339,7 @@ def judge(n, f, stats):
                 break
             if k == 1 and full_rows(f) == 0:   # no later page can hold a `full` item
                 break
-            status, page = http("POST", "/v1/events/query", {"filter": f, "cursor": page["next"]})
+            status, page = http("POST", "/v1/events/query", {"filter": asked, "cursor": page["next"]})
             k += 1
             if status != 200 or page is None:
                 return "HTTP answers %d to page %d (by the cursor)" % (status, k)
@@ -384,7 +387,7 @@ def judge(n, f, stats):
                 stats["taken_out"][why] = stats["taken_out"].get(why, 0) + 1
         if len(want) >= limit or not page["items"] or not page.get("next"):
             break
-        status, page = http("POST", "/v1/events/query", {"filter": f, "cursor": page["next"]})
+        status, page = http("POST", "/v1/events/query", {"filter": asked, "cursor": page["next"]})
         k += 1
         if status != 200 or page is None:
             return "HTTP answers %d to page %d (by the cursor)" % (status, k)

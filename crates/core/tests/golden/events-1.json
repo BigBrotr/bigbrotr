@@ -48,6 +48,7 @@
     }
   ],
   "skipped_kinds": [],
+  "restricted_kinds": [],
   "missing": {},
   "until": 1796813837,
   "read_to": 1795874591,

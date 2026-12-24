@@ -251,7 +251,7 @@ mod tests {
         assert!(room(10, 0, false).refuses(9).is_none());
         assert!(room(10, 0, false).refuses(10).is_some());
         // A row whose next partition is 150 waits with free space at the collection guard: the room of the partition
-        // decides, not the guard alone (the review of #2192).
+        // decides, not the guard alone.
         assert!(room(400, 300, false).refuses(0).is_none());
         assert!(
             room(400, 300, false)

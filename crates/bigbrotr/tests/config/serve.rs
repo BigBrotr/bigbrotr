@@ -34,7 +34,7 @@ fn rows(doc: &Value) -> Vec<(String, Value)> {
 }
 
 /// Property: with no `[serve]`, or an empty one, serve is private, takes no other origin, trusts no proxy and opens the
-/// pages and the API, and `config check` shows no row of it; each key that the file sets has one row with its value in
+/// pages, the API and the archive relay, and `config check` shows no row of it; each key that the file sets has one row with its value in
 /// one form. Source of truth: the column "Default" of docs/spec/config.md#serve and the browser form of an origin
 /// (scheme, host in lower case, no default port).
 #[test]
@@ -46,7 +46,8 @@ fn serve_defaults() {
         assert_eq!(serve.access, Access::Private);
         assert_eq!(serve.allowed_origins, []);
         assert_eq!(serve.trusted_proxies, []);
-        assert_eq!(serve.surfaces, [Surface::Web, Surface::Api]);
+        assert_eq!(serve.surfaces, Surface::ALL);
+        assert_eq!(serve.url, None);
         let (code, doc) = check(&path, &["--strict"]);
         assert_eq!((code, rows(&doc)), (0, vec![]), "{doc}");
     }
@@ -72,8 +73,7 @@ fn serve_defaults() {
 }
 
 /// Property: each value that `[serve]` cannot have exits 2 with one error that names its key and its line, says what to
-/// write, and shows no part of a token, of a password or of the path of a URL; a key and a surface of a later release
-/// name the release. Source of truth: the column "Values" of docs/spec/config.md#serve and the rules of #errors.
+/// write, and shows no part of a token, of a password or of the path of a URL. Source of truth: the column "Values" of docs/spec/config.md#serve and the rules of #errors.
 #[test]
 fn serve_errors() {
     #[rustfmt::skip]
@@ -92,10 +92,12 @@ fn serve_errors() {
         ("everyone6", "trusted_proxies = [\"::/0\"]", "proxy-address", "trusted_proxies[0]", "every address"),
         ("host-bits", "trusted_proxies = [\"10.0.0.5/8\"]", "proxy-address", "trusted_proxies[0]", "\"10.0.0.0/8\""),
         ("prefix", "trusted_proxies = [\"10.0.0.0/33\"]", "proxy-address", "trusted_proxies[0]", "CIDR"),
-        ("surface", "surfaces = [\"web\", \"admin\"]", "surface", "surfaces[1]", "\"web\" and \"api\""),
-        ("relay", "surfaces = [\"relay\"]", "later-release", "surfaces[0]", "v0.9"),
+        ("surface", "surfaces = [\"web\", \"admin\"]", "surface", "surfaces[1]", "\"api\" and \"relay\""),
         ("none", "surfaces = []", "surface", "surfaces", "remove the line"),
-        ("url", "url = \"https://bbt_5ec4e75ec4e7.example.org\"", "later-release", "url in [serve]", "v0.9"),
+        ("scheme", "url = \"https://observatory.example.org/5ec4e7\"", "url-rules", "url", "wss://observatory.example.org/relay"),
+        ("local", "url = \"ws://127.0.0.1:7070/relay\"", "url-rules", "url", "at which clients reach"),
+        ("password", "url = \"wss://u:5ec4e7@observatory.example.org/relay\"", "credentials", "url", "at which clients reach"),
+        ("url-list", "url = [\"wss://observatory.example.org/relay\"]", "type", "url", "at which clients reach"),
         ("unknown", "acces = \"public\"", "unknown-key", "acces", "access"),
     ];
     for (case, line, rule, key, says) in cases {
@@ -129,4 +131,50 @@ fn serve_errors() {
         "{doc}"
     );
     assert!(!doc.to_string().contains("5ec4e7"), "{doc}");
+}
+
+/// Property: the `url` stands in the settings of serve, of the census and of collect in its canonical form; a list of
+/// relays that holds it is refused, at its line; a public archive relay without it is a warning, and none when the file
+/// is private or turns the surface off. Source of truth: docs/spec/config.md#serve (the row `url`) and #errors.
+#[test]
+fn serve_url() {
+    let own = "url = \"WSS://Observatory.example.org:443/relay\"";
+    let path = with("url", own);
+    let (code, doc) = check(&path, &["--strict"]);
+    let url = "wss://observatory.example.org/relay";
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(rows(&doc), [("serve.url".to_owned(), url.into())]);
+    for service in [Service::Serve, Service::Census, Service::Collect] {
+        let start = for_role(&path, service, today(), Some(Ok(fixture(3_000_000))));
+        let config = start.unwrap_or_else(|e| panic!("{e:?}")).config;
+        assert_eq!(config.serve.url.unwrap().as_str(), url);
+    }
+
+    let listed = named(
+        "serve-listed",
+        &format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\", \"{url}\"]\n[resources]\nmemory = \"11GB\"\n[serve]\n{own}\n"
+        ),
+    );
+    let (code, doc) = check(&listed, &[]);
+    let error = &doc["errors"][0];
+    assert_eq!((code, &error["rule"]), (2, &"relay-url".into()), "{doc}");
+    assert_eq!(
+        (&error["key"], &error["line"]),
+        (&"collect.relays".into(), &2.into())
+    );
+
+    let public = "access = \"public\"";
+    for (case, lines, warnings) in [
+        ("public", public.to_owned(), 1),
+        ("public-empty", format!("{public}\nurl = \"\""), 1),
+        ("public-url", format!("{public}\n{own}"), 0),
+        ("public-off", format!("{public}\nsurfaces = [\"web\"]"), 0),
+        ("private", "surfaces = [\"relay\"]".to_owned(), 0),
+    ] {
+        let (_, doc) = check(&with(&format!("url-{case}"), &lines), &[]);
+        let of_url = doc["warnings"].as_array().unwrap().iter();
+        let of_url = of_url.filter(|w| w["rule"] == "relay-url").count();
+        assert_eq!(of_url, warnings, "{case}: {doc}");
+    }
 }

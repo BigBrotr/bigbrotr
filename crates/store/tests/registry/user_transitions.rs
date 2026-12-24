@@ -71,7 +71,7 @@ fn user_row(s: i64, from: Option<&str>, to: &str, reason: &str) -> crate::Logged
 // the count of failures that the row holds (2, seeded with SQL); a known and a blocked relay are Known with their state
 // and nothing is written. relay_added with Passed enters the relay as CensusLock::validated does: active, unknown, the
 // candidate's discovery columns, one validated log row at the time of its clock. Source of truth: the rows read with
-// SQL; the 10 min of the issue (#1755).
+// SQL; the 10 min of docs/spec/census.md#validation.
 #[tokio::test]
 async fn add() {
     let db = TempDb::new().await;
