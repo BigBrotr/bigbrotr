@@ -2833,7 +2833,12 @@ async fn waits_for_a_running_chain_insert() {
     .await;
 
     let collect = db.store_as("collect").await;
-    let e = run_with(&collect, Args::waiting(Duration::ZERO))
+    // The insert day of these bodies is open, so doctor reads it.
+    let on_the_day = |wait| Args {
+        today: D,
+        ..Args::waiting(wait)
+    };
+    let e = run_with(&collect, on_the_day(Duration::ZERO))
         .await
         .unwrap_err();
     assert!(
@@ -2850,7 +2855,7 @@ async fn waits_for_a_running_chain_insert() {
     // and the run still going: the wait has seen the insert at a poll and goes on.
     let before = processes_reads(&db, "collect").await;
     let mut run = tokio::spawn(async move {
-        run_with(&collect, Args::waiting(NO_BOUND))
+        run_with(&collect, on_the_day(NO_BOUND))
             .await
             .map(|d| OpsReport::Doctor(Box::new(d)))
     });
