@@ -2023,8 +2023,10 @@ async fn setup_gaps_do_not_set_verdict() {
     // The gaps can take two lines of a terminal; the page that says how to close them comes last.
     let line = |text: String| {
         let (_, setup) = text.split_once("setup")?;
-        let (gaps, _) = setup.split_once("how: ")?;
-        Some(gaps.split_whitespace().collect::<Vec<_>>().join(" "))
+        let (gaps, page) = setup.split_once("how: ").unwrap();
+        let page = page.split_whitespace().next().unwrap();
+        let gaps = gaps.split_whitespace().collect::<Vec<_>>().join(" ");
+        Some(format!("{gaps} how: {page}"))
     };
     let doctor = async |setup| {
         let facts = Facts {

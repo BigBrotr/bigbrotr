@@ -496,6 +496,7 @@ fn scale_and_keys_of_each_service() {
         "[rank]\nseeds = [\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]\n";
     let signs =
         format!("{ranks}[rank.publish]\nenabled = true\nrelays = [\"wss://own.example.com\"]\n");
+    let unsigned = signs.replace("true", "false");
     let nip85 = [("nip85_key", "BIGBROTR_NIP85_KEY_FILE")];
     type Keys<'a> = &'a [(&'a str, &'a str)];
     let none: Keys = &[];
@@ -546,6 +547,14 @@ fn scale_and_keys_of_each_service() {
         ("a publication that is off", "", &off, [1, 0], none, none),
         ("a ranking", "", ranks, [1, 0], none, none),
         ("a ranking that is signed", "", &signs, [1, 0], none, none),
+        (
+            "a ranking signed no more",
+            "",
+            &unsigned,
+            [1, 0],
+            none,
+            none,
+        ),
     ] {
         let before = install.read("bigbrotr.toml");
         let text = format!("{COLLECT}{collect}{MEMORY}{census}");
