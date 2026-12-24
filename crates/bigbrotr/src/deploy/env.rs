@@ -890,7 +890,10 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     let publish_key = publish_key.map(publish_key_name).transpose()?;
     let engine: Vec<Planned> = [
         ("applied", include_str!("clickhouse/applied.xml").to_owned()),
-        ("database", include_str!("clickhouse/database.xml").to_owned()),
+        (
+            "database",
+            include_str!("clickhouse/database.xml").to_owned(),
+        ),
         ("listen", include_str!("clickhouse/listen.xml").to_owned()),
         ("logs", include_str!("clickhouse/logs.xml").to_owned()),
         ("machine", machine_xml(input.toml.memory, cores)),
@@ -1136,9 +1139,14 @@ fn engine_hash<'a>(
     // Up to the next service, with no comment.
     let lines = of_engine.lines().enumerate();
     let lines = lines.take_while(|(n, line)| *n == 0 || line.starts_with("    "));
-    let release: Vec<&str> = lines.filter_map(|(_, line)| line.split(" #").next()).collect();
+    let release: Vec<&str> = lines
+        .filter_map(|(_, line)| line.split(" #").next())
+        .collect();
     let release = release.join("\n");
-    let named = input.env.set().filter(|(key, _)| release.contains(&format!("${{{key}")));
+    let named = input
+        .env
+        .set()
+        .filter(|(key, _)| release.contains(&format!("${{{key}")));
     let split = input.toml.split;
     let limit = match name {
         "clickhouse" => split.clickhouse,
@@ -1392,7 +1400,9 @@ impl Added {
             (Service::Postgres, of_postgres),
         ];
         let hashes = roles.iter().chain(&engines);
-        let hashes: Vec<String> = hashes.map(|(s, hash)| format!("{}:{hash}", s.name())).collect();
+        let hashes: Vec<String> = hashes
+            .map(|(s, hash)| format!("{}:{hash}", s.name()))
+            .collect();
         reader.line(ROLE_HASHES, &hashes.join(" "));
         if data.is_absolute() && ![WORK, FILE_MOUNT].iter().any(|m| data.starts_with(m)) {
             cli.volumes.push(mount(&machine.data, &machine.data));
@@ -1427,8 +1437,9 @@ impl Added {
             let mut keys = String::new();
             if !service.settings.is_empty() {
                 let settings = service.settings.iter();
-                let settings: String =
-                    settings.map(|(name, value)| format!(", -c, {name}={value}")).collect();
+                let settings: String = settings
+                    .map(|(name, value)| format!(", -c, {name}={value}"))
+                    .collect();
                 let _ = writeln!(keys, "    command: [postgres{settings}]");
             }
             if let Some(cpus) = service.cpus {

@@ -25,6 +25,7 @@ use bigbrotr_store::applied::{Applied, File};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, Guards, Volume};
 use bigbrotr_store::governor::WANTED_MAX;
+use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
@@ -40,7 +41,10 @@ use serde_json::{Map, Value, json};
 use crate::search::TEXT_INDEX;
 use crate::{Query, ReadError};
 pub use roles::PRUNE;
-use roles::{COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix, of_part};
+use roles::{
+    COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix,
+    of_part,
+};
 use stages::{Collect, Inputs};
 
 /// The roles of an installation whose file runs collect (`collects`) and whose process does not live, by the sessions of
@@ -131,7 +135,7 @@ fn seen_doc(s: &seen::Seen, now_ms: i64) -> Seen {
     let today = now_ms.div_euclid(DAY_MS);
     Seen {
         events: unsigned(s.events),
-        sightings: unsigned(s.sightings),
+        copies: unsigned(s.sightings),
         relays: u32::try_from(s.relays).unwrap_or(0),
         since_ms: unix_ms(s.since),
         events_today: unsigned(s.events_of(today)),
@@ -405,6 +409,7 @@ fn judged(
     }
     let fired = verdict(rules, &rows.iter().collect::<Vec<_>>());
     let causes = [COLLECTION_PAUSED, ENGINE_DOWN];
+    let maintain = maintain.filter(|r| r.state != State::Stopped);
     if maintain.is_some_and(|r| judged_now(r, now_ms))
         && fired.reason.as_deref().is_some_and(|r| causes.contains(&r))
     {
@@ -427,8 +432,7 @@ fn judged(
             value: Some(value),
         };
     }
-    let ticks = maintain.is_some_and(|r| r.state != State::Stopped);
-    if ticks && fired.state == VerdictState::Fail {
+    if maintain.is_some() && fired.state == VerdictState::Fail {
         return fired;
     }
     if let Some(value) = roles::roles_late(lives) {
@@ -439,7 +443,7 @@ fn judged(
             value: Some(value),
         };
     }
-    let (value, fix) = match maintain.filter(|r| r.state != State::Stopped) {
+    let (value, fix) = match maintain {
         Some(r) if judged_now(r, now_ms) && lives.iter().any(RoleRow::waits) => {
             return Verdict {
                 state: VerdictState::Warn,
@@ -578,7 +582,11 @@ impl View {
             role.config_applied = applied.maintain;
         }
         doc.config_applied = applied.all();
-        let left = applied.not_applied().into_iter().map(str::to_owned).collect();
+        let left = applied
+            .not_applied()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         doc.not_applied = doc.config_applied.map(|_| left);
         doc.generated_current = Some(now.current);
         let left = doc.config_applied == Some(false) || !now.current;
@@ -666,7 +674,7 @@ pub struct MonthsRow {
 }
 
 /// What the file gives `status`: the limits that the rule and the text compare with, in bytes, and the alert rules.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Limits {
     /// Bytes a second; `None` for no limit.
     pub bandwidth: Option<u64>,
@@ -681,6 +689,8 @@ pub struct Limits {
     pub postgres_memory: u64,
     /// The file stores some kind, so a collect is to run.
     pub collects: bool,
+    /// The relays that the census measures.
+    pub relays: Relays,
     /// Reads the file system of the data folder: a row on a full disk is of the time before. `None` in a process that does
     /// not see it.
     pub disk: fn() -> Option<Volume>,
@@ -797,17 +807,25 @@ pub enum Unread {
     Store(&'static str),
 }
 
-/// The rows of `c` at `now_ms` and their view.
+/// The rows of `c` at `now_ms` and their view, with the relays counted by their word of this time.
 pub async fn view(
     c: &mut Coordination,
     limits: &Limits,
     now_ms: i64,
 ) -> Result<(View, Rows), ReadError> {
     let rows = read(c, instant(now_ms)).await?;
-    let view = build(&rows, limits, now_ms).map_err(|why| ReadError::Status {
+    let mut view = build(&rows, limits, now_ms).map_err(|why| ReadError::Status {
         why,
         writer: limits.writer(),
     })?;
+    if let Some(census) = &mut view.doc.roles.census
+        && let Some(words) = c.relay_words(&limits.relays, instant(now_ms)).await?
+    {
+        let whole = |n: u64| Some(u32::try_from(n).unwrap_or(u32::MAX));
+        let of = &mut census.relays;
+        (of.up, of.down) = (whole(words.up), whole(words.down));
+        (of.unknown, of.refusing) = (whole(words.unknown), whole(words.refusing));
+    }
     Ok((view, rows))
 }
 
@@ -1044,11 +1062,9 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             derived_s: measured.and_then(|lag| lag.derived_s),
             live_p95_s: measured.and_then(|lag| lag.live_p95_s),
         },
-        disk: governor.guards().status(
-            governor.tables_bytes,
-            governor.disk,
-            rows.growth_per_day,
-        ),
+        disk: governor
+            .guards()
+            .status(governor.tables_bytes, governor.disk, rows.growth_per_day),
         memory: Memory {
             collect: collect.as_ref().map_or(
                 MemoryUse {
@@ -1084,7 +1100,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         epoch: rows.epochs.first().map(|b| b.epoch),
         marked_days: u64::try_from(rows.marked_days).unwrap_or(u64::MAX),
         governor,
-        limits: *limits,
+        limits: limits.clone(),
         transfer,
         growth_per_day: rows.growth_per_day,
         backup: rows.backup.clone(),

@@ -143,14 +143,15 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R], now: i64) {
     );
     for r in relays {
         sql.push_str(&format!(
-            "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+            "INSERT INTO relay (id, url, norm_version, host, network, state, health, health_until, state_at, discovered_at, \
                discovered_source) OVERRIDING SYSTEM VALUE \
-             VALUES ({}, {}, 1, {}, 'clearnet', '{}', '{}', {}, {}, 'seed');",
+             VALUES ({}, {}, 1, {}, 'clearnet', '{}', '{}', {}, {}, {}, 'seed');",
             r.id,
             pq(&r.url),
             r.host,
             r.state,
             r.health,
+            ts(now + DAY),
             ts(now - 30 * DAY),
             ts(now - 40 * DAY),
         ));

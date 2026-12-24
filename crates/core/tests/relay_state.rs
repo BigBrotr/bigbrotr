@@ -11,7 +11,7 @@
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{
     Attempt, Change, ChangeReason, CheckReason, Failing, Open, Outcome, Read, Relay, Round, Slice,
-    Standing, Words, Writer, judge, sentence, words,
+    Standing, Words, Writer, evidence_ms, judge, sentence, skipped_ms, words,
 };
 use proptest::prelude::*;
 
@@ -1327,4 +1327,78 @@ proptest! {
         cut.extend(fold_rounds(&saved, &slices[k..]));
         prop_assert_eq!(&cut, &judged);
     }
+}
+
+// relay_state::the_evidence_of_a_slice. Property: the evidence of a slice is its newest row that says something of the
+// relay: a census check that it answered, failed or refused, a `read` of collect, a message on a socket at its last
+// time. An `open` with no `read`, a check stored `unknown` and one that a pause skipped say nothing; a failed `open` of
+// collect says something of a `down` relay alone. A slice stored `unknown` has none. A skipped check is the turn that
+// the census kept, and only one with the reason `monitor` of the census is it. Source of truth:
+// docs/spec/census.md#health-word, one case each by hand.
+#[test]
+fn the_evidence_of_a_slice() {
+    use Health::{Down, Up};
+    let at = T0 + MIN;
+    let pause = |writer| Attempt {
+        writer,
+        open: open(CheckStatus::Skip, Some(CheckReason::Monitor)),
+        ..failed(at)
+    };
+    let opened = Attempt {
+        read: None,
+        ..answered(at)
+    };
+    let unknown = Attempt {
+        open: open(CheckStatus::Unknown, Some(CheckReason::Monitor)),
+        ..failed(at)
+    };
+    for (what, attempts, of_up, of_down) in [
+        ("no row", vec![], None, None),
+        ("answered", vec![answered(at)], Some(at), Some(at)),
+        ("failed", vec![failed(at)], Some(at), Some(at)),
+        ("refused", vec![refused(at)], Some(at), Some(at)),
+        (
+            "the newest",
+            vec![failed(at), answered(T0)],
+            Some(at),
+            Some(at),
+        ),
+        ("an open with no read", vec![opened], None, None),
+        ("stored unknown", vec![unknown], None, None),
+        ("skipped", vec![pause(Writer::Census)], None, None),
+        (
+            "a read of collect",
+            vec![collect(answered(at))],
+            Some(at),
+            Some(at),
+        ),
+        (
+            "a failed open of collect",
+            vec![collect(failed(at))],
+            None,
+            Some(at),
+        ),
+    ] {
+        let of = slice(T0, attempts);
+        assert_eq!(evidence_ms(&of, Up), of_up, "up: {what}");
+        assert_eq!(evidence_ms(&of, Down), of_down, "down: {what}");
+        let unknown = Slice {
+            unknown: true,
+            ..of
+        };
+        assert_eq!(evidence_ms(&unknown, Down), None, "unknown: {what}");
+    }
+    let live = Slice {
+        live: vec![
+            (T0 - MIN, at),
+            (T0 - 3 * MIN, T0 - 1),
+            (T0 + SLICE, T0 + 2 * SLICE),
+        ],
+        ..slice(T0, vec![answered(T0)])
+    };
+    assert_eq!(evidence_ms(&live, Up), Some(at));
+    let skipped = |writer| skipped_ms(&slice(T0, vec![pause(writer), answered(T0)]));
+    assert_eq!(skipped(Writer::Census), Some(at));
+    assert_eq!(skipped(Writer::Collect), None);
+    assert_eq!(skipped_ms(&slice(T0, vec![failed(at)])), None);
 }

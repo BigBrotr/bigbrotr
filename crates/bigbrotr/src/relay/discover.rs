@@ -219,20 +219,18 @@ pub(crate) fn text(doc: &DiscoverDoc, style: &Style) -> String {
     };
     let next = match (doc.written, new) {
         (false, _) => "Nothing was written: dry run.",
-        (true, 0) => "Nothing to do.",
-        (true, _) => "The census checks each one next. Nothing to do.",
+        (true, 0) => "",
+        (true, _) => "The census checks each one next.",
     };
     let mut answer = Screen::new(style, 0);
-    answer.answer::<&str>(
-        &match &doc.days {
-            Some(days) => format!(
-                "{urls} in the events that arrived {} → {} UTC. {next}",
-                days.first, days.last
-            ),
-            None => format!("No event arrived since the last pass. {next}"),
-        },
-        &[],
-    );
+    let said = match &doc.days {
+        Some(days) => format!(
+            "{urls} in the events that arrived {} → {} UTC. {next}",
+            days.first, days.last
+        ),
+        None => format!("No event arrived since the last pass. {next}"),
+    };
+    answer.answer::<&str>(said.trim_end(), &[]);
     let mut s = answer.end();
     if style.quiet {
         return s;

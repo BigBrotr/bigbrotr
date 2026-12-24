@@ -248,7 +248,10 @@ fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
 fn config(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     // The roles run on with the file applied last, whatever stands in the edited one.
     let wrong = doc.config_error.iter().map(|why| {
-        format!("bigbrotr.toml has an error, and the roles run on without the edit: {}", inert_line(why))
+        format!(
+            "bigbrotr.toml has an error, and the roles run on without the edit: {}",
+            inert_line(why)
+        )
     });
     let services = inert_all(doc.not_applied.as_deref().unwrap_or_default());
     let services: Vec<&str> = services.iter().map(String::as_str).collect();
@@ -364,14 +367,26 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
             if let Some(why) = why.filter(|_| c.state == RoleState::Late) {
                 facts.insert(0, vec![why.to_owned()]);
             }
-            role(s, Service::Collect, (c.state, starts), c.heartbeat_age_s, &facts);
+            role(
+                s,
+                Service::Collect,
+                (c.state, starts),
+                c.heartbeat_age_s,
+                &facts,
+            );
         }
     }
     match &r.census {
         None => no_state(s, Service::Census, starts),
         Some(c) => {
             let facts = census_facts(style, doc, c);
-            role(s, Service::Census, (c.state, starts), c.heartbeat_age_s, &facts);
+            role(
+                s,
+                Service::Census,
+                (c.state, starts),
+                c.heartbeat_age_s,
+                &facts,
+            );
         }
     }
     if let Some(v) = &r.serve {
@@ -379,13 +394,25 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
             format!("{} {}", inert_line(&v.listen), word(&v.access_mode)),
             counted(style, v.requests, "request", "requests"),
         ]];
-        role(s, Service::Serve, (v.state, starts), v.heartbeat_age_s, &facts);
+        role(
+            s,
+            Service::Serve,
+            (v.state, starts),
+            v.heartbeat_age_s,
+            &facts,
+        );
     }
     match &r.maintain {
         None => no_state(s, Service::Maintain, starts),
         Some(m) => {
             let facts = maintain_facts(doc, m);
-            role(s, Service::Maintain, (m.state, starts), m.heartbeat_age_s, &facts);
+            role(
+                s,
+                Service::Maintain,
+                (m.state, starts),
+                m.heartbeat_age_s,
+                &facts,
+            );
         }
     }
 }
@@ -442,7 +469,7 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
     ]
 }
 
-/// `1,642 of 1,812 relays answer · 158 are down · 9 wait`. Every other count is a part of the one total; one of 0 is
+/// `1,642 of 1,812 relays answer · 158 do not connect now · 9 wait`. Whether a relay is down is the word of the census. Every other count is a part of the one total; one of 0 is
 /// left out.
 pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
     let mut facts = vec![format!(
@@ -453,7 +480,7 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
     facts.extend(
         [
             (r.connecting, "connects now", "connect now"),
-            (r.backoff, "is down", "are down"),
+            (r.backoff, "does not connect now", "do not connect now"),
             (r.paused, "waits", "wait"),
             (r.refusing, "refuses", "refuse"),
             (
@@ -533,16 +560,13 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
         return vec![last, clock];
     }
     let r = &c.relays;
-    let some = |name: &str, v: Option<u32>| v.map(|n| format!("{name} {}", count(style, n.into())));
-    let health = [
-        some("up", r.up),
-        some("down", r.down),
-        some("unknown", r.unknown.filter(|n| *n > 0)),
-        some("refuse", r.refusing),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let health = match (r.up, r.down, r.unknown) {
+        (Some(up), Some(down), Some(unknown)) => {
+            let refusing = r.refusing.unwrap_or(0).into();
+            super::census::words(style, [up, down, unknown].map(u64::from), refusing)
+        }
+        _ => Vec::new(),
+    };
     vec![last, health, clock]
 }
 
@@ -676,23 +700,23 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let about =
         |v: u64| rounded(style, v).map_or_else(|| count(style, v), |v| format!("about {v}"));
     // One `about` says it for the line.
-    let sightings = if rounded(style, n.events).is_some() {
-        short(n.sightings)
+    let copies = if rounded(style, n.events).is_some() {
+        short(n.copies)
     } else {
-        about(n.sightings)
+        about(n.copies)
     };
     let noun = |n: u64, one, many| if n == 1 { one } else { many };
     let events = format!("{} {}", about(n.events), noun(n.events, "event", "events"));
-    let sightings = format!("{sightings} {}", noun(n.sightings, "sighting", "sightings"));
+    let copies = format!("{copies} {}", noun(n.copies, "copy", "copies"));
     let relays = format!("on {}", relays(style, n.relays.into()));
     let groups = if first {
         [
-            vec![events, sightings, relays],
+            vec![events, copies, relays],
             vec![format!("since {} UTC", minute(n.since_ms))],
         ]
     } else {
         [
-            vec![events, sightings],
+            vec![events, copies],
             vec![
                 relays,
                 format!("today {}", short(n.events_today)),

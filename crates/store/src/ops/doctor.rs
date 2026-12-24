@@ -196,7 +196,7 @@ pub struct Data {
     pub exact: bool,
     /// The events of the record, each id once when `exact`.
     pub events: u64,
-    /// Sighting rows after the merge: one per event, relay, method and source.
+    /// The pairs of an event and a relay that gave or announced it, each once when `exact`.
     pub sightings: u64,
     /// The relays with a sighting; null when the counts are not exact.
     pub relays_with_sightings: Option<u64>,
@@ -1076,11 +1076,12 @@ async fn exact(store: &Store, limits: Limits) -> Result<Data, Error> {
     let (sightings, relays, min_ms, max_ms, min, max): Sightings = ch
         .query(&format!(
             "SELECT count(), uniqExactIf(relay, relay NOT IN (SELECT id FROM relays WHERE network = 'import')), \
-             toUnixTimestamp64Milli(min(first_seen)), \
-             toUnixTimestamp64Milli(max(first_seen)), \
-             formatDateTime(min(first_seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC'), \
-             formatDateTime(max(first_seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC') \
-             FROM sightings FINAL {PER_PARTITION}, {limits}"
+             toUnixTimestamp64Milli(min(seen)), \
+             toUnixTimestamp64Milli(max(seen)), \
+             formatDateTime(min(seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC'), \
+             formatDateTime(max(seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC') \
+             FROM (SELECT relay, min(first_seen) AS seen FROM sightings GROUP BY created_at, id, relay) \
+             SETTINGS optimize_aggregation_in_order = 1, {limits}"
         ))
         .fetch_one()
         .await

@@ -39,7 +39,7 @@ use crate::cli::{
     Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayListArgs, RelayShowArgs,
     RelaySyncArgs, Style, relay_reference,
 };
-use crate::config::{self, Relays};
+use crate::config;
 use crate::login::User;
 use crate::read::with_core;
 use crate::render;
@@ -51,10 +51,7 @@ use crate::status::{self, CollectNow, RelayNow};
 pub(crate) fn collect(config: &config::Config) -> lookup::Collect {
     lookup::Collect {
         runs: config.collects(),
-        relays: match &config.relays {
-            Relays::Discovered => lookup::Relays::Discovered,
-            Relays::Listed(list) => lookup::Relays::List(list.clone()),
-        },
+        relays: config.measured(),
     }
 }
 

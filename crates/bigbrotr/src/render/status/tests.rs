@@ -473,6 +473,7 @@ fn all_live(first: bool) -> RelaysDoc {
 /// The last backup is good, and the first hour: a target and no backup.
 fn good_backup(first: bool) -> BackupDoc {
     let mut doc = late_backup();
+    doc.verdict = Verdict::ok();
     let ended = NOW - 7 * 3_600_000;
     let run = doc.run.as_mut().unwrap();
     (run.started_ms, run.ended_ms) = (ended, Some(ended));
@@ -499,6 +500,10 @@ fn late_backup() -> BackupDoc {
 /// A partition that never had room for its proof, in a backup that is made each day.
 fn late_proof() -> BackupDoc {
     let mut doc = good_backup(false);
+    doc.verdict = backup_verdict(
+        "BackupVerifyFailed",
+        "a partition has had no proof for 34 d",
+    );
     (doc.last_proven_ms, doc.late_proof_ms) = (None, Some(NOW - 34 * 86_400_000));
     doc.cycle.as_mut().unwrap().unproven = 1;
     doc.verify_run = failed_backup().verify_run;
@@ -525,8 +530,25 @@ fn census_now(running: bool) -> CensusStatusDoc {
         (doc.round, doc.last_check_ms) = (None, None);
     } else {
         (doc.ok, doc.running_since_ms) = (false, None);
+        for of in &mut doc.relays {
+            of.health = None;
+        }
+        for of in &mut doc.networks {
+            (of.up, of.down, of.unknown) = (None, None, None);
+        }
+        doc.active.refusing = 0;
     }
     doc
+}
+
+/// The verdict beside a fault of the backups.
+fn backup_verdict(rule: &str, value: &str) -> Verdict {
+    Verdict {
+        state: VerdictState::Warn,
+        reason: Some(rule.to_owned()),
+        value: Some(value.to_owned()),
+        fix: vec!["bigbrotr status backup".to_owned()],
+    }
 }
 
 /// The last backup failed.
@@ -534,6 +556,7 @@ pub(in crate::render) fn failed_backup() -> BackupDoc {
     let hour = 3_600_000;
     serde_json::from_value(json!({
         "format": "bigbrotr.status.backup/1", "ok": true, "as_of_ms": NOW, "target": "s3",
+        "verdict": backup_verdict("BackupLate", "last backup 31 h ago"),
         "last_ok_ms": NOW - 31 * hour, "last_ok": "2027-05-11T0140Z", "last_proven_ms": 1_809_049_200_000_i64,
         "late_proof_ms": null, "running": null,
         "run": {
@@ -813,7 +836,7 @@ fn largest_first_screen() -> StatusDoc {
     doc.roles.maintain.as_mut().unwrap().rank = serde_json::from_value(rank).unwrap();
     doc.lag.live_p95_s = Some(1e9);
     let seen = doc.seen.as_mut().unwrap();
-    (seen.events, seen.sightings, seen.relays) = (LARGEST, LARGEST, u32s);
+    (seen.events, seen.copies, seen.relays) = (LARGEST, LARGEST, u32s);
     (seen.events_today, seen.events_yesterday) = (LARGEST, LARGEST);
     let traffic = doc.traffic.as_mut().unwrap();
     traffic.cap_bytes = 999_000_000_000_000;
@@ -874,7 +897,7 @@ fn largest_census() -> CensusStatusDoc {
     (a.limited_rounds_24h, a.limited_relays_24h) = (LARGEST, LARGEST);
     (doc.dormant.addresses, doc.dormant.addresses_cdn) = (LARGEST, LARGEST);
     for n in &mut doc.networks {
-        (n.up, n.down, n.unknown) = (LARGEST, LARGEST, LARGEST);
+        (n.up, n.down, n.unknown) = (Some(LARGEST), Some(LARGEST), Some(LARGEST));
         (n.refusing, n.dormant, n.open_p50_ms) = (LARGEST, LARGEST, Some(u32::MAX));
     }
     let day = &mut doc.last_24h;
@@ -1278,7 +1301,7 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
 #[test]
 fn a_prune_is_named_in_each_part() {
     let (mut histories, mut disks, mut relays, mut stages) =
-        (slow_history(), full_disk(), out_of_live(), stages());
+        (slow_history(), room(false), out_of_live(), stages());
     waits(&mut histories.collect);
     waits(&mut disks.collect);
     waits(&mut stages.collect);
@@ -1322,8 +1345,9 @@ fn no_collect_is_to_run() {
             ["verdict   ok · nothing to do"],
             "{screen}"
         );
-        assert_eq!(answer(&collect(&collects, &TTY)), NO_COLLECT);
-        assert_eq!(answer(&history(&histories, &TTY)), NO_COLLECT);
+        let nothing = format!("{NO_COLLECT} Nothing to do.");
+        assert_eq!(answer(&collect(&collects, &TTY)), nothing);
+        assert_eq!(answer(&history(&histories, &TTY)), nothing);
         let disk = disk(&disks, &TTY);
         assert!(
             disk.contains("\ncollect   does not run: every kind is skip\n"),
@@ -1351,7 +1375,7 @@ fn a_record_of_one_relay() {
     let r = &mut doc.roles.collect.as_mut().unwrap().relays;
     (r.live, r.connecting, r.history, r.history_done) = (1, 0, 1, 0);
     let seen = doc.seen.as_mut().unwrap();
-    (seen.events, seen.sightings, seen.relays) = (1, 1, 1);
+    (seen.events, seen.copies, seen.relays) = (1, 1, 1);
     let text = status(&doc, &TTY);
     for line in [
         "\ncollect   ● running   1 of 1 relay answer\n",

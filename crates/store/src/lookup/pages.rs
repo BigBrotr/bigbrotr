@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::check::{self, ADDRESS, Check};
 use super::cursor::{self, Place};
-use super::registry::{self, Registered};
+use super::registry::{self, Found};
 use super::{Door, LookupError, Reads};
 use crate::census_reads::word;
 use crate::ch_error;
@@ -42,9 +42,9 @@ async fn subject(
     door: Door<'_>,
     url: &RelayUrl,
     fields: &mut cursor::Fields,
-) -> Result<Registered, LookupError> {
+) -> Result<Found, LookupError> {
     door.finds(url)?;
-    let r = registry::one(door.store, url.as_str())
+    let r = registry::found(door.store, url.as_str())
         .await?
         .ok_or(LookupError::NoRelay)?;
     fields.insert("relay", r.url.as_str().into());
@@ -108,7 +108,7 @@ pub(super) async fn checks(
              ORDER BY at DESC, toString(type), method, monitor, {ADDRESS} LIMIT ?",
             window("at", place.at)
         )))
-        .bind(r.host.0)
+        .bind(r.host)
         .bind(r.id)
         .bind(url.port());
     if let Some((at, t, method, monitor, ip)) = &place.after {

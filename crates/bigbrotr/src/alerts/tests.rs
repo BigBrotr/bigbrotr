@@ -164,7 +164,9 @@ type Set = fn(&mut Inputs, f64);
 const PROBES: [(&str, usize, Set); 11] = [
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("HistoryCreditZero", 0, |i, v| i.credit = Some(v as u64)),
-    ("InsertRejected", 0, |i, v| i.refused = (v > 0.0).then_some(v as u64)),
+    ("InsertRejected", 0, |i, v| {
+        i.refused = (v > 0.0).then_some(v as u64)
+    }),
     ("RepeatedBodies", 0, |i, v| i.repeated_bodies = Some(v)),
     ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
     ("ClockOffset", 0, |i, v| {

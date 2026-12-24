@@ -901,8 +901,8 @@ mod status {
 
     // Property: one `dormant` relay with the reason `refused-30d` and one `active` relay whose run of refused rounds is
     // 8 days read apart from the relays that are down: the document has 1 in `dormant.refused` and in
-    // `active.refusing`, and no `active` relay by health; the text prints 1 `active` relay, and "refuse 1"
-    // beside "unknown 0" and beside "down 0". Source of truth: docs/spec/census.md#reading and #refusals ("in place of
+    // `active.refusing`, and the `active` relay is `unknown`; the text prints 1 `active` relay, and "refuse 1"
+    // beside "down 0", with no relay that is "not checked yet". Source of truth: docs/spec/census.md#reading and #refusals ("in place of
     // the health word").
     #[tokio::test]
     async fn refusals_apart() {
@@ -918,6 +918,7 @@ mod status {
         record::registry(&db, &relays, now).await;
         record::status(&db, 1, ("refused", now), Some(now - 8 * DAY), None).await;
         dormant(&db, 2, now - DAY, "refused-30d").await;
+        db.census_measures(std::time::SystemTime::now()).await;
 
         let env = admin_env(&db);
         let doc = document(&["status", "census"], &env);
@@ -927,14 +928,17 @@ mod status {
         );
         assert_eq!(
             doc["relays"],
-            serde_json::json!([{"state": "dormant", "health": "down", "relays": 1}])
+            serde_json::json!([
+                {"state": "active", "health": "unknown", "relays": 1},
+                {"state": "dormant", "health": "down", "relays": 1}
+            ])
         );
         let out = bigbrotr(&["status", "census"], &env);
         assert_eq!(out.status.code(), Some(0));
         let text = String::from_utf8(out.stdout).unwrap();
         for line in [
             "\nactive\t1 relay on 0 addresses and 0 CDN addresses\t\
-             up 0\tdown 0\tunknown 0\trefuse 1\t",
+             up 0\tdown 0\trefuse 1\t",
             "\tdown 0\trefuse 1\n",
         ] {
             assert!(text.contains(line), "{line:?}: {text}");

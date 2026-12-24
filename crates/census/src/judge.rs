@@ -19,17 +19,19 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
+use bigbrotr_core::pace::HostPlan;
 use bigbrotr_core::relay_state::{
     self, Attempt, ChangeReason, CheckReason, Open, Outcome, Read, Relay, Round, Slice, Words,
     Writer,
 };
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_core::{RelayId, unix_ms};
+use bigbrotr_core::{RelayId, retry, unix_ms};
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::census_reads::{CensusRelay, CensusRow, Check, LogHead};
 use bigbrotr_store::evidence::{Evidence, Span, WINDOW_MS, evidence};
+use bigbrotr_store::pg::rows::health::Holds;
 use bigbrotr_store::pg::rows::relay_state::{Change, Judged, Judgement};
 use bigbrotr_store::writer::{CheckKind, CheckRow};
 
@@ -37,7 +39,7 @@ use futures_util::StreamExt;
 
 use crate::Error;
 use crate::canary::{Family, Tally};
-use crate::checks::{DORMANT_MS, Net, PARALLEL, system_time};
+use crate::checks::{DORMANT_MS, Net, PARALLEL, active_on, system_time};
 use crate::cycle::SLICE_MS;
 
 /// A check of the open round as the rule reads it: what `Store::census_rows` gives of its stored row.
@@ -159,18 +161,46 @@ pub struct Decision {
     /// With its last round of the slice, when it has one.
     after: HashMap<RelayId, (Relay, Option<Round>)>,
     judged: Vec<Judged>,
+    /// Until when the word of each relay with evidence, or with a check that a pause left out, holds.
+    holds: Vec<Holds>,
     /// By the time of the round, with the host.
     rules: Vec<(i64, u32, Rule403)>,
     pub tally: Tally,
 }
 
 /// The relays of a census run as its rounds judged them.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Judge {
     known: HashMap<RelayId, Known>,
+    /// The connections of an hour that the census opens to a host at most.
+    part: u32,
+    /// The `active` relays of each host at the last read of the registry.
+    active_on: HashMap<u32, u64>,
 }
 
 impl Judge {
+    /// A judge that knows no relay yet, for a census whose part of a host is `part` (`Net::host_part`).
+    pub fn new(part: u32) -> Judge {
+        Judge {
+            known: HashMap::new(),
+            part,
+            active_on: HashMap::new(),
+        }
+    }
+
+    /// How long the newest evidence keeps the word `health` of a relay of `host`: 3 of its longest intervals
+    /// (docs/spec/census.md#health-word). No relay of a host is checked more often than the plan of the host says, and a
+    /// `down` one waits up to the last step of the retry ladder.
+    fn holds(&self, host: u32, health: Health) -> Duration {
+        let active = self.active_on.get(&host).copied().unwrap_or(1);
+        let host_s = u64::from(HostPlan::of(active, self.part).interval_s);
+        let longest_s = match health {
+            Health::Down => host_s.max(retry::LATE_S),
+            Health::Up | Health::Unknown => host_s,
+        };
+        Duration::from_secs(3 * longest_s)
+    }
+
     /// The evidence of the slice `[from_ms, to_ms)`: `rows`, the checks of its round, and the stored rows of collect.
     /// The registry is read here, after the last check of the round, so a relay that a user blocked meanwhile is not
     /// judged, and one that another writer changed is loaded again.
@@ -190,14 +220,10 @@ impl Judge {
         let mut found = evidence(std::slice::from_ref(span), &rows)
             .pop()
             .unwrap_or_default();
-        let registry: HashMap<RelayId, CensusRelay> = store
-            .census_relays()
-            .await
-            .map_err(Error::Store)?
-            .relays
-            .into_iter()
-            .map(|r| (r.id, r))
-            .collect();
+        let relays = store.census_relays().await.map_err(Error::Store)?.relays;
+        self.active_on = active_on(&relays);
+        let registry: HashMap<RelayId, CensusRelay> =
+            relays.into_iter().map(|r| (r.id, r)).collect();
         self.known.retain(|id, k| {
             registry.get(id).is_some_and(|r| {
                 (r.state, r.health, r.state_at) == (k.relay.state, k.relay.health, k.state_at)
@@ -340,6 +366,14 @@ impl Judge {
             if let Some((at_ms, rule)) = Rule403::of(&k.relay, &after, &rounds) {
                 out.rules.push((at_ms, k.host, rule));
             }
+            let evidence_ms = relay_state::evidence_ms(&slice, after.health);
+            if let Some(at_ms) = evidence_ms.or_else(|| relay_state::skipped_ms(&slice)) {
+                out.holds.push(Holds {
+                    relay: id.0.cast_signed(),
+                    evidence_at: evidence_ms.map(system_time),
+                    until: system_time(at_ms) + self.holds(k.host, after.health),
+                });
+            }
             out.after.insert(id, (after, rounds.last().copied()));
             out.judged.extend(judged);
         }
@@ -351,7 +385,7 @@ impl Judge {
 
     /// Writes `decision` on the session of the census lock and keeps the relays as it left them: `refused_since` of
     /// each relay whose run of refusals began or ended, the pauses of the 403 rule, then the changes, in one
-    /// transaction (`CensusLock::judge`). A relay whose registry row changed since the read has no change written
+    /// transaction (`CensusLock::judge`), and until when the words hold (`CensusLock::hold`). A relay whose registry row changed since the read has no change written
     /// (`Stale`): it is forgotten, and read again with its next row. `Err`: no change is written. What was written of
     /// the refusals before it stays until the next round of the relay, which compares `refused_since` with the registry
     /// again.
@@ -359,6 +393,7 @@ impl Judge {
         let Decision {
             after,
             judged,
+            holds,
             rules,
             ..
         } = decision;
@@ -380,6 +415,9 @@ impl Judge {
             true => Vec::new(),
             false => lock.judge(&judged).await.map_err(Error::Store)?,
         };
+        if !holds.is_empty() {
+            lock.hold(&holds).await.map_err(Error::Store)?;
+        }
         for (id, (relay, last)) in after {
             if let Some(k) = self.known.get_mut(&id) {
                 k.relay = relay;

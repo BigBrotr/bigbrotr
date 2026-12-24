@@ -8,9 +8,7 @@ use bigbrotr_core::time::age;
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
-use bigbrotr_store::pg::rows::role_status::{
-    PRUNE_PAUSE, RESTARTS_MS, Role, Sessions, State,
-};
+use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, RESTARTS_MS, Role, Sessions, State};
 
 use super::Rows;
 use super::stages::Collect;
@@ -154,8 +152,7 @@ fn role_rows(rows: &Rows, started_ms: Option<i64>, now_ms: i64) -> Vec<RoleRow> 
 fn restarts(sessions: &Sessions, role: &str, now_ms: i64) -> usize {
     let recent = |t: &&SystemTime| now_ms.saturating_sub(unix_ms(**t)) <= RESTARTS_MS;
     let starts = sessions.unclean.get(role);
-    starts
-        .map_or(0, |starts| starts.iter().filter(recent).count())
+    starts.map_or(0, |starts| starts.iter().filter(recent).count())
 }
 
 /// The age of the last sign of life of `role`: its tick `at_ms`, or the start of its session when that is newer, so a

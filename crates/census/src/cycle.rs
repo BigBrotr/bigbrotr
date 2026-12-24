@@ -41,6 +41,7 @@ use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain::{self, Clock};
 use bigbrotr_store::evidence::Span;
 use bigbrotr_store::governor;
+use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::writer::{CheckKind, CheckRow, RoundRow};
 use serde_json::{Map, Value};
@@ -147,7 +148,7 @@ pub async fn rounds<R: Resolve + Sync>(
 ) -> Result<(), Error> {
     tokio::pin!(stop);
     let net = checks.net();
-    let mut judge = Judge::default();
+    let mut judge = Judge::new(net.host_part());
     let seeds = canary.seeds().to_vec();
     let mut tor_works = true;
     // Whether the clock was right in the round before, as far as the census knows.
@@ -281,7 +282,7 @@ pub async fn rounds<R: Resolve + Sync>(
                     "census round {number}: the clock was set back: this round is not stored, the next one starts now"
                 );
                 // What is known of the rounds before has the times of the clock before.
-                (judge, right) = (Judge::default(), true);
+                (judge, right) = (Judge::new(net.host_part()), true);
                 checks.clock_set_back(clock.now_ms());
                 probed.clear();
                 started = clock.now_ms();
@@ -539,7 +540,7 @@ pub async fn run<R: Resolve + Sync>(
     stop: impl Future<Output = ()>,
 ) -> Result<(), Error> {
     tokio::pin!(stop);
-    let validate = listed.is_none();
+    let measured = listed.map_or(Relays::Discovered, |l| Relays::List(l.to_vec()));
     let mut checks = Checks::new(net, held.of, listed).with_places(places);
     // Kept over a pause, as the checks are: the waits of the tests with no result.
     let tester = Tester::new(net);
@@ -566,7 +567,7 @@ pub async fn run<R: Resolve + Sync>(
             &held,
             (&tester, &discoverer),
             (&mut checks, &mut canary),
-            (validate, clock, metrics),
+            (&measured, clock, metrics),
             &mut ticks,
             stop.as_mut(),
         )
@@ -630,11 +631,13 @@ async fn stretch<R: Resolve + Sync>(
     held: &Held,
     (tester, discoverer): (&Tester<'_, Net<R>>, &Discoverer<'_, R>),
     (checks, canary): (&mut Checks<'_, R>, &mut Canary<R>),
-    (validate, clock, metrics): (bool, &dyn Clock, &CensusMetrics),
+    (measured, clock, metrics): (&Relays, &dyn Clock, &CensusMetrics),
     ticks: &mut impl governor::Clock,
     stop: Pin<&mut impl Future<Output = ()>>,
 ) -> Result<bool, Error> {
     let schema = &held.schema;
+    // With a list the candidates wait.
+    let validate = *measured == Relays::Discovered;
     let net = checks.net();
     let writer = store.writer().await.map_err(Error::Store)?;
     let (acks, mut acked) = watch::channel(None);
@@ -667,7 +670,7 @@ async fn stretch<R: Resolve + Sync>(
             metrics,
             ends,
         ));
-        let read = counts(store, clock, net, metrics, &held.fields);
+        let read = counts(store, clock, net, measured, metrics, &held.fields);
         let pass = passes(store, &held.lock, tester, clock);
         // It never ends, so its branch below only drives it.
         let (ticked, to_discovery) = watch::channel(());
@@ -697,7 +700,7 @@ async fn stretch<R: Resolve + Sync>(
                 () = &mut delivering => {}
                 () = &mut write, if writing => writing = false,
                 Ok(()) = acked.changed() => {
-                    read.set(counts(store, clock, net, metrics, &held.fields));
+                    read.set(counts(store, clock, net, measured, metrics, &held.fields));
                     reading = true;
                     if validate && !passing {
                         pass.set(passes(store, &held.lock, tester, clock));
@@ -811,14 +814,16 @@ async fn counts<R>(
     store: &Store,
     clock: &dyn Clock,
     net: &Net<R>,
+    measured: &Relays,
     metrics: &CensusMetrics,
     fields: &watch::Sender<Map<String, Value>>,
 ) {
     let read = async {
-        let read = store.census_status().await?;
+        let now = system_time(clock.now_ms());
+        let read = store.census_status(measured, now).await?;
         metrics.set_relays(&read.relays);
         let clock_offset_s = net.clock_offset_s();
-        status::role_fields(store, read.last_check_ms, clock_offset_s, clock.now_ms()).await
+        status::role_fields(store, measured, read.last_check_ms, clock_offset_s).await
     };
     match read.await {
         Ok(read) => {

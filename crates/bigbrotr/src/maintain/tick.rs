@@ -311,7 +311,8 @@ impl Maintain<'_> {
     /// The verdict that `status` gives now, from the rows that this tick wrote; `unknown` when they give none.
     async fn verdict(&mut self, now: SystemTime) -> VerdictState {
         let rows = status::read(&mut self.coordination, now).await;
-        rows.ok().and_then(|rows| status::build(&rows, &self.keys.limits(), unix_ms(now)).ok())
+        rows.ok()
+            .and_then(|rows| status::build(&rows, &self.keys.limits(), unix_ms(now)).ok())
             .map_or(VerdictState::Unknown, |view| view.doc.verdict.state)
     }
 

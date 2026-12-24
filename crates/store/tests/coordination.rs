@@ -1259,6 +1259,9 @@ async fn sessions_of_the_roles() {
     assert_eq!(alive.live.keys().collect::<Vec<_>>(), [PRUNE_PAUSE]);
     let waits = Waiting::open(db.store(), "collect").await.unwrap();
     let (_, alive) = db.store().roles_alive().await.unwrap();
-    assert_eq!(alive.live.keys().collect::<Vec<_>>(), ["collect", PRUNE_PAUSE]);
+    assert_eq!(
+        alive.live.keys().collect::<Vec<_>>(),
+        ["collect", PRUNE_PAUSE]
+    );
     drop(waits);
 }

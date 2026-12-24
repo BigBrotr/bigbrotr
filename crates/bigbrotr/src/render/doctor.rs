@@ -378,7 +378,11 @@ fn data(d: &Data) -> Group {
     };
     let mut counts = vec![
         rows("events", d.events, "events"),
-        rows("sightings", d.sightings, "sightings"),
+        rows(
+            "sightings",
+            d.sightings,
+            "sightings, one for each event and relay",
+        ),
     ];
     counts.extend(
         d.relays_with_sightings

@@ -121,13 +121,7 @@ pub(crate) fn command(cmd: &TokenCmd, out: &Out) -> Result<u8, Failure> {
     }
 }
 
-fn new(
-    path: &Path,
-    name: &str,
-    scope: Scope,
-    quota: &str,
-    port: &str,
-) -> Result<NewDoc, Failure> {
+fn new(path: &Path, name: &str, scope: Scope, quota: &str, port: &str) -> Result<NewDoc, Failure> {
     let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
     if name.is_empty() || name.len() > NAME_MAX || !name.bytes().all(word) {
         // The text itself is not repeated: it can be a secret on the wrong place.

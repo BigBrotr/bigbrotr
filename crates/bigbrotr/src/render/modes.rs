@@ -150,9 +150,10 @@ fn quiet_keeps_the_result() {
             text,
             status(&doc, &style).lines().next().unwrap().to_owned() + "\n"
         );
-        // The answer of a detail screen, with no way forward.
+        // The answer of a detail screen, with no way forward. It has no verdict, so it does not say that there is
+        // nothing to do.
         let answer = relay(&shown(), &quiet);
-        assert!(answer.ends_with(". Nothing to do.\n"), "{answer}");
+        assert!(answer.ends_with(", and is read live.\n"), "{answer}");
         assert!(relay(&shown(), &style).starts_with(&answer), "{answer}");
         let list = relays(&golden("relays"), &quiet);
         assert_eq!(

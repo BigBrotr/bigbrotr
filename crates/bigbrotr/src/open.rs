@@ -102,7 +102,9 @@ pub(crate) struct Port {
 pub(crate) async fn port() -> Port {
     let of_env = env::http_port();
     let of_serve = async {
-        let c = Coordination::connect_now(&crate::postgres_url().ok()?).await.ok()?;
+        let c = Coordination::connect_now(&crate::postgres_url().ok()?)
+            .await
+            .ok()?;
         let rows = c.role_statuses().await.ok()?;
         applied(&rows)
     };
@@ -111,10 +113,15 @@ pub(crate) async fn port() -> Port {
 
 /// The port of the host in the row of a serve that runs: one in a container of the release writes it.
 fn applied(rows: &[RoleStatus]) -> Option<String> {
-    let serve = rows.iter().find(|r| r.role == Role::Serve && r.state != State::Stopped)?;
+    let serve = rows
+        .iter()
+        .find(|r| r.role == Role::Serve && r.state != State::Stopped)?;
     let listen = serve.fields.get("listen")?.as_str()?;
     let address: SocketAddr = listen.parse().ok()?;
-    address.ip().is_loopback().then(|| address.port().to_string())
+    address
+        .ip()
+        .is_loopback()
+        .then(|| address.port().to_string())
 }
 
 impl Port {

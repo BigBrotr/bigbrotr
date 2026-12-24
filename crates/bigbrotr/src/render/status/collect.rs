@@ -12,8 +12,8 @@ use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{
-    LABEL, LIVE_LAG_S, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use, reads_nothing, relay_facts,
-    runs, state_mark,
+    LABEL, LIVE_LAG_S, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use,
+    reads_nothing, relay_facts, runs, state_mark,
 };
 use crate::cli::Style;
 use crate::config::size;

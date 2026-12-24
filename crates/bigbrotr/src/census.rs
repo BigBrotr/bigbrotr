@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
@@ -23,7 +23,7 @@ use bigbrotr_net::dial::{Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::{Error, Store, engine_hosts};
 use tokio::sync::oneshot;
@@ -273,9 +273,10 @@ pub(crate) async fn document(
     pg: &str,
     pools: &mut Pools,
     outward: status::Outward,
+    measured: &lookup::Relays,
 ) -> Result<impl FnOnce(Verdict) -> status::CensusStatusDoc, LookupError> {
     let store = Store::connect_now(ch, pg).await?;
-    let read = store.census_status().await?;
+    let read = store.census_status(measured, SystemTime::now()).await?;
     let as_of = now_ms();
     let beside = status::beside(&store, &read, pools, outward, as_of).await?;
     Ok(move |verdict| status::document(&read, &beside, verdict, as_of))
@@ -292,7 +293,7 @@ pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
         )
     })?;
     let read = store
-        .census_status()
+        .census_status(&lookup::Relays::Discovered, SystemTime::now())
         .await
         .map_err(|e| format!("census is not ready: {}", cause(&e)))?;
     status::ready(&read).map_err(|why| format!("census is not ready: {why}"))

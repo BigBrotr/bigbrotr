@@ -581,7 +581,7 @@ async fn state_survives_a_restart() {
             (
                 "InsertRejected".to_owned(),
                 Kind::Firing,
-                "rejected inserts since the last tick: 2".to_owned()
+                "2 inserts refused".to_owned()
             ),
             (
                 "RepeatedBodies".to_owned(),
@@ -1175,27 +1175,30 @@ async fn warnings_wake_nobody() {
     unlock(m).await;
 }
 
-// alerts::restarts_of_maintain_stop_the_heartbeat. Property: when the part of collect counts 4 starts of maintain in 10
-// min, maintain itself fires `RoleDown` at its first tick, on the row that collect wrote before the start (a maintain
-// that dies within 10 s of each start has no second tick), posts it once and sends no heartbeat, as `status` says
-// `fail` on the same part; the next maintain goes on with it while a collect that started again has no count, with no second post and no
-// heartbeat; with a count of 3 it ends, with one post, and the heartbeat goes. What collect said of the age of the row
-// of maintain, and a count in a part older than 30 s, fire nothing for maintain. Source of truth: docs/spec/flow.md
-// #alerts (`RoleDown`; the heartbeat goes "while the status verdict is not `fail`"), the requests the receivers read.
+// alerts::restarts_of_maintain_stop_the_heartbeat. Property: after 4 starts of maintain in 10 min, each after a run with
+// no clean stop, maintain itself fires `RoleDown` at its first tick (one that dies within 10 s of each start has no
+// second tick), posts it once and sends no heartbeat, as `status` says `fail` on the same rows; the next maintain goes on
+// with it, with no second post and no heartbeat; when only 3 starts are left in the 10 min it ends, with one post, and the
+// heartbeat goes. Source of truth: docs/spec/flow.md#alerts (`RoleDown`; the heartbeat goes "while the status verdict is
+// not `fail`"), the requests the receivers read.
 #[tokio::test]
 async fn restarts_of_maintain_stop_the_heartbeat() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
-    let put = async |ms: i64, part_ms: i64, down: Option<&str>, restarts: Option<u32>| {
-        let mut g = collect(ms, part_ms);
-        g.stages["collect"]["maintain"] = serde_json::json!({ "down": down, "restarts": restarts });
-        row::upsert(db.postgres(), &g).await.unwrap();
+    let put = async |ms: i64, part_ms: i64| {
+        row::upsert(db.postgres(), &collect(ms, part_ms))
+            .await
+            .unwrap();
     };
+    // Four starts of maintain after a run with no clean stop.
+    let starts: Vec<SystemTime> = [440, 300, 200, 100].map(|s| at(NOW - s * 1_000)).into();
+    let sql = "INSERT INTO role_start (role, unclean) VALUES ('maintain', $1)";
+    db.postgres().execute(sql, &[&starts]).await.unwrap();
     let again = Some("maintain restarted 4 times in 10 min");
 
-    put(NOW - 3_000, NOW - 3_000, again, Some(4)).await;
+    put(NOW - 3_000, NOW - 3_000).await;
     let rows = crate::status::read(&mut Coordination::connect(&url).await.unwrap(), at(NOW))
         .await
         .unwrap();
@@ -1219,42 +1222,21 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     let mut m = maintain(&db, &url, targets()).await;
     m.since = at(NOW + 110_000);
     let second = NOW + 120_000;
-    put(second, second, None, None).await;
+    put(second, second).await;
     m.tick(at(second)).await;
-    assert_eq!(
-        stored_row(&db, "RoleDown").await.value.as_deref(),
-        again,
-        "a count that nobody made ended it"
-    );
+    assert_eq!(stored_row(&db, "RoleDown").await.value.as_deref(), again);
     assert_eq!(firing(&db).await, ["RoleDown"]);
     assert!(idle(&m.courier), "a second post");
     // A request counts in this row before it goes.
     assert_eq!(m.courier.heartbeat_row(), None, "a heartbeat in `fail`");
 
-    let third = NOW + 130_000;
-    put(third, third, None, Some(3)).await;
+    // The first of the four is 601 s old.
+    let third = NOW + 161_000;
+    put(third, third).await;
     m.tick(at(third)).await;
     let d = doc(&got.recv().await.unwrap());
     assert_eq!((d.alert.as_str(), d.kind), ("RoleDown", Kind::Resolved));
     assert_eq!(beat.recv().await.unwrap().method, "GET");
-
-    let fourth = NOW + 140_000;
-    put(
-        fourth,
-        fourth,
-        Some("maintain status row 40 s old"),
-        Some(1),
-    )
-    .await;
-    m.tick(at(fourth)).await;
-    assert_eq!(firing(&db).await, Vec::<String>::new());
-    let fifth = NOW + 180_000;
-    put(fifth, fourth, again, Some(4)).await;
-    m.tick(at(fifth)).await;
-    assert_eq!(
-        stored_row(&db, "RoleDown").await.value.as_deref(),
-        Some("collect status row 40 s old")
-    );
     unlock(m).await;
 }
 
@@ -1363,7 +1345,7 @@ async fn migrate_under(replaced: bool) {
     let mut m = maintain(&db, &url, targets()).await;
     m.coordination.put_alerts(&[low]).await.unwrap();
     let mut g = counting(NOW, 0, 0.0);
-    g.disk_free = 5_000_000_000;
+    g.disk_free = 18_000_000_000;
     put(g).await;
     m.tick(at(NOW)).await;
     assert_eq!(firing(&db).await, ["DiskLow"]);

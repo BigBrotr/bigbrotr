@@ -327,8 +327,7 @@ pub(crate) fn health(global: &Global, out: &Out) -> u8 {
 /// What `doctor` says of the installation of `postgres` beside its record: the verdict of `status`, `None` when no rows
 /// give one, and the roles that do not run. `doctor` has compared the schema itself.
 pub(crate) async fn judged(global: &Global, postgres: String) -> (Option<Verdict>, Vec<Service>) {
-    let Some((_, keys)) =
-        crate::deploy::applied_file(&global.config).and_then(Checked::sound)
+    let Some((_, keys)) = crate::deploy::applied_file(&global.config).and_then(Checked::sound)
     else {
         return (None, Vec::new());
     };
@@ -431,7 +430,7 @@ impl Source {
             // Both at once: each waits for a dead engine.
             let (view, doc) = tokio::join!(
                 view,
-                crate::census::document(clickhouse, postgres, pools, outward)
+                crate::census::document(clickhouse, postgres, pools, outward, &limits.relays)
             );
             let verdict = view?.doc.verdict;
             let doc = doc.map_err(|e| match e {

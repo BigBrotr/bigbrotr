@@ -21,13 +21,14 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     let of = |state: RelayState, health: Option<Health>| -> u64 {
         doc.relays
             .iter()
-            .filter(|r| r.state == state && health.is_none_or(|h| r.health == h))
+            .filter(|r| r.state == state && (health.is_none() || r.health == health))
             .map(|r| r.relays)
             .sum()
     };
-    let active = of(RelayState::Active, None) + doc.active.refusing;
-    let up = of(RelayState::Active, Some(Health::Up));
-    let (sentence, next) = answer(doc, style, up, active);
+    let active = of(RelayState::Active, None);
+    let word = |h: Health| of(RelayState::Active, Some(h));
+    let parts = [Health::Up, Health::Down, Health::Unknown].map(word);
+    let (sentence, next) = answer(doc, style, parts[0], parts.iter().sum());
     let own = "bigbrotr status census";
     answered(&mut s, Some(&doc.verdict), own, &sentence, next);
     head(&mut s, doc, style);
@@ -45,22 +46,18 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
         ]],
     );
     let a = &doc.active;
-    let health = |h: Health| n(of(RelayState::Active, Some(h)));
     s.row(
         "active",
         &[
             vec![format!(
                 "{} {}",
-                // A relay that refuses this installation is not in the counts by health.
                 relays(style, active),
                 on_addresses(style, a.addresses, a.addresses_cdn)
             )],
-            vec![
-                format!("up {}", health(Health::Up)),
-                format!("down {}", health(Health::Down)),
-                format!("unknown {}", health(Health::Unknown)),
-                format!("refuse {}", n(a.refusing)),
-            ],
+            match parts.iter().sum::<u64>() {
+                0 if active > 0 => vec!["health not measured".to_owned()],
+                _ => words(style, parts, a.refusing),
+            },
             vec![
                 format!("wait (rate limit) now {}", n(a.paused)),
                 format!(
@@ -137,6 +134,22 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     );
     s.row("canary", &[vec![pool], now.collect()]);
     s.end()
+}
+
+/// `up 1,829 · down 345 · not checked yet 12 · refuse 9`: the parts of the relays that the census measures, from
+/// `[up, down, unknown]` and those of `unknown` that refuse this installation. The last two are left out at 0.
+pub(super) fn words(style: &Style, [up, down, unknown]: [u64; 3], refusing: u64) -> Vec<String> {
+    let waits = unknown.saturating_sub(refusing);
+    let some = |name: &str, n: u64| (n > 0).then(|| format!("{name} {}", count(style, n)));
+    [
+        Some(format!("up {}", count(style, up))),
+        Some(format!("down {}", count(style, down))),
+        some("not checked yet", waits),
+        some("refuse", refusing),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Whether the census runs, and how many of the relays that it checks are up.
@@ -237,7 +250,7 @@ pub(super) mod tests {
     pub(in crate::render) fn example() -> CensusStatusDoc {
         let pair = |state, health, relays| StateHealth {
             state,
-            health,
+            health: Some(health),
             relays,
         };
         // 2026-12-02 09:14 UTC, and the read 1 min 52 s after the last check.
@@ -267,6 +280,7 @@ pub(super) mod tests {
             relays: vec![
                 pair(RelayState::Active, Health::Down, 345),
                 pair(RelayState::Active, Health::Up, 1_829),
+                pair(RelayState::Active, Health::Unknown, 9),
                 pair(RelayState::Alias, Health::Unknown, 5_232),
                 pair(RelayState::Blocked, Health::Unknown, 3),
                 pair(RelayState::Dormant, Health::Down, 16_904),
@@ -287,18 +301,18 @@ pub(super) mod tests {
             networks: vec![
                 NetworkRelays {
                     network: Network::Clearnet,
-                    up: 1_712,
-                    down: 331,
-                    unknown: 0,
+                    up: Some(1_712),
+                    down: Some(331),
+                    unknown: Some(9),
                     refusing: 9,
                     dormant: 16_612,
                     open_p50_ms: Some(188),
                 },
                 NetworkRelays {
                     network: Network::Tor,
-                    up: 21,
-                    down: 14,
-                    unknown: 0,
+                    up: Some(21),
+                    down: Some(14),
+                    unknown: Some(0),
                     refusing: 0,
                     dormant: 292,
                     open_p50_ms: Some(1_910),

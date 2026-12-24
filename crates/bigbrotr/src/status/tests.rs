@@ -889,7 +889,10 @@ async fn renders_from_document() {
         let (collect, _) = relay_now(&url, &relay_url, 1, NOW).await.unwrap();
         let ticks = collect.unwrap().state == RoleState::Running;
         assert_eq!(ticks, at_ms == NOW - 2_000);
-        let v = view(&engines(&url), &d.limits(), no_file(), NOW).await.ok().unwrap();
+        let v = view(&engines(&url), &d.limits(), no_file(), NOW)
+            .await
+            .ok()
+            .unwrap();
         for style in [PIPE, TTY] {
             for text in [
                 saved(&v.doc, |doc| text::status(doc, &style)),
@@ -1091,7 +1094,10 @@ async fn one_tick_per_read() {
     let reads = async {
         let mut seen = Vec::new();
         for _ in 0..100 {
-            let v = view(&engines(&url), &d.limits(), no_file(), NOW).await.ok().unwrap();
+            let v = view(&engines(&url), &d.limits(), no_file(), NOW)
+                .await
+                .ok()
+                .unwrap();
             let role = v.doc.roles.collect.unwrap();
             let version = i64::from(role.relays.live);
             assert_eq!(v.governor.credit, version.unsigned_abs());
@@ -1217,10 +1223,15 @@ async fn chain_row_shows_the_seal_time() {
         .await
         .unwrap();
     let chain = async || {
-        let v = view(&engines(&db.postgres_url()), &derived().limits(), no_file(), NOW)
-            .await
-            .ok()
-            .unwrap();
+        let v = view(
+            &engines(&db.postgres_url()),
+            &derived().limits(),
+            no_file(),
+            NOW,
+        )
+        .await
+        .ok()
+        .unwrap();
         let out = text::collect(&v.collect_part(), &PIPE);
         out.lines()
             .find(|l| l.starts_with("chain"))
@@ -1356,7 +1367,10 @@ fn store_part_without_sizes() {
     for key in ["tables_bytes", "volume_bytes", "disk_free_min_bytes"] {
         let mut g = governor(NOW, Some(part(NOW)));
         g.stages["store"].as_object_mut().unwrap().remove(key);
-        assert_eq!(build(&rows(g), &d.limits(), NOW).map(drop), Err(Unread::Store(key)));
+        assert_eq!(
+            build(&rows(g), &d.limits(), NOW).map(drop),
+            Err(Unread::Store(key))
+        );
         for odd in [
             json!("180000000000"),
             json!(-1),
@@ -2166,7 +2180,7 @@ fn a_late_role_is_not_down() {
         // A role that runs has no line that starts it.
         let text = text::status(&doc, &PIPE);
         assert_eq!(
-            text.contains("up -d collect"),
+            text.contains("up -d --no-recreate collect"),
             session.is_none(),
             "{case}: {text}"
         );
@@ -2666,10 +2680,15 @@ async fn disk_growth() {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let shown = async |now: i64| {
         // The part of collect is of `NOW`: only the growth is of `now`.
-        let v = view(&engines(&db.postgres_url()), &derived().limits(), no_file(), now)
-            .await
-            .ok()
-            .unwrap();
+        let v = view(
+            &engines(&db.postgres_url()),
+            &derived().limits(),
+            no_file(),
+            now,
+        )
+        .await
+        .ok()
+        .unwrap();
         let text = text::disk(&v.disk_part(DiskFreeMin::Auto), &PIPE);
         let line = text.lines().find(|l| l.starts_with("growth\t")).unwrap();
         (line.to_owned(), v.doc.disk)
@@ -2944,9 +2963,14 @@ mod health {
             "{why}"
         );
         let closed = "postgres://bigbrotr:bigbrotr@127.0.0.1:1/bigbrotr";
-        let why = installation(&engines(closed), &derived(), Path::new("bigbrotr.toml"), NOW)
-            .await
-            .unwrap_err();
+        let why = installation(
+            &engines(closed),
+            &derived(),
+            Path::new("bigbrotr.toml"),
+            NOW,
+        )
+        .await
+        .unwrap_err();
         assert!(why.starts_with("PostgreSQL does not answer"), "{why}");
     }
 }

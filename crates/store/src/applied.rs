@@ -137,13 +137,19 @@ impl Applied {
 
     /// Whether every service that is compared runs the files; `None` with none to compare.
     pub fn all(self) -> Option<bool> {
-        let compared = self.compared().into_iter().filter_map(|(_, applied)| applied);
+        let compared = self
+            .compared()
+            .into_iter()
+            .filter_map(|(_, applied)| applied);
         compared.reduce(|a, b| a && b)
     }
 
     /// The services that run something else, the roles first.
     pub fn not_applied(self) -> Vec<&'static str> {
-        let left = self.compared().into_iter().filter(|(_, applied)| *applied == Some(false));
+        let left = self
+            .compared()
+            .into_iter()
+            .filter(|(_, applied)| *applied == Some(false));
         left.map(|(service, _)| service.name()).collect()
     }
 }
@@ -161,8 +167,12 @@ pub fn left(not_applied: &[&str], current: Option<bool>) -> Vec<String> {
     let services =
         (!not_applied.is_empty()).then(|| format!("not applied: {}", not_applied.join(", ")));
     let engines = engines(not_applied);
-    let restarts = (!engines.is_empty())
-        .then(|| format!("applying restarts {}: no relay is read until then", engines.join(" and ")));
+    let restarts = (!engines.is_empty()).then(|| {
+        format!(
+            "applying restarts {}: no relay is read until then",
+            engines.join(" and ")
+        )
+    });
     let files = (current == Some(false)).then(|| "generated files stale".to_owned());
     services.into_iter().chain(restarts).chain(files).collect()
 }
@@ -171,7 +181,12 @@ impl Store {
     /// The hash that ClickHouse started with, by one statement that reads no table: an error when it does not answer now.
     pub async fn clickhouse_loaded(&self) -> Result<Option<String>, Error> {
         let sql = format!("SELECT max(substitution) FROM system.macros WHERE macro = '{MACRO}'");
-        let hash: String = self.ch.query(&sql).fetch_one().await.map_err(ch_error("connect"))?;
+        let hash: String = self
+            .ch
+            .query(&sql)
+            .fetch_one()
+            .await
+            .map_err(ch_error("connect"))?;
         Ok(Some(hash).filter(|hash| !hash.is_empty()))
     }
 }
@@ -180,7 +195,9 @@ impl Coordination {
     /// The hash that PostgreSQL started with.
     pub async fn postgres_loaded(&self) -> Result<Option<String>, Error> {
         self.run(Again::Always, |c| async move {
-            let read = c.query_one("SELECT nullif(current_setting($1, true), '')", &[&SETTING]).await;
+            let read = c
+                .query_one("SELECT nullif(current_setting($1, true), '')", &[&SETTING])
+                .await;
             let hash = read.and_then(|row| row.try_get(0));
             (c, hash.map_err(pg_error("read the settings of PostgreSQL")))
         })

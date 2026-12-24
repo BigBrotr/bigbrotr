@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use serde_json::{Map, Value};
-use tokio_postgres::{GenericClient, Row};
 use tokio_postgres::types::{FromSql, Type};
+use tokio_postgres::{GenericClient, Row};
 
 use super::{BoxError, Json, get, text_enum};
 use crate::coordination::Coordination;

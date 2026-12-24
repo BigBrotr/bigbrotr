@@ -4,8 +4,8 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::time::SystemTime;
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
     AddressCounts, Health, LiveSocket, Missing, MissingWord, Network, RegistryCounts, RelayCount,
     RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope, RelayState, RelaysBy,
@@ -13,6 +13,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::{RelayId, unix_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +22,7 @@ use super::collection::Collections;
 use super::cursor::RelayPlace;
 use super::evidence::{self, Facts, Rows};
 use super::registry::{self, Collect, Registered};
-use super::relay::{self, relay_path};
+use super::relay::relay_path;
 use super::{Door, LookupError, Reads, cursor};
 use crate::Error;
 use crate::count;
@@ -78,10 +79,6 @@ pub struct RelayFilter {
 
 /// The NIPs that the census tests (docs/spec/census.md#checks): a filter on one of them reads `tested_nips`.
 const TESTED: [u16; 3] = [11, 42, 77];
-
-/// The most relays in one read of `live` rows: a key takes at most 24 bytes of the statement, whose text the engine
-/// takes up to 262,144 bytes (`max_query_size`).
-const LIVE_RELAYS: usize = 8_000;
 
 /// The sort key of an item: its value under the sort (`None` for none) and the place of its URL.
 type Key = (Option<i64>, RelayPlace);
@@ -204,7 +201,8 @@ fn any<T: PartialEq>(set: &[T], v: &T) -> bool {
 
 /// The collected relays whose URL is no secret (docs/spec/census.md#url-rules, R11), by URL.
 pub async fn collected_relays(door: Door<'_>, collect: &Collect) -> Result<Vec<RelayUrl>, Error> {
-    let registry = registry::all(door.store).await?;
+    let now_ms = unix_ms(SystemTime::now());
+    let registry = registry::all(door.store, &collect.relays, now_ms).await?;
     let mut relays: Vec<RelayUrl> = registry
         .iter()
         .filter(|r| r.is_collected(collect))
@@ -233,17 +231,13 @@ async fn matching(
     collections: Option<&Collections>,
 ) -> Result<Matching, LookupError> {
     let reads = Reads::of(door).await?;
-    let registry = registry::all(door.store).await?;
+    let registry = registry::all(door.store, &collect.relays, now_ms).await?;
     let candidates = registry::candidates(door.store).await?;
-    let mut active_on: HashMap<u32, u64> = HashMap::new();
-    for r in registry.iter().filter(|r| r.state == RelayState::Active) {
-        *active_on.entry(r.host.0).or_default() += 1;
-    }
-    let host_s = |r: &Registered| {
-        let active = active_on.get(&r.host.0).copied().unwrap_or(0);
-        collect.host_plan(active).interval_s
-    };
-    let facts = facts(&reads, &registry, host_s, now_ms).await?;
+    let facts: HashMap<u32, Facts> = evidence::facts(&reads, &Rows::List, now_ms)
+        .await?
+        .into_iter()
+        .map(|f| (f.relay, f))
+        .collect();
     let countries = evidence::countries(&reads).await?;
     let as_of_ms = reads.as_of().await?;
     let opens = opens(&registry, &facts);
@@ -252,8 +246,7 @@ async fn matching(
         .iter()
         .filter_map(|r| {
             let facts = facts.get(&r.id);
-            let health = relay::health(r, facts, host_s(r), now_ms);
-            let mut i = item(r, health, facts, collect, collections);
+            let mut i = item(r, facts, collect, collections);
             let address = facts.and_then(|f| f.address.0).filter(|_| i.cdn.is_none());
             i.country = address.and_then(|ip| countries.get(&ip).cloned());
             let matches = filter.matches(r, &i, door.hides_paths);
@@ -369,38 +362,6 @@ fn token<T: Serialize>(v: &T) -> String {
     word(v).as_str().unwrap_or_default().to_owned()
 }
 
-/// The facts of the relays by relay id, with the `live` rows of those whose health hangs on them. `host_s`: the interval
-/// of the host of a relay.
-async fn facts(
-    reads: &Reads<'_>,
-    registry: &[Registered],
-    host_s: impl Fn(&Registered) -> u32,
-    now_ms: i64,
-) -> Result<HashMap<u32, Facts>, LookupError> {
-    let mut facts: HashMap<u32, Facts> = evidence::facts(reads, &Rows::List, now_ms)
-        .await?
-        .into_iter()
-        .map(|f| (f.relay, f))
-        .collect();
-    let (relays, from): (Vec<(u32, u32)>, Vec<i64>) = registry
-        .iter()
-        .filter_map(|r| {
-            let from = relay::live_from(r, facts.get(&r.id), host_s(r), now_ms)?;
-            Some(((r.id, r.host.0), from))
-        })
-        .unzip();
-    let from_ms = from.into_iter().min().unwrap_or(now_ms);
-    for relays in relays.chunks(LIVE_RELAYS) {
-        for f in evidence::facts(reads, &Rows::Live(relays, from_ms), now_ms).await? {
-            facts
-                .entry(f.relay)
-                .and_modify(|of_checks| of_checks.live_ms = f.live_ms)
-                .or_insert(f);
-        }
-    }
-    Ok(facts)
-}
-
 /// The newest census `open` of each relay that has one.
 fn opens(registry: &[Registered], facts: &HashMap<u32, Facts>) -> Vec<Newest> {
     registry
@@ -472,18 +433,18 @@ fn socket(r: &Registered, collected: bool) -> Option<Socket> {
     r.socket.or(collected.then_some(Socket::Probe))
 }
 
-/// The item of one relay, with the `health` that the list shows. The fields of the record are those of `collections`,
+/// The item of one relay. The fields of the record are those of `collections`,
 /// `null` with none of them, and for a relay that is not collected `null` with `not_collected` in `missing`; those of
 /// v0.5 (`removals`, NIP-11) are `null`, and `country` is for the caller to fill.
 fn item(
     r: &Registered,
-    health: Option<Health>,
     facts: Option<&Facts>,
     collect: &Collect,
     collections: Option<&Collections>,
 ) -> RelayItem {
     let collected = r.is_collected(collect);
-    let of_census = health
+    let of_census = r
+        .health
         .is_none()
         .then_some(("health", MissingWord::NotMeasured));
     let of_record = ["events_30d", "seen_on_no_other", "removals", "history"];
@@ -497,11 +458,11 @@ fn item(
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),
-        health,
-        down_since_ms: r.silent_since_ms.filter(|_| health == Some(Health::Down)),
+        health: r.health,
+        down_since_ms: r.silent_since_ms.filter(|_| r.health == Some(Health::Down)),
         failing: facts
             .and_then(Facts::failing)
-            .filter(|_| health == Some(Health::Up)),
+            .filter(|_| r.health == Some(Health::Up)),
         collected,
         live: socket.map(|socket| LiveSocket {
             socket: socket.as_str().to_owned(),

@@ -458,7 +458,7 @@ impl StatusPage<'_> {
         [
             (Lens::Ok, "up", r.up),
             (Lens::Down, "down", r.down),
-            (Lens::Unknown, "unknown", r.unknown),
+            (Lens::Unknown, "not checked yet", r.unknown),
         ]
     }
 

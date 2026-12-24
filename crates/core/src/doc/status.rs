@@ -256,8 +256,10 @@ pub struct HistoryLeft {
 pub struct Seen {
     /// The new events: an event that the record held already is not one.
     pub events: u64,
-    pub sightings: u64,
-    /// The relays that gave a sighting.
+    /// The copies that the relays gave or announced. A relay that gives one event live and again in its history gives
+    /// two; `sightings` of `doctor` counts each pair of an event and a relay once.
+    pub copies: u64,
+    /// The relays that gave a copy.
     pub relays: u32,
     /// The first acknowledged epoch.
     pub since_ms: i64,
@@ -297,8 +299,8 @@ pub struct CensusStatus {
     pub relays: CensusRelays,
 }
 
-/// The active relays by health, the refusing ones, and the distinct addresses of all of them. Null while the census has
-/// not counted them.
+/// The active relays that the census measures. `up`, `down` and `unknown` add up to all of them; they are of the time of
+/// this answer, and null while the census is stopped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct CensusRelays {
@@ -306,10 +308,11 @@ pub struct CensusRelays {
     pub up: Option<u32>,
     /// The active relays that could not be reached from this installation in the last rounds.
     pub down: Option<u32>,
-    /// The active relays with no recent answer to judge.
+    /// The active relays that no check has judged yet, or not for a long time, and those that refuse.
     pub unknown: Option<u32>,
-    /// The active relays that refuse this installation.
+    /// Of `unknown`, the relays that have refused this installation for 7 days.
     pub refusing: Option<u32>,
+    /// The distinct addresses of all of them, outside the ranges of a CDN.
     pub addresses: Option<u32>,
     /// The addresses in the CDN ranges, counted apart.
     pub addresses_cdn: Option<u32>,

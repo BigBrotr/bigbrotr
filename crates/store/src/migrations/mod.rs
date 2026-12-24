@@ -365,7 +365,10 @@ async fn pending<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pend
         On::Any => store.postgres_run(Again::Always, postgres_ledger).await?,
     };
     let ledgers = [
-        (Engine::ClickHouse, clickhouse_ledger(store.clickhouse()).await?),
+        (
+            Engine::ClickHouse,
+            clickhouse_ledger(store.clickhouse()).await?,
+        ),
         (Engine::Postgres, postgres),
     ];
     for (engine, rows) in &ledgers {
@@ -457,12 +460,12 @@ async fn set_mark(ch: &clickhouse::Client, mark: &str) -> Result<(), Error> {
 /// The mark of the ClickHouse ledger, empty with none, and the number of the other tables of the database.
 async fn clickhouse_open(ch: &clickhouse::Client) -> Result<(String, u64), Error> {
     ch.query(
-            "SELECT anyIf(comment, name = 'schema_migrations'), countIf(name != 'schema_migrations') \
+        "SELECT anyIf(comment, name = 'schema_migrations'), countIf(name != 'schema_migrations') \
              FROM system.tables WHERE database = currentDatabase()",
-        )
-        .fetch_one()
-        .await
-        .map_err(ch_error("read the mark of the ledger"))
+    )
+    .fetch_one()
+    .await
+    .map_err(ch_error("read the mark of the ledger"))
 }
 
 /// Refuses a ClickHouse database that another content of a file left half built: a mark with a fingerprint that no

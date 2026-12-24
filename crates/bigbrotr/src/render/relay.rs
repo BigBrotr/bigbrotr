@@ -541,6 +541,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
             Some(Health::Up) if doc.failing.is_some() => "is up, but not always",
             Some(Health::Up) => "is up",
             Some(Health::Down) => "is down",
+            Some(Health::Unknown) if doc.latest.open.is_some() => "has no check of the last hours",
             Some(Health::Unknown) => "was not checked yet",
             None => "is not checked by this installation",
         },

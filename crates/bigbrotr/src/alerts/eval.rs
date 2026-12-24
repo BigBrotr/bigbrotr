@@ -9,9 +9,7 @@ use bigbrotr_core::doc::{Pending, Verdict};
 use bigbrotr_query::status::verdict;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
-use super::{
-    INSERT_REJECTED, Inputs, NOTHING_LIVE, REFUSED_MS, RULES, Rule, Severity, rule, said,
-};
+use super::{INSERT_REJECTED, Inputs, NOTHING_LIVE, REFUSED_MS, RULES, Rule, Severity, rule, said};
 
 /// What the evaluation keeps from one tick to the next: per rule the onset of its condition and its row, the last
 /// reading of the engine counter of rejected inserts, and the refusals that have not ended their alert.

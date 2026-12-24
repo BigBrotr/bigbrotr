@@ -29,6 +29,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Handle, Header, Hostile, RATE_NOTICE, Rate, Refusal, Server};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{CheckKind, CheckRow, Family, RoundRow, Tcp};
 use clock::{Going, STILL, Virtual};
@@ -1277,7 +1278,8 @@ mod cycle {
             .unwrap();
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
 
-        let read = store.census_status().await.unwrap();
+        let now = SystemTime::UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
+        let read = store.census_status(&Relays::Discovered, now).await.unwrap();
         let mut pools = Pools::new(&[], &[]);
         let beside = status::beside(&store, &read, &mut pools, status::Outward::default(), T0)
             .await

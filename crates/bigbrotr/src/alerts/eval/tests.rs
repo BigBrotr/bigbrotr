@@ -432,9 +432,7 @@ fn role_down_stopped_and_restarts() {
     );
 
     let starts = [8, 6, 4, 2].map(|min| NOW - min * MIN);
-    let fires = |starts: &[i64], now: i64| {
-        with_census(census(now, false), unclean(starts), now)
-    };
+    let fires = |starts: &[i64], now: i64| with_census(census(now, false), unclean(starts), now);
     let e = first(&fires(&starts[1..], NOW));
     assert_eq!(firing(&e.next), Vec::<&str>::new(), "3 starts");
     let e = first(&fires(&starts, NOW));
@@ -485,7 +483,9 @@ async fn clean_restarts_are_no_fault() {
             let write = async |now: i64| {
                 let mut collect = part(now);
                 collect["since_ms"] = (now - 1_000).into();
-                row::upsert(pg, &governor(now, Some(collect))).await.unwrap();
+                row::upsert(pg, &governor(now, Some(collect)))
+                    .await
+                    .unwrap();
                 for role in [Role::Census, Role::Maintain, Role::Serve] {
                     role_status::upsert(pg, &ticked(role, now)).await.unwrap();
                 }
@@ -499,8 +499,15 @@ async fn clean_restarts_are_no_fault() {
             }
             write(now + 10_000).await;
             let e = tick(&mut c, &Beside::default(), &last, now + 10_000).await;
-            said.extend(e.changes.iter().map(|c| (run, c.row.value.clone().unwrap(), c.row.state)));
-            assert!(e.verdict.state == VerdictState::Ok || !clean, "{name} {run}");
+            said.extend(
+                e.changes
+                    .iter()
+                    .map(|c| (run, c.row.value.clone().unwrap(), c.row.state)),
+            );
+            assert!(
+                e.verdict.state == VerdictState::Ok || !clean,
+                "{name} {run}"
+            );
             last = e.next;
             if clean {
                 match name {
@@ -512,8 +519,10 @@ async fn clean_restarts_are_no_fault() {
         }
     }
     let down = |name: &str| format!("{name} restarted 4 times in 10 min");
-    let fired: Vec<&(i32, String, State)> =
-        said.iter().filter(|(_, _, s)| *s == State::Firing).collect();
+    let fired: Vec<&(i32, String, State)> = said
+        .iter()
+        .filter(|(_, _, s)| *s == State::Firing)
+        .collect();
     assert_eq!(
         fired,
         [
@@ -548,7 +557,14 @@ fn nothing_live_through_a_restart() {
     let of = |now: i64, relays: Option<(u64, u64)>| {
         let mut p = part(if relays.is_some() { now } else { now - 31_000 });
         let (live, connecting) = relays.unwrap_or((0, 0));
-        for key in ["live", "beyond_live_budget", "connecting", "backoff", "paused", "refusing"] {
+        for key in [
+            "live",
+            "beyond_live_budget",
+            "connecting",
+            "backoff",
+            "paused",
+            "refusing",
+        ] {
             p["relays"][key] = 0.into();
         }
         p["relays"]["live"] = live.into();
@@ -607,7 +623,13 @@ fn a_cause_speaks_alone() {
         // The rules that no dead ClickHouse explains.
         (
             "EngineDown",
-            vec!["EngineDown", "NothingLive", "InsertRejected", "DiskLow", "CommitSlow"],
+            vec![
+                "EngineDown",
+                "NothingLive",
+                "InsertRejected",
+                "DiskLow",
+                "CommitSlow",
+            ],
         ),
     ] {
         let mut i = calm();

@@ -3,6 +3,7 @@
 use bigbrotr_census::canary::Pools;
 use bigbrotr_census::status::{self, Outward};
 use bigbrotr_core::doc::Verdict;
+use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Try};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -15,7 +16,9 @@ const EDGE: i64 = T0 - DAY;
 /// The document of the census user at `T0`, as `--json` gives it.
 async fn document(db: &TempDb, outward: Outward) -> Value {
     let store = db.store_as("census").await;
-    let read = store.census_status().await.unwrap();
+    db.census_measures(world::at(T0)).await;
+    let read = store.census_status(&Relays::Discovered, world::at(T0));
+    let read = read.await.unwrap();
     let mut pools = Pools::new(&[], &[]);
     let beside = status::beside(&store, &read, &mut pools, outward, T0)
         .await
@@ -71,7 +74,7 @@ async fn checks(db: &TempDb, rows: &[Row]) {
 }
 
 // Property: one item per network that has relays, clearnet first: its `active` relays by health with the one that
-// refuses this installation for 7 days counted apart, its `dormant` relays, and the median `ms` of the `ok` census
+// refuses this installation for 7 days as `unknown` and in `refusing`, its `dormant` relays, and the median `ms` of the `ok` census
 // `open` rows of 24 h of these relays. Of an even number of rows it is the lower one of the middle, a measured value; a
 // row at the edge of the 24 h counts, an older, failed, untimed or collect row, a `read`, and a row of an alias or of a
 // blocked relay do not; with relays and no such row it is null. A network with only an alias has no item, and a
@@ -153,7 +156,7 @@ async fn networks() {
         );
         let active = |health: &str| {
             format!(
-                "count(*) FILTER (WHERE state = 'active' AND health = '{health}' AND NOT {refuses})"
+                "count(*) FILTER (WHERE state = 'active' AND CASE WHEN {refuses} THEN 'unknown' ELSE health END = '{health}')"
             )
         };
         let sql = format!(
@@ -173,7 +176,7 @@ async fn networks() {
     assert_eq!(
         doc["networks"][0],
         json!({
-            "network": "clearnet", "up": 2, "down": 1, "unknown": 1, "refusing": 1, "dormant": 1,
+            "network": "clearnet", "up": 2, "down": 1, "unknown": 2, "refusing": 1, "dormant": 1,
             "open_p50_ms": 200,
         })
     );

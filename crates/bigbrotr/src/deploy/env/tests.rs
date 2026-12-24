@@ -82,7 +82,7 @@ fn engine_settings_follow_the_machine() {
         }
         assert_eq!(compose.matches("cpus: ").count(), 2, "{case}");
         let command = format!(
-            "  postgres:\n    command: [postgres, -c, shared_buffers={buffers}MB, -c, work_mem={sort}kB]\n"
+            "  postgres:\n    command: [postgres, -c, shared_buffers={buffers}MB, -c, work_mem={sort}kB, -c, bigbrotr.applied="
         );
         assert!(compose.contains(&command), "{case}: {compose}");
         let share: u64 = (memory * 1_000_000_000 - 2 * (1 << 30)) * 3 / 100;

@@ -281,7 +281,7 @@ fn up_tile(doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
             .find(|item| item.value.as_deref() == Some(word));
         item.map_or(0, |item| item.relays)
     };
-    let (up, down) = (of(Health::Up), of(Health::Down));
+    let (up, down, unknown) = (of(Health::Up), of(Health::Down), of(Health::Unknown));
     if up + down == 0 {
         return None;
     }
@@ -316,17 +316,24 @@ fn up_tile(doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
         lens: Html,
         down: u64,
     }
+    #[derive(Template)]
+    #[template(
+        source = r#"<a href="/relays?health=unknown">{{ fmt::number(unknown) }} not checked yet</a>"#,
+        ext = "html"
+    )]
+    struct Unknown {
+        unknown: u64,
+    }
+    let unknown = (unknown > 0).then(|| Html::of(&Unknown { unknown }));
+    let down = Html::of(&Down {
+        lens: state::lens(Lens::Down, Health::Down.as_str()),
+        down,
+    });
     Some(Tile {
         label: Html::text("Relays up, now"),
         href: "/relays?health=up".to_owned(),
         value: fmt::number(up),
-        lines: vec![
-            total,
-            Html::of(&Down {
-                lens: state::lens(Lens::Down, Health::Down.as_str()),
-                down,
-            }),
-        ],
+        lines: [total, down].into_iter().chain(unknown).collect(),
     })
 }
 

@@ -20,7 +20,13 @@ const SHOWN: usize = 10;
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     let (sentence, next) = answer(doc, style);
-    super::answer(&mut s, Some(&doc.verdict), "bigbrotr status relays", &sentence, next);
+    super::answer(
+        &mut s,
+        Some(&doc.verdict),
+        "bigbrotr status relays",
+        &sentence,
+        next,
+    );
     // The pause of a host holds for the census too; the other two groups are of the sockets of collect.
     if doc.collects {
         group(
@@ -92,7 +98,10 @@ fn answer(doc: &RelaysDoc, style: &Style) -> (String, Next) {
     let all = collected(of);
     let live = u64::from(of.live);
     if all == 0 {
-        return ("Collect has no relay to read yet.".to_owned(), Next::Nothing);
+        return (
+            "Collect has no relay to read yet.".to_owned(),
+            Next::Nothing,
+        );
     }
     if live == all {
         return ("Every relay is read live.".to_owned(), Next::Nothing);

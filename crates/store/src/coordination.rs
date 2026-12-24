@@ -25,9 +25,11 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::census_reads::{Word, get};
+use crate::lookup::Relays;
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
+use crate::pg::rows::health::{self, Words};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::registry;
@@ -160,6 +162,19 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let rows = relay_status::list(&c).await;
             (c, rows)
+        })
+        .await
+    }
+
+    /// The relays that the census measures, by their word at `at` (`health::words`); `None` when no census runs.
+    pub async fn relay_words(
+        &self,
+        relays: &Relays,
+        at: SystemTime,
+    ) -> Result<Option<Words>, Error> {
+        self.run(Again::Always, |c| async move {
+            let words = health::words(&c, relays.urls().as_deref(), at).await;
+            (c, words)
         })
         .await
     }

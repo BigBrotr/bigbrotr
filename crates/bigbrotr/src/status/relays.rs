@@ -4,9 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{
-    CollectRelays, RoleState, StatusDoc, Verdict, every_key_required,
-};
+use bigbrotr_core::doc::{CollectRelays, RoleState, StatusDoc, Verdict, every_key_required};
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::pg::rows::relay_status::{Listed, Outcome, RelayStatus, Socket};
