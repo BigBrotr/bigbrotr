@@ -14,8 +14,8 @@
   {%- if let Some(total) = total %}
   <p class="say">
   {%- match total %}
-  {%- when Total::Is(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event matches{% else %}events match{% endif %}
-  {%- when Total::MoreThan(n) %}More than {{ fmt::number(n) }} events match
+  {%- when Total::Is(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event{% if is_filtered %} matches{% endif %}{% else %}events{% if is_filtered %} match{% endif %}{% endif %}
+  {%- when Total::MoreThan(n) %}More than {{ fmt::number(n) }} events{% if is_filtered %} match{% endif %}
   {%- when Total::AtMost(n) %}At most {{ fmt::number(n) }} {% if *n == 1 %}event matches{% else %}events match{% endif %}
   {%- when Total::Collected(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event{% else %}events{% endif %} collected from relays so far
   {%- endmatch %}
@@ -28,7 +28,7 @@
   <p class="say">Not stored here: {% for text in self.not_found_shown() %}{% if !loop.first %}, {% endif %}<span class="id">{{ text }}</span>{% endfor %}{% if self.not_found_left() > 0 %} and {{ fmt::number(self.not_found_left()) }} more{% endif %}.</p>
   {%- endif %}
   {%- if *rows == 0 %}
-  <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page. The list goes on.{% else %}No stored event{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
+  <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page. The list goes on.{% else if is_first && !is_filtered %}No {% if later.is_some() %}other {% endif %}event is stored here.{% else %}No stored event{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
   {%- else %}
   {{ table }}
   {%- endif %}

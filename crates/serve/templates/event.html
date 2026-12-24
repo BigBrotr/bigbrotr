@@ -119,7 +119,7 @@
   <p class="say">From the version of their kind <span class="d">10002</span> that held at the date of the event, never the current one. Only the versions stored here count.</p>
   <table class="tbl own rows mid"><thead><tr><th>Relay</th><th>Presence</th><th>How it is known</th></tr></thead><tbody>
   {%- for row in writes -%}
-  <tr><td class="lead">{{ row.relay }}</td><td class="r">{{ row.word }}</td><td class="w" data-k="known by"><span class="say">{{ row.proof }}</span></td></tr>
+  <tr><td class="lead">{{ row.relay }}</td><td class="r">{{ row.word }}</td><td class="w" data-k="how it is known:"><span class="say">{{ row.proof }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   {%- if more_writes > 0 %}<p class="cap">{{ fmt::number(more_writes) }} more declared relays are not on this page.</p>{% endif %}

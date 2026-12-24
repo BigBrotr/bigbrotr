@@ -7,7 +7,7 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{
-    CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, StatusDoc, Window,
+    CollectionRole, CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, StatusDoc, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
@@ -82,17 +82,20 @@ pub(super) async fn coverage(
     let (months, relays) = visit.both(months, relays).await;
     let (months, relays) = (months?, relays?);
     let is_counted = |doc: &CoverageDoc| doc.complete_to.is_some();
-    let so_far = if months.iter().chain(&relays).any(is_counted) {
-        None
+    let (so_far, collects) = if months.iter().chain(&relays).any(is_counted) {
+        (None, true)
     } else {
         // the months are counted once a day: before the first time the status says how far history is
-        app.installation.status().await.ok()
+        let status = app.installation.status().await.ok();
+        let roles = q.collection().await?.roles;
+        (status, roles.contains(&CollectionRole::Collect))
     };
     let base = visit.page("Coverage");
     let lists = Lists {
         months,
         relays,
         so_far,
+        collects,
     };
     Ok(Html::of(&CoveragePage::new(
         base, &address, &filter, &lists,
@@ -105,6 +108,8 @@ struct Lists {
     relays: Option<CoverageDoc>,
     /// The status, before the first complete day.
     so_far: Option<StatusDoc>,
+    /// This installation reads relays, so a day will be complete.
+    collects: bool,
 }
 
 /// How far the history is before a day is complete.
@@ -339,6 +344,7 @@ struct CoveragePage {
     title: Html,
     /// Some list has a complete day.
     is_ready: bool,
+    collects: bool,
     so_far: Option<String>,
     range: Option<(Option<Html>, Option<Html>)>,
     /// The page with every time.
@@ -410,6 +416,7 @@ impl CoveragePage {
                 ..base
             },
             is_ready: complete_to.is_some(),
+            collects: lists.collects,
             so_far: lists.so_far.as_ref().and_then(so_far),
             range: (filter.since.is_some() || filter.until.is_some()).then(|| {
                 let day = |second: Option<u64>| second.map(|s| Html::text(&created_day(s)));

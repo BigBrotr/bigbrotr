@@ -178,10 +178,16 @@ pub(super) async fn events(
     Ok(Html::of(&page).into_response())
 }
 
+/// Whether the reader asked for some of the events: how many stand on a page is no filter.
+fn is_filtered(own: &Address) -> bool {
+    let of_page = |name: &str| ["limit", "cursor"].contains(&name);
+    own.0.iter().any(|(name, _)| !of_page(name))
+}
+
 /// The events that collect has written, for the list with no filter: the status holds their number, so that nobody
 /// counts the archive for a page.
 async fn collected(app: &App, own: &Address) -> Option<u64> {
-    if own.0.iter().any(|(name, _)| name != "limit") {
+    if is_filtered(own) {
         return None;
     }
     let status = app.installation.status().await.ok()?;
@@ -643,6 +649,7 @@ struct EventsPage<'a> {
     /// The exact count, for a number that is a bound.
     count_json: Option<String>,
     is_first: bool,
+    is_filtered: bool,
     first: String,
     sizes: Vec<(&'static str, String)>,
     next: Option<String>,
@@ -691,6 +698,7 @@ impl<'a> EventsPage<'a> {
             not_found: list.not_found.iter().flatten().cloned().collect(),
             count_json: base.context.json(count).filter(|_| is_bound),
             is_first: *is_first,
+            is_filtered: is_filtered(own),
             first: own.to(PATH, &["cursor"], &[]),
             sizes: SIZES
                 .map(|n| (n, own.to(PATH, &["cursor"], &[("limit", n)])))

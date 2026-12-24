@@ -68,7 +68,6 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
             alone: true,
             place: Some(Place::Status),
             as_of_ms: Some(doc.as_of_ms),
-            no_events: doc.seen.is_none(),
             script: refresh,
             json: context.json(JSON.to_owned()).into_iter().collect(),
             cli: Some("bigbrotr status".to_owned()),
