@@ -5,6 +5,7 @@ bigbrotr 0.5.0 · up 58 d 2 h · config 5e1d07c2 applied · 2027-07-09 09:40 UTC
 collect   ○ paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    ● running   last check 4 min ago
+serve     ● running   127.0.0.1:7070 private · 1,204 requests
 maintain  ● idle      next: backup in 12 min · verify in 42 min
 stored    about 857 M events · 8.30 billion sightings
           on 1,702 relays · today 401,220 · yesterday 1.1 M

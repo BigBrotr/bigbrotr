@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::manifest::{Manifest, Name, PostgresFile, TableEntry, started_ms};
-use super::target::{Target, failed, safe_segment};
+use super::target::{Target, VERIFY_TRIES, failed, s3_tries, safe_segment};
 use super::{Lock, manifest_of, manifests, named};
 use crate::Engine;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
@@ -70,10 +70,6 @@ pub const PG_SCRATCH: &str = "bigbrotr_verify";
 /// (docs/spec/data.md#drop-limits).
 pub(crate) const NO_DROP_LIMIT: &str =
     "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
-
-/// How often ClickHouse asks an S3 target that does not answer, in place of its 1,000 times: half a minute at a refused
-/// connection, not 83 min (measured on 26.8.73.10). A target that comes back later is read by the next run.
-const S3_ATTEMPTS: u32 = 12;
 
 /// The codes of ClickHouse for a piece whose files are missing, cut or changed (each of the first group measured on
 /// 26.8.73.10 with a file of a piece damaged by hand).
@@ -134,21 +130,25 @@ pub struct VerifyDoc {
     pub format: VerifyFormat,
     /// Every proof of this run passed, and the target holds every config file of the backup.
     pub ok: bool,
-    /// Whether a person may stop the run, and what a stop leaves; what the run of one day does (v0.3).
+    /// Whether a person may stop the run, and what a stop leaves; what the run of one day does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
     /// The backup id.
     pub backup: String,
+    /// The proof of each partition of this run.
     pub partitions: Vec<PartitionProof>,
     /// The partitions whose turn it was and that had no room on the disk.
     pub no_room: Vec<NoRoom>,
+    /// The proof of each PostgreSQL file of this run.
     pub postgres: Vec<PostgresProof>,
     /// The config files that the manifest names and the target lacks, paths under the backup's folder: the record
     /// restores without them, the settings do not.
     pub config_missing: Vec<String>,
     /// The verify cycle after this run: its number, the partitions of the backup proven in it, and all of them.
     pub cycle: u32,
+    /// The partitions of the backup that this cycle proved.
     pub cycle_done: u64,
+    /// The partitions of the backup.
     pub cycle_total: u64,
 }
 
@@ -162,17 +162,21 @@ pub enum VerifyFormat {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PartitionProof {
     pub table: String,
+    /// The name of the partition.
     pub partition: String,
     /// The piece that the manifest names; `chain` pieces under it.
     pub piece: String,
+    /// The number of pieces that the piece stands on.
     pub chain: u64,
     /// `rows` of the manifest, and `count()` of the restored partition; `null` when the restore failed.
     pub rows: u64,
+    /// The rows of the restored partition; null when the restore failed.
     pub restored: Option<u64>,
     /// The bytes of the restored partition on the disk, as `system.parts` gives them.
     pub bytes: u64,
     /// The rows of `events` whose id and signature were computed again.
     pub sampled: u64,
+    /// The partition was restored and every check passed.
     pub ok: bool,
     /// The failed step: `restore`, `count`, `checksum`, `id`, `signature`; with what the engine said.
     pub detail: Option<String>,
@@ -182,7 +186,9 @@ pub struct PartitionProof {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoRoom {
     pub table: String,
+    /// The name of the partition.
     pub partition: String,
+    /// The bytes that its restore writes, those of the partition when its backup ran.
     pub bytes: u64,
 }
 
@@ -190,9 +196,11 @@ pub struct NoRoom {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PostgresProof {
     pub table: String,
+    /// The rows that the manifest names.
     pub rows: u64,
     /// The rows that the load gave; `null` when the file did not load.
     pub loaded: Option<u64>,
+    /// The file was loaded and every check passed.
     pub ok: bool,
     /// The failed step: `blake3`, `load`, `count`.
     pub detail: Option<String>,
@@ -757,7 +765,7 @@ impl Scratch {
         let source = format!("`{}`.`{}`", m.database, e.table);
         let into = format!("`{}`.`{}`", self.database, e.table);
         let from = target.clickhouse(&e.piece);
-        let tries = format!("backup_restore_s3_retry_attempts = {S3_ATTEMPTS}");
+        let tries = s3_tries(VERIFY_TRIES);
         let ch = store.clickhouse();
         let restore = async {
             self.ids

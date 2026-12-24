@@ -597,7 +597,8 @@ pub(crate) fn fresh(row: &row::Governor, now: SystemTime) -> bool {
     age <= ROW_FRESH
 }
 
-/// What the configuration sets for the governor (docs/spec/config.md#resources).
+// docs/spec/config.md#resources.
+/// What the configuration sets for the governor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The history cap, bytes.
@@ -638,7 +639,8 @@ pub struct Governor {
     /// The last signals and sizes read; a tick that cannot read the engines writes these. `None` before the first
     /// read: no row is written then, as the row would give an unread disk and `wanted` as facts.
     last: Option<(Signals, Sizes)>,
-    /// The `collect` part of the row: the summary that collect builds at its own tick (docs/spec/flow.md#status).
+    // docs/spec/flow.md#status.
+    /// The `collect` part of the row: the summary that collect builds at its own tick.
     collect: watch::Receiver<serde_json::Value>,
     /// The engine counters at the last read; `None` before the first.
     counters: Option<Counters>,
@@ -1032,8 +1034,9 @@ struct MostParts {
     partition: String,
 }
 
+// docs/spec/flow.md#disk, "Freeing space under the guards".
 /// The whole `created_at` months of `events` and `sightings` before the current one, which `prune --before` drops at
-/// once under every guard (docs/spec/flow.md#disk, "Freeing space under the guards").
+/// once under every guard.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct Months {
     count: usize,

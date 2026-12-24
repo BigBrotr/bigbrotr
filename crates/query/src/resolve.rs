@@ -1,9 +1,11 @@
 //! The one box for any input (docs/spec/web.md#home): what a text names, and whether this installation has it. The
 //! surface turns the target into its page or its answer.
 
-use bigbrotr_core::doc::{ProblemField, Sought};
+use bigbrotr_core::doc::{
+    ProblemField, ResolveDoc, ResolveFormat, Resolved, ResolvedType, SelfLink, Sought,
+};
 use bigbrotr_core::nip19::{self, Coordinate, Input};
-use bigbrotr_core::url::{RelayUrl, UrlError, canonical};
+use bigbrotr_core::url::{RelayUrl, UrlError, canonical, escape, relay_path};
 use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -55,6 +57,65 @@ impl Query {
         };
         resolve(input, &record).await
     }
+
+    /// `bigbrotr.resolve/1` (docs/spec/api.md#res-index): what `input` names of what is stored here, with the path of
+    /// each document. An input that names nothing stored is `404 not-found`; one of another form (a kind, a tag, a
+    /// text) `400 invalid-filter`.
+    pub async fn identify(&self, input: &str, budget: Budget) -> Result<ResolveDoc, ReadError> {
+        let record = Record {
+            q: self,
+            rest: Rest::of(budget),
+        };
+        let named = |reason: String| invalid(vec![ProblemField::new("q", reason)]);
+        let none = |what| ReadError::NotFound { what };
+        let (first, also) = match resolve(input, &record).await? {
+            Target::Event(id) if record.event(&id).await? => (an_event(&id), None),
+            Target::Event(_) | Target::NoEventNorAuthor => return Err(none(Sought::Event)),
+            Target::Author(key) if record.author(&key).await? => (an_author(&key), None),
+            Target::Author(_) => return Err(none(Sought::Author)),
+            Target::EventOrAuthor(id, key) => (an_event(&id), Some(an_author(&key))),
+            Target::Address(coordinate) => (record.coordinate(coordinate).await?, None),
+            Target::Relay(url) => {
+                let path = format!("/v1/relays/{}", relay_path(url.as_str()));
+                let id = url.as_str().to_owned();
+                (stored(ResolvedType::Relay, id, path), None)
+            }
+            Target::UnknownRelay(url) => return Err(ReadError::NoRelay { url }),
+            Target::NoRelay(e) => return Err(named(format!("not a relay URL: {e}"))),
+            Target::Kind(_) | Target::Hashtag(_) | Target::Nip05 | Target::Text => {
+                let forms = "not an event, a coordinate, an author or a relay";
+                return Err(named(forms.to_owned()));
+            }
+        };
+        Ok(ResolveDoc {
+            format: ResolveFormat::V1,
+            input: input.trim().to_owned(),
+            kind: first.kind,
+            id: first.id,
+            links: first.links,
+            also: also.into_iter().collect(),
+        })
+    }
+}
+
+fn stored(kind: ResolvedType, id: String, path: String) -> Resolved {
+    Resolved {
+        kind,
+        id,
+        links: SelfLink { self_: path },
+    }
+}
+
+fn an_event(id: &EventId) -> Resolved {
+    let id = hex::encode(id.0);
+    let path = format!("/v1/events/{id}");
+    stored(ResolvedType::Event, id, path)
+}
+
+fn an_author(key: &PubKey) -> Resolved {
+    let id = hex::encode(key.0);
+    let path = format!("/v1/authors/{id}");
+    stored(ResolvedType::Author, id, path)
 }
 
 pub(crate) async fn resolve(input: &str, known: &impl Known) -> Result<Target, ReadError> {
@@ -162,6 +223,14 @@ struct Record<'a> {
 }
 
 impl Record<'_> {
+    /// The coordinate, when an event of it is stored.
+    async fn coordinate(&self, coordinate: Coordinate) -> Result<Resolved, ReadError> {
+        self.q.current(&coordinate, self.rest).await?;
+        let id = nip19::encode(&Input::Address(coordinate));
+        let path = format!("/v1/events/{}", escape(&id));
+        Ok(stored(ResolvedType::Coordinate, id, path))
+    }
+
     fn refused(&self, e: LookupError, what: Sought) -> ReadError {
         refused(e, what, Some(self.rest.budget), vec![USE_SQL.to_owned()])
     }

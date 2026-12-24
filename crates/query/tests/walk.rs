@@ -10,8 +10,8 @@ use bigbrotr_core::doc::{GroupBy, Stored};
 use bigbrotr_query::{Filter, Path, Query, plan};
 use common::fixture::{self, A2, A3, A4, TWIN1, TWIN2, fixture, insert_events};
 use common::{
-    A1, ALL, ANSWER, Reads, T0, anonymous, arrive, bodies, budget, by, counted, database, direct,
-    filter, ids_of, merge, next_of, query, rebuild, rows, run, with_limit,
+    A1, ALL, ANSWER, INS, Reads, T0, anonymous, arrive, bodies, budget, by, counted, database,
+    direct, filter, ids_of, merge, next_of, query, rebuild, rows, run, with_limit,
 };
 
 /// A row of numbers that looks random and is the same at each run (the multiplier of L'Ecuyer, 1999).
@@ -218,6 +218,131 @@ async fn short_page_goes_on() {
     let count = q.count(&since, None, small).await.unwrap().count;
     let above = direct(&db, &format!("{both} AND created_at >= {}", fits.since)).await;
     assert_eq!(count, Some(u64::try_from(above.len()).unwrap()));
+}
+
+// Property: a page has at most 1 MiB of events, as JSON, or one event alone, however large. The pages of a walk
+// together have each event of the filter once, in order: by every path, for a list of ids and of coordinates, and by
+// arrival; an asked id that a page has no room for is not `not_found`. Without a condition on another table a page ends
+// only where the next event has no room. Source of truth: docs/spec/api.md#pagination, a direct query over `events`, and
+// the bytes of the items as this test writes them.
+#[tokio::test]
+async fn page_ends_at_its_bytes() {
+    const MOST: usize = 1 << 20;
+    let db = database().await;
+    // 30 to 90 KB of text; or a text that is six times longer in JSON; or a long tag; and one event above the limit
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT if(number % 4 = 0, 30023, 1), unhex('{A1}'), {T0} + intDiv(number * 7 % 60, 2), \
+             SHA256(toString(number)), unhex(repeat('00', 64)), \
+             [['d', toString(number)], ['t', 'x'], arrayResize(['long'], if(number % 7 = 3, 40000, 1), '\"')], \
+             multiIf(number = 20, repeat('xx', 750000), number % 6 = 1, repeat('\\x01', 30000), \
+             repeat('x', 1000 * (30 + number))) AS text, length(text), 'full', {INS} FROM numbers(60)"
+        ),
+    )
+    .await;
+    run(
+        &db,
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
+         (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')",
+    )
+    .await;
+    // each event on one of the two, when it was made: no version is from the future (data.md#current-state)
+    run(
+        &db,
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, 1 + cityHash64(id) % 2, 'live', 0, \
+         fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind FROM events",
+    )
+    .await;
+    rebuild(&db, &ALL).await;
+    let epoch = "1796100000000 + 2000 * (cityHash64(id) % 5)";
+    arrive(&db, epoch, "1").await;
+    let q = query(&db).await;
+
+    let all = direct(&db, "1").await;
+    let unknown = "0".repeat(64);
+    let names: Vec<String> = (0..60)
+        .step_by(4)
+        .map(|n| format!("\"30023:{A1}:{n}\""))
+        .collect();
+    let ids = format!(r#""ids": ["{unknown}", "{}"]"#, all.join("\", \""));
+    let seen = "id IN (SELECT id FROM sightings WHERE relay = 1)";
+    let by_arrival: Vec<String> = db
+        .clickhouse()
+        .query(&format!(
+            "SELECT lower(hex(id)) FROM events ORDER BY {epoch}, id"
+        ))
+        .fetch_all()
+        .await
+        .unwrap();
+    let requests = [
+        (r#""kinds": [1, 30023]"#.to_owned(), "1"),
+        (r##""#t": ["x"]"##.to_owned(), "1"),
+        (format!(r#""authors": ["{A1}"], "kinds": [1]"#), "kind = 1"),
+        (
+            r##""#t": ["x"], "relay": "wss://r1.example.com""##.to_owned(),
+            seen,
+        ),
+        (ids, "1"),
+        (
+            format!(r#""coordinates": [{}]"#, names.join(", ")),
+            "kind = 30023",
+        ),
+        (r#""sort": "arrived_ms""#.to_owned(), ""),
+    ];
+    for (json, cond) in requests {
+        let f = filter(&format!(r#"{{{json}, "limit": 500}}"#));
+        let is_sorted = cond.is_empty();
+        let expected = if is_sorted {
+            by_arrival.clone()
+        } else {
+            direct(&db, cond).await
+        };
+        let paths = if !f.ids.is_empty() || !f.coordinates.is_empty() || is_sorted {
+            vec![None]
+        } else {
+            plan::paths(&f).into_iter().map(Some).collect()
+        };
+        for path in paths {
+            let (mut found, mut after, mut before) = (Vec::new(), None, None);
+            loop {
+                let page = q.events_by(&f, after.as_ref(), path.clone(), ANSWER).await;
+                let page = page.unwrap();
+                let items = page.items.as_ref().unwrap();
+                let bytes = serde_json::to_vec(items).unwrap().len();
+                assert!(
+                    bytes <= MOST || items.len() == 1,
+                    "{path:?}: {bytes} bytes in {} events",
+                    items.len()
+                );
+                if let (Some(before), Some(next)) = (before, items.first())
+                    && !is_sorted
+                    && f.relay.is_none()
+                {
+                    let next = serde_json::to_vec(next).unwrap().len();
+                    // the limit counts 512 bytes beside the content and the tags of an item
+                    assert!(
+                        before + next + 512 * 60 > MOST,
+                        "{path:?}: {before} + {next}"
+                    );
+                }
+                if !f.ids.is_empty() {
+                    assert_eq!(page.not_found, Some(vec![unknown.clone()]));
+                }
+                before = Some(bytes);
+                found.extend(ids_of(&page));
+                after = next_of(&page);
+                if after.is_none() || (is_sorted && items.is_empty()) {
+                    break;
+                }
+                assert!(found.len() <= expected.len(), "{path:?}: no end");
+            }
+            assert_eq!(found, expected, "{path:?}, {json}");
+        }
+    }
 }
 
 // Property: a caller without a token, whose user takes no setting, gets the events, the versions and the counts of the

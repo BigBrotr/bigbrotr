@@ -44,25 +44,26 @@ pub(crate) const V08: [&str; 6] = [
 ];
 
 /// The tables of docs/spec/statistics.md#v010, without `relay_reach`, which is a table of v0.5.
-pub(crate) const V010: [&str; 6] = [
+pub(crate) const V010: [&str; 7] = [
     "author_counts",
     "rank",
+    "rank_edges",
     "rank_runs",
     "zap_invoice",
     "zap_month",
     "zap_signer_month",
 ];
 
-/// The two of them that no rebuild gives again: tables of the record, each column with its codec
+/// The three of them that no rebuild gives again: tables of the record, each column with its codec
 /// (docs/spec/data.md#tables).
-const RANKING: [&str; 2] = ["rank", "rank_runs"];
+const RANKING: [&str; 3] = ["rank", "rank_edges", "rank_runs"];
 
 /// The table of docs/spec/statistics.md#relay-reach, which names one codec per column.
 pub(crate) const REACH: &str = "relay_reach";
 
-/// The working tables of the day pass (docs/spec/statistics.md#day-job, #day-tags) and of the month step of
-/// `selective_absence`, which each run makes new.
-pub(crate) const WORKING: [&str; 11] = [
+/// The working tables of the day pass (docs/spec/statistics.md#day-job, #day-tags), of the month step of
+/// `selective_absence` and of the ranking (#rank-steps), which each run makes new.
+pub(crate) const WORKING: [&str; 16] = [
     "absence_pairs",
     "day_bodies",
     "day_events",
@@ -74,6 +75,11 @@ pub(crate) const WORKING: [&str; 11] = [
     "list_versions",
     "month_bodies",
     "month_events",
+    "rank_follows",
+    "rank_nodes",
+    "rank_scores",
+    "rank_seeds",
+    "rank_targets",
 ];
 
 /// The statistics tables of the questions q-108 to q-145 at v0.4, v0.5 and v0.8. Source of truth: the release lines of

@@ -1,0 +1,10 @@
+{%- if let Some((word, means)) = reason -%}{{ crate::web::state::unknown(word) }}: {{ means }}
+{%- else if let Some(proof) = item.proof -%}
+{%- match proof -%}
+{%- when Proof::Session(s) -%}session <span class="d">{{ s.id }}</span> <code>{{ s.method.as_str() }}</code> <code>{{ s.access.as_str() }}</code>, window {{ self.second(s.t_from) }} to {{ self.second(s.t_to) }}, ended <code>{{ s.status.as_str() }}</code>
+{%- when Proof::Transition(t) -%}<code>gone</code> at the audit session <span class="d">{{ t.session }}</span>{% if let Some(first) = item.first_seen_ms %}; served first {{ self.milli(first) }}{% endif %}; cause {{ self.cause(t.cause) }}
+{%- when Proof::Retention(r) -%}older than the oldest event that the relay holds, of {{ self.second(r.t_min) }}: audit session <span class="d">{{ r.session }}</span>, cause <code>retention</code>
+{%- endmatch -%}
+{%- else -%}
+{%- for s in item.sightings -%}{% if !loop.first %}&nbsp;· {% endif %}<code>{{ s.method.as_str() }}</code> {{ self.milli(s.first_seen_ms) }}{%- endfor -%}
+{%- endif -%}

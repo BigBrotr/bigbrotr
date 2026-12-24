@@ -22,6 +22,7 @@ pub struct ZapsDocFields {
     /// The share of the receipts of the whole period that the 10 largest signers signed, whatever the target; null
     /// when the period has no receipt.
     pub top10_signer_share: Option<f64>,
+    /// Always false: no receipt proves a payment.
     pub verified: Unverified,
     /// Null with its word in `missing` when kind 9735 is stored at `skip` (`not_collected`) or `meta`
     /// (`not_measured`).
@@ -103,7 +104,7 @@ impl JsonSchema for Unverified {
     }
 }
 
-/// What `target` is.
+/// What `target` is. A closed list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -128,7 +129,10 @@ pub struct Zaps {
     pub target_type: ZapTarget,
     /// Hex, lower case.
     pub target: String,
+    /// The receipts whose amount is counted.
     pub receipts: u64,
+    /// The sum of the amounts that the receipts state, in millisatoshi.
+    #[schemars(title = "Stated amount")]
     pub msat: u64,
     /// The nearest-rank median of the same amounts; null when no receipt counts.
     pub p50_msat: Option<u64>,
@@ -156,6 +160,9 @@ impl PageItem for Zaps {
 /// A class of receipts counted apart, with no median.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ZapClass {
+    /// The receipts of the class.
     pub count: u64,
+    /// The sum of the amounts that the receipts state, in millisatoshi.
+    #[schemars(title = "Stated amount")]
     pub msat: u64,
 }

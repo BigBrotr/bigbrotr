@@ -44,14 +44,17 @@ pub(crate) struct Revisit {
     pub(crate) url: String,
     /// Its number in the registry.
     pub(crate) relay_id: i32,
-    /// `live_budget` or `address_cap` (docs/spec/collect.md#relays, rule 3); null in a row that does not say it.
+    // docs/spec/collect.md#relays, rule 3.
+    /// `live_budget` or `address_cap`; null in a row that does not say it.
     pub(crate) reason: Option<String>,
 }
 
-/// One paused host (docs/spec/collect.md#backoff).
+// docs/spec/collect.md#backoff.
+/// One paused host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct PausedHost {
+    /// The name of the host.
     pub(crate) host: String,
     /// `refusing`: the run of refused rounds is 7 days or more, "refuses this installation"; else `paused`.
     pub(crate) state: PauseState,
@@ -66,6 +69,7 @@ pub(crate) struct PausedHost {
     pub(crate) relays: Vec<String>,
 }
 
+/// How a host refuses: for some time, or for 7 days and more. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum PauseState {
@@ -81,8 +85,10 @@ pub(crate) struct Backoff {
     pub(crate) relay_id: i32,
     /// The failed attempts in a row.
     pub(crate) attempts: i32,
+    /// The next attempt to connect, in Unix milliseconds; null when none waits.
     pub(crate) next_attempt_ms: Option<i64>,
-    /// The last error, a word of docs/spec/census.md#check-result; null when the row holds none.
+    // docs/spec/census.md#check-result.
+    /// The word of the last error; null when none is known.
     pub(crate) reason: Option<String>,
 }
 

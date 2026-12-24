@@ -125,6 +125,8 @@ pub struct Net<R> {
     pub(crate) coordination: Coordination,
     probe: Option<Signer>,
     pub(crate) monitor: Option<Monitor>,
+    /// The relays of the assertions that maintain signs; `None`: that publication is off.
+    pub(crate) ranks: Option<Vec<RelayUrl>>,
     /// Between two opens on a host: `HOST_GAP` in the role, `CLI_GAP` in the CLI.
     gap: Duration,
     pub(crate) parts: Parts,
@@ -215,6 +217,7 @@ impl<R> Net<R> {
             coordination,
             probe: None,
             monitor: None,
+            ranks: None,
             gap: CLI_GAP,
             parts: Parts::new(pace::HOST_PER_HOUR),
             beside_live: false,
@@ -246,6 +249,12 @@ impl<R> Net<R> {
     /// The dialer of a run that publishes with `monitor`; `None`: it signs nothing and sends no own event.
     pub fn with_publication(mut self, monitor: Option<Monitor>) -> Net<R> {
         self.monitor = monitor;
+        self
+    }
+
+    /// The dialer of a run that sends the NIP-85 assertions of maintain to `relays`; `None`: it sends none.
+    pub fn with_ranks(mut self, relays: Option<Vec<RelayUrl>>) -> Net<R> {
+        self.ranks = relays;
         self
     }
 
@@ -380,7 +389,8 @@ pub struct Seen {
     pub dormant: Vec<(RelayId, i64)>,
     /// Each `active` `unknown` relay checked: its first round has come.
     pub first: Vec<RelayId>,
-    /// Each relay whose failure a failed probe took back (docs/spec/census.md#canary, "Checks taken back").
+    // docs/spec/census.md#canary, "Checks taken back".
+    /// Each relay whose failure a failed probe took back.
     pub again: HashSet<RelayId>,
     /// The start of the round, and each relay with a `live` row in it.
     pub live: (i64, HashSet<RelayId>),

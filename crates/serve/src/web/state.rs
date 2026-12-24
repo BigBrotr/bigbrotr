@@ -2,59 +2,98 @@
 //! `missing` field of the document, never from the page.
 
 use askama::Template;
-use bigbrotr_core::doc::{Missing, MissingWord};
+use bigbrotr_core::doc::{Missing, MissingWord, VerdictState};
+use bigbrotr_query::missing::{Reason, label};
 
 use super::html::Html;
 
-/// The label of a missing word, the same on every page.
-pub fn label(word: MissingWord) -> &'static str {
-    match word {
-        MissingWord::NotRecorded => "not recorded",
-        MissingWord::NotCollected => "not collected",
-        MissingWord::NotAudited => "not audited",
-        MissingWord::NotMeasured => "not measured by this installation",
-        MissingWord::NotKeptPerInsertDay => "not kept per insert day",
-        MissingWord::OverBudget => "over budget",
-    }
-}
-
-/// Why a document has the word, as one sentence for the head of a block, and the way to a number where there is one.
-fn because(word: MissingWord) -> &'static str {
-    match word {
-        MissingWord::NotRecorded => {
-            "Provenance was off for this period, so which relays had an event is not known. Turned on, it records from \
-             then on."
-        }
-        MissingWord::NotCollected => {
-            "This installation did not ask: a role, a kind, a relay or a period outside its scope."
-        }
-        MissingWord::NotAudited => {
-            "No audit that ended ok covers it: whether the relay still has the events is not known."
-        }
-        MissingWord::NotMeasured => {
-            "The census or the job that measures it is off, or an input kind is stored at the level meta."
-        }
-        MissingWord::NotKeptPerInsertDay => {
-            "Only its last state is kept: the same page without as_of has it."
-        }
-        MissingWord::OverBudget => "The count does not fit the budget of one request.",
-    }
-}
-
 #[derive(Template)]
 #[template(
-    source = r##"<span class="state unknown w"><span class="nowrap"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>{{ first }}</span>{{ rest }}</span>"##,
+    source = r##"<span class="state {{ class }} w"><span class="nowrap"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-{{ form }}"/></svg>{{ first }}</span>{{ rest }}</span>"##,
     ext = "html"
 )]
-struct Unknown<'a> {
+struct Words<'a> {
+    class: &'static str,
+    form: &'static str,
     first: &'a str,
     rest: &'a str,
 }
 
-/// Words in the place of a number: the dotted lens, which holds to the first word, and the words.
-pub fn unknown(words: &str) -> Html {
+/// How a word of a closed list stands: the form and the colour of the lens beside it. The word says the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lens {
+    /// Seen, up, running.
+    Ok,
+    /// Works in part, a warning.
+    Part,
+    /// Seen in part, and nothing is wrong: `announced`.
+    Open,
+    /// Looked, and saw nothing: `absent`.
+    None,
+    /// `down`, `fail`.
+    Down,
+    /// Not running, by choice.
+    Off,
+    /// Did not look.
+    Unknown,
+}
+
+impl Lens {
+    /// The class of the design system and the form of the lens.
+    fn form(self) -> (&'static str, &'static str) {
+        match self {
+            Lens::Ok => ("ok", "full"),
+            Lens::Part => ("part", "half"),
+            Lens::Open => ("open", "half"),
+            Lens::None => ("none", "ring"),
+            Lens::Down => ("down", "ring"),
+            Lens::Off => ("off", "ring"),
+            Lens::Unknown => ("unknown", "dots"),
+        }
+    }
+}
+
+/// A word of a closed list, as stored, beside its lens.
+pub fn lens(lens: Lens, word: &str) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r##"<span class="state {{ class }}"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-{{ form }}"/></svg>{{ word }}</span>"##,
+        ext = "html"
+    )]
+    struct Word<'a> {
+        class: &'static str,
+        form: &'static str,
+        word: &'a str,
+    }
+    let (class, form) = lens.form();
+    Html::of(&Word { class, form, word })
+}
+
+/// The verdict of the installation (docs/spec/flow.md#alerts).
+pub fn verdict(state: VerdictState) -> Html {
+    match state {
+        VerdictState::Ok => lens(Lens::Ok, "ok"),
+        VerdictState::Warn => lens(Lens::Part, "warn"),
+        VerdictState::Fail => lens(Lens::Down, "fail"),
+        VerdictState::Unknown => lens(Lens::Unknown, "unknown"),
+    }
+}
+
+/// Words beside their lens, which holds to the first of them: `served by`.
+pub fn words(lens: Lens, words: &str) -> Html {
+    let (class, form) = lens.form();
     let (first, rest) = words.split_at(words.find(' ').unwrap_or(words.len()));
-    Html::of(&Unknown { first, rest })
+    Html::of(&Words {
+        class,
+        form,
+        first,
+        rest,
+    })
+}
+
+/// Words in the place of a number.
+pub fn unknown(text: &str) -> Html {
+    words(Lens::Unknown, text)
 }
 
 /// A field of a document in its place on a page: its value, else the label of the word that `missing` gives for `path`,
@@ -76,21 +115,21 @@ fn word(path: &str, missing: &Missing) -> Option<MissingWord> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="notice"><div><p><b>{{ what }}: {{ label }}.</b></p><p>{{ because }}</p></div></div>"#,
+    source = r#"<div class="notice"><div><p><b>{{ what }}: {{ label }}</b></p><p>{{ why.text }}</p>{% if let Some(fix) = why.fix %}<p><code>{{ fix }}</code></p>{% endif %}</div></div>"#,
     ext = "html"
 )]
 struct Why<'a> {
     what: &'a str,
     label: &'static str,
-    because: &'static str,
+    why: &'a Reason,
 }
 
-/// In place of a whole block whose data are missing: what is missing, why, and what to do.
-pub fn block(what: &str, word: MissingWord) -> Html {
+/// In place of a whole block whose data are missing: what is missing, why here (`missing::reason`), and what to do.
+pub fn block(what: &str, word: MissingWord, why: &Reason) -> Html {
     Html::of(&Why {
         what,
         label: label(word),
-        because: because(word),
+        why,
     })
 }
 

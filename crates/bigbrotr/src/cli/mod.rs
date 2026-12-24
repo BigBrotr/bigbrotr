@@ -138,6 +138,8 @@ pub(crate) enum Command {
     },
     /// Now: what each role does, and whether something is wrong
     Status(StatusArgs),
+    /// What this installation is and has: version, access, record
+    Meta,
     /// Exit 0 when a role is ready: the Compose healthcheck
     Health {
         /// The role to check
@@ -308,8 +310,7 @@ pub(crate) enum SchemaCmd {
     Config,
     /// Print every alert rule: severity, condition, what it says, its fix and its page; as Markdown
     Alerts,
-    /// Print the OpenAPI document that /openapi.json serves
-    #[command(hide = true)]
+    /// Print the OpenAPI 3.1 document of the HTTP API: what serve gives at /openapi.json
     Openapi,
 }
 

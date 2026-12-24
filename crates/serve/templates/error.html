@@ -7,7 +7,7 @@
 {% if doc.errors.len() > 1 %}
 <dl class="facts">{% for error in doc.errors %}<dt>{% if error.field.is_empty() %}the filter{% else %}<code>{{ fmt::visible(error.field) }}</code>{% endif %}</dt><dd class="w">{{ fmt::visible(error.reason) }}</dd>{% endfor %}</dl>
 {% endif %}
-{% if kind == "token-required" %}
+{% if kind == "token-required" && page.login() %}
 {% call b::block("login", "Log in") %}<ul class="marks">
 {% call b::line() %}<a href="/login">Operator login</a>: paste the token.{% endcall %}
 {% call b::line() %}On the host, <code>bigbrotr open</code> prints a link that logs this browser in.{% endcall %}
@@ -15,16 +15,16 @@
 {% else if kind == "store-unavailable" || kind == "store-refused" %}
 {% call b::block("next", "Ways forward") %}<ul class="marks">
 {% call b::line() %}The numbers of this page are <b>unknown now</b>, not zero. Load it again in a minute: nothing else is needed when the store comes back.{% endcall %}
-{% if !page.places().is_empty() %}{% call b::line() %}<a href="/about">About</a> still answers, and for an operator <a href="/status">Status</a> and <a href="/config">Config</a>.{% endcall %}{% endif %}
+{% if page.context.leads("/about") %}{% call b::line() %}<a href="/about">About</a> still answers, and for an operator <a href="/status">Status</a> and <a href="/config">Config</a>.{% endcall %}{% endif %}
 {% call b::line() %}If you run this installation, <code>bigbrotr doctor</code> says why.{% endcall %}
 </ul>{% endcall %}
 {% else if kind == "not-found" && !page.places().is_empty() %}
 {% call b::block("places", "Pages that exist") %}<ul class="marks">
-{% call b::line() %}<a href="/relays">Relays</a>: every relay, with filters; a relay page is <code>/relays/wss/</code> and its host.{% endcall %}
-{% call b::line() %}<a href="/events">Events</a>: events by filter; one event is <code>/events/</code> and any id form.{% endcall %}
-{% call b::line() %}<a href="/stats">Statistics</a>: one page per question, by theme.{% endcall %}
-{% call b::line() %}<a href="/about">About</a>: who runs this installation, and how a number is counted.{% endcall %}
-{% call b::line() %}The box at the top opens an event, an author, a relay or a kind by its identifier.{% endcall %}
+{% if page.context.leads("/relays") %}{% call b::line() %}<a href="/relays">Relays</a>: every relay, with filters; a relay page is <code>/relays/wss/</code> and its host.{% endcall %}{% endif %}
+{% if page.context.leads("/events") %}{% call b::line() %}<a href="/events">Events</a>: events by filter; one event is <code>/events/</code> and any id form.{% endcall %}{% endif %}
+{% if page.context.leads("/stats") %}{% call b::line() %}<a href="/stats">Statistics</a>: one page per question, by theme.{% endcall %}{% endif %}
+{% if page.context.leads("/about") %}{% call b::line() %}<a href="/about">About</a>: who runs this installation, and how a number is counted.{% endcall %}{% endif %}
+{% if page.context.leads("/go") %}{% call b::line() %}The box at the top opens an event, an author, a relay or a kind by its identifier.{% endcall %}{% endif %}
 </ul>{% endcall %}
 {% else if !doc.fix.is_empty() %}
 {% call b::block("next", "Ways forward") %}<ul class="marks">

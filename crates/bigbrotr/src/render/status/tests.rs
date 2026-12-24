@@ -19,10 +19,12 @@ use super::*;
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
 use crate::status::backup::{BackupDoc, FailedProof, Running};
-use crate::status::parts::{CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, StageLimits};
+use crate::status::parts::{
+    CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, Parts as _, StageLimits,
+};
 use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, derived, governor, monitor_only, part, rows};
-use crate::status::{CollectNow, PRUNE, RelayNow, build};
+use crate::status::{CollectNow, PRUNE, RelayNow, build, roles as judge};
 
 /// The document of the first example of docs/spec/cli.md#status.
 fn first_screen() -> StatusDoc {
@@ -40,7 +42,8 @@ fn first_start() -> StatusDoc {
     doc["setup"] = json!([
         { "id": "backup", "state": "none", "fix": fix },
         { "id": "notify", "state": "off", "fix": fix },
-        { "id": "heartbeat", "state": "off", "fix": fix }
+        { "id": "heartbeat", "state": "off", "fix": fix },
+        { "id": "ranking", "state": "off", "fix": fix }
     ]);
     let roles = &mut doc["roles"];
     for role in ["collect", "census", "maintain"] {
@@ -93,6 +96,8 @@ fn stale() -> StatusDoc {
     (c.state, c.heartbeat_age_s, c.config_applied) = (RoleState::Stale, hour, None);
     let c = roles.census.as_mut().unwrap();
     (c.state, c.heartbeat_age_s, c.config_applied) = (RoleState::Stale, hour + 60, None);
+    let v = roles.serve.as_mut().unwrap();
+    (v.state, v.heartbeat_age_s, v.config_applied) = (RoleState::Stale, hour + 180, None);
     let m = roles.maintain.as_mut().unwrap();
     (m.state, m.heartbeat_age_s, m.config_applied) = (RoleState::Stale, hour + 120, None);
     doc.config_applied = None;
@@ -104,6 +109,7 @@ fn stale() -> StatusDoc {
         old("collect", hour),
         old("census", hour + 60),
         old("maintain", hour + 120),
+        old("serve", hour + 180),
     ];
     doc.verdict.value = Some(old.join(", "));
     doc.verdict.fix = start("collect").to_vec();
@@ -111,9 +117,12 @@ fn stale() -> StatusDoc {
     doc
 }
 
-/// Every role works and one warning fires, which the verdict names.
+/// Every role works and one warning fires, which the verdict names; the last run of the ranking did not converge.
 fn warned() -> StatusDoc {
     let mut doc = first_screen();
+    let last = json!({ "run": 413, "as_of": "2027-05-17", "passes": 256, "converged": false });
+    let rank = json!({ "state": "ready", "in_force": 412, "last": last, "over": null });
+    doc.roles.maintain.as_mut().unwrap().rank = serde_json::from_value(rank).unwrap();
     let fix = vec![
         "bigbrotr status collect -v".to_owned(),
         "bigbrotr status history".to_owned(),
@@ -143,7 +152,7 @@ fn late_collect() -> StatusDoc {
     doc.verdict.state = VerdictState::Warn;
     doc.verdict.reason = Some(alerts::ROLE_LATE.to_owned());
     let value = "collect late 47 s: a write takes long";
-    doc.verdict.fix = alerts::role_fix(alerts::ROLE_LATE, value);
+    doc.verdict.fix = judge::role_fix(alerts::said(), alerts::ROLE_LATE, value);
     doc.verdict.value = Some(value.to_owned());
     doc.lag.live_p95_s = Some(16.8);
     let c = doc.roles.collect.as_mut().unwrap();
@@ -196,6 +205,30 @@ fn no_answer_yet() -> StatusDoc {
     doc
 }
 
+/// The documents of the first screen: calm, in the first hours, paused, and with the largest values.
+pub(super) fn documents() -> Vec<(&'static str, StatusDoc)> {
+    let mut empty = first_start();
+    empty.seen = None;
+    let mut stale = first_screen();
+    if let Some(collect) = &mut stale.roles.collect {
+        collect.state = RoleState::Stale;
+        collect.heartbeat_age_s = 248;
+    }
+    // an age over the age of the calendar has no day
+    let mut largest = largest_first_screen();
+    if let Some(collect) = &mut largest.roles.collect {
+        collect.heartbeat_age_s = 999_999_999;
+    }
+    vec![
+        ("first screen", first_screen()),
+        ("first hours", first_start()),
+        ("no event yet", empty),
+        ("paused", paused()),
+        ("stale collect", stale),
+        ("largest", largest),
+    ]
+}
+
 /// A working `status collect`.
 pub(in crate::render) fn stages() -> CollectDoc {
     let mut p = part(NOW - 3_000);
@@ -209,7 +242,9 @@ pub(in crate::render) fn stages() -> CollectDoc {
     stages["wanted"]["fetch_per_s"] = json!(2_400.0);
     let mut g = governor(NOW - 3_000, Some(p));
     g.stages["store"]["delayed_inserts"] = json!(0);
-    let mut doc = build(&rows(g), &derived(), NOW).unwrap().collect_part();
+    let mut doc = build(&rows(g), &derived().limits(), NOW)
+        .unwrap()
+        .collect_part();
     // 2026-12-09 10:42:08.212 UTC.
     doc.epoch = Some(1_796_812_928_212);
     doc.lag.chain_s = Some(0.31);
@@ -291,7 +326,9 @@ fn first_history() -> HistoryDoc {
 fn history_with_credit() -> HistoryDoc {
     let mut g = governor(NOW, Some(part(NOW)));
     g.credit = g.cap / 2;
-    let mut doc = build(&rows(g), &derived(), NOW).unwrap().history_part();
+    let mut doc = build(&rows(g), &derived().limits(), NOW)
+        .unwrap()
+        .history_part();
     doc.cold_quota_bytes = 512_000_000;
     doc
 }
@@ -307,7 +344,9 @@ pub(in crate::render) fn slow_history() -> HistoryDoc {
     store["wanted_max"] = json!(2_308_752);
     store["credit_zero_since_ms"] = json!(NOW - 41 * 60_000);
     store["most_parts"] = json!({ "table": "sightings", "partition": "202705" });
-    let mut doc = build(&rows(g), &derived(), NOW).unwrap().history_part();
+    let mut doc = build(&rows(g), &derived().limits(), NOW)
+        .unwrap()
+        .history_part();
     doc.cold_quota_bytes = 512_000_000;
     doc
 }
@@ -331,7 +370,7 @@ pub(in crate::render) fn full_disk() -> DiskDoc {
             ]
         }
     });
-    let v = build(&rows(g), &derived(), NOW).unwrap();
+    let v = build(&rows(g), &derived().limits(), NOW).unwrap();
     let mut doc = v.disk_part(DiskFreeMin::Auto);
     doc.bigbrotr = "0.5.0".to_owned();
     doc.growth_bytes_per_day = Some(1_400_000_000);
@@ -465,7 +504,9 @@ fn late_proof() -> BackupDoc {
 fn no_backup() -> BackupDoc {
     let mut doc = good_backup(true);
     doc.target = Some("none".to_owned());
-    doc.fix = crate::status::setup_gaps(false, true, true).remove(0).fix;
+    doc.fix = crate::status::setup_gaps(false, true, true, true)
+        .remove(0)
+        .fix;
     doc
 }
 
@@ -765,6 +806,10 @@ fn largest_first_screen() -> StatusDoc {
     let c = &mut census.relays;
     let most = Some(u32s);
     (c.up, c.down, c.unknown, c.refusing) = (most, most, most, most);
+    // A graph over the bound, behind it the run that stays in force.
+    let over = json!({ "as_of": "2027-07-08", "nodes": u32s, "edges": u32s, "need_bytes": LARGEST, "bound_bytes": LARGEST });
+    let rank = json!({ "state": "ready", "in_force": u32s, "last": null, "over": over });
+    doc.roles.maintain.as_mut().unwrap().rank = serde_json::from_value(rank).unwrap();
     doc.lag.live_p95_s = Some(1e9);
     let seen = doc.seen.as_mut().unwrap();
     (seen.events, seen.sightings, seen.relays) = (LARGEST, LARGEST, u32s);
@@ -1214,7 +1259,7 @@ fn a_role_that_does_not_run_has_its_fix() {
 fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc) {
     let mut r = rows(governor(NOW, left.then(|| part(NOW - 90_000_000))));
     r.epochs.clear();
-    let v = build(&r, &monitor_only(), NOW).unwrap();
+    let v = build(&r, &monitor_only().limits(), NOW).unwrap();
     let mut first = v.doc.clone();
     first.seen = first_screen().seen.filter(|_| left);
     let mut relays = out_of_live();

@@ -40,7 +40,7 @@ pub struct CountDoc {
     pub as_of_ms: i64,
 }
 
-/// The groups of a count.
+/// The groups of a count. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupBy {
@@ -64,16 +64,19 @@ pub enum CountGroup {
 pub struct DayCount {
     /// The first day of the period, `YYYY-MM-DD`; null for the events dated after the year 9999.
     pub start: Option<String>,
+    /// The events of the period.
     pub count: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KindCount {
+    /// The kind number.
     pub kind: u16,
+    /// The events of the kind.
     pub count: u64,
 }
 
-/// How it was counted.
+/// How it was counted. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CountBasis {

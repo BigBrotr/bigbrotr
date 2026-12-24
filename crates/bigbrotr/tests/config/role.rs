@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::time::{Duration, UNIX_EPOCH};
 
+use bigbrotr_query::Query;
 use bigbrotr_serve::settings::Settings;
 use sha2::{Digest, Sha256};
 
@@ -49,12 +51,12 @@ pub(super) const SET: [(&str, &str); 41] = [
     ("identity.nip05", "\"_@example.org\""),
     ("identity.licence", "\"CC0-1.0\""),
     ("resources.memory", "\"12500MB\""),
+    ("resources.cores", "3"),
     ("resources.connections", "64"),
     ("resources.disk_free_min", "\"15%\""),
     ("resources.bandwidth", "\"0\""),
     ("resources.transfer_per_month", "\"10TB\""),
     ("resources.new_connections_per_second", "7"),
-    ("resources.cores", "3"),
     ("resources.quiet_hour", "\"04:30-03:30\""),
     ("census.canary", "[\"wss://c.example.com\"]"),
     (
@@ -694,4 +696,114 @@ fn role_hash_inputs() {
         ..none
     };
     assert_eq!(moved(&joined, &apart), ["maintain"]);
+}
+
+/// Property (`query::config_document`): what serve loaded from a file that sets every key holds each key at the value of
+/// the file, and from a file with `memory` alone each other key at its default; the derived values are those of
+/// `Derived`; no byte of a secret file is in it, only its path. Source of truth: the lines of `SET`, with the values
+/// that the file rules write in another form given here by hand, and `Derived` of the same start.
+#[test]
+fn config_document() {
+    let secret = "5ecc0de5ecc0de5ecc0de5ecc0de5ecc0de5ecc0de5ecc0de5ecc0de5ecc0de5";
+    let text = toml(&SET);
+    let folder = write("config-document", &text).with_file_name("secrets");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("monitor_key"), secret).unwrap();
+
+    let loaded = |text: &str| {
+        let start = start(Service::Serve, "config-document", text).unwrap();
+        let derived = start.derived.unwrap();
+        (super::loaded(&start.config, &derived), derived)
+    };
+    let (doc, derived) = loaded(&text);
+    let value = |text: &str| {
+        let line = format!("value = {text}");
+        let mut table: BTreeMap<String, serde_json::Value> = ::toml::from_str(&line).unwrap();
+        table.remove("value").unwrap()
+    };
+    let paths: Vec<&str> = doc.values.iter().map(|v| v.key.as_str()).collect();
+    assert_eq!(paths, SET.map(|(path, _)| path), "every key, in order");
+    for (got, (path, written)) in doc.values.iter().zip(SET) {
+        let want = match path {
+            "resources.memory" => serde_json::json!("12.5GB"),
+            "serve.allowed_origins" => serde_json::json!(["https://app.example.org"]),
+            // docs/spec/config.md#census: the query of the URL can hold a token
+            "census.directories" => serde_json::json!(["watch (https://api.example.org)"]),
+            // the npub of the hex key in `SET` (NIP-19)
+            "rank.seeds" => serde_json::json!([
+                "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6"
+            ]),
+            _ => value(written),
+        };
+        assert_eq!(got.value, want, "{path}");
+    }
+    let answer = Query::config(&doc, UNIX_EPOCH + Duration::from_millis(1_796_812_937_104));
+    let json = serde_json::to_string(&answer).unwrap();
+    assert!(json.contains("secrets/monitor_key") && !json.contains(secret));
+    assert!(json.starts_with(
+        r#"{"format":"bigbrotr.config/1","values":[{"key":"collect.relays","value":["#
+    ));
+    let none = r#""config_loaded":{"collect":null,"census":null,"serve":null,"maintain":null}"#;
+    assert!(
+        json.ends_with(&format!(r#"{none},"as_of_ms":1796812937104}}"#)),
+        "{json}"
+    );
+
+    let (split, collect) = (derived.split, derived.collect);
+    assert_eq!(doc.memory.memory_bytes, 12_500_000_000);
+    assert_eq!(
+        [
+            doc.memory.fixed_bytes,
+            doc.memory.clickhouse_bytes,
+            doc.memory.collect_bytes,
+            doc.memory.serve_bytes,
+            doc.memory.postgres_bytes,
+        ],
+        [
+            split.fixed,
+            split.clickhouse,
+            split.collect,
+            split.serve,
+            split.postgres,
+        ]
+    );
+    assert_eq!(
+        [
+            doc.collect.live,
+            doc.collect.history_pool,
+            doc.collect.live_pool_bytes,
+            doc.collect.cold_total_bytes,
+            doc.collect.message_limit_bytes,
+        ],
+        [
+            collect.live,
+            collect.history_pool,
+            collect.live_bytes,
+            collect.cold_total,
+            derived.message_limit,
+        ]
+    );
+    // docs/spec/config.md#shares: the three listed relays have a live socket and a place in the history pool each, under
+    // the cap of 64.
+    assert_eq!(doc.collect.sockets, 6);
+    assert_eq!(doc.traffic.bandwidth_bytes_per_s, derived.bandwidth);
+    assert_eq!(
+        doc.traffic.transfer_per_month_bytes,
+        Some(10_000_000_000_000)
+    );
+    assert_eq!(doc.filters.live_kinds, derived.filters.live);
+    let from = today().days_ago(180).to_string();
+    assert_eq!(doc.history_from, from);
+
+    let (least, _) = loaded("[resources]\nmemory = \"13GB\"\n");
+    for got in &least.values {
+        let want = match keys::value(&got.key, &Config::default()) {
+            _ if got.key == MEMORY.0 => "13GB".into(),
+            Some(text) => value(&text),
+            // `[identity]` has no default.
+            None => serde_json::Value::Null,
+        };
+        assert_eq!(got.value, want, "{}", got.key);
+    }
+    assert_eq!(least.history_from, "all");
 }

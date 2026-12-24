@@ -382,22 +382,26 @@ fn history_events(seeds: &Seeds, load: &Load, since: Window, today: Date) -> u64
     }
 }
 
-/// The download of history (docs/spec/deploy.md#history-days).
+// docs/spec/deploy.md#history-days.
+/// The download of history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct HistoryDownload {
     /// The most bytes: each copy once, as an id from the relays that serve NIP-77. Two values, for the two NIP-77 shares
     /// of the seed list.
     pub(crate) bytes_low: Option<u64>,
+    /// The most bytes at the lower NIP-77 share; null when it is not known.
     pub(crate) bytes_high: Option<u64>,
     /// Why the bytes are `null`.
     pub(crate) bytes_unknown: Option<String>,
     /// The days to the end of history, a part of a day as one.
     pub(crate) days_low: u64,
+    /// The days to the end of history at the lower NIP-77 share.
     pub(crate) days_high: u64,
     /// What sets the end.
     pub(crate) cause: Cause,
 }
 
+/// What sets the end of history. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Cause {

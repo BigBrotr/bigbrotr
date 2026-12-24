@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use self::list::ListDoc;
 use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
-use self::target::{Target, failed, safe_segment};
+use self::target::{BACKUP_TRIES, Target, failed, s3_tries, safe_segment};
 use self::verify::{Scope, Verify, VerifyDoc};
 use super::bulk::Ids;
 use super::page::Page;
@@ -108,6 +108,8 @@ pub struct Run {
     pub lock_wait: Duration,
     /// The daily run of maintain, which the busy message of another command names.
     pub daily: bool,
+    /// How often a `BACKUP` asks an S3 target that does not answer: `BACKUP_TRIES`, and fewer in a test.
+    pub s3_tries: u32,
 }
 
 impl BackupCmd {
@@ -164,6 +166,7 @@ fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
         config,
         lock_wait: LOCK_WAIT,
         daily: facts.daily,
+        s3_tries: BACKUP_TRIES,
     };
     Ok((target, plan))
 }
@@ -296,11 +299,14 @@ fn no_copy(path: &Path, why: &str) -> Error {
 pub struct RunDoc {
     pub format: RunFormat,
     pub ok: bool,
+    /// The id of the backup: its start in UTC, to the minute.
     pub id: String,
+    /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// The target without credentials or query.
     pub target: String,
     pub expiry_before: Expired,
+    /// The tables of PostgreSQL that were copied.
     pub postgres: PostgresDone,
     /// The record tables in the order they were copied.
     pub tables: Vec<TableDone>,
@@ -308,10 +314,12 @@ pub struct RunDoc {
     pub config: Vec<String>,
     /// The pieces that the manifest names, and how many of them earlier backups wrote.
     pub pieces: u64,
+    /// Those of the pieces that earlier backups wrote.
     pub pieces_shared: u64,
     /// The bytes that this run wrote: its own pieces, the PostgreSQL files and the config files.
     pub bytes_written: u64,
     pub expiry_after: Expired,
+    /// The seconds that the run took.
     pub elapsed_s: u64,
 }
 
@@ -334,7 +342,9 @@ pub struct Expired {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PostgresDone {
+    /// The tables that were copied.
     pub tables: u64,
+    /// The rows that were copied.
     pub rows: u64,
     /// Compressed bytes written.
     pub bytes: u64,
@@ -347,6 +357,7 @@ pub struct TableDone {
     pub partitions: u64,
     /// The partitions copied whole, and as an increment on the piece of the newest complete manifest.
     pub bases: Vec<String>,
+    /// The partitions that were copied as a difference from an earlier piece.
     pub increments: Vec<String>,
 }
 
@@ -741,7 +752,15 @@ async fn backup(
         tables,
         entries,
         written,
-    } = copy_clickhouse(store, target, &Ids::new(&record), id, newest, hooks).await?;
+    } = copy_clickhouse(
+        store,
+        (target, run.s3_tries),
+        &Ids::new(&record),
+        id,
+        newest,
+        hooks,
+    )
+    .await?;
 
     let mut config = Vec::new();
     let mut config_bytes = 0;
@@ -946,11 +965,12 @@ struct Copied {
 }
 
 /// The active parts by partition of the record tables: those on the storage policy record, and the ledger, so a
-/// restore brings its migrations.
+/// restore brings its migrations. The slices of a ranking that runs now are no table of the record, and go while a
+/// backup copies.
 const RECORD_PARTS: &str = "FROM system.parts \
      WHERE database = currentDatabase() AND active AND table IN ( \
          SELECT name FROM system.tables WHERE database = currentDatabase() \
-         AND (storage_policy = 'record' OR name = 'schema_migrations')) \
+         AND (storage_policy = 'record' OR name = 'schema_migrations') AND NOT endsWith(name, '_slice')) \
      GROUP BY table, partition_id ORDER BY table, partition_id";
 
 /// Each partition of each record table: the same piece as the newest complete manifest, or a `BACKUP` as a base or an
@@ -969,7 +989,7 @@ const RECORD_PARTS: &str = "FROM system.parts \
 /// piece that holds its rows.
 async fn copy_clickhouse(
     store: &Store,
-    target: &Target,
+    to @ (target, _): (&Target, u32),
     ids: &Ids,
     id: &str,
     newest: Option<&Manifest>,
@@ -1057,21 +1077,21 @@ async fn copy_clickhouse(
                 Choice::Increment { base, chain } => (Some(base), chain),
                 Choice::Base => (None, Vec::new()),
             };
-            let copied =
-                match copy_piece(store, target, ids, &p, &piece, base.as_deref(), hooks).await {
-                    // The named base is gone at the target: a piece that cannot chain starts a new base.
-                    Err(Error::ClickHouse { source, .. })
-                        if base.is_some() && source.to_string().contains("BACKUP_NOT_FOUND") =>
-                    {
-                        target.remove(&piece).await?;
-                        None
-                    }
-                    copied => Some(copied?),
-                };
+            let copied = match copy_piece(store, to, ids, &p, &piece, base.as_deref(), hooks).await
+            {
+                // The named base is gone at the target: a piece that cannot chain starts a new base.
+                Err(Error::ClickHouse { source, .. })
+                    if base.is_some() && source.to_string().contains("BACKUP_NOT_FOUND") =>
+                {
+                    target.remove(&piece).await?;
+                    None
+                }
+                copied => Some(copied?),
+            };
             let (copied, chain) = match copied {
                 Some(copied) => (copied, chain),
                 None => {
-                    let base = copy_piece(store, target, ids, &p, &piece, None, hooks).await?;
+                    let base = copy_piece(store, to, ids, &p, &piece, None, hooks).await?;
                     (base, Vec::new())
                 }
             };
@@ -1167,7 +1187,7 @@ struct Piece {
 /// is in no read was written and replaced between two of them: the partition is copied again.
 async fn copy_piece(
     store: &Store,
-    target: &Target,
+    to @ (target, _): (&Target, u32),
     ids: &Ids,
     p: &Partition,
     piece: &str,
@@ -1178,7 +1198,7 @@ async fn copy_piece(
     for _ in 0..COPY_TRIES {
         let mut parts = Parts::default();
         parts.read(store, ids, p).await?;
-        let mut copy = Box::pin(backup_piece(store, target, ids, p, piece, base));
+        let mut copy = Box::pin(backup_piece(store, to, ids, p, piece, base));
         let sizes = loop {
             match tokio::time::timeout(PARTS_EVERY, &mut copy).await {
                 Ok(sizes) => break sizes?,
@@ -1304,14 +1324,14 @@ struct Sizes {
 /// One `BACKUP` of the partition `p` to `piece`, chained on `base`, with a bulk id (`ids`), so maintain can cancel it.
 async fn backup_piece(
     store: &Store,
-    target: &Target,
+    (target, tries): (&Target, u32),
     ids: &Ids,
     p: &Partition,
     piece: &str,
     base: Option<&str>,
 ) -> Result<Sizes, Error> {
-    let settings = base.map_or_else(String::new, |b| {
-        format!(" SETTINGS base_backup = {}", target.clickhouse(b))
+    let base = base.map_or_else(String::new, |b| {
+        format!(", base_backup = {}", target.clickhouse(b))
     });
     let at = || {
         ch_error(format!(
@@ -1323,14 +1343,32 @@ async fn backup_piece(
     let ch = store.clickhouse();
     ids.tag(
         ch.query(&format!(
-            "BACKUP TABLE {} PARTITION ID '{}' TO {destination}{settings}",
-            p.table, p.partition_id
+            "BACKUP TABLE {} PARTITION ID '{}' TO {destination} SETTINGS {}{base}",
+            p.table,
+            p.partition_id,
+            s3_tries(tries)
         )),
         "backup",
     )
     .execute()
     .await
-    .map_err(at())?;
+    .map_err(|source| {
+        // 499, `S3_ERROR`: what the target answered, or that it did not. Any other error is of ClickHouse.
+        let of_target = matches!(&source, clickhouse::error::Error::BadResponse(text)
+            if text.starts_with("Code: 499."));
+        if of_target {
+            Error::BackupFailed {
+                detail: format!(
+                    "the target did not take the partition {}/{}: {source}",
+                    p.table, p.partition_id
+                ),
+                fix: "bigbrotr backup list: it reads the target; when it answers, run the same command again"
+                    .to_owned(),
+            }
+        } else {
+            at()(source)
+        }
+    })?;
     // The piece folder holds the backup id of this run, so the newest created row of its name is this `BACKUP`.
     ch.query(
         "SELECT total_size, compressed_size FROM system.backups WHERE name = ? AND status = 'BACKUP_CREATED' \
