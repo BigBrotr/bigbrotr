@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""release-sbom OUT VERSION [--image NAME@sha256:DIGEST]... BINARY...
-
-The SBOM of a release file as SPDX 2.3 JSON (docs/spec/deploy.md#signed-releases), into OUT: of one binary, or, with
---image, of the images that hold these binaries. A BINARY is TARGET=PATH, for example x86_64-linux-musl=out/bigbrotr.
-It lists every crate of Cargo.lock at its version, with the checksum that the build compared (--locked) and what it
-depends on. That is more than a binary holds: also the crates of the tests and of other systems. It also names the image
-of the toolchain (Dockerfile), whose standard library and musl C library are in each binary and in no lock. The standard
-library of Python alone does this, so no other program runs in the job that can sign.
-"""
+# release-sbom OUT VERSION [--image NAME@sha256:DIGEST]... BINARY...
+# The SBOM of a release file as SPDX 2.3 JSON (docs/spec/deploy.md#signed-releases), into OUT: of one binary, or, with
+# --image, of the images that hold these binaries. A BINARY is TARGET=PATH, for example x86_64-linux-musl=out/bigbrotr.
+# It lists every crate of Cargo.lock at its version, with the checksum that the build compared (--locked) and what it
+# depends on. That is more than a binary holds: also the crates of the tests and of other systems. It also names the image
+# of the toolchain (Dockerfile), whose standard library and musl C library are in each binary and in no lock. The standard
+# library of Python alone does this, so no other program runs in the job that can sign.
 
 import argparse
 import hashlib
@@ -83,7 +81,7 @@ def toolchain(dockerfile):
 
 
 def main():
-    parse = argparse.ArgumentParser(usage=__doc__)
+    parse = argparse.ArgumentParser(usage="release-sbom OUT VERSION [--image NAME@sha256:DIGEST]... TARGET=PATH...")
     parse.add_argument("out", type=Path)
     parse.add_argument("version")
     parse.add_argument("--image", action="append", default=[])
