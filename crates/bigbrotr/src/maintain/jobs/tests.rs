@@ -1856,7 +1856,7 @@ async fn backup_between_steps_of_the_ranking() {
     let last = backups.iter().map(|h| h.2).max().unwrap();
     let apart = others.iter().all(|h| h.2 <= first || h.1 >= last);
     assert!(apart, "{heavy:?}");
-    let of = |table: &str| format!("query_kind = 'Insert' AND query LIKE 'INSERT INTO {table}%'");
+    let of = |table: &str| format!("query_kind = 'Insert' AND query LIKE '%INSERT INTO {table}%'");
     for (table, is_before) in [
         ("rank_targets_slice", true),
         ("rank_scores ", false),
