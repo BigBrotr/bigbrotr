@@ -98,7 +98,7 @@ networks:
   default: &net                     # facts of the host from .env; a change makes the network again
     enable_ipv6: ${BIGBROTR_IPV6:-true}
     driver_opts: {com.docker.network.driver.mtu: "${BIGBROTR_MTU:-1280}"}
-  edge:                             # serve and proxy only; which of its addresses serve trusts: docs/spec/security.md#public-mode
+  edge:                             # serve and proxy only: serve believes the visitor address that a proxy in it names
     <<: *net
     ipam: {config: [{subnet: "${BIGBROTR_EDGE_SUBNET:-172.31.255.0/28}"}]}
 secrets:

@@ -421,10 +421,13 @@ fn services_of(stages: &[&str]) -> BTreeSet<String> {
 /// Property: Compose reads the joined file as the block of the specification, key by key (command, user, secrets, health
 /// check, limits, mounts, networks, hardening), and it holds the services of the table and no other; SQL and serve are
 /// published on 127.0.0.1 alone, and the proxy, which has a profile as `cli` and `prometheus`, on 80 and 443; every image
-/// has a digest. Source of truth: the table and the block of docs/spec/deploy.md, read by Compose.
+/// has a digest; its text names no file of the repository, which a person who installs a release does not have. Source
+/// of truth: the table and the block of docs/spec/deploy.md, read by Compose.
 #[test]
 fn release_compose_matches_spec() {
-    let built = resolved(&release_compose());
+    let joined = release_compose();
+    assert!(!joined.contains("docs/spec"), "{joined}");
+    let built = resolved(&joined);
     let mut spec = resolved(&spec_compose());
     let services = built["services"].as_object().unwrap();
     let names: BTreeSet<String> = services.keys().cloned().collect();
