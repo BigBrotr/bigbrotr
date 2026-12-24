@@ -11,7 +11,7 @@ use bigbrotr_core::doc::{
     Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, HeavyState, MaintainStatus,
     RoleState, StatusDoc, VerdictState,
 };
-use bigbrotr_query::status::ScreenLine;
+use bigbrotr_query::status::{PRUNE, ScreenLine};
 use serde::Serialize;
 
 use super::blocks::Source;
@@ -56,7 +56,11 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
     let tick = |state, age_s: u64| {
         let age_ms = i64::try_from(age_s.saturating_mul(1000)).unwrap_or(i64::MAX);
         let at_ms = doc.as_of_ms.saturating_sub(age_ms);
-        Tick { state, at_ms }
+        Tick {
+            state,
+            at_ms,
+            prunes: false,
+        }
     };
     Html::of(&StatusPage {
         page: Page {
@@ -75,10 +79,16 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
         summary: first_block(&first, doc),
         first,
         firing,
-        collect: r
-            .collect
-            .as_ref()
-            .map(|c| (tick(c.state, c.heartbeat_age_s), c)),
+        collect: r.collect.as_ref().map(|c| {
+            let prunes = c.held_by.as_deref() == Some(PRUNE);
+            (
+                Tick {
+                    prunes,
+                    ..tick(c.state, c.heartbeat_age_s)
+                },
+                c,
+            )
+        }),
         census: r
             .census
             .as_ref()
@@ -146,6 +156,8 @@ impl Summary<'_> {
 struct Tick {
     state: RoleState,
     at_ms: i64,
+    /// A prune has collect wait, which writes no row until it goes on.
+    prunes: bool,
 }
 
 impl Tick {
@@ -188,7 +200,10 @@ fn roles(doc: &StatusDoc) -> Vec<Role> {
         now,
     };
     let collect = r.collect.as_ref().map(|c| {
-        let live = format!("{} relays live", fmt::count(c.relays.live.into()));
+        let live = match c.held_by.as_deref() {
+            Some(PRUNE) => "waits for a prune".to_owned(),
+            _ => format!("{} relays live", fmt::count(c.relays.live.into())),
+        };
         role(
             "collect",
             c.state,

@@ -3,6 +3,7 @@
 //! relay sent. The relays are replay relays on loopback; the record is read with the SQL of this file.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::io::{BufRead, BufReader};
@@ -157,14 +158,18 @@ async fn logs_hold_no_relay_bytes() {
     }
 }
 
-/// The lines of a JSON log, each parsed; a line that does not parse fails the test.
+/// The lines of a JSON log, each parsed; a line that does not parse, or that does not begin with the time, the level and
+/// the message, fails the test.
 fn json_lines(log: &str) -> Vec<Value> {
     log.lines()
         .map(|l| {
             let v: Value = serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"));
-            for key in ["ts", "level", "msg"] {
-                assert!(v[key].is_string(), "no {key}: {l}");
-            }
+            let first = ["ts", "level", "msg"].map(|key| format!("\"{key}\":{}", v[key]));
+            assert!(l.starts_with(&format!("{{{},", first.join(","))), "{l}");
+            assert!(
+                ["error", "warn", "info", "debug", "trace"].contains(&v["level"].as_str().unwrap()),
+                "{l}"
+            );
             v
         })
         .collect()
@@ -172,6 +177,9 @@ fn json_lines(log: &str) -> Vec<Value> {
 
 /// The message of the line of an acknowledged epoch.
 const ACKNOWLEDGED: &str = "epoch acknowledged";
+
+/// The message of the line that counts what the relays did.
+const SESSIONS: &str = "sessions with relays in the last minute";
 
 /// The epoch numbers of the `batch` rows of both lanes of collect.
 async fn collect_epochs(db: &TempDb) -> Vec<u64> {
@@ -233,8 +241,8 @@ fn check_epoch_lines(lines: &[Value], epochs: &[u64]) -> Result<(), String> {
     Ok(())
 }
 
-// Property: off a terminal every stderr line of collect is a JSON object with `ts`, `level` and `msg`; a line in a
-// session span carries `session.id` and `session.relay` as numbers and `session.method` as text; at least one line is
+// Property: off a terminal every stderr line of collect is a JSON object that begins with `ts`, `level` and `msg`; a
+// line in a session span carries `session.id` and `session.relay_id` as numbers and `session.method` as text; at least one line is
 // in an epoch span, each `epoch.id` is a number and the epoch of a `batch` row of collect, and each such row has one
 // line of its acknowledgement; nothing goes to stdout. The epoch check, given the same lines without those in an
 // epoch span, fails and names `epoch.id`.
@@ -273,7 +281,7 @@ async fn roles_write_json_lines() {
     assert!(in_session.len() >= 2, "session open and end: {log}");
     for l in in_session {
         assert!(sessions.contains(&l["session.id"].as_u64().unwrap()), "{l}");
-        assert_eq!(l["session.relay"].as_u64(), Some(relay), "{l}");
+        assert_eq!(l["session.relay_id"].as_u64(), Some(relay), "{l}");
         assert_eq!(l["session.method"], "live", "{l}");
     }
     let epochs = collect_epochs(&db).await;
@@ -313,6 +321,79 @@ async fn epoch_line_is_debug() {
         "the run logs at info level: {log}"
     );
     assert!(lines.iter().all(|l| l.get("epoch.id").is_none()), "{log}");
+}
+
+// Property: what one relay does is at `debug`: 10 relays that close their socket and 10 whose session a clean stop ends
+// give no line at `info` or above but the one of each minute, and the counts of these lines, with that of the stop, are
+// the sessions of the run: started, ended by status, live ones that broke off by cause.
+// Source of truth: docs/spec/code.md#logs; the `sessions` rows of the record, and the `debug` lines of the same run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_events_are_debug() {
+    const RELAYS: usize = 20;
+    const CLOSED: usize = 10;
+    let db = TempDb::new().await;
+    let net = replay(RELAYS, Vec::new(), Rate::off()).await;
+    let c = Collect::start_with(&db, &urls(&net), &["-v"], Stdio::null());
+    live_open(&db, &c, 20).await;
+    for relay in 0..CLOSED {
+        net.kill(relay).await;
+    }
+    const BROKE: &str = "live session interrupted";
+    wait_until(
+        "the session of each closed socket has ended",
+        &c,
+        || async { c.count(BROKE) >= CLOSED },
+    )
+    .await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+
+    let lines = json_lines(&log);
+    let role = [
+        "metrics endpoints listen",
+        "collect starts",
+        "governor",
+        SESSIONS,
+        "collect stopped: the last epoch is acknowledged",
+    ];
+    for l in &lines {
+        let loud = l["level"] != "debug" && !text(l, "target").starts_with("hickory_resolver::");
+        assert!(!loud || role.contains(&text(l, "msg")), "{l}");
+    }
+    let of = |msg: &str, key: &str| -> BTreeMap<String, u64> {
+        let mut n = BTreeMap::new();
+        for l in lines.iter().filter(|l| l["msg"] == msg) {
+            *n.entry(text(l, key).to_owned()).or_default() += 1;
+        }
+        n
+    };
+    let told = |key: &str| -> BTreeMap<String, u64> {
+        let mut n = BTreeMap::new();
+        for l in lines.iter().filter(|l| l["msg"] == SESSIONS) {
+            for part in text(l, key).split(", ").filter(|p| *p != "none") {
+                let (name, count) = part.rsplit_once(' ').unwrap();
+                *n.entry(name.to_owned()).or_default() += count.parse::<u64>().unwrap();
+            }
+        }
+        n
+    };
+    let started: u64 = lines.iter().filter_map(|l| l["started"].as_u64()).sum();
+    assert_eq!(
+        started,
+        count(&db, "SELECT uniqExact(id) FROM sessions").await
+    );
+    let ended = told("ended");
+    assert_eq!(ended, of("session end", "status"));
+    let want = [("interrupted", 10), ("ok", 10)].map(|(s, n)| (s.to_owned(), n));
+    assert_eq!(ended, BTreeMap::from(want));
+    let broke = told("live_interrupted");
+    assert_eq!(broke, of(BROKE, "cause"));
+    assert_eq!(broke.values().sum::<u64>(), 10, "{broke:?}");
+}
+
+/// The text of `key` in the line `l`.
+fn text<'a>(l: &'a Value, key: &str) -> &'a str {
+    l[key].as_str().unwrap()
 }
 
 // Property: across a SIGKILL and a restart of collect, each line of an acknowledged epoch of either run names a
@@ -511,9 +592,11 @@ fn check_status_lines(lines: &[Value], sessions: u64, epochs: u64) -> Result<(),
             1,
         ),
         ("bigbrotr::metrics::serve", "metrics endpoints listen", 1),
+        // One a minute and one at the stop; an epoch takes at least 2 s.
+        ("bigbrotr::collect::stages", SESSIONS, epochs + 1),
         ("bigbrotr::collect::history", "relay probed", sessions),
     ];
-    let mut counts = std::collections::BTreeMap::<&str, (u64, u64)>::new();
+    let mut counts = BTreeMap::<&str, (u64, u64)>::new();
     for l in lines {
         let (target, msg) = (
             l["target"].as_str().unwrap_or(""),
@@ -561,7 +644,8 @@ fn hosted_with(extra: impl Iterator<Item = String>) -> Vec<Value> {
         log.push('\n');
         log.push_str(&l);
     }
-    json_lines(&log)
+    let parsed = log.lines().map(|l| serde_json::from_str(l).unwrap());
+    parsed.collect()
 }
 
 // Property: the line check passes the log of hosted run 50124449220 (2 sessions, 3 epochs, 12 lines), that log with

@@ -34,11 +34,11 @@ const BIG: usize = 200 * 1024;
 const BIG_PER_S: usize = 32 * 1024;
 
 fn bytes(pool: &str) -> String {
-    format!("bb_core_permits_bytes{{pool=\"{pool}\"}}")
+    format!("bb_permits_bytes{{pool=\"{pool}\"}}")
 }
 
 fn capacity(pool: &str) -> String {
-    format!("bb_core_permits_capacity_bytes{{pool=\"{pool}\"}}")
+    format!("bb_permits_capacity_bytes{{pool=\"{pool}\"}}")
 }
 
 fn now_s() -> u64 {
@@ -208,26 +208,30 @@ async fn history_sessions(db: &TempDb, relays: &[u32]) -> (u64, u64) {
         .unwrap()
 }
 
+/// The lines of `log` with the message `msg` about `relay`, oldest first; a line that is not whole yet is none.
+fn lines_of(log: &str, msg: &str, relay: u32) -> Vec<serde_json::Value> {
+    log.lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|l| l["msg"] == msg && l["relay"] == relay)
+        .collect()
+}
+
 /// The history sessions of `relay` that run now, by the log of collect: the record has no row of one whose request has no
 /// answer yet (docs/spec/collect.md#asked).
 fn history_runs(c: &Collect, relay: u32) -> usize {
-    let lines = |what| {
-        c.count(&format!(
-            r#""msg":"history session {what}","relay":{relay},"#
-        ))
-    };
-    // The ends first: each has its start before it.
-    let ended = lines("ends");
-    lines("starts") - ended
+    // One reading of the log for both: each end has its start before it.
+    let log = c.log();
+    let count = |msg| lines_of(&log, msg, relay).len();
+    count("history session starts") - count("history session ends")
 }
 
-/// The id of the newest history session of `relay`, by the log of collect.
-fn newest_run(c: &Collect, relay: u32) -> u64 {
-    let start = format!(r#""msg":"history session starts","relay":{relay},"#);
-    let log = c.log();
-    let line = log.lines().rev().find(|l| l.contains(&start)).unwrap();
-    let line: serde_json::Value = serde_json::from_str(line).unwrap();
-    line["session"].as_u64().unwrap()
+/// The id of the newest history session of `relay`, by the log of collect, when it asks the second `at`. A session lies in
+/// one month (docs/spec/collect.md#scheduler, rule 2), so on the first days of a month `since = "3 days"` gives a relay two,
+/// and one of them asks no event.
+fn newest_run(c: &Collect, relay: u32, at: u64) -> Option<u64> {
+    let starts = lines_of(&c.log(), "history session starts", relay);
+    let of = |key: &str| starts.last().unwrap()[key].as_u64().unwrap();
+    (of("t_from") <= at && at < of("t_to")).then(|| of("session"))
 }
 
 /// Every relay of `relays` has ended a history session, and none runs or is open in the record.
@@ -519,7 +523,7 @@ async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
 // request by ids (`Refusal::RateLimitedIds`), whose fetch of its wanted ids is refused, so its session ends `refused`.
 // Hostile: the refusal, the announced ids that are never served, the slow relay. Restricted: a full address. Race: the
 // stop of the relays while a request is out and while 2 dials wait. Source of truth: the pool's own count on
-// `/metrics` (`bb_core_permits_bytes{pool="history"}`) and the bytes that the session of each relay holds
+// `/metrics` (`bb_permits_bytes{pool="history"}`) and the bytes that the session of each relay holds
 // (`relay_status.credit_bytes`), both 0, and in the message of a failure with each session; `sessions FINAL`; the spec rule that a leaked permit
 // never returns, so a leak fails at the deadline. The 2 waiting dials are judged while they wait, before the stop: with
 // the reservation of a walk in each, the pool never holds the one page of the slow relay alone. After the stop the idle
@@ -640,8 +644,8 @@ async fn history_pool_returns_to_zero() {
         },
     )
     .await;
-    // The silence of 30 s ends each request of the slow relay, and the plan asks it again: the stop comes while one is
-    // out. The pool then holds the reservation of its page and no more: the 2 dials that wait hold nothing.
+    // The silence of 30 s ends each request of the slow relay for its events, and the plan asks it again: the stop comes
+    // while one is out. The pool then holds the reservation of its page and no more: the 2 dials that wait hold nothing.
     let session = std::cell::Cell::new(0);
     wait_until(
         "a request of the slow relay out, its page alone in the pool while 2 dials wait",
@@ -651,21 +655,22 @@ async fn history_pool_returns_to_zero() {
             if waiting.count() != 2 || history_runs(&c, slow) != 1 {
                 return false;
             }
-            session.set(newest_run(&c, slow));
+            let Some(run) = newest_run(&c, slow, base + 3_600) else {
+                return false;
+            };
+            session.set(run);
             scrape(addr).await.unwrap().get(&bytes("history")) == Some(&PAGE_BYTES)
         },
     )
     .await;
     drop((full, others, refusing));
+    // By the log: a request on the idle socket of its session of another month gets no answer from a relay that stops,
+    // and such a session has no row (docs/spec/collect.md#asked).
     wait_until("that session of the slow relay interrupted", &c, || async {
-        let interrupted: u64 = db
-            .clickhouse()
-            .query("SELECT count() FROM sessions FINAL WHERE id = ? AND status = 'interrupted'")
-            .bind(session.get())
-            .fetch_one()
-            .await
-            .unwrap();
-        interrupted == 1
+        let ends = lines_of(&c.log(), "history session ends", slow);
+        let of =
+            |l: &&serde_json::Value| l["session"] == session.get() && l["status"] == "interrupted";
+        ends.iter().filter(of).count() == 1
     })
     .await;
 

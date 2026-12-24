@@ -42,23 +42,27 @@ pub(crate) fn derived() -> Derived {
     derived_of(std::path::Path::new(path))
 }
 
-/// The limits that maintain starts with on the file of `init --store nothing`: collect does not run.
+/// The limits of the file of `init --store nothing`: collect does not run.
 pub(crate) fn monitor_only() -> Derived {
-    monitor_only_start().derived.unwrap()
+    of_monitor_only(derived_of)
 }
 
+/// What maintain starts from on that file.
 pub(crate) fn monitor_only_start() -> config::Start {
+    let today = Date::parse_day("2027-01-21").unwrap();
+    of_monitor_only(|file| config::for_role(file, config::Service::Maintain, today, None)).unwrap()
+}
+
+fn of_monitor_only<T>(read: impl FnOnce(&Path) -> T) -> T {
     let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
                 [resources]\nmemory = \"6GB\"\n";
     let (process, thread) = (std::process::id(), std::thread::current().id());
     let name = format!("bigbrotr-monitor-only-{process}-{thread:?}.toml");
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, text).unwrap();
-    let today = Date::parse_day("2027-01-21").unwrap();
-    let seeds = config::check_tests::fixture(3_000_000);
-    let start = config::for_role(&path, config::Service::Maintain, today, Some(Ok(seeds)));
+    let read = read(&path);
     std::fs::remove_file(&path).unwrap();
-    start.unwrap()
+    read
 }
 
 /// `derived` of the file at `path`.
@@ -512,7 +516,7 @@ const DAY_10: i64 = 1_809_993_600_000;
 /// The view at the end of day 10 with `used` bytes received in the month and the cap `cap`.
 fn month(used: Option<u64>, cap: Option<u64>) -> View {
     let mut d = derived();
-    d.transfer_per_month = cap;
+    d.keys.transfer_per_month = cap;
     let mut g = governor(DAY_10 - 1_000, Some(part(DAY_10 - 1_000)));
     let day = u64::try_from((DAY_10 - 1) / 86_400_000).unwrap();
     g.stages["transfer"] = match used {
@@ -709,7 +713,7 @@ const GB: u64 = 1_000_000_000;
 /// month, then of this day by live and by history, and the live of the day before, in GB.
 fn capped(day: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) -> String {
     let mut d = derived();
-    d.transfer_per_month = Some(2_000 * GB);
+    d.keys.transfer_per_month = Some(2_000 * GB);
     let now = (day + 1) * 86_400_000 - 1;
     let mut g = governor(now, Some(part(now)));
     g.stages["transfer"] = json!({ "day": day, "used": used * GB, "live_today": live_today * GB,
@@ -2809,4 +2813,83 @@ fn backup_of_the_rows() {
         text.contains(running) && !text.contains("\nfix\t"),
         "{text}"
     );
+}
+
+mod health {
+    use super::*;
+
+    // health::installation_follows_the_verdict. Property: on the rows of a database at an injected time, `bigbrotr health`
+    // with no role is ready while the verdict is `ok`, and while a rule of severity `warn` fires; it is not with a collect
+    // that is 31 s old, with a critical rule that fires, with no maintain that evaluates, and with no PostgreSQL, and says
+    // why in one line that starts with the name of the rule. Source of truth: docs/spec/cli.md#short-commands
+    // (`health`), docs/spec/flow.md#alerts (the verdict), the rows written here.
+    #[tokio::test]
+    async fn installation_follows_the_verdict() {
+        let db = TempDb::new().await;
+        let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let judged = async |now_ms: i64| {
+            installation(
+                &db.postgres_url(),
+                &derived(),
+                Path::new("bigbrotr.toml"),
+                now_ms,
+            )
+            .await
+        };
+        let why = judged(NOW).await.unwrap_err();
+        assert!(
+            why.starts_with("collect has written no status row yet"),
+            "{why}"
+        );
+
+        row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+            .await
+            .unwrap();
+        c.upsert_role_status(&ticked(Role::Census, NOW))
+            .await
+            .unwrap();
+        let why = judged(NOW).await.unwrap_err();
+        assert_eq!(why, "RoleDown: maintain has no status row");
+        let mut silent = ticked(Role::Maintain, NOW);
+        silent.fields.insert(EVALUATED.into(), json!(NOW - 47_000));
+        c.upsert_role_status(&silent).await.unwrap();
+        let why = judged(NOW).await.unwrap_err();
+        assert_eq!(why, "maintain has checked nothing for 47 s");
+        c.upsert_role_status(&ticked(Role::Maintain, NOW))
+            .await
+            .unwrap();
+        assert_eq!(judged(NOW).await, Ok(()));
+
+        let fires = |alert: &str, severity| Alert {
+            alert: alert.to_owned(),
+            severity,
+            state: alert_state::State::Firing,
+            since: Some(at(NOW - 60_000)),
+            value: Some("2 of them".to_owned()),
+            resolved_at: None,
+            notified_at: None,
+            notify_error: None,
+            reading: None,
+        };
+        let late = fires("BackupLate", alert_state::Severity::Warn);
+        c.put_alerts(&[late]).await.unwrap();
+        assert_eq!(judged(NOW).await, Ok(()));
+        let broken = fires("RecordPartBroken", alert_state::Severity::Critical);
+        c.put_alerts(&[broken]).await.unwrap();
+        assert_eq!(
+            judged(NOW).await.unwrap_err(),
+            "RecordPartBroken: 2 of them"
+        );
+
+        let why = judged(NOW + 31_000).await.unwrap_err();
+        assert!(
+            why.starts_with("RoleDown: collect status row 31 s old"),
+            "{why}"
+        );
+        let closed = "postgres://bigbrotr:bigbrotr@127.0.0.1:1/bigbrotr";
+        let why = installation(closed, &derived(), Path::new("bigbrotr.toml"), NOW)
+            .await
+            .unwrap_err();
+        assert!(why.starts_with("PostgreSQL does not answer"), "{why}");
+    }
 }

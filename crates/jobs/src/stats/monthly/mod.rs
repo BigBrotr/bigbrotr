@@ -236,7 +236,10 @@ impl Reads {
             Reads::Requests => Ok(vec![restricted()]),
             Reads::Ranks => {
                 const FILE: &str = "holder_month_rank";
+                const GROUPS: &str = "holder_groups";
                 run::statement(job, session, sql::load(FILE)?, of, FILE).await?;
+                place::renew(job.store, GROUPS).await?;
+                run::statement(job, session, sql::load(GROUPS)?, of, GROUPS).await?;
                 Ok(Vec::new())
             }
             Reads::Lists | Reads::Authors | Reads::Holders | Reads::Expected => Ok(Vec::new()),

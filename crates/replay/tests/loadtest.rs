@@ -2425,7 +2425,7 @@ mod crash_drill {
     }
 }
 
-// Property: the pool bytes of the row `idle` are the `bb_core_permits_bytes` series of each pool in a `/metrics`
+// Property: the pool bytes of the row `idle` are the `bb_permits_bytes` series of each pool in a `/metrics`
 // text; a text without the family, or without one pool (a `permits_capacity_bytes` series of it does not stand in),
 // is an error, never 0. Source of truth: the text that prometheus-client encodes from the gauges of core, set here.
 #[test]
@@ -2448,7 +2448,7 @@ fn idle_pools_from_scrape() {
         };
     let no_series = encoded(&registry);
     let err = pools_from_scrape(&no_series).unwrap_err().to_string();
-    assert!(err.contains("no bb_core_permits_bytes"), "{err}");
+    assert!(err.contains("no bb_permits_bytes"), "{err}");
     assert!(pools_from_scrape("").is_err());
 
     set(&m.permits_bytes, PoolKind::History, 4096);
@@ -2456,7 +2456,7 @@ fn idle_pools_from_scrape() {
     set(&m.permits_capacity_bytes, PoolKind::Message, 64 << 20);
     let text = encoded(&registry);
     assert!(
-        text.contains("bb_core_permits_bytes{pool=\"history\"} 4096"),
+        text.contains("bb_permits_bytes{pool=\"history\"} 4096"),
         "{text}"
     );
     let err = pools_from_scrape(&text).unwrap_err().to_string();

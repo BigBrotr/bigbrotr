@@ -1,5 +1,5 @@
-//! Property: a live session that ends `interrupted` writes one log line at `warn` with its relay and the cause; a
-//! live session that ends with another status writes none. The relay is its id, never its URL
+//! Property: a live session that ends `interrupted` writes one log line at `debug` with its relay and the
+//! cause, which its end carries too; a live session that ends with another status writes none and has no cause. The relay is its id, never its URL
 //! (docs/spec/code.md#logs).
 //! The test reads the lines of its own actor, also when the actor of another thread wrote the line first.
 //! Source of truth: the way each case ends the session, made here with the replay server: it kills the relay, sends
@@ -31,8 +31,8 @@ mod live {
         Dropped,
     }
 
-    /// The live session of a replay relay, ended by `ending`; its end row and the actor's lines at `warn` and
-    /// above, up to that row.
+    /// The live session of a replay relay, ended by `ending`; its end row and the actor's lines of an
+    /// interrupted session, up to that row.
     async fn end(ending: Ending, lines: &Lines) -> (SessionEnd, Vec<Line>) {
         let hostile = match ending {
             Ending::NoPong => vec![Hostile::NoPong],
@@ -87,7 +87,7 @@ mod live {
     }
 
     /// An actor on a thread of its own, which reads no lines, ends its live session `interrupted`: that thread is the
-    /// first of the process at the `warn!` of the actor, as a parallel test can be. With a subscriber per thread,
+    /// first of the process at that line of the actor, as a parallel test can be. With a subscriber per thread,
     /// tracing then kept the line off for every thread (`common::log`).
     fn another_thread_logs_first() {
         let other = async {
@@ -130,14 +130,15 @@ mod live {
             let Some(cause) = cause else {
                 assert_ne!(end.status, Status::Interrupted, "{ending:?}");
                 assert!(got.is_empty(), "{ending:?}: {got:?}");
+                assert_eq!(end.cause, None, "{ending:?}");
                 continue;
             };
             assert_eq!(end.status, Status::Interrupted, "{ending:?}");
             let want = Line {
-                level: Level::WARN,
+                level: Level::DEBUG,
                 message: "live session interrupted".to_owned(),
                 fields: [
-                    ("relay", "7".to_owned()),
+                    ("relay_id", "7".to_owned()),
                     ("session", end.session.0.to_string()),
                     ("cause", cause.to_owned()),
                 ]
@@ -146,6 +147,7 @@ mod live {
                 .collect(),
             };
             assert_eq!(got, [want], "{ending:?}");
+            assert_eq!(end.cause.as_deref(), Some(cause), "{ending:?}");
         }
         let (end, got) = end(Ending::Dropped, &lines).await;
         assert_eq!(end.status, Status::Interrupted);

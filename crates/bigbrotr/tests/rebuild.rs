@@ -1099,11 +1099,12 @@ fn on_a_terminal(db: &TempDb, table: &str, answer: &str) -> (Option<i32>, String
     })
 }
 
-// Property: a row of `relay_lag` in a month that stays needs the relay list of its author, which can be in a removed month.
+// Property: a row of `relay_lag` or `relay_first` in a month that stays needs the relay list of its author, which can be in a removed month.
 // So after `prune --before 2024-11`, which took the list of October, both forms of the rebuild say that rows of other
 // months can go, the plan of `--drop-removed` though no row of October is in the table, and the rebuild then takes the
-// row of December away; with no month removed neither says so. Source of truth: docs/spec/statistics.md#relay-lag (the
-// ASOF join with the list in force) and docs/spec/cli.md#rebuild.
+// row of December away, and that of `relay_first` counts the same event as `unknown` in place of `yes`; with no month
+// removed neither says so. Source of truth: docs/spec/statistics.md#relay-lag (the ASOF join with the list in force),
+// #relay-first and docs/spec/cli.md#rebuild.
 #[tokio::test]
 async fn rows_that_need_a_removed_month() {
     const OCTOBER: u64 = NOVEMBER - 31 * 86_400;
@@ -1111,6 +1112,8 @@ async fn rows_that_need_a_removed_month() {
                           can be in a removed month\n";
     const LAG: &str =
         "SELECT concat(toString(month), ' ', toString(n)) FROM relay_lag FINAL WHERE n != 0";
+    const FIRST: &str = "SELECT concat(toString(declared), ' ', toString(sum(arrived_live))) FROM relay_first FINAL \
+                         WHERE toYYYYMM(month) = 202412 GROUP BY declared";
     let (db, collect) = observed().await;
     record::ch(
         &db,
@@ -1123,6 +1126,7 @@ async fn rows_that_need_a_removed_month() {
     )
     .await;
     let of_author = async || rows(&db, LAG).await.contains("202412 1");
+    let first = async || rows(&db, FIRST).await;
     for of in [
         &["rebuild", "current", "-q"],
         &["rebuild", "write_relay_span", "-q"],
@@ -1132,6 +1136,10 @@ async fn rows_that_need_a_removed_month() {
     let shown = ran(&db, &collect, &["rebuild", "relay_lag"]).await;
     assert!(!shown.contains("other months"), "{shown}");
     assert!(of_author().await, "{:?}", rows(&db, LAG).await);
+    let shown = ran(&db, &collect, &["rebuild", "relay_first"]).await;
+    assert!(!shown.contains("other months"), "{shown}");
+    let before = first().await;
+    assert!(before.contains("yes 1"), "{before:?}");
 
     drop(collect);
     let month = Month::parse("2024-11").unwrap();
@@ -1157,6 +1165,11 @@ async fn rows_that_need_a_removed_month() {
     let shown = ran(&db, &collect, &["rebuild", "relay_lag"]).await;
     assert!(shown.starts_with(OTHERS), "{shown}");
     assert!(!of_author().await, "{:?}", rows(&db, LAG).await);
+    let shown = ran(&db, &collect, &["rebuild", "relay_first"]).await;
+    assert!(shown.starts_with(OTHERS), "{shown}");
+    let after = first().await;
+    assert!(!after.iter().any(|r| r.starts_with("yes")), "{after:?}");
+    assert!(after.iter().any(|r| r.starts_with("unknown")), "{after:?}");
 }
 
 // Property: without `--drop-removed` a rebuild keeps the rows of the two removed months. With it and the name of the

@@ -26,7 +26,7 @@ use serde::Deserialize;
 use crate::{Error, Store, ch_error};
 
 pub use deletion::Target;
-pub use denominators::{Count, Denominators, denominators};
+pub use denominators::{Count, Denominators, denominators, weighed};
 
 /// A `req` or `neg` session that is history, not a live recovery: a recovery asks up to its start, so its `t_to`
 /// (`until` + 1) is above its started second (`net::actor`, `subscribe`), and a history window ends at or below the
@@ -441,7 +441,7 @@ impl Store {
         }
         if bad > 0 {
             tracing::warn!(
-                relay = relay.0,
+                relay_id = relay.0,
                 rows = bad,
                 "history sessions with no written window and no `since` and `until` in `filter`"
             );

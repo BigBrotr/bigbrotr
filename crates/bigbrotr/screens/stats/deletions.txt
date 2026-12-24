@@ -1,0 +1,18 @@
+$ bigbrotr stats deletions --month 2026-11
+Published deletion and vanish requests by month of created_at, among the events
+that this installation stored.
+
+MONTH    KIND  REQUESTS
+2026-11     5   210,388
+2026-11    62        41
+
+targets    301,442 ids of stored events · 18,230 ids not stored
+           52,004 coordinates · 39 vanish requests
+marked     6,120 current events by id · 51,877 by coordinate
+           1,204 by a vanish request
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.4.0 · deletions 2026-11 · as of insert day 2026-12-09 · map 14 ·
+imports 1 · config e67d23e7820c · schema 8 · denominator none ·
+bigbrotr stats deletions --month 2026-11 --as-of 2026-12-09

@@ -13,7 +13,7 @@ use crate::filter::{MAX_VALUES, invalid};
 /// as 1 (docs/spec/data.md#conventions).
 const FIRST_MONTH: u32 = 197_001;
 /// The last month that a day number of 16 bits holds whole.
-const LAST_MONTH: u32 = 214_905;
+pub(super) const LAST_MONTH: u32 = 214_905;
 
 /// An end of a range of `created_at`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +27,11 @@ pub enum When {
 impl When {
     /// A day `2026-11-28` or a month `2026-11`, the two forms of a statistic (docs/spec/api.md#time-values).
     pub fn parse(text: &str) -> Result<When, String> {
-        match DayOrMonth::parse(text)? {
+        When::of(DayOrMonth::parse(text)?)
+    }
+
+    pub fn of(period: DayOrMonth) -> Result<When, String> {
+        match period {
             DayOrMonth::Day(day) => day_number(day).map(When::Day),
             DayOrMonth::Month(first) => day_number(first).map(|day| When::Month(month_of(day))),
         }
@@ -125,7 +129,8 @@ pub fn insert_day(text: &str) -> Result<u16, String> {
     day_number(day)
 }
 
-fn day_number(day: Date) -> Result<u16, String> {
+/// The days since 1970-01-01 of a day that the statistics can hold.
+pub fn day_number(day: Date) -> Result<u16, String> {
     u16::try_from(day.days()).map_err(|_| "not a day from 1970-01-01 to 2149-06-06".to_owned())
 }
 

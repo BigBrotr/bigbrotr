@@ -46,7 +46,20 @@ pub struct Line {
     pub marks: &'static [Mark],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// What sets a kind apart: `encrypted`, its content is ciphertext; `restricted`, relays serve it only to a party of the
+/// event; `text`, a person writes its content to be read. An open list.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Mark {
     Encrypted,
     Restricted,
@@ -54,8 +67,19 @@ pub enum Mark {
     OneTimeKey,
 }
 
-/// The group of a kind, for a readable picture of the traffic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The group of a kind, for a readable picture of the traffic. An open list.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Family {
     Profile,
     Note,
@@ -84,6 +108,23 @@ impl Mark {
 }
 
 impl Family {
+    /// Every family, in the order of their words.
+    pub const ALL: [Family; 13] = [
+        Family::Group,
+        Family::List,
+        Family::Machine,
+        Family::Market,
+        Family::Media,
+        Family::Message,
+        Family::Moderation,
+        Family::Note,
+        Family::Other,
+        Family::Payment,
+        Family::Profile,
+        Family::Reaction,
+        Family::Relay,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Family::Profile => "profile",

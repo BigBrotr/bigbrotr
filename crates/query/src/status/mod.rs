@@ -498,6 +498,9 @@ impl View {
         if let Some(role) = &mut doc.roles.census {
             role.config_applied = applied.census;
         }
+        if let Some(role) = &mut doc.roles.serve {
+            role.config_applied = applied.serve;
+        }
         if let Some(role) = &mut doc.roles.maintain {
             role.config_applied = applied.maintain;
         }

@@ -496,7 +496,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 if self.ctx.refused_dial(&e).await {
                     return After::Refused;
                 }
-                tracing::debug!(relay = self.ctx.relay.0, reason = %e, "dial failed");
+                tracing::debug!(relay_id = self.ctx.relay.0, reason = %e, "dial failed");
                 // A `revisit` (no live place on the address) is no failure for health, which v0.1 does not write; the
                 // ladder only paces the next attempt.
                 if matches!(e.reason, DialError::Revisit) {

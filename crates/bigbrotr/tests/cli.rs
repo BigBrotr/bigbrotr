@@ -12,7 +12,7 @@ use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::migrations::{Files, Options};
 use bigbrotr_store::testkit::TempDb;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 mod common;
 #[path = "cli/errors.rs"]
@@ -1189,7 +1189,7 @@ fn v04_tree() {
         "coverage --by month --since 2026-11 --until 2026-12-31 --limit 500 --cursor abc",
         "coverage --by relay --relay wss://Relay.Example.com/ --month 2026-11",
         "coverage --since 9999-06-01 --until 9999-12-31",
-        "coverage --network clearnet,tor --state active,blocked --method neg --status ok,refused_auth",
+        "coverage --network clearnet,tor --state active,blocked --method neg --status refused_auth",
         "stats events --since 2026-11-28 --until 2026-11-30 --kinds 1,6 --kinds 65535 --period day \
          --as-of 2026-12-09 --limit 3 --cursor abc",
         "stats events --month 2026-11 --period month",
@@ -1203,6 +1203,10 @@ fn v04_tree() {
          --cursor abc",
         "stats relay wss://relay.example.com --since 2026-10 --until 2026-11 --as-of 2026-12-09",
         "stats relay wss://relay.example.com --month 2026-11",
+        "stats",
+        "stats summary",
+        "stats summary --name events_month,one_relay_share --since 2026-10 --until 2026-11 --as-of 2026-12-09 \
+         --limit 3 --cursor abc",
         "relay alias wss://relay.example.com/inbox --of wss://relay.example.com --confirm=relay.example.com",
         "relay alias wss://relay.example.com/inbox --none --confirm=wss://relay.example.com/inbox",
     ] {
@@ -1219,6 +1223,7 @@ fn v04_tree() {
         "--count --by day",
         "--count --by month",
         "--count --by kind",
+        "--with relays --limit 100",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
@@ -1247,11 +1252,15 @@ fn v04_tree() {
         "author x",
         "coverage --by day",
         "coverage --status lost",
+        "coverage --status ok,refused_auth",
         "coverage --month 2026-11 --since 2026-11",
         "coverage --since 30d",
         "coverage --since=",
         "coverage --limit 501",
-        "stats",
+        "stats --month 2026-11",
+        "stats summary --name events",
+        "stats summary --name=",
+        "stats summary --kinds 1",
         "stats events --month 2026-11-03",
         "stats events --month 2026-13",
         "stats events --month 2026-11 --month 2026-12",
@@ -1293,6 +1302,7 @@ fn v04_tree() {
         "--count --by week",
         "--by day",
         "--count --sort arrived_ms",
+        "--count --with relays",
         "--limit 0",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
@@ -1314,6 +1324,17 @@ fn v04_tree() {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         refuses_field(&[&["query"][..], &flags].concat(), field);
     }
+    // the filter has one parser, so the two forms of it and the flag beside both refuse the same
+    for (flags, field) in [
+        ("--with relays --limit 101", "limit"),
+        ("--with fields", "with"),
+        ("--with=", "with"),
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        refuses_field(&[&["query", FILTER][..], &flags].concat(), field);
+        refuses_field(&[&["query", "--kinds", "1"][..], &flags].concat(), field);
+    }
+    refuses_field(&["query", r#"{"kinds":[1],"with":["fields"]}"#], "with");
     for line in [
         "coverage --since 2026-12 --until 2026-11",
         "stats events --since 2026-11-02 --until 2026-11-01",
@@ -1350,7 +1371,7 @@ fn v04_tree() {
     let jobs = <bigbrotr_jobs::JobsCmd as clap::Subcommand>::augment_subcommands(
         clap::Command::new("bigbrotr"),
     );
-    for name in ["query"]
+    for name in ["query", "author", "coverage", "stats"]
         .into_iter()
         .chain(jobs.get_subcommands().map(clap::Command::get_name))
         .filter(|name| *name != "refetch")
@@ -1361,9 +1382,6 @@ fn v04_tree() {
     assert!(!help.iter().any(|h| h == "refetch"), "{help:?}");
     let refetch = bigbrotr(&["refetch", "--help"], &[]);
     assert_eq!(refetch.status.code(), Some(0));
-    for name in ["author", "coverage", "stats"] {
-        assert!(!help.iter().any(|h| h == name), "{name} in {help:?}");
-    }
     let relay = listed(&["relay", "--help"]);
     for name in ["check", "alias"] {
         assert!(relay.iter().any(|h| h == name), "no {name} in {relay:?}");
@@ -1401,6 +1419,7 @@ fn stats_flags() {
     for (line, instead, recipe) in [
         ("stats authors", "recipe 12", Some(12)),
         ("stats overlap", "recipe 13", Some(13)),
+        ("stats author-volume", "bigbrotr stats author-volume", None),
         (
             "stats replication --count-by held_at_last_audit",
             "bigbrotr stats replication --count-by seen_at_any_time --as-of 2026-12-09",
@@ -1432,8 +1451,8 @@ fn stats_flags() {
     refuses(&["stats", "replication", "--count-by", "held"], "usage");
 }
 
-/// Property: each v0.5 row of the command tree in lane app that this build does not run parses with its flags and says
-/// so; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
+/// Property: the statistics of the kinds, and each v0.5 row of the command tree in lane app, parse with their flags, and one
+/// that this build does not run says so; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
 /// asked for. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.5, #relay, #stats and #key.
 #[test]
 fn v05_app_tree() {
@@ -1442,6 +1461,13 @@ fn v05_app_tree() {
         "stats delay",
         "stats delay --since 2026-10 --until 2026-11 --kinds 1,7 --as-of 2026-12-09 --limit 3 --cursor abc",
         "stats delay --month 2026-11 --kinds 1",
+        "stats events --by nip --month 2026-11 --period month --sort events",
+        "stats events --family note,machine --sort start",
+        "stats author-volume --by family --month 2026-11 --sort events --limit 3 --cursor abc",
+        "stats author-volume --kinds 1,7 --since 2026-10 --until 2026-11",
+        "kinds",
+        "kinds --kinds 1,65000",
+        "kinds --family relay,list",
         "stats replication --count-by held_at_last_audit --month 2026-11 --kinds 1 --limit 3",
         "relay list --sort unexplained_share --state active --limit 3",
     ] {
@@ -1457,6 +1483,13 @@ fn v05_app_tree() {
         "relay list --sort unexplained",
         "relay list --store",
         "stats delay --period month",
+        "stats delay --by nip",
+        "stats events --by author",
+        "stats events --family notes",
+        "stats events --family note --kinds 1",
+        "stats author-volume --period day",
+        "kinds --kinds 1 --family note",
+        "kinds --kinds 65536",
         "stats delay --count-by held_at_last_audit",
         "stats delay --relay wss://relay.example.com",
         "stats events --count-by held_at_last_audit",
@@ -1466,9 +1499,62 @@ fn v05_app_tree() {
     }
 }
 
-/// Property: `stats cited` takes an insert day by either of its two names, once, and one kind of reference, and says that
-/// this build does not run it yet; it has no period, no event kind and no unknown reference, no engine asked for. Source
-/// of truth: the row of docs/spec/cli.md#stats.
+/// Property: `kinds` answers with no engine: with no argument one item per line of the registry, at the level that the
+/// file gives each; a kind that no line names has its item too; a level that no kind can have ends it with the error of
+/// the file. Source of truth: config/kinds.tsv, the rules of docs/spec/config.md#kinds, and a file with `encrypted =
+/// "lean"` and kind 7 at `skip`.
+#[test]
+fn kinds_say_the_running_level() {
+    let kinds = |file: &str, args: &[&str]| -> Value {
+        let env = [("BIGBROTR_CONFIG", file)];
+        let out = bigbrotr(&[&["kinds"], args, &["--json"]].concat(), &env);
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&out.stderr));
+        })
+    };
+    let file = |name: &str, text: &str| {
+        let path =
+            std::env::temp_dir().join(format!("bigbrotr-kinds-{}-{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let lean = file(
+        "lean.toml",
+        "[resources]\nmemory = \"8GB\"\n[collect.kinds]\nencrypted = \"lean\"\n\"7\" = \"skip\"\n",
+    );
+    let asked = kinds(&lean, &["--kinds", "7,1059,65000"]);
+    let items = &asked["items"];
+    let levels: Vec<Value> = items
+        .as_array()
+        .unwrap_or_else(|| panic!("{asked}"))
+        .iter()
+        .map(|i| json!([i["kind_min"], i["name"], i["family"], i["level"]]))
+        .collect();
+    let want = json!([
+        [7, "reaction", "reaction", "skip"],
+        [1059, "gift wrap", "message", "lean"],
+        [65_000, null, "other", "full"]
+    ]);
+    assert_eq!(json!(levels), want);
+
+    let registry = include_str!("../../../config/kinds.tsv").lines();
+    let lines = registry.filter(|l| !l.starts_with('#') && !l.is_empty());
+    let whole = kinds(&file("plain.toml", "[resources]\nmemory = \"8GB\"\n"), &[]);
+    assert_eq!(whole["format"], "bigbrotr.kinds/1");
+    assert_eq!(whole["items"].as_array().unwrap().len(), lines.count());
+    let wrong = kinds(
+        &file(
+            "wrong.toml",
+            "[resources]\nmemory = \"8GB\"\n[collect.kinds]\n\"7\" = \"most\"\n",
+        ),
+        &[],
+    );
+    assert_eq!(wrong["type"], "/docs/problems#config");
+}
+
+/// Property: `stats cited` takes an insert day by either of its two names, once, and one kind of reference; it has no
+/// period, no event kind and no unknown reference, no engine asked for. Source of truth: the row of
+/// docs/spec/cli.md#stats.
 #[test]
 fn cited_args() {
     for line in [
@@ -2111,6 +2197,68 @@ async fn doctor_and_scrub_in_a_pipe() {
         format!("stop\tsafe\tit writes nothing\n{line}")
     );
     assert_eq!(run(&["scrub", "-q"]), line);
+}
+
+/// cli::doctor_probes_the_host. Property: `doctor --probe` measures the disk of `BIGBROTR_DATA` and this processor against
+/// the relays of the file, in the document, and leaves the folder as it was; without the option there is no `probe`. A
+/// data folder that cannot be written is named in a warning, exit 0. With no ClickHouse the problem has the numbers. The
+/// speed of this host is not judged: only that the state follows from the numbers. Source of truth: the names in the
+/// folder, and the keys of docs/spec/deploy.md#host-probe.
+#[tokio::test]
+async fn doctor_probes_the_host() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let dir = Secrets::of(&db);
+    let home = &dir.0;
+    let data = home.join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(home.join(".env"), "BIGBROTR_DATA=./data\n").unwrap();
+    let run = |clickhouse: &str, args: &[&str]| -> (Option<i32>, Value) {
+        let env = [
+            ("BIGBROTR_CLICKHOUSE_URL", clickhouse),
+            ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+            ("BIGBROTR_CONFIG", &example()),
+        ];
+        let args = [&["doctor", "--json"], args].concat();
+        let out = command(&args, &env).current_dir(home).output().unwrap();
+        (
+            out.status.code(),
+            serde_json::from_slice(&out.stdout).unwrap(),
+        )
+    };
+    let (_, plain) = run(&ch, &[]);
+    assert!(plain.get("probe").is_none(), "{plain}");
+    let (code, doc) = run(&ch, &["--probe"]);
+    assert_eq!(code, Some(0), "{doc}");
+    assert!(std::fs::read_dir(&data).unwrap().next().is_none());
+    let probe = &doc["probe"];
+    let slow = probe["disk"]["synced_writes_per_s"].as_u64().unwrap() < 200;
+    assert_eq!(probe["disk"]["state"] != "ok", slow, "{doc}");
+    let key = |f: &Value| f["key"] == "probe.disk";
+    let named = doc["findings"].as_array().unwrap().iter().any(key);
+    assert_eq!(named, slow, "{doc}");
+    assert!(probe["processor"]["needed_per_s"].as_u64() > Some(0));
+    assert!(probe["memory"]["needed_bytes"].as_u64() > Some(0));
+
+    let closed = std::fs::Permissions::from_mode(0o500);
+    std::fs::set_permissions(&data, closed).unwrap();
+    let (code, doc) = run(&ch, &["--probe"]);
+    assert_eq!(code, Some(0), "{doc}");
+    assert_eq!(doc["probe"]["disk"], Value::Null);
+    let why =
+        "the disk of ./data was not measured: the probe cannot write in it: Permission denied";
+    assert!(doc["findings"].to_string().contains(why), "{doc}");
+
+    let (login, _) = ch.rsplit_once(':').unwrap();
+    let away = format!("{login}:{}/none", closed_port());
+    let (code, problem) = run(&away, &["--probe"]);
+    assert_eq!(code, Some(1), "{problem}");
+    let detail = problem["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("the probe of this host: disk not measured"),
+        "{detail}"
+    );
+    assert!(detail.contains(why), "{detail}");
 }
 
 /// Property (#618, #1530): `doctor` and `backup verify` take `disk_free_min` of the file of `-c`, the value that

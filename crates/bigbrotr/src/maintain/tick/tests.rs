@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_core::doc::VerdictState;
+use bigbrotr_core::doc::{RoleState, VerdictState};
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, verify};
@@ -56,7 +56,7 @@ pub(in crate::maintain) async fn maintain<'a>(
     Maintain {
         store: db.store(),
         coordination,
-        derived: derived(),
+        keys: derived().keys,
         listed: None,
         target: None,
         disk_free_min: DiskFreeMin::Auto,
@@ -147,12 +147,14 @@ fn doc(got: &Got) -> NotifyDoc {
     serde_json::from_slice(&got.body).unwrap()
 }
 
-// maintain::alert_metrics. Property: a backup that is late sets the series of `BackupLate` to 1 at the tick that finds
-// it, and to 0 at the tick after a backup ended, while every other rule has its series at 0, also before the first
-// tick; the next maintain, whose first evaluation waits for collect, shows the alert that still fires. Each post that
-// the webhook refuses, and each heartbeat that is sent, adds 1 to its counter, and a post that is accepted adds none.
-// Source of truth: docs/spec/flow.md#metrics (the alert rows) and #alerts (`BackupLate`: 26 h), the rule list, the
-// requests that the two receivers read.
+// maintain::alert_metrics, metrics::build_and_verdict, metrics::last_backup_time. Property: a backup that is late sets
+// the series of `BackupLate` to 1 at the tick that finds it, and to 0 at the tick after a backup ended, while every
+// other rule has its series at 0, also before the first tick; the next maintain, whose first evaluation waits for
+// collect, shows the alert that still fires. Each post that the webhook refuses, and each heartbeat that is sent, adds 1
+// to its counter, and a post that is accepted adds none. `bb_verdict` has 1 for the verdict of each tick and 0 for the
+// three others, and no series before the first tick; the time of the last backup is 0 before the first and then its end,
+// in Unix seconds. Source of truth: docs/spec/flow.md#metrics (the alert rows) and #alerts (`BackupLate`: 26 h), the
+// rule list, the requests that the two receivers read.
 #[tokio::test]
 async fn alert_metrics() {
     let db = TempDb::new().await;
@@ -207,9 +209,15 @@ async fn alert_metrics() {
             value("bb_jobs_heartbeat_sent_total"),
         )
     };
+    let verdict = || {
+        ["ok", "warn", "fail", "unknown"].map(|s| value(&format!("bb_verdict{{state=\"{s}\"}}")))
+    };
+    let last_backup = || value("bb_jobs_backup_last_success_timestamp_seconds");
+    assert!(!scrape().contains("bb_verdict{"));
     let (_, beat) = read(&mut m, NOW).await;
     assert_eq!(beat, 1);
     assert_eq!((rules(), counted()), (vec![], (0, 1)));
+    assert_eq!((verdict(), last_backup()), ([1, 0, 0, 0], 0));
 
     let late = NOW + 26 * HOUR + 1;
     let mut sent = (0, 1);
@@ -219,6 +227,7 @@ async fn alert_metrics() {
         sent = (sent.0 + 1, sent.1 + u64::try_from(beat).unwrap());
         assert_eq!(rules(), [("BackupLate".to_owned(), "1".to_owned())]);
         assert_eq!(counted(), sent);
+        assert_eq!((verdict(), last_backup()), ([0, 1, 0, 0], 0));
     }
 
     // The next maintain, on the handles of a new process: collect is silent, so it evaluates no rule yet.
@@ -242,6 +251,8 @@ async fn alert_metrics() {
     let (post, beat) = read(&mut m, late + 40 * 60_000).await;
     assert!(post > 0);
     assert_eq!(rules(), []);
+    let ended = u64::try_from(late + 30 * 60_000).unwrap() / 1000;
+    assert_eq!((verdict(), last_backup()), ([1, 0, 0, 0], ended));
     assert_eq!(counted(), (2, sent.1 + u64::try_from(beat).unwrap()));
 }
 
@@ -298,7 +309,7 @@ async fn governor_row_with_no_collect() {
     let db = TempDb::new().await;
     let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, Some(dead_man))).await;
-    m.derived = monitor_only();
+    m.keys = monitor_only().keys;
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     for now in [NOW, NOW + 40_000] {
         m.tick(at(now)).await;
@@ -306,7 +317,7 @@ async fn governor_row_with_no_collect() {
         let g = rows.governor.as_ref().unwrap();
         assert_eq!((g.at, g.stages.get("collect")), (at(now), None));
         assert!(g.disk_free > 0, "{g:?}");
-        let doc = status::build(&rows, &m.derived.limits(), now).unwrap().doc;
+        let doc = status::build(&rows, &m.keys.limits(), now).unwrap().doc;
         assert_eq!(doc.roles.collect, None);
         assert_eq!(doc.verdict.state, bigbrotr_core::doc::VerdictState::Ok);
         assert_eq!(firing(&db).await, Vec::<String>::new());
@@ -337,6 +348,90 @@ async fn governor_row_with_no_collect() {
             .governor
             .is_none()
     );
+    unlock(m).await;
+}
+
+// alerts::collection_paused_is_critical. Property: over the free space of the disk, with the row that the governor
+// makes of it, collect is `running` above the collection guard and `paused` below it and until the free space is above
+// the guard by its margin. The tick of maintain that finds the pause fires `CollectionPaused` with the free space and
+// the limit that counts then, the verdict is `fail` with its reason and its fix, one `firing` post goes out, and no
+// heartbeat goes while it fires; the tick after the pause posts the end, and the heartbeat goes on. Source of truth:
+// docs/spec/flow.md#disk (the guard is 4/3 of `disk_free_min`, left 1/15 above), docs/spec/flow.md#alerts
+// (`CollectionPaused`), the requests that the two receivers read.
+#[tokio::test]
+async fn collection_paused_is_critical() {
+    let db = TempDb::new().await;
+    let (hook, mut posts) = receiver(Answering::Status(200)).await;
+    let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
+    let targets = courier(Some(hook), Some(dead_man));
+    let mut m = maintain(&db, &db.postgres_url(), targets).await;
+    let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
+    // The `disk_free_min` of the row: the guard is at 13.33 GB and is left at 14 GB. A heartbeat is due at each tick.
+    let guards = disk::thresholds(10_000_000_000);
+    let mut state = governor::State::START;
+    for (tick, free, paused, post) in [
+        (0, 3_190_000_000_000, false, None),
+        (1, 13_300_000_000, true, Some(Kind::Firing)),
+        (2, 13_900_000_000, true, None),
+        (3, 21_000_000_000, false, Some(Kind::Resolved)),
+    ] {
+        let signals = governor::Signals {
+            parts: 87,
+            merge_pool: 0.3,
+            chain_ratio: 0.1,
+            delayed_inserts: 0,
+            rejected_inserts: 0,
+            disk_free: free,
+            wanted: 0,
+        };
+        state = governor::decide(&signals, &state, 640_000_000, 1_000_000, &guards);
+        let now = NOW + tick * 300_000;
+        let mut g = collect(now, now);
+        (g.live, g.bulk, g.guard) = (state.live, state.bulk, state.disk);
+        (g.credit, g.disk_free) = (
+            i64::try_from(state.credit).unwrap(),
+            i64::try_from(free).unwrap(),
+        );
+        row::upsert(db.postgres(), &g).await.unwrap();
+        m.tick(at(now)).await;
+        while !all_answered(&m.courier) {
+            answered(&mut m).await;
+        }
+
+        let rows = status::read(&mut reader, at(now)).await.unwrap();
+        let doc = status::build(&rows, &m.keys.limits(), now).unwrap().doc;
+        let (role, verdict) = (doc.roles.collect.unwrap().state, doc.verdict);
+        let sent: Vec<(String, Kind)> = std::iter::from_fn(|| posts.try_recv().ok())
+            .map(|got| super::tests::doc(&got))
+            .map(|post| (post.alert, post.kind))
+            .collect();
+        let want = post.map(|kind| ("CollectionPaused".to_owned(), kind));
+        assert_eq!(sent, Vec::from_iter(want), "tick {tick}");
+        assert_eq!(beats.try_recv().is_ok(), !paused, "tick {tick}");
+        if paused {
+            assert_eq!(
+                (role, verdict.state),
+                (RoleState::Paused, VerdictState::Fail)
+            );
+            assert_eq!(verdict.reason.as_deref(), Some("CollectionPaused"));
+            assert_eq!(verdict.fix, ["bigbrotr status disk"]);
+            let value = match tick {
+                1 => "13 GB free, live stops below 13 GB",
+                _ => "14 GB free, live starts again above 14 GB",
+            };
+            assert_eq!(verdict.value.as_deref(), Some(value));
+            // A restart of collect at the guard: a clean stop is no end of the pause.
+            reader.stop_collect().await.unwrap();
+            m.tick(at(now + 10_000)).await;
+            assert_eq!(firing(&db).await, ["CollectionPaused"], "tick {tick}");
+            assert!(posts.try_recv().is_err(), "tick {tick}");
+        } else {
+            assert_eq!(
+                (role, verdict.state),
+                (RoleState::Running, VerdictState::Ok)
+            );
+        }
+    }
     unlock(m).await;
 }
 
@@ -1179,6 +1274,9 @@ async fn a_prune_is_no_alert() {
         .await
         .unwrap();
     let life = Waiting::open(db.store(), "collect").await.unwrap();
+    // The first tick of the prune: the last row of collect, with its live open, is still new.
+    m.tick(at(NOW + 10_000)).await;
+    assert_eq!(firing(&db).await, Vec::<String>::new());
     let during = NOW + 6 * 60_000;
     m.tick(at(during)).await;
     beat.recv().await.unwrap();

@@ -284,14 +284,18 @@ async fn governor_upsert_keeps_one_row() {
         .unwrap()
         .get(0);
     assert_eq!(rows, 1);
-    assert!(
-        pg.execute(
-            "INSERT INTO governor SELECT 2, at, credit, cap, epoch_ms, live, bulk, guard, p, m, l, delayed, \
-               rejected, disk_free, wanted, reason, stages FROM governor",
-            &[]
+    let e = pg
+        .execute(
+            "INSERT INTO governor SELECT 2, at, credit, cap, live, bulk, guard, p, m, l, delayed, rejected, disk_free, \
+               wanted, reason, stages FROM governor",
+            &[],
         )
         .await
-        .is_err()
+        .unwrap_err();
+    assert_eq!(
+        e.code(),
+        Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+        "{e}"
     );
 }
 
