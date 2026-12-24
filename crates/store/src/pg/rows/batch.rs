@@ -50,6 +50,47 @@ pub(crate) async fn add(
     .map_err(pg_error("write the batch row"))
 }
 
+/// The last acknowledged epoch of `writer`; `None` before its first one.
+pub(crate) async fn last_epoch(
+    c: &impl GenericClient,
+    writer: BodyWriter,
+) -> Result<Option<u64>, Error> {
+    let at = "read the last epoch of a writer";
+    let row = c
+        .query_one(
+            "SELECT max(epoch) FROM batch WHERE writer = $1",
+            &[&writer.to_string()],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let epoch: Option<i64> = get(&row, 0, at)?;
+    Ok(epoch.map(|n| u64::try_from(n).unwrap_or(0)))
+}
+
+/// The acknowledged epochs of `writer` from the number `from` on, at most `limit`, the lowest first. A writer has one
+/// chain in flight, so none of its epochs can still come below one of them (docs/spec/flow.md#epoch-number).
+pub(crate) async fn epochs_from(
+    c: &impl GenericClient,
+    writer: BodyWriter,
+    from: u64,
+    limit: i64,
+) -> Result<Vec<u64>, Error> {
+    let at = "read the epochs of a writer";
+    c.query(
+        "SELECT epoch FROM batch WHERE writer = $1 AND epoch >= $2 ORDER BY epoch LIMIT $3",
+        &[
+            &writer.to_string(),
+            &i64::try_from(from).unwrap_or(i64::MAX),
+            &limit,
+        ],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| get::<i64>(r, 0, at).map(|n| u64::try_from(n).unwrap_or(0)))
+    .collect()
+}
+
 /// The last acknowledged epoch of each insert day, of any writer, in the order of the days: (`ins`, `epoch`).
 pub(crate) async fn last_of_days(c: &impl GenericClient) -> Result<Vec<(i32, i64)>, Error> {
     let at = "read the last epoch of each insert day";

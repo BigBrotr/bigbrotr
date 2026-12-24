@@ -1131,7 +1131,7 @@ The peer address is never a security boundary: inside a container, a remote clie
 To make the pages public, with HTTPS from Caddy:
 
 1. In `.env`: `BIGBROTR_DOMAIN=bigbrotr.example.org` and `COMPOSE_PROFILES=proxy`. The name must point to the host, and ports 80 and 443 must reach it. `config check` exits 2 when the profile is on and the domain is empty or no host name.
-2. In `bigbrotr.toml`: `[serve] access = "public"`; `bigbrotr config check`. Its block `exposed` says what an anonymous reader gets and what needs a token, the limits that protect the machine, and that an event marked deleted, vanished or expired is served as it is stored, with the command that takes its content out ([config.md#config-check](config.md#config-check)): read it before step 3.
+2. In `bigbrotr.toml`, in `[serve]`: `access = "public"` and `url = "wss://bigbrotr.example.org/relay"`, the address against which a Nostr client proves its key ([config.md#serve](config.md#serve)); `bigbrotr config check`. Its block `exposed` says what an anonymous reader gets and what needs a token (private messages and the data of applications too, [api.md#without-a-token](api.md#without-a-token)), the limits that protect the machine, and that an event marked deleted, vanished or expired is served as it is stored, with the command that takes its content out ([config.md#config-check](config.md#config-check)): read it before step 3.
 3. `bigbrotr config env`, then `docker compose up -d`. Caddy gets the certificate by itself and forwards to serve over the `edge` network.
 4. Check from another network: `curl -sI https://bigbrotr.example.org/` gives 200, and `curl -s https://bigbrotr.example.org/v1/status` gives 401.
 
@@ -1150,7 +1150,7 @@ A test without a public name puts `tls internal` in `local/caddy/tls.caddy`: Cad
 
 **The container of Caddy.** It runs as `BIGBROTR_UID`, which owns `${BIGBROTR_DATA}/caddy`, with a read-only root and a small tmpfs for the copy of its configuration. As root with `cap_drop: [ALL]` it cannot open that folder, whose mode is 0700 (measured on `caddy:2.10`: it exits at its start). `NET_BIND_SERVICE` is a capability of the file of its binary: without it in the container the binary does not start (`operation not permitted`, measured). The `edge` network has the IPv6 of the `default` one ([The network](#network)): without it a visitor over IPv6 is refused where Docker runs with no userland proxy (measured), and else arrives with the gateway address, so that all of them share the quota of one address. Caddy reaches serve over IPv4 (`tcp4/`), because serve trusts the declared IPv4 subnet.
 
-Tests: `serve::serve_starts` (serve healthy on `127.0.0.1` alone, its metrics on 9466), `serve::public_behind_proxy` (the image of the build behind Caddy with its internal CA), `config_env::proxy_needs_domain`, `config_env::proxy_files`.
+Tests: `serve::serve_starts` (serve healthy on `127.0.0.1` alone, its metrics on 9466), `serve::public_behind_proxy` (the image of the build behind Caddy with its internal CA, the WebSocket of the relay too), `config_env::proxy_needs_domain`, `config_env::proxy_files`.
 
 serve trusts `X-Forwarded-For` only by the one rule of [security.md#public-mode](security.md#public-mode) (the declared `edge` subnet without its gateway address, plus `trusted_proxies`), so per-address quotas see the real visitor. The address only keys those quotas; access never depends on it. The operator keeps using `127.0.0.1:7070` (the port is `BIGBROTR_HTTP_PORT` of `.env`) or the public name with the token.
 

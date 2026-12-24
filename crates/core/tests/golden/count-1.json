@@ -3,6 +3,7 @@
   "count": 409,
   "basis": "locator",
   "skipped_kinds": [],
+  "restricted_kinds": [],
   "missing": {},
   "plan": "tags",
   "as_of_ms": 1796812937104

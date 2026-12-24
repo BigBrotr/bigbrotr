@@ -5,6 +5,7 @@ use bigbrotr_census::discover::{self, JsonPath};
 use bigbrotr_census::places;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_net::fetch::HttpUrl;
+use bigbrotr_serve::settings::Surface;
 use serde_json::{Value, json};
 use toml::de::DeValue;
 
@@ -308,6 +309,16 @@ impl File {
                 ("census.publish.relays", &config.publish.relays),
                 ("rank.publish.relays", &config.rank.publish.relays),
             ] {
+                if let Some(own) = config.serve.url.as_ref().filter(|own| relays.contains(own)) {
+                    let message = format!(
+                        "{} holds {}, the url of [serve]: this installation neither reads nor writes its own archive \
+                         relay; remove it",
+                        key.rsplit('.').next().unwrap_or(key),
+                        own.shown()
+                    );
+                    let f = self.finding(key, self.at(key), "relay-url", message);
+                    self.errors.push(f);
+                }
                 let mut left_out = relays
                     .iter()
                     .filter(|r| !config.networks.contains(&r.network()));
@@ -338,11 +349,14 @@ impl File {
             let f = self.finding(key, self.at(key), "network", message);
             self.errors.push(f);
         }
+        self.relay_without_url(&config.serve);
         let publish = &config.publish;
         let enabled = "census.publish.enabled";
-        if publish.enabled && publish.relays.is_empty() {
-            let message = "enabled = true with no relays, so nothing is published; write relays = [\"wss://…\"] in \
-                           [census.publish], or enabled = false";
+        let is_served = config.serve.surfaces.contains(&Surface::Relay);
+        if publish.enabled && publish.relays.is_empty() && !is_served {
+            let message = "enabled = true with no relays, and surfaces of [serve] has no \"relay\", so nothing is \
+                           published; write relays = [\"wss://…\"] in [census.publish], add \"relay\" to surfaces, or \
+                           write enabled = false";
             let f = self.finding(enabled, self.at(enabled), "publish-relays", message.into());
             self.errors.push(f);
         }

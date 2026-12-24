@@ -164,13 +164,12 @@ fn config_line() {
     let (text, doc) = printed(found);
     assert!(!format!("{text}{doc}").contains("nsec1"), "{text}{doc}");
 
-    // Every kind of name that no parser row has: of the top level, of a later release, an alert target, a class of
+    // Every kind of name that no parser row has: of the top level, an alert target, a class of
     // kinds, an entry of a list; a name from the file prints inert, and no value prints.
     let odd = "\"a\\u001b[31mb\" = 1\n\
                [collect]\nnotify_url = \"https://push.example.org/token\"\n\
                [collect.kinds]\nencryptd = \"skip\"\n\
                [census]\ndirectories = [{ name = \"a\", url = \"https://a.example.org\", path = \"$\", key = 1 }]\n\
-               [serve]\nurl = \"wss://relay.example.org\"\n\
                [alerts]\nheartbeat_url = \"https://push.example.org/token\"\n";
     let found = changes("odd", odd, "0.2.0", KEYS);
     assert_eq!(
@@ -180,7 +179,6 @@ fn config_line() {
             "[collect] notify_url",
             "[collect.kinds] encryptd",
             "directories[0] key",
-            "[serve] url",
             "[alerts]",
             "[alerts] heartbeat_url",
         ]
@@ -191,7 +189,6 @@ fn config_line() {
         "{text}"
     );
     assert!(text.contains("did you mean `encrypted`?"), "{text}");
-    assert!(text.contains("url in [serve] is read from v0.9"), "{text}");
     assert!(
         !text.contains('\u{1b}') && !text.contains("token"),
         "{text}"

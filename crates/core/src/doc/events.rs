@@ -25,11 +25,21 @@ pub struct EventsDoc {
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none, and for a filter with no
     /// `kinds`.
     pub skipped_kinds: Vec<u16>,
+    // docs/spec/security.md#public-mode.
+    /// The restricted kinds that the filter can match and that the answer leaves out, stored or not, because the request
+    /// has no token; `[]` with one.
+    pub restricted_kinds: Vec<u16>,
     /// The asked ids (hex), then the asked coordinates (`kind:pubkey:d`), with no stored event, in the order of the
-    /// request; absent when the filter has neither, or when nothing was read because every kind is skipped.
+    /// request; absent when the filter has neither, or when nothing was read because every kind is skipped. To a request
+    /// without a token an id of an event of `restricted_kinds` is one of these, as an id that nothing has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
     pub not_found: Option<Vec<String>>,
+    /// The asked coordinates of a restricted kind, stored or not, which a request without a token does not get; present
+    /// when `not_found` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub restricted: Option<Vec<String>>,
     pub missing: Missing,
     // docs/spec/api.md#newest.
     /// Unix seconds: the list has no event with a later `created_at`. The `until` of the filter, or with none 15 minutes

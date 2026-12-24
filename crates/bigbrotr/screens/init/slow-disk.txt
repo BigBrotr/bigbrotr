@@ -60,7 +60,7 @@ summary
   200. It is an HDD or as slow as one: an HDD is not supported, and a disk this
   slow is the usual cause of slowness. On an SSD elsewhere: --data <dir>.
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 02969fba
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash ad74a1bd
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        7 engine passwords and the identity key, mode 0600

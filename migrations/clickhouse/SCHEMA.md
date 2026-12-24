@@ -91,7 +91,7 @@ SELECT notes, replies, reactions_recd, reports_recd, reports_sent, first_created
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of kind 445 and of the restricted kinds left out; NULL when none is stored. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |
 
 ## bb.author_day
@@ -458,7 +458,7 @@ SELECT asked, count() AS requests FROM bb.deletion GROUP BY asked ORDER BY asked
 
 Statistics view.
 
-What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here.
+What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.
 
 Answers: What did the relays that received a deletion request do with its targets?
 
@@ -477,7 +477,7 @@ SELECT relay, kind, told, still_served, still_announced, removed, unknown FROM b
 | still_served | UInt64 | Targets that it served to a spot check after the request. |
 | still_announced | UInt64 | Targets that an audit after the request found in its NIP-77 set. |
 | removed | UInt64 | Targets that it no longer has. |
-| unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. Every target of a restricted kind is here. |
+| unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.derived_state
@@ -1048,7 +1048,7 @@ SELECT pubkey, position, rank, score, followers, run, as_of FROM bb.rank WHERE p
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the restricted kinds and of the kinds that one-time keys sign left out; NULL when no other is stored. |
 | run | UInt32 | The run, and with the columns after it what bb.rank_runs says of it. |
 | as_of | Nullable(Date) | The cut of the graph and of the counts: the last insert day in them, UTC. |
 | started | DateTime64(3) | Start of the computation, UTC milliseconds. |

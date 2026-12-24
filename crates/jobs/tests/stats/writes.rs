@@ -228,7 +228,7 @@ async fn write_relay_span_swap() {
             2,
         )
         .await;
-    let add = "ALTER TABLE write_relay_span ATTACH PARTITION tuple() FROM write_relay_span_next";
+    let add = "ALTER TABLE write_relay_span ATTACH PARTITION ALL FROM write_relay_span_next";
     assert_eq!(writes, [add, add]);
 }
 

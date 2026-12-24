@@ -80,7 +80,7 @@ impl Query {
             rest: Rest::of(budget),
         };
         let named = |reason: String| invalid(vec![ProblemField::new("q", reason)]);
-        let none = |what| ReadError::NotFound { what };
+        let none = |what| self.of_id(ReadError::NotFound { what });
         let (first, also) = match resolve(input, &record).await? {
             Target::Event(id) if record.event(&id).await? => (an_event(&id), None),
             Target::Event(_) | Target::NoEventNorAuthor => return Err(none(Sought::Event)),
