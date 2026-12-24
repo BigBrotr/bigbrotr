@@ -12,7 +12,6 @@ use bigbrotr_serve::settings::Surface;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
-use clickhouse::{RowOwned, RowRead};
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
@@ -725,7 +724,11 @@ async fn fill(db: &TempDb) {
 /// The rows of `sql`, a read of `system.query_log`, which then holds each statement of `users` that was answered. The
 /// engine ends the answer of a statement, adds its row to the log and then takes it out of `system.processes`, so a flush
 /// just after the last answer can come before that row.
-async fn logged<T: RowOwned + RowRead>(db: &TempDb, users: [&str; 2], sql: &str) -> Vec<T> {
+async fn logged<T: clickhouse::RowOwned + clickhouse::RowRead>(
+    db: &TempDb,
+    users: [&str; 2],
+    sql: &str,
+) -> Vec<T> {
     let [a, b] = users;
     let running = format!("SELECT count() FROM system.processes WHERE user IN ('{a}', '{b}')");
     let left = async || -> u64 {
