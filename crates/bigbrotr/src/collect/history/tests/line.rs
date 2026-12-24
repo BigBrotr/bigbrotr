@@ -8,7 +8,8 @@ use super::asks::live_ends;
 use super::neg::{announcers_and_source, hidden, source_reconciled, wanted_rows};
 use super::*;
 
-/// Whether a statement that starts with `text` waits for a lock in the database of `db`.
+/// Whether a statement that starts with `text` waits for a lock in the database of `db`. `pg_locks` lists the lock as
+/// long as the wait lasts; the wait event of `pg_stat_activity` is empty for an instant at each signal.
 async fn held_by_lock(db: &TempDb, text: &str) -> bool {
     // The transaction that holds the lock would read the activity of its first look for good.
     db.postgres()
@@ -18,7 +19,7 @@ async fn held_by_lock(db: &TempDb, text: &str) -> bool {
     db.postgres()
         .query_one(
             "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() \
-             AND wait_event_type = 'Lock' AND starts_with(query, $1))",
+             AND pid IN (SELECT pid FROM pg_locks WHERE NOT granted) AND starts_with(query, $1))",
             &[&text],
         )
         .await
@@ -56,7 +57,7 @@ async fn live_goes_on(
 // acknowledged, W goes on, and no live session ends; the rows are written once PostgreSQL lets go. The announcer A
 // has a need list, which the tap holds until the test holds a lock on `wanted` that lets reads pass and no write; S
 // sends 4 live events. Race: the need list is in the stage before the first live event. Source of truth:
-// `pg_stat_activity`, which says that the insert still waits after the last event; `sightings`, `sessions FINAL` and
+// `pg_locks`, which says that the insert still waits after the last event; `sightings`, `sessions FINAL` and
 // `wanted`, read with SQL of this test; W of the acknowledged epochs; docs/spec/collect.md#live (a live session that
 // is not read for 10 s ends).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

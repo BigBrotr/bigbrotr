@@ -48,7 +48,7 @@ mod limit {
     /// The keepalive of docs/spec/collect.md: a ping every 60 s, and the second missed pong closes the socket.
     const KEEPALIVE_END_MS: i64 = 3 * 60_000;
     const PING_EVERY: Duration = Duration::from_secs(60);
-    /// A message above the message limit of the start values: the size that wss://relay.ditto.pub sent live (#1230).
+    /// A message above the message limit of the start values: the size that wss://relay.ditto.pub sent live.
     const HUGE: usize = 600_000;
     /// The first bytes of a dropped message, which its first mark counts in the session it ends.
     const HEAD: u64 = 128;
@@ -510,10 +510,10 @@ mod limit {
         }
     }
 
-    /// The relay of #1230, faster: for an hour and a minute, a message above the limit every 10 s, each followed by an
-    /// event, and a pong for each ping. In any hour at most 2 live sessions end at such a message, so the session rows
-    /// stay bounded; the socket stays, every event is a copy of the live session that runs when it comes, and the live
-    /// sessions count each message once and each byte once. The source of truth is the bytes the relay sent.
+    /// For an hour and a minute, a message above the limit every 10 s, each followed by an event, and a pong for each
+    /// ping. In any hour at most 2 live sessions end at such a message, so the session rows stay bounded; the socket
+    /// stays, every event is a copy of the live session that runs when it comes, and the live sessions count each
+    /// message once and each byte once. The source of truth is the bytes the relay sent.
     #[tokio::test(start_paused = true)]
     async fn message_over_the_limit_every_ten_seconds() {
         const EVERY: Duration = Duration::from_secs(10);
@@ -893,7 +893,7 @@ mod limit {
     }
 
     /// A relay that answers the upgrade with bare `\n` line ends, which tungstenite takes: the message limit holds as
-    /// after a `\r\n` answer (the defect of #1230 came back with a parser of our own that waited for `\r\n\r\n`).
+    /// after a `\r\n` answer.
     #[tokio::test(start_paused = true)]
     async fn bare_lf_answer() {
         let Wss {
@@ -915,10 +915,10 @@ mod limit {
         one_connection(&run);
     }
 
-    /// The attack of the review of #1245: after a bare-`\n` answer, a ping whose payload holds `\r\n\r\n` and the
-    /// header of a frame above the limit. A parser that ended the answer at `\r\n\r\n` read frames inside the ping,
-    /// put its mark in the pong and dropped the bytes after the ping. Here the pong carries the ping payload as sent,
-    /// no byte of `Limit`, and the event after the ping is a copy of the same live session.
+    /// Hostile: after a bare-`\n` answer, a ping whose payload holds `\r\n\r\n` and the header of a frame above the
+    /// limit. A parser that ended the answer at `\r\n\r\n` would read frames inside the ping, put its mark in the pong
+    /// and drop the bytes after the ping. Here the pong carries the ping payload as sent, no byte of `Limit`, and the
+    /// event after the ping is a copy of the same live session.
     #[tokio::test(start_paused = true)]
     async fn ping_like_the_end_of_the_answer() {
         let Wss {

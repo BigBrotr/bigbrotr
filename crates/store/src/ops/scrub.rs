@@ -72,7 +72,7 @@ const KEYS: &str = "max_threads = 1, max_block_size = 1024";
 /// memory does not grow with the parts: the readers of one part and a block of 16 rows of at most `max_event_size`
 /// (8 MiB). Measured: 97 MiB at most with the staging record in 99 parts; 30 MiB with 150 parts and 42 MiB with 600
 /// parts of 256 KiB rows. The merge of `FINAL` over the body columns held the readers of all parts at once, about
-/// 22 MiB per part, and cut its blocks by rows: 65,409 rows of a kind of 12 KB events made a block of 780 MB (#1226).
+/// 22 MiB per part, and cut its blocks by rows: 65,409 rows of a kind of 12 KB events made a block of 780 MB.
 const BODIES: &str = "max_threads = 1, max_block_size = 16";
 
 /// The levels whose rows carry a signature: a `meta` row has none (docs/spec/config.md#levels).

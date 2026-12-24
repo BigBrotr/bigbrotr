@@ -69,7 +69,7 @@ def fallback_model():
 TESTING = False  # TICK_AGENT (a stub in place of AGENT) counts only in the self-test and with --test-timing
 
 def cores():
-    """The cores of gates and builds (DECISIONS.md): 0-23 in the phase build of tools/project.json, where tools/longrun
+    """The cores of gates and builds: 0-23 in the phase build of tools/project.json, where tools/longrun
     holds its queue; else 0-15, and 16-23 are for measurements."""
     try:
         with open(os.path.join(ROOT, "tools", "project.json")) as f:

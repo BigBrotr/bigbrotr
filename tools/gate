@@ -55,7 +55,7 @@
 # of the next full gate.
 # The compiler cache: a full gate unsets RUSTC_WRAPPER (sccache, set for agents in .claude/settings.json). Its warm
 # slot target directories already hold every dependency, and the shared sccache server would run the gate's compiles
-# outside LIMIT and the cores of the gate (measured: DECISIONS.md, process audit P5).
+# outside LIMIT and the cores of the gate (measured).
 # LIMIT bounds each process of a full gate: 16 GB of address space, a hard limit. The memory budget of tools/profile
 # counts one full gate as its measured peak (gate_kb of tools/project.json, tools/profile --measure-host) x 1.25,
 # and as LIMIT while nothing is measured. Engines run in containers with their own limits (compose.yaml). At most

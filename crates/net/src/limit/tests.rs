@@ -831,10 +831,10 @@ async fn answer_ends_where_tungstenite_says() {
     }
 }
 
-/// The case of the review of #1245: a bare-`\n` answer, then a ping whose payload holds `\r\n\r\n` and the header of
-/// a frame above the limit, then that frame's bytes. A parser that ended the answer at `\r\n\r\n` would read frames
-/// inside the ping and put its mark in the pong. Through `Limit` tungstenite reads the ping as sent, its payload
-/// unchanged, and then fails on the bytes after it as it does alone; no mark is made.
+/// A bare-`\n` answer, then a ping whose payload holds `\r\n\r\n` and the header of a frame above the limit, then that
+/// frame's bytes. A parser that ended the answer at `\r\n\r\n` would read frames inside the ping and put its mark in
+/// the pong. Through `Limit` tungstenite reads the ping as sent, its payload unchanged, and then fails on the bytes
+/// after it as it does alone; no mark is made.
 #[tokio::test]
 async fn ping_that_looks_like_the_end_of_the_answer() {
     let m = MAX + 1;

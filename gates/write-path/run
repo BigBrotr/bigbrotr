@@ -1,5 +1,5 @@
 #!/bin/sh
-# The harness of the study "Write path at p95 1 s" (ROADMAP.md#studies, #526): synthetic epochs through the real
+# The harness of the study "Write path at p95 1 s": synthetic epochs through the real
 # writer (store::Writer) at 300,000 sightings/s plus 20,000 events/s, with the settings of one option, on a scratch
 # database pair t_<unix>_<random>. No collect, no load test.
 #   gates/write-path/run <option> [--minutes N]

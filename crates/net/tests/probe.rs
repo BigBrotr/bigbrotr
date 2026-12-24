@@ -206,7 +206,7 @@ async fn until_ignored_is_not_paged() {
 /// a relay that ignores `until` and `limit` (the tap answers step 3 in its place) sends the gift wrap 1 s above
 /// `until`, then the note two hours old: no pass, as an event above `until` shows a relay that ignores it. A step 3
 /// with an event sends no step 4, though a known id is given. The answers are a measurement: the gift wrap, of a kind
-/// that relays store, goes to collect as no `Report::Skipped`, as no copy does (#2150). Source of truth: the replay
+/// that relays store, goes to collect as no `Report::Skipped`, as no copy does. Source of truth: the replay
 /// corpus with the step 3 rule applied by hand, the tap's answer, and the step 3 request on the wire.
 #[tokio::test(start_paused = true)]
 async fn skipped_kind_counts_at_step_three() {
@@ -1610,9 +1610,8 @@ async fn steps_reserve_their_worst_case() {
 /// goes out and nothing is held for an hour; then more credit sends step 4 and flags the relay; `stop` ends the probe
 /// with no result; a pause of the host that began during the wait ends it with no result when the room comes, and the
 /// permit goes back; a credit that falls to 0 during the wait ends it with no result at once, as a step does not go
-/// out at credit 0 (docs/spec/collect.md#scheduler, "Budget"; before the fix it waited for credit with no end, the
-/// finding of #606 on round 2 of the review of #1878). Source of truth: the tap log, the pool's count of bytes in use,
-/// and the replay relay, which holds the known id.
+/// out at credit 0 (docs/spec/collect.md#scheduler, "Budget"). Source of truth: the tap log, the pool's count of bytes
+/// in use, and the replay relay, which holds the known id.
 #[tokio::test(start_paused = true)]
 async fn credit_too_small_waits_for_room() {
     let corpus = old_events(3);
@@ -1706,8 +1705,8 @@ async fn credit_gone_between_steps() {
 /// Hostile: the credit falls to 0 as step 1 reaches the relay, and its answer is past the reservation of the step
 /// (`limit` 0 reserves 0 B). At credit 0 no top-up comes and the step does not wait for credit
 /// (docs/spec/collect.md#scheduler, "Budget"): the probe gives no result at once, not at the silence of the step, with
-/// no step after it, no pause of the host and every byte back in the pool. Before the fix the step waited for credit
-/// with no end (the finding of #606 from #1501). Source of truth: the tap log, the pool's count, the tokio clock.
+/// no step after it, no pause of the host and every byte back in the pool. Source of truth: the tap log, the pool's
+/// count, the tokio clock.
 #[tokio::test(start_paused = true)]
 async fn answer_at_credit_0() {
     let net = replay(config(old_events(3), 1, Vec::new())).await;
@@ -1742,10 +1741,9 @@ async fn answer_at_credit_0() {
 /// taken for the minute, step 1 waits for its slot with the history socket open, and the credit falls to 0 during
 /// that wait: when the slot comes, the step does not go out (docs/spec/flow.md#permits, item 3: a request without its
 /// reservation does not go out at credit 0), and the probe gives no result, with no pause of the host and every byte
-/// back in the pool. Before the fix the step went out and its `EOSE` was past the reservation (the finding of #606
-/// from round 2 of the review of PR #1920). The socket stays: with credit again the next probe gives the class on it,
-/// with no second dial. Race: the credit falls to 0 and comes back before the slot: the step goes out, and the probe
-/// gives the class. Source of truth: the tap log, the replay's count of upgrades, the pool's count of bytes in use.
+/// back in the pool. The socket stays: with credit again the next probe gives the class on it, with no second dial.
+/// Race: the credit falls to 0 and comes back before the slot: the step goes out, and the probe gives the class. Source
+/// of truth: the tap log, the replay's count of upgrades, the pool's count of bytes in use.
 #[tokio::test(start_paused = true)]
 async fn credit_0_while_waiting_for_a_slot() {
     for back in [false, true] {
@@ -1833,13 +1831,12 @@ async fn reservation_returned_on_stop_and_pause() {
     }
 }
 
-/// The class probe with no live part (`actor::spawn_probe`, #1472): behind a proxy that lets one connection per
-/// address through and answers the next with HTTP 503 (`LimitConn`, as the `limit_conn` of nginx), the probe holds the
-/// one place and gives the class of step 5 for each class: events five hours old on a `paged` relay give `paged`, on
-/// a NIP-77 relay `nip77`, and events half an hour old on a `paged` relay `live`. The relay sees one upgrade and only
-/// the probe's requests: step 1 on a subscription that is not `live`, `NEG-OPEN`, step 3; and the probe writes no
-/// session. Source of truth: the replay's counters (upgrades, requests, `REQ` log) and step 5 applied by hand to the
-/// corpus.
+/// The class probe with no live part (`actor::spawn_probe`): behind a proxy that lets one connection per address
+/// through and answers the next with HTTP 503 (`LimitConn`, as the `limit_conn` of nginx), the probe holds the one
+/// place and gives the class of step 5 for each class: events five hours old on a `paged` relay give `paged`, on a
+/// NIP-77 relay `nip77`, and events half an hour old on a `paged` relay `live`. The relay sees one upgrade and only the
+/// probe's requests: step 1 on a subscription that is not `live`, `NEG-OPEN`, step 3; and the probe writes no session.
+/// Source of truth: the replay's counters (upgrades, requests, `REQ` log) and step 5 applied by hand to the corpus.
 #[tokio::test(start_paused = true)]
 async fn probe_only_opens_one_socket() {
     let now = now_s();
