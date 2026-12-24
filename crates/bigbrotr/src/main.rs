@@ -1052,7 +1052,7 @@ mod tests {
     // "200GB" gives 200 × 10^9 bytes; no file and a file with a malformed value give none, and
     // `Facts::disk_free_min` then refuses with exit 2 and names the key. The `-c` of each parse wins over a
     // `BIGBROTR_CONFIG` of the test process. Source of truth: the files written here, docs/spec/config.md#resources
-    // ("`GB` = 10^9 bytes", "A bare number is an error"), its row `"6GB"` of the shares (ClickHouse 2.39 GB), and the
+    // ("`GB` = 10^9 bytes", "A bare number is an error"), its row `"7GB"` of the shares (ClickHouse 4.19 GB), and the
     // exit 2 of a refusal in docs/spec/cli.md#exit-codes.
     #[test]
     fn backup_verify_takes_disk_free_min_of_the_file() {
@@ -1067,11 +1067,11 @@ mod tests {
         };
         let write = |case: &str, value: &str| {
             let text = example.replacen(
-                "memory = \"6GB\"",
-                &format!("memory = \"6GB\"\ndisk_free_min = {value}"),
+                "memory = \"7GB\"",
+                &format!("memory = \"7GB\"\ndisk_free_min = {value}"),
                 1,
             );
-            assert_ne!(text, example, "the example has no memory = \"6GB\" line");
+            assert_ne!(text, example, "the example has no memory = \"7GB\" line");
             std::fs::write(path(case), text).unwrap();
             path(case)
         };
@@ -1089,7 +1089,7 @@ mod tests {
                 "{file:?}"
             );
             if let Some(checked) = &facts.config {
-                assert_eq!((checked.clickhouse_share + 5_000_000) / 10_000_000, 239);
+                assert_eq!((checked.clickhouse_share + 5_000_000) / 10_000_000, 419);
             }
             if want.is_none() {
                 let refused = facts.config("backup verify").unwrap_err();

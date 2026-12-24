@@ -629,11 +629,16 @@ The parts at the default keys:
 | `"16GB"` | 10.40 GB | 4.86 GB | 0.27 GB | 0.27 GB | 0.13 GB | 0.07 GB |
 | `"32GB"` | 21.44 GB | 9.82 GB | 0.27 GB | 0.27 GB | 0.13 GB | 0.07 GB |
 
-<a id="shares-measured"></a>**Measured** on 24 December 2026, build 23f206e0f, the release Compose on 4 cores, history and live on, limits so wide that no service met one: the most that each service held at one moment, in MiB. File pages that the kernel can take back are not counted. A first start and a restart of each case; every number stood still after five minutes. The last column is an installation of about 2,000 relays that has run for days, over 4 hours.
+<a id="shares-measured"></a>**Measured** on 24 December 2026, build 23f206e0f, the release Compose on 4 cores, history and live on, limits so wide that no service met one: the most that each service held at one moment, in MiB. File pages that the kernel can take back are not counted. A first start and a restart of each case; with 100 relays every number stood still after five minutes, and with `"discovered"` the census brings the relays in over hours. The last column is one reading of an installation with a record of days, 4 hours after the start of its containers; the most since that start, with file pages counted, was 3,273 for ClickHouse and 1,696 for collect.
 
-| Service | 1 relay | 100 relays | 1,000 relays | all, 1,814 relays | days old, 2,000 relays |
+| Service | 1 relay | 100 relays | 1,000 relays | discovered, first 20 minutes: 934 live | a record of days, 2,000 relays |
 |---|---|---|---|---|---|
-@MEASURED@
+| ClickHouse | @1ch | 927 | 897 | 606 | 1,244 |
+| collect | @1co | 713 | 883 | 607 | 1,246 |
+| PostgreSQL | @1pg | 232 | 231 | 225 | 250 |
+| census | @1ce | 12 | 40 | 30 | 26 |
+| maintain | @1ma | 9 | 12 | 7 | 2 |
+| serve | @1se | 9 | 10 | 8 | 4 |
 
 PostgreSQL has 28 connections at rest: collect 8, census 8, serve 7, maintain 5. The server alone holds 121 MiB with 99 MiB of shared buffers. With a limit of 110 MiB and 100 relays the kernel killed its first backend after 2 minutes and 19 in 11 minutes; each kill ends the connections of every role.
 

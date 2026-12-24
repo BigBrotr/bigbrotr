@@ -2395,14 +2395,14 @@ async fn jobs_without_collect() {
 }
 
 // maintain::slice_size_from_shares. Property: the jobs get K = a third of the ClickHouse share ÷ 400 B, of the share that
-// `memory` of the file gives. Source of truth: docs/spec/statistics.md#slices (4.5 M rows at "11GB", 2.0 M at "6GB"), and
+// `memory` of the file gives. Source of truth: docs/spec/statistics.md#slices (5.8 M rows at "11GB", 1.2 M at "3GB"), and
 // the arithmetic of this test on the derived shares.
 #[tokio::test]
 async fn slice_size_from_shares() {
     let db = TempDb::new().await;
     let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml");
     let example = std::fs::read_to_string(seeds).unwrap();
-    for (memory, about) in [("11GB", 4_500_000_u64), ("6GB", 2_000_000)] {
+    for (memory, about) in [("11GB", 5_800_000_u64), ("3GB", 1_200_000)] {
         let path = std::env::temp_dir().join(format!("{}-{memory}.toml", db.name()));
         let lines = example.lines().filter(|l| !l.starts_with("memory ="));
         let mut file: Vec<String> = lines.map(str::to_owned).collect();

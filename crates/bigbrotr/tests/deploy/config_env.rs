@@ -342,7 +342,7 @@ services:
     volumes:
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
   postgres:
-    command: [postgres, -c, shared_buffers=63MB, -c, work_mem=4052kB]
+    command: [postgres, -c, shared_buffers=32MB, -c, maintenance_work_mem=16384kB, -c, work_mem=4096kB, -c, max_connections=60, -c, autovacuum_max_workers=2, -c, max_parallel_workers_per_gather=0, -c, jit=off]
   migrate:
     environment:
       BIGBROTR_BACKUP_URL: "file://{backups}"

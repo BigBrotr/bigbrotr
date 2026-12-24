@@ -537,8 +537,9 @@ async fn workloads_split_the_cores() {
 }
 
 /// The reader limits as the engine holds them: the memory of one query, of all queries of a user and the concurrency
-/// of `bb_reader` and of `bb_public`, each with its writability, and the workloads `reads` and `reads_public`.
-type Held = (Vec<(String, String, String)>, Vec<String>);
+/// of `bb_reader` and of `bb_public`, each with its writability, then the threads (value and range) and the result
+/// size of `bb_reader`, and the workloads `reads` and `reads_public`.
+type Held = (Vec<(String, String, String)>, Vec<String>, Vec<String>);
 
 async fn held(ch: &clickhouse::Client) -> Held {
     let profile = ch
@@ -553,12 +554,21 @@ async fn held(ch: &clickhouse::Client) -> Held {
         .fetch_all()
         .await
         .unwrap();
+    let size = ch
+        .query(
+            "SELECT concat(assumeNotNull(setting_name), ' ', assumeNotNull(value), ' ', ifNull(min, '-'), ' ', \
+             ifNull(max, '-')) AS size FROM system.settings_profile_elements WHERE profile_name = 'bb_reader' AND \
+             setting_name IN ('max_threads', 'max_result_bytes') ORDER BY size",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
     let workload = ch
         .query("SELECT create_query FROM system.workloads WHERE name IN ('reads', 'reads_public') ORDER BY name")
         .fetch_all()
         .await
         .unwrap();
-    (profile, workload)
+    (profile, size, workload)
 }
 
 /// `Held` of the values, written here: of `bb_reader` (memory of one query, of all queries, concurrency), of
@@ -572,6 +582,12 @@ fn want(reader: (u64, u64, u64), public: (u64, u64), threads: (u64, u64)) -> Hel
             row("bb_reader max_concurrent_queries_for_user", reader.2),
             row("bb_reader max_memory_usage", reader.0),
             row("bb_reader max_memory_usage_for_user", reader.1),
+        ],
+        // A result as large as the memory of its query, and at least the 1 GB of the schema file; half the cores, and at
+        // least 4 threads.
+        vec![
+            format!("max_result_bytes {} - -", reader.0.max(1_000_000_000)),
+            format!("max_threads {0} 1 {0}", threads.0.max(4)),
         ],
         vec![
             format!(
@@ -622,9 +638,9 @@ fn want_of_jobs(memory: u64, threads: u64) -> (Vec<(String, String)>, String) {
 }
 
 // Property: the user step of `migrate` writes the reader limits of the machine at each start, after it made the users
-// again, and a start with other values replaces them: at the ClickHouse shares of `memory = "6GB"` (2,388,560,138 B)
-// and `"24GB"` (13,548,560,138 B), with 4 and 28 cores, `system.settings_profile_elements` holds the memory of one
-// query min(4 GB, share / 4), of all queries share / 2 and the concurrency all / 256 MiB from 4 to 16, each CONST,
+// again, and a start with other values replaces them: at ClickHouse parts of 2.39 and 13.55 GB, with 4 and 28 cores,
+// `system.settings_profile_elements` holds the memory of one query share / 4, of all queries share / 2 and the
+// concurrency all / 256 MiB from 4 to 16, each CONST, its threads max(4, cores / 2) and its result at least 1 GB,
 // for the anonymous queries min(1 GB, share / 8) and share / 8, and `system.workloads` the CPU share max(1, cores / 2)
 // and half of it for the anonymous reads; the users then run with them. A statement of a job gets share / 3, its spill
 // at half of that, and max(1, cores / 4), which is 1 on one core too. A start with no share from the binary leaves the
@@ -726,13 +742,15 @@ pub(crate) async fn limits_follow_the_machine(url: &str, db: &TempDb, dir: &Path
     // cores of the server (docs/spec/data.md#global-objects).
     start(None).await;
     let file = Target::of(&admin(url)).await.unwrap().reads_threads;
-    let (mut profile, workload) = want(
+    let (mut profile, _, workload) = want(
         (4_000_000_000, 0, 16),
         (1_000_000_000, 0),
         (file, (file / 2).max(1)),
     );
     profile.retain(|(name, ..)| !name.ends_with("max_memory_usage_for_user"));
-    assert_eq!(held(&admin(url)).await, (profile, workload));
+    let size = ["max_result_bytes 1000000000 - -", "max_threads 4 1 4"];
+    let size = size.map(str::to_owned).to_vec();
+    assert_eq!(held(&admin(url)).await, (profile, size, workload));
     let jobs = want_of_jobs(5_333_333_333, (file / 2).max(1));
     assert_eq!(held_by_jobs(&admin(url)).await, jobs);
 }
