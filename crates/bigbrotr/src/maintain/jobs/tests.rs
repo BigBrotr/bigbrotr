@@ -1598,8 +1598,8 @@ async fn left_by_signing(db: &TempDb) -> String {
 // maintain::nip85_after_converged_run_only, nip85_derived_not_logged. Property: with the publication on, the events of
 // the view are there right after a run that converged, and none before; while the clock of the host is off by more than
 // the bound nothing is signed, and the run is signed when the clock is right again; a run that does not converge signs
-// nothing, the run before stays in force, the status row says both, and no alert fires. The derived secret is in no
-// event, no row, no line of the log. Source of truth: docs/spec/nip85.md#signing, docs/spec/nip66.md#enable (60 s), the
+// nothing, the run before stays in force, the status row says both, and no alert fires. The derived secret and the one of
+// the file are in no event, no row, no line of the log. Source of truth: docs/spec/nip85.md#signing, docs/spec/nip66.md#enable (60 s), the
 // fourth row of the derivation vectors, `own_events` read with SQL.
 #[tokio::test]
 async fn nip85_after_converged_run_only() {
@@ -1710,10 +1710,12 @@ async fn nip85_after_converged_run_only() {
         text.contains("the assertions of the ranking are signed"),
         "{text}"
     );
-    let secret = bytes(&vector["secret"]);
-    let nsec = nip19::nsec::encode(&SecretKey::from_bytes(secret).unwrap());
-    for byte_form in [hex::encode(secret), nsec] {
-        assert!(!text.to_lowercase().contains(&byte_form));
+    for secret in ["secret", "nip85_key"] {
+        let secret = bytes(&vector[secret]);
+        let nsec = nip19::nsec::encode(&SecretKey::from_bytes(secret).unwrap());
+        for byte_form in [hex::encode(secret), nsec] {
+            assert!(!text.to_lowercase().contains(&byte_form));
+        }
     }
 }
 

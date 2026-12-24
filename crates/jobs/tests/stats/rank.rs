@@ -9,6 +9,7 @@ use bigbrotr_core::rank::Stop;
 use bigbrotr_jobs::graph::{self, Outcome, View};
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_store::ops::{compact, doctor};
 
 use crate::graph::direct_at;
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
@@ -495,6 +496,29 @@ async fn the_two_newest_runs_are_kept() {
     for table in ["rank", "rank_edges"] {
         assert_eq!(partitions(&rig, table).await, newest, "{table}");
     }
+}
+
+// Property: a run is no loss of a part. The daily snapshot of maintain names the parts of `rank` and `rank_edges`; the next
+// run drops the older of the two runs, and `doctor` finds no block range that is gone without a word. No table that a run
+// fills in parts stays among the tables of the record, which the backup and the snapshot copy. Source of truth:
+// docs/spec/data.md#postgresql (`part_snapshot`), docs/spec/cli.md#doctor (`parts`), the tables of the storage policy.
+#[tokio::test]
+async fn a_run_is_no_lost_part() {
+    let rig = Rig::new().await;
+    let cycle = cycle();
+    lists(&rig, &cycle).await;
+    day_done(&rig, D).await;
+    let [one, two] = [view(&[cycle[0].0.clone()]), view(&[cycle[1].0.clone()])];
+    run(&rig, &one, D).await;
+    run(&rig, &two, D).await;
+    let record = "SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record' \
+                  AND startsWith(name, 'rank') ORDER BY name";
+    compact::snapshot(rig.db.store()).await.unwrap();
+    run(&rig, &one, D).await;
+    let args = doctor::Args::waiting(std::time::Duration::ZERO);
+    let doc = doctor::run_with(rig.db.store(), args).await.unwrap();
+    assert_eq!(doc.parts.unwrap().uncovered, 0);
+    assert_eq!(rig.read(record).await, ["rank", "rank_edges", "rank_runs"]);
 }
 
 // Property: an installation with no list has a ranking of its seeds alone, each at 1/n and so at rank 0, none above the

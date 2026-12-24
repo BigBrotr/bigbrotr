@@ -12,7 +12,7 @@ use bigbrotr_core::sign::{RANK_ALGORITHM, seeds_hash};
 use bigbrotr_core::{PubKey, unix_ms};
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
-use bigbrotr_store::pg::rows::rank_run;
+use bigbrotr_store::pg::rows::{part_snapshot, rank_run};
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -120,9 +120,9 @@ impl Need {
         }
     }
 
-    /// The number of the last node is a `u32` too.
+    /// The number of the last node and the offset of the last edge are a `u32` too.
     fn is_over(&self) -> bool {
-        self.need > self.bound || u32::try_from(self.nodes).is_err()
+        self.need > self.bound || u32::try_from(self.nodes.max(self.edges)).is_err()
     }
 }
 
@@ -523,13 +523,21 @@ impl Run<'_> {
         run::statement(self.job, self.session, sql::load(FILE)?, &params, FILE).await
     }
 
-    /// Drops the rows of every run but the two newest that converged.
+    /// Drops the rows of every run but the two newest that converged, and the slices of a run: they are tables on the
+    /// disks of the record, which the backup and the daily snapshot of the parts copy. The rows of that snapshot go
+    /// first: `doctor` takes a partition that is gone with no word for a lost part.
     async fn forget(&self) -> Result<(), Error> {
         const FILE: &str = "rank_old";
         self.session.prove().await?;
         for table in [EDGES, RANK] {
-            let old: Vec<u32> = self.rows(FILE, &[("tbl", table.into())]).await?;
-            place::drop_partitions(self.job.store, table, &old).await?;
+            for name in [table.to_owned(), format!("{table}_slice")] {
+                let old: Vec<u32> = self.rows(FILE, &[("tbl", name.as_str().into())]).await?;
+                let gone: Vec<String> = old.iter().map(u32::to_string).collect();
+                let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
+                part_snapshot::forget(&self.session.pg, &name, &gone).await?;
+                place::drop_partitions(self.job.store, &name, &old).await?;
+            }
+            place::drop_slice(self.job.store, table).await?;
         }
         Ok(())
     }
@@ -645,7 +653,8 @@ mod tests {
         assert_eq!(one.halves(), []);
     }
 
-    // Property: a graph is over the bound from its first byte above it, and one whose nodes a `u32` cannot number always.
+    // Property: a graph is over the bound from its first byte above it, and one whose nodes or edges a `u32` cannot number
+    // always.
     // Source of truth: 4 bytes an edge and 24 a node (docs/spec/statistics.md#rank, "The job").
     #[test]
     fn need_against_the_bound() {
@@ -655,6 +664,8 @@ mod tests {
         assert!(need(91).is_over());
         assert!(!Need::of((1 << 32) - 1, 0, u64::MAX).is_over());
         assert!(Need::of(1 << 32, 0, u64::MAX).is_over());
+        assert!(!Need::of(3, (1 << 32) - 1, u64::MAX).is_over());
+        assert!(Need::of(3, 1 << 32, u64::MAX).is_over());
         assert!(Need::of(u64::MAX, u64::MAX, u64::MAX - 1).is_over());
     }
 }

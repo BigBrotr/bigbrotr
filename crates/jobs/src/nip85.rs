@@ -506,9 +506,10 @@ fn profile(run: &Of, to: &Publishing) -> (Vec<Vec<String>>, String) {
          / ln(n × largest score)) between. Floor: the {} keys above 1/n have an assertion; absent means below this floor \
          from these seeds, or not in the stored graph. Tags: rank is an opinion from these seeds; followers = authors \
          whose stored kind 3 at the cut lists the key; first_created_at = smallest created_at of stored events \
-         (self-declared); post_cnt = stored kind 1 without an e tag; reply_cnt = stored kind 1 with an e tag; \
-         reactions_cnt = kind 7 received (last p tag); reports_cnt_recd and reports_cnt_sent = kind 1984 events naming \
-         the key or by it. Counts are of this record only, at the cut. Not a measure of trust or reputation.",
+         (self-declared); post_cnt = stored kind 1 with no e tag but those marked mention; reply_cnt = the other stored \
+         kind 1; reactions_cnt = stored kind 7 of others received (last p tag); reports_cnt_recd and reports_cnt_sent = \
+         stored kind 1984 of others naming the key, and those by it. An event stored without its tags is in no _cnt. \
+         Counts are of this record only, at the cut. Not a measure of trust or reputation.",
         run.algorithm,
         seeds.len(),
         run.nodes,

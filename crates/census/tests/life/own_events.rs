@@ -1049,18 +1049,18 @@ async fn nip85_empty_list_pushes_nothing() {
 
     let store = w.db.store_as("census").await;
     let clock = Manual::new(T0);
-    let route = own::ranks(&store, &[]).await;
+    let route = own::ranks(&store, &clock, &[]).await;
     assert_eq!((route.publication, route.relays.len()), (Nip85, 0));
     assert_eq!(sends(&w).await, []);
     for _ in 0..2 {
-        let route = own::ranks(&store, std::slice::from_ref(&now)).await;
+        let route = own::ranks(&store, &clock, std::slice::from_ref(&now)).await;
         let run = deliver(&w, &clock, &[route.publication], &[&now]).await;
         until("the assertions are sent", async || {
             sends(&w).await.iter().filter(|s| s.2).count() == 3
         })
         .await;
         run.abort();
-        own::ranks(&store, &[]).await;
+        own::ranks(&store, &clock, &[]).await;
         assert_eq!(sends(&w).await.len(), 3);
     }
     assert_eq!(received(&net, 1), bytes);

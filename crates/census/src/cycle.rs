@@ -672,7 +672,7 @@ async fn stretch<R: Resolve + Sync>(
                 routes.push(monitor.route());
             }
             if let Some(relays) = &net.ranks {
-                routes.push(own::ranks(store, relays).await);
+                routes.push(own::ranks(store, clock, relays).await);
             }
             own::deliver(net, store, clock, &routes).await;
         });

@@ -407,18 +407,22 @@ async fn declared<R: Resolve + Sync>(
 }
 
 /// The route of the NIP-85 assertions, which maintain signs, to `relays`: a relay that the file lists now gets every
-/// stored one, and one that it lists no more gets none of those that wait.
-pub async fn ranks(store: &Store, relays: &[RelayUrl]) -> Route {
-    let publication = Publication::Nip85;
-    match store
-        .route_own_events(publication, &urls(relays.iter()))
-        .await
-    {
-        Ok((0, 0)) => {}
-        Ok((new, gone)) => tracing::info!(new, gone, "the assertions go to the relays of the file"),
-        Err(e) => {
-            tracing::warn!(error = %e, "the assertions go to the relays of the last file: the next start reads this one")
+/// stored one, and one that it lists no more gets none of those that wait. It goes on until PostgreSQL has done it: an
+/// assertion that does not change is never signed again, so nothing else brings it to a new relay.
+pub async fn ranks(store: &Store, clock: &dyn Clock, relays: &[RelayUrl]) -> Route {
+    let (publication, list) = (Publication::Nip85, urls(relays.iter()));
+    loop {
+        match store.route_own_events(publication, &list).await {
+            Ok((0, 0)) => break,
+            Ok((new, gone)) => {
+                tracing::info!(new, gone, "the assertions go to the relays of the file");
+                break;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the assertions are not brought to the relays of the file: no own event goes out");
+            }
         }
+        clock.until(clock.now_ms().saturating_add(POLL_MS)).await;
     }
     Route {
         publication,

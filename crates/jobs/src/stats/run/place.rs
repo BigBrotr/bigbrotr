@@ -123,6 +123,12 @@ pub(crate) async fn drop_part(store: &Store, table: &str) -> Result<(), Error> {
     run(store, &drop, table, "drop_part").await
 }
 
+/// Drops the `<table>_slice` that the last fill of `table` left.
+pub(crate) async fn drop_slice(store: &Store, table: &str) -> Result<(), Error> {
+    let drop = format!("DROP TABLE IF EXISTS {table}_slice {NO_DROP_LIMIT}");
+    run(store, &drop, table, "drop_slice").await
+}
+
 /// Drops the partitions `partitions`, values of a number, of `table`; with none it sends nothing.
 pub(crate) async fn drop_partitions(
     store: &Store,
