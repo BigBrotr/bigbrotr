@@ -1891,6 +1891,120 @@ fn maintain_down_printed() {
     }
 }
 
+// status::maintain_is_judged_from_its_rows. Property: `status` finds a dead maintain by itself, from the rows that
+// PostgreSQL holds, with a collect that ticks, one that its operator stopped, and a file that runs none: a row 30 s old
+// is well, one 31 s old is `RoleDown` with the start as its fix, and one that says `stopped` is no fault, however old,
+// but nobody evaluates the rules, so the verdict is `unknown`. With no row it is `unknown` for the first 2 min of
+// collect, then `RoleDown`; an old row of census is no row of maintain, and is named alone. The fourth start in 10 min
+// after a run with no clean stop is `RoleDown` beside a fresh row, until the first of them is older than that.
+// Restricted: roles that cannot be read give no verdict at all. Source of truth: docs/spec/flow.md#alerts (`RoleDown`)
+// and #who-watches; the rows and the starts written here.
+#[tokio::test]
+async fn maintain_is_judged_from_its_rows() {
+    const MIN: i64 = 60_000;
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let put = async |row: RoleStatus| role_status::upsert(pg, &row).await.unwrap();
+    // A collect that ticks at `now` and started `ago` ms before, or a governor row with no collect.
+    let collect = async |now: i64, ago: Option<i64>| {
+        let part = ago.map(|ago| {
+            let mut part = part(now);
+            part["since_ms"] = json!(now - ago);
+            part
+        });
+        row::upsert(pg, &governor(now, part)).await.unwrap();
+    };
+    let mut judged = async |file: &Derived, now: i64| {
+        let rows = read(&mut c, at(now)).await?;
+        Ok::<_, Error>(build(&rows, &file.limits(), now).unwrap().doc.verdict)
+    };
+    let (runs, none) = (derived(), monitor_only());
+    let down = |value: &str, fix: Vec<String>| Verdict {
+        state: VerdictState::Fail,
+        reason: Some("RoleDown".to_owned()),
+        value: Some(value.to_owned()),
+        fix,
+    };
+    let begin = |s: Service| vec![s.start(), s.log()];
+
+    put(ticked(Role::Serve, NOW)).await;
+    put(ticked(Role::Census, NOW - 900_000)).await;
+    collect(NOW, Some(2 * MIN)).await;
+    let v = judged(&runs, NOW).await.unwrap();
+    let census = down("census status row 900 s old", begin(Service::Census));
+    assert_eq!(v, census, "no row of maintain");
+    put(ticked(Role::Census, NOW)).await;
+    let v = judged(&runs, NOW).await.unwrap();
+    let nobody = (VerdictState::Unknown, Some("maintain does not run"));
+    assert_eq!((v.state, v.value.as_deref()), nobody);
+    collect(NOW, Some(2 * MIN + 1)).await;
+    let v = judged(&runs, NOW).await.unwrap();
+    let never = down("maintain has no status row", begin(Service::Maintain));
+    assert_eq!(v, never);
+
+    for (file, stopped) in [(&runs, false), (&runs, true), (&none, false)] {
+        collect(NOW, file.collects.then_some(60 * MIN)).await;
+        if stopped {
+            row::stop_collect(pg).await.unwrap();
+        }
+        let beside = (file.collects, stopped);
+        put(ticked(Role::Maintain, NOW - 30_000)).await;
+        let v = judged(file, NOW).await.unwrap();
+        assert_ne!(v.state, VerdictState::Fail, "{beside:?}: {v:?}");
+        put(ticked(Role::Maintain, NOW - 31_000)).await;
+        let v = judged(file, NOW).await.unwrap();
+        let old = down("maintain status row 31 s old", begin(Service::Maintain));
+        assert_eq!(v, old, "{beside:?}");
+        put(RoleStatus {
+            state: State::Stopped,
+            ..ticked(Role::Maintain, NOW - 86_400_000)
+        })
+        .await;
+        let v = judged(file, NOW).await.unwrap();
+        assert_eq!((v.state, v.reason), (VerdictState::Unknown, None));
+        assert!(v.value.unwrap().contains("maintain do"), "{beside:?}");
+    }
+
+    // The first start comes after a clean stop, each of the next four after a run with none.
+    let ticks = async |now: i64, since: i64| {
+        collect(now, Some(60 * MIN)).await;
+        for role in [Role::Census, Role::Serve] {
+            put(ticked(role, now)).await;
+        }
+        put(RoleStatus {
+            since: at(since),
+            ..ticked(Role::Maintain, now)
+        })
+        .await;
+    };
+    let again = down(
+        "maintain restarted 4 times in 10 min",
+        vec![Service::Maintain.log()],
+    );
+    for n in 0..=4 {
+        let since = NOW + n * MIN;
+        let start = role_status::start(pg, Role::Maintain, at(since), &[]);
+        start.await.unwrap();
+        ticks(since + 10_000, since).await;
+        let v = judged(&runs, since + 10_000).await.unwrap();
+        match n {
+            4 => assert_eq!(v, again),
+            _ => assert_eq!(v.state, VerdictState::Ok, "start {n}: {v:?}"),
+        }
+    }
+    let last = NOW + 4 * MIN;
+    for (now, ends) in [(NOW + 11 * MIN, false), (NOW + 11 * MIN + 1, true)] {
+        ticks(now, last).await;
+        let v = judged(&runs, now).await.unwrap();
+        assert_eq!(v.state == VerdictState::Ok, ends, "{v:?}");
+    }
+
+    let away = "ALTER TABLE role_status RENAME TO away";
+    pg.batch_execute(away).await.unwrap();
+    assert!(judged(&runs, last).await.is_err());
+}
+
 // status::alerts_of_the_rows. Property: `alerts` and `warnings` hold the firing rules of this build, the critical ones
 // first, then by start, each with the severity, the value, the fix and the page of its rule; `alerts_ended` the alerts
 // that ended in the last 24 hours, that hour included, and no warning; the verdict is the first `critical` alert, then

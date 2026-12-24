@@ -299,6 +299,46 @@ async fn clean_stop_is_no_fault() {
     assert_eq!([state, verdict, reason.unwrap()], stale);
 }
 
+// start::ticks_ask_no_other_role. Property: the tick of collect needs no row of another role: while `role_status`
+// cannot be read it goes on, and its part of the `governor` row says nothing of maintain. That part says from its first
+// tick on since when the seen-on-no-other shares count, and that they have too few ids yet; the time stays. Source of
+// truth: docs/spec/flow.md#who-watches and #status; the rows by SQL, the clock of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ticks_ask_no_other_role() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let before = now_ms();
+    let c = live_only_ticking(&db, &urls(&net));
+    let part = async || -> Option<serde_json::Value> {
+        let sql = "SELECT (stages->'collect')::text FROM governor WHERE stages ? 'collect'";
+        let row = db.postgres().query_opt(sql, &[]).await.unwrap()?;
+        Some(serde_json::from_str(row.get(0)).unwrap())
+    };
+    let ticked = async |than: i64| {
+        wait_until("collect ticks", &c, || async {
+            part()
+                .await
+                .is_some_and(|p| p["at_ms"].as_i64() > Some(than))
+        })
+        .await;
+        part().await.unwrap()
+    };
+    let first = ticked(0).await;
+    let since = first["no_other"]["since_ms"].as_i64().unwrap();
+    assert!((before..=now_ms()).contains(&since), "{first}");
+    assert_eq!(first["no_other"]["enough"], false, "{first}");
+
+    let away = "ALTER TABLE role_status RENAME TO away";
+    db.postgres().batch_execute(away).await.unwrap();
+    let next = ticked(first["at_ms"].as_i64().unwrap()).await;
+    assert_eq!(next["no_other"], first["no_other"]);
+    assert!(next.get("maintain").is_none(), "{next}");
+    let back = "ALTER TABLE away RENAME TO role_status";
+    db.postgres().batch_execute(back).await.unwrap();
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+}
+
 // Property: after an unclean stop, a cursor after W moves back to W, one with no position gets W, where the stop ended
 // live, and one before W, an older gap, does not move. The log says how many moved back; no session, cursor or relay
 // row is deleted; the `open` row is closed `interrupted` and covers nothing. Source of truth:
