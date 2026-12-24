@@ -1916,6 +1916,68 @@ async fn old_and_new() -> (TempDb, Event, Event) {
     (a, old, new)
 }
 
+// Property: at midnight the live lane acknowledges an epoch of the new day while the lane of history has one sealed on the
+// old day, whose number it has not taken: its body can land while the backup runs, and no journal row names it. The cut of
+// the backup is the day of the lane that is behind, so the restore removes that body, as no sighting of it came. After a
+// clean stop no such epoch exists, and the cut is the newest day. Source of truth: the body planted here with its insert
+// day, the `batch` rows by hand, docs/spec/data.md#write-chain ("After a restore").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cut_is_the_day_of_the_lane_behind() {
+    let a = TempDb::new().await;
+    a.clickhouse()
+        .query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (toDateTime64('2026-01-01', 3, 'UTC'), '', 'all', '{}')")
+        .execute()
+        .await
+        .unwrap();
+    commit(&a, 1, &synthetic_at(1, NOV), CUT - 1).await;
+    commit(&a, 3, &synthetic_at(1, DEC), CUT).await;
+    a.postgres()
+        .execute(
+            "INSERT INTO batch SELECT 2, 'bulk', w, ins, 0, 1 FROM batch WHERE epoch = 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    a.clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex(repeat('01', 32)), ?, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), [], '', 0, 'full', ?)",
+        )
+        .bind(DEC + 50_000)
+        .bind(CUT - 1)
+        .execute()
+        .await
+        .unwrap();
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let m = manifest(&target, &backup.id).await;
+    assert_eq!(
+        (m.epoch.last_acked, m.epoch.insert_day),
+        (Some(3), Some(CUT - 1))
+    );
+    let b = TempDb::unmigrated().await;
+    assert_eq!(
+        onto(&b, &target, &backup.id).await.unwrap().orphans_removed,
+        1
+    );
+    let bodies: u64 = b
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(bodies, 2);
+
+    clean_stop(&a).await;
+    let backup = run(a.store(), &target, plan(start() + 60)).await.unwrap();
+    let m = manifest(&target, &backup.id).await;
+    assert_eq!(
+        (m.epoch.last_acked, m.epoch.insert_day),
+        (Some(3), Some(CUT))
+    );
+    clean(&target).await;
+}
+
 /// A whole rebuild of `tbl` on `db`, beside a collect that stops cleanly after it.
 async fn rebuilt(db: &TempDb, tbl: Locator) {
     let collect = db.store().collect_lock().await.unwrap();
