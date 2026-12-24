@@ -113,6 +113,14 @@ impl Manifest {
         if stated.format != FORMAT {
             return Err(wrong(&format!("is no {FORMAT} manifest")));
         }
+        // Some of these numbers nothing proves, and an import adds them up.
+        let mut numbers = stated
+            .files
+            .iter()
+            .flat_map(|f| [f.bytes, f.rows.unwrap_or(0)]);
+        if numbers.try_fold(0_u64, u64::checked_add).is_none() {
+            return Err(wrong("names more bytes and rows than any folder has"));
+        }
         let as_of = match &stated.cut {
             None => None,
             Some(cut) => {

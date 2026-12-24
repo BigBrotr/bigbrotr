@@ -84,9 +84,13 @@ notes. Are your contents large? Write a smaller number after `ROW_GROUPS_PER_FIL
 
 ## Read the end
 
-The import computes the id of each event again and verifies its signature. The last lines say what came in. `✓` means that
-every row was right. `!` and exit code 3 mean that rows were wrong, or that no row of a file came in: the lines under it
-count the reasons, and `rejects/` in the install folder has each wrong row with its number.
+The import computes the id of each event again and verifies its signature. Only a row whose `level` is `lean` or `meta`
+comes in as the folder states it: its content is not there, so no id can be computed. The line `not verifiable` counts
+these rows.
+
+The last lines say what came in. `✓` means that every row was right. `!` and exit code 3 mean that rows were wrong, or
+that no row of a file came in: the lines under it count the reasons, and `rejects/` in the install folder has each wrong
+row with its number.
 
 |Reason|What to do|
 |---|---|
@@ -121,5 +125,6 @@ SHA-256 of `MANIFEST.json`. `bigbrotr export` does this with the key of the inst
 A signature proves that the holder of the key made this folder, and that no byte of it changed since: the manifest has the
 SHA-256 of each file. An import refuses a folder whose signature does not hold.
 
-**A signature does not prove that a relay ever had an event.** Each event proves its author by its own signature. Which
-relay gave it, and when, is the word of the person who made the folder. Import a folder when you would believe that person.
+**A signature does not prove that a relay ever had an event.** Each event with its content proves its author by its own
+signature. Which relay gave it, and when, is the word of the person who made the folder. Import a folder when you would
+believe that person.

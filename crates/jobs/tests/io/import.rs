@@ -1950,8 +1950,12 @@ async fn a_folder_from_a_stranger() {
             "the files of events do not add up",
         ),
         (
-            Box::new(|m| m["files"][events]["rows"] = json!(u64::MAX)),
+            Box::new(|m| m["files"][events]["rows"] = json!(u64::MAX / 2)),
             "more than 1000000 rows",
+        ),
+        (
+            Box::new(|m| m["files"][events]["rows"] = json!(u64::MAX)),
+            "names more bytes and rows than any folder has",
         ),
         (
             set("/format", json!("bigbrotr.export/2")),
@@ -2039,6 +2043,97 @@ async fn a_folder_from_a_stranger() {
     knows(&here, "wss://known.example", RelayState::Active).await;
     let (report, _) = here.import(&folder, None).await.unwrap();
     assert_eq!((report.relays.known, report.conflicts), (1, vec![]));
+}
+
+// Property: what a folder states and cannot prove marks no event here and moves no limit. A request to delete or to
+// vanish with no content that has the id and the signature of its author marks; one whose id is not its own is rejected;
+// one that had a content comes in at `meta`, with no tag, and marks nothing. A cut in the future lets no later time in,
+// and rows beyond the number of the manifest do not fill `rejects/`. Source of truth: the requests written here, one of
+// them signed by the author, and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_proves_what_it_marks() {
+    let here = Here::new().await;
+    let notes = [0, 1, 2].map(|n| stored(1, NOV + n, 1, &[], "it stays", CUT));
+    put_events(&here.db, &notes).await;
+    let ask = |n: usize, at| stored(1, at, 5, &[&["e", &notes[n].id()]], "", CUT);
+    let (signed, forged) = (ask(0, NOV + 10), ask(1, NOV + 11));
+    let vanish = stored(1, NOV + 12, 62, &[&["relay", "ALL_RELAYS"]], "", CUT);
+    let row = |e: &Stored, id: &str, bytes: u32| {
+        format!(
+            "SELECT id, pubkey, kind, created_at, tags, CAST(NULL, 'Nullable(String)') AS content, sig, 'lean' AS level, \
+                    {bytes} AS content_bytes FROM ({})",
+            rows_of_events(&[with(e, "id", json!(id))])
+        )
+    };
+    let rows = [
+        row(&signed, &signed.id(), 0),
+        row(&forged, &"ab".repeat(32), 0),
+        row(&vanish, &"cd".repeat(32), 7),
+    ];
+    let requests = parquet(&here, &rows.join(" UNION ALL ")).await;
+    let late = [
+        (notes[2].id(), "2026-12-24 12:00:00.000"),
+        (notes[2].id(), "2026-11-20 08:00:00.250"),
+    ];
+    let late: Vec<Row<'_>> = late
+        .iter()
+        .map(|(id, time)| (&**id, NOV + 2, 1, "wss://one.example", "req", "anon", *time))
+        .collect();
+    let late = parquet(&here, &rows_of_sightings(&late)).await;
+    let folder = own_folder(
+        &here,
+        "stranger",
+        &[
+            ("events/part-0000.parquet", requests, 3),
+            ("sightings/part-0000.parquet", late, 2),
+        ],
+    );
+    let mut manifest = manifest_of(&folder);
+    manifest["cut"] = json!({ "as_of": "2099-01-01", "canon": 1 });
+    tell(&folder, &manifest);
+    let (report, _) = here.import(&folder, None).await.unwrap();
+    let e = &report.events;
+    assert_eq!((e.read, e.new, e.new_lean, e.new_meta), (3, 2, 1, 1));
+    assert_eq!(e.rejected_by, BTreeMap::from([("bad_id".to_owned(), 1)]));
+    let of_time = BTreeMap::from([("bad_time".to_owned(), 1)]);
+    assert_eq!(report.sightings.left_out_by, of_time);
+
+    here.close_today().await;
+    let marks = "SELECT concat(toString(created_at), ' ', ifNull(toString(deletion_requested), '-'), ' ', \
+                 ifNull(toString(vanish_requested), '-')) FROM bb_event WHERE kind = 1";
+    let of = |n: u64, marks: &str| format!("{} {marks}", NOV + n);
+    let expected = [
+        of(0, "true false"),
+        of(1, "false false"),
+        of(2, "false false"),
+    ];
+    assert_eq!(here.ch(marks).await, expected);
+
+    let pack = |text: &str| zstd::encode_all(text.as_bytes(), 3).unwrap();
+    let wrong =
+        "{\"id\":\"zz\",\"url\":\"\",\"method\":\"\",\"access\":\"\",\"first_seen_ms\":1}\n";
+    let folder = own_folder(
+        &here,
+        "lines",
+        &[
+            (
+                "events/part-0000.jsonl.zst",
+                pack(&format!("{}\n", line(&notes[0]))),
+                1,
+            ),
+            (
+                "sightings/month=2026-11/part-0000.jsonl.zst",
+                pack(&wrong.repeat(9)),
+                2,
+            ),
+        ],
+    );
+    let stopped = here.import(&folder, None).await.unwrap_err().to_string();
+    assert!(
+        stopped.contains("has more rows than the MANIFEST.json names"),
+        "{stopped}"
+    );
+    assert_eq!(here.rejects(2).len(), 2);
 }
 
 /// The rows of `lines`, events as JSON, with the columns of docs/spec/data.md#own-folder.

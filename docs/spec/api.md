@@ -2151,7 +2151,7 @@ exports/2026-11/
 ├── sessions/part-0000.parquet …                   # sessions whose window overlaps the filter; transitions, retention, samples, checks, docs the same way
 ├── stats/kind_day/part-0000.parquet …             # one folder per statistics view of a per-period table, at the cut
 ├── events/month=2026-11/part-0000.parquet …
-├── requests/month=2026-12/part-0000.parquet …     # the deletion and vanish requests of these events that the filter leaves out
+├── requests/part-0000.parquet …                   # the deletion and vanish requests of these events that the filter leaves out
 └── sightings/month=2026-11/part-0000.parquet …
 ```
 

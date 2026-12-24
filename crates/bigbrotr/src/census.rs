@@ -150,7 +150,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 },
                 places,
                 discovery,
-                Canary::new(&config.census.canary, &list, Box::new(Resolver::new)),
+                Canary::new(&config.census.canary, &list, Box::new(Resolver::new))
+                    .off(matches!(&config.relays, Relays::Listed(list) if list.is_empty())),
                 &Wall,
                 &handles.census,
                 bigbrotr_store::governor::Every::new(),

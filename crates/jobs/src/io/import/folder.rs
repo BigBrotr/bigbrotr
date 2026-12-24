@@ -39,7 +39,7 @@ const FILE_ROWS_MAX: u64 = 1_000_000;
 const PATH_MAX: usize = 255;
 /// The most bytes of the rows of a file before compression: a file of an export has an eighth of it.
 const TEXT_MAX: u64 = 1_000_000_000;
-/// The most relay URLs of a folder with no table of relays: they are in memory, and no registry has as many.
+/// The most relay URLs of a folder: they are in memory, and no registry has as many.
 const URLS_MAX: usize = 1_000_000;
 const PARQUET: &str = ".parquet";
 const LINES: &str = ".jsonl.zst";
@@ -60,7 +60,7 @@ const STATISTICS: &str = "stats/";
 pub(super) struct Source {
     root: PathBuf,
     pub(super) manifest: Manifest,
-    /// The end of the last day of the folder: no row of it is of a later time. A folder with no cut ends now.
+    /// The end of the last day of the folder, now at the latest: no row of it is of a later time.
     end_ms: i64,
     /// The columns of each Parquet file that an import opens, by its path.
     shapes: HashMap<String, Shape>,
@@ -72,7 +72,9 @@ impl Source {
         let day = manifest.as_of.map(|day| (day + 1) * time::DAY_S * 1000);
         Ok(Source {
             root: root.to_owned(),
-            end_ms: day.and_then(|ms| i64::try_from(ms).ok()).unwrap_or(now_ms),
+            end_ms: day
+                .and_then(|ms| i64::try_from(ms).ok())
+                .map_or(now_ms, |ms| ms.min(now_ms)),
             manifest,
             shapes: HashMap::new(),
         })
@@ -239,6 +241,7 @@ impl Source {
             let sql = "SELECT url, network, state, alias_of FROM rows ORDER BY n";
             let loaded = self.load(job, file, &RELAYS, "import.relays").await?;
             addresses.extend(loaded.rows::<Address>(sql).await?);
+            bounded("relays/", addresses.len())?;
         }
         if self.files("relays").next().is_some() {
             return Ok(addresses);
@@ -248,11 +251,7 @@ impl Source {
             let sql = format!("SELECT DISTINCT url FROM rows LIMIT {}", URLS_MAX + 1);
             let loaded = self.load(job, file, &URLS, "import.urls").await?;
             urls.extend(loaded.rows::<String>(&sql).await?);
-            if urls.len() > URLS_MAX {
-                return Err(Stop::Text(format!(
-                    "its sightings name more than {URLS_MAX} relay URLs"
-                )));
-            }
+            bounded("sightings/", urls.len())?;
         }
         Ok(urls.into_iter().map(Address::of_url).collect())
     }
@@ -267,6 +266,7 @@ impl Source {
             );
             let loaded = self.load(job, file, &CHECKS, "import.checks").await?;
             urls.extend(loaded.rows::<String>(&sql).await?);
+            bounded("checks/", urls.len())?;
         }
         Ok(urls)
     }
@@ -533,10 +533,7 @@ impl Source {
         let mut take = |rows: Vec<admit::Read>| -> Result<u64, Stop> {
             // Before a row of them goes to the rejects: a small packed file can hold a billion lines.
             if read + super::count(rows.len()) > file.rows.unwrap_or_default() {
-                return Err(Stop::Text(format!(
-                    "{} has more rows than the {MANIFEST} names",
-                    file.path
-                )));
+                return Err(more(file));
             }
             for row in rows {
                 read += 1;
@@ -637,6 +634,10 @@ impl Source {
         let mut rows = loaded.cursor::<Seen>(&sql)?;
         let (mut block, mut counts) = (Block::default(), Rows::default());
         while let Some(s) = rows.next().await.map_err(|e| loaded.failed(e))? {
+            // Before the row goes to the rejects, as with the events.
+            if counts.read >= file.rows.unwrap_or_default() {
+                return Err(more(file));
+            }
             counts.read += 1;
             let method = match s.method.as_str() {
                 "live" => Some(Method::Live),
@@ -713,6 +714,23 @@ const SPAN: &str =
 const STORED: &str = "(r.kind, r.created_at, r.key) IN (SELECT kind, created_at, id FROM events \
        WHERE created_at BETWEEN (SELECT minIf(created_at, whole) FROM rows) AND (SELECT maxIf(created_at, whole) FROM rows) \
          AND kind IN (SELECT kind FROM rows WHERE whole) AND id IN (SELECT key FROM rows WHERE whole))";
+
+/// `table` names no more relay URLs than `URLS_MAX`.
+fn bounded(table: &str, urls: usize) -> Result<(), Stop> {
+    if urls <= URLS_MAX {
+        return Ok(());
+    }
+    Err(Stop::Text(format!(
+        "its {table} names more than {URLS_MAX} relay URLs"
+    )))
+}
+
+fn more(file: &FileEntry) -> Stop {
+    Stop::Text(format!(
+        "{} has more rows than the {MANIFEST} names",
+        file.path
+    ))
+}
 
 /// The file has the rows that its manifest names.
 fn whole(file: &FileEntry, read: u64) -> Result<(), Stop> {
