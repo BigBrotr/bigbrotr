@@ -181,6 +181,8 @@ pub struct SessionEnd {
     /// session or a live recovery, with `None` inside when the relay has no such gap; `None` for every other session,
     /// which changes no gap (docs/spec/collect.md#live, "the kept start of a gap").
     pub gap_from_ms: Option<Option<i64>>,
+    /// Why a live session ended `interrupted`, a name of ours and never text of the relay; `None` for every other end.
+    pub cause: Option<String>,
 }
 
 /// What a session cost: `SessionEnd::{messages, bytes, pages}`. Each message counts in one session only.
@@ -1056,6 +1058,8 @@ struct Running {
     revisit: bool,
     /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
     message_limit: bool,
+    /// `SessionEnd::cause`.
+    cause: Option<String>,
     /// The saturated seconds of a walk inside its written window (docs/spec/collect.md#req-walk).
     saturated: Vec<Gap>,
     started_ms: i64,
@@ -1243,7 +1247,7 @@ impl<R> Ctx<R> {
         let span = tracing::info_span!(
             "session",
             id = id.0,
-            relay = self.relay.0,
+            relay_id = self.relay.0,
             method = method.as_str()
         );
         let kinds = match method {
@@ -1262,6 +1266,7 @@ impl<R> Ctx<R> {
             start: None,
             revisit: false,
             message_limit: false,
+            cause: None,
             saturated: Vec::new(),
             started_ms: at,
             window: Window::EMPTY,
@@ -1342,6 +1347,7 @@ impl<R> Ctx<R> {
             status,
             asked: s.asked != Some(false),
             gap_from_ms,
+            cause: s.cause,
         })
     }
 

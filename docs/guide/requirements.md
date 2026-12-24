@@ -15,7 +15,8 @@ and the traffic are the cost.
   give the [pages](operate.md#pages) a public name.
 - A clock that is right (`chrony` or `systemd-timesyncd`): the first sighting of an event is a time of your host.
 
-A hard disk is not supported: the engine writes and joins many files, and a disk with a moving head does not keep up.
+A hard disk is not supported: the engine writes and joins many files, and a disk with a moving head does not keep up. `init`
+measures the disk before its first question, and warns about one that is too slow.
 
 ## The cost
 

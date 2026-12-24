@@ -49,7 +49,7 @@ use super::stages::{self, Reading, Tally};
 use crate::alerts::{Starts, maintain_seen};
 use crate::config::{self, Derived};
 use crate::date::{now_ms, unix_ms};
-use crate::metrics::BigbrotrMetrics;
+use crate::metrics::CollectMetrics;
 use crate::render::form::ratio;
 use crate::status::stages::{MaintainSeen, NoOther};
 
@@ -514,7 +514,7 @@ pub(super) struct Summary {
     pub(super) map: SharedMap,
     /// The memory of history, which the stage and the runner fill.
     pub(super) account: Account,
-    pub(super) gauges: BigbrotrMetrics,
+    pub(super) gauges: CollectMetrics,
     /// The pool that checks the copies of the actors.
     pub(super) verify: Verify,
 }
@@ -951,6 +951,9 @@ impl Flow {
                 .set(i64::try_from(n).unwrap_or(i64::MAX));
         }
         let part = self.summary.tally.collect(unix_ms(at), &reading);
+        if let Some(sessions) = self.summary.tally.sessions(unix_ms(at), false) {
+            sessions.log();
+        }
         let gauges = &self.summary.gauges;
         gauges
             .live_lag_seconds

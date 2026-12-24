@@ -1040,7 +1040,7 @@ mod nip11 {
         let text = log.text();
         for from in [near, away[1].2, away[3].2, away[5].2, away[6].2] {
             let line = format!(
-                r#""relay": "{}", "why": "the budget let no connection of it go""#,
+                r#""relay_id": "{}", "why": "the budget let no connection of it go""#,
                 from.0
             );
             assert_eq!(text.matches(&line).count(), 1, "{line} in {text}");

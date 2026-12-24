@@ -6,7 +6,7 @@ use bigbrotr_query::status::ScreenLine;
 use bigbrotr_serve::web::{Context, Reader, status};
 use serde_json::{Value, json};
 
-use super::tests::documents;
+use super::tests::{a_prune_runs, documents};
 use crate::render::screens::TTY;
 use crate::render::status::{lines, status as text};
 
@@ -213,6 +213,22 @@ fn each_number_is_a_field() {
         }
     }
     assert!(seen > 100, "{seen}");
+}
+
+// Property: while a prune has collect wait, each part that shows the row of collect says so over its last values, and the
+// table of the roles names the wait in place of the relays that were live. Source of truth:
+// docs/spec/collect.md#prune-pause (every live subscription is closed until the prune ends).
+#[test]
+fn a_prune_is_named_beside_the_last_values() {
+    let doc = a_prune_runs();
+    let page = page(&doc, true);
+    for id in ["collect", "history", "relays", "disk"] {
+        let part = said(within(&page, id));
+        assert!(part.contains("collect waits for a prune"), "{id}: {part}");
+    }
+    let roles = said(within(&page, "roles"));
+    assert!(roles.contains("waits for a prune"), "{roles}");
+    assert!(!roles.contains("relays live"), "{roles}");
 }
 
 // Property: the part of the backup says when the last proven backup began, how many partitions have no passed proof while

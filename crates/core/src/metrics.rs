@@ -1,4 +1,4 @@
-//! The metrics of core, prefix `bb_core_`, on the registry that the binary passes in (docs/spec/code.md#metrics,
+//! The metrics of core, prefix `bb_permits_`, on the registry that the binary passes in (docs/spec/code.md#metrics,
 //! docs/spec/flow.md#metrics, row "permits"). The one label is the pool, a fixed word; no metric has a relay label.
 
 use std::sync::atomic::AtomicU64;
@@ -39,18 +39,18 @@ pub struct PermitMetrics {
     pub permits_capacity_bytes: Family<PoolLabel, BytesGauge>,
 }
 
-/// Registers the core metrics under `bb_core_` and returns the handles. One call per registry. A series exists once a
+/// Registers the core metrics under `bb_permits_` and returns the handles. One call per registry. A series exists once a
 /// pool is built with the handle: a scrape before that shows no pool, never a size of 0.
 pub fn register(r: &mut Registry) -> PermitMetrics {
     let m = PermitMetrics::default();
-    let r = r.sub_registry_with_prefix("bb_core");
+    let r = r.sub_registry_with_prefix("bb_permits");
     r.register(
-        "permits_bytes",
+        "bytes",
         "Bytes held by the permits of each pool",
         m.permits_bytes.clone(),
     );
     r.register(
-        "permits_capacity_bytes",
+        "capacity_bytes",
         "Size of each pool; for history its cap, the credit is bb_store_governor_credit_ratio",
         m.permits_capacity_bytes.clone(),
     );

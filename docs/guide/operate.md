@@ -21,8 +21,8 @@ want to change something.
 Each first line is the answer. When something is wrong, the command to type stands under it. `status` has parts for more:
 `./bigbrotr status collect`, `history`, `relays`, `census`, `disk` and `backup`. `-v` shows the numbers behind an answer.
 
-For a script or a monitor of your own, `./bigbrotr status --json` has the verdict in `verdict.state`: `ok`, `warn`,
-`fail` or `unknown`.
+For a script or a monitor of your own, `./bigbrotr health` ends with 0 while the verdict is `ok` or `warn`, and else with 1
+and the reason. `./bigbrotr status --json` has the verdict in `verdict.state`: `ok`, `warn`, `fail` or `unknown`.
 
 Four roles do the work: `collect` reads the relays, `census` checks them, `maintain` has the backup, the alerts and the
 repairs, and `serve` has the pages and the API. If one ends, Docker starts it again, and the others go on.

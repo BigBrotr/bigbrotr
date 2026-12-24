@@ -5,6 +5,7 @@
 <section class="block c-6" id="{{ id }}" aria-labelledby="h-{{ id }}">
   <div class="head"><h2 id="h-{{ id }}">{{ name }}</h2>{% if !aside.is_empty() %}<span class="aside"><code class="nowrap">{{ aside }}</code></span>{% endif %}</div>
   {% if let Some(since) = tick.silent() %}<p class="say">{{ crate::web::state::lens(Lens::Down, "stale") }} no sign of life since {{ since }}: these are the last values.</p>{% endif %}
+  {% if tick.prunes %}<p class="say">{{ crate::web::state::lens(Lens::Part, "paused") }} collect waits for a prune: no relay is read until it ends, and these are the last values.</p>{% endif %}
   {{ caller() }}
 </section>
 {%- endmacro -%}

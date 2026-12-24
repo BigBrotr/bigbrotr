@@ -9,6 +9,7 @@ mod backup;
 mod day;
 mod open;
 mod parts;
+mod probe;
 
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
@@ -22,6 +23,7 @@ use day::{CHECKS, Days, Limits};
 pub use day::{Day, closed_days, is_closed, last_closed, last_removal, off_days, put_checks};
 pub use open::InvariantsPart;
 pub use parts::{Parts, broken_parts};
+pub use probe::{DiskSpeed, DiskState, HostProbe, MemoryRoom, ProcessorSpeed};
 
 use super::apply_steps;
 use super::progress::{self, Bar};
@@ -86,6 +88,9 @@ pub struct DoctorDoc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parts: Option<Parts>,
     pub disk: DiskFree,
+    /// The speed of this host against the need of the configured relays; only with `--probe`, which measures it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe: Option<HostProbe>,
     /// Absent with no backup target.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<BackupState>,
@@ -784,6 +789,7 @@ impl DoctorDoc {
             detached_parts,
             parts,
             disk,
+            probe: None,
             backup,
             setup: None,
             wrong_folders: None,
