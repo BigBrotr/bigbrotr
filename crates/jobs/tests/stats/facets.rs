@@ -145,27 +145,26 @@ async fn facet_month_as_of() {
     assert_ne!(first, rig.read(&direct(D + 1)).await);
 }
 
-/// The start values of the bound of free text, and the slices of a run in one piece.
-const START: (u64, u64) = (3, 1_000);
+/// The start value of the bound of free text, and the slices of a run in one piece.
+const START: u64 = 1_000;
 
-/// Brings every table to the insert day `day` with the bound `(least_keys, most_values)` of free text.
-async fn run(rig: &Rig, day: i32, bound: (u64, u64)) {
+/// Brings every table to the insert day `day` with the bound `most_values` of free text.
+async fn run(rig: &Rig, day: i32, bound: u64) {
     let ran = day::run(rig.job(), after(day), limits(bound)).await;
     let report = ran.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
 }
 
 /// Rebuilds the two tables with the same bound.
-async fn again(rig: &Rig, day: i32, bound: (u64, u64)) {
+async fn again(rig: &Rig, day: i32, bound: u64) {
     let tables = ["facet_month", "facet_day"];
     let ran = rebuild::run(rig.job(), &tables, Removed::Keep, after(day), limits(bound)).await;
     let report = ran.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
 }
 
-fn limits((least_keys, most_values): (u64, u64)) -> Limits {
+fn limits(most_values: u64) -> Limits {
     Limits {
-        least_keys,
         most_values,
         ..ONE.into()
     }
@@ -237,24 +236,25 @@ fn every_pair() -> String {
 }
 
 /// The pairs with the period `period` of their event, and as `v` the value, or `''` when the bound leaves it out: for an
-/// insert day, a period and a facet of free text, the values in the order of their keys and then of their text, cut.
-fn bounded(period: &str, (least_keys, most_values): (u64, u64)) -> String {
+/// insert day, a period and a facet of free text, the values in the order of their keys, their uses and their text, cut.
+fn bounded(period: &str, most_values: u64) -> String {
     let all = every_pair();
     format!(
         "SELECT p.*, {period} AS period, \
                 if(facet IN ('note', 'reaction', 'nsec') OR has(k.best, value), value, '') AS v \
          FROM ({all}) AS p LEFT JOIN ( \
            SELECT ins, period, facet, \
-                  arrayMap(x -> x.2, arraySlice(arraySort(x -> (-toInt64(x.1), x.2), groupArray((keys, value))), 1, {most_values})) \
+                  arrayMap(x -> x.3, arraySlice( \
+                    arraySort(x -> (-toInt64(x.1), -toInt64(x.2), x.3), groupArray((keys, uses, value))), 1, {most_values})) \
                     AS best \
-           FROM (SELECT ins, {period} AS period, facet, value, count(DISTINCT key) AS keys FROM ({all}) \
-                 GROUP BY ins, period, facet, value) WHERE keys >= {least_keys} GROUP BY ins, period, facet) AS k \
+           FROM (SELECT ins, {period} AS period, facet, value, count(DISTINCT key) AS keys, count() AS uses FROM ({all}) \
+                 GROUP BY ins, period, facet, value) GROUP BY ins, period, facet) AS k \
          ON k.ins = p.ins AND k.period = {period} AND k.facet = p.facet"
     )
 }
 
 /// The rows of the tag and content facets of `facet_month` by the direct query.
-fn direct_month(bound: (u64, u64)) -> String {
+fn direct_month(bound: u64) -> String {
     let pairs = bounded(MONTH, bound);
     format!(
         "SELECT facet, period, kind, v, ins, count() FROM ({pairs}) WHERE facet != 'hashtag' \
@@ -263,7 +263,7 @@ fn direct_month(bound: (u64, u64)) -> String {
 }
 
 /// The rows of `facet_day` by the direct query.
-fn direct_day(bound: (u64, u64)) -> String {
+fn direct_day(bound: u64) -> String {
     let pairs = bounded("day", bound);
     format!(
         "SELECT facet, period, v, ins, count(), if(v = '', 0, count(DISTINCT key)) FROM ({pairs}) \
@@ -340,9 +340,9 @@ fn tagged() -> Vec<Ev> {
 }
 
 /// Runs the days of `tagged` with `bound`, then rebuilds, and compares `rows` with `direct` after each.
-async fn equal_direct(rows: &str, direct: impl Fn((u64, u64)) -> String) -> Vec<String> {
+async fn equal_direct(rows: &str, direct: impl Fn(u64) -> String) -> Vec<String> {
     let mut of_start = Vec::new();
-    for bound in [START, (2, 2)] {
+    for bound in [START, 2] {
         let rig = Rig::new().await;
         rig.write(&tagged()).await;
         run(&rig, D + 2, bound).await;
@@ -364,16 +364,17 @@ fn holds(rows: &[String], row: &str) {
 
 // Property: each row of the tag and content facets of `facet_month` holds the new events of the insert day, month and
 // kind with the value, or the uses of the values that the bound leaves out; the day job and a rebuild write the same
-// rows, with the start values of the bound and with 2 and 2. A note that only mentions is a note, a client of one key is
-// in the row of the empty value, an empty reaction is a `+`, a note stored at `lean` has no `nsec` and a gift wrap and a
-// group message no facet. Source of truth: the direct query over `events`, and the rows written here.
+// rows, with the start value of the bound and with 2. A note that only mentions is a note, a client of one key has a row of
+// its own because the table has room, an empty reaction is a `+`, a note stored at `lean` has no `nsec` and a gift wrap
+// and a group message no facet. Source of truth: the direct query over `events`, and the rows written here.
 #[tokio::test]
 async fn facets_say_what_was_tagged() {
     let rows = equal_direct(ROWS_OF_MONTH, direct_month).await;
     let one = |row: &str| holds(&rows, &row.replace("{D}", &D.to_string()));
     one("client 2026-12-01 1 Kept {D} 3");
-    one("client 2026-12-01 1  {D} 1");
-    one("client 2026-12-01 7  {D} 1");
+    one("client 2026-12-01 1 Rare {D} 1");
+    one("client 2026-12-01 7 Rare {D} 1");
+    assert!(rows.iter().all(|row| !row.contains("  ")), "{rows:#?}");
     one("note 2026-12-01 1 reply {D} 1");
     one("note 2026-12-01 1 quote {D} 1");
     one("reaction 2026-12-01 7 + {D} 3");
@@ -390,34 +391,38 @@ async fn facets_say_what_was_tagged() {
 }
 
 // Property: each row of `facet_day` holds the new events of the insert day and the day of created_at with the value, and
-// the keys that signed them; a note with two hashtags that no other key used gives 2 uses and no keys in the row of the
-// empty value, and a hashtag of nine 3-byte characters stays whole. The day job and a rebuild write the same rows.
+// the keys that signed them, also a hashtag and a client that one key alone used, because the table has room; a hashtag
+// of nine 3-byte characters stays whole. The day job and a rebuild write the same rows.
 // Source of truth: the direct query over `events`, and the rows written here.
 #[tokio::test]
 async fn facet_day_equals_direct() {
     let rows = equal_direct(ROWS_OF_DAY, direct_day).await;
     let nine = "\u{65e5}".repeat(9);
     holds(&rows, &format!("hashtag 2026-12-09 {nine} {D} 3 3"));
-    // `one` and `two` of one note, and the `x` of another
-    holds(&rows, &format!("hashtag 2026-12-09  {D} 3 0"));
+    for of_one in ["one", "two", "x"] {
+        holds(&rows, &format!("hashtag 2026-12-09 {of_one} {D} 1 1"));
+    }
     holds(&rows, &format!("hashtag 1970-01-01 old {} 3 3", D + 1));
     holds(&rows, &format!("hashtag 2106-02-07 future {} 3 3", D + 2));
     holds(&rows, &format!("client 2026-12-09 Kept {D} 6 3"));
-    holds(&rows, &format!("client 2026-12-09  {D} 2 0"));
+    holds(&rows, &format!("client 2026-12-09 Rare {D} 2 1"));
+    assert!(rows.iter().all(|row| !row.contains("  ")), "{rows:#?}");
 }
 
-// Property: with the bounds 2 and 2, of five client names of one insert day and month the two with the most keys are
-// kept, with one place for the two names that share the second one: the lower. The uses of the other three add up in
-// the row of the empty value, however many events one key signs with them, and a closed list as `note` has no bound. The
-// day job and a rebuild of the month keep the same two. Source of truth: the events written here, counted by hand.
+// Property: with room for 3 values, of six client names of one insert day and month the three with the most keys are
+// kept: of the names with two keys the one with more uses, and of two that share both the lower one. The uses of the
+// others add up in the row of the empty value, however many events one key signs with them, and a closed list as `note`
+// has no bound. The day job and a rebuild of the month keep the same three. Source of truth: the events written here,
+// counted by hand.
 #[tokio::test]
 async fn free_text_bound() {
     let rig = Rig::new().await;
     let mut events = Vec::new();
     for (client, keys, each) in [
         ("e-most", 3_u8, 1),
-        ("d-tie", 2, 9),
+        ("d-uses", 2, 9),
         ("c-tie", 2, 1),
+        ("b-tie", 2, 1),
         ("b-one", 1, 20),
         ("a-one", 1, 1),
     ] {
@@ -430,23 +435,25 @@ async fn free_text_bound() {
         }
     }
     rig.write(&events).await;
-    run(&rig, D, (2, 2)).await;
+    run(&rig, D, 3).await;
     let of_month = [
-        format!("client 2026-12-01 1  {D} 39"),
-        format!("client 2026-12-01 1 c-tie {D} 2"),
+        format!("client 2026-12-01 1  {D} 23"),
+        format!("client 2026-12-01 1 b-tie {D} 2"),
+        format!("client 2026-12-01 1 d-uses {D} 18"),
         format!("client 2026-12-01 1 e-most {D} 3"),
-        format!("note 2026-12-01 1 note {D} 44"),
-        format!("tag 2026-12-01 1 client {D} 44"),
+        format!("note 2026-12-01 1 note {D} 46"),
+        format!("tag 2026-12-01 1 client {D} 46"),
     ];
     let of_day = [
-        format!("client 2026-12-09  {D} 39 0"),
-        format!("client 2026-12-09 c-tie {D} 2 2"),
+        format!("client 2026-12-09  {D} 23 0"),
+        format!("client 2026-12-09 b-tie {D} 2 2"),
+        format!("client 2026-12-09 d-uses {D} 18 2"),
         format!("client 2026-12-09 e-most {D} 3 3"),
-        format!("note 2026-12-09 note {D} 44 3"),
+        format!("note 2026-12-09 note {D} 46 3"),
     ];
     assert_eq!(rig.read(ROWS_OF_MONTH).await, of_month);
     assert_eq!(rig.read(ROWS_OF_DAY).await, of_day);
-    again(&rig, D, (2, 2)).await;
+    again(&rig, D, 3).await;
     assert_eq!(rig.read(ROWS_OF_MONTH).await, of_month);
     assert_eq!(rig.read(ROWS_OF_DAY).await, of_day);
 }

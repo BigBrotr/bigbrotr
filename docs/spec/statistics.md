@@ -1957,7 +1957,7 @@ Each statistic that rule 11 names has one test. The test builds a fixture that h
 | `holder_month_equals_direct` | v0.4 | an event on two relays of one host (`no_other_host`, not `on_one_relay`), on a relay and its alias (one relay), on a clearnet and a Tor relay (no `no_other_network` row), a kind 4 event (left out), and an event that the largest relay does not hold (`cover` at the second position) |
 | `relay_first_live_only` | v0.5 | two live arrivals of one event 1 ms apart (the first relay gets it), a `req` sighting before both (not counted), an event first seen the day before (in no row), an author with no list version (`unknown`), a live kind 1059 and a live kind 445 event (in no row) |
 | `restricted_served_anon_only` | v0.5 | a kind 1059 event served by `live` (counted), by `live_auth` (not), announced by `neg` (not), imported (not); a rebuild gives the rows of the day job (no row with `ins` 0) |
-| `facets_say_what_was_tagged` | v0.8 | a kind 1 with only `mention` `e` tags (a note), a positional reply, a quote; a `client` value of one key (in the row `''`) and of three keys (kept); one note with two rare hashtags (2 uses in the row `''`, no `keys`); a hashtag of nine 3-byte characters (whole); a reaction with empty content (`+`); a note stored at `lean` (no `nsec` row); a kind 1059 event and one of kind 445 (no facet) |
+| `facets_say_what_was_tagged` | v0.8 | a kind 1 with only `mention` `e` tags (a note), a positional reply, a quote; a `client` value of one key and of three keys, and one note with two rare hashtags (each in a row of its own, because the table has room); a hashtag of nine 3-byte characters (whole); a reaction with empty content (`+`); a note stored at `lean` (no `nsec` row); a kind 1059 event and one of kind 445 (no facet) |
 | `delay_first_late_classes` | v0.5 | a burst of 20 late first live arrivals on one relay in one minute (`sync`), a late event whose `created_at` another relay's history session covered and that ended the day before (`backdated`), a late event with a session that ended on the insert day (`unclassified`), and a kind 1059 event 2 days old (not in the table) |
 
 The SQL of this file for `write_relay_span` (input and read), `day_events`, `author_kind` (reads), `author_day`, `active_authors`, `author_relay`, `relay_declared`, `seen_only_here`, the removal causes and `bb.relay_removal_month` was run on ClickHouse 26.8.59 on one fixture with the cases above (alias, import pseudo relay, list versions with a tie and a future version, a `meta` version, one-time keys, a sync burst, a covered and a saturated second, a skipped kind, each removal cause, two audit passes): each result equalled a direct computation of the definition from the raw rows (measured). It shows what the steps compute, not their cost at size. The coverage denominators ([#coverage](#coverage)) were run the same way on their own fixture. The SQL of `overlap`, the content groups and `replication_month` (`content_groups`) was run the same way on a fixture with the cases of `overlap_groups_two_way` and `replication_month_equals_direct`, a chain of three relays where the two ends do not pair, a pair under the shared-events threshold, a relay outside the stored set, an alias address, an import pseudo relay and a sighting after `as_of`, in two slices and in one: each result equalled the hand values and a direct computation of the definition (measured). The outbox check is in [api.md#res-author](api.md#res-author), run the same way on the fixture of `outbox_share_direct`.
@@ -2277,17 +2277,17 @@ GROUP BY facet, value, pk8, day, kind, fi;
 
 `day_tags` is a working table of the pass with no event id: a row is one key, day, kind and value with its count of events, so the steps count events with `sum(n)` and keys with the distinct `pk8`. Rows of one key from two slices stay apart and add up.
 
-**The bound of free text.** A tag name, a hashtag, a client name, a protocol, a host and a report type are text that any key can write. A value is kept only among the 1,000 values with the most keys, and only where at least 3 keys used it (start values; a tie goes to the lower value), counted per insert day and month in `facet_month`, and per insert day and created day in `facet_day`. The 1,000 are what bounds a table: keys are free, so 3 keys are not 3 people, and that limit only keeps a value that one or two keys use out of every row. The day job and a rebuild keep the same values, because both see the same events of a month with the same first insert day. The count of a value is the events of the insert days on which it passed the bound. The uses of the other values count in the row with the value `''`, which the views give as NULL: for the facets with one value per event (`client`, `bridge`) it is a number of events; for `tag`, `hashtag`, `media_host` and `report_type` it counts (event, value) pairs, so it is no number of events. `note`, `reaction`, `nsec`, `size`, `hour` and `level` have a closed list of values and no bound.
+**The bound of free text.** A tag name, a hashtag, a client name, a protocol, a host and a report type are text that any key can write. A value is kept among the 1,000 values with the most keys (start value; of two with as many keys the one with more uses comes first, then the lower one), counted per insert day and month in `facet_month`, and per insert day and created day in `facet_day`. The 1,000 are what bounds a table, and nothing else leaves a value out: on a day with fewer values each one has its row, also when one key alone used it. Why no second limit, as at least 3 keys: on the test corpus the notes of a day in January 2023 have 270 hashtags in the median and those of the first week of October 2025 2,411; that limit left out 62% and 68% of the uses, and the order alone leaves out none and 22%, for 267 and 912 rows a day in place of 8 and 91 (measured). The price is on a day of history: 524,000 events of the corpus over 2,173 created days give 74,000 rows of hashtags and clients, not 2,700, so one row for about seven events (measured). Keys are free, so a value with many keys is not one of many people. The day job and a rebuild keep the same values, because both see the same events of a month with the same first insert day. The count of a value is the events of the insert days on which it passed the bound. The uses of the other values count in the row with the value `''`, which the views give as NULL: for the facets with one value per event (`client`, `bridge`) it is a number of events; for `tag`, `hashtag`, `media_host` and `report_type` it counts (event, value) pairs, so it is no number of events. `note`, `reaction`, `nsec`, `size`, `hour` and `level` have a closed list of values and no bound.
 
 ```sql
 -- the tag and content facets of facet_month (#facet-month), v0.8
 INSERT INTO bigbrotr.facet_month
 WITH kept AS (
   SELECT fi, month, facet, value FROM (
-    SELECT fi, month, facet, value, row_number() OVER (PARTITION BY fi, month, facet ORDER BY keys DESC, value) AS place
-    FROM (SELECT fi, mon_date(day) AS month, facet, value, uniqExact(pk8) AS keys
+    SELECT fi, month, facet, value, row_number() OVER (PARTITION BY fi, month, facet ORDER BY keys DESC, uses DESC, value) AS place
+    FROM (SELECT fi, mon_date(day) AS month, facet, value, uniqExact(pk8) AS keys, sum(n) AS uses
           FROM bigbrotr.day_tags WHERE facet IN ('tag', 'client', 'bridge', 'media_host', 'report_type')
-          GROUP BY fi, month, facet, value HAVING keys >= 3))
+          GROUP BY fi, month, facet, value))
   WHERE place <= 1000)
 SELECT facet, mon_date(day) AS month, kind,
        if(facet IN ('note', 'reaction', 'nsec') OR (fi, month, facet, value) IN (SELECT fi, month, facet, value FROM kept),
@@ -2321,17 +2321,17 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 INSERT INTO bigbrotr.facet_day
 WITH c AS (
   SELECT fi, day, facet, value, sum(n) AS events, uniqExact(pk8) AS keys,
-         row_number() OVER (PARTITION BY fi, day, facet ORDER BY keys DESC, value) AS place
+         row_number() OVER (PARTITION BY fi, day, facet ORDER BY keys DESC, events DESC, value) AS place
   FROM bigbrotr.day_tags WHERE facet IN ('hashtag', 'client', 'bridge', 'note')
   GROUP BY fi, day, facet, value)
 SELECT facet, day, if(kept, value, '') AS v, fi, sum(events), sumIf(keys, kept)
-FROM (SELECT fi, day, facet, value, events, keys, facet = 'note' OR (keys >= 3 AND place <= 1000) AS kept FROM c)
+FROM (SELECT fi, day, facet, value, events, keys, facet = 'note' OR place <= 1000 AS kept FROM c)
 GROUP BY facet, day, v, fi;
 ```
 
 The facets that are read by key and by day: which hashtags the notes of a day carry, how many keys used each client and each bridge on a day, how many keys wrote notes, replies and quotes. `events` adds up over `ins`. `keys` is a distinct count inside one insert day: the keys among the events of the day that were first stored on that insert day. It does not add up, over insert days or over values. So the row `''` has no `keys` (0 in the table, NULL in the view), and `bb.facet_day` gives two bounds per (facet, day, value): `keys_min`, the largest `keys` of one insert day, and `keys_max`, their sum over the insert days, with `insert_days` beside them. On a live day the events of a day arrive on that day and the two are equal; in a history walk they move apart, and the keys of the day lie between them. The exact set per day would be a table of (day, value, key), as `author_day` is for the authors ([#later](#later)). A list of hashtags orders by `keys_min`.
 
-Questions: q-125 (the hashtags of a day), q-124 (keys per client and bridge), q-126 (keys that wrote notes, replies and quotes); q-15 stays a read of `tags`. Needs: `lean` or `full`. Measured on the same day: 0.74 s with a peak of 702 MiB, and 0.99 s with 392 MiB at the limit of 0.80 GB; 64,399 rows, 0.63 MiB, for a day that spreads over 4,171 created days.
+Questions: q-125 (the hashtags of a day), q-124 (keys per client and bridge), q-126 (keys that wrote notes, replies and quotes); q-15 stays a read of `tags`. Needs: `lean` or `full`. Measured on the same day: 0.74 s with a peak of 702 MiB, and 0.99 s with 392 MiB at the limit of 0.80 GB, for a day that spreads over 4,171 created days; 9.8 bytes a row.
 
 Release: v0.8
 
