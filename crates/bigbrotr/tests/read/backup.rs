@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use bigbrotr_store::ops::backup::target::Target;
 use serde_json::{Value, json};
 
-use super::common::s3::{BUCKET, CREDENTIALS, target};
+use super::common::s3::{self, CREDENTIALS, target};
 use super::common::terminal;
 use super::{bigbrotr, pages, problem, record, text};
 
@@ -30,9 +30,7 @@ async fn backup(target: &Target, id: &str) {
 #[tokio::test]
 async fn list_all_pages() {
     let (db, mut env) = pages::installed(1, record::now_ms()).await;
-    let server =
-        std::env::var("BB_TEST_S3").unwrap_or_else(|_| "http://127.0.0.1:18333".to_owned());
-    let url = format!("s3://{BUCKET}/list-{}?endpoint={server}", db.name());
+    let url = s3::url(&format!("list-{}", db.name()));
     let target = target(&url).await;
     let mut ids = Vec::new();
     for day in 1..=5 {
