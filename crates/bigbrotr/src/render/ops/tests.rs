@@ -320,7 +320,8 @@ fn failed_proof() -> Value {
                 proof("events", "202612", 71_204_118, 10_000),
                 bad(proof("events", "202701", 80_410_771, 0), Some(80_410_769), "count: 2 rows are missing"),
                 bad(proof("sightings", "202611", 640_118_904, 0), None,
-                    "restore: the piece 2027-04-01T0910Z of sightings/202611 is not at the target"),
+                    "file: pieces/sightings/202611/2027-04-01T0910Z/data/bigbrotr/sightings/202611_1_9_2/data.bin is \
+                     not at the target"),
             ],
             "no_room": [ { "table": "sightings", "partition": "202612", "bytes": 96_000_000_000_u64 } ],
             "postgres": postgres,
@@ -452,6 +453,10 @@ fn badly_restored() -> Value {
     )
 }
 
+/// What a proof says of a file with a changed byte.
+const BAD_FILE: &str = "file: pieces/events/202603/2027-05-16T0911Z/data/bigbrotr/events/202603_1_9_2/skp_idx.packed has \
+                        other bytes than ClickHouse wrote";
+
 /// One month that comes from the backup of the day before.
 fn damaged_restore() -> Value {
     with(
@@ -459,7 +464,7 @@ fn damaged_restore() -> Value {
         json!({
             "ok": false, "tag": null,
             "damaged": [ { "table": "events", "partition": "202603", "name": "March 2026",
-                           "detail": "checksum: part 202603_1_9_2: Checksum doesn't match", "instead": "2027-05-15T0911Z" } ]
+                           "detail": BAD_FILE, "instead": "2027-05-15T0911Z" } ]
         }),
     )
 }
@@ -847,5 +852,25 @@ fn scrub_in_a_pipe() {
         };
         let lines = |style| scrub(&bad, &style).replace("\n  ", "\n");
         assert_eq!(lines(quiet), lines(style));
+    }
+}
+
+// ops::a_damaged_file_is_named. Property: what a proof says of a damaged file is whole on a terminal of 80 columns, its
+// path to the end, in `restore` and in `backup verify`: the path is wider than a line. Source of truth:
+// docs/spec/deploy.md#files-first, "A failed proof names the file".
+#[test]
+fn a_damaged_file_is_named() {
+    let of_a_restore = restore(&read::<RestoreDoc>(damaged_restore()), &TTY);
+    let mut proof = failed_proof();
+    proof["partitions"][2]["detail"] = BAD_FILE.into();
+    let of_a_verify = backup_verify(&read::<VerifyDoc>(proof), &TTY);
+    for text in [of_a_restore, of_a_verify] {
+        assert!(
+            text.lines().all(|line| line.chars().count() <= 80),
+            "{text}"
+        );
+        let said: String = text.split_whitespace().collect();
+        let detail: String = BAD_FILE.split_whitespace().collect();
+        assert!(said.contains(&detail), "{text}");
     }
 }

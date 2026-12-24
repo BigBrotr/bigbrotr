@@ -11,7 +11,9 @@ damaged     a_table_with_a_name_of_forty_characters_
             pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
             as in the backup
             bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee…
+            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 config      ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc…
             is the file of the backup: compare it first
 publish     off after a restore: NIP-66, NIP-85

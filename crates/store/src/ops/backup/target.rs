@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
-use std::io::{BufReader, ErrorKind, Write};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +19,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use rusty_s3::actions::{ListObjectsV2, ListObjectsV2Response};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
+use tokio::io::AsyncReadExt as _;
 
 use crate::Error;
 
@@ -453,22 +454,27 @@ impl Target {
     }
 
     /// Writes the file at `rel` into `to` as it comes, in blocks: a file of the record is larger than the memory. A file
-    /// whose disk gives an error in place of its bytes is damaged; every other error is of the target.
-    pub(super) async fn read_into<W: Write + Send + 'static>(
+    /// whose disk gives an error in place of its bytes is damaged; every other error is of the target. A read that is
+    /// dropped ends with the block in hand: a process does not end before its last read of a disk does.
+    pub(super) async fn read_into<W: Write>(
         &self,
         rel: &str,
         mut to: W,
     ) -> Result<Found<W>, Error> {
         match self {
             Target::File { root, .. } => {
-                let path = root.join(rel);
-                let read = tokio::task::spawn_blocking(move || {
-                    let file = std::fs::File::open(path)?;
-                    std::io::copy(&mut BufReader::with_capacity(1 << 20, file), &mut to)?;
-                    Ok(to)
-                });
-                match read.await.map_err(std::io::Error::other).flatten() {
-                    Ok(to) => Ok(Found::Read(to)),
+                let read = async {
+                    let mut file = tokio::fs::File::open(root.join(rel)).await?;
+                    let mut block = vec![0; 1 << 20];
+                    loop {
+                        match file.read(&mut block).await? {
+                            0 => return std::io::Result::Ok(()),
+                            n => to.write_all(&block[..n])?,
+                        }
+                    }
+                };
+                match read.await {
+                    Ok(()) => Ok(Found::Read(to)),
                     Err(e) if e.kind() == ErrorKind::NotFound => Ok(Found::Gone),
                     // EIO: a bad block of the disk. A disk that is gone gives it too: the caller asks for the manifest.
                     Err(e) if e.raw_os_error() == Some(5) => Ok(Found::Unreadable(e.to_string())),
@@ -1091,6 +1097,23 @@ mod tests {
         let away = target.patient(2).read_into("x", Vec::new()).await;
         let away = away.err().unwrap().to_string();
         assert!(away.contains("s3://bucket/p: read x: "), "{away}");
+    }
+
+    // Property (docs/spec/cli.md#exit-codes, exit 130): Ctrl-C drops the read of a file where it stands, and the process
+    // then ends: it does not wait for the end of the file. Source of truth: `/dev/zero`, which has none; with a read that
+    // goes on, the drop of the runtime never returns.
+    #[test]
+    fn a_dropped_read_ends() {
+        let dev = Target::File {
+            root: PathBuf::from("/dev"),
+            url: String::new(),
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let stop = tokio::task::yield_now();
+        let read = dev.read_into("zero", std::io::sink());
+        let read = runtime.block_on(crate::interrupt::until(stop, read));
+        assert!(read.is_none());
+        drop(runtime);
     }
 
     // Property: a file that the disk refuses to give is damaged, and one that this user may not open is an error of the
