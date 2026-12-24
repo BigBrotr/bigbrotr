@@ -391,17 +391,24 @@ async fn walk_check_unread_covers_nothing() {
         .await
         .unwrap();
     role.hold_chain.send_replace(false);
+    let caught = |rows: &[(String, u64, u64, u64, u64, i64)]| {
+        rows.iter()
+            .position(|(status, ..)| status == "inconsistent")
+    };
     role.until("a later walk of 2023-11 caught W", || async {
-        asked_november(&db, w, "req").await.len() >= 2
+        caught(&asked_november(&db, w, "req").await).is_some()
     })
     .await;
     role.stop().await;
 
     let rows = asked_november(&db, w, "req").await;
-    let (status, t_from, t_to, ..) = &rows[0];
-    assert_eq!(status, "interrupted");
-    assert_eq!(t_from, t_to, "covers nothing");
-    assert_eq!(rows[1].0, "inconsistent");
+    // The window can be asked again before the grant is back: that walk proves nothing either.
+    let unread = &rows[..caught(&rows).unwrap()];
+    assert!(!unread.is_empty(), "{rows:?}");
+    for (status, t_from, t_to, ..) in unread {
+        assert_eq!(status, "interrupted");
+        assert_eq!(t_from, t_to, "covers nothing");
+    }
 }
 
 /// Whether a session waits for a lock on `wanted` that the session of `db` holds.
