@@ -506,7 +506,7 @@ async fn a_killed_run_leaves_nothing() {
 }
 
 // Property: with too little free space no run starts, neither at a month end nor in a rebuild: the error names the table, the
-// space that it needs, 64 B for each row of the lists, and what is missing up to the history guard, 5/3 of
+// space that it needs, 80 B for each row of the lists, and what is missing up to the history guard, 5/3 of
 // `disk_free_min`; the rows and the state stay, and what a killed run left goes, for it holds the space. With room the
 // run works. Source of truth: docs/spec/statistics.md#author-dist and docs/spec/flow.md#disk.
 #[tokio::test]
@@ -544,7 +544,7 @@ async fn no_run_without_room() {
         else {
             panic!("{e}")
         };
-        assert_eq!((table, need), ("author_dist", lists * 64));
+        assert_eq!((table, need), ("author_dist", lists * 80));
         let guard = min / 3 * 5 + need;
         assert!((guard - total..=guard).contains(&missing), "{missing}");
     };

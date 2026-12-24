@@ -1766,7 +1766,7 @@ async fn statistics_jobs() {
 }
 
 // maintain::month_end_waits_for_space. Property: when the disk has no room for the run of a table at a month end, that run
-// does not start and its table stays as it is; `status` names the table, the space that it needs, 64 B for each of the
+// does not start and its table stays as it is; `status` names the table, the space that it needs, 80 B for each of the
 // three rows of the lists, and what is missing up to the history guard; the job is due again an hour later. With room the
 // run works, and `status` names nothing. Source of truth: docs/spec/statistics.md#lists-once and docs/spec/flow.md#disk
 // (5/3 of `disk_free_min`), `derived`.
@@ -1806,9 +1806,9 @@ async fn month_end_waits_for_space() {
     let wait = state().await;
     assert_eq!(
         (&wait["table"], &wait["need_bytes"]),
-        (&json!("author_dist"), &json!(192))
+        (&json!("author_dist"), &json!(240))
     );
-    let guard = min / 3 * 5 + 192;
+    let guard = min / 3 * 5 + 240;
     let missing = wait["missing_free_bytes"].as_u64().unwrap();
     assert!((guard - total..=guard).contains(&missing), "{wait}");
     let (_, again) = next(&db).await.remove(0);
