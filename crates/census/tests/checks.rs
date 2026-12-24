@@ -2068,6 +2068,56 @@ mod line {
         }
     }
 
+    // Property: a host with more `dormant` relays than its rest has room for in a day asks each of them in turn: the
+    // one whose last check is the oldest goes first, so none waits for ever. 20 `active` relays beside a collect leave
+    // 2 connections an hour, 48 a day, and 60 `dormant` ones are due each day: in 3 days each has a check. Source of
+    // truth: docs/spec/census.md#host-part ("The rest is for everything else"); the rows of the rounds.
+    #[tokio::test]
+    async fn dormant_oldest_first() {
+        let w = Many::new(80, true).await;
+        for i in 0..20 {
+            w.relay(i, "active", "up").await;
+        }
+        let mut dormant = Vec::new();
+        for i in 20..80 {
+            dormant.push(w.relay(i, "dormant", "down").await);
+            w.net
+                .set_hostile(
+                    i,
+                    Some(Hostile::Refuse(Refusal::Upgrade {
+                        status: 502,
+                        retry_after_s: None,
+                        headers: Vec::new(),
+                    })),
+                )
+                .unwrap();
+        }
+        let pg = w.db.postgres();
+        pg.execute(
+            "UPDATE relay SET recheck_at = $1 WHERE state = 'dormant'",
+            &[&at(T0)],
+        )
+        .await
+        .unwrap();
+        let mut census = Checks::new(&w.dialer, STILL, None);
+        let mut opens: HashMap<u32, usize> = HashMap::new();
+        for k in 0..864 {
+            for (relay, at_ms) in w.round(&mut census, T0 + k * SLICE, &[]).await {
+                *opens.entry(relay).or_default() += 1;
+                // As the end of a round writes it (`cycle::close`).
+                pg.execute(
+                    "UPDATE relay SET recheck_at = $2 WHERE id = $1 AND state = 'dormant'",
+                    &[&relay.cast_signed(), &at(at_ms + 24 * HOUR)],
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let ids = dormant.iter().map(|id| id.0);
+        let never: Vec<u32> = ids.filter(|id| !opens.contains_key(id)).collect();
+        assert_eq!(never, Vec::<u32>::new());
+    }
+
     // Property: on a host with an interval above 30 min (5 relays beside a collect: 60 min) the relay with the oldest
     // check is next, also in a census that starts again and reads the checks from the record; a relay that joins goes
     // before all; a `down` relay is not checked again before the step of its ladder has passed, 6 h from the second day

@@ -442,6 +442,8 @@ struct Probed {
 struct Due {
     at: i64,
     relay: CensusRelay,
+    /// Its last check, when it has one.
+    last: Option<i64>,
     /// The relay itself is not checked, only its host.
     host_only: bool,
     /// The interval of its `nip11` check.
@@ -708,6 +710,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 by_host.entry(r.host).or_default().push(Due {
                     at,
                     relay: r,
+                    last,
                     host_only,
                     get_ms,
                 });
@@ -724,6 +727,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 by_host.entry(host).or_default().push(Due {
                     at: in_round(point),
                     relay: s.relay,
+                    last: s.last,
                     host_only: false,
                     get_ms: s.get_ms,
                 });
@@ -960,7 +964,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let mut running: FuturesUnordered<_> = by_host
             .into_values()
             .map(|mut relays| {
-                relays.sort_by_key(|d| d.at);
+                // Of those due at once the oldest check goes first. By id, a host with more `dormant` relays than
+                // its rest takes in a day would never ask the last ones.
+                relays.sort_by_key(|d| (d.at, d.last));
                 let (mut time, places) = (time.clone(), &places);
                 async move {
                     let mut done = Vec::with_capacity(relays.len());

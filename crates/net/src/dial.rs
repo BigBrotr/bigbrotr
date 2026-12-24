@@ -826,7 +826,7 @@ pub(crate) async fn direct(
     let start = Instant::now();
     let resolved = tokio::time::timeout(timeout, guard.resolve(url, resolver))
         .await
-        .unwrap_or(Err(DialError::Timeout));
+        .unwrap_or(Err(DialError::Dns(Dns::Failed)));
     let lookup = start.elapsed();
     // An IP literal is its own answer.
     let dns = Phases {

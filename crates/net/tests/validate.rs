@@ -10,7 +10,7 @@ mod common;
 
 // The tests sit in `mod validate` so that their names are `validate::<name>`, the names of the issue.
 mod validate {
-    use std::net::SocketAddr;
+    use std::net::{IpAddr, SocketAddr};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -18,7 +18,7 @@ mod validate {
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{Kind, OTHER_SOCKETS, Table, TokioClock};
-    use bigbrotr_net::dial::Guard;
+    use bigbrotr_net::dial::{Dns, Guard, Resolve};
     use bigbrotr_net::metrics::NetMetrics;
     use bigbrotr_net::validate::{Failure, READ_TIMEOUT, SUB, Validation, attempt};
     use bigbrotr_replay::{Config, Hostile, Rate, fixtures};
@@ -213,6 +213,25 @@ mod validate {
         let start = Instant::now();
         assert_eq!(against(&[]).await, fail(CheckReason::Timeout));
         assert_eq!(start.elapsed(), READ_TIMEOUT);
+    }
+
+    /// Property: a resolver that never answers is a fault of this host and says nothing of the name: the attempt ends
+    /// at the open timeout with `monitor`, which the caller does not count. Source of truth:
+    /// docs/spec/census.md#validation ("When the resolver of this host gives no answer"), #checks (clearnet 10 s), on
+    /// the paused clock.
+    #[tokio::test(start_paused = true)]
+    async fn silent_resolver_is_no_failure() {
+        struct Silent;
+        impl Resolve for Silent {
+            async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
+                std::future::pending().await
+            }
+        }
+        let start = Instant::now();
+        let relay = url("wss://relay.example.com");
+        let got = attempt(&relay, &Guard::default(), &Silent, &table()).await;
+        assert_eq!(got, fail(CheckReason::Monitor));
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
     }
 
     /// Property: an answer that only looks like one of a relay never passes:

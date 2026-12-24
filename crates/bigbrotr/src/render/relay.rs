@@ -488,6 +488,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         }
         RelayState::Dormant => "gave no answer for days",
         RelayState::Active if refusing => "refuses this installation",
+        RelayState::Active if doc.refused.words.is_some() => "refuses this installation for now",
         RelayState::Active => match doc.health {
             Health::Up if doc.failing.is_some() => "is up, but not always",
             Health::Up => "is up",

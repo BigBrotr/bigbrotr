@@ -51,8 +51,8 @@ struct Host {
     rest: u32,
     /// A unit of the rest is open.
     open: bool,
-    /// The use of the last unit, and the uses that found no room since, each with the time it asked last.
-    last: Option<Use>,
+    /// The time of the last unit of each use, and the uses that found no room since, each with the time it asked last.
+    served: HashMap<Use, i64>,
     waits: HashMap<Use, i64>,
 }
 
@@ -143,19 +143,23 @@ impl Parts {
     }
 
     /// Opens a unit of the rest of `host` for `what` at `at_ms`; its connections count with `Share::Unit`. `None`: the
-    /// hour has no room for one, another one is open, or `what` had the last one and another use waits for its turn.
+    /// hour has no room for one, another one is open, or a use waits that had its last one before that of `what`.
     pub(crate) fn unit(&self, host: &str, what: Use, at_ms: i64) -> Option<Unit> {
         let mut hosts = locked(&self.hosts);
         let rest = hosts.rest.get(host).copied().unwrap_or(self.part);
         let h = hosts.spent.entry(host.to_owned()).or_default().at(at_ms);
         h.waits.retain(|_, w| at_ms - *w < WAITS_MS);
-        let yields = h.last == Some(what) && h.waits.keys().any(|w| *w != what);
+        let yields = h
+            .waits
+            .keys()
+            .any(|w| h.served.get(w) < h.served.get(&what));
         if h.open || yields || h.rest >= rest || h.all >= self.part {
             h.waits.insert(what, at_ms);
             return None;
         }
         h.waits.remove(&what);
-        (h.open, h.last) = (true, Some(what));
+        h.open = true;
+        h.served.insert(what, at_ms);
         Some(Unit {
             host: host.to_owned(),
             hosts: Arc::clone(&self.hosts),
@@ -224,7 +228,8 @@ mod tests {
     }
 
     // Property: two uses that both wait take the rest by turns, whichever asks first; a use that asks no more loses its
-    // place after 15 min. Source of truth: docs/spec/census.md#host-part ("by turns when more than one of them waits").
+    // place after 15 min; a third one that asks less often, as an `ssl` check does, has its turn too. Source of truth:
+    // docs/spec/census.md#host-part ("by turns when more than one of them waits").
     #[test]
     fn by_turns() {
         let parts = Parts::new(10);
@@ -255,5 +260,17 @@ mod tests {
         let alone = T + 240 * MIN;
         assert!(!one(Use::Dormant, alone), "the candidates wait");
         assert!(one(Use::Dormant, alone + 15 * MIN));
+
+        let mut got = Vec::new();
+        for round in 0..36 {
+            let at = T + (24 * 60 + round * 5) * MIN;
+            for what in [Use::Validation, Use::Dormant, Use::Ssl] {
+                if (what != Use::Ssl || round % 2 == 1) && one(what, at) {
+                    got.push(what);
+                }
+            }
+        }
+        // Nobody waits in the first round; then the one that never had a turn, then the older of the two others.
+        assert_eq!(got, [Use::Validation, Use::Ssl, Use::Dormant]);
     }
 }
