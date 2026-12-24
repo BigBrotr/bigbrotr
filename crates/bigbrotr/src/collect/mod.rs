@@ -245,7 +245,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             ProblemType::StoreUnavailable,
             "collect stopped while an engine was away".into(),
             why.to_string(),
-            vec!["docker compose ps clickhouse postgres".into()],
+            vec!["docker compose ps -a clickhouse postgres".into()],
         )
         .print(out),
     }

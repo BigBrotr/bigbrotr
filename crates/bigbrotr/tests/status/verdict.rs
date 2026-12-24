@@ -137,6 +137,41 @@ async fn refused_schema_is_the_verdict() {
     assert!(compose() == before, "config env wrote a file");
 }
 
+// status::a_start_beside_a_dead_engine_is_no_restart. Property: a role that starts while ClickHouse does not answer, as
+// each does again and again after a power loss until the engine is up, counts no restart, and neither does the first
+// start of an installation; one that ends at its start beside an engine that answers counts it each time. The same for
+// each role. Source of truth: docs/spec/flow.md#restarts, with the starts counted here; each start ends with exit 2 at
+// its file, after it has said that it starts.
+#[tokio::test]
+async fn a_start_beside_a_dead_engine_is_no_restart() {
+    const ROLES: [&str; 4] = ["census", "collect", "maintain", "serve"];
+    let db = TempDb::new().await;
+    let pg = db.postgres_url();
+    let dead = format!("http://bigbrotr:bigbrotr@127.0.0.1:{}", closed_port());
+    let alive = common::role::clickhouse_admin_url(&db);
+    // The starts that count after each role has started twice.
+    let started_twice = async |ch: &str| -> Vec<(String, i32)> {
+        for role in ROLES.repeat(2) {
+            let env = [
+                ("BIGBROTR_CLICKHOUSE_URL", ch),
+                ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+            ];
+            let out = with_file("/no-file.toml", &[role], &env);
+            assert_eq!(out.status.code(), Some(2), "{role}");
+        }
+        let sql = "SELECT role, cardinality(unclean) FROM role_start ORDER BY role";
+        let rows = db.postgres().query(sql, &[]).await.unwrap();
+        rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+    };
+    assert_eq!(started_twice(&alive).await, [], "no role ran before");
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    other_roles(&db, now, [("PartsHigh", 1), ("ChainSlow", 1)]).await;
+    assert_eq!(started_twice(&dead).await, []);
+    let each = ROLES.map(|role| (role.to_owned(), 2));
+    assert_eq!(started_twice(&alive).await, each);
+}
+
 // status::dead_engine_answers_in_5_s. Property: with an engine that refuses the connection, and with one
 // that takes it and says nothing, each command that says how the installation is ends within 5 s. Without ClickHouse
 // `status` and its parts of PostgreSQL answer as ever; without PostgreSQL each one names it, and the first way forward

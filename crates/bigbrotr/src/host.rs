@@ -17,6 +17,7 @@ use tokio::time::Instant;
 
 use crate::cli::Failure;
 use crate::config::Config;
+use crate::login::User;
 
 /// The SOCKS5 proxy of Tor relays (docs/spec/census.md#networks), and its value with none set: the `tor` service.
 const TOR_PROXY: &str = "BIGBROTR_TOR_PROXY";
@@ -50,14 +51,35 @@ pub(crate) fn starts(role: Role) -> SystemTime {
     let since = SystemTime::now();
     // What the last run evaluated and loaded says nothing of this one.
     const PAST: [&str; 2] = [crate::status::EVALUATED, bigbrotr_store::applied::LOADED];
-    noted(async |c: Coordination| c.start_role(role, since, &PAST).await);
+    let user = match role {
+        Role::Census => User::Census,
+        Role::Serve => User::Reader,
+        Role::Maintain => User::Admin,
+    };
+    noted(async |c: Coordination| {
+        let counts = engine_answers(user).await;
+        c.start_role(role, since, &PAST, counts).await
+    });
     since
 }
 
 /// The start of collect, before it reads its file: `starts` for its part of the `governor` row.
 pub(crate) fn collect_starts() {
     let now_ms = crate::date::now_ms();
-    noted(async |c: Coordination| c.start_collect(now_ms).await);
+    noted(async |c: Coordination| {
+        let counts = engine_answers(User::Collect).await;
+        c.start_collect(now_ms, counts).await
+    });
+}
+
+/// Whether ClickHouse answers `user`. While it does not, a role ends at its first connect, and starts again until the
+/// engine is up: that is one fault of the engine, and no start of it is a restart that counts
+/// (docs/spec/flow.md#restarts).
+async fn engine_answers(user: User) -> bool {
+    match crate::login::clickhouse(user, &crate::env) {
+        Ok(Some(url)) => bigbrotr_store::clickhouse_answers(&url).await,
+        _ => false,
+    }
 }
 
 /// The clean stop of collect, after its last epoch: its operator stopped it, so `RoleDown` does not judge it

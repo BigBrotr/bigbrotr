@@ -702,6 +702,14 @@ pub struct Limits {
     pub rules: &'static [Rule],
 }
 
+impl Limits {
+    /// Whether the file has collect run, and whether it gives the census a relay to check.
+    pub fn runs(&self) -> (bool, bool) {
+        let none = matches!(&self.relays, Relays::List(list) if list.is_empty());
+        (self.collects, !none)
+    }
+}
+
 /// One line of the first screen of `bigbrotr status` (docs/spec/cli.md#status). The command writes the words once, for
 /// itself and for the status page.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -973,7 +981,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         wanted: governor.wanted,
         delayed_inserts: governor.delayed,
     };
-    let lives = roles::roles(rows, limits.collects, collect.as_ref(), now_ms);
+    let lives = roles::roles(rows, limits.runs(), collect.as_ref(), now_ms);
     let judge = |name: &str| lives.iter().find(|r| r.role == name);
     let role = collect.as_ref().map(|c| {
         let CollectNow {

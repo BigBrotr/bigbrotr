@@ -58,11 +58,21 @@ pub(crate) fn monitor_only_start() -> config::Start {
     of_monitor_only(|file| config::for_role(file, config::Service::Maintain, today, None)).unwrap()
 }
 
+/// The limits of a file that names no relay: nothing asks one, and the record holds what is imported.
+fn only_imports() -> Derived {
+    let text = "[collect]\nrelays = []\n[resources]\nmemory = \"6GB\"\n";
+    of_text(text, derived_of)
+}
+
 fn of_monitor_only<T>(read: impl FnOnce(&Path) -> T) -> T {
     let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
                 [resources]\nmemory = \"6GB\"\n";
+    of_text(text, read)
+}
+
+fn of_text<T>(text: &str, read: impl FnOnce(&Path) -> T) -> T {
     let (process, thread) = (std::process::id(), std::thread::current().id());
-    let name = format!("bigbrotr-monitor-only-{process}-{thread:?}.toml");
+    let name = format!("bigbrotr-limits-{process}-{thread:?}.toml");
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, text).unwrap();
     let read = read(&path);
@@ -1984,7 +1994,7 @@ async fn maintain_is_judged_from_its_rows() {
     );
     for n in 0..=4 {
         let since = NOW + n * MIN;
-        let start = role_status::start(pg, Role::Maintain, at(since), &[]);
+        let start = role_status::start(pg, Role::Maintain, at(since), &[], true);
         start.await.unwrap();
         ticks(since + 10_000, since).await;
         let v = judged(&runs, since + 10_000).await.unwrap();
@@ -2249,6 +2259,68 @@ fn a_census_that_stands_still() {
     }
     let stopped = of(day, None, State::Stopped);
     assert_eq!(stopped.verdict.state, VerdictState::Ok);
+}
+
+/// The verdict and the state of a census that lives since a day, ticks, and whose last round ended an hour ago, or never
+/// where the file names no relay, beside `alerts`.
+fn standing_census(file: &Derived, alerts: Vec<Alert>) -> (VerdictState, RoleState) {
+    let mut rows = rows(governor(NOW, file.collects.then(|| part(NOW))));
+    let live = &mut rows.sessions.live;
+    live.insert("census".to_owned(), Some(at(NOW - DAY_MS)));
+    let census = rows.roles.iter_mut().find(|r| r.role == Role::Census);
+    let census = census.unwrap();
+    census.since = at(NOW - DAY_MS);
+    let ended = file.collects.then_some(NOW - 3_600_000);
+    census.fields.insert("last_round_ms".into(), json!(ended));
+    rows.alerts = alerts;
+    let doc = build(&rows, &file.limits(), NOW).unwrap().doc;
+    (doc.verdict.state, doc.roles.census.unwrap().state)
+}
+
+// status::a_census_with_no_relay_to_check. Property: a census that lives and ticks is well for as long as it runs where
+// the file names no relay, though it ends no round; beside a file that names some it stands still. Source of truth:
+// docs/spec/config.md#which-relays (`relays = []`: no relay is asked) and docs/spec/flow.md#late-role (30 min).
+#[test]
+fn a_census_with_no_relay_to_check() {
+    let well = (VerdictState::Ok, RoleState::Running);
+    assert_eq!(standing_census(&only_imports(), Vec::new()), well);
+    let still = (VerdictState::Fail, RoleState::Late);
+    assert_eq!(standing_census(&derived(), Vec::new()), still);
+}
+
+// status::a_round_that_an_outage_held. Property: a dead engine and a full disk hold the round of the census, so for 30
+// min after the end of either, that minute included, a census whose last round ended before is no `RoleDown`: the
+// outage was one message. After them it is, and the end of another alert is no excuse. Source of truth:
+// docs/spec/flow.md#one-message (what a cause did ends with it) and #late-role (30 min); the ages written here.
+#[test]
+fn a_round_that_an_outage_held() {
+    const STILL: i64 = 1_800_000;
+    let of = |name: &str, ago: i64| {
+        let ended = alert(name, Some(NOW - 3_000_000), Some(NOW - ago), None);
+        standing_census(&derived(), vec![ended])
+    };
+    let well = (VerdictState::Ok, RoleState::Running);
+    let still = (VerdictState::Fail, RoleState::Late);
+    for cause in ["EngineDown", "CollectionPaused"] {
+        assert_eq!(of(cause, 0), well, "{cause}");
+        assert_eq!(of(cause, STILL), well, "{cause}");
+        assert_eq!(of(cause, STILL + 1), still, "{cause}");
+    }
+    assert_eq!(of("DiskLow", 1_000), still);
+}
+
+// status::starts_of_a_clock_ahead. Property: after the clock of the host was set back, the starts that it wrote before, of
+// a time that is still to come, are no restarts of the last 10 min. Source of truth: docs/spec/flow.md#restarts; the
+// times written here.
+#[test]
+fn starts_of_a_clock_ahead() {
+    for (from, down) in [(NOW + 3_600_000, false), (NOW - 60_000, true)] {
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        let unclean = vec![at(from); 4];
+        rows.sessions.unclean.insert("collect".to_owned(), unclean);
+        let verdict = build(&rows, &derived().limits(), NOW).unwrap().doc.verdict;
+        assert_eq!(verdict.reason.as_deref() == Some("RoleDown"), down);
+    }
 }
 
 // status::a_late_role_is_not_down. Property: at a fixed reading time, a collect whose process lives (its session holds

@@ -74,11 +74,11 @@
 {% call part("census", "Census", "bigbrotr status census", tick) %}
 <dl class="facts"><dt>last check</dt><dd class="w">{% if let Some(at) = c.last_check_ms %}{{ self.at(at) }}{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>health</dt><dd class="w"><ul>
-{%- for (lens, word, n) in self.health(c) -%}
-<li>{% if let Some(href) = self.relays_of(word) %}<a href="{{ href }}">{{ crate::web::state::lens(*lens, word) }}</a>{% else %}{{ crate::web::state::lens(*lens, word) }}{% endif %} {{ self.count(n) }}</li>
+{%- for (lens, word, text, n) in self.health(c) -%}
+<li>{% if let Some(href) = self.relays_of(word) %}<a href="{{ href }}">{{ crate::web::state::lens(*lens, text) }}</a>{% else %}{{ crate::web::state::lens(*lens, text) }}{% endif %} {{ self.count(n) }}</li>
 {%- endfor -%}
 </ul></dd>
-<dt>refuse this installation</dt><dd class="w">{{ self.count(c.relays.refusing) }}<span class="note">their health stays as it was</span></dd>
+<dt>refuse this installation</dt><dd class="w">{{ self.count(c.relays.refusing) }}<span class="note">for 7 days or more: in the last count above</span></dd>
 <dt>addresses</dt><dd class="w">{{ self.count(c.relays.addresses) }} and {{ self.count(c.relays.addresses_cdn) }} CDN addresses</dd></dl>
 {% endcall %}
 {%- endif %}

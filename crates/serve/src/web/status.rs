@@ -409,12 +409,14 @@ impl StatusPage<'_> {
         ]
     }
 
-    fn health(&self, c: &CensusStatus) -> [(Lens, &'static str, Option<u32>); 3] {
+    /// Each word of the health, its text and its count.
+    fn health(&self, c: &CensusStatus) -> [(Lens, &'static str, &'static str, Option<u32>); 3] {
         let r = &c.relays;
+        let unknown = "not checked yet, or not sure";
         [
-            (Lens::Ok, "up", r.up),
-            (Lens::Down, "down", r.down),
-            (Lens::Unknown, "not checked yet", r.unknown),
+            (Lens::Ok, "up", "up", r.up),
+            (Lens::Down, "down", "down", r.down),
+            (Lens::Unknown, "unknown", unknown, r.unknown),
         ]
     }
 
