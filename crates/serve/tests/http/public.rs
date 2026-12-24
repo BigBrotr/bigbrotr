@@ -709,7 +709,7 @@ async fn fill(db: &TempDb) {
 // one of `reader`, whose user has no policy. The engine answers `min()` and `count()` of a table from its parts, and with
 // a policy it reads the table. One is known, the number of a search beside its page: the core asks for it only where it
 // costs less than the page. Source of truth: `SelectedMarks` of `system.query_log`, for each statement of the visitor's
-// user over the routes of this build, run again by the two users.
+// user over the routes of this build, run again by the two users; and the `plan` of a page with a token.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_statement_costs_a_visitor_more() {
     const SOME: u64 = 12;
@@ -729,8 +729,13 @@ async fn no_statement_costs_a_visitor_more() {
         target,
         body: String::new(),
     });
-    for (request, answer) in more.iter().zip(answers(addr, &more, None).await) {
-        assert_eq!(answer.status, 200, "{}: {}", request.target, answer.text());
+    let with_token = answers(addr, &more, Some(READ)).await;
+    let without = answers(addr, &more, None).await;
+    for ((request, without), with_token) in more.iter().zip(without).zip(with_token) {
+        let (target, said) = (&request.target, without.text());
+        assert_eq!(without.status, 200, "{target}: {said}");
+        let plan = |answer: &Answer| answer.json()["plan"].clone();
+        assert_eq!(plan(&without), plan(&with_token), "{target}");
     }
     answers(addr, &requests(), None).await;
 
