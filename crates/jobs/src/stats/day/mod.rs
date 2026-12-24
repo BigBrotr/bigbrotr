@@ -352,13 +352,10 @@ impl Tables {
             let last = if step.of_census() { census } else { closed };
             // A table that has its last day gets none in either case, so no prune is read for it.
             let is_pruned = Some(row.done_ins) < last && is_pruned(job, session, step).await?;
-            // The table can lack rows of the days before too, as after a broken part: one that reads it waits for its
-            // rebuild with it.
-            let rebuilding = row.state == State::Rebuilding;
             let at = At {
-                done: if rebuilding { 0 } else { row.done_ins },
+                done: row.done_ins,
                 last,
-                runs: !rebuild && !rebuilding && !is_pruned,
+                runs: !rebuild && row.state != State::Rebuilding && !is_pruned,
             };
             tables.insert(step.table, at);
         }

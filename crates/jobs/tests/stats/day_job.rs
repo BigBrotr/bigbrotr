@@ -11,11 +11,9 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
-use bigbrotr_jobs::Error;
 use bigbrotr_jobs::io::export::{self, ExportCmd, Said};
 use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::stats::day::{self, Report};
-use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::{Limits, Session};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
@@ -714,44 +712,6 @@ async fn locks_keep_a_second_run_out() {
     ];
     assert_eq!(steps(&report), [(D, rest)]);
     assert_eq!(rig.checkpoints().await, all_at(D));
-}
-
-// Property (#2744, a crash in the middle of a day): `author_day` has its last day and lost a part, so it is `rebuilding`;
-// `active_authors`, a day behind it, gets no day from it, by the day job or by a rebuild of its own. After the rebuild of
-// `author_day` it has the day. Source of truth: docs/spec/statistics.md#rebuild ("a broken part"), the two authors
-// written here, one of them in the lost rows.
-#[tokio::test]
-async fn a_table_waits_for_a_broken_one() {
-    let rig = Rig::new().await;
-    rig.write(&[
-        Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D),
-        Ev::new(1, &hex32(2, 1), T, &hex32(1, 2), D),
-    ])
-    .await;
-    rig.run(D).await;
-    let of_day = "SELECT n FROM active_authors FINAL WHERE period = 'day'";
-    assert_eq!(rig.read(of_day).await, ["2"]);
-    rig.ch("TRUNCATE TABLE active_authors").await;
-    rig.checkpoint("active_authors", D - 1, "ok").await;
-    rig.ch("ALTER TABLE author_day DELETE WHERE startsWith(pk8, unhex('02')) SETTINGS mutations_sync = 2")
-        .await;
-    rig.checkpoint("author_day", D, "rebuilding").await;
-    let report = rig.run(D).await;
-    assert_eq!(steps(&report), []);
-    let by_hand = async |tables: &[&str]| {
-        let run = rebuild::run(rig.job(), tables, Removed::Keep, after(D), ONE);
-        Box::pin(run).await.unwrap().unwrap()
-    };
-    let failed = by_hand(&["active_authors"]).await.failed;
-    let error = &failed[0].error;
-    assert!(
-        matches!(error, Error::NotBuilt { table } if table == "author_day"),
-        "{error}"
-    );
-    assert_eq!(rig.read(of_day).await, Vec::<String>::new());
-    let failed = by_hand(&["author_day", "active_authors"]).await.failed;
-    assert!(failed.is_empty(), "{failed:?}");
-    assert_eq!(rig.read(of_day).await, ["2"]);
 }
 
 /// Polls `run` until its pass has filled 50 rows of a `day_new` that is not the table `not` and it then waits for the

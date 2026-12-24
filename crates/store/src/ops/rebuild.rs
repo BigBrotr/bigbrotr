@@ -414,8 +414,8 @@ pub(super) enum Left {
 }
 
 /// Marks each of the statistics `tables` `rebuilding` in the transaction `pg` of the event that took rows of it: until
-/// its rebuild ends, no job writes a day into it, and none makes another table, a headline or a ranking from it. Returns
-/// the rows for `copy_state`. A table with no row is new: nothing reads it, and its first rebuild makes it.
+/// its rebuild ends, no job writes a day into it, and none makes a headline or a ranking from it. Returns the rows for
+/// `copy_state`. A table with no row is new: nothing reads it, and its first rebuild makes it.
 pub(super) async fn statistics_lost(
     pg: &impl GenericClient,
     tables: &[String],

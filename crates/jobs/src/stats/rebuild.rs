@@ -1278,7 +1278,7 @@ impl Rebuild<'_> {
             .await;
     }
 
-    /// What the tables `after` hold. One in the state `rebuilding` can lack rows, and one with the day 0 holds none.
+    /// What the tables `after` hold. One with the day 0: its first rebuild did not end.
     async fn read(&self, after: &[&str]) -> Result<Read, Error> {
         let mut read = Read {
             done: self.last.into(),
@@ -1286,7 +1286,7 @@ impl Rebuild<'_> {
         };
         for &table in after {
             let row = derived::get(&self.session.pg, table).await?;
-            let row = row.filter(|row| row.state != State::Rebuilding && row.done_ins > 0);
+            let row = row.filter(|row| row.done_ins > 0);
             let row = row.ok_or_else(|| not_built(table))?;
             read.done = read.done.min(row.done_ins);
             if find(table)?.relays() {
