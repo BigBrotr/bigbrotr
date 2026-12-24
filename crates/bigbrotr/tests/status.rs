@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::service::Service;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_replay::Rate;
@@ -481,10 +482,8 @@ async fn an_installation_with_no_collect() {
         let runs = parts.map(|part| scope.spawn(|| refused(part)));
         for doc in runs.map(|run| run.join().unwrap()) {
             assert_eq!(doc["title"], "maintain has written no status row yet");
-            assert_eq!(
-                doc["fix"],
-                json!(["docker compose up -d --no-recreate maintain"])
-            );
+            let fix = [Service::Maintain.start(), Service::Maintain.log()];
+            assert_eq!(doc["fix"], json!(fix));
         }
     });
 
@@ -988,6 +987,7 @@ async fn a_collect_that_does_not_come_back() {
     let db = TempDb::postgres_only().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now) - 600_000).await;
+    other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
     for clean in [false, true] {
