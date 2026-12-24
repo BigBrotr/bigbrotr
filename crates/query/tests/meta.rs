@@ -79,7 +79,7 @@ fn collects(runs: bool, relays: Relays) -> Collect {
 #[tokio::test]
 async fn fields_per_installation() {
     let db = database().await;
-    let levels = r#"{"default":"full","encrypted":"lean"}"#;
+    let levels = r#"{"content_max":16384,"default":"full","encrypted":"lean"}"#;
     started(&db, FIRST, HASHES[0], "all", 0, levels).await;
     started(&db, FIRST + 60_000, HASHES[0], "all", 0, levels).await;
     let second = FIRST + 3 * DAY;
@@ -130,7 +130,7 @@ async fn fields_per_installation() {
         json!({"from_ms": from, "to_ms": to, "config_hash": hash[..12], "provenance": if off { "off" } else { "all" },
                "since": since, "networks": ["clearnet", "tor"], "levels": levels})
     };
-    let first = json!({"default": "full", "encrypted": "lean"});
+    let first = json!({"content_max": 16_384, "default": "full", "encrypted": "lean"});
     let later = json!({"default": "meta"});
     assert_eq!(
         as_json["collect"],
@@ -184,6 +184,7 @@ async fn fields_per_installation() {
     // the last day of the table that is most behind; the job of a month holds nothing back
     for table in [
         "active_authors",
+        "cited_day",
         "coverage_month",
         "current",
         "delay_first",
@@ -281,7 +282,7 @@ async fn monitor_only_not_collected() {
     assert_eq!(doc["missing"], words);
     let authors = stats::authors(&q, &AuthorsAsk::default(), page, ANSWER).await;
     let authors = serde_json::to_value(authors.unwrap()).unwrap();
-    let words = json!({"gift_wrap_keys": "not_collected", "items": "not_collected"});
+    let words = json!({"one_time_keys": "not_collected", "items": "not_collected"});
     assert_eq!(authors["missing"], words, "{authors}");
 
     let words = |part, word, here| {

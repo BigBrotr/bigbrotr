@@ -299,6 +299,14 @@ impl Rest {
         }
     }
 
+    /// The budget with the time that is left, for a read that keeps its own.
+    pub(crate) fn left(self) -> Budget {
+        Budget {
+            max_time: self.ends.saturating_duration_since(Instant::now()),
+            ..self.budget
+        }
+    }
+
     /// What `reads` gives, or `Limit::Time` at the end of the time, also for its reads of PostgreSQL; with none left it
     /// does not start.
     pub(crate) async fn within<T>(

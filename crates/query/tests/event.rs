@@ -226,7 +226,7 @@ async fn marks_and_references() {
     run(
         &db,
         &format!(
-            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb', {INS} FROM numbers(50000)",
+            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb' FROM numbers(50000)",
             id(6)
         ),
     )
@@ -836,7 +836,7 @@ mod lookup {
         let db = database().await;
         events(&db, &[(1, 1, A1, AT, "[]".to_owned())]).await;
         let cites = format!(
-            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb', {INS} FROM numbers(50000)",
+            "INSERT INTO tags SELECT 'e', '{}', {AT} + number, 7, 'aaaa', 'bbbb' FROM numbers(50000)",
             id(1)
         );
         run(&db, &cites).await;

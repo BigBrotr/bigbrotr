@@ -57,6 +57,9 @@ pub struct Limits {
     /// most keys; the uses of the others count together.
     pub least_keys: u64,
     pub most_values: u64,
+    /// `cited_day` keeps so many events of an insert day for each kind of reference: ten times what a reader sees, so an
+    /// author more or less moves no event over the edge that is shown (docs/spec/statistics.md#cited-day).
+    pub most_cited: u64,
     /// One pass of the day job takes the insert days that wait together, up to this many rows; at least one day
     /// (docs/spec/statistics.md#day-job).
     pub pass: u64,
@@ -68,6 +71,7 @@ impl From<u64> for Limits {
             k,
             least_keys: 3,
             most_values: 1_000,
+            most_cited: 1_000,
             pass: k.saturating_mul(32),
         }
     }

@@ -4,14 +4,15 @@
 use std::fmt::Write;
 
 use bigbrotr_core::doc::{
-    AuthorVolumeDoc, AuthorsDoc, By, Change, Complete, CountBy, Delay, DelayBounds, DeletionsDoc,
-    IndexItem, KeptMonth, KindGroup, Late, Missing, MissingWord, MonthCoverage, Moved, NotStored,
-    OverlapDoc, OverlapPair, Period, Removals, Replication, ReplicationDoc, SeenOnNoOther,
-    StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, SummaryItem,
-    Unit,
+    AuthorVolumeDoc, AuthorsDoc, By, Change, CitedDoc, Complete, CountBy, Delay, DelayBounds,
+    DeletionsDoc, IndexItem, KeptMonth, KindGroup, Late, Missing, MissingWord, MonthCoverage,
+    Moved, NotStored, OverlapDoc, OverlapPair, Period, Removals, Replication, ReplicationDoc,
+    SeenOnNoOther, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
+    SummaryItem, Unit,
 };
 use serde::Serialize;
 
+use super::event::{content, npub, short};
 use super::form::{
     Columns, DASH, DOT, Listing, bytes, count, or_dash, percent, percent_whole, second, span,
     thousands, whole, word,
@@ -376,8 +377,11 @@ impl Answer for AuthorsDoc {
 
     fn facts(&self, style: &Style) -> Vec<Fact> {
         let mut facts = months(&self.coverage);
-        if let Some(n) = self.gift_wrap_keys {
-            let keys = format!("{} with only gift wraps, of no period", count(style, n));
+        if let Some(n) = self.one_time_keys {
+            let keys = format!(
+                "{} one-time keys, counted apart, of no period",
+                count(style, n)
+            );
             facts.push(("other keys".into(), vec![keys]));
         }
         facts
@@ -391,12 +395,83 @@ impl Paged for AuthorsDoc {
 
     fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
         let items = self.items.iter().flatten();
+        // only a month has its number of two days
+        let of_two_days = self.params.period == Period::Month;
         let rows: Vec<Vec<String>> = items
-            .map(|i| vec![inert_line(&i.start), count(style, i.authors)])
+            .map(|i| {
+                let mut row = vec![inert_line(&i.start), count(style, i.authors)];
+                if of_two_days {
+                    row.push(or_dash(i.two_days, |n| count(style, n)));
+                }
+                row
+            })
+            .collect();
+        let header = [from(self.params.period), "AUTHORS", "ON 2 DAYS OR MORE"];
+        let columns = Columns {
+            header: &header[..if of_two_days { 3 } else { 2 }],
+            right: &[1, 2],
+            ..PLAIN
+        };
+        table(s, style, &columns, &rows, listing);
+    }
+}
+
+impl Answer for CitedDoc {
+    fn frame(&self) -> Frame<'_> {
+        frame!(self, &[])
+    }
+
+    fn facts(&self, _style: &Style) -> Vec<Fact> {
+        Vec::new()
+    }
+}
+
+impl Paged for CitedDoc {
+    fn next(&self) -> Option<&String> {
+        self.page.next.as_ref()
+    }
+
+    fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
+        let n = |n: Option<u64>| or_dash(n, |n| count(style, n));
+        let items = self.items.iter().flatten();
+        let rows: Vec<Vec<String>> = items
+            .map(|i| {
+                let event = i.event.as_ref();
+                let mut row = vec![count(style, i.authors)];
+                row.extend([i.replies, i.quotes, i.reactions, i.reposts, i.zaps].map(n));
+                row.push(or_dash(event, |e| e.kind.to_string()));
+                row.push(if style.tty {
+                    short(&i.id)
+                } else {
+                    inert_line(&i.id)
+                });
+                let author = event.map(|e| npub(&e.pubkey));
+                let text =
+                    event.map(|e| or_dash(e.content.as_deref(), |text| content(text, style)));
+                match (author, text) {
+                    (Some(author), Some(text)) if style.tty => {
+                        row.push(format!("{}: {text}", short(&author)));
+                    }
+                    (None, _) if style.tty => row.push("not in this record".to_owned()),
+                    // a pipe has a field for each
+                    (author, text) => row.extend([or_dash(author, |a| a), or_dash(text, |t| t)]),
+                }
+                row
+            })
             .collect();
         let columns = Columns {
-            header: &[from(self.params.period), "AUTHORS"],
-            right: &[1],
+            header: &[
+                "AUTHORS",
+                "REPLIES",
+                "QUOTES",
+                "REACTIONS",
+                "REPOSTS",
+                "ZAPS",
+                "KIND",
+                "EVENT",
+            ],
+            right: &[0, 1, 2, 3, 4, 5, 6],
+            cut: Some(7),
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);

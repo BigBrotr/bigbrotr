@@ -18,13 +18,14 @@ pub enum Headline {
     EventsOnRelaysTotal,
     AuthorsTotal,
     AuthorsOneEvent,
-    GiftWrapKeys,
+    OneTimeKeys,
     EventsDay,
     EventsMonth,
     AuthorsDay,
     AuthorsWeek,
     AuthorsMonth,
     AuthorsNewMonth,
+    AuthorsTwoDaysMonth,
     AuthorsNoteMonth,
     RelaysMonth,
     RelaysHalf,
@@ -60,19 +61,20 @@ pub enum Unit {
 }
 
 impl Headline {
-    pub const ALL: [Headline; 18] = [
+    pub const ALL: [Headline; 19] = [
         Headline::EventsTotal,
         Headline::ContentBytesTotal,
         Headline::EventsOnRelaysTotal,
         Headline::AuthorsTotal,
         Headline::AuthorsOneEvent,
-        Headline::GiftWrapKeys,
+        Headline::OneTimeKeys,
         Headline::EventsDay,
         Headline::EventsMonth,
         Headline::AuthorsDay,
         Headline::AuthorsWeek,
         Headline::AuthorsMonth,
         Headline::AuthorsNewMonth,
+        Headline::AuthorsTwoDaysMonth,
         Headline::AuthorsNoteMonth,
         Headline::RelaysMonth,
         Headline::RelaysHalf,
@@ -102,13 +104,16 @@ impl Headline {
             }
             Headline::AuthorsTotal => ("authors_total", Grain::Whole, Unit::Authors),
             Headline::AuthorsOneEvent => ("authors_one_event", Grain::Whole, Unit::Authors),
-            Headline::GiftWrapKeys => ("gift_wrap_keys", Grain::Whole, Unit::Keys),
+            Headline::OneTimeKeys => ("one_time_keys", Grain::Whole, Unit::Keys),
             Headline::EventsDay => ("events_day", Grain::Day, Unit::Events),
             Headline::EventsMonth => ("events_month", Grain::Month, Unit::Events),
             Headline::AuthorsDay => ("authors_day", Grain::Day, Unit::Authors),
             Headline::AuthorsWeek => ("authors_week", Grain::Week, Unit::Authors),
             Headline::AuthorsMonth => ("authors_month", Grain::Month, Unit::Authors),
             Headline::AuthorsNewMonth => ("authors_new_month", Grain::Month, Unit::Authors),
+            Headline::AuthorsTwoDaysMonth => {
+                ("authors_two_days_month", Grain::Month, Unit::Authors)
+            }
             Headline::AuthorsNoteMonth => ("authors_note_month", Grain::Month, Unit::Authors),
             Headline::RelaysMonth => ("relays_month", Grain::Month, Unit::Relays),
             Headline::RelaysHalf => ("relays_half", Grain::Month, Unit::Relays),

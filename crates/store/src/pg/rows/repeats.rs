@@ -56,12 +56,14 @@ pub struct Repeats {
     pub part: i32,
     pub rows: i64,
     pub pruned_at: Option<SystemTime>,
+    /// The end of the last compaction; `None` before the first.
+    pub compacted_at: Option<SystemTime>,
 }
 
 pub async fn list(c: &impl GenericClient) -> Result<Vec<Repeats>, Error> {
     let at = "read the harm counters";
     c.query(
-        "SELECT tbl, part, rows, pruned_at FROM repeats ORDER BY tbl, part",
+        "SELECT tbl, part, rows, pruned_at, compacted_at FROM repeats ORDER BY tbl, part",
         &[],
     )
     .await
@@ -73,30 +75,32 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Repeats>, Error> {
             part: get(r, 1, at)?,
             rows: get(r, 2, at)?,
             pruned_at: get(r, 3, at)?,
+            compacted_at: get(r, 4, at)?,
         })
     })
     .collect()
 }
 
-/// The partition was compacted: its counters lose `rows` and `pruned_at`, what was read before the rewrite, in one
-/// statement. The writer adds rows in its epoch transaction and a prune marks a partition at any time; what came
-/// during the rewrite stays, because its rows can be in parts that the rewrite did not take. Returns whether the
-/// partition had a row.
+/// The partition was compacted at `at`: its counters lose `rows` and `pruned_at`, what was read before the rewrite, in
+/// one statement. The writer adds rows in its epoch transaction and a prune marks a partition at any time; what came
+/// during the rewrite stays, because its rows can be in parts that the rewrite did not take. A partition that had no
+/// counter gets a row too: the next backup starts a new base for it by `compacted_at`.
 pub async fn reset(
     c: &impl GenericClient,
     tbl: Table,
     part: i32,
     rows: i64,
     pruned_at: Option<SystemTime>,
-) -> Result<bool, Error> {
-    let changed = c
-        .execute(
-            "UPDATE repeats SET rows = greatest(rows - $3, 0), \
-               pruned_at = CASE WHEN pruned_at IS NOT DISTINCT FROM $4 THEN NULL ELSE pruned_at END \
-             WHERE tbl = $1 AND part = $2",
-            &[&tbl.as_str(), &part, &rows, &pruned_at],
-        )
-        .await
-        .map_err(pg_error("reset the counters of a compacted partition"))?;
-    Ok(changed == 1)
+    at: SystemTime,
+) -> Result<(), Error> {
+    c.execute(
+        "INSERT INTO repeats AS r (tbl, part, compacted_at) VALUES ($1, $2, $5) \
+         ON CONFLICT (tbl, part) DO UPDATE SET rows = greatest(r.rows - $3, 0), \
+           pruned_at = CASE WHEN r.pruned_at IS NOT DISTINCT FROM $4 THEN NULL ELSE r.pruned_at END, \
+           compacted_at = EXCLUDED.compacted_at",
+        &[&tbl.as_str(), &part, &rows, &pruned_at, &at],
+    )
+    .await
+    .map_err(pg_error("reset the counters of a compacted partition"))?;
+    Ok(())
 }

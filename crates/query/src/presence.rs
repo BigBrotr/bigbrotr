@@ -401,7 +401,7 @@ mod tests {
         let id = "ab".repeat(32);
         db.clickhouse()
             .query(&format!(
-                "INSERT INTO tags SELECT 'e', '{id}', number, [1, 6, 7, 7, 16, 9735][1 + number % 6], 'aaaa', 'bbbb', 1 \
+                "INSERT INTO tags SELECT 'e', '{id}', number, [1, 6, 7, 7, 16, 9735][1 + number % 6], 'aaaa', 'bbbb' \
                  FROM numbers(12)"
             ))
             .execute()

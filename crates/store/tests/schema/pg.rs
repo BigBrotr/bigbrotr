@@ -462,21 +462,35 @@ async fn repeats_in_epoch_transaction() {
     repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START + 60))
         .await
         .unwrap();
-    let reset = |r: &Repeats| repeats::reset(pg, r.table, r.part, r.rows, r.pruned_at);
-    assert!(reset(&read).await.unwrap());
+    let at = t(DAY_START + 90);
+    let reset = |r: &Repeats| repeats::reset(pg, r.table, r.part, r.rows, r.pruned_at, at);
+    reset(&read).await.unwrap();
     let after = |rows, pruned_at| (s("events"), 202_612, rows, pruned_at);
     assert_eq!(repeat_rows(pg).await[0], after(3, Some(t(DAY_START + 60))));
-    // The next one takes the rest; a reset that repeats leaves 0, never less, and a partition with no row stays so.
+    // The next one takes the rest; a reset that repeats leaves 0, never less, and a partition with no row gets the
+    // time.
     let read = repeats::list(pg).await.unwrap().remove(0);
     for _ in 0..2 {
-        assert!(reset(&read).await.unwrap());
+        reset(&read).await.unwrap();
         assert_eq!(repeat_rows(pg).await[0], after(0, None));
     }
     let unknown = Repeats {
         part: 202_601,
         ..read
     };
-    assert!(!reset(&unknown).await.unwrap());
+    reset(&unknown).await.unwrap();
+    let ended: Vec<_> = (repeats::list(pg).await.unwrap().iter())
+        .map(|r| (r.table, r.part, r.rows, r.compacted_at))
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            (Table::Events, 202_601, 0, Some(at)),
+            (Table::Events, 202_612, 0, Some(at)),
+            (Table::Sightings, 0, 2, None),
+            (Table::Transitions, 1, 0, None)
+        ]
+    );
 }
 
 // Property: two writers of one `epoch_journal` row at once: the second waits on the first, takes the row as its own
@@ -1439,12 +1453,13 @@ async fn import_id_bounds() {
     }
 }
 
-// Property: a level raise marks facet_day beside facet_month: both are words of `level_raise.tbl` and names of migrated
+// Property: a level raise marks facet_day and cited_day beside facet_month: all are words of `level_raise.tbl` and names of migrated
 // tables, and their rows of one kind read back with the kind and the state. Source of truth: the table of
 // docs/spec/statistics.md#level-raise and the catalog of the engine.
 #[tokio::test]
 async fn level_raise_facet_day() {
     marks_read_back([
+        (level_raise::Table::CitedDay, "cited_day", 9735),
         (level_raise::Table::FacetDay, "facet_day", 1),
         (level_raise::Table::FacetDay, "facet_day", 65_535),
         (level_raise::Table::FacetMonth, "facet_month", 1),

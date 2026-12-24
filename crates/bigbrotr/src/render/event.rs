@@ -397,7 +397,7 @@ fn address(kind: u16, pubkey: &str, tags: Option<&[Vec<String>]>) -> Option<Stri
 }
 
 /// A long id in a narrow place: `5c1e88a0…a0b2` (docs/spec/cli.md#output, "Ids").
-fn short(id: &str) -> String {
+pub(super) fn short(id: &str) -> String {
     let chars: Vec<char> = id.chars().collect();
     if chars.len() <= 13 {
         return inert_line(id);
@@ -408,7 +408,7 @@ fn short(id: &str) -> String {
 }
 
 /// The author as `npub1…`; the stored hex when it is not a key (no stored event has such a key).
-fn npub(pubkey: &str) -> String {
+pub(super) fn npub(pubkey: &str) -> String {
     match nip19::decode(pubkey) {
         Ok(Input::Hex(id)) => nip19::encode(&Input::Author(PubKey(id.0))),
         _ => inert_line(pubkey),

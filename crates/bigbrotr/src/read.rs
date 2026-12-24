@@ -11,8 +11,8 @@ use bigbrotr_core::nip19::{Bad, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::stats::{
-    self, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk, OverlapAsk,
-    Paging, RelayAsk, ReplicationAsk, Sort, SummaryAsk, When,
+    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk,
+    OverlapAsk, Paging, RelayAsk, ReplicationAsk, Sort, SummaryAsk, When,
 };
 use bigbrotr_query::{Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Query, ReadError};
 use bigbrotr_serve::settings::{Access, Surface};
@@ -23,11 +23,11 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use schemars::JsonSchema;
 
 use crate::cli::read::{
-    self as args, Asked, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, StatsArgs, StatsCmd,
+    self as args, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, StatsArgs, StatsCmd,
 };
 use crate::cli::{self, Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
-use crate::date::now_ms;
+use crate::date::{Date, now_ms};
 use crate::login::User;
 use crate::render;
 
@@ -331,6 +331,12 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
             })
             .await
         }
+        Ask::Cited(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::cited(&core, ask, after, budget).await
+            })
+            .await
+        }
         Ask::Delay(ask, page) => {
             answer(out, page, is_csv, async |after| {
                 stats::delay(&core, ask, after, budget).await
@@ -386,6 +392,7 @@ enum Ask<'a> {
     Replication(ReplicationAsk, &'a Page),
     Authors(AuthorsAsk, &'a Page),
     AuthorVolume(AuthorVolumeAsk, &'a Page),
+    Cited(CitedAsk, &'a Page),
     Delay(DelayAsk, &'a Page),
     Deletions(DeletionsAsk, &'a Page),
     Overlap(OverlapAsk, &'a Page),
@@ -434,11 +441,13 @@ fn under(out: &Out, doc: &impl render::stats::Answer, said: &mut Vec<String>) {
 
 /// The question of `cmd`, or the refusal of what no retry can change.
 fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
-    let (question, asked) = cmd.asked();
+    let (question, range, as_of) = cmd.asked();
     let command = format!("stats {}", question.word());
-    range_in_order(&asked.range)?;
-    kept_per_insert_day(question, asked, &command)?;
-    let (since, until) = ends(&asked.range);
+    if let Some(range) = range {
+        range_in_order(range)?;
+    }
+    kept_per_insert_day(question, as_of, &command)?;
+    let (since, until) = range.map_or((None, None), ends);
     let when = |end: Option<DayOrMonth>, field: &str| {
         end.map(|end| When::of(end).map_err(|e| out_of_range(e, end.first(), field)))
             .transpose()
@@ -447,12 +456,17 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
         since: when(since, "since")?,
         until: when(until, "until")?,
     };
-    let as_of = asked
-        .as_of
+    let as_of = as_of
         .map(|day| stats::day_number(day).map_err(|e| out_of_range(e, day, "as_of")))
         .transpose()?;
     let url = |url: &Option<String>| url.as_deref().map(relay_url).transpose();
     Ok(match cmd {
+        StatsCmd::Cited {
+            reference, page, ..
+        } => {
+            let reference = (*reference).into();
+            Ask::Cited(CitedAsk { reference, as_of }, page)
+        }
         StatsCmd::Events {
             kinds,
             groups,
@@ -704,8 +718,12 @@ fn invalid_filter(
 }
 
 /// Refuses `--as-of` for a question that keeps only its last state (docs/spec/api.md#cut, "Where it is not").
-fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Result<(), Failure> {
-    let Some(day) = asked.as_of.filter(|_| !question.per_insert_day()) else {
+fn kept_per_insert_day(
+    question: Question,
+    as_of: Option<Date>,
+    command: &str,
+) -> Result<(), Failure> {
+    let Some(day) = as_of.filter(|_| !question.per_insert_day()) else {
         return Ok(());
     };
     let ask = format!("bigbrotr {command}");

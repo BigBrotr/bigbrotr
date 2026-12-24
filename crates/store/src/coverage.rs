@@ -294,8 +294,8 @@ impl Store {
     /// the class probe, step 4 (docs/spec/collect.md#class). A kind with versions too: a relay can be known by such ids
     /// alone. An imported sighting is no proof that the relay served the id here, and no probe samples a restricted kind
     /// (docs/spec/collect.md#restricted, rule 1). `None`: the relay has no such sighting. The statement reads
-    /// `sightings` backwards on its key order from `until` and stops at the first match: it reads the rows of other
-    /// relays newer than the answer, and for a relay with none the whole table below `until`, once per probe.
+    /// `sightings` backwards on its key order from `until` and stops at the first match; the skip index `relay_set`
+    /// passes the granules without a row of `relay`, so a relay with no sighting costs the read of the index alone.
     pub async fn newest_id(&self, relay: RelayId, until: u64) -> Result<Option<EventId>, Error> {
         let row: Option<Id> = self
             .clickhouse()

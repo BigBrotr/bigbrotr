@@ -4,15 +4,15 @@
 use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{
-    Axis, Built, IndexItem, IndexOfStatsLinks, IndexParam, KeptState, Missing, MissingWord, Now,
-    Question, QuestionLinks, StatsIndexDoc, StatsIndexFormat, StatsQuestion,
+    Built, IndexItem, IndexOfStatsLinks, IndexParam, KeptState, Missing, MissingWord, Now,
+    Question, QuestionLinks, Reference, StatsIndexDoc, StatsIndexFormat, StatsQuestion,
     questions_of_the_build,
 };
 use bigbrotr_core::{Kind, Level};
 
 use super::frame::{Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
-use super::{author_volume, authors, delay, deletions, events, overlap, relay, replication};
+use super::{author_volume, authors, cited, delay, deletions, events, overlap, relay, replication};
 use crate::error::date;
 use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
@@ -61,8 +61,15 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
         let mut needed = source.tables.needed.iter().chain(&written);
         let newest = source.tables.newest(built.question, &written, done);
         let newest = needed.all(|table| done(table) > 0).then_some(newest);
+        // its references are in the tags of their events
+        let unread = match built.question {
+            Question::Cited => cited::unknown(q, Reference::Any),
+            _ => None,
+        };
         let why = if newest.is_none() {
             Some(MissingWord::NotMeasured)
+        } else if unread.is_some() {
+            unread
         } else if with_items.contains(word) {
             None
         } else {
@@ -85,7 +92,7 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
             theme: question.theme,
             meaning: question.meaning.to_owned(),
             counts: question.counted,
-            axis: Axis::CreatedAt,
+            axis: built.axis,
             periods: built.periods.to_vec(),
             params: built.params.iter().map(IndexParam::from).collect(),
             denominator: built.denominator.map(str::to_owned),
@@ -138,6 +145,11 @@ impl Source {
             ),
             Question::Authors => of(&authors::TABLES, "bigbrotr.active_authors WHERE n > 0"),
             Question::AuthorVolume => of(&author_volume::TABLES, "bigbrotr.author_volume_month"),
+            Question::Cited => Source {
+                tables: &cited::TABLES,
+                item: "bigbrotr.cited_day WHERE ref = 'any'",
+                kinds: Reference::Any.kinds(),
+            },
             Question::Delay => of(
                 &delay::TABLES,
                 "bigbrotr.kind_day WHERE n > 0 AND kind != 1059 AND toYYYYMM(day) NOT IN ({off})",

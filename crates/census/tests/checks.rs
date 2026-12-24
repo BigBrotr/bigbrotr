@@ -26,7 +26,7 @@ use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_net::addr::{CdnRanges, Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
-use bigbrotr_replay::{At, Config, Handle, Header, Hostile, Rate, Refusal, Server};
+use bigbrotr_replay::{At, Config, Handle, Header, Hostile, RATE_NOTICE, Rate, Refusal, Server};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
@@ -494,9 +494,9 @@ mod counters {
     }
 
     // Property: each `REQ` of a check counts one request of its relay that day, and each refused answer one refusal by
-    // its answer: `rate-limited` for a `CLOSED rate-limited:` on the open socket, `notice` for a `NOTICE` of the
-    // refused class, and `429`, `403` or `503` (with `Retry-After`) for a refused upgrade. A failed upgrade (HTTP 502)
-    // and a closed port count no request and no refusal. The checks send no statement for them: the rows get them with
+    // its answer: `rate-limited` for a `CLOSED rate-limited:` on the open socket, `notice_rate` for a `NOTICE` about
+    // the rate, and `429`, `403` or `503` (with `Retry-After`) for a refused upgrade. A failed upgrade (HTTP 502) and a
+    // closed port count no request and no refusal. The checks send no statement for them: the rows get them with
     // `Net::write_asks`. Hostile: the refusals themselves; restricted: the census store is the ClickHouse user
     // `census`. Source of truth: docs/spec/collect.md#limits, the refusal measure (the answers counted); the day
     // counters of docs/spec/data.md#postgresql; `relay_status` read with SQL.
@@ -523,7 +523,11 @@ mod counters {
             (Hostile::NoEose, 0, None),
             (refuse(403), 0, Some("403")),
             (refuse(503), 0, Some("503")),
-            (Hostile::Refuse(Refusal::Notice), 1, Some("notice")),
+            (
+                Hostile::Refuse(Refusal::Notice(RATE_NOTICE)),
+                1,
+                Some("notice_rate"),
+            ),
         ];
         let modes = relays.iter().map(|(mode, ..)| mode.clone()).collect();
         let net = Server::spawn(config(0, modes)).await.unwrap();

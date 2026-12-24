@@ -1,7 +1,8 @@
 //! The walk by arrival (docs/spec/api.md#arrival): the rows of `by_arrival` in the order (epoch, id), up to the end of
 //! the walk at its start, in slices of epochs. A row is decided when every read that follows it is made: its body, its
 //! sightings for a `relay` condition, the marks of its item. The position moves over decided rows and over read slices
-//! only, so a page that the budget ends early is short and never skips a row.
+//! only, so a page that the budget ends early is short and never skips a row. The table holds the arrivals of a window
+//! (docs/spec/data.md#arrival-window): a position before it is refused.
 
 use std::collections::{HashMap, HashSet};
 
@@ -193,6 +194,13 @@ impl Reads<'_> {
     ) -> Result<Read, ReadError> {
         let before = self.q.look(Locator::ByArrival).await?;
         before.complete()?;
+        // An instant is a position; with neither, the walk starts at the first row that the table has.
+        let first_kept = before.first_kept().unwrap_or(0);
+        if let Some(asked) = page.map(|k| k.at).max(f.arrived_since)
+            && asked < first_kept
+        {
+            return Err(ReadError::ArrivalNotKept { from: first_kept });
+        }
         self.keep_for_items();
         let mut out = Arrivals {
             items: Vec::new(),
@@ -201,7 +209,7 @@ impl Reads<'_> {
         let mut absent = None;
         let read = async {
             absent = self.looked_up(f).await?;
-            self.arrive(f, page, usize::from(f.limit), &mut out).await
+            self.arrive(f, page, first_kept, &mut out).await
         };
         match read.await {
             Err(ReadError::QueryTooBroad { .. }) if out.at != page => {}
@@ -242,9 +250,10 @@ impl Reads<'_> {
         &mut self,
         f: &Filter,
         page: Option<Key>,
-        want: usize,
+        first_kept: u64,
         out: &mut Arrivals,
     ) -> Result<(), ReadError> {
+        let want = usize::from(f.limit);
         if f.relay.is_some() {
             self.relay = self.relay_addresses(f).await?;
         }
@@ -274,7 +283,7 @@ impl Reads<'_> {
             (None, Some(start)) => Some(start),
             (None, None) if f.is_from_now() => end.next(),
             (None, None) => Some(At {
-                epoch: self.first_epoch(f).await?,
+                epoch: self.first_epoch(f).await?.max(first_kept),
                 id8: 0,
             }),
         };

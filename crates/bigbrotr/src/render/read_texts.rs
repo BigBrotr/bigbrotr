@@ -2,9 +2,9 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CoverageDoc, DeletionsDoc, EventsDoc, KindsDoc,
-    OverlapDoc, ReplicationDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc,
-    StatsSummaryDoc,
+    AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc, DeletionsDoc, EventsDoc,
+    KindsDoc, OverlapDoc, ReplicationDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
+    StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use serde::Serialize;
@@ -103,6 +103,7 @@ fn text_renders_from_document() {
         &golden::<AuthorVolumeDoc>("stats.author_volume"),
         page,
     );
+    same("stats cited", &golden::<CitedDoc>("stats.cited"), page);
     same("stats delay", &golden::<StatsDelayDoc>("stats.delay"), page);
     same("kinds", &golden("kinds"), kinds::kinds);
     same(
@@ -172,7 +173,7 @@ pub(crate) fn references() -> Vec<Reference> {
         }
         doc["missing"] = missing;
     });
-    let only_wraps: AuthorDoc = changed("author", |doc| {
+    let one_time: AuthorDoc = changed("author", |doc| {
         for key in [
             "profile",
             "events",
@@ -185,7 +186,7 @@ pub(crate) fn references() -> Vec<Reference> {
         ] {
             doc[key] = Value::Null;
         }
-        (doc["rank"], doc["follows_change"], doc["gift_wrap_key"]) =
+        (doc["rank"], doc["follows_change"], doc["one_time_key"]) =
             (Value::Null, Value::Null, true.into());
     });
     // the budget ended after one event
@@ -228,9 +229,9 @@ pub(crate) fn references() -> Vec<Reference> {
         Reference::new("query/events", query.clone(), &events_page(), of_events),
         Reference::new("query/relays", relays, &events_with_relays(), of_events),
         Reference::new(
-            "author/gift-wraps",
+            "author/one-time-key",
             format!("bigbrotr author {npub}"),
-            &only_wraps,
+            &one_time,
             of_author,
         ),
         Reference::new("query/short", query, &short, of_events),
@@ -285,6 +286,7 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats author-volume --month 2026-11 --kinds 1",
             "stats.author_volume",
         ),
+        of::<CitedDoc>("stats/cited", "stats cited", "stats.cited"),
         of::<StatsDelayDoc>(
             "stats/delay",
             "stats delay --month 2026-11 --kinds 1",
@@ -505,6 +507,21 @@ fn first_screen_fits() {
         "stats authors",
         &page(&golden::<AuthorsDoc>("stats.authors"), &TTY),
     );
+    let doc: CitedDoc = changed("stats.cited", |doc| {
+        let item = &mut doc["items"][0];
+        for field in [
+            "authors",
+            "replies",
+            "quotes",
+            "reactions",
+            "reposts",
+            "zaps",
+        ] {
+            item[field] = 1_000_000.into();
+        }
+        (item["event"]["kind"], item["event"]["content"]) = (39_701.into(), far.clone().into());
+    });
+    fits("stats cited", &page(&doc, &TTY));
     fits(
         "stats deletions",
         &page(&golden::<DeletionsDoc>("stats.deletions"), &TTY),
@@ -521,6 +538,7 @@ fn first_screen_fits() {
             "replication",
             "authors.now",
             "author-volume.now",
+            "cited",
             "delay",
             "deletions",
             "overlap",
@@ -594,7 +612,7 @@ fn headlines_in_words() {
         ]
     );
     let piped = stats::index(&index, &PIPE);
-    assert_eq!(piped.lines().count(), 8, "{piped}");
+    assert_eq!(piped.lines().count(), 9, "{piped}");
     let first = "events\t2026-11-01\t56204118\t0.07696657988331673\t2026-12-09\tevents\tsize\tPublished events by kind";
     assert!(piped.starts_with(first), "{piped}");
     assert!(

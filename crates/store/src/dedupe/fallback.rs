@@ -75,6 +75,11 @@ pub struct Stored {
 }
 
 impl Stored {
+    /// A prune lowered the event for good (docs/spec/data.md#marked-level): no copy of it changes its row.
+    pub(crate) fn is_lowered(&self) -> bool {
+        self.lowered == 1
+    }
+
     /// The insert day that a body at `level` keeps when it makes the stored row richer; `None`: the row stays as it is,
     /// at this level or above it, or lowered for good (docs/spec/data.md#marked-level).
     pub fn raised_by(&self, level: Level) -> Option<u16> {
@@ -83,7 +88,7 @@ impl Stored {
 
     /// `raised_by` a body whose level is `level` as `events.level`.
     pub(crate) fn raised_by_value(&self, level: i8) -> Option<u16> {
-        (level > self.level && self.lowered == 0).then_some(self.ins)
+        (level > self.level && !self.is_lowered()).then_some(self.ins)
     }
 }
 

@@ -15,7 +15,7 @@ use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::doctor::{EngineState, Engines};
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, PruneDoc, PruneFormat};
+use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, MarkedDoc, PruneDoc, PruneFormat};
 use bigbrotr_store::ops::restore::{PlanDoc, PlanFormat};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde_json::{Value, json};
@@ -73,6 +73,11 @@ fn relay_references() -> Vec<Reference> {
     (largest_doc.received.last_24h, largest_doc.received.total) = (u64::MAX, u64::MAX);
     let open = largest_doc.latest.open.as_mut().unwrap();
     (open.reason_text, open.reason) = (Some(words.clone()), Some("timeout".to_owned()));
+    let asked = largest_doc.asked.as_mut().unwrap();
+    (asked.connections, asked.requests, asked.history_bytes) = (u64::MAX, u64::MAX, u64::MAX);
+    asked.refusals = ["429", "403", "503", "rate-limited", "notice_rate"]
+        .map(|answer| (answer.to_owned(), 1_000_000_000_000))
+        .into();
     let mut largest_sessions: SessionsDoc = golden("sessions");
     // A window to the second, and the longest status.
     largest_sessions.items[0].t_from += 1;
@@ -212,6 +217,7 @@ fn refused_relay(words: &str) -> RelayShown {
                     "via": "1.1 proxy" }
     });
     relay["live"]["socket"] = "refused".into();
+    relay["asked"]["refusals"] = json!({ "429": 2, "notice_slow": 1 });
     shown(serde_json::from_value(relay).unwrap())
 }
 
@@ -241,6 +247,7 @@ fn new_relay() -> RelayShown {
     (r.last_24h, r.total) = (0, 0);
     (r.announced.last_24h, r.announced.total) = (0, 0);
     (doc.latest.open, doc.latest.read) = (None, None);
+    doc.asked = None;
     let l = &mut doc.latency;
     (l.checks, l.open_p50_ms, l.read_p50_ms) = (0, None, None);
     let o = &mut doc.open_success;
@@ -292,6 +299,7 @@ fn alias() -> RelayShown {
         Some("wss://relay.example.com".to_owned()),
     );
     (doc.class, doc.live, doc.pace) = (None, None, None);
+    doc.asked = None;
     doc.aliases.clear();
     shown(doc)
 }
@@ -438,6 +446,7 @@ fn ops_references() -> Vec<Reference> {
         )
     };
     let kinds = "Type the kinds to confirm: 4,1059\n";
+    let marked = "Type the word marked to confirm: marked\n";
     let mut all = vec![
         Reference::new("backup/list", list, &backups_doc, backups),
         Reference::new("backup/list-empty", list, &no_backup, backups),
@@ -457,6 +466,37 @@ fn ops_references() -> Vec<Reference> {
             "bigbrotr prune --kinds 4,1059 --to meta",
             kinds,
             pruned_kinds("meta"),
+        ),
+        prune(
+            "prune/marked-lean",
+            "bigbrotr prune --marked --to lean",
+            marked,
+            pruned_marked("lean"),
+        ),
+        prune(
+            "prune/marked-meta",
+            "bigbrotr prune --marked --to meta",
+            marked,
+            pruned_marked("meta"),
+        ),
+        Reference::new(
+            "prune/marked-confirmed",
+            "bigbrotr prune --marked --to lean --confirm=marked",
+            &pruned_marked("lean"),
+            prune_text,
+        ),
+        Reference::new(
+            "prune/marked-none",
+            "bigbrotr prune --marked --to lean --confirm=marked",
+            &PruneDoc {
+                marked: Some(MarkedDoc::default()),
+                months: Vec::new(),
+                events: Some(0),
+                rows: 0,
+                free_bytes: None,
+                ..pruned_marked("lean")
+            },
+            prune_text,
         ),
         prune(
             "prune/import",
@@ -997,6 +1037,47 @@ fn state_line_of_a_relay() {
     );
 }
 
+// render::relay_asked_line. Property: `relay show` says what the installation asked of the relay today on one line
+// after `rounds`: the refusals with their answers, the most frequent first, and one of each in the singular; a document
+// whose `asked` is null has no such line and is else the same. Hostile: an answer with a control character is printed
+// inert. Source of truth: docs/spec/cli.md#relay (the row `asked` of the table of lines), the lines written here by
+// hand.
+#[test]
+fn relay_asked_line() {
+    let mut shown = shown(golden("relay"));
+    let text = |shown: &RelayShown| relay(shown, &TTY);
+    let line = |shown: &RelayShown| -> String {
+        let text = text(shown);
+        let mut lines = text.lines().skip_while(|l| !l.starts_with("rounds"));
+        lines.nth(1).unwrap().to_owned()
+    };
+    assert_eq!(
+        line(&shown),
+        "asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals"
+    );
+    let with = text(&shown);
+    let asked = shown.relay.asked.as_mut().unwrap();
+    (asked.connections, asked.requests, asked.history_bytes) = (1, 1, 0);
+    asked.refusals = [("429", 2), ("a\u{1b}[31m", 1), ("notice_slow", 1)]
+        .map(|(answer, n)| (answer.to_owned(), n))
+        .into();
+    let said = text(&shown);
+    assert!(
+        said.contains("asked       today: 1 connection · 1 request · 0.0 MB of history"),
+        "{said}"
+    );
+    assert!(said.contains("4 refusals (429 × 2, a"), "{said}");
+    assert!(said.contains("notice_slow × 1)"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    shown.relay.asked = None;
+    let without: String = with
+        .lines()
+        .filter(|l| !l.starts_with("asked"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(text(&shown), without);
+}
+
 /// Property (`meta::provenance_off_not_recorded`): an event of a period without provenance has its text without one
 /// count of relays, and says that they were not recorded. Source of truth: docs/spec/api.md#res-event ("Provenance
 /// `off`"), docs/spec/web.md#states.
@@ -1424,6 +1505,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
             of(1059, 3_120_904, 2_500_000_000, &months[37..], 8),
         ],
         to: Some(to.to_owned()),
+        marked: None,
         import: None,
         author: None,
         event: None,
@@ -1440,6 +1522,25 @@ fn pruned_kinds(to: &str) -> PruneDoc {
     }
 }
 
+/// The document of `prune --marked`: the counts of docs/spec/cli.md#prune, in the months of `pruned_kinds`.
+fn pruned_marked(to: &str) -> PruneDoc {
+    let marked = MarkedDoc {
+        until: Some("2027-05-17".to_owned()),
+        deleted: 1_020_518,
+        expired: 181_240,
+        vanished: 3_014,
+        compaction_bytes: 1_900_000_000_000,
+    };
+    PruneDoc {
+        marked: Some(marked),
+        kinds: Vec::new(),
+        events: Some(1_204_772),
+        rows: 1_204_772,
+        id: Some(7),
+        ..pruned_kinds(to)
+    }
+}
+
 /// The document of `prune --import 2`, which counts all statistics again.
 fn pruned_import() -> PruneDoc {
     let locators = ["id_index", "tags", "by_time", "by_author"].map(str::to_owned);
@@ -1453,6 +1554,7 @@ fn pruned_import() -> PruneDoc {
         since: None,
         kinds: Vec::new(),
         to: None,
+        marked: None,
         import: Some(ImportDoc {
             import_id: 2,
             source: Some("jsonl:archive-2024".to_owned()),

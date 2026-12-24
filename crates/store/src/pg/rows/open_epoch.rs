@@ -8,8 +8,9 @@ use std::fmt;
 use std::num::NonZeroU16;
 
 use tokio_postgres::types::{FromSql, ToSql, Type};
-use tokio_postgres::{Client, GenericClient};
+use tokio_postgres::{Client, GenericClient, Row};
 
+use super::epoch_journal::Journal;
 use super::get;
 use super::marked_day::{LOCATORS, Locator};
 use crate::pg::lock::Key;
@@ -57,14 +58,18 @@ impl<'a> FromSql<'a> for BodyWriter {
     }
 }
 
-/// Takes the number of an epoch that `writer` sealed at `seal_ms`: `seal_ms`, or 1 above the highest number of
-/// `batch` and `open_epoch` when that is higher; never 0, as a writer starts at 1 with a clock at 1970. The lock
-/// `epoch_number` is held before the statement that computes the number starts, so that statement reads every take that
-/// ended before it.
+/// The number of an epoch sealed at `$1`: `$1`, or 1 above the highest number of `batch` and `open_epoch` when that is
+/// higher; never 0, as a writer starts at 1 with a clock at 1970.
+const TAKE: &str = "INSERT INTO open_epoch (epoch, writer, days) \
+     SELECT greatest($1, 1, 1 + (SELECT max(epoch) FROM batch), 1 + (SELECT max(epoch) FROM open_epoch)), $2, $3 \
+     RETURNING epoch";
+
+/// Takes the number of an epoch that `writer` sealed at `seal_ms` (`TAKE`). The lock `epoch_number` is held before the
+/// statement that computes the number starts, so that statement reads every take that ended before it.
 ///
-/// `collect` first deletes its open rows: its chain has one epoch in flight, so a row that is left at a seal is that of
-/// a take whose answer was lost, and nothing was sent under it. So its take runs on the connection of the collect
-/// lock.
+/// `collect` first deletes its open rows, with their journal rows: its chain has one epoch in flight, so a row that is
+/// left at a seal is that of a take whose answer was lost, and nothing was sent under it. So its take runs on the
+/// connection of the collect lock.
 ///
 /// `days`: the insert days of the bodies of an import block, which `release` marks; none for collect, whose journal
 /// and marks keep its locators whole.
@@ -76,38 +81,99 @@ pub async fn take(
     seal_ms: i64,
     days: &[i32],
 ) -> Result<u64, Error> {
-    let at = "take an epoch number";
+    let name = writer.to_string();
+    let values: [(&(dyn ToSql + Sync), Type); 3] = [
+        (&seal_ms, Type::INT8),
+        (&name, Type::TEXT),
+        (&days, Type::INT4_ARRAY),
+    ];
+    number(&taken(c, writer, TAKE, &values).await?)
+}
+
+/// `take` of collect, with the `epoch_journal` row of the epoch under the number that it gives, in the same
+/// transaction: one commit for both. `journal`: `None` for an epoch with neither sighting nor sample; its number is
+/// not read. The second value is `false` when another writer has a journal row under that number, which stays, as in
+/// `epoch_journal::write` and `epoch_journal::absent`.
+pub(crate) async fn take_with_journal(
+    c: &Client,
+    seal_ms: i64,
+    journal: Option<&Journal>,
+) -> Result<(u64, bool), Error> {
+    let writer = BodyWriter::Collect;
+    let name = writer.to_string();
+    let days: &[i32] = &[];
+    let number_values: [(&(dyn ToSql + Sync), Type); 3] = [
+        (&seal_ms, Type::INT8),
+        (&name, Type::TEXT),
+        (&days, Type::INT4_ARRAY),
+    ];
+    let row = match journal {
+        None => {
+            let sql = format!(
+                "WITH taken AS ({TAKE}) SELECT epoch, \
+                 NOT EXISTS (SELECT 1 FROM epoch_journal AS j WHERE j.epoch = taken.epoch) FROM taken"
+            );
+            taken(c, writer, &sql, &number_values).await?
+        }
+        Some(journal) => {
+            let sql = format!(
+                "WITH taken AS ({TAKE}), written AS (\
+                   INSERT INTO epoch_journal (epoch, ins, n, rows, m, samples) \
+                   SELECT epoch, $4, $5, $6, $7, $8 FROM taken ON CONFLICT (epoch) DO NOTHING RETURNING 1) \
+                 SELECT epoch, EXISTS (SELECT 1 FROM written) FROM taken"
+            );
+            let row = journal.columns();
+            let journal_values: [(&(dyn ToSql + Sync), Type); 5] = [
+                (&row.ins, Type::INT4),
+                (&row.n, Type::INT4),
+                (&row.rows, Type::BYTEA),
+                (&row.m, Type::INT4),
+                (&row.samples, Type::BYTEA),
+            ];
+            let values = [&number_values[..], &journal_values[..]].concat();
+            taken(c, writer, &sql, &values).await?
+        }
+    };
+    Ok((number(&row)?, get(&row, 1, AT)?))
+}
+
+const AT: &str = "take an epoch number";
+
+/// The number of the row of a take.
+fn number(row: &Row) -> Result<u64, Error> {
+    get::<i64>(row, 0, AT).map(|n| u64::try_from(n).unwrap_or(0))
+}
+
+/// The one row of `sql`, the statement of a take, in a transaction that holds the lock `epoch_number`.
+async fn taken(
+    c: &Client,
+    writer: BodyWriter,
+    sql: &str,
+    values: &[(&(dyn ToSql + Sync), Type)],
+) -> Result<Row, Error> {
     let lost = match writer {
-        BodyWriter::Collect => "; DELETE FROM open_epoch WHERE writer = 'collect'",
+        BodyWriter::Collect => {
+            "; WITH lost AS (DELETE FROM open_epoch WHERE writer = 'collect' RETURNING epoch) \
+             DELETE FROM epoch_journal AS j USING lost WHERE j.epoch = lost.epoch"
+        }
         BodyWriter::Import(_) => "",
     };
     let begin = format!(
         "BEGIN; SELECT pg_advisory_xact_lock({}){lost}",
         Key::EPOCH_NUMBER.sql()
     );
-    let writer = writer.to_string();
-    let values: [(&(dyn ToSql + Sync), Type); 3] = [
-        (&seal_ms, Type::INT8),
-        (&writer, Type::TEXT),
-        (&days, Type::INT4_ARRAY),
-    ];
     // The three requests go out in this order, none waits for the answer before it: a client that stalls holds the
     // lock, and with it the takes of every other writer, for no longer than the server needs.
-    let (begun, number, committed) = tokio::join!(
+    let (begun, row, committed) = tokio::join!(
         biased;
         c.batch_execute(&begin),
-        c.query_typed_one(
-            "INSERT INTO open_epoch (epoch, writer, days) \
-             SELECT greatest($1, 1, 1 + (SELECT max(epoch) FROM batch), 1 + (SELECT max(epoch) FROM open_epoch)), $2, $3 \
-             RETURNING epoch",
-            &values,
-        ),
+        c.query_typed_one(sql, values),
         c.batch_execute("COMMIT"),
     );
-    begun.map_err(pg_error(at))?;
-    let row = number.map_err(pg_error(at))?;
-    committed.map_err(pg_error(at))?;
-    get::<i64>(&row, 0, at).map(|n| u64::try_from(n).unwrap_or(0))
+    begun.map_err(pg_error(AT))?;
+    let row = row.map_err(pg_error(AT))?;
+    committed.map_err(pg_error(AT))?;
+    Ok(row)
 }
 
 /// The writers that hold an open number.
