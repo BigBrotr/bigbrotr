@@ -1,5 +1,6 @@
 use std::num::NonZeroU16;
 
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{Hot, Lane};
@@ -160,8 +161,8 @@ async fn first_number_of_an_empty_database() {
 
 // Property: the end of the walk is the smaller of the highest acknowledged number and the lowest open number minus 1,
 // none before the first acknowledged epoch, whoever wrote the rows: an epoch of the live lane acknowledged while a
-// longer one of the bulk lane is open holds the walk below the open one. Source of truth: docs/spec/flow.md#epoch-number,
-// rule 4, by hand per case.
+// longer one of the bulk lane is open holds the walk below the open one. W is that of the live lane alone. Source of
+// truth: docs/spec/flow.md#epoch-number, rule 4, and docs/spec/flow.md#lanes, by hand per case.
 #[tokio::test]
 async fn end_of_walk() {
     let db = TempDb::new().await;
@@ -203,6 +204,21 @@ async fn end_of_walk() {
             "{acknowledged:?} acknowledged, {open:?} open"
         );
     }
+
+    // Both lanes open: the walk ends below the lower one, and W is that of the live lane, however far the watermark of
+    // history is, also after a first epoch of a restart, which has W 0.
+    let pg = db.postgres();
+    pg.batch_execute(
+        "TRUNCATE batch, open_epoch;
+         INSERT INTO batch VALUES (10, 'live', to_timestamp(100), 0, 0, 0), (20, 'bulk', to_timestamp(900), 0, 0, 0),
+             (30, 'live', 'epoch', 0, 0, 0);
+         INSERT INTO open_epoch VALUES (25, 'bulk'), (35, 'live')",
+    )
+    .await
+    .unwrap();
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    assert_eq!(c.end_of_walk().await.unwrap(), Some(24));
+    assert_eq!(c.w_ms().await.unwrap(), Some(100_000));
 }
 
 // Property: a take of the running chain whose answer was lost leaves an open row that holds the walk only up to the
