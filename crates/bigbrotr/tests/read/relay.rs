@@ -873,13 +873,13 @@ async fn show_every_check() {
     let at = record::now_ms() - HOUR;
     let probe = format!("unhex('{}')", "0b".repeat(32));
     let cert = format!("unhex('{}')", "aa".repeat(32));
-    // type, relay, port, HTTP status, server, a, cert, verify, address and edition, event, slot, conformance
+    // type, relay, port, HTTP status, server, a, cert, verify, address and edition, event, conformance
     let rows = [
         (
             "open",
             17,
             0,
-            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), NULL, NULL, '', []",
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), NULL, NULL, []",
         ),
         (
             "read",

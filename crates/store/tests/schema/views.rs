@@ -1222,7 +1222,7 @@ async fn relay_health_day_canonical() {
             "ws://a.example 2026-12-03 4 1 NULL alias down NULL",
             "ws://a.example 2026-12-04 5 3 NULL alias up NULL",
             "wss://a.example 2026-12-02 3 3 70 active up NULL",
-            "wss://a.example/x 2026-12-03 5 2 NULL alias failed_one NULL",
+            "wss://a.example/x 2026-12-03 5 2 NULL alias down NULL",
             "wss://a.example/x 2026-12-04 5 4 NULL alias up NULL",
             b,
         ]
@@ -1231,7 +1231,7 @@ async fn relay_health_day_canonical() {
     let mapped = [
         "wss://a.example 2026-12-01 24 20 100 active up 0a0a",
         "wss://a.example 2026-12-02 3 3 70 active up NULL",
-        "wss://a.example 2026-12-03 5 2 NULL alias failed_one NULL",
+        "wss://a.example 2026-12-03 5 2 NULL alias down NULL",
         "wss://a.example 2026-12-04 5 3 NULL alias up NULL",
         b,
     ];
@@ -1244,7 +1244,7 @@ async fn relay_health_day_canonical() {
         read().await,
         [
             "wss://a.example 2026-12-02 3 3 70 active up NULL",
-            "wss://a.example 2026-12-03 5 2 NULL alias failed_one NULL",
+            "wss://a.example 2026-12-03 5 2 NULL alias down NULL",
             "wss://a.example 2026-12-04 5 4 NULL alias up NULL",
             "wss://b.example 2026-12-01 24 20 100 active up 0a0a",
             "wss://b.example 2026-12-02 24 21 90 alias up NULL",

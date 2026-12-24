@@ -736,7 +736,7 @@ async fn status_equals_sql() {
 
     let got = census.census_status().await.unwrap();
     let (relays, waiting, expired, unknown, rows) = counted(&db).await;
-    assert_eq!(relays.len(), 17, "{relays:?}");
+    assert_eq!(relays.len(), 13, "{relays:?}");
     assert_eq!(got.relays, relays);
     assert_eq!(
         (got.candidates_waiting, got.candidates_expired),
@@ -763,8 +763,8 @@ async fn status_equals_sql() {
         })
         .collect();
     assert_eq!(refused, runs);
-    // 5 `up`, 2 of them on Tor, and the `unknown` ones; the `dormant` ones whose health is not `down`.
-    assert_eq!((runs.len(), got.dormant_refused), (6, 4));
+    // 5 `up`, 2 of them on Tor, and 2 `unknown`; the 2 `dormant` relays that are `down`.
+    assert_eq!((runs.len(), got.dormant_refused), (7, 2));
     let newest = newest_round(&db).await;
     assert_eq!(got.newest_round, newest);
     assert_eq!(newest.map(|r| (r.number, r.row.unknown)), Some((7, true)));

@@ -337,9 +337,9 @@ async fn relay_state_apply_is_atomic() {
     // before it, waits on it and then is Stale; judged again from the row the first wrote, it logs that state.
     let other = second(&db).await;
     pg.batch_execute("BEGIN").await.unwrap();
-    let down = change(r, t(DAY_START + 300), RelayState::Active, Health::Down);
+    let up = change(r, t(DAY_START + 300), RelayState::Active, Health::Up);
     assert_eq!(
-        relay_state::apply(pg, &judged(down, RelayState::Active, Health::Down))
+        relay_state::apply(pg, &judged(up, RelayState::Active, Health::Down))
             .await
             .unwrap(),
         Judgement::Written
@@ -352,10 +352,10 @@ async fn relay_state_apply_is_atomic() {
     assert_eq!(call.await.unwrap(), Judgement::Stale);
     assert_eq!(
         relay_row(pg, r).await,
-        (s("active"), s("down"), None, t(DAY_START + 60))
+        (s("active"), s("up"), None, t(DAY_START + 60))
     );
     assert_eq!(
-        relay_state::apply(&other, &judged(dormant, RelayState::Active, Health::Down))
+        relay_state::apply(&other, &judged(dormant, RelayState::Active, Health::Up))
             .await
             .unwrap(),
         Judgement::Written
@@ -367,7 +367,7 @@ async fn relay_state_apply_is_atomic() {
             .map(|l| (l.1.clone(), l.2.clone(), l.3.clone()))
             .collect::<Vec<_>>(),
         [
-            (Some(s("active")), s("active"), Some(s("down"))),
+            (Some(s("active")), s("active"), Some(s("up"))),
             (Some(s("active")), s("dormant"), Some(s("unknown")))
         ]
     );
