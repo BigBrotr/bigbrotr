@@ -5,6 +5,7 @@
 use bigbrotr_core::Kind;
 use bigbrotr_replay::fixtures::{keys, signed};
 use bigbrotr_store::ops::prune::MarkedDoc;
+use bigbrotr_store::pg::rows::job;
 
 use super::*;
 use crate::{received, relays};
@@ -441,6 +442,47 @@ async fn marked_dry_run() {
         (record_rows(&db).await, kept_tables(&db).await),
         (before, kept)
     );
+}
+
+// Property: after a restore, which loads the checkpoint of `deletion` and none of its rows, the marks are not known
+// until maintain has built the table again: the command, a dry run too, exits 1, names the table and changes nothing,
+// so it never says that it lowered what is still whole; after the rebuild it lowers every marked event. Source of
+// truth: docs/spec/deploy.md#restore (a job `rebuild:<table>` for each statistics table), and the reasons in `cases`.
+#[tokio::test]
+async fn marks_wait_for_the_rebuild_of_deletion() {
+    let (db, cases) = setup().await;
+    let before = record_rows(&db).await;
+    let rebuild = "rebuild:deletion".to_owned();
+    let cause = serde_json::json!({ "cause": "restore" });
+    let run = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
+    run("CREATE TABLE kept AS deletion").await;
+    run("INSERT INTO kept SELECT * FROM deletion").await;
+    run("TRUNCATE TABLE deletion").await;
+    job::queue(db.postgres(), &[rebuild], &cause).await.unwrap();
+    for state in ["queued", "running", "failed"] {
+        db.postgres()
+            .execute("UPDATE job SET state = $1", &[&state])
+            .await
+            .unwrap();
+        for flag in ["--dry-run", "--confirm=marked"] {
+            let e = command(db.store(), &["--marked", "--to", "lean", flag])
+                .await
+                .unwrap_err();
+            assert_eq!(e.exit_code(), 1, "{state} {flag}: {e}");
+            assert!(e.to_string().contains("deletion"), "{e}");
+        }
+    }
+    assert!(log(&db).await.is_empty());
+    assert_eq!(record_rows(&db).await, before);
+
+    run("INSERT INTO deletion SELECT * FROM kept").await;
+    db.postgres()
+        .execute("UPDATE job SET state = 'done'", &[])
+        .await
+        .unwrap();
+    let doc = confirmed(db.store(), Action::Marked(Poorer::Lean)).await;
+    let n = u64::try_from(marked_ids(&cases).len()).unwrap();
+    assert_eq!(doc.events, Some(n));
 }
 
 // prune::lower_by_keys. Property: the action is one row of `prune_log`, `done` at step 3 with the rows written, whose

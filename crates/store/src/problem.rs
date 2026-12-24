@@ -183,7 +183,7 @@ impl Error {
             ),
             Error::PruneIndexIncomplete { fix, .. } => (
                 ProblemType::IndexIncomplete,
-                "the prune cannot find the event now: the index is incomplete",
+                "the prune cannot find its events now: a table that it reads is incomplete",
                 fix,
             ),
             Error::CollectNotStopped { fix, .. } => (
@@ -850,7 +850,7 @@ mod errors {
                     fix: fix(),
                 },
                 ("index-incomplete", 503, 1),
-                "the prune cannot find the event now: the index is incomplete",
+                "the prune cannot find its events now: a table that it reads is incomplete",
                 own,
                 &["do this"],
             ),

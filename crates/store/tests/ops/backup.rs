@@ -575,8 +575,8 @@ async fn chains_on_manifest() {
 // backup::new_base_after_compaction. Property: a partition that maintain compacted since the start of the newest
 // complete backup is copied whole, with no base, also when that backup already had a chain, so no later backup needs
 // the pieces from before the compaction; the partitions that were not are named again; the backup after it chains on
-// the new base. Source of truth: docs/spec/deploy.md#backup ("Why a new base after a compaction"), and the rows
-// inserted here.
+// the new base; 36 days later no piece from before the compaction is at the target. Source of truth:
+// docs/spec/deploy.md#backup ("Why a new base after a compaction"), and the rows inserted here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_base_after_compaction() {
     let db = TempDb::new().await;
@@ -584,9 +584,9 @@ async fn new_base_after_compaction() {
     insert(&db, NOV, 5, 0).await;
     insert(&db, DEC, 5, 0).await;
     let t0 = start();
-    run(db.store(), &target, plan(t0)).await.unwrap();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
     insert(&db, DEC, 1, 100).await;
-    run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     let compacted = |at: i64| {
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(at).unwrap());
         repeats::reset(db.postgres(), Table::Events, 202_412, 0, None, at)
@@ -617,6 +617,27 @@ async fn new_base_after_compaction() {
     let m5 = manifest(&target, &fifth.id).await;
     let chain = &entry(&m5, "events", "202412").chain;
     assert_eq!(chain, std::slice::from_ref(&base.piece));
+
+    let last = run(db.store(), &target, plan(t0 + 36 * 86_400))
+        .await
+        .unwrap();
+    let kept = entry(&manifest(&target, &last.id).await, "events", "202412")
+        .piece
+        .clone();
+    assert_eq!(restored(&db, &kept, "r_dec_last").await, 9);
+    let pieces: Vec<String> = files(&target)
+        .await
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| path.contains("pieces/events/202412/"))
+        .collect();
+    assert!(!pieces.is_empty());
+    for old in [&first.id, &second.id, &third.id] {
+        assert!(
+            !pieces.iter().any(|path| path.contains(old)),
+            "{old}: {pieces:?}"
+        );
+    }
     clean(&target).await;
 }
 
