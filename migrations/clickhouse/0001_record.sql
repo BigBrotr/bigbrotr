@@ -2523,11 +2523,11 @@ GROUP BY t.class, t.month, t.key
 COMMENT 'What the authors of each ended month did before and after it. An author whose relays were not covered in a month reads as left: compare a month with bb.coverage_month.';
 
 CREATE OR REPLACE VIEW bb.author_dist (
-  metric       String           COMMENT 'What is measured of an author: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on; list_age, whole years since the current follow list. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in no row of these. Of the keys in bb.follows: followers, and follows, with 0 also for a key whose list is not in the record. mutual: the follows with (1) and without (0) the follow back. muted_by, of the keys in bb.mutes: the lists that name the key. reports_recd, of the keys in bb.author_counts.',
+  metric       String           COMMENT 'What is measured. Of the authors: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on; list_age, whole years since the current follow list. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in none of these rows. Of the keys in bb.follows: followers; follows, 0 also for a key with no list in the record. mutual: the follows with (1) and without (0) the follow back. muted_by: of the keys in bb.mutes, the lists that name the key. reports_recd: of the keys in bb.author_counts, the reports of others that name the key.',
   value_min    Nullable(UInt64) COMMENT 'The row counts the authors whose metric has this value or more; NULL for first_ins and one_time_keys.',
   value_max    Nullable(UInt64) COMMENT 'And this value or less; NULL: no upper bound, and for first_ins and one_time_keys.',
   insert_month Nullable(Date)   COMMENT 'Metric first_ins: the month of the insert day, as its first day; else NULL.',
-  authors      UInt64           COMMENT 'Authors; in the rows of one_time_keys, followers, follows, muted_by and reports_recd keys, and in those of mutual follows.',
+  authors      UInt64           COMMENT 'Authors; keys in the rows of one_time_keys, followers, follows, muted_by and reports_recd; follows in those of mutual.',
   as_of        Nullable(Date)   COMMENT 'The insert day of the run that counted the table, UTC.'
 ) AS
 WITH ['events', 'lifetime', 'followers', 'follows', 'muted_by', 'reports_recd'] AS by_bits     -- b: the bits of the number
@@ -2542,7 +2542,7 @@ FROM (SELECT metric, b, sum(authors) AS n, max(as_of) AS run,
              if(b = 0, 0, bitShiftRight(18446744073709551615, toUInt8(64 - least(b, 64)))) AS high   -- as in bb.facet_month
       FROM bigbrotr.author_dist
       GROUP BY metric, b) AS t
-COMMENT 'How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays, and the keys of the lists over their follows, mutes and reports. The authors in all are the sum of one of the first four. A metric with no row: the record names no key for it, as when the kind (3 follows, 10000 mutes, 1984 reports) is not stored or is stored at meta. A removed month leaves it at the next run.';
+COMMENT 'How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays, and the keys of the current lists over their follows, mutes and reports. The authors in all are the sum of one of the first four, the keys of the follow graph that of followers, and the follows that of mutual. A metric with no row: the record has nothing to count, as when the kind (3 follows, 10000 mutes, 1984 reports) is not stored, or for all but list_age stored at meta. A removed month leaves it at the next run.';
 
 CREATE OR REPLACE VIEW bb.holder_month (
   month            Date              COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',

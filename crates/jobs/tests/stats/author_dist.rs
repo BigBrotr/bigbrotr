@@ -181,13 +181,15 @@ fn graph() -> Vec<Ev> {
 // has no list is in the row 0 of `follows`, the one-time key too; one that nobody follows is in the row 0 of `followers`.
 // A list with no key and one at `meta` have an age and no follow; a list is one year old at the second in which 365 days
 // are over; a list dated after the day has the age 0. A muter whom nobody mutes is in the row 0 of `muted_by`, and a report
-// by the key itself counts not. Source of truth: the lists of `graph`, counted by hand.
+// by the key itself counts not. The chunks of a run with little memory add up to the same rows. Source of truth: the lists
+// of `graph`, counted by hand.
 #[tokio::test]
 async fn graph_metrics_equal_direct() {
     let rig = rig().await;
     counted(&rig, &graph()).await;
+    let rows = rig.read(GRAPH).await;
     assert_eq!(
-        rig.read(GRAPH).await,
+        rows,
         [
             "followers 0 1", // 5
             "followers 1 2", // 3, 8
@@ -209,6 +211,11 @@ async fn graph_metrics_equal_direct() {
             "reports_recd 2 1", // 7
         ]
     );
+    let run = Box::pin(run_k(&rig, 1, 1));
+    assert_eq!(rig.beside_collect(run).await, Some(D));
+    let chunks = "SELECT count() > 1 FROM author_dist WHERE metric = 'mutual' AND b = 0";
+    assert_eq!(rig.read(chunks).await, ["1"]);
+    assert_eq!(rig.read(GRAPH).await, rows);
 }
 
 // Property: the rows of `mutual` add up to the follows, and those of `followers`, as those of `follows`, to the keys of a

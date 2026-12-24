@@ -24,14 +24,20 @@ pub struct Table {
 /// How the authors are cut in chunks. A name is a file of `crates/jobs/sql/`, which writes into `<table>_next`.
 #[derive(Clone, Copy, Debug)]
 enum Chunks {
-    /// By a hash of the author: `{c}` of `{chunks}`.
+    /// One file, by a hash of the author: `{c}` of `{chunks}`.
     Hash(&'static str),
-    /// By the first byte `{c}` of the key, the order of the tables that the files of `by_byte` read. A byte with no key has
-    /// no chunk. Then each file of `once` runs once, over every key; one with a kind counts the lists of that `{kind}`.
-    Byte {
-        by_byte: &'static [&'static str],
-        once: &'static [(&'static str, Option<u16>)],
-    },
+    /// Several files, each cut by the tables that it reads.
+    Files(&'static Files),
+}
+
+#[derive(Debug)]
+struct Files {
+    /// By the first byte `{c}` of the key, the order of the tables that they read. A byte with no key has no chunk.
+    by_byte: &'static [&'static str],
+    /// By a hash, `{c}` of `{chunks}`: they read the lists of `{kind}`, which are not in the order of their groups.
+    by_list: &'static [(&'static str, u16)],
+    /// In one statement: they hold no group per key.
+    once: &'static [&'static str],
 }
 
 pub const TABLES: [Table; 2] = [
@@ -51,16 +57,15 @@ pub const TABLES: [Table; 2] = [
             "author_counts",
         ],
         relays: true,
-        chunks: Chunks::Byte {
+        chunks: Chunks::Files(&Files {
             by_byte: &["author_dist", "author_dist_relays"],
-            once: &[
-                ("author_dist_lists", Some(3)),
-                ("author_dist_lists", Some(10_000)),
-                ("author_dist_mutual", None),
-                ("author_dist_list_age", None),
-                ("author_dist_reports", None),
+            by_list: &[
+                ("author_dist_lists", 3),
+                ("author_dist_lists", 10_000),
+                ("author_dist_mutual", 3),
             ],
-        },
+            once: &["author_dist_list_age", "author_dist_reports"],
+        }),
     },
 ];
 
@@ -70,7 +75,7 @@ impl Table {
         match self.chunks {
             // An author is `left` in the month after the one of its events.
             Chunks::Hash(_) => Some("toYYYYMM(if(key = 'left', addMonths(month, -1), month))"),
-            Chunks::Byte { .. } => None,
+            Chunks::Files(_) => None,
         }
     }
 }
@@ -131,7 +136,8 @@ pub async fn run(
         held.push(lock);
     }
     let ran = if held.len() == locks.len() {
-        locked(job, session, table, without, k).await
+        // The future is large.
+        Box::pin(locked(job, session, table, without, k)).await
     } else {
         Ok(None)
     };
@@ -175,19 +181,32 @@ async fn locked(
                 run::statement(job, session, sql::load(file)?, &params, file).await?;
             }
         }
-        Chunks::Byte { by_byte, once } => {
+        Chunks::Files(files) => {
             const BYTES: &str = "author_bytes";
             let bytes: Vec<u8> = run::rows(job, sql::load(BYTES)?, &[], BYTES).await?;
-            for file in by_byte {
+            for file in files.by_byte {
                 for &c in &bytes {
                     let params = [("c", c.into()), ("d", d.into())];
                     run::statement(job, session, sql::load(file)?, &params, file).await?;
                 }
             }
-            for &(file, kind) in once {
-                let mut params = vec![("d", d.into())];
-                params.extend(kind.map(|kind| ("kind", kind.into())));
-                run::statement(job, session, sql::load(file)?, &params, file).await?;
+            for &(file, kind) in files.by_list {
+                const ROWS: &str = "list_rows";
+                let of_kind = [("kind", kind.into())];
+                let rows: Vec<u64> = run::rows(job, sql::load(ROWS)?, &of_kind, ROWS).await?;
+                let chunks = chunks(rows.iter().sum(), k);
+                for c in 0..chunks {
+                    let params = [
+                        ("kind", kind.into()),
+                        ("chunks", chunks.into()),
+                        ("c", c.into()),
+                        ("d", d.into()),
+                    ];
+                    run::statement(job, session, sql::load(file)?, &params, file).await?;
+                }
+            }
+            for file in files.once {
+                run::statement(job, session, sql::load(file)?, &[("d", d.into())], file).await?;
             }
         }
     }
@@ -213,8 +232,9 @@ async fn locked(
     Ok(Some(day))
 }
 
-/// The chunks of a table with `rows` rows. A chunk groups its rows by author and month, and one such group takes about a
-/// quarter of the memory of a key of a slice (docs/spec/statistics.md#author-cohort).
+/// The chunks of a table with `rows` rows. A chunk groups its rows by author and month, by key, or by a pair of keys, and
+/// one such group takes about a quarter of the memory of a key of a slice (docs/spec/statistics.md#author-cohort,
+/// #author-dist).
 fn chunks(rows: u64, k: u64) -> u64 {
     rows.div_ceil(k.saturating_mul(4)).max(1)
 }
