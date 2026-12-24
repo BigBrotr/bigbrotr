@@ -32,7 +32,6 @@ const MESSAGE: u64 = 500;
 enum Op {
     Take(usize, u64),
     Shrink(usize, u64),
-    Grow(usize, u64),
     Split(usize, u64),
     Drop(usize),
     Credit(u64),
@@ -42,7 +41,6 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         (0..3usize, 0..1_200u64).prop_map(|(k, b)| Op::Take(k, b)),
         (any::<usize>(), 0..1_200u64).prop_map(|(i, b)| Op::Shrink(i, b)),
-        (any::<usize>(), 0..800u64).prop_map(|(i, b)| Op::Grow(i, b)),
         (any::<usize>(), 0..1_200u64).prop_map(|(i, b)| Op::Split(i, b)),
         any::<usize>().prop_map(Op::Drop),
         (0..3_000u64).prop_map(Op::Credit),
@@ -103,15 +101,6 @@ proptest! {
                     permits[i].shrink_to(bytes);
                     model.held[i].1 = model.held[i].1.min(bytes);
                 }
-                Op::Grow(i, bytes) if !permits.is_empty() => {
-                    let i = i % permits.len();
-                    let kind = model.held[i].0;
-                    let expected = model.fits(kind, bytes);
-                    prop_assert_eq!(permits[i].try_grow(bytes), expected, "grow {:?} {}", kind, bytes);
-                    if expected {
-                        model.held[i].1 += bytes;
-                    }
-                }
                 Op::Split(i, bytes) if !permits.is_empty() => {
                     // A split moves bytes between two permits of one pool: it fits whatever the credit, when the
                     // permit holds that many.
@@ -134,7 +123,7 @@ proptest! {
                     model.credit = bytes.min(HISTORY_CAP);
                     prop_assert_eq!(credit.set(bytes), model.credit);
                 }
-                Op::Shrink(..) | Op::Grow(..) | Op::Split(..) | Op::Drop(_) => {}
+                Op::Shrink(..) | Op::Split(..) | Op::Drop(_) => {}
             }
             for kind in KINDS {
                 prop_assert_eq!(pool.in_use(kind), model.used(kind), "{:?}", kind);
@@ -182,10 +171,10 @@ fn live_never_lends_to_history() {
     let history = pool.try_take(PoolKind::History, 100).unwrap();
     assert_eq!(pool.in_use(PoolKind::History), 100);
 
-    // A top-up stays in its own pool.
-    let mut message = pool.try_take(PoolKind::Message, 60).unwrap();
-    assert!(!message.try_grow(41));
-    assert!(message.try_grow(40));
+    // The message pool has its own size too.
+    let message = pool.try_take(PoolKind::Message, 60).unwrap();
+    assert!(pool.try_take(PoolKind::Message, 41).is_none());
+    let message = (message, pool.try_take(PoolKind::Message, 40).unwrap());
     assert_eq!(pool.in_use(PoolKind::Message), 100);
     drop((live, history, message));
     for kind in [PoolKind::Live, PoolKind::History, PoolKind::Message] {
@@ -228,12 +217,11 @@ fn credit_zero_blocks_history_only() {
         panic!("the history take fits after the rise");
     };
 
-    // A credit below the bytes in flight revokes nothing and blocks new takes and top-ups.
+    // A credit below the bytes in flight revokes nothing and blocks new takes.
     credit.set(100);
     assert_eq!(history.bytes(), 300);
     assert_eq!(pool.in_use(PoolKind::History), 300);
     assert!(pool.try_take(PoolKind::History, 1).is_none());
-    assert!(!history.try_grow(1));
     assert!(pool.poll_take(PoolKind::History, 1, &mut cx).is_pending());
 
     // Bytes that come back wake the waiter; the take fits once in-use is under the credit again.
@@ -264,8 +252,8 @@ fn credit_zero_blocks_history_only() {
     drop(whole);
 }
 
-/// The finding on #601 from #1501: a waiter that must end at credit 0 (the top-up wait of a `REQ` walk) holds nothing
-/// and waits for more bytes than the credit; only the drop of the credit can tell it to end, so the drop wakes it.
+/// A waiter that must end at credit 0 (a `REQ` walk that waits for a new permit) holds nothing and waits for more bytes
+/// than the credit; only the drop of the credit can tell it to end, so the drop wakes it.
 /// Source of truth: the wake count of a waker that the test made, against the credit values it set.
 #[test]
 fn credit_drop_wakes_a_history_waiter() {
@@ -359,7 +347,7 @@ fn credit_drop_wakes_every_waiter_of_other_threads() {
     assert_eq!(pool.in_use(PoolKind::History), 0);
 }
 
-/// The finding on #601: a history request reserves its worst case, and each message of the answer is moved out of
+/// A history request reserves its worst case, and each message of the answer is moved out of
 /// that reservation; at credit 0 a new take fails, but the move does not, so a spot check answer is read
 /// (docs/spec/flow.md#permits, item 3). Source of truth: the hand-made byte counts below.
 #[test]
@@ -370,7 +358,6 @@ fn split_reads_from_the_reservation_at_credit_zero() {
     let mut reservation = pool.try_take(PoolKind::History, 5_000).unwrap();
     credit.set(0);
     assert!(pool.try_take(PoolKind::History, 1).is_none());
-    assert!(!reservation.try_grow(1));
 
     // A waiting history take is not woken by a split: no byte comes back.
     let (count, waker) = counting_waker();
@@ -511,26 +498,24 @@ fn admitted_copy_permit_returns_every_pool_to_zero() {
     known_row.shrink_to(KNOWN_ROW);
     assert_eq!(pool.in_use(PoolKind::History), 2_500 - len + KNOWN_ROW);
 
-    // An answer larger than what is left: no split; a top-up first, then the split.
+    // An answer larger than what is left: no split, and it takes a permit of its whole size.
     let left = reservation.bytes();
     assert!(reservation.split(left + 1).is_none());
     assert_eq!(reservation.bytes(), left, "a failed split changes nothing");
-    assert!(reservation.try_grow(1));
     let bad = copy(
         &raw.replacen("hello", "hellO", 1),
         Method::Req,
-        reservation.split(left + 1).unwrap(),
+        pool.try_take(PoolKind::History, left + 1).unwrap(),
     );
     assert!(admit(&bad, &policy, MAX_EVENT_SIZE, |_| None).is_err());
-    assert_eq!(reservation.bytes(), 0);
     drop(bad);
     assert_eq!(
         pool.in_use(PoolKind::History),
-        KNOWN_ROW,
+        left + KNOWN_ROW,
         "a rejected copy gives all its bytes back"
     );
 
-    // The epoch is acknowledged: the kept rows drop, and the empty reservation with them.
+    // The epoch is acknowledged: the kept rows drop, and the reservation with them.
     drop((new_body, known_row, reservation));
     for kind in KINDS {
         assert_eq!(pool.in_use(kind), 0, "{kind:?}");
@@ -648,7 +633,7 @@ fn received_permit_comes_back_once_on_every_path() {
 
 /// No room left: the live pool holds one message, so no second `Received` can be built until the first drops (the
 /// actor does not read its socket); at credit 0 a new history take fails, a split of the held reservation still
-/// works, and an empty reservation gets no part and no top-up. Source of truth: the pool sizes set here.
+/// works, and an empty reservation gives no part. Source of truth: the pool sizes set here.
 #[test]
 fn no_room_left_builds_no_received() {
     let raw = Signer::new(6).sign(1_765_000_000, 1, &[], "full");
@@ -677,7 +662,6 @@ fn no_room_left_builds_no_received() {
     let history = copy(&raw, Method::Req, reservation.split(len).unwrap());
     assert_eq!(reservation.bytes(), 0);
     assert!(reservation.split(1).is_none(), "nothing left to split");
-    assert!(!reservation.try_grow(1), "no top-up at credit 0");
     assert_eq!(pool.in_use(PoolKind::History), len);
     drop((second, history, reservation));
     for kind in KINDS {
@@ -722,13 +706,12 @@ fn capacity_of(scraped: &HashMap<String, i128>, kind: PoolKind) -> Option<i128> 
         .copied()
 }
 
-/// The ops of `op()`, and takes and top-ups far over every pool, up to `u64::MAX`.
+/// The ops of `op()`, and takes far over every pool, up to `u64::MAX`.
 fn gauge_op() -> impl Strategy<Value = Op> {
     let huge = prop_oneof![Just(u64::MAX), 1_001..u64::MAX];
     prop_oneof![
         4 => op(),
-        1 => (0..3usize, huge.clone()).prop_map(|(k, b)| Op::Take(k, b)),
-        1 => (any::<usize>(), huge).prop_map(|(i, b)| Op::Grow(i, b)),
+        1 => (0..3usize, huge).prop_map(|(k, b)| Op::Take(k, b)),
     ]
 }
 
@@ -744,9 +727,9 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
     // Property: after each take (by `try_take` or by `poll_take`, which never registers a byte for a waiting take),
-    // shrink, top-up, split, drop and credit change, the text of the registry has `bb_permits_bytes{pool}`
+    // shrink, split, drop and credit change, the text of the registry has `bb_permits_bytes{pool}`
     // equal to the bytes of the permits the test holds of that pool, and the capacity equal to the size given to the
-    // constructor (history: its cap); a take or a top-up larger than a pool, up to `u64::MAX`, changes no gauge; after
+    // constructor (history: its cap); a take larger than a pool, up to `u64::MAX`, changes no gauge; after
     // the last drop each pool reads 0.
     // Source of truth: the ledger of the test (the bytes of each permit it holds) and the constructor sizes, never
     // the numbers of `Pool`; the OpenMetrics text that a scrape gets.
@@ -782,15 +765,6 @@ proptest! {
                     permits[i].shrink_to(bytes);
                     model.held[i].1 = model.held[i].1.min(bytes);
                 }
-                Op::Grow(i, bytes) if !permits.is_empty() => {
-                    let i = i % permits.len();
-                    let kind = model.held[i].0;
-                    let expected = fits(&model, kind, bytes);
-                    prop_assert_eq!(permits[i].try_grow(bytes), expected, "grow {:?} {}", kind, bytes);
-                    if expected {
-                        model.held[i].1 += bytes;
-                    }
-                }
                 Op::Split(i, bytes) if !permits.is_empty() => {
                     let i = i % permits.len();
                     let (kind, held) = model.held[i];
@@ -809,7 +783,7 @@ proptest! {
                     model.credit = bytes.min(HISTORY_CAP);
                     credit.set(bytes);
                 }
-                Op::Shrink(..) | Op::Grow(..) | Op::Split(..) | Op::Drop(_) => {}
+                Op::Shrink(..) | Op::Split(..) | Op::Drop(_) => {}
             }
             let scraped = scrape(&registry);
             prop_assert_eq!(scraped.len(), 6);
@@ -853,7 +827,7 @@ async fn hold_then_wait(pool: &Pool, bytes: u64, size: u64) -> (Option<Permit>, 
     (held, all)
 }
 
-// Property: 8 threads take, top up, shrink, split and drop permits of one pool at once, and cancel tasks that wait for
+// Property: 8 threads take, shrink, split and drop permits of one pool at once, and cancel tasks that wait for
 // a permit or hold one (a future polled once and dropped); a scraper thread reads the registry the whole time. No
 // scrape reads a value above the size or below 0; at each quiescent point (every thread at a barrier) the gauge
 // equals the bytes the threads hold by their own ledgers, and `Pool::in_use`; at the end each gauge of the three pools
@@ -906,7 +880,7 @@ fn gauges_under_concurrent_drops() {
                     let round = || {
                         for _ in 0..STEPS {
                             let i = steps.index(permits.len());
-                            match steps.below(8) {
+                            match steps.below(7) {
                                 0 | 1 => permits
                                     .extend(pool.try_take(PoolKind::Live, 1 + steps.below(400))),
                                 2 if !permits.is_empty() => {
@@ -915,13 +889,10 @@ fn gauges_under_concurrent_drops() {
                                     permits.extend(part);
                                 }
                                 3 if !permits.is_empty() => {
-                                    let _ = permits[i].try_grow(steps.below(200));
-                                }
-                                4 if !permits.is_empty() => {
                                     let bytes = steps.below(permits[i].bytes() + 1);
                                     permits[i].shrink_to(bytes);
                                 }
-                                5 | 6 if !permits.is_empty() => drop(permits.swap_remove(i)),
+                                4 | 5 if !permits.is_empty() => drop(permits.swap_remove(i)),
                                 _ => {
                                     let mut task =
                                         pin!(hold_then_wait(pool, 1 + steps.below(400), SIZE));

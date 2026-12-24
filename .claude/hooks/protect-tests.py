@@ -330,7 +330,7 @@ def self_test():
                "sh -n tests/acceptance/v0.10-upgrade.sh", "sh -n tests/acceptance/v0.4-*.sh",
                "git ls-tree --name-only origin/dev tests/acceptance/ | grep -c '^tests/acceptance/v1.0-'",
                "cargo test -p bigbrotr-core --test vectors -- tests/acceptance/data/vectors.json",
-               "gates/transitions/run --families tests/acceptance/data/families.tsv", "gh issue edit 12 --add-label blocked --remove-assignee @me",
+               "gates/density/run --families tests/acceptance/data/families.tsv", "gh issue edit 12 --add-label blocked --remove-assignee @me",
                "gh api repos/o/r/pulls/3 --jq .title", "git config user.name", "gh issue comment 5 --body 'never gh issue delete; git config --global'",
                # the coordinator's first turn (2026-12-10): grep -i is no in-place flag; sed -n with no w, awk with no redirect read
                *(c for n, c in enumerate(SEEN, 1) if n not in (11, 12, 19)), "grep -n -i x tools/tick", "sed -n '1,/^---$/p;' tools/gate", "awk 'NR>1 && /^---$/{exit} {print}' tools/gate | head -20",

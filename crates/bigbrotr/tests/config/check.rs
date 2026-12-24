@@ -679,9 +679,9 @@ fn refusals_exit_2() {
             4,
         ),
         (
-            "later-key",
-            format!("{head}[resources]\nmemory = \"6GB\"\n[serve]\nurl = \"wss://relay.example.org\"\n"),
-            "later-release",
+            "own-relay",
+            format!("{head}[resources]\nmemory = \"6GB\"\n[serve]\nurl = \"wss://127.0.0.1/relay\"\n"),
+            "url-rules",
             6,
         ),
         (
@@ -3192,11 +3192,11 @@ fn errors_v03() {
             "alerts",
         ),
         (
-            "later key",
-            format!("[collect]\n{relays}{res}[serve]\nurl = \"wss://relay.example.org\"\n"),
-            "later-release",
+            "own relay",
+            format!("[collect]\n{relays}{res}[serve]\nurl = \"wss://127.0.0.1/relay\"\n"),
+            "url-rules",
             6,
-            "url in [serve]",
+            "serve.url",
         ),
     ];
     let fixes = ["write", "remove", "split", "did you mean", "keep", "list"];
@@ -3596,8 +3596,10 @@ const PUBLIC: &str = "access = \"public\"";
 #[test]
 fn exposed_block_private() {
     let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
-    let only = "exposed\n  pages, api    with a token only\n";
-    assert_eq!(exposed(&text), only);
+    let only = "exposed\n  pages, api    with a token only\n  relay         with a token only\n                no url in \
+                [serve]: a Nostr client cannot log in with its key, so\n                no key of the tokens file opens \
+                the relay, and nobody gets\n                direct messages and private app data (kinds 4, 78, 1059, 30078)\n";
+    assert!(exposed(&text).starts_with(only), "{text}");
     let json = serde_json::to_value(&doc).unwrap();
     assert_eq!(json["exposed"]["access"], "private");
     assert_eq!(json["exposed"]["anonymous"], Value::Null);
@@ -3634,7 +3636,8 @@ fn exposed_block_public() {
         .nth(1)
         .unwrap();
     let example = part.split("```").nth(1).unwrap();
-    let path = serving("public", PUBLIC);
+    let url = "url = \"wss://observatory.example.org/relay\"";
+    let path = serving("public", &format!("{PUBLIC}\n{url}"));
     let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(
         (code, &doc["warnings"]),
@@ -3674,6 +3677,46 @@ fn exposed_block_public() {
         "{block}"
     );
     assert!(!block.contains("pages"), "{block}");
+    let off = "  relay         off: \"relay\" is not in [serve] surfaces\n";
+    assert!(block.contains(off), "{block}");
+
+    // The relay alone, with no url that names it.
+    let relay = serving("public-relay", &format!("{PUBLIC}\nsurfaces = [\"relay\"]"));
+    let (doc, text) = on_terminal(&relay, &[]);
+    let rules: Vec<&str> = doc.warnings.iter().map(|w| w.rule.as_str()).collect();
+    assert_eq!(rules, ["relay-url"]);
+    assert!(
+        exposed(&text).starts_with("exposed\n  one request "),
+        "{text}"
+    );
+    let none = "nobody gets direct messages and private app data (kinds 4, 78, 1059, 30078)";
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words(exposed(&text).as_str()).contains(none), "{text}");
+    let message = &doc.warnings[0].message;
+    assert!(
+        message.contains(none) && message.contains("cannot log in with its key"),
+        "{message}"
+    );
+
+    // With one, a key opens the relay in private mode, and these events in both.
+    let url = "url = \"wss://b.example.com/relay\"";
+    let party = "only to their author and to the keys that they name, after a login with that key";
+    for (case, access, who) in [
+        ("public-url", PUBLIC, "to anyone, read-only:"),
+        (
+            "private-url",
+            "",
+            "with a token, or after a login with a key of the tokens file (NIP-42)",
+        ),
+    ] {
+        let (_, text) = on_terminal(&serving(case, &format!("{access}\n{url}")), &[]);
+        let block = words(&exposed(&text));
+        assert!(block.contains(&format!("relay {who}")), "{block}");
+        assert!(
+            block.contains(party) && !block.contains("no url"),
+            "{block}"
+        );
+    }
 }
 
 /// Property: each number of the block is the one that is enforced: the limits of one request and the requests at once

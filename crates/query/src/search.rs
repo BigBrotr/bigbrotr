@@ -3,6 +3,8 @@
 
 pub mod analyzer;
 
+use std::collections::HashSet;
+
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{ProblemField, SearchSurface, TextIndex};
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -32,6 +34,25 @@ pub(crate) struct Question {
     pub(crate) runs: Vec<String>,
 }
 
+/// The words of a text in memory, as the conditions of [`Question::conditions`] read those of `search_text`.
+#[derive(Debug)]
+pub(crate) struct Words {
+    normal: String,
+    spaced: String,
+    tokens: HashSet<String>,
+}
+
+impl Words {
+    pub(crate) fn of(text: &str) -> Words {
+        let tokens = v1::tokens(text);
+        Words {
+            normal: v1::normal(text),
+            spaced: spaced(&tokens),
+            tokens: tokens.into_iter().collect(),
+        }
+    }
+}
+
 /// The tokens with a space before and after each: a phrase is in a text when its writing is a part of that of the text.
 fn spaced(tokens: &[String]) -> String {
     format!(" {} ", tokens.join(" "))
@@ -58,6 +79,13 @@ impl Question {
             ));
         }
         conditions
+    }
+
+    /// Whether a text with these words is a match.
+    pub(crate) fn is_in(&self, words: &Words) -> bool {
+        self.tokens.iter().all(|token| words.tokens.contains(token))
+            && self.phrases.iter().all(|p| words.spaced.contains(p))
+            && self.runs.iter().all(|r| words.normal.contains(r))
     }
 
     /// `422 search-unavailable` for a query with no token.
@@ -154,6 +182,12 @@ impl Query {
             })
             | None => Err(ReadError::SearchUnavailable(NoSearch::Off)),
         }
+    }
+
+    /// Whether the search of the words of the events can run now.
+    pub async fn search_state(&self) -> Result<SearchSurface, ReadError> {
+        let index = self.text_index().await?;
+        Ok(index.map_or(SearchSurface::Disabled, |index| index.state))
     }
 
     /// The text index as maintain last said it; `None` while search is off, or before the first tick of maintain.

@@ -34,5 +34,5 @@ overlap        —              —       —  2026-11-14
 relay          —              —       —  2026-11-14
   One relay, by the published events that this installation saw on it.
 
-missing    author-volume.now, authors.now, events.now, replication.now: not
-           measured by this installation
+missing    author-volume.now, authors.now, events.now, replication.now: not yet:
+           after the next closed day

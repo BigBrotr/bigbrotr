@@ -7,7 +7,7 @@
 mod common;
 
 use bigbrotr_core::doc::{GroupBy, Stored};
-use bigbrotr_query::{Filter, Path, Query, plan};
+use bigbrotr_query::{Filter, Newest, Path, Query, plan};
 use common::fixture::{self, A2, A3, A4, TWIN1, TWIN2, fixture, insert_events};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, anonymous, arrive, bodies, budget, by, counted, database,
@@ -95,7 +95,13 @@ async fn walked(q: &Query, f: &Filter, path: &Path) -> Vec<String> {
     let mut after = None;
     loop {
         let page = q
-            .events_by(f, after.as_ref(), Some(path.clone()), ANSWER)
+            .events_by(
+                f,
+                Newest::OfAnyDate,
+                after.as_ref(),
+                Some(path.clone()),
+                ANSWER,
+            )
             .await
             .unwrap_or_else(|e| panic!("{path}, {}: {e:?}", f.canonical()));
         ids.extend(ids_of(&page));
@@ -179,7 +185,10 @@ async fn short_page_goes_on() {
     let mut read_to = u64::MAX;
     loop {
         starts.push(Reads::from_now(&db).await);
-        let page = q.events(&f, after.as_ref(), small).await.unwrap();
+        let page = q
+            .events(&f, Newest::OfAnyDate, after.as_ref(), small)
+            .await
+            .unwrap();
         let of_page = ids_of(&page);
         after = next_of(&page);
         empty += usize::from(of_page.is_empty());
@@ -309,7 +318,9 @@ async fn page_ends_at_its_bytes() {
         for path in paths {
             let (mut found, mut after, mut before) = (Vec::new(), None, None);
             loop {
-                let page = q.events_by(&f, after.as_ref(), path.clone(), ANSWER).await;
+                let page = q
+                    .events_by(&f, Newest::OfAnyDate, after.as_ref(), path.clone(), ANSWER)
+                    .await;
                 let page = page.unwrap();
                 let items = page.items.as_ref().unwrap();
                 let bytes = serde_json::to_vec(items).unwrap().len();
@@ -414,10 +425,10 @@ async fn same_without_a_token() {
                 "{path}, {json}"
             );
             let page = visitor
-                .events_by(&f, None, Some(path.clone()), ANSWER)
+                .events_by(&f, Newest::OfAnyDate, None, Some(path.clone()), ANSWER)
                 .await;
             let same = operator
-                .events_by(&f, None, Some(path.clone()), ANSWER)
+                .events_by(&f, Newest::OfAnyDate, None, Some(path.clone()), ANSWER)
                 .await;
             assert_eq!(page.unwrap().items, same.unwrap().items, "{path}, {json}");
             let count = visitor.count_by(&f, Some(GroupBy::Month), Some(path.clone()), ANSWER);
@@ -448,8 +459,14 @@ async fn same_without_a_token() {
         ),
     ] {
         let f = filter(&json);
-        let page = visitor.events(&f, None, ANSWER).await.unwrap();
-        let same = operator.events(&f, None, ANSWER).await.unwrap();
+        let page = visitor
+            .events(&f, Newest::OfAnyDate, None, ANSWER)
+            .await
+            .unwrap();
+        let same = operator
+            .events(&f, Newest::OfAnyDate, None, ANSWER)
+            .await
+            .unwrap();
         assert_eq!(page.items, same.items, "{json}");
         assert_eq!(page.not_found, same.not_found, "{json}");
         let items = page.items.unwrap();
@@ -470,7 +487,10 @@ async fn same_without_a_token() {
     );
     let unknown = filter(r#"{"relay": "wss://nowhere.example.com"}"#);
     for f in [&f, &unknown] {
-        let page = visitor.events(f, None, ANSWER).await.unwrap_err();
+        let page = visitor
+            .events(f, Newest::OfAnyDate, None, ANSWER)
+            .await
+            .unwrap_err();
         let count = visitor
             .count(f, Some(GroupBy::Kind), ANSWER)
             .await
@@ -479,7 +499,10 @@ async fn same_without_a_token() {
         assert_eq!(page.problem(), count.problem());
     }
     let arrival = filter(&format!(r#"{{"relay": "{secret}", "sort": "arrived_ms"}}"#));
-    let page = visitor.events(&arrival, None, ANSWER).await.unwrap_err();
+    let page = visitor
+        .events(&arrival, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap_err();
     assert_eq!(page.problem().status, 404);
 }
 
@@ -499,7 +522,10 @@ async fn newest_page_without_a_token() {
     merge(&db, &["events", "by_time"]).await;
     let visitor = anonymous(&db).await;
     let f = filter(r#"{"kinds": [1], "limit": 10}"#);
-    let page = visitor.events(&f, None, ANSWER).await.unwrap();
+    let page = visitor
+        .events(&f, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     assert_eq!(ids_of(&page), direct(&db, "kind = 1").await[..10]);
     let user = db.reader_public().await;
     let reads: Vec<(String, u64)> = db

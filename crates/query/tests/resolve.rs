@@ -105,7 +105,7 @@ async fn table() {
             "wss://one.example/'%20OR%201=1".to_owned(),
             Target::UnknownRelay(relay("wss://one.example/'%20OR%201=1")),
         ),
-        ("kind 1".to_owned(), Target::Kind(1)),
+        ("kind 1".to_owned(), Target::Kinds(vec![1])),
         ("#nostr".to_owned(), Target::Hashtag("nostr".to_owned())),
         ("name@one.example".to_owned(), Target::Nip05),
         ("hello world".to_owned(), Target::Text),

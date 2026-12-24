@@ -222,7 +222,7 @@ fn urls(names: impl IntoIterator<Item = impl ToString>) -> BTreeSet<String> {
 /// A pass that writes, as `relay discover` makes it.
 async fn written(store: &Store, ms: i64) -> Report {
     let mut queue = store.discovery().await.unwrap().unwrap();
-    let report = pass(store, Some(&mut queue), None, ms).await.unwrap();
+    let report = pass(store, Some(&mut queue), None, None, ms).await.unwrap();
     queue.close().await.unwrap();
     report
 }
@@ -290,7 +290,7 @@ async fn cut_import_stops_no_pass() {
         .unwrap();
     let new = |n| BTreeMap::from([(Network::Clearnet, n)]);
 
-    let dry = pass(&reader, None, None, T0).await.unwrap();
+    let dry = pass(&reader, None, None, None, T0).await.unwrap();
     assert_eq!(dry.new, new(1));
     assert_eq!(written(&census, T0).await.new, new(1));
     let entered = async || candidates(&db, "%.example.com").await;
@@ -298,7 +298,7 @@ async fn cut_import_stops_no_pass() {
 
     let release = "DELETE FROM open_epoch";
     db.postgres().batch_execute(release).await.unwrap();
-    let dry = pass(&reader, None, None, T0).await.unwrap();
+    let dry = pass(&reader, None, None, None, T0).await.unwrap();
     assert_eq!(dry.new, new(2));
     assert_eq!(written(&census, T0).await.new, new(2));
     let ended = (1..4).map(|ago| format!("wss://d{ago}.example.com"));
@@ -435,7 +435,9 @@ async fn sources_and_hostile_texts() {
     let since = Some(i32::try_from(TODAY).unwrap());
 
     let mut queue = store.discovery().await.unwrap().unwrap();
-    let report = pass(&store, Some(&mut queue), since, T0).await.unwrap();
+    let report = pass(&store, Some(&mut queue), None, since, T0)
+        .await
+        .unwrap();
     queue.close().await.unwrap();
 
     let source = async |url: &str| -> String {
@@ -495,7 +497,7 @@ async fn one_pass_writes_at_a_time() {
     .await;
     let mut queue = store.discovery().await.unwrap().unwrap();
     assert!(other.discovery().await.unwrap().is_none());
-    let dry = pass(&other, None, None, T0).await.unwrap();
+    let dry = pass(&other, None, None, None, T0).await.unwrap();
     assert_eq!(dry.new, BTreeMap::from([(Network::Clearnet, 1)]));
     assert_eq!(candidates(&db, "%").await, BTreeSet::new());
     assert_eq!(position(&db, "discover:event").await, None);
@@ -614,8 +616,8 @@ async fn own_subscription() {
         .await
         .unwrap();
     let options = Options {
-        directories: Vec::new(),
         subscribe: true,
+        ..Options::default()
     };
     let run = Run::start(&db, hosts, options, every[..24].to_vec()).await;
     let opened = |of: std::ops::Range<usize>| of.map(|i| asked(&net, i)).sum::<usize>();
@@ -716,7 +718,7 @@ async fn site(
 // Property: each directory gets one `GET` a day; the URLs at its path become candidates with the source
 // `directory:<name>` and no event, also after a redirect; a redirect to a name with a private address is refused before
 // a connection, and an answer over 4 MiB, one that is no JSON and one with status 500 give no candidate and wait for the
-// next day too. Source of truth: docs/spec/census.md#sources (configured directories) and #dial-guard; the paths that
+// next day too. The archive relay of the installation is no candidate. Source of truth: docs/spec/census.md#sources (configured directories) and #dial-guard; the paths that
 // the server got and SQL.
 #[tokio::test]
 async fn directories() {
@@ -724,7 +726,7 @@ async fn directories() {
     let (addr, got) = site(|path| match path {
         "/list" => answer(
             "200 OK",
-            r#"{"relays":[{"url":"wss://a.example.com"},{"url":"ws://10.0.0.1"},{"url":5},{}]}"#,
+            r#"{"relays":[{"url":"wss://a.example.com"},{"url":"ws://10.0.0.1"},{"url":"wss://OWN.example.com:443/relay"},{"url":5},{}]}"#,
         ),
         "/moved" => answer("302 Found\r\nlocation: /plain", ""),
         "/plain" => answer("200 OK", r#"{"relays":["wss://b.example.com"]}"#),
@@ -762,6 +764,7 @@ async fn directories() {
             directory("error", "$"),
         ],
         subscribe: false,
+        own: Some(canonical("wss://own.example.com/relay").unwrap()),
     };
     let run = Run::start(&db, hosts, options, Vec::new()).await;
     let last = "discover:directory:error";

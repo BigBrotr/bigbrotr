@@ -138,8 +138,8 @@ fn serving(old: &str, new: &str, name: Option<&str>) -> ConfigCheckDoc {
     document(new, install)
 }
 
-const PRIVATE: &str = "access = \"private\"";
-const PUBLIC: &str = "access = \"public\"";
+const PRIVATE: &str = "access = \"private\"\nurl = \"wss://bigbrotr.example.org/relay\"";
+const PUBLIC: &str = "access = \"public\"\nurl = \"wss://bigbrotr.example.org/relay\"";
 const NAME: Option<&str> = Some("bigbrotr.example.org");
 
 /// The screens of a file that changes the installation.
@@ -527,11 +527,11 @@ fn change_to_public() {
     let example = of_spec.split("Example, the change to public mode").nth(1);
     let example = block(&format!("<a id=\"x\"></a>{}", example.unwrap()), "x", "```");
     let text = of(PRIVATE, PUBLIC, NAME);
-    let reads = "      anyone who reaches the port reads the pages and /v1 with no token\n";
+    let reads = "      anyone who reaches the port reads the pages, /v1 and the archive relay\n      with no token\n";
     assert!(example.contains(reads) && text.contains(reads), "{text}");
     let then = |text: &str| text.find("then    ").map(|at| text[at..].to_owned());
     let checks = then(&example).unwrap();
-    assert!(checks.ends_with("→ 401\n"), "{checks}");
+    assert!(checks.ends_with("→ 426\n"), "{checks}");
     assert!(then(&text).unwrap().starts_with(&checks), "{text}");
 
     let api = format!("{PUBLIC}\nsurfaces = [\"api\"]");

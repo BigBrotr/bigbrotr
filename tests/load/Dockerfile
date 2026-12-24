@@ -13,7 +13,7 @@ COPY design/study/system design/study/system
 COPY design/brand/png/social-card.png design/brand/png/social-card.png
 # No cache of target/, as in the release image: cargo judges a workspace crate fresh by mtime, and COPY keeps the
 # mtimes of the context, so a target folder that every checkout of the host shares gave the crates of a checkout that
-# built later than the last change here (#1955). The cache keeps only the downloads, checked against Cargo.lock: the
+# built later than the last change here. The cache keeps only the downloads, checked against Cargo.lock: the
 # CARGO_HOME of the release image (its Dockerfile says why its own id).
 RUN --mount=type=cache,id=bigbrotr-cargo,target=/cargo \
     CARGO_HOME=/cargo cargo build --release --locked -p bigbrotr --features bigbrotr-net/test-dial \

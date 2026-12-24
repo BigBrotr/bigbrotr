@@ -805,6 +805,108 @@ mod event_relays {
         );
     }
 
+    // Property: the parts of an event that are read side by side are its document and the first page of its relays; each
+    // write relay of the author stands there with its item, a relay after that page and the alias of one too, and with none
+    // when collect did not read it. A reader who sees no secret path gets the relays without it, and no item of a declared
+    // one. An id that nobody stored is not found. Source of truth: `event` and `event_relays`, whose own tests read the
+    // views.
+    #[tokio::test]
+    async fn first_relays_of_the_core() {
+        let db = database().await;
+        let mut rec = record();
+        rec.relays.push((900, "wss://never.example".into()));
+        let secret = "wss://r5.example/k7v2q9m4x1z8c3b6n0p5r2t7w9y3ad";
+        rec.relays[4].1 = secret.into();
+        let mut list = Ev::new(&hex_of(1, 50), &rec.events[0].pubkey, 10_002, FEBRUARY);
+        let declared = [
+            "wss://never.example",
+            "wss://nobody.example",
+            "wss://r120.example",
+            "wss://r3.example",
+            secret,
+        ];
+        list.tags = declared
+            .map(|url| vec!["r".to_owned(), url.to_owned()])
+            .into();
+        rec.events.push(list);
+        rec.write(&db).await;
+        alias(&db, 3, 1, 1).await;
+        let q = query(&db).await;
+        let reader = q.hiding_paths();
+        let t = at(42);
+        let mut complete = 0;
+        for e in &rec.events {
+            let id = event_id(&e.id);
+            let input = Input::Hex(id);
+            let found = q.event_found(&input, Some(t), ANSWER).await.unwrap();
+            let (seen, marked) = tokio::join!(q.event_seen(&found, 3), q.event_marked(&found));
+            let (doc, relays) = seen.unwrap().complete(marked.unwrap());
+            assert_eq!(
+                doc,
+                q.event(&input, Some(t), ANSWER).await.unwrap(),
+                "{}",
+                e.id
+            );
+            let all = walked(&q, &id, t, &words(&WORDS), 500).await.concat();
+            assert_eq!(
+                (&relays.items[..], relays.has_more),
+                (&all[..all.len().min(3)], all.len() > 3),
+                "{}",
+                e.id
+            );
+            if doc.write_relays.is_none() {
+                assert_eq!(relays.declared, []);
+                continue;
+            }
+            complete += 1;
+            let of = |relay: &str| all.iter().find(|i| i.relay == relay).cloned();
+            let want = [
+                (declared[0], None),
+                (declared[1], None),
+                (declared[2], of("wss://r120.example")),
+                (declared[3], of("wss://r1.example")),
+                (declared[4], of(secret)),
+            ];
+            let got = relays
+                .declared
+                .iter()
+                .map(|(url, item)| (url.as_str(), item.clone()));
+            assert_eq!(got.collect::<Vec<_>>(), want, "{}", e.id);
+            assert!(want[2..].iter().all(|(_, item)| item.is_some()));
+            if complete > 1 {
+                continue;
+            }
+            // the page after three relays goes on in the order of the list, here between two relays with a sighting
+            assert!(all[3].first_seen_ms.is_some());
+            let (mut two, mut after) = (Vec::new(), None::<String>);
+            for _ in 0..2 {
+                let every = words(&WORDS);
+                let page = q.event_relays(&id, instant(t), &every, 3, after.as_deref(), ANSWER);
+                let page = page.await.unwrap();
+                two.extend(page.items);
+                after = page.next;
+            }
+            assert_eq!(two, all[..6], "{}", e.id);
+            let found = reader.event_found(&input, Some(t), ANSWER).await.unwrap();
+            let shown = reader.event_seen(&found, 500).await.unwrap().relays;
+            let pages = walked(&reader, &id, t, &words(&WORDS), 500).await;
+            assert_eq!(shown.items, pages[0], "{}", e.id);
+            assert!(!format!("{:?}", shown.items).contains("k7v2q9"), "{}", e.id);
+            let of_secret = shown.declared.iter().filter(|(url, _)| url.secret_path());
+            assert!(
+                of_secret.map(|(_, item)| item).all(Option::is_none),
+                "{}",
+                e.id
+            );
+        }
+        assert!(complete > 0);
+        let nobody = q
+            .event_found(&Input::Hex(event_id(&hex_of(9, 9))), None, ANSWER)
+            .await;
+        let problem = nobody.err().unwrap().problem();
+        assert_eq!((problem.status, problem.what), (404, Some(Sought::Event)));
+    }
+
     // Property: the filter of one relay gives its one item, for a relay of each word and for an alias of it, and no
     // `next`; the URL of a relay that collect never read, or did not read up to the instant, and one that the registry
     // does not know, are not found, as a relay. Source of truth: the item of the walk of every relay.

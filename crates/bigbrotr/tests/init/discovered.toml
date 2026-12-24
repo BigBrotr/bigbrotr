@@ -59,10 +59,11 @@ memory = "11GB"                      # the whole installation; computed need for
 # quiet_hour = "03:00"               # start of the heavy daily jobs; UTC, or "03:00+09:00"; the statistics at 00:15 UTC
 
 [serve]
-# access = "private"                 # every request needs a token (bigbrotr open); "public": anonymous reads of pages and /v1
+# access = "private"                 # every request needs a token (bigbrotr open); "public": anyone reads the pages, /v1 and the relay
 # allowed_origins = []
 # trusted_proxies = []
-# surfaces = ["web", "api"]
+# surfaces = ["web", "api", "relay"]
+# url = ""                           # the address of the relay for Nostr clients, as "wss://…/relay"; empty: none can log in with its key, and nobody gets direct messages and private app data (kinds 4, 78, 1059, 30078) from it
 
 # advanced: rarely set; to set one, write its line in its table above
 # [census]

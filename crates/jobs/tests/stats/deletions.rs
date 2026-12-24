@@ -26,8 +26,8 @@ WITH
           q.kind = 5 AND q.pubkey = e.pubkey AND e.kind NOT IN (5, 62) AND has(q.tags, ['e', e.name])
           OR q.kind = 5 AND q.pubkey = e.pubkey AND e.kind = 30023 AND e.created_at <= q.created_at
              AND has(q.tags, ['a', concat('30023:', e.author, ':', e.tags[1][2])])
-          OR q.kind = 62 AND e.created_at <= q.created_at
-             AND (q.pubkey = e.pubkey OR e.kind = 1059 AND has(e.tags, ['p', q.author])))
+          OR q.kind = 62 AND e.created_at <= q.created_at AND q.pubkey = e.pubkey)
+          AND e.kind NOT IN (4, 1059, 78, 30078)
     ORDER BY q_at DESC, q_id DESC LIMIT 1 BY id, by, asks),
   copies AS (SELECT created_at, id, if(relay = 3, 1, relay) AS r, method, min(first_seen) AS at
              FROM sightings WHERE src = 0 GROUP BY created_at, id, relay, method),
@@ -73,12 +73,10 @@ WITH
     SELECT h.created_at AS created_at, h.id AS id, h.r AS r, argMax(s.v, (s.at, s.v = 'removed')) AS v
     FROM held AS h INNER JOIN said AS s ON s.created_at = h.created_at AND s.id = h.id AND s.r = h.r
     WHERE s.at > h.t_req + toIntervalSecond(3600) AND (s.v != 'removed' OR s.at > h.last_seen)
-      AND h.kind NOT IN (4, 1059, 78, 30078)
     GROUP BY created_at, id, r)
 SELECT h.r AS relay, h.kind AS kind, count(), countIf(l.v = 'served'), countIf(l.v = 'announced'), countIf(l.v = 'removed')
 FROM held AS h LEFT JOIN latest AS l ON l.created_at = h.created_at AND l.id = h.id AND l.r = h.r
-WHERE h.kind IN (4, 1059, 78, 30078)
-   OR (h.created_at, h.id, h.r) NOT IN (SELECT created_at, id, r FROM states WHERE NOT audit AND gone)
+WHERE (h.created_at, h.id, h.r) NOT IN (SELECT created_at, id, r FROM states WHERE NOT audit AND gone)
 GROUP BY relay, kind ORDER BY relay, kind";
 
 /// What a relay says of a target at a second: the kinds of evidence that the record has.
@@ -155,8 +153,9 @@ pub(crate) async fn relays(rig: &Rig, n: u32) {
 // the latest thing that the relay said of it an hour after that or later, for the last request that names the target. A
 // removal says nothing when a sighting came at or after it, and an audit that finds nothing new says what was in force.
 // The targets are those of the same author: a note by its id, the versions of an article up to the request, and what an
-// author who vanished from a relay had there, with the gift wraps for them, which stay unknown; of two such requests in
-// one second, each asks the relays of its own scope. The same input gives
+// author who vanished from a relay had there, but no event of a restricted kind: neither a private message of theirs nor a
+// gift wrap for them, whose number would say that they have some; of two such requests in one second, each asks the relays
+// of its own scope. The same input gives
 // the same rows, a new check replaces its cell, and slices of one event give the rows of one slice. Source of truth: the
 // class written beside each case here, and the direct query.
 #[tokio::test]
@@ -267,7 +266,15 @@ async fn deletion_compliance_equals_direct() {
     };
     let old = |of: u64, n: u64| Ev::new(1, &author(of), START + 41, &id(n), D);
     let two = [50, 51];
-    let gone_from_50 = [old(4, 20), wrap(4, 21), old(5, 23), wrap(5, 24)];
+    let private = |of: u64, n: u64| Ev::new(4, &author(of), START + 41, &id(n), D);
+    let gone_from_50 = [
+        old(4, 20),
+        wrap(4, 21),
+        private(4, 26),
+        old(5, 23),
+        wrap(5, 24),
+        private(5, 27),
+    ];
     events.extend(gone_from_50.iter().map(|e| given(e.clone(), &two, before)));
     events.push(given(vanish(4, 22, "wss://r50.example"), &two, ASKED));
     events.push(given(vanish(5, 25, "ALL_RELAYS"), &two, ASKED));
@@ -349,16 +356,8 @@ async fn deletion_compliance_equals_direct() {
             }
         }
     }
-    expected.extend(
-        [
-            "40 30023 2 1 0 1",
-            "50 1 2 0 0 2",
-            "50 1059 2 0 0 0",
-            "51 1 1 0 0 0",
-        ]
-        .map(String::from),
-    );
-    expected.extend(["51 1059 1 0 0 0", "60 1 1 0 0 0"].map(String::from));
+    expected.extend(["40 30023 2 1 0 1", "50 1 2 0 0 2", "51 1 1 0 0 0"].map(String::from));
+    expected.extend(["60 1 1 0 0 0"].map(String::from));
     expected.extend(["71 1 1 0 0 0", "72 1 1 0 0 0"].map(String::from));
     expected.sort_by_key(|row| {
         row.split(' ')

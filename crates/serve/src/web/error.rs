@@ -2,7 +2,7 @@
 //! same answer as JSON.
 
 use askama::Template;
-use bigbrotr_core::doc::ProblemDoc;
+use bigbrotr_core::doc::{ProblemDoc, Sought};
 
 use super::blocks::Title;
 use super::fmt;
@@ -19,6 +19,15 @@ struct ErrorPage<'a> {
     kind: &'a str,
     doc: &'a ProblemDoc,
     json: String,
+}
+
+impl ErrorPage<'_> {
+    /// Whether a token can open what this address names. A reader without one gets the same words for an id that nothing
+    /// has (docs/spec/api.md#without-a-token).
+    fn needs_token(&self) -> bool {
+        matches!(self.kind, "token-required" | "restricted-kind")
+            || self.doc.what == Some(Sought::Event)
+    }
 }
 
 /// The page of `doc` in `context`. Input that the problem echoes is text here as in the JSON.

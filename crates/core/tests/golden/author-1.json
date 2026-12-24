@@ -47,6 +47,7 @@
     }
   ],
   "follows": 412,
+  "restricted_kinds": [],
   "one_time_key": false,
   "last": "90d",
   "relay_list": [

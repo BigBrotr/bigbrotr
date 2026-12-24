@@ -314,6 +314,39 @@ async fn day_after_its_round() {
     assert_eq!(rig.read(ROWS).await, row);
 }
 
+// Property: the four numbers add up to a day also when the clock of the host was set back, and two rounds hold the same
+// hour. Source of truth: the count of `seconds`, which asks for each second whether any round holds it.
+#[tokio::test]
+async fn a_clock_set_back_counts_each_second_once() {
+    let rig = Rig::new().await;
+    rig.checkpoint("relay_reach", D - 1, "ok").await;
+    let mut slices = every_five_minutes(1, T0 - 300_000, 145);
+    let back = slices[144].finished - 3_600_000;
+    slices.extend(every_five_minutes(146, back, 157));
+    let last = slices[slices.len() - 1].n;
+    rounds(&rig, &slices).await;
+    let row = |relay, at, health| Change {
+        relay,
+        at,
+        health,
+        outcome: "answered",
+        round: 1,
+    };
+    let log = [
+        row(1, T0 - 5_000, "up"),
+        row(2, T0 - 5_000, "up"),
+        row(2, back + 60_000, "down"),
+    ];
+    changes(&rig, &log).await;
+    rig.run(D).await;
+    let expected = [1, 2].map(|relay| {
+        let [up, down, unknown, refused] = seconds(relay, &log, &slices, last);
+        assert_eq!([up + down, unknown, refused], [DAY, 0, 0]);
+        format!("{relay} {D} {up} {down} 0 0 0 [] []")
+    });
+    assert_eq!(rig.read(ROWS).await, expected);
+}
+
 // Property (order): a day that `relay_reach` has before its insert day is closed keeps its turn in `headline_log`: the
 // step of the census writes no row there, and the job of the insert day writes them once it is closed. Source of truth:
 // docs/spec/statistics.md#headline-log ("written once per closed day"), and the one note written here.

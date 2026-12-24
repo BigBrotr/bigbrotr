@@ -214,15 +214,12 @@ fn sliced_files_name_the_ids() {
     );
 }
 
-/// The files of `crates/jobs/sql/` that name a kind of one-time keys, and what they read of it, which is no author:
-/// NIP-59 sets the created_at of a gift wrap in the past, and its `p` tag names the key that can ask to delete it.
-const NAMED: [(&str, &str); 2] = [
-    ("delay_first.sql", "kind != 1059"),
-    ("month_bodies.sql", "kind = 1059 AND t[1] = 'p'"),
-];
+/// The file of `crates/jobs/sql/` that names a kind of one-time keys, and what it reads of it, which is no author: NIP-59
+/// sets the created_at of a gift wrap in the past.
+const NAMED: (&str, &str) = ("delay_first.sql", "kind != 1059");
 
 // Property: a rule about authors names no kind: the kinds that one-time keys sign (`one_time_key` of `config/kinds.tsv`)
-// stand as a number in no file of `crates/jobs/sql/`, but in the two that read something else of a gift wrap. Source of
+// stand as a number in no file of `crates/jobs/sql/`, but in the one that reads something else of a gift wrap. Source of
 // truth: docs/spec/statistics.md#author-kind, and the number in a file planted here.
 #[test]
 fn no_rule_about_authors_names_a_kind() {
@@ -240,7 +237,8 @@ fn no_rule_about_authors_names_a_kind() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
         let mut text = std::fs::read_to_string(&path).unwrap();
-        if let Some((_, read)) = NAMED.iter().find(|(file, _)| *file == name) {
+        let (file, read) = NAMED;
+        if file == name {
             assert!(text.contains(read), "{name}: {read}");
             text = text.replace(read, "");
         }

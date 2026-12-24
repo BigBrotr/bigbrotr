@@ -68,7 +68,7 @@ pub(crate) use derived::{
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
 use filters::Filters;
-pub(crate) use identity::{IDENTITY_NPUB, Identity, identity, needs, source};
+pub(crate) use identity::{IDENTITY_NPUB, Identity, alone, needs, source};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
 pub(crate) use loaded::loaded;
@@ -80,9 +80,6 @@ pub(crate) use role::{
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
 use size::{KIB, SizeError};
-
-/// The last release whose every key this binary reads.
-const RELEASE: &str = "v0.4";
 
 pub(crate) const SMALLEST_MEMORY: u64 = 6 * GB;
 const MIN_EVENT_SIZE: u64 = KIB;
@@ -186,7 +183,8 @@ pub(crate) fn defaults() -> &'static Config {
 impl Config {
     /// The dial guard of the installation (`Identity::guard`), which reaches Tor relays through `tor`.
     pub(crate) fn guard(&self, engines: Vec<IpAddr>, tor: Option<Proxy>) -> Guard {
-        let guard = self.identity.guard(engines);
+        let own = self.serve.url.clone();
+        let guard = self.identity.guard(engines).with_own(own);
         match tor {
             Some(proxy) => guard.with_tor(proxy),
             None => guard,
@@ -473,7 +471,7 @@ pub(crate) struct Finding {
     /// `bind-folder`, `generated-files`, `relay-state`, `machine-memory`,
     /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
     /// `publish-relays`, `key-file`, `key-separation`, `vantage`, `rank-seeds`, `service-key`, `not-own-relay`, `access`,
-    /// `origin`, `proxy-address`, `surface`.
+    /// `origin`, `proxy-address`, `surface`, `relay-url`.
     pub(crate) rule: String,
     /// What is wrong and how to repair it.
     pub(crate) message: String,
@@ -981,7 +979,7 @@ impl File {
                         self.keys(name, table, &mut config);
                     }
                 }
-                name => self.other_key("", name, key.span().start, item, &tables),
+                name => self.other_key("", name, key.span().start, &tables),
             }
         }
         if config.memory.is_none()
@@ -1015,7 +1013,7 @@ impl File {
                 continue;
             }
             let Some(row) = keys::find(table, name) else {
-                self.other_key(table, name, key.span().start, item, &keys::names(table));
+                self.other_key(table, name, key.span().start, &keys::names(table));
                 continue;
             };
             if self.reads(&[&path]) {
@@ -1044,39 +1042,14 @@ impl File {
         }
     }
 
-    /// A key or, with `table` empty, a table that this build does not read: one of a later release, or an unknown one.
-    fn other_key(
-        &mut self,
-        table: &str,
-        name: &str,
-        at: usize,
-        item: &Item<'_>,
-        candidates: &[&str],
-    ) {
+    /// A key or, with `table` empty, a table that this build does not read.
+    fn other_key(&mut self, table: &str, name: &str, at: usize, candidates: &[&str]) {
         if ALERT_KEYS.contains(&name) {
             return; // alert_targets reported it
         }
-        let path = if table.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{table}.{name}")
-        };
-        let release = |path: &str| {
-            let later = keys::LATER.iter().find(|(p, _)| *p == path);
-            later.map(|(_, release)| *release)
-        };
-        let whole = format!("[{path}]");
-        match (release(&whole), release(&path)) {
-            (Some(_), _) if is_empty_table(item) => {}
-            (Some(release), _) => self.later(&whole, whole.clone(), at, release),
-            (None, Some(release)) => {
-                let what = format!("{name} in [{table}]");
-                self.later(&what, format!("[{table}] {name}"), at, release);
-            }
-            (None, None) if table.is_empty() => {
-                self.unknown(name, TOP_LEVEL, candidates, at);
-            }
-            (None, None) => self.unknown(name, &format!("[{table}]"), candidates, at),
+        match table {
+            "" => self.unknown(name, TOP_LEVEL, candidates, at),
+            _ => self.unknown(name, &format!("[{table}]"), candidates, at),
         }
     }
 
@@ -1088,14 +1061,6 @@ impl File {
         };
         self.unread.push((at, removed));
         self.error_at(key, at, rule, message);
-    }
-
-    fn later(&mut self, what: &str, name: String, at: usize, release: &str) {
-        let message = format!(
-            "{what} is read from {release}; this binary is bigbrotr {} ({RELEASE}); remove it",
-            env!("CARGO_PKG_VERSION")
-        );
-        self.unread(name, what, at, "later-release", message);
     }
 
     fn unknown(&mut self, key: &str, place: &str, candidates: &[&str], at: usize) {
@@ -1902,11 +1867,6 @@ impl File {
         self.unit_size(key, item, (size, size), &fixes)
             .map(|bytes| (bytes > 0).then_some(bytes))
     }
-}
-
-/// `true` for a table with no key: a header that sets nothing.
-fn is_empty_table(item: &Item<'_>) -> bool {
-    matches!(item.get_ref(), DeValue::Table(t) if t.is_empty())
 }
 
 /// A key of `[collect.kinds]` as a path writes it: `"7"` in quotes, `encrypted` bare.

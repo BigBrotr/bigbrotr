@@ -14,7 +14,7 @@ pub struct Ch {
 }
 
 /// A query or an answer may take this long: a completeness join of row 0 after the third phase of the read load
-/// reads 1.44 G rows, and with its sides on disk a join of 0.72 G rows took 9.7 min (#2023).
+/// reads 1.44 G rows, and with its sides on disk a join of 0.72 G rows took 9.7 min.
 const ANSWER_WAIT: Duration = Duration::from_secs(3600);
 
 fn invalid(what: String) -> io::Error {

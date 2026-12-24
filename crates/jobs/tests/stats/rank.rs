@@ -86,11 +86,11 @@ fn pairs(edges: &[String]) -> Vec<(&str, &str)> {
     edges.iter().map(|e| e.split_once(' ').unwrap()).collect()
 }
 
-/// The keys whose every event that came up to `cut` is a gift wrap or a group message, from the record.
+/// The keys whose every event that came up to `cut` and that every reader may see is a group message, from the record.
 fn one_time(cut: i32) -> String {
     format!(
-        "SELECT lower(hex(pubkey)) FROM events FINAL WHERE ins <= {cut} \
-         GROUP BY pubkey HAVING countIf(kind NOT IN (445, 1059)) = 0"
+        "SELECT lower(hex(pubkey)) FROM events FINAL WHERE ins <= {cut} AND kind NOT IN (4, 78, 1059, 30078) \
+         GROUP BY pubkey HAVING countIf(kind != 445) = 0"
     )
 }
 
@@ -152,10 +152,10 @@ fn scaled(score: f64, n: f64, most: f64) -> u8 {
 /// D follows E, whose newest list is empty; H has a list at `meta`; R, S and U follow each other in a ring and nobody
 /// else knows them; O has a list of 2024. On the next day comes a first list of F, a second one of G, a list of B that is
 /// older than the one it has, and there is a list of A dated after the cut. U also follows W, a key with a gift wrap and a
-/// group message alone up to the second day, when it signs a note.
+/// group message alone up to the second day, when it signs a note, and V, a key with a gift wrap alone.
 fn events() -> [Vec<Ev>; 2] {
     let [a, b, c, d, e, f, g, h] = keys8();
-    let [r, s, u, o, w] = [0xa1, 0x02, 0xb3, 0x7f, 0x4c].map(|first| hex32(first, 9));
+    let [r, s, u, o, w, v] = [0xa1, 0x02, 0xb3, 0x7f, 0x4c, 0x4d].map(|first| hex32(first, 9));
     let id = |n: u64| hex32(0x40, n);
     let old = T - 400 * DAY;
     let first = vec![
@@ -183,9 +183,11 @@ fn events() -> [Vec<Ev>; 2] {
         Ev::new(3, &s, T + 18, &id(9), D).tag(&["p", &u]),
         Ev::new(3, &u, T + 19, &id(10), D)
             .tag(&["p", &r])
-            .tag(&["p", &w]),
+            .tag(&["p", &w])
+            .tag(&["p", &v]),
         Ev::new(1059, &w, T + 24, &id(17), D).tag(&["p", &a]),
         Ev::new(445, &w, T + 25, &id(18), D),
+        Ev::new(1059, &v, T + 26, &id(19), D).tag(&["p", &a]),
         Ev::new(3, &o, old, &id(11), D).tag(&["p", &b]),
         // Arrives on the insert day of the cut with a date after it.
         Ev::new(3, &a, T + DAY + 5, &id(12), D)
@@ -214,7 +216,8 @@ fn keys8() -> [String; 8] {
 
 // Property: a run equals the ranking of the section at its cut: the scores, the scale, the positions (equal scores by
 // key), the node numbers in byte order, the followers and the counts of each key, and what its row says of the graph.
-// A one-time key at the cut is no node, and a follow of it no edge; with its first note it is one. Another day of lists,
+// A one-time key at the cut is no node, and a follow of it no edge; with its first note it is one, and a key with a gift
+// wrap alone is one, as a key with no event is: the ranking tells nobody of a restricted event. Another day of lists,
 // with a late version, changes no run at the cut before it. Source of truth: `reference` and `scaled` over the edges of
 // `direct_at` less those to the `one_time` keys, the lists of `events`, and counts by hand.
 #[tokio::test]

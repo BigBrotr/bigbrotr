@@ -167,6 +167,7 @@ async fn first_round_of_an_installation_that_stores_nothing() {
         Options {
             directories: directories.filter_map(Directory::source).collect(),
             subscribe: true, // no kind is stored
+            own: None,
         },
         Canary::new(&config.census.canary, &list, Box::new(canary_name)),
         &Jump(AtomicI64::new(now)),

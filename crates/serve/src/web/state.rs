@@ -107,7 +107,7 @@ pub fn value(shown: Option<Html>, path: &str, missing: &Missing) -> Html {
 }
 
 /// The word of `path`, or of the object or list that holds it.
-fn word(path: &str, missing: &Missing) -> Option<MissingWord> {
+pub fn word(path: &str, missing: &Missing) -> Option<MissingWord> {
     missing.0.iter().find_map(|(missing, word)| {
         let below = path.strip_prefix(missing.as_str())?;
         (below.is_empty() || below.starts_with(['.', '['])).then_some(*word)
@@ -138,20 +138,22 @@ pub fn block(what: &str, word: MissingWord, why: &Reason) -> Html {
 mod tests {
     use super::*;
 
-    const ALL: [MissingWord; 5] = [
+    const ALL: [MissingWord; 7] = [
         MissingWord::NotRecorded,
         MissingWord::NotCollected,
         MissingWord::NotAudited,
         MissingWord::NotMeasured,
+        MissingWord::NotYet,
         MissingWord::NotKeptPerInsertDay,
+        MissingWord::OverBudget,
     ];
 
-    // Property: each missing word has the label of the closed list. Source of truth: the paragraph "The six:" of
+    // Property: each missing word has the label of the closed list. Source of truth: the paragraph "The seven:" of
     // docs/spec/web.md#states.
     #[test]
     fn labels_are_the_closed_list() {
         let list = include_str!("../../../../docs/spec/web.md")
-            .split("The six: ")
+            .split("The seven: ")
             .nth(1)
             .and_then(|rest| rest.split("The API and the CLI").next())
             .unwrap();

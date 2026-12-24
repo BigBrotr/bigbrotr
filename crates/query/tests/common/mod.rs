@@ -138,7 +138,7 @@ pub(crate) async fn anonymous(db: &TempDb) -> Query {
     let time = format!("ALTER USER {user} SETTINGS PROFILE 'bb_public', max_execution_time = 3600");
     run(db, &time).await;
     let q = open_as(db, &user, discovered, KindPolicy::all(Level::Full)).await;
-    q.anonymous()
+    q.anonymous(&query(db).await)
 }
 
 async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
@@ -210,11 +210,16 @@ pub(crate) async fn arrive(db: &TempDb, epoch: &str, cond: &str) {
 
 /// Acknowledges the epochs of these numbers, as a writer does: the `batch` row in, the `open_epoch` row out.
 pub(crate) async fn acknowledge(db: &TempDb, numbers: &[u64]) {
+    acknowledge_of(db, "collect", numbers).await;
+}
+
+/// The same for the epochs of `writer`.
+pub(crate) async fn acknowledge_of(db: &TempDb, writer: &str, numbers: &[u64]) {
     let list: Vec<String> = numbers.iter().map(u64::to_string).collect();
     let list = list.join(", ");
     db.postgres()
         .batch_execute(&format!(
-            "BEGIN; INSERT INTO batch SELECT n, 'collect', to_timestamp(n / 1000.0), {INS}, 0, 0 \
+            "BEGIN; INSERT INTO batch SELECT n, '{writer}', to_timestamp(n / 1000.0), {INS}, 0, 0 \
              FROM unnest(ARRAY[{list}]::bigint[]) AS n ON CONFLICT DO NOTHING; \
              DELETE FROM open_epoch WHERE epoch IN ({list}); COMMIT"
         ))
@@ -237,7 +242,26 @@ pub(crate) async fn done(db: &TempDb, table: &str, done: impl Display, state: &s
 /// One part for each partition of each of `tables`, as after the merges.
 pub(crate) async fn merge(db: &TempDb, tables: &[&str]) {
     for table in tables {
-        run(db, &format!("OPTIMIZE TABLE {table} FINAL")).await;
+        // the engine merges nothing, with no word, while a merge of its own runs
+        let once = format!("OPTIMIZE TABLE {table} FINAL SETTINGS optimize_throw_if_noop = 1");
+        for left in (0..50).rev() {
+            let done = db.clickhouse().query(&once).execute().await;
+            assert!(done.is_ok() || left > 0, "{table}: {done:?}");
+            let parts: u64 = db
+                .clickhouse()
+                .query(
+                    "SELECT max(n) FROM (SELECT count() AS n FROM system.parts WHERE database = currentDatabase() \
+                     AND table = ? AND active GROUP BY partition_id)",
+                )
+                .bind(table)
+                .fetch_one()
+                .await
+                .unwrap();
+            if parts < 2 {
+                break;
+            }
+            assert!(left > 0, "{table}: {parts} parts");
+        }
     }
 }
 

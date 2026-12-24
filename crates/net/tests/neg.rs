@@ -222,7 +222,7 @@ proptest! {
     #[test]
     fn server_reconciles(case in case()) {
         let (window, local, remote) = &case;
-        let server = ServerSet::new(Caps::default());
+        let server = ServerSet::new(Caps::START);
         for frame in [4_096, 500_000] {
             let mut session = server.open(1, records(remote)).unwrap();
             let got = exchange(window.clone(), local, frame, |msg| session.message(msg).unwrap());
@@ -781,7 +781,7 @@ fn refusal(opened: Result<neg::Session, Refused>) -> Refused {
 /// place.
 #[test]
 fn server_caps() {
-    let server = ServerSet::new(Caps::default());
+    let server = ServerSet::new(Caps::START);
     let refused = refusal(server.open(1, many(1_000_001)));
     assert_eq!(
         refused.to_string(),
@@ -847,7 +847,7 @@ fn server_caps() {
 /// 64 connections that open at once share the 16 places of the instance, and 64 openings on one connection its 2.
 #[test]
 fn server_caps_hold_between_threads() {
-    let server = ServerSet::new(Caps::default());
+    let server = ServerSet::new(Caps::START);
     for (conns, places) in [(64, 16), (1, 2)] {
         let start = std::sync::Barrier::new(64);
         let held: Vec<neg::Session> = std::thread::scope(|s| {
@@ -887,7 +887,7 @@ fn server_set_is_sorted_and_distinct() {
     let of_cap = |records| {
         ServerSet::new(Caps {
             records,
-            ..Caps::default()
+            ..Caps::START
         })
     };
     let server = of_cap(4);
@@ -913,7 +913,7 @@ fn server_set_is_sorted_and_distinct() {
 /// the session goes on with it. A byte outside 0x60 to 0x6f is no version.
 #[test]
 fn server_names_its_version() {
-    let server = ServerSet::new(Caps::default());
+    let server = ServerSet::new(Caps::START);
     let mut session = server.open(1, records(&[(5, [0xaa; 32])])).unwrap();
     assert_eq!(session.message(&[0x62, 0xff, 0xff]), Ok(vec![0x61]));
     assert_eq!(session.message(&ALL), Ok(listed(&[[0xaa; 32]])));
@@ -935,7 +935,7 @@ fn server_names_its_version() {
 fn server_ends_on_malformed() {
     let server = ServerSet::new(Caps {
         per_instance: 1,
-        ..Caps::default()
+        ..Caps::START
     });
     let answer = |set: &[(u64, EventId)], msg: &[u8]| {
         let mut session = server.open(1, set.iter().copied()).unwrap();
@@ -1013,7 +1013,7 @@ fn server_ends_on_malformed() {
 /// The largest message is 1 MiB, 2 MiB in hex: read and answered whole. One byte more ends the session unread.
 #[test]
 fn server_reads_the_largest_message() {
-    let server = ServerSet::new(Caps::default());
+    let server = ServerSet::new(Caps::START);
     let held = [[0x01; 32], [0x02; 32]];
     let set = records(&[(5, held[0]), (6, held[1])]);
     // 19 skipped ranges up to second 0, 3 bytes each, then 32,766 ids up to the open end.
@@ -1040,7 +1040,7 @@ fn server_reads_the_largest_message() {
 /// and a client that holds all but three gets those three.
 #[test]
 fn server_answers_the_largest_set() {
-    let server = ServerSet::new(Caps::default());
+    let server = ServerSet::new(Caps::START);
     let set: Vec<(u64, EventId)> = many(1_000_000).collect();
     let lacks = [0, 500_000, 999_999];
     let near: Vec<(u64, EventId)> = set
