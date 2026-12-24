@@ -8,6 +8,7 @@ place, the backup target, and the copies of the keys.
 
 First commands, in this folder:
   ./bigbrotr status        the verdict, what each role does, the alerts
+  ./bigbrotr open          the link that opens the pages in a browser
   ./bigbrotr doctor        the full check, with the fix of each finding
   ./bigbrotr key show      the keys, and where their copies must be
   ./bigbrotr config check  what bigbrotr.toml collects and stores
