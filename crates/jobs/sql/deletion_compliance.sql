@@ -9,24 +9,14 @@ WITH
   -- has no effect on a request
   refs AS (
     SELECT created_at, id, kind, ref.1 AS tk, ref.2 AS target, ref.3 AS author
-    FROM (SELECT created_at, id, any(kind) AS kind, any(pubkey) AS pubkey, argMax(t, ver) AS tags
-          FROM (SELECT created_at, id, kind, pubkey, [] :: Array(Array(String)) AS t, ver FROM events
-                WHERE NOT (kind = 1059 OR kind BETWEEN 30000 AND 39999)
-                  AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-                  AND ins <= {d:UInt16}
-                UNION ALL
-                SELECT created_at, id, kind, pubkey, tags, ver FROM events
-                WHERE (kind = 1059 OR kind BETWEEN 30000 AND 39999)
-                  AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-                  AND ins <= {d:UInt16})
-          GROUP BY created_at, id)
+    FROM (SELECT created_at, id, kind, pubkey, d, named FROM month_events
+          WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
     ARRAY JOIN arrayConcat(
       [('v', substring(pubkey, 1, 32), pubkey)],
       if(kind IN (5, 62), [], [('e', substring(id, 1, 32), pubkey)]),
       if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
-         [('a', concat(toString(kind), ':', lower(hex(pubkey)), ':', arrayFirst(t -> t[1] = 'd', tags)[2]), pubkey)], []),
-      if(kind = 1059, arrayMap(p -> ('v', unhex(p), toFixedString(unhex(p), 32)), arrayDistinct(arrayMap(
-           t -> t[2], arrayFilter(t -> t[1] = 'p' AND match(t[2], id_form), tags)))), [])) AS ref),
+         [('a', concat(toString(kind), ':', lower(hex(pubkey)), ':', d), pubkey)], []),
+      arrayMap(p -> ('v', substring(p, 1, 32), p), named)) AS ref),
   -- the targets, each with its requests: of the requests of one author that name it in one way, the last one. A request
   -- to vanish names an author in the way of its scope, and `last` is the id of that request
   hit AS (
@@ -70,17 +60,15 @@ WITH
                        AND h.target = q.target
     WHERE h.scope = '' OR (h.author, h.scope, s.r) IN (SELECT author, scope, relay FROM scopes)
     GROUP BY created_at, id, r),
-  -- the first time of each method that gave the target; the request came after one of them
+  -- the first time of each method that gave the target to this installation; the request came after one of them
   held AS (
-    SELECT s.created_at AS created_at, s.id AS id, any(q.kind) AS kind, s.r AS r, any(q.t_req) AS t_req, groupArray(s.at) AS seen
-    FROM (SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, min(first_seen) AS at
-          FROM sightings
+    SELECT s.created_at AS created_at, s.id AS id, q.kind AS kind, s.r AS r, q.t_req AS t_req, s.seen AS seen
+    FROM (SELECT created_at, id, copy.1 AS r, copy.2 AS seen
+          FROM month_events ARRAY JOIN arrayZip(copies.relay, copies.own) AS copy
           WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-            AND src = 0 AND ins <= {d:UInt16}
-          GROUP BY created_at, id, relay, method) AS s
+            AND notEmpty(copy.2)) AS s
     INNER JOIN asked AS q ON q.created_at = s.created_at AND q.id = s.id AND q.r = s.r
-    GROUP BY created_at, id, r
-    HAVING arrayMin(seen) < t_req),
+    WHERE arrayMin(s.seen) < q.t_req),
   -- walk: the relay gave the event to a session that walked its pages
   moves AS (
     SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,

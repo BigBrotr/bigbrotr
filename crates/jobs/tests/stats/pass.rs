@@ -282,7 +282,7 @@ async fn facets_of_each_event() {
     assert_eq!(rig.read(left).await, [format!("{} 0 0", expected.len())]);
 }
 
-// Property: only the send for the content kinds reads the column `content`; the send for every other kind reads none, so
+// Property: the copy of the bodies takes two sends, and only the one for the content kinds reads the column `content`, so
 // the string of a private key in a kind 30078 is no facet, and neither is that of a note stored at `lean`. Source of
 // truth: the columns that `system.query_log` names, and the kinds written here.
 #[tokio::test]
@@ -302,7 +302,7 @@ async fn content_only_for_content_kinds() {
     let sends = "SELECT has(columns, concat(current_database, '.events.content')), \
                         has(columns, concat(current_database, '.events.tags')), written_rows FROM system.query_log \
                  WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND current_database = ? \
-                   AND match(query_id, '^bulk:[^:]+:day_new[.]') \
+                   AND match(query_id, '^bulk:[^:]+:day_bodies[.]') \
                  ORDER BY query_start_time_microseconds";
     let sends: Vec<(u8, u8, u64)> = rig.db.query_log(sends, 2).await;
     assert_eq!(sends, [(1, 1, 7), (0, 1, 3)]);
