@@ -1571,6 +1571,16 @@ async fn provenance_off_days_left_out() {
         assert_eq!((exit, record_checks(&doc)), (3, (0, faults)), "{day}");
         assert_eq!(doc.events_kept_by_prune, Some(kept));
     }
+    // Doctor is no job: its reads of `prune_kept` are in the CPU share of the reads too (docs/spec/flow.md#jobs-limits).
+    let shares: Vec<String> = db
+        .query_log(
+            "SELECT DISTINCT Settings['workload'] FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryFinish' AND query_kind = 'Select' \
+               AND has(tables, concat(current_database, '.prune_kept')) AND query LIKE '%FROM prune_kept FINAL%'",
+            1,
+        )
+        .await;
+    assert_eq!(shares, ["reads_operator"]);
 }
 
 /// Breaks the first active part of `table` on disk and loads the table again, as a server start after a lost write

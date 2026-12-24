@@ -39,7 +39,7 @@ use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Ack, ColdBytes};
 use bigbrotr_store::{Error, Store};
 use prometheus_client::metrics::gauge::Gauge;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, timeout_at};
 
 use super::admit::SharedMap;
@@ -63,9 +63,6 @@ const WEEK: Span = Span {
     bucket_ms: 6 * 3_600_000,
     buckets: 28,
 };
-/// The chain times of acknowledged epochs that wait for the next governor tick; past it a time is dropped, never
-/// waited for (the governor takes the median of a tick).
-const CHAIN_TIMES: usize = 64;
 
 /// The three pools of collect: live and the message pool at their size, history at the cap, its credit 0 until the
 /// governor raises it (docs/spec/flow.md#permits). The gauges of `metrics` show them on `/metrics`: one call per
@@ -497,11 +494,12 @@ impl Steer {
 }
 
 /// What the writer gives the governor: its cold bytes with the part of them that one relay may hold, the
-/// acknowledgements of its chain, and the time at which the chain took the epoch in flight (`Writer::chain_running`),
-/// from which the governor reads a stalled chain.
+/// acknowledgements of its chain, and the two values of the governor's L: the times of the last chains
+/// (`Writer::chain_times`) and the time at which the chain took the epoch in flight (`Writer::chain_running`).
 pub(super) struct ChainOut {
     pub(super) cold: watch::Receiver<ColdBytes>,
     pub(super) acks: watch::Receiver<Option<Ack>>,
+    pub(super) times: watch::Receiver<governor::ChainTimes>,
     pub(super) running: watch::Receiver<Option<SystemTime>>,
     /// The most of these cold bytes that one relay may hold and still be read.
     pub(super) cold_per_relay: u64,
@@ -568,12 +566,10 @@ pub(super) struct Flow {
     pub(super) governor: Governor,
     pub(super) steer: Steer,
     pub(super) cold: watch::Receiver<ColdBytes>,
-    /// The acknowledgements of the chain: each gives the governor its chain time, and the tally its W and its slowest
-    /// locator.
+    /// The acknowledgements of the chain: each gives the tally its W and its slowest locator.
     pub(super) acks: watch::Receiver<Option<Ack>>,
     /// The time at which the chain took the epoch in flight.
     pub(super) running: watch::Receiver<Option<SystemTime>>,
-    pub(super) chain_times: mpsc::Sender<Duration>,
     pub(super) rows: Writing,
     /// The starts of maintain that the ticks saw, and what the last tick that read its row said of it.
     pub(super) starts: Starts,
@@ -894,8 +890,6 @@ impl Flow {
                     Ok(()) => {
                         let ack = *self.acks.borrow_and_update();
                         if let Some(a) = ack {
-                            // A full channel drops the time: the chain never waits for the governor.
-                            let _ = self.chain_times.try_send(Duration::from_millis(u64::from(a.chain_ms)));
                             self.summary.tally.ack(now_ms(), &a);
                         }
                     }
@@ -1025,11 +1019,6 @@ pub(super) async fn import_can_write(store: &Store) -> bool {
         tracing::warn!(error = %e, "the imports are not read: no range of the dedupe map is proven until they are");
         true
     })
-}
-
-/// The channel of the chain times, sized as the governor takes them.
-pub(super) fn chain_times() -> (mpsc::Sender<Duration>, mpsc::Receiver<Duration>) {
-    mpsc::channel(CHAIN_TIMES)
 }
 
 #[cfg(test)]

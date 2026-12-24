@@ -50,6 +50,34 @@ pub struct Journal {
     pub samples: Vec<Sample>,
 }
 
+impl Journal {
+    /// The columns of its row but the number.
+    pub(super) fn columns(&self) -> Columns {
+        Columns::of(self.ins, &self.entries, &self.samples)
+    }
+}
+
+/// The columns of a row but the number: the insert day, and the count and the bytes of the entries and of the samples.
+pub(super) struct Columns {
+    pub ins: i32,
+    pub n: i32,
+    pub rows: Vec<u8>,
+    pub m: i32,
+    pub samples: Vec<u8>,
+}
+
+impl Columns {
+    fn of(ins: u16, entries: &[Entry], samples: &[Sample]) -> Columns {
+        Columns {
+            ins: i32::from(ins),
+            n: count(entries),
+            rows: encode(entries),
+            m: count(samples),
+            samples: encode(samples),
+        }
+    }
+}
+
 /// A value of fixed size in the bytes of a row, little-endian, in the order of its fields: an entry in `rows`, a
 /// sample in `samples` (docs/spec/data.md#postgresql).
 trait Packed: Sized {
@@ -158,6 +186,7 @@ pub async fn write(
 ) -> Result<bool, Error> {
     // The tries of one epoch send the same `Epoch`, so their rows are equal byte for byte. The no-op update makes the
     // count 1 for such a row; the WHERE leaves a foreign row as it is, with a count of 0.
+    let row = Columns::of(ins, entries, samples);
     let written = c
         .execute(
             "INSERT INTO epoch_journal (epoch, ins, n, rows, m, samples) VALUES ($1, $2, $3, $4, $5, $6) \
@@ -167,11 +196,11 @@ pub async fn write(
              AND epoch_journal.samples = EXCLUDED.samples",
             &[
                 &key(epoch),
-                &i32::from(ins),
-                &count(entries),
-                &encode(entries),
-                &count(samples),
-                &encode(samples),
+                &row.ins,
+                &row.n,
+                &row.rows,
+                &row.m,
+                &row.samples,
             ],
         )
         .await
@@ -221,6 +250,7 @@ pub async fn delete(
 ) -> Result<bool, Error> {
     // The SELECT reads the table as it was before the DELETE of its own statement: with no row deleted, it says
     // whether a row of the epoch is there.
+    let row = Columns::of(ins, entries, samples);
     let gone = c
         .query_one(
             "WITH gone AS (DELETE FROM epoch_journal \
@@ -228,11 +258,11 @@ pub async fn delete(
              SELECT EXISTS (SELECT 1 FROM gone) OR NOT EXISTS (SELECT 1 FROM epoch_journal WHERE epoch = $1)",
             &[
                 &key(epoch),
-                &i32::from(ins),
-                &count(entries),
-                &encode(entries),
-                &count(samples),
-                &encode(samples),
+                &row.ins,
+                &row.n,
+                &row.rows,
+                &row.m,
+                &row.samples,
             ],
         )
         .await

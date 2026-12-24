@@ -102,15 +102,16 @@ pub use rank::{
     RankFormat, RankedKey, RankedRun,
 };
 pub use relay::{
-    AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
-    Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
-    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, LiveSocket, NetCheck, Nip11Check,
-    Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc, OpenCheck,
-    OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, Reach, ReadCheck, Received, Refused,
-    RefusedAnswer, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc, RelayCountsFormat,
-    RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy, RelaysDoc, RelaysFormat,
-    RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts, SeenOnNoOther, SelfLink,
-    SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage, WriteProbe, YesNoUnknown,
+    AddressCounts, Announced, Asked, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection,
+    DayEvents, Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency,
+    Latest, Limitation, Limited, LimitedAnswer, LimitedRounds, Live, LiveSocket, NetCheck,
+    Nip11Check, Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc,
+    OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, Reach, ReadCheck, Received,
+    Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
+    RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
+    RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
+    SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
+    WriteProbe, YesNoUnknown,
 };
 pub use stats::{
     AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,

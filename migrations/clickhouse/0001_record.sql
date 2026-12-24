@@ -10,7 +10,7 @@
 -- source query of the dictionary reads the table of its own database. The views go to bb, which in a test database D
 -- is D itself with the prefix bb_ (D.bb_event), so that the drop of D removes them and their grants.
 -- {password:String} is the password of the engine URL; the user step of migrate then sets the one of each secret
--- file ch_<user>. {reads_threads:UInt64} is half the cores of the ClickHouse host, {public_threads:UInt64} half of
+-- file ch_<user>. {reads_threads:UInt64} is half the cores of the ClickHouse host, {quarter_threads:UInt64} half of
 -- that: migrate writes both into the text, because the engine takes no query parameter in a SETTINGS clause.
 -- Each statement is safe to run again: ClickHouse has no transaction, so a migrate that stopped half way runs the
 -- whole file again on its next start. The users, the settings profiles, the resource and the workloads belong to the
@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS sightings (
   first_seen SimpleAggregateFunction(min, DateTime64(3)) CODEC(ZSTD(3)),
   ins        SimpleAggregateFunction(min, UInt16)        CODEC(ZSTD(1)),
   kind       SimpleAggregateFunction(any, UInt16)        CODEC(ZSTD(1)),
-  INDEX ins_mm ins TYPE minmax GRANULARITY 1
+  INDEX ins_mm ins TYPE minmax GRANULARITY 1,
+  INDEX relay_set relay TYPE set(0) GRANULARITY 1       -- a read of one relay skips the granules without it
 ) ENGINE = AggregatingMergeTree
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
@@ -1498,7 +1499,19 @@ CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
 CREATE OR REPLACE WORKLOAD all;
 CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {reads_threads:UInt64};
 CREATE OR REPLACE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
-CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = {public_threads:UInt64};
+CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = {quarter_threads:UInt64};
+
+-- The jobs of maintain and of an operator: at most a quarter of the cores, after the reads.
+CREATE OR REPLACE WORKLOAD jobs IN all SETTINGS priority = 2, max_concurrent_threads = {quarter_threads:UInt64};
+
+-- The limits of one statement of a job: its SELECT and INSERT ... SELECT name this profile, and no user has it
+-- (docs/spec/flow.md#jobs-limits). Above its memory the statement fails alone, so the writer keeps its own.
+CREATE SETTINGS PROFILE IF NOT EXISTS bb_jobs;
+ALTER SETTINGS PROFILE bb_jobs SETTINGS
+    max_memory_usage = 5333333333,                     -- start values, for a share of 16 GB
+    max_bytes_before_external_group_by = 2666666666,
+    max_bytes_before_external_sort = 2666666666,
+    workload = 'jobs';
 
 -- readonly = 2 lets a query set every setting that has no constraint: each setting that would pass a limit is CONST
 -- (docs/spec/api.md#sql-limits). A profile is created empty when it is missing and then set whole, so a server with

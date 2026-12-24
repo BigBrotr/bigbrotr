@@ -43,7 +43,9 @@ services:
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
       CLICKHOUSE_DB: bigbrotr
     volumes: ["clickhouse:/var/lib/clickhouse"]
-    configs: [{source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}]
+    configs:
+      - {source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}
+      - {source: clickhouse-canon, target: /etc/clickhouse-server/users.d/canon.xml}
     ulimits: {nofile: {soft: 262144, hard: 262144}}
     mem_limit: ${BB_LOAD_CH_MEM:-8g}
     healthcheck:
@@ -128,4 +130,19 @@ configs:
             <derived><volumes><main><disk>default</disk></main></volumes></derived>
           </policies>
         </storage_configuration>
+      </clickhouse>
+  # The user of the relay map, as the release makes it (crates/bigbrotr/src/deploy/clickhouse/users.xml): with no such
+  # user each read of a sighting, of a presence or of a relay fails.
+  clickhouse-canon:
+    content: |
+      <clickhouse>
+        <users>
+          <canon_loader>
+            <no_password>1</no_password>
+            <networks><ip>127.0.0.1</ip><ip>::1</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants><query>GRANT SELECT ON bigbrotr.relay_canon</query></grants>
+          </canon_loader>
+        </users>
       </clickhouse>

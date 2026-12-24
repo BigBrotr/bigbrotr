@@ -10,7 +10,7 @@ use bigbrotr_core::permit::Pool;
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::{self, DiskFreeMin};
-use bigbrotr_store::governor::{Governor, Limits};
+use bigbrotr_store::governor::{ChainTimes, Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
@@ -18,7 +18,7 @@ use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, REACH, STATISTICS, V08, V010, WORKING};
 
@@ -632,7 +632,7 @@ async fn collect_runs_governor() {
     }
     let collect = store_as(&db, "collect").await;
     let pool = Pool::new(GB, GB, GB);
-    let (_ended, ended_rx) = mpsc::channel(1);
+    let (_ended, ended_rx) = watch::channel(ChainTimes::default());
     let (_running, running_rx) = watch::channel(None);
     let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
     let mut g = Governor::new(

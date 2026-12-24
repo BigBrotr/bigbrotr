@@ -978,7 +978,7 @@ impl Role {
                     transfer_per_month: 0,
                 },
                 bigbrotr_store::transfer::Received::default(),
-                mpsc::channel(1).1,
+                watch::channel(governor::ChainTimes::default()).1,
                 watch::channel(None).1,
                 watch::channel(governor::EPOCH_MIN).0,
                 watch::channel(serde_json::Value::Null).1,
