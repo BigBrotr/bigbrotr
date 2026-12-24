@@ -59,6 +59,6 @@ joined "$tag" "$@" > /dev/null
 
 for name in "$tag-runtime" "$tag"; do
   held=$(docker buildx imagetools inspect --raw "$store:$name" | jq -r '[.manifests[].platform.architecture] | sort | join(" ")')
-  want=$(printf '%s\n' $machines | LC_ALL=C sort | paste -sd ' ' -)
+  want=$(echo "${machines# }" | tr ' ' '\n' | LC_ALL=C sort | paste -sd ' ' -)
   [ "$held" = "$want" ] || fail "$name is for $held, not for $want"
 done

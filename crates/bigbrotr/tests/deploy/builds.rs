@@ -206,3 +206,191 @@ fn release_check_names_each_rule() {
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains("cdn-ranges.txt is 61 days old"), "{error}");
 }
+
+/// The scripts of a build, in the folder of the release Compose file.
+fn script(name: &str) -> Command {
+    Command::new(root().join("crates/bigbrotr/src/deploy").join(name))
+}
+
+/// Property: `release-verify` passes for the files that the scripts of a release write, and names what does not hold in
+/// each wrong release: a file that is missing or that SHA256SUMS does not name, one byte of a binary changed, also when
+/// SHA256SUMS was written again after it, a crate that an SBOM lacks or has at another version, another image; and, with
+/// a commit, a file and an image that release.yml did not sign for it. Sources of truth:
+/// docs/spec/deploy.md#signed-releases and the Cargo.lock of this checkout, which release-verify reads by itself. GitHub
+/// is a program of the test, `gh` on the PATH of the script.
+#[test]
+fn release_verify_names_each_fault() {
+    const COMMIT: &str = "8ecf9941e561488f8b8ace105184317f44249643";
+    const TARGETS: [&str; 2] = ["x86_64-linux-musl", "aarch64-linux-musl"];
+    // The image of the tag: another digest than the runtime image.
+    let tag = PINNED.replace("-runtime", "").replace("0101", "0202");
+    let digest = tag.split_once('@').unwrap().1;
+    let archive = |dir: &Path, target: &str, bytes: &str| {
+        fs::write(dir.join("bigbrotr"), bytes).unwrap();
+        let file = format!("bigbrotr-{VERSION}-{target}.tar.gz");
+        let out = Command::new("tar")
+            .args(["-czf", &file, "bigbrotr"])
+            .current_dir(dir)
+            .output();
+        text(&out.unwrap(), "tar");
+        fs::remove_file(dir.join("bigbrotr")).unwrap();
+    };
+    let sums = |dir: &Path| {
+        text(
+            &script("release-sums").arg(dir).output().unwrap(),
+            "release-sums",
+        );
+    };
+    let (at, _removed) = folder();
+    let whole = at.join("whole");
+    fs::create_dir(&whole).unwrap();
+    let mut binaries = Vec::new();
+    for target in TARGETS {
+        archive(&whole, target, target);
+        fs::write(at.join(target), target).unwrap();
+        binaries.push(format!("{target}={}", at.join(target).display()));
+        let sbom = whole.join(format!("bigbrotr-{VERSION}-{target}.spdx.json"));
+        let out = script("release-sbom")
+            .arg(sbom)
+            .arg(VERSION)
+            .arg(binaries.last().unwrap())
+            .output();
+        text(&out.unwrap(), "release-sbom");
+    }
+    let of_image = format!("bigbrotr-{VERSION}-image.spdx.json");
+    let out = script("release-sbom")
+        .arg(whole.join(&of_image))
+        .args([VERSION, "--image", &tag, "--image", PINNED])
+        .args(&binaries)
+        .output();
+    text(&out.unwrap(), "release-sbom");
+    fs::write(
+        whole.join("image-digest.txt"),
+        format!("ghcr.io/bigbrotr/bigbrotr@{digest}\n"),
+    )
+    .unwrap();
+    text(&release_files(&whole, PINNED, VERSION), "release-files");
+
+    let bin = at.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let verify = |dir: &Path, unsigned: &str, commit: &[&str]| -> Output {
+        // It signed for COMMIT, by release.yml, every subject but `unsigned`.
+        let gh = format!(
+            "#!/bin/sh\n[ \"$1 $2 $3\" != \"attestation verify {unsigned}\" ] || exit 1\n\
+             case \"$*\" in *\"--source-digest {COMMIT} \"*/.github/workflows/release.yml) ;; *) exit 1 ;; esac\n"
+        );
+        fs::write(bin.join("gh"), gh).unwrap();
+        fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut run = script("release-verify");
+        run.arg(dir).arg(VERSION).args(commit).env("PATH", &path);
+        run.output().unwrap()
+    };
+    text(&verify(&whole, "", &[]), "the files of a release");
+    text(&verify(&whole, "", &[COMMIT]), "a signed release");
+
+    let first = format!("bigbrotr-{VERSION}-{}.tar.gz", TARGETS[0]);
+    let of_first = format!("bigbrotr-{VERSION}-{}.spdx.json", TARGETS[0]);
+    let change = |file: &str, from: &str, to: &str| {
+        let (file, from, to) = (file.to_owned(), from.to_owned(), to.to_owned());
+        move |dir: &Path| {
+            let held = fs::read_to_string(dir.join(&file)).unwrap();
+            assert!(held.contains(&from), "{file} holds no {from}");
+            fs::write(dir.join(&file), held.replacen(&from, &to, 1)).unwrap();
+        }
+    };
+    let lock = fs::read_to_string(root().join("Cargo.lock")).unwrap();
+    let serde = lock.split("name = \"serde\"\nversion = \"").nth(1).unwrap();
+    let serde = serde.split('"').next().unwrap();
+    let crate_line =
+        |version: &str| format!("\"name\": \"serde\",\n   \"versionInfo\": \"{version}\"");
+    let without = format!("does not list: serde {serde}");
+    type Fault<'a> = Box<dyn Fn(&Path) + 'a>;
+    let cases: Vec<(&str, bool, Fault, String)> = vec![
+        (
+            "a changed binary",
+            false,
+            Box::new(|dir| archive(dir, TARGETS[0], "x86_64-linux-mus1")),
+            "a file does not fit SHA256SUMS".to_owned(),
+        ),
+        (
+            "a changed binary with new sums",
+            true,
+            Box::new(|dir| archive(dir, TARGETS[0], "x86_64-linux-mus1")),
+            format!("{of_first} does not name the binary of {}", TARGETS[0]),
+        ),
+        (
+            "no crate in the SBOM of a binary",
+            true,
+            Box::new(change(
+                &of_first,
+                &crate_line(serde),
+                &crate_line(serde).replace("serde", "other"),
+            )),
+            format!("{of_first} {without}"),
+        ),
+        (
+            "another version of a crate in the SBOM of the images",
+            true,
+            Box::new(change(&of_image, &crate_line(serde), &crate_line("0.0.0"))),
+            format!("{of_image} {without}"),
+        ),
+        (
+            "an SBOM that is no document",
+            true,
+            Box::new(|dir| fs::write(dir.join(&of_first), "{").unwrap()),
+            format!("{of_first} is no SPDX document"),
+        ),
+        (
+            "a file that is not there",
+            true,
+            Box::new(|dir| fs::remove_file(dir.join(&first)).unwrap()),
+            format!("{first} is missing"),
+        ),
+        (
+            "a file beside the sums",
+            false,
+            Box::new(|dir| fs::write(dir.join("notes.txt"), "x").unwrap()),
+            "SHA256SUMS does not name notes.txt".to_owned(),
+        ),
+        (
+            "another image",
+            true,
+            Box::new(change("image-digest.txt", "0202", "0303")),
+            format!("{of_image} does not name"),
+        ),
+    ];
+    for (hostile, again, fault, says) in &cases {
+        let dir = at.join(fresh_name());
+        let out = Command::new("cp").arg("-r").args([&whole, &dir]).output();
+        text(&out.unwrap(), "cp");
+        fault(&dir);
+        if *again {
+            sums(&dir);
+        }
+        let out = verify(&dir, "", &[]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{hostile}: {error}");
+        assert!(
+            error.contains(says.as_str()),
+            "{hostile}, not {says:?}: {error}"
+        );
+    }
+    let image = format!("oci://ghcr.io/bigbrotr/bigbrotr@{digest}");
+    let other = COMMIT.replace('8', "9");
+    for (unsigned, commit, says) in [
+        (
+            "compose.yaml",
+            COMMIT,
+            "no signed origin of compose.yaml".to_owned(),
+        ),
+        (&image[..], COMMIT, format!("no signed origin of {image}")),
+        ("", &other, "no signed origin of SHA256SUMS".to_owned()),
+    ] {
+        let out = verify(&whole, unsigned, &[commit]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{says}: {error}");
+        assert!(error.contains(&says), "{says}: {error}");
+        assert_eq!(error.lines().count() == 1, commit == COMMIT, "{error}");
+    }
+}
