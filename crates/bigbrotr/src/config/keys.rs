@@ -719,7 +719,7 @@ pub(super) fn names(table: &str) -> Vec<&'static str> {
 /// The default of the key at `path` as the file writes it, with no quotes; `None` for a path that is no key of `KEYS`
 /// and for `memory`, which has no default.
 pub(super) fn default_text(path: &str) -> Option<String> {
-    let text = value(path, &Config::default())?;
+    let text = value(path, super::defaults())?;
     Some(text.trim_matches('"').to_owned())
 }
 
