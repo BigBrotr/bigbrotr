@@ -1,4 +1,5 @@
 $ bigbrotr status backup
+verdict   warn · BackupLate: last backup 31 h ago
 The last backup failed. The newest good one is 31 h old.
 fix: bigbrotr backup run
      bigbrotr status disk

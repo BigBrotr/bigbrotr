@@ -4,8 +4,7 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, MissingWord, NextJob, Pending, RoleState,
-    SightingCount, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, NextJob, Pending, RoleState, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -62,7 +61,10 @@ fn first_start() -> StatusDoc {
     doc["seen"] = json!({
         "events": 7_204, "relays": 398, "since_ms": since, "events_today": 7_204, "events_yesterday": 0
     });
-    doc["sightings"] = json!(SightingCount::none(MissingWord::NotYet));
+    doc["sightings"] = json!({
+        "count": 31_880, "relays": 398, "first_seen": "2027-02-02T10:12:01Z", "last_seen": "2027-02-02T10:13:59Z",
+        "span_s": 118, "as_of": null, "so_far_ms": now, "missing": {}
+    });
     doc["lag"]["live_p95_s"] = json!(1.4);
     doc["disk"]["used_bytes"] = json!(100_000_000);
     doc["disk"]["free_bytes"] = json!(3_600_000_000_000_u64);
@@ -184,6 +186,24 @@ fn not_applied() -> StatusDoc {
     r.census.as_mut().unwrap().config_applied = Some(false);
     r.serve.as_mut().unwrap().config_applied = Some(false);
     r.maintain.as_mut().unwrap().config_applied = Some(false);
+    let left = [
+        "collect",
+        "census",
+        "serve",
+        "maintain",
+        "clickhouse",
+        "postgres",
+    ];
+    doc.not_applied = Some(left.map(str::to_owned).into());
+    doc
+}
+
+/// The first screen while the edited file has an error.
+fn wrong_file() -> StatusDoc {
+    let mut doc = first_screen();
+    doc.config_applied = None;
+    doc.config_error = Some("line 4: [collect] since: expected a value".to_owned());
+    doc.config_fix = Some(vec!["bigbrotr config check".to_owned()]);
     doc
 }
 
@@ -293,6 +313,22 @@ fn late(collect: &mut Option<CollectStatus>) {
     c.held_by = Some("chain".to_owned());
 }
 
+/// The verdict beside a fault of the role `of`.
+fn role_verdict(of: Service, state: VerdictState, rule: &str, value: &str) -> Verdict {
+    Verdict {
+        state,
+        reason: Some(rule.to_owned()),
+        value: Some(value.to_owned()),
+        fix: vec![of.log()],
+    }
+}
+
+/// The verdict beside `late`.
+fn late_verdict() -> Verdict {
+    let value = "collect did not tick for 47 s: the write chain holds it";
+    role_verdict(Service::Collect, VerdictState::Warn, "RoleLate", value)
+}
+
 /// `collect` waits for a prune that began half an hour ago (docs/spec/collect.md#prune-pause).
 fn waits(collect: &mut Option<CollectStatus>) {
     let c = collect.as_mut().unwrap();
@@ -318,6 +354,7 @@ fn full_memory(is_late: bool) -> HistoryDoc {
     doc.held_by = vec![Input::Memory];
     if is_late {
         late(&mut doc.collect);
+        doc.verdict = late_verdict();
     }
     doc
 }
@@ -389,6 +426,7 @@ pub(in crate::render) fn full_disk() -> DiskDoc {
 /// A disk with room, and that of the first hour: no growth is known, and no month is whole.
 fn room(first: bool) -> DiskDoc {
     let mut doc = full_disk();
+    doc.verdict = Verdict::ok();
     doc.free_bytes = 3_190_000_000_000;
     doc.volume_bytes = 3_640_000_000_000;
     doc.guard = "none".to_owned();
@@ -438,6 +476,8 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(),
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
+        "relays": { "live": 1805, "beyond_live_budget": 2, "connecting": 0, "backoff": 2, "paused": 1, "refusing": 2,
+                    "history": 1812, "history_done": 1211 },
         "revisit": [
             { "url": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
             { "url": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
@@ -465,8 +505,11 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
 fn all_live(first: bool) -> RelaysDoc {
     let mut doc = out_of_live();
     (doc.revisit, doc.paused, doc.backoff) = (Vec::new(), Vec::new(), Vec::new());
+    let of = doc.relays.as_mut().unwrap();
+    (of.live, of.beyond_live_budget, of.backoff) = (1812, 0, 0);
+    (of.paused, of.refusing) = (0, 0);
     if first {
-        (doc.collect, doc.heartbeat_age_s) = (None, None);
+        (doc.collect, doc.heartbeat_age_s, doc.relays) = (None, None, None);
     }
     doc
 }
@@ -538,6 +581,8 @@ fn census_now(running: bool) -> CensusStatusDoc {
             (of.up, of.down, of.unknown) = (None, None, None);
         }
         doc.active.refusing = 0;
+        let value = "census does not run";
+        doc.verdict = role_verdict(Service::Census, VerdictState::Fail, "RoleDown", value);
     }
     doc
 }
@@ -587,6 +632,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/late", &late_collect()),
         first("status/prune-runs", &a_prune_runs()),
         first("status/not-applied", &not_applied()),
+        first("status/wrong-file", &wrong_file()),
         first("status/unknown", &nobody_looks()),
         first("status/warning", &warned()),
         first("status/first-minute", &no_answer_yet()),
@@ -616,6 +662,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     let detail = "bigbrotr status collect -v";
     let mut late_stages = stages();
     late(&mut late_stages.collect);
+    late_stages.verdict = late_verdict();
     let mut waiting = stages();
     waits(&mut waiting.collect);
     for (name, typed, doc) in [
@@ -644,8 +691,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     }
     let mut late_disk = room(false);
     late(&mut late_disk.collect);
-    // Its governor ticks no more than it does.
-    late_disk.governor_tick_ms = late_disk.as_of_ms - 47_000;
+    late_disk.verdict = late_verdict();
     for (name, doc) in [
         ("status/disk", full_disk()),
         ("status/disk-late", late_disk),
@@ -659,6 +705,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     let mut late_relays = out_of_live();
     (late_relays.collect, late_relays.heartbeat_age_s) = (Some(RoleState::Late), Some(47));
     late_relays.held_by = Some("chain".to_owned());
+    late_relays.verdict = late_verdict();
     for (name, doc) in [
         ("status/relays", out_of_live()),
         ("status/relays-late", late_relays),

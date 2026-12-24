@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
-    MissingWord, SightingCount, StatusDoc, Verdict, VerdictState, every_key_required,
+    MissingWord, Sightings, StatusDoc, Verdict, VerdictState, every_key_required,
 };
 use bigbrotr_core::pace::HOST_PER_HOUR;
 use bigbrotr_core::service::Service;
@@ -254,10 +254,10 @@ pub(crate) async fn view(
 }
 
 /// The one count of sightings, from the ClickHouse of the URL `clickhouse`.
-pub(crate) async fn sightings(clickhouse: Option<&str>) -> SightingCount {
+pub(crate) async fn sightings(clickhouse: Option<&str>) -> Sightings {
     match clickhouse.and_then(bigbrotr_store::clickhouse_at) {
         Some(ch) => bigbrotr_query::sightings(&ch).await,
-        None => SightingCount::none(MissingWord::NotRead),
+        None => Sightings::none(MissingWord::NotRead),
     }
 }
 

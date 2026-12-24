@@ -19,8 +19,7 @@ $ bigbrotr doctor
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
 ✓ config      valid · applied to every role · generated files current
-  data        857,204,118 events · 8,301,557,004 sightings · 1,688 relays
-              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+  data        857,204,118 events · 8,301,557,004 sightings up to 2027-05-17
 ✗ invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0 (prune in progress)
               events without sighting 6 (prune in progress)

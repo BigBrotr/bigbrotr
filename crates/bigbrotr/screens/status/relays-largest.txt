@@ -1,7 +1,6 @@
 $ bigbrotr status relays
-Collect does not run: it reads no relay. The lists are of its last tick
-115740740 d 17 h ago.
-fix: docker compose up -d collect
+Collect has not started yet: it reads no relay.
+fix: docker compose up -d --no-recreate collect
 daily     2 relays read once a day
   wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
           over the limit of live relays

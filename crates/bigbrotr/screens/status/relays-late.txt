@@ -1,7 +1,6 @@
 $ bigbrotr status relays
-Collect runs, and its last tick was 47 s ago: a write takes long. The lists are
-of its last tick.
-fix: docker compose logs collect --tail 50
+Collect has not started yet: it reads no relay.
+fix: docker compose up -d --no-recreate collect
 daily     2 relays read once a day
   wss://small.example.net · over the limit of live relays
   wss://shared.example.net · over the limit of live relays at one address

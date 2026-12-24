@@ -1,4 +1,5 @@
 $ bigbrotr status backup
+verdict   warn · BackupLate: last backup 31 h ago
 The backup is damaged: 9,999,999,999,999 parts did not pass the check. A run
 that started 24 h ago has not ended yet.
 target    s3

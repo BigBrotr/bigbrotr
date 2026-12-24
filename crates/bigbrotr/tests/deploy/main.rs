@@ -28,6 +28,7 @@ mod common;
 mod completions;
 mod config_env;
 mod example;
+mod fixes;
 mod generated;
 mod image;
 mod init;

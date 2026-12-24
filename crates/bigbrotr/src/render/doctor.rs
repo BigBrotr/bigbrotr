@@ -7,7 +7,7 @@ use bigbrotr_store::ops::doctor::{
     Severity,
 };
 
-use super::form::{count, counted, disk_size, gb1, minute, thousands};
+use super::form::{count, counted, disk_size, gb1, minute, span, thousands};
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
@@ -375,10 +375,35 @@ fn data(d: &Data) -> Group {
     );
     let bare = sightings(&d.sightings, |n| n.to_string());
     let sightings = Item::fact("sightings", sightings(&d.sightings, thousands), bare);
+    let mut lines = vec![vec![events, sightings]];
+    // With no number the line of the sightings has said why.
+    let of = &d.sightings;
+    let mut arrivals: Vec<Item> = Vec::new();
+    arrivals.extend(of.relays.map(|n| {
+        let noun = if n == 1 { "relay" } else { "relays" };
+        Item::fact(
+            "relays_with_sightings",
+            format!("on {} {noun}", thousands(n)),
+            n.to_string(),
+        )
+    }));
+    if let (Some(first), Some(last), Some(span_s)) = (&of.first_seen, &of.last_seen, of.span_s) {
+        // `2027-05-12T09:11:41Z` to the minute.
+        let at = |text: &str| inert(text.get(..16).unwrap_or(text)).replace('T', " ");
+        let long = span(span_s.saturating_mul(1000));
+        arrivals.push(Item::fact(
+            "first_seen",
+            format!("received {} → {} UTC, in {long}", at(first), at(last)),
+            format!("{}\t{}\t{span_s}", inert(first), inert(last)),
+        ));
+    }
+    if !arrivals.is_empty() {
+        lines.push(arrivals);
+    }
     Group {
         name: "data",
         keys: &["data"],
-        lines: vec![vec![events, sightings]],
+        lines,
     }
 }
 

@@ -72,7 +72,7 @@ pub struct StatusDoc {
     /// What collect has written since the first start; null before the first acknowledged epoch.
     pub seen: Option<Seen>,
     /// The one count of sightings, which every surface prints.
-    pub sightings: SightingCount,
+    pub sightings: Sightings,
     /// The transfer of this calendar month; null with no `transfer_per_month`.
     pub traffic: Option<Traffic>,
     pub lag: Lag,
@@ -269,31 +269,62 @@ pub struct Seen {
 }
 
 // docs/spec/statistics.md#sighting-count.
-/// The sightings of the record up to the end of an insert day: each event once for each relay that gave or announced it,
-/// an alias counted as its relay. A later removal does not lower it.
+/// The sightings of the record: each event once for each relay that gave or announced it, an alias counted as its relay.
+/// All of it is of one cut: the end of the insert day `as_of`, or, before the first closed day, the time `so_far_ms`. A
+/// later removal does not lower the count.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
-pub struct SightingCount {
-    /// Null with its word in `missing`.
+pub struct Sightings {
+    /// Null with its word in `missing`, as each of the values below.
     pub count: Option<u64>,
-    /// The closed insert day up to which it counts.
+    /// The relays that they are on.
+    pub relays: Option<u64>,
+    /// When the first event arrived here, RFC 3339; an import brings no time. Null with no arrival.
+    pub first_seen: Option<String>,
+    /// When a relay last gave or announced an event for the first time, RFC 3339. Null with no arrival.
+    pub last_seen: Option<String>,
+    /// `last_seen` − `first_seen` in whole seconds. Null with no arrival.
+    pub span_s: Option<u64>,
+    /// The closed insert day up to which all of it holds; null before the first one.
     pub as_of: Option<String>,
+    /// The time of the read, Unix milliseconds, while no insert day is closed; null after.
+    pub so_far_ms: Option<i64>,
     pub missing: Missing,
 }
 
-impl SightingCount {
-    /// No count, for the cause `word`.
-    pub fn none(word: MissingWord) -> SightingCount {
-        SightingCount {
+impl Sightings {
+    const COUNT: &str = "count";
+    /// What rests on the arrivals of each relay.
+    const ARRIVALS: [&str; 4] = ["relays", "first_seen", "last_seen", "span_s"];
+
+    /// Nothing, for the cause `word`.
+    pub fn none(word: MissingWord) -> Sightings {
+        let paths = [Self::COUNT].into_iter().chain(Self::ARRIVALS);
+        Sightings {
             count: None,
+            relays: None,
+            first_seen: None,
+            last_seen: None,
+            span_s: None,
             as_of: None,
-            missing: Missing(vec![("count".to_owned(), word)]),
+            so_far_ms: None,
+            missing: Missing(paths.map(|path| (path.to_owned(), word)).collect()),
         }
+    }
+
+    /// The count alone, up to `as_of`: the relays and the times wait for their table.
+    pub fn count_alone(count: u64, as_of: String) -> Sightings {
+        let mut doc = Sightings::none(MissingWord::NotYet);
+        doc.missing.0.retain(|(path, _)| path != Self::COUNT);
+        (doc.count, doc.as_of) = (Some(count), Some(as_of));
+        doc
     }
 
     /// Why there is no count.
     pub fn why(&self) -> Option<MissingWord> {
-        self.missing.0.first().map(|(_, word)| *word)
+        let of_count =
+            |(path, word): &(String, MissingWord)| (path == Self::COUNT).then_some(*word);
+        self.missing.0.iter().find_map(of_count)
     }
 }
 

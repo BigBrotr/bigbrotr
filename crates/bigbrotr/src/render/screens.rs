@@ -445,9 +445,10 @@ const ANSWERED: [&str; 7] = [
     "bigbrotr.status.relays/1",
 ];
 
-// Property: a screen of details starts with its answer: whole sentences, and then `Nothing to do.` or what to do, on
-// the next line as a command or in the sentence. `-q` prints the sentences alone. Source of truth:
-// docs/spec/cli.md#first-screen, rule 5.
+// Property: a screen of details starts with the verdict of the installation and its way forward while that is not `ok`,
+// then with its answer: whole sentences, and then `Nothing to do.` or what to do, on the next line as a command or in
+// the sentence. `-q` prints these lines alone, up to the sentences. Source of truth: docs/spec/cli.md#first-screen,
+// rule 5.
 #[test]
 fn a_detail_screen_starts_with_its_answer() {
     let mut found = BTreeSet::new();
@@ -457,6 +458,18 @@ fn a_detail_screen_starts_with_its_answer() {
             continue;
         }
         let pipe = screen.text(&PIPE);
+        let at = if pipe.starts_with("answer\t") {
+            0
+        } else {
+            pipe.find("\nanswer\t").unwrap() + 1
+        };
+        let (verdict, pipe) = pipe.split_at(at);
+        assert_eq!(
+            verdict.starts_with("verdict\t"),
+            screen.doc["verdict"]["state"] != "ok",
+            "{}: {verdict}",
+            screen.name
+        );
         let (first, rest) = pipe.split_once('\n').unwrap();
         let answer = first.strip_prefix("answer\t").unwrap_or("");
         assert!(answer.ends_with('.'), "{}: {first}", screen.name);
@@ -464,7 +477,7 @@ fn a_detail_screen_starts_with_its_answer() {
             quiet: true,
             ..PIPE
         });
-        assert_eq!(quiet, format!("{first}\n"), "{}", screen.name);
+        assert_eq!(quiet, format!("{verdict}{first}\n"), "{}", screen.name);
         if answer.ends_with("Nothing to do.") {
             assert!(!rest.starts_with("fix\t"), "{}: {rest}", screen.name);
         }
@@ -941,6 +954,27 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.status.history/1",
         "a late tick is in the state of collect",
         "/governor_tick_ms",
+    ),
+    (
+        "bigbrotr.status.disk/1",
+        "a late tick is in the state of collect",
+        "/governor_tick_ms",
+    ),
+    (
+        "bigbrotr.status/1",
+        "the line `config` names the services of `not_applied`",
+        "/roles/collect/config_applied /roles/census/config_applied /roles/serve/config_applied \
+         /roles/maintain/config_applied",
+    ),
+    (
+        "bigbrotr.status.relays/1",
+        "`status` prints it",
+        "/relays/history /relays/history_done",
+    ),
+    (
+        "bigbrotr.status/1",
+        "`doctor` prints the relays and the times of the sightings",
+        "/sightings/relays /sightings/first_seen /sightings/last_seen /sightings/span_s",
     ),
     (
         "bigbrotr.status.history/1",

@@ -1,5 +1,6 @@
 $ bigbrotr status disk
-The disk has room, for about 6 years at this growth. Nothing to do.
+verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
+The disk has room, for about 6 years at this growth.
 disk      3.19 TB free of 3.64 TB
 used by   clickhouse 412 GB (11 %) · other files 13 GB (0 %)
 growth    clickhouse +1.4 GB/day over 7 days · about 6 years left

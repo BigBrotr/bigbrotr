@@ -14,7 +14,7 @@ mod probe;
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{MissingWord, SetupGap, SightingCount, Verdict, every_key_required};
+use bigbrotr_core::doc::{MissingWord, SetupGap, Sightings, Verdict, every_key_required};
 use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
@@ -196,8 +196,8 @@ pub struct Data {
     pub exact: bool,
     /// The events of the record, each id once when `exact`.
     pub events: u64,
-    /// The one count of sightings, as in `bigbrotr.status/1`.
-    pub sightings: SightingCount,
+    /// The one count of sightings, their relays and the first and the last arrival, as in `bigbrotr.status/1`.
+    pub sightings: Sightings,
 }
 
 // docs/spec/data.md#write-chain.
@@ -586,7 +586,7 @@ impl DoctorDoc {
     /// a warning. The exit code is that of the record.
     pub fn installation(
         &mut self,
-        (verdict, sightings): (Option<Verdict>, SightingCount),
+        (verdict, sightings): (Option<Verdict>, Sightings),
         stopped: &[Service],
         strict: bool,
     ) {
@@ -1035,7 +1035,7 @@ fn schema_state(engine: Engine, pending: &[Step]) -> SchemaState {
 }
 
 /// The events, each once; over the bound of `limits` the rows of the active parts, which the engine keeps in memory. The
-/// sightings are not counted here: their number is one of the statistics (`installation`).
+/// sightings are not counted here: what is said of them is one read for every surface (`installation`).
 async fn data(store: &Store, limits: Limits) -> Result<Data, Error> {
     let ch = store.clickhouse();
     let every = format!("SELECT count() FROM events FINAL {PER_PARTITION}, {limits}");
@@ -1056,7 +1056,7 @@ async fn data(store: &Store, limits: Limits) -> Result<Data, Error> {
     Ok(Data {
         exact: !of_parts,
         events,
-        sightings: SightingCount::none(MissingWord::NotRead),
+        sightings: Sightings::none(MissingWord::NotRead),
     })
 }
 

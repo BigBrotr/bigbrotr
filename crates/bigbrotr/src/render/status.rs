@@ -17,7 +17,7 @@ pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, MissingWord, RoleState, SearchSurface, SetupGap, SightingCount, StatusDoc, Verdict,
+    MemoryUse, MissingWord, RoleState, SearchSurface, SetupGap, Sightings, StatusDoc, Verdict,
     VerdictState,
 };
 use bigbrotr_core::service::Service;
@@ -721,18 +721,19 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     s.row("stored", &[facts, sightings]);
 }
 
-/// `8.30 billion sightings up to 2027-05-17`, or why there is no number: the one text of the count.
-pub(super) fn sightings(n: &SightingCount, number: impl Fn(u64) -> String) -> String {
-    match (n.count, &n.as_of) {
-        (Some(count), Some(day)) => {
-            let noun = if count == 1 { "sighting" } else { "sightings" };
-            format!("{} {noun} up to {}", number(count), inert(day))
-        }
-        _ => {
-            let why = label(n.why().unwrap_or(MissingWord::NotRead));
-            format!("sightings {why}")
-        }
-    }
+/// `8.30 billion sightings up to 2027-05-17`, on the first day `31,880 sightings so far, at 10:14 UTC`, or why there is
+/// no number: the one text of the count.
+pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String {
+    let Some(count) = n.count else {
+        let why = label(n.why().unwrap_or(MissingWord::NotRead));
+        return format!("sightings {why}");
+    };
+    let noun = if count == 1 { "sighting" } else { "sightings" };
+    let until = match (&n.as_of, n.so_far_ms) {
+        (Some(day), _) => format!("up to {}", inert(day)),
+        (None, at) => format!("so far, at {} UTC", hour_minute(at.unwrap_or_default())),
+    };
+    format!("{} {noun} {until}", number(count))
 }
 
 /// `1,211 of 1,812 relays done · about 9 days left`, or that the disk stops it.

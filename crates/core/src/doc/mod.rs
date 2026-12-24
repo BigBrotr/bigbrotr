@@ -149,7 +149,7 @@ pub use status::{
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
     IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
     Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen, ServeStatus,
-    SetupGap, SetupId, SetupState, SightingCount, StatusDoc, StatusFormat, StopReason, TextIndex,
+    SetupGap, SetupId, SetupState, Sightings, StatusDoc, StatusFormat, StopReason, TextIndex,
     TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
 };
 

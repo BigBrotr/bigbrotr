@@ -592,7 +592,8 @@ async fn state_survives_a_restart() {
     );
     unlock(m).await;
 
-    let fourth = NOW + 300_000;
+    // 10 min after the last refusal.
+    let fourth = NOW + 720_000;
     put(counting(fourth, 7, 0.0)).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats.clone()))).await;
     m.tick(at(fourth)).await;
@@ -608,7 +609,7 @@ async fn state_survives_a_restart() {
             (
                 "InsertRejected".to_owned(),
                 Kind::Resolved,
-                "2027-05-12T08:59:03Z".to_owned()
+                "2027-05-12T09:06:03Z".to_owned()
             ),
             (
                 "RepeatedBodies".to_owned(),
@@ -624,7 +625,7 @@ async fn state_survives_a_restart() {
     m.stop(at(fourth + 5_000)).await;
     unlock(m).await;
 
-    let fifth = NOW + 310_000;
+    let fifth = NOW + 730_000;
     put(counting(fifth, 7, 0.0)).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats))).await;
     m.tick(at(fifth)).await;
@@ -634,7 +635,7 @@ async fn state_survives_a_restart() {
     assert_eq!((r.notified_at, r.notify_error), (Some(at(fourth)), None));
     unlock(m).await;
 
-    let sixth = NOW + 320_000;
+    let sixth = NOW + 740_000;
     put(counting(sixth, 7, 0.02)).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), None)).await;
     m.tick(at(sixth)).await;
