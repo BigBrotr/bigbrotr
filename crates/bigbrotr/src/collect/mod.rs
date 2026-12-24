@@ -1260,6 +1260,7 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
         provenance,
         levels: serde_json::json!(levels),
         since: since.unwrap_or(u64::MAX),
+        networks: config.networks.clone(),
     }
 }
 
@@ -1686,6 +1687,7 @@ mod tests {
         let row = logged_of("short", short);
         assert_eq!(row.config_hash, <[u8; 32]>::from(Sha256::digest(text)));
         assert_eq!(row.provenance, Provenance::Off);
+        assert_eq!(row.networks, [bigbrotr_core::url::Network::Clearnet]);
         assert_eq!(
             row.levels.to_string(),
             "{\"30000-30099\":\"meta\",\"7\":\"full\",\"default\":\"full\",\"encrypted\":\"lean\",\"regular\":\"lean\"}"

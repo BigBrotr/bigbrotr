@@ -22,15 +22,16 @@ use bigbrotr_core::doc::{
     CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, ClaimedAbsentAnswers, Complete,
     CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket, DeletionCompliance,
     DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, GoneByCause, KBand, Late, Limited, LimitedRounds, MEANINGS, MonthRelayCounts,
-    MonthRelays, MonthRow, Network, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams,
-    NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc,
-    ProblemType, Proof, Question, RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc,
-    RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc,
-    SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
-    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
-    StatsEventsDoc, StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts,
-    WriteRelays, ZapsDoc, keys, params_slot,
+    EventsDoc, GoneByCause, IndexDoc, KBand, Late, Limited, LimitedRounds, MEANINGS, MetaDoc,
+    MonthRelayCounts, MonthRelays, MonthRow, Network, Nip11VersionDoc, Nip11VersionsDoc,
+    Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace,
+    PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, ProblemType, Proof, Question,
+    RankDoc, RankState, RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams,
+    RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc, ResolveDoc, SearchSurface,
+    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source,
+    SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
+    StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc,
+    keys, params_slot,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -129,12 +130,18 @@ fn round_trip(name: &str, text: &str) -> Result<String, serde_json::Error> {
 fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::Error> {
     match name {
         "status" => through::<StatusDoc>(text, pretty),
+        "meta" => through::<MetaDoc>(text, pretty),
         "event" => through::<EventDoc>(text, pretty),
         "event_relays" => through::<EventRelaysDoc>(text, pretty),
         "relays" => through::<RelaysDoc>(text, pretty),
         "relay" => through::<RelayDoc>(text, pretty),
         "sessions" => through::<SessionsDoc>(text, pretty),
         "checks" => through::<ChecksDoc>(text, pretty),
+        "relay_counts" => through::<RelayCountsDoc>(text, pretty),
+        "index" => through::<IndexDoc>(text, pretty),
+        "resolve" => through::<ResolveDoc>(text, pretty),
+        "nip11" => through::<Nip11VersionsDoc>(text, pretty),
+        "nip11_doc" => through::<Nip11VersionDoc>(text, pretty),
         "problem" => through::<ProblemDoc>(text, pretty),
         "events" => through::<EventsDoc>(text, pretty),
         "count" => through::<CountDoc>(text, pretty),
@@ -2734,6 +2741,21 @@ fn v04_examples_of_api_md() {
             "count",
         ),
         (
+            "res-relays",
+            "$ curl -s 'http://localhost:7070/v1/relays/counts?",
+            "relay_counts",
+        ),
+        (
+            "res-relay",
+            "$ curl -s http://localhost:7070/v1/relays/wss/relay.example.com/-/nip11",
+            "nip11",
+        ),
+        (
+            "res-relay",
+            "$ curl -s http://localhost:7070/v1/relays/wss/relay.example.com/-/nip11/",
+            "nip11_doc",
+        ),
+        (
             "res-coverage",
             "$ curl -s 'http://localhost:7070/v1/coverage?network=",
             "coverage",
@@ -5018,14 +5040,25 @@ fn rank_state_words() {
     let back = round_trip("author", &golden("author")).unwrap();
     assert!(!back.contains("rank_state"), "{back}");
 
-    // The last run in the status document says the same word.
-    let run = json!({ "run": 413, "as_of": "2026-12-09", "passes": 256, "converged": false, "in_force": 412,
-                      "state": "ready" });
-    let (doc, back) = golden_with("status", |d| d["roles"]["maintain"]["rank"] = run.clone());
+    for (word, reads) in [("no_seeds", true), ("no seeds", false)] {
+        let (doc, back) = golden_with("meta", |d| d["surfaces"]["rank"] = json!(word));
+        assert_eq!(back.is_ok(), reads, "{word}");
+        assert_eq!(schema_errors("meta", &doc).is_empty(), reads, "{word}");
+    }
+
+    // The ranking in the status document says the same word.
+    let rank = json!({
+        "state": "ready",
+        "in_force": 412,
+        "last": { "run": 413, "as_of": "2026-12-09", "passes": 256, "converged": false },
+        "over": { "as_of": "2026-12-10", "nodes": 6_728_225, "edges": 50_676_898, "need_bytes": 364_184_992,
+                  "bound_bytes": 250_000_000 }
+    });
+    let (doc, back) = golden_with("status", |d| d["roles"]["maintain"]["rank"] = rank.clone());
     assert_eq!(back, Ok(doc.clone()));
     assert_eq!(schema_errors("status", &doc), Vec::<String>::new());
     let (_, back) = golden_with("status", |d| {
-        d["roles"]["maintain"]["rank"] = run.clone();
+        d["roles"]["maintain"]["rank"] = rank.clone();
         d["roles"]["maintain"]["rank"]["state"] = json!("not_in_graph");
     });
     assert!(back.is_err());

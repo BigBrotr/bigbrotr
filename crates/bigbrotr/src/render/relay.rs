@@ -6,14 +6,15 @@ use std::fmt::Write;
 
 use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
-    Asked, CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayItem, RelayState, RelaysDoc,
-    SessionsDoc,
+    Asked, CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, RelayCountsDoc, RelayDoc,
+    RelayItem, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::{Failing, Standing, Words, sentence};
+use bigbrotr_query::missing;
 use bigbrotr_store::lookup::Candidates;
 
 use super::form::{
-    Columns, DASH, DOT, Listing, between, bytes, clock, count, counted, day, first_items,
+    Columns, DASH, DOT, Listing, between, bytes, clock, count, counted, day, first_items, heads,
     hour_minute, minute, on_addresses, or_dash, percent, second, secs_ms, thousands, whole, window,
     word,
 };
@@ -36,12 +37,17 @@ const NO_OTHER: usize = 6;
 
 /// The mark of a relay: that of its health while it is active, half when some of its checks failed, and `◌` while it
 /// refuses this installation, which says nothing about its health; a relay that is not collected has the ring.
-fn mark(state: RelayState, health: Health, refuses: bool, failing: Option<Failing>) -> Mark {
+fn mark(
+    state: RelayState,
+    health: Option<Health>,
+    refuses: bool,
+    failing: Option<Failing>,
+) -> Mark {
     match (state, health) {
         (RelayState::Active, _) if refuses => Mark::Dotted,
-        (RelayState::Active, Health::Up) if failing.is_some() => Mark::Half,
-        (RelayState::Active, Health::Up) => Mark::Full,
-        (RelayState::Active, Health::Unknown) => Mark::Dotted,
+        (RelayState::Active, Some(Health::Up)) if failing.is_some() => Mark::Half,
+        (RelayState::Active, Some(Health::Up)) => Mark::Full,
+        (RelayState::Active, None | Some(Health::Unknown)) => Mark::Dotted,
         _ => Mark::Ring,
     }
 }
@@ -57,13 +63,24 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         return s;
     }
     let month = doc.items.iter().find_map(|r| r.seen_on_no_other.as_ref());
-    let no_other = match month {
-        Some(m) if m.low_coverage == Some(true) => {
-            format!("ON NO OTHER {} (low coverage)", inert_line(&m.month))
+    let mut header = heads(
+        "relays",
+        [
+            "url",
+            "state",
+            "health",
+            "class",
+            "open_p50_ms",
+            "events_30d",
+            "seen_on_no_other",
+        ],
+    );
+    if let (Some(no_other), Some(m)) = (header.last_mut(), month) {
+        let _ = write!(no_other, " {}", inert_line(&m.month));
+        if m.low_coverage == Some(true) {
+            no_other.push_str(" (low coverage)");
         }
-        Some(m) => format!("ON NO OTHER {}", inert_line(&m.month)),
-        None => "ON NO OTHER".to_owned(),
-    };
+    }
     let rows: Vec<Vec<String>> = doc
         .items
         .iter()
@@ -77,7 +94,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                 } else {
                     state
                 },
-                word(&r.health),
+                or_dash(r.health.as_ref(), word),
                 or_dash(r.class.as_ref(), word),
                 or_dash(r.open_p50_ms, |ms| {
                     if style.tty {
@@ -107,9 +124,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         })
         .collect();
     let columns = Columns {
-        header: &[
-            "URL", "STATE", "HEALTH", "CLASS", "OPEN P50", "SEEN 30D", &no_other,
-        ],
+        header: &header.each_ref().map(String::as_str),
         right: &[SEEN],
         from: &[(SEEN, 96), (NO_OTHER, 120)],
         cut: Some(0),
@@ -186,7 +201,7 @@ pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> 
         .items
         .iter()
         .map(|r| {
-            let (state, health) = (word(&r.state), word(&r.health));
+            let (state, health) = (word(&r.state), or_dash(r.health.as_ref(), word));
             let socket = r.live.as_ref();
             let refused = socket.and_then(|s| s.refused_since_ms);
             let error = socket.and_then(|s| s.last_error.as_deref());
@@ -207,9 +222,10 @@ pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> 
                 ];
             }
             let of = standing(r);
-            let says = of.refused.is_some() || of.failing.is_some() || r.health == Health::Down;
+            let says =
+                of.refused.is_some() || of.failing.is_some() || r.health == Some(Health::Down);
             // A socket that is connected again keeps its last error, which says nothing about now.
-            let why = error.filter(|_| r.health == Health::Down || name != "connected");
+            let why = error.filter(|_| r.health == Some(Health::Down) || name != "connected");
             let why = why.filter(|_| of.refused.is_none()).map(inert_line);
             let facts: Vec<String> = [says.then(|| inert_line(&sentence(&of))), why]
                 .into_iter()
@@ -517,10 +533,11 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         RelayState::Active if refusing => "refuses this installation",
         RelayState::Active if doc.refused.words.is_some() => "refuses this installation for now",
         RelayState::Active => match doc.health {
-            Health::Up if doc.failing.is_some() => "is up, but not always",
-            Health::Up => "is up",
-            Health::Down => "is down",
-            Health::Unknown => "was not checked yet",
+            Some(Health::Up) if doc.failing.is_some() => "is up, but not always",
+            Some(Health::Up) => "is up",
+            Some(Health::Down) => "is down",
+            Some(Health::Unknown) => "was not checked yet",
+            None => "is not checked by this installation",
         },
     };
     if doc.live.is_some()
@@ -560,7 +577,11 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
         refused: doc.refused.since_ms.map(|since| (since, said.as_str())),
         failing: doc.failing,
     };
-    let mut beside = vec![inert_line(&sentence(&of))];
+    let mut says = inert_line(&sentence(&of));
+    if doc.health.is_none() && doc.state == RelayState::Active && of.refused.is_none() {
+        says = format!("{says}: {}", missing::START_CENSUS);
+    }
+    let mut beside = vec![says];
     if doc.state == RelayState::Dormant {
         beside.push(inert_line(&doc.state_reason));
         beside.push("re-checked daily".to_owned());
@@ -900,6 +921,60 @@ pub(crate) fn sessions(doc: &SessionsDoc, style: &Style, listing: &mut Listing) 
         right: &[5, 6],
         from: &[(6, 96), (3, 120), (8, 120)],
         cut: Some(4),
+    };
+    listing.rows(&mut s, style, &columns, &rows);
+    listing.next(&mut s, style, doc.next.as_ref());
+    s
+}
+
+/// `relay list --count-by`: one row per value, the most relays first, and on a terminal the total, whose addresses are
+/// distinct, so they are no sum.
+pub(crate) fn counts(doc: &RelayCountsDoc, style: &Style) -> String {
+    let row = |value: String, numbers: [u64; 3]| -> Vec<String> {
+        let numbers = numbers.map(|n| count(style, n));
+        std::iter::once(value).chain(numbers).collect()
+    };
+    let items = doc.items.iter().map(|i| {
+        let value = or_dash(i.value.as_ref(), |v| inert(v));
+        row(value, [i.relays, i.addresses, i.addresses_cdn])
+    });
+    let total = [doc.total, doc.addresses, doc.addresses_cdn];
+    let total = style.tty.then(|| row("total".to_owned(), total));
+    let rows: Vec<Vec<String>> = items.chain(total).collect();
+    let by = match doc.by {
+        RelaysBy::State => "STATE",
+        RelaysBy::Health => "HEALTH",
+        RelaysBy::Network => "NETWORK",
+        RelaysBy::Country => "COUNTRY",
+    };
+    let columns = Columns {
+        header: &[by, "RELAYS", "ADDRESSES", "ON A CDN"],
+        right: &[1, 2, 3],
+        from: &[],
+        cut: None,
+    };
+    let mut s = String::new();
+    Listing::default().rows(&mut s, style, &columns, &rows);
+    s
+}
+
+/// `relay show --nip11`: one row per version, the one that the relay gave last first.
+pub(crate) fn nip11(doc: &Nip11VersionsDoc, style: &Style, listing: &mut Listing) -> String {
+    let mut s = String::new();
+    if style.tty && doc.items.is_empty() {
+        let _ = writeln!(s, "no NIP-11 document of this relay is stored");
+        return s;
+    }
+    let items = doc.items.iter().map(|v| {
+        let [last, first] = [v.last_fetched_ms, v.first_fetched_ms].map(minute);
+        vec![last, first, inert(&v.sha256)]
+    });
+    let rows: Vec<Vec<String>> = items.collect();
+    let columns = Columns {
+        header: &["LAST FETCHED (UTC)", "FIRST FETCHED (UTC)", "SHA-256"],
+        right: &[],
+        from: &[],
+        cut: None,
     };
     listing.rows(&mut s, style, &columns, &rows);
     listing.next(&mut s, style, doc.next.as_ref());

@@ -1,6 +1,6 @@
 //! The coordination row functions of `store::pg::rows` on a migrated `TempDb` (docs/spec/data.md#postgresql).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
@@ -986,6 +986,112 @@ async fn own_events_replace_and_delete() {
     assert_eq!(of(view).await, [2, 6]);
     assert_eq!(sends(pg).await, [&of_the_view[..], &last[2..]].concat());
     assert_eq!(delete(&[id(old_view)]).await, 0, "again");
+}
+
+// Property: `put_all` is `put` of each event: each takes its address or not by the order of NIP-01, with its sends; `held`
+// says what is stored at the addresses that have an event. `route` makes a list the relays of a publication: a relay new
+// on it gets a send of each event that it has none to, one off it loses the sends that are not done, another publication
+// changes nothing, and the same list again changes nothing. The last events of an ended view (`send_until` is set) get no
+// new relay, are of no key that signs, and go with `forget_ended` once each send is done or `send_until` is past; one
+// with no relay stays until then. Source of truth: docs/spec/nip66.md#own-events and docs/spec/nip85.md#signing; the rows
+// read by SQL.
+#[tokio::test]
+async fn own_events_of_a_run() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let list = |urls: &[&str]| -> Vec<String> { urls.iter().map(|u| (*u).to_owned()).collect() };
+    let of_run = |b: u8, addr: &str, at: i64| OwnEvent {
+        publication: Publication::Nip85,
+        send_until: None,
+        ..own(b, addr, at)
+    };
+    let other = own(9, "0:", 100);
+    assert!(
+        own_events::put(pg, &other, &list(&["wss://x/"]))
+            .await
+            .unwrap()
+    );
+
+    let put = async |events: &[OwnEvent], relays: &[&str]| {
+        own_events::put_all(pg, events, &list(relays))
+            .await
+            .unwrap()
+    };
+    let (a, b) = ("30382:a", "30382:b");
+    let run = [of_run(1, a, 100), of_run(2, b, 100)];
+    assert_eq!(put(&run, &["wss://x/", "wss://y/"]).await, 2);
+    assert_eq!(put(&run, &["wss://x/", "wss://y/"]).await, 0);
+    assert_eq!(put(&[], &["wss://x/"]).await, 0);
+    // A later one, and one that the stored one beats.
+    let next = [of_run(3, a, 101), of_run(4, b, 99)];
+    assert_eq!(put(&next, &["wss://y/"]).await, 1);
+    let first = ["2: wss://x/", "2: wss://y/", "3: wss://y/", "9: wss://x/"];
+    assert_eq!(sends(pg).await, first);
+    let held = own_events::held(pg, &id(0xaa), &list(&[a, b, "30382:c"]))
+        .await
+        .unwrap();
+    let held: BTreeMap<&str, (u8, i64)> = held
+        .iter()
+        .map(|(addr, held)| (addr.as_str(), (held.id[0], held.created_at)))
+        .collect();
+    assert_eq!(held, BTreeMap::from([(a, (3, 101)), (b, (2, 100))]));
+
+    let done = Try::Sent(t(DAY_START));
+    let sent = async |b: u8, relay: &str| {
+        let tried = own_events::tried(pg, &id(b), relay, "ok", done).await;
+        assert!(tried.unwrap());
+    };
+    sent(2, "wss://x/").await;
+    let route = async |relays: &[&str]| {
+        own_events::route(pg, Publication::Nip85, &list(relays))
+            .await
+            .unwrap()
+    };
+    assert_eq!(route(&["wss://x/", "wss://z/"]).await, (3, 2));
+    let routed = [
+        "2: wss://x/",
+        "2: wss://z/",
+        "3: wss://x/",
+        "3: wss://z/",
+        "9: wss://x/",
+    ];
+    assert_eq!(sends(pg).await, routed);
+    assert_eq!(route(&["wss://x/", "wss://z/"]).await, (0, 0));
+    // What a relay took stays known while it is off the list.
+    assert_eq!(route(&[]).await, (0, 3));
+    assert_eq!(sends(pg).await, ["2: wss://x/", "9: wss://x/"]);
+
+    let end = |b: u8, addr: &str| OwnEvent {
+        pubkey: id(0xbb),
+        send_until: Some(t(DAY_START + 100)),
+        ..of_run(b, addr, 100)
+    };
+    assert_eq!(put(&[end(5, "62:wss://x/")], &["wss://x/"]).await, 1);
+    assert_eq!(put(&[end(6, "0:")], &["wss://x/", "wss://y/"]).await, 1);
+    assert_eq!(put(&[end(7, "62:wss://y/")], &[]).await, 1);
+    let keys = own_events::signing_keys(pg, Publication::Nip85).await;
+    assert_eq!(keys.unwrap(), [id(0xaa)]);
+    assert_eq!(route(&["wss://x/", "wss://y/", "wss://z/"]).await.0, 5);
+    let stands = async || -> Vec<u8> {
+        let events = own_events::of_key(pg, &id(0xbb)).await.unwrap();
+        let mut ids: Vec<u8> = events.iter().map(|e| e.id[0]).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let forget = async |at: u64| {
+        own_events::forget_ended(pg, Publication::Nip85, t(DAY_START + at))
+            .await
+            .unwrap()
+    };
+    assert_eq!(forget(99).await, 0);
+    sent(5, "wss://x/").await;
+    sent(6, "wss://x/").await;
+    assert_eq!((forget(99).await, stands().await), (1, vec![6, 7]));
+    sent(6, "wss://y/").await;
+    assert_eq!((forget(99).await, stands().await), (1, vec![7]));
+    assert_eq!((forget(100).await, stands().await), (1, vec![]));
+    let stored = own_events::of_key(pg, &id(0xaa)).await.unwrap();
+    assert_eq!(stored.len(), 3, "the two of the run and the one of NIP-66");
 }
 
 // Property: rank_run gives 1 first and then a larger number at each call, from two connections too, and the number of a

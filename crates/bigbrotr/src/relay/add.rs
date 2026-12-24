@@ -50,6 +50,7 @@ pub(crate) struct AddDoc {
     pub(crate) ok: bool,
     /// One item per URL given, in their order.
     pub(crate) items: Vec<AddItem>,
+    /// How many URLs had each result.
     pub(crate) counts: Counts,
     /// With a list in `[collect] relays`, collect does not read the registry for new relays: the file and its list,
     /// and the URLs to add to it. Null with `"discovered"`.
@@ -81,7 +82,7 @@ pub(crate) struct AddItem {
     pub(crate) next_attempt_ms: Option<i64>,
 }
 
-/// What became of one URL.
+/// What became of one URL. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AddResult {
@@ -105,12 +106,19 @@ pub(crate) enum AddResult {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct Counts {
+    /// The URLs that are relays now.
     pub(crate) added: u64,
+    /// The URLs that were relays already.
     pub(crate) known: u64,
+    /// The URLs that wait for their check.
     pub(crate) waiting: u64,
+    /// The URLs whose check failed; they stay candidates.
     pub(crate) failed: u64,
+    /// The URLs that the URL rules reject.
     pub(crate) rejected: u64,
+    /// The URLs that were given twice.
     pub(crate) repeated: u64,
+    /// The URLs that another command is checking.
     pub(crate) taken: u64,
 }
 

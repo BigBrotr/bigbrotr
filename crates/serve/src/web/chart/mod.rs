@@ -40,7 +40,7 @@ pub use health::{Day, Health, health_strip};
 pub use lines::series;
 pub use meter::{Part, Share, meter, meter_bar};
 pub use multiples::multiples;
-pub use ranked::{Compared, Rank, Ranking, Whole, ranked};
+pub use ranked::{Compared, Rank, Ranking, Under, Whole, ranked, ranked_over};
 pub use spark::{Sparklines, sparklines};
 pub use stacked::stacked;
 pub use timeline::{Arrival, timeline};
@@ -56,7 +56,7 @@ pub enum Value {
     /// Counted with low coverage: a hatched column with its height, and no point of a line, because the step to it is
     /// mostly the collector.
     Low(f64),
-    /// No value, and the words that say why (`state::label`): a hatched band with no height, never a zero.
+    /// No value, and the words that say why (`missing::label`): a hatched band with no height, never a zero.
     None(&'static str),
 }
 

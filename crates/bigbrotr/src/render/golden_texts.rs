@@ -235,7 +235,7 @@ fn shown(relay: RelayDoc) -> RelayShown {
 /// The first hour of a relay: no check, no session and no row of collect.
 fn new_relay() -> RelayShown {
     let mut doc: RelayDoc = golden("relay");
-    doc.health = Health::Unknown;
+    doc.health = Some(Health::Unknown);
     doc.class = None;
     doc.aliases.clear();
     doc.twin = None;
@@ -330,7 +330,7 @@ fn limited_relay() -> RelayShown {
 fn dormant_relay() -> RelayShown {
     let mut doc: RelayDoc = golden("relay");
     doc.url = "wss://gone.example.com".to_owned();
-    (doc.health, doc.state) = (Health::Down, RelayState::Dormant);
+    (doc.health, doc.state) = (Some(Health::Down), RelayState::Dormant);
     doc.refused.words = Some(Words::Refuses);
     doc.state_reason = "refused-30d".to_owned();
     doc.refused.since_ms = Some(1_790_899_200_000);
@@ -583,6 +583,33 @@ fn relay_page(v04: bool) -> RelaysDoc {
         "next": excerpt["next"], "plan": "relays", "as_of_ms": 1_796_812_937_104_i64
     }))
     .unwrap()
+}
+
+/// schema::labels_in_one_place. Property: a head of `relay list` is the title of its field in the schema, in capitals;
+/// that of the last column has its month too. Source of truth: the schema of `bigbrotr.relays/1`.
+#[test]
+fn labels_in_one_place() {
+    let schema = bigbrotr_core::doc::schema_of::<RelaysDoc>().to_value();
+    let title = |field: &str| {
+        let title = &schema["$defs"]["RelayItem"]["properties"][field]["title"];
+        title.as_str().unwrap().to_uppercase()
+    };
+    let fields = [
+        "url",
+        "state",
+        "health",
+        "class",
+        "open_p50_ms",
+        "events_30d",
+        "seen_on_no_other",
+    ];
+    let width = 200;
+    let text = relays(&relay_page(true), &Style { width, ..TTY });
+    let heads = text.lines().next().unwrap().split("  ");
+    let heads: Vec<&str> = heads.map(str::trim).filter(|t| !t.is_empty()).collect();
+    let mut want = fields.map(title);
+    want[6].push_str(" 2026-11");
+    assert_eq!(heads, want);
 }
 
 /// render::wider_terminal_adds_columns. Property: `relay list` prints 5, 6 and 7 columns on a terminal of 80, 100 and
@@ -945,7 +972,7 @@ fn state_line_of_a_relay() {
          09:05 UTC"
     );
     shown.relay.failing = None;
-    shown.relay.health = Health::Down;
+    shown.relay.health = Some(Health::Down);
     shown.relay.down_since_ms = Some(1_796_807_100_000);
     for (monitors, says) in [
         (0, "seen up by 0 other monitors in 24 h"),
@@ -1017,6 +1044,19 @@ fn relay_asked_line() {
         .map(|l| format!("{l}\n"))
         .collect();
     assert_eq!(text(&shown), without);
+}
+
+/// Property (`meta::provenance_off_not_recorded`): an event of a period without provenance has its text without one
+/// count of relays, and says that they were not recorded. Source of truth: docs/spec/api.md#res-event ("Provenance
+/// `off`"), docs/spec/web.md#states.
+#[test]
+fn provenance_off_not_recorded() {
+    let (mut doc, page) = attic_event();
+    doc.provenance = bigbrotr_core::doc::Provenance::Off;
+    (doc.sightings, doc.presence, doc.write_relays) = (None, None, None);
+    let text = event(&doc, &page, &TTY);
+    let (_, after) = text.split_once("client nostrudel").unwrap();
+    assert_eq!(after.trim(), "provenance not recorded in this period");
 }
 
 /// The documents behind the first `event` text of docs/spec/cli.md#event, built from its lines: the event, its

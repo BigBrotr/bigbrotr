@@ -50,10 +50,28 @@ impl fmt::Display for Html {
 
 impl HtmlSafe for Html {}
 
-/// A page as an answer. The front layer adds the headers of docs/spec/security.md#output to every HTML answer.
+/// A page as an answer. The front layer adds the headers of every HTML answer (`web::secure`) and says how long it is
+/// kept.
 impl IntoResponse for Html {
     fn into_response(self) -> Response {
         let html = HeaderValue::from_static(super::HTML);
-        ([(header::CONTENT_TYPE, html)], self.0).into_response()
+        let headers = [(header::CONTENT_TYPE, html), (header::ETAG, etag(&self.0))];
+        (headers, self.0).into_response()
     }
+}
+
+/// The start of the context line (`templates/context.html`).
+const CONTEXT: &str = r#"<section class="ctx""#;
+
+/// The `etag` of an answer with `body`. The context line, whose time moves with each batch of collect, is no part of the
+/// tag (docs/spec/web.md#speed). No text of a stranger can open that section: a template escapes it.
+pub(super) fn etag(body: &str) -> HeaderValue {
+    let (before, after) = body
+        .split_once(CONTEXT)
+        .and_then(|(before, rest)| Some((before, rest.split_once("</section>")?.1)))
+        .unwrap_or((body, ""));
+    let mut hash = blake3::Hasher::new();
+    hash.update(before.as_bytes()).update(after.as_bytes());
+    let tag = format!("W/\"{}\"", hash.finalize().to_hex());
+    HeaderValue::from_str(&tag).unwrap_or(HeaderValue::from_static("W/\"\""))
 }

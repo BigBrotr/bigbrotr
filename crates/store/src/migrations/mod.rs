@@ -51,9 +51,10 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-/// What a file declares in its first line, `-- online` or `-- heavy` (docs/spec/data.md#migrations). A heavy file
-/// rewrites old data of ClickHouse: `migrate` applies the part before its line `-- rewrite`, and the statements after it
-/// wait for `migrate --confirm=<its full name>`; maintain runs them (`rewrite`).
+// docs/spec/data.md#migrations.
+/// What a file declares in its first line, `-- online` or `-- heavy`. A heavy file rewrites old data of ClickHouse:
+/// `migrate` applies the part before its line `-- rewrite`, and the statements after it wait for `migrate
+/// --confirm=<its full name>`; maintain runs them (`rewrite`). A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {

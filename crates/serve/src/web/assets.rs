@@ -18,7 +18,12 @@ macro_rules! system {
             $name,
             $media,
             include_bytes!(concat!("../../../../design/study/system/", $name)),
-        )),+];
+        )),+, (
+            // What another site shows beside a link to a page (docs/spec/web.md#share).
+            "social-card.png",
+            "image/png",
+            include_bytes!("../../../../design/brand/png/social-card.png"),
+        )];
     };
 }
 
@@ -31,6 +36,7 @@ system! {
     "fonts/IosevkaFixed-Regular.woff2": "font/woff2",
     "fonts/IosevkaFixed-SemiBold.woff2": "font/woff2",
     "mark/favicon.svg": "image/svg+xml",
+    "status.js": "text/javascript; charset=utf-8",
 }
 
 /// The sheet of the signs, without the element around it: each page holds the symbols once, and a sign is a `<use>` of

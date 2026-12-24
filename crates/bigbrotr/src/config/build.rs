@@ -11,9 +11,6 @@ pub(super) fn not_applied(key: &str) -> Option<&'static str> {
         "collect.keep" => {
             Some("history of this build still fetches the months that keep removes (#2140)")
         }
-        "rank.seeds" => Some("maintain of this build computes no ranking (#883)"),
-        "rank.publish.enabled" => Some("maintain of this build signs no NIP-85 event (#882)"),
-        "rank.publish.relays" => Some("the census of this build pushes no NIP-85 event (#895)"),
         _ => None,
     }
 }

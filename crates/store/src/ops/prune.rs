@@ -53,8 +53,8 @@ pub use crate::calendar::Month;
 const FIRST: Month = Month::new(2020, 1);
 const LAST: Month = Month::new(2040, 1);
 
-/// What `since` of `bigbrotr.toml` asks history for, resolved at the call: the binary reads the file
-/// (docs/spec/config.md#time-window).
+// docs/spec/config.md#time-window.
+/// What `since` of `bigbrotr.toml` asks history for, resolved at the call: the binary reads the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum History {
     /// `since = "all"`: no lower bound.
@@ -424,6 +424,7 @@ pub struct PruneDoc {
 /// What `--kinds` does to one kind: one action, with its own `prune_log` row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct KindDoc {
+    /// The kind number.
     pub kind: u16,
     /// The level at which `bigbrotr.toml` stores the kind.
     pub stores: String,
@@ -789,11 +790,13 @@ impl NoRoom {
 /// Why the steps of a run ended before `done`.
 pub(super) enum Stop {
     Failed(Error),
-    /// A rewrite found no room for its next partition (docs/spec/flow.md#disk): the row stays `running` at its last
-    /// step, and the next prune or start of maintain with room goes on from there.
+    // docs/spec/flow.md#disk.
+    /// A rewrite found no room for its next partition: the row stays `running` at its last step, and the next prune or
+    /// start of maintain with room goes on from there.
     NoRoom(String),
-    /// Step 1 of `--id` found no event while `id_index` can hide it (docs/spec/data.md#prune-restart): the row stays
-    /// `running` at step 0. No error, which would end the start of maintain, the role that rebuilds the index.
+    // docs/spec/data.md#prune-restart.
+    /// Step 1 of `--id` found no event while `id_index` can hide it: the row stays `running` at step 0. No error, which
+    /// would end the start of maintain, the role that rebuilds the index.
     IndexIncomplete,
 }
 
@@ -1565,8 +1568,9 @@ fn not_stopped(writer: BodyWriter, runs: Runs, waited: u64) -> Error {
     }
 }
 
-/// What one action removes, as its `prune_log` row holds it: the form (`what`) and its arguments (`arg`), by which
-/// each step names its rows again after a restart (docs/spec/data.md#prune-restart).
+// docs/spec/data.md#prune-restart.
+/// What one action removes, as its `prune_log` row holds it: the form (`what`) and its arguments (`arg`), by which each
+/// step names its rows again after a restart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Form {
     /// `--before`: whole `created_at` months of `events` and `POINTERS`, and `samples` by `asked_at`.

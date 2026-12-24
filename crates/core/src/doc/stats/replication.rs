@@ -19,19 +19,20 @@ pub struct ReplicationDoc {
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
     pub count_by: CountBy,
+    // docs/spec/statistics.md#rules, rule 7.
     /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
-    /// month (docs/spec/statistics.md#rules, rule 7), so no number of it is in the answer; `[]` when none.
+    /// month, so no number of it is in the answer; `[]` when none.
     pub not_recorded: Vec<String>,
-    /// Null, with its word, when an empty list would read as "none exist" and it is not known
-    /// (docs/spec/api.md#res-stats, "An empty answer").
+    // docs/spec/api.md#res-stats, "An empty answer".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<Replication>>,
     /// One item per month and kind of the answer.
     pub coverage: Vec<MonthKindCoverage>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
-    /// The months of the answer that a removal of their source kept as they were (docs/spec/statistics.md#month-kept);
-    /// `[]` when none.
+    // docs/spec/statistics.md#month-kept.
+    /// The months of the answer that a removal of their source kept as they were; `[]` when none.
     pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
     pub citation: Citation,
@@ -48,9 +49,12 @@ pub struct Replication {
     /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the cut, or with another `count_by` that
     /// of the run that counted it.
     pub as_of: String,
+    /// The kind number.
     pub kind: u16,
     /// The total of the histogram.
     pub events: u64,
+    /// The mean number of relays of an event.
+    #[schemars(title = "Relays per event, mean")]
     pub relays_mean: f64,
     /// The nearest-rank median: the fewest relays that at least half of the events reach or stay under.
     pub relays_p50: u32,
@@ -67,8 +71,11 @@ pub struct Replication {
 /// The events held by `relays_min` to `relays_max` relays, both included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelaysBucket {
+    /// The fewest relays of an event of the bucket.
     pub relays_min: u32,
+    /// The most relays of an event of the bucket.
     pub relays_max: u32,
+    /// The events of the bucket.
     pub events: u64,
 }
 

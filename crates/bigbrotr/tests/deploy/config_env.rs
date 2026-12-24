@@ -483,6 +483,7 @@ fn scale_and_keys_of_each_service() {
         ("identity_key", "5"),
         ("probe_key", "6"),
         ("nip66_key", "7"),
+        ("nip85_key", "8"),
     ] {
         install.secret(name, &digit.repeat(64));
     }
@@ -491,6 +492,12 @@ fn scale_and_keys_of_each_service() {
     let probe = ("probe_key", "BIGBROTR_PROBE_KEY_FILE");
     let key_file = format!("{PUBLISH}key_file = \"/run/secrets/nip66_key\"\n");
     let off = key_file.replace("true", "false");
+    let ranks =
+        "[rank]\nseeds = [\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]\n";
+    let signs =
+        format!("{ranks}[rank.publish]\nenabled = true\nrelays = [\"wss://own.example.com\"]\n");
+    let unsigned = signs.replace("true", "false");
+    let nip85 = [("nip85_key", "BIGBROTR_NIP85_KEY_FILE")];
     type Keys<'a> = &'a [(&'a str, &'a str)];
     let none: Keys = &[];
     for (case, collect, census, scales, of_collect, of_census) in [
@@ -538,6 +545,16 @@ fn scale_and_keys_of_each_service() {
             &[("nip66_key", "")],
         ),
         ("a publication that is off", "", &off, [1, 0], none, none),
+        ("a ranking", "", ranks, [1, 0], none, none),
+        ("a ranking that is signed", "", &signs, [1, 0], none, none),
+        (
+            "a ranking signed no more",
+            "",
+            &unsigned,
+            [1, 0],
+            none,
+            none,
+        ),
     ] {
         let before = install.read("bigbrotr.toml");
         let text = format!("{COLLECT}{collect}{MEMORY}{census}");
@@ -575,7 +592,7 @@ fn scale_and_keys_of_each_service() {
         for (service, keys) in [
             ("collect", of_collect),
             ("census", of_census),
-            ("maintain", none),
+            ("maintain", if census == signs { &nip85 } else { none }),
             ("migrate", none),
             ("cli", none),
         ] {

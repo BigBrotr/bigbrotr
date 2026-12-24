@@ -23,9 +23,11 @@ pub struct Estimate {
     /// One item per table that it would read, by name. ClickHouse estimates no read of `numbers()` or of a `system`
     /// table, and a `count()` that it answers from the metadata of a table reads no row: neither gives an item.
     pub tables: Vec<TableEstimate>,
+    /// The data parts that the statement reads.
     pub parts: u64,
     /// At most: a `LIMIT` can stop the read before.
     pub rows: u64,
+    /// The index marks of these parts that the statement reads.
     pub marks: u64,
     /// The rows that the subqueries of the statement read to make this estimate.
     pub subquery_rows: u64,
@@ -39,12 +41,16 @@ pub struct Estimate {
 pub struct TableEstimate {
     /// With its database, as a statement names it.
     pub table: String,
+    /// The data parts of the table that the statement reads.
     pub parts: u64,
+    /// The rows of the table that the statement reads.
     pub rows: u64,
+    /// The index marks of these parts that the statement reads.
     pub marks: u64,
 }
 
-/// The limits of the profile `bb_reader` for one statement (docs/spec/api.md#sql-limits).
+// docs/spec/api.md#sql-limits.
+/// The limits of the profile `bb_reader` for one statement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Limits {
     /// `max_execution_time`: a statement may raise it to 3,600 s.

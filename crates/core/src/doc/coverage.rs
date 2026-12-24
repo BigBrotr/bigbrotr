@@ -74,8 +74,9 @@ pub struct MonthRelayCounts {
     /// No session over the month yet, or only ones that covered nothing for another cause: counts that need these relays
     /// are unknown, not zero.
     pub not_asked: u64,
+    // docs/spec/statistics.md#coverage.
     /// `relays_covered / relays_collected` weighted by the relays' events of the 3 months before; null when the
-    /// collected relays have no events in those months (docs/spec/statistics.md#coverage).
+    /// collected relays have no events in those months.
     pub weighted_share: Option<f64>,
     pub low_coverage: bool,
     /// The stored events of the month (`kind_day`).

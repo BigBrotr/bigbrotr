@@ -68,6 +68,9 @@ pub(super) async fn relay(
         missing.push(("live".to_owned(), MissingWord::NotCollected));
         missing.push(("collection".to_owned(), MissingWord::NotCollected));
     }
+    if r.census_at_ms.is_none() {
+        missing.insert(0, ("health".to_owned(), MissingWord::NotMeasured));
+    }
     let collection = collections.filter(|_| collected).map(|c| c.object(r.id));
     let (collection, words) = collection.unzip();
     missing.extend(words.unwrap_or_default());
@@ -93,9 +96,9 @@ pub(super) async fn relay(
         collect.host_plan(host_active).interval_s,
         now_ms,
     );
-    let silent = health == Health::Down || r.state == RelayState::Dormant;
+    let silent = health == Some(Health::Down) || r.state == RelayState::Dormant;
     let seen_up_by = match health {
-        Health::Down => Some(others::seen_up(&reads, url, now_ms).await?),
+        Some(Health::Down) => Some(others::seen_up(&reads, url, now_ms).await?),
         _ => None,
     };
     Ok(RelayDoc {
@@ -111,7 +114,7 @@ pub(super) async fn relay(
             .facts
             .as_ref()
             .and_then(Facts::failing)
-            .filter(|_| health == Health::Up),
+            .filter(|_| health == Some(Health::Up)),
         seen_up_by,
         collected,
         class: r.class,
@@ -138,32 +141,16 @@ pub(super) async fn relay(
         missing: Missing(missing),
         links: RelayLinks {
             checks: format!("{}/-/checks", relay_path(&r.url)),
-            docs: format!("{}/-/docs", relay_path(&r.url)),
+            nip11: format!("{}/-/nip11", relay_path(&r.url)),
             sessions: format!("{}/-/sessions", relay_path(&r.url)),
         },
         as_of_ms,
     })
 }
 
-/// The path of the relay of the canonical URL `url` under `/v1/relays` (docs/spec/api.md#relay-path): the URL after
-/// `scheme://`, with every `%` written `%25`, then `[` and `]` of an IPv6 host written `%5B` and `%5D`, then a path
-/// segment that is exactly `-` written `%2D`.
+/// The path of the document of the relay of the canonical URL `url`.
 pub(super) fn relay_path(url: &str) -> String {
-    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    let rest = rest.replace('%', "%25");
-    let mut segments = rest.split('/');
-    let host = segments.next().unwrap_or_default();
-    let host = if host.starts_with('[') {
-        host.replace('[', "%5B").replace(']', "%5D")
-    } else {
-        host.to_owned()
-    };
-    let mut out = format!("/v1/relays/{scheme}/{host}");
-    for s in segments {
-        out.push('/');
-        out.push_str(if s == "-" { "%2D" } else { s });
-    }
-    out
+    format!("/v1/relays/{}", bigbrotr_core::url::relay_path(url))
 }
 
 /// The fields of the census evidence of the relay.
@@ -314,21 +301,23 @@ fn census_runs(r: &Registered, now_ms: i64) -> bool {
 }
 
 /// The health that a surface shows at `now_ms`, on a host with the interval `host_s`: the word of the census, or
-/// `unknown` for an `active` relay when the census does not run, or when the newest evidence of the relay is older than
-/// 3 times its longest interval (docs/spec/api.md#conventions, Relay words). The relay list and the relay show it
-/// alike.
-pub(super) fn health(r: &Registered, facts: Option<&Facts>, host_s: u32, now_ms: i64) -> Health {
+/// `unknown` for an `active` relay when the census is late, or when the newest evidence of the relay is older than 3
+/// times its longest interval; none with no census (docs/spec/api.md#conventions, Relay words). The relay list and the
+/// relay show it alike.
+pub(super) fn health(
+    r: &Registered,
+    facts: Option<&Facts>,
+    host_s: u32,
+    now_ms: i64,
+) -> Option<Health> {
+    r.census_at_ms?;
     if r.state != RelayState::Active {
-        return r.health;
+        return Some(r.health);
     }
-    let Some(f) = facts.filter(|_| census_runs(r, now_ms)) else {
-        return Health::Unknown;
-    };
-    if evidence_ms(r, f) >= Some(holds_from(r, f, host_s, now_ms)) {
-        r.health
-    } else {
-        Health::Unknown
-    }
+    let holds = facts
+        .filter(|_| census_runs(r, now_ms))
+        .is_some_and(|f| evidence_ms(r, f) >= Some(holds_from(r, f, host_s, now_ms)));
+    Some(if holds { r.health } else { Health::Unknown })
 }
 
 /// From when on a message of a socket of collect can change the `health` of `r`, whose `facts` have no `live` row;

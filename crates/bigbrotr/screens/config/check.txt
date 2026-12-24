@@ -33,7 +33,8 @@ publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
-setup       backup none · notify off · heartbeat off
+setup       backup none · notify off · heartbeat off · ranking off: set [rank]
+            seeds, for example your own key
             how: https://bigbrotr.com/docs/0.5/setup
 files       .env generated block matches
             bind sources under ./data owned by uid 1000

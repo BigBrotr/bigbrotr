@@ -1,0 +1,27 @@
+{
+  "format": "bigbrotr.relay_counts/1",
+  "by": "network",
+  "scope": "known",
+  "items": [
+    {
+      "value": "clearnet",
+      "relays": 20911,
+      "addresses": 11177,
+      "addresses_cdn": 476
+    },
+    {
+      "value": "tor",
+      "relays": 693,
+      "addresses": 693,
+      "addresses_cdn": 0
+    }
+  ],
+  "total": 21604,
+  "addresses": 11870,
+  "addresses_cdn": 476,
+  "scopes": {
+    "collected": 1482,
+    "known": 21604
+  },
+  "as_of_ms": 1796812937104
+}

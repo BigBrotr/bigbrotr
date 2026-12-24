@@ -48,17 +48,18 @@ pub enum Hold {
 /// The answer of the dedupe map for the id of an admitted copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seen {
+    // docs/spec/collect.md#proven-ranges.
     /// No body of this id is stored or in an open epoch: the copy brings its body. The map says it where a range is
-    /// proven (docs/spec/collect.md#proven-ranges).
+    /// proven.
     New,
     /// The body is stored or in an open epoch: the copy is only a sighting. `sig8` is the fingerprint of the
     /// signature that passed the full check; `None` for an id that a window loaded from the record, whose first copy
     /// gets the full check and sets it.
     Known { sig8: Option<[u8; 8]> },
+    // docs/spec/data.md#events, "`ins` of a stored id".
     /// The map cannot tell; the fallback read on the `events` key decides. A live copy that finds the queue of that
     /// read full goes to the writer as `Unsure`, which writes its body: the version rule keeps the earliest `ins` at an
-    /// equal level only, so the chain reads the key first and gives the rows of a stored id its first insert day
-    /// (docs/spec/data.md#events, "`ins` of a stored id").
+    /// equal level only, so the chain reads the key first and gives the rows of a stored id its first insert day.
     Unsure,
 }
 

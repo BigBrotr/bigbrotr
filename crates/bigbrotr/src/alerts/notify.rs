@@ -115,8 +115,10 @@ impl Targets {
     }
 }
 
-/// `bigbrotr.notify/1`: one rule that started or ended, or a test by hand (docs/spec/deploy.md#monitoring). A relay
-/// appears by id and host only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).
+// docs/spec/deploy.md#monitoring.
+// docs/spec/security.md#outbound.
+/// `bigbrotr.notify/1`: one rule that started or ended, or a test by hand. A relay appears by id and host only, never
+/// with a byte of its URL or of what it sent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct NotifyDoc {
     pub(crate) format: NotifyFormat,
@@ -149,7 +151,7 @@ pub(crate) struct NotifyDoc {
     pub(crate) content: String,
     /// The commands of its `fix`.
     pub(crate) fix: Vec<String>,
-    /// `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`.
+    /// The page about the alert.
     pub(crate) doc: String,
 }
 
@@ -159,7 +161,7 @@ pub(crate) enum NotifyFormat {
     V1,
 }
 
-/// `test` comes only from `bigbrotr notify test`.
+/// Why the message was sent: an alert fires, an alert ended, or a person tried the target. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Kind {
