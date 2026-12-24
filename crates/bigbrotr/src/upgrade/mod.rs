@@ -25,12 +25,10 @@ use serde::Serialize;
 use self::github::GitHub;
 pub(crate) use self::release::Version;
 use self::release::{Build, NotTaken, build_of, can_take, images, verify};
-use crate::cli::{
-    Action, COPY_FOLDER, Class, Confirm, Failure, Global, Out, UpgradeArgs, out_of_sight,
-};
+use crate::cli::{Action, COPY_FOLDER, Class, Confirm, Failure, Out, UpgradeArgs, out_of_sight};
 use crate::deploy::owner::Owner;
 use crate::login::User;
-use crate::{config, deploy, render};
+use crate::{deploy, render};
 
 const COMPOSE: &str = "compose.yaml";
 const SUMS: &str = "SHA256SUMS";
@@ -130,12 +128,12 @@ struct Planned {
     new: Vec<u8>,
 }
 
-pub(crate) fn command(args: &UpgradeArgs, global: &Global, out: &Out) -> u8 {
-    run(args, global, out).unwrap_or_else(|code| code)
+pub(crate) fn command(args: &UpgradeArgs, out: &Out) -> u8 {
+    run(args, out).unwrap_or_else(|code| code)
 }
 
 /// `Err` is the exit code after the problem is printed.
-fn run(args: &UpgradeArgs, global: &Global, out: &Out) -> Result<u8, u8> {
+fn run(args: &UpgradeArgs, out: &Out) -> Result<u8, u8> {
     let failed = |failure: Failure| failure.print(out);
     let here = Here {
         version: env!("CARGO_PKG_VERSION"),
@@ -195,7 +193,7 @@ fn run(args: &UpgradeArgs, global: &Global, out: &Out) -> Result<u8, u8> {
     out.step(|style| render::upgrade::checked(&doc, style));
     confirmed(args, &doc, release, &command, out).map_err(failed)?;
     if let Some(before) = &mut doc.backup {
-        let taken = backup(tag, global, out).inspect_err(|_| {
+        let taken = backup(tag, out).inspect_err(|_| {
             out.line("The upgrade stopped before compose.yaml: that file was not changed.");
         })?;
         before.id = Some(taken.id);
@@ -253,13 +251,12 @@ fn confirmed(
 }
 
 /// The backup with `tag`, as `bigbrotr backup run --tag` takes it.
-fn backup(tag: String, global: &Global, out: &Out) -> Result<RunDoc, u8> {
+fn backup(tag: String, out: &Out) -> Result<RunDoc, u8> {
     let run = BackupCmd::Run {
         tag: Some(tag),
         facts: Facts::default(),
     };
     let run = StoreCmd::Ops(OpsCmd::Backup(run));
-    let run = crate::with_file(run, global, config::seeds::Seeds::load);
     crate::with_store(User::Admin, out, async |store| {
         match run.run(&store).await {
             Ok(bigbrotr_store::Report::Ops(OpsReport::Backup(BackupReport::Run(doc)))) => Ok(doc),

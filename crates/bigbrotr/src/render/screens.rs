@@ -668,7 +668,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status/1",
         "a part of `status` prints it",
-        "/lag/admit_s /lag/chain_s /lag/derived_s /lag/epoch_s /roles/census/relays/addresses \
+        "/backup/verify/cycle_done /lag/admit_s /lag/chain_s /lag/derived_s /lag/epoch_s /roles/census/relays/addresses \
          /roles/census/relays/addresses_cdn /roles/collect/bottleneck /roles/collect/governor \
          /roles/collect/history/end /roles/collect/ingest/dedupe_hit_share \
          /roles/collect/ingest/received_per_s /roles/collect/ingest/repeated_bodies_share \
@@ -699,6 +699,16 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.status/1",
         "an alert that ended has its times",
         "/alerts_ended/*/severity",
+    ),
+    (
+        "bigbrotr.status.backup/1",
+        "only a verify waits",
+        "/run/waits",
+    ),
+    (
+        "bigbrotr.doctor/1",
+        "`status backup` has the cycle of the checks",
+        "/backup/verify/cycle_done",
     ),
     (
         "bigbrotr.status.backup/1",

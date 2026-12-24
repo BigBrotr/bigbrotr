@@ -224,7 +224,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             probe::command(&relay, store, global, out)
         }
         Command::Status(args) => status::command(args, global, out),
-        Command::Upgrade(args) => upgrade::command(&args, global, out),
+        Command::Upgrade(args) => upgrade::command(&args, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
         Command::Completions { shell } => ended(deploy::completions(shell, out), out),
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
@@ -370,10 +370,9 @@ fn schema_json(name: Option<&str>, rest: &[String], out: &Out) -> u8 {
     }
 }
 
-/// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup run`, `backup verify`;
-/// docs/spec/deploy.md#backup): `of_store`, and for `doctor` whether a public serve has a proxy in front. Without a
-/// checked file `backup verify` refuses and `doctor` shows no
-/// guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
+/// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup verify`;
+/// docs/spec/deploy.md#backup-verify): `of_store`, and for `doctor` whether a public serve has a proxy in front.
+/// Without a checked file `backup verify` refuses and `doctor` shows no guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
 /// may ship none.
 fn with_file(
     mut cmd: StoreCmd,
@@ -388,7 +387,6 @@ fn with_file(
         facts.file = deploy::file(&global.config).map(Box::new);
     }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
-    | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { facts, .. }))
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. }))) = &mut cmd
     else {
         return cmd;
@@ -911,11 +909,11 @@ mod tests {
         }
     }
 
-    /// The `Facts` of `bigbrotr -c <file> backup <command>` as `run` gives them to the store, with the header and first
-    /// line of `config/tracer-seeds.txt` as the seed list.
-    fn backup_facts(file: &std::path::Path, command: &str) -> bigbrotr_store::ops::Facts {
+    /// The `Facts` of `bigbrotr -c <file> backup verify` as `run` gives them to the store, with the header and first line
+    /// of `config/tracer-seeds.txt` as the seed list.
+    fn verify_facts(file: &std::path::Path) -> bigbrotr_store::ops::Facts {
         use bigbrotr_store::ops::backup::BackupCmd;
-        let args = ["bigbrotr", "-c", file.to_str().unwrap(), "backup", command];
+        let args = ["bigbrotr", "-c", file.to_str().unwrap(), "backup", "verify"];
         let cli = Cli::try_parse_from(args).unwrap();
         let Command::Store(cmd) = cli.command else {
             panic!("{args:?} is not a store command");
@@ -926,21 +924,19 @@ mod tests {
             ))
         };
         match with_file(cmd, &cli.global, seeds) {
-            StoreCmd::Ops(OpsCmd::Backup(
-                BackupCmd::Run { facts, .. } | BackupCmd::Verify { facts, .. },
-            )) => facts,
+            StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. })) => facts,
             other => panic!("{args:?} gave {other:?}"),
         }
     }
 
-    // Property (#1785): `backup run` gets `disk_free_min` of the file of `-c` (or `BIGBROTR_CONFIG`, the same argument)
-    // as `backup verify` does: "200GB" gives 200 × 10^9 bytes; no file and a file with a malformed value give none, and
+    // Property: `backup verify` gets `disk_free_min` of the file of `-c` (or `BIGBROTR_CONFIG`, the same argument):
+    // "200GB" gives 200 × 10^9 bytes; no file and a file with a malformed value give none, and
     // `Facts::disk_free_min` then refuses with exit 2 and names the key. The `-c` of each parse wins over a
     // `BIGBROTR_CONFIG` of the test process. Source of truth: the files written here, docs/spec/config.md#resources
     // ("`GB` = 10^9 bytes", "A bare number is an error"), its row `"6GB"` of the shares (ClickHouse 2.39 GB), and the
     // exit 2 of a refusal in docs/spec/cli.md#exit-codes.
     #[test]
-    fn backup_run_takes_disk_free_min_of_the_file() {
+    fn backup_verify_takes_disk_free_min_of_the_file() {
         use bigbrotr_store::disk::DiskFreeMin;
         let example = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -967,21 +963,19 @@ mod tests {
             (sized.clone(), Some(DiskFreeMin::Bytes(200_000_000_000))),
             (bare.clone(), None),
         ] {
-            for command in ["run", "verify"] {
-                let facts = backup_facts(&file, command);
-                assert_eq!(
-                    facts.config.as_ref().map(|c| c.disk_free_min),
-                    want,
-                    "backup {command} -c {file:?}"
-                );
-                if let Some(checked) = &facts.config {
-                    assert_eq!((checked.clickhouse_share + 5_000_000) / 10_000_000, 239);
-                }
-                if want.is_none() {
-                    let refused = facts.config(&format!("backup {command}")).unwrap_err();
-                    assert_eq!(refused.exit_code(), 2, "{refused}");
-                    assert!(refused.to_string().contains("disk_free_min"), "{refused}");
-                }
+            let facts = verify_facts(&file);
+            assert_eq!(
+                facts.config.as_ref().map(|c| c.disk_free_min),
+                want,
+                "{file:?}"
+            );
+            if let Some(checked) = &facts.config {
+                assert_eq!((checked.clickhouse_share + 5_000_000) / 10_000_000, 239);
+            }
+            if want.is_none() {
+                let refused = facts.config("backup verify").unwrap_err();
+                assert_eq!(refused.exit_code(), 2, "{refused}");
+                assert!(refused.to_string().contains("disk_free_min"), "{refused}");
             }
         }
         std::fs::remove_file(sized).unwrap();

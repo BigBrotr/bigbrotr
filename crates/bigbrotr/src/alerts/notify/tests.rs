@@ -536,6 +536,7 @@ async fn notify_text_for_chat() {
                 age_ms: Some(hours * 3_600_000),
                 none_done: false,
                 chain_bad: None,
+                late_proof: None,
             }),
             ..asked(&relays)
         };
@@ -623,6 +624,7 @@ async fn notify_has_no_relay_bytes() {
             age_ms: Some(27 * 3_600_000),
             none_done: false,
             chain_bad: None,
+            late_proof: None,
         }),
         ..asked(&relays)
     };
