@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
+use bigbrotr_store::discover::Events;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
@@ -710,6 +711,45 @@ async fn job_query_in_workload() {
     assert_eq!(profile.len(), 4, "{profile:?}");
     assert_eq!(profile[3], ("workload".to_owned(), "jobs".to_owned()));
     assert_eq!(logged, [profile]);
+}
+
+// Property (docs/spec/flow.md#jobs-limits): the reads of a discovery pass run under the limits of a job as `census`, and
+// as `reader`, the login of `relay discover`, which may take no other limits, under the fixed ones of its own; each
+// with a bulk id. Source of truth: the answers, and the settings of the statements in `system.query_log` against those
+// of the profiles in `system.settings_profile_elements`, both as the admin user.
+#[tokio::test]
+async fn discovery_limits_of_its_login() {
+    let db = TempDb::new().await;
+    let mut want = Vec::new();
+    for (user, profile, workload) in [
+        ("census".to_owned(), "bb_jobs", "jobs"),
+        (db.reader().await, "bb_reader", "reads_operator"),
+    ] {
+        let store = db.store_as(&user).await;
+        assert_eq!(store.first_day(&[Events::Links]).await.unwrap(), None);
+        let mut found = store.mentions(Events::Links, 20_000, 20_001).await.unwrap();
+        assert_eq!((found.events, found.next(1).await.unwrap().len()), (0, 0));
+        let memory: String = db
+            .clickhouse()
+            .query(
+                "SELECT assumeNotNull(value) FROM system.settings_profile_elements \
+                 WHERE profile_name = ? AND setting_name = 'max_memory_usage'",
+            )
+            .bind(profile)
+            .fetch_one()
+            .await
+            .unwrap();
+        want.extend(vec![(workload.to_owned(), memory); 2]);
+    }
+    let logged: Vec<(String, String)> = db
+        .query_log(
+            "SELECT Settings['workload'], Settings['max_memory_usage'] FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? \
+               AND startsWith(query_id, concat('bulk:', current_database, ':discover.')) ORDER BY ALL",
+            4,
+        )
+        .await;
+    assert_eq!(logged, want);
 }
 
 // Property (hostile): a statement that needs more memory than one of a job may take fails alone through the door, with
