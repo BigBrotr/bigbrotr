@@ -8,9 +8,13 @@ WITH
   toInt64({d1:UInt16}) * 86400 AS s0, toInt64({d2:UInt16}) * 86400 + 86400 AS s1,
   toDateTime64(s0, 3, 'UTC') AS t0, toDateTime64(s1, 3, 'UTC') AS t1,
   (SELECT max(round) FROM rounds WHERE started < t1) AS R,
-  (SELECT groupArray((intDiv(toUnixTimestamp64Milli(started) + 999, 1000),
-                      intDiv(toUnixTimestamp64Milli(finished) + 999, 1000)))
-   FROM rounds WHERE round <= R AND status = 'ok' AND finished > t0 AND started < t1) AS slices,
+  -- each round from the end of those before it: after the clock was set back two rounds hold the same seconds
+  (SELECT groupArray((greatest(a, reach), z))
+   FROM (SELECT intDiv(toUnixTimestamp64Milli(started) + 999, 1000) AS a,
+                intDiv(toUnixTimestamp64Milli(finished) + 999, 1000) AS z,
+                max(z) OVER (ORDER BY a, z ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach
+         FROM rounds WHERE round <= R AND status = 'ok' AND finished > t0 AND started < t1)
+   WHERE z > reach) AS slices,
   held AS (   -- the last row of each second, and the last one before the day
     SELECT relay, greatest(intDiv(toUnixTimestamp64Milli(at) + 999, 1000), s0) AS a,
            argMax((health, round_outcome), at) AS h

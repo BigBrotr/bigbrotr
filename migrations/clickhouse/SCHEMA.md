@@ -118,9 +118,9 @@ SELECT count(DISTINCT pubkey_prefix) AS authors FROM bb.author_day WHERE day >= 
 
 Statistics view.
 
-How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays. The authors in all are the sum of one of the first four. A removed month leaves it at the next run.
+How the authors of the record are spread over their events, kinds, lifetime, first insert month and relays, and the keys of the current lists over their follows, mutes and reports. The authors in all are the sum of one of the first four, the keys of the follow graph that of followers, and the follows that of mutual. A metric with no row: the record has nothing to count, as when the kind (3 follows, 10000 mutes, 1984 reports) is not stored, or for all but list_age stored at meta. A removed month leaves it at the next run.
 
-Answers: How many authors are there in all, and how many events, kinds and relays does each have?
+Answers: How many authors are there in all, and how many events, kinds, relays, followers and follows does each have?
 
 Cost: ms: some hundred rows.
 
@@ -130,11 +130,11 @@ SELECT value_min, value_max, authors FROM bb.author_dist WHERE metric = 'events'
 
 | Column | Type | Comment |
 |---|---|---|
-| metric | String | What is measured of an author: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in no other row. |
+| metric | String | What is measured. Of the authors: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on; list_age, whole years since the current follow list. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in none of these rows. Of the keys in bb.follows: followers; follows, 0 also for a key with no list in the record. mutual: the follows with (1) and without (0) the follow back. muted_by: of the keys in bb.mutes, the lists that name the key. reports_recd: of the keys in bb.author_counts, the reports of others that name the key. |
 | value_min | Nullable(UInt64) | The row counts the authors whose metric has this value or more; NULL for first_ins and one_time_keys. |
 | value_max | Nullable(UInt64) | And this value or less; NULL: no upper bound, and for first_ins and one_time_keys. |
 | insert_month | Nullable(Date) | Metric first_ins: the month of the insert day, as its first day; else NULL. |
-| authors | UInt64 | Authors; keys in the row one_time_keys. |
+| authors | UInt64 | Authors; keys in the rows of one_time_keys, followers, follows, muted_by and reports_recd; follows in those of mutual. |
 | as_of | Nullable(Date) | The insert day of the run that counted the table, UTC. |
 
 ## bb.author_kind
