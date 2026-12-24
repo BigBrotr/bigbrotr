@@ -285,7 +285,8 @@ async fn day_after_its_round() {
     assert_eq!(state().await, at(D - 1));
     let note = Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D);
     rig.write(&[note]).await;
-    assert_eq!(rig.run(D).await.days.len(), 1);
+    // The pass of D, then the tables that are made whole.
+    assert_eq!(rig.run(D).await.days.len(), 2);
     assert_eq!(rig.checkpoints().await.len(), TABLES.len() + 1);
     assert_eq!(rig.read(ROWS).await, [""; 0]);
     assert_eq!(state().await, at(D - 1));

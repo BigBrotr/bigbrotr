@@ -264,12 +264,13 @@ async fn rewriting_alter_is_declared_heavy() {
 }
 
 /// `table.column` of every column of a record table without an explicit codec. A record table is one on the storage
-/// policy `record` (docs/spec/data.md#engines); a derived table may leave the default (docs/spec/data.md#codec-rule).
+/// policy `record` (docs/spec/data.md#engines); a derived table may leave the default, and an alias is not stored
+/// (docs/spec/data.md#codec-rule).
 async fn columns_without_codec(db: &TempDb) -> Vec<String> {
     db.clickhouse()
         .query(
             "SELECT concat(table, '.', name) FROM system.columns \
-             WHERE database = currentDatabase() AND compression_codec = '' AND table IN \
+             WHERE database = currentDatabase() AND compression_codec = '' AND default_kind != 'ALIAS' AND table IN \
                (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record') \
              ORDER BY table, position",
         )

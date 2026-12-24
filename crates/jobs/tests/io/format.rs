@@ -224,6 +224,8 @@ const ELSEWHERE: [(&str, &str, &str); 19] = [
     ("sessions", "relay", "relay_id"),
     ("transitions", "at", "observed_at"),
     ("transitions", "state", "change"),
+    // an alias: the day of `at`
+    ("transitions", "ins", ""),
     ("retention", "at", "observed_at"),
     ("retention", "n", "gone_events"),
     ("samples", "ins", "insert_day"),

@@ -64,6 +64,21 @@ pub(crate) async fn last_of_days(c: &impl GenericClient) -> Result<Vec<(i32, i64
     .collect()
 }
 
+/// The insert day of the first acknowledged epoch with rows, of any writer; `None`: there is none. It is the first
+/// insert day of the record, with no read of the record: an epoch has the number of its seal, so the order of the
+/// primary key is that of the days.
+pub(crate) async fn first_day(c: &impl GenericClient) -> Result<Option<i32>, Error> {
+    let at = "read the first insert day";
+    c.query_opt(
+        "SELECT ins FROM batch WHERE rows > 0 ORDER BY epoch LIMIT 1",
+        &[],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .map(|r| get(&r, 0, at))
+    .transpose()
+}
+
 /// The `n` rows of `writer` with the highest epochs, the highest first. The first epoch after a restart can have a
 /// lower `w` than the one before it (`pg::w_ms`), so the order is by epoch, never by `w`.
 pub async fn newest(c: &impl GenericClient, writer: &str, n: u32) -> Result<Vec<Batch>, Error> {

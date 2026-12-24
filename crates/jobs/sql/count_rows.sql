@@ -1,4 +1,4 @@
--- The rows of the record table {tbl} with the insert days {d1} to {d2}, per cell of {width} seconds of `created_at`,
+-- The rows of the table {tbl} with the insert days {d1} to {d2}, per cell of {width} seconds of `created_at`,
 -- each cell named by its first second (docs/spec/statistics.md#slices). Rows, not distinct keys: a slice bounds what a
 -- statement reads, and a copy not merged yet is read too.
 SELECT intDiv(created_at, {width:UInt64}) * {width:UInt64} AS cell, count() AS n

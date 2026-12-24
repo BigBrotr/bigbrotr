@@ -765,8 +765,8 @@ async fn v010_graph_views() {
     run(
         &db,
         &format!(
-            "INSERT INTO follow_span VALUES ({a}, {b}, 100, 200, {l1}, {D1}, 1), ({a}, {zero}, 100, 200, {l1}, {D1}, 1), \
-             ({a}, {zero}, 200, {NONE}, {l2}, {D2}, 0)",
+            "INSERT INTO list_span VALUES (3, {b}, {a}, 100, {l1}, 200, {D1}, 1, {D2}, 0), \
+             (3, {zero}, {a}, 100, {l1}, 200, {D1}, 1, {D2}, 0), (3, {zero}, {a}, 200, {l2}, {NONE}, {D2}, 0, {D2}, 0)",
             a = key(0xa1),
             b = key(0xb0),
             l1 = key(0x11),
@@ -787,23 +787,26 @@ async fn v010_graph_views() {
         spans("\\N"),
         "no checkpoint"
     );
-    done(&db, "follow_span", D2).await;
+    done(&db, "list_span", D2).await;
     assert_eq!(read(&db, "follow_span").await, spans("2026-11-04"));
     run(
         &db,
         &format!(
-            "INSERT INTO mutes VALUES ({}, {}), ({}, {})",
-            key(9),
-            key(1),
-            key(9),
-            key(2)
+            "INSERT INTO list_span VALUES (10000, {m}, {one}, 100, {one}, {NONE}, {D1}, 1, {D2}, 0), \
+             (10000, {m}, {two}, 100, {two}, {NONE}, {D1}, 1, {D2}, 0), \
+             (10000, {m}, {three}, 100, {three}, 200, {D1}, 1, {D2}, 0), \
+             (10000, {m}, {four}, 100, {four}, {NONE}, {D1}, 1, {D2}, 1)",
+            m = key(9),
+            one = key(1),
+            two = key(2),
+            three = key(3),
+            four = key(4)
         ),
     )
     .await;
-    done(&db, "mutes", D1).await;
     assert_eq!(
         read(&db, "mutes").await,
-        [1, 2].map(|muter| format!("{} {} 2026-11-03", hex(9), hex(muter)))
+        [1, 2].map(|muter| format!("{} {} 2026-11-04", hex(9), hex(muter)))
     );
 
     let write_run = async |run_id: u32, end: u8, converged: u8, service: u8| {
