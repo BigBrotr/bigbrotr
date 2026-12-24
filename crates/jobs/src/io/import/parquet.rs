@@ -55,6 +55,10 @@ pub fn check(file: &mut (impl BufRead + Seek), most: u64) -> Result<(), String> 
     let body = bytes.get(MAGIC.len()..bytes.len() - 8).unwrap_or_default();
     let chunks =
         Footer::read(body).map_err(|_| "its footer is not as a writer of Parquet writes it")?;
+    // The engine takes memory by the rows that a group names, before it reads a page and past the limit of its statement.
+    if chunks.rows != chunks.of_groups {
+        return Err("the rows of its row groups are not together those of the file".to_owned());
+    }
     let mut walk = Walk {
         file,
         length,
@@ -101,12 +105,21 @@ struct Footer {
     chunks: Vec<Chunk>,
     /// `created_by`: the name of the program that wrote the file.
     writer: Vec<u8>,
+    /// The rows of the file.
+    rows: u64,
+    /// The rows of its row groups together.
+    of_groups: u64,
 }
 
 impl Footer {
     fn read(bytes: &[u8]) -> io::Result<Footer> {
         let (mut chunks, mut writer) = (Vec::new(), Vec::new());
+        let (mut of_file, mut of_groups) = (None, 0_u64);
         Thrift::new(bytes, u64::MAX).fields(|file, id, kind| match id {
+            3 => {
+                of_file = Some(file.number(kind, I64)?);
+                Ok(())
+            }
             4 => file.list(kind, |group| {
                 let (before, mut rows) = (chunks.len(), None);
                 group.fields(|group, id, kind| match id {
@@ -121,8 +134,10 @@ impl Footer {
                     4 => group.skip_list(kind, STRUCT),
                     _ => group.skip(kind),
                 })?;
+                let rows = rows.ok_or_else(malformed)?;
+                of_groups = of_groups.checked_add(rows).ok_or_else(malformed)?;
                 // The engine passes over a group with no row, whose places can be those of no page.
-                if rows.ok_or_else(malformed)? == 0 {
+                if rows == 0 {
                     chunks.truncate(before);
                 }
                 Ok(())
@@ -134,7 +149,12 @@ impl Footer {
             2 | 5 | 7 => file.skip_list(kind, STRUCT),
             _ => file.skip(kind),
         })?;
-        Ok(Footer { chunks, writer })
+        Ok(Footer {
+            chunks,
+            writer,
+            rows: of_file.ok_or_else(malformed)?,
+            of_groups,
+        })
     }
 
     /// `None`: a chunk of another codec.
@@ -148,8 +168,16 @@ impl Footer {
                     7 => &mut bytes,
                     9 => &mut data,
                     11 => &mut dictionary,
+                    2 => return of.skip_list(kind, I32),
                     3 => return of.skip_list(kind, BINARY),
                     8 | 13 => return of.skip_list(kind, STRUCT),
+                    // The counts of its sizes and the kinds of its shapes.
+                    16 | 17 => {
+                        return of.nested(kind, |of, _, kind| match kind {
+                            LIST => of.skip_list(kind, I64),
+                            _ => of.skip(kind),
+                        });
+                    }
                     _ => return of.skip(kind),
                 };
                 *into = Some(of.number(kind, if id == 4 { I32 } else { I64 })?);
@@ -547,14 +575,17 @@ impl<R: BufRead> Thrift<R> {
             return Err(malformed());
         }
         let (of, n) = self.elements()?;
-        if of != want && n > 0 {
+        // The numbers of each size have one form.
+        let numbers = [of, want].iter().all(|of| [I16, I32, I64].contains(of));
+        if of != want && !numbers && n > 0 {
             return Err(malformed());
         }
         (0..n).try_for_each(|_| self.skip_value(want, DEPTH))
     }
 
-    /// Passes over the value of a field that nobody reads here. A list in it is one of numbers, as each list of the
-    /// format is that `skip_list` does not get: the numbers of each size have one form.
+    /// Passes over the value of a field that nobody reads here, by the types that the file names. The engine does the same
+    /// with a field that the format does not have, or has with another type: some writers keep words of their own there.
+    /// Each list that the format has goes to `skip_list`.
     fn skip(&mut self, kind: u8) -> io::Result<()> {
         // The value of a bool is its type.
         if [TRUE, FALSE].contains(&kind) {
@@ -577,10 +608,7 @@ impl<R: BufRead> Thrift<R> {
             }
             LIST | SET => {
                 let (of, n) = self.elements()?;
-                if ![I16, I32, I64].contains(&of) && n > 0 {
-                    return Err(malformed());
-                }
-                (0..n).try_for_each(|_| self.varint().map(drop))
+                (0..n).try_for_each(|_| self.skip_value(of, depth))
             }
             STRUCT => self.fields(|of, _, kind| match kind {
                 TRUE | FALSE => Ok(()),

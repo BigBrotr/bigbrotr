@@ -182,19 +182,28 @@ fn chunk(codec: i64, bytes: usize, data: i64, dictionary: Option<i64>, indexed: 
     fields(&column)
 }
 
-fn group(chunks: Vec<Vec<u8>>, rows: i64) -> Vec<u8> {
-    fields(&[
+/// A row group, with its rows.
+fn group(chunks: Vec<Vec<u8>>, rows: i64) -> (i64, Vec<u8>) {
+    let group = fields(&[
         (1, Of::Structs(chunks)),
         (2, Of::I64(1)),
         (3, Of::I64(rows)),
-    ])
+    ]);
+    (rows, group)
 }
 
-/// A file with the bytes `body` after its mark.
-fn file(body: &[u8], groups: Vec<Vec<u8>>, writer: &'static str) -> Vec<u8> {
+/// A file with the bytes `body` after its mark, and the rows of its groups.
+fn file(body: &[u8], groups: Vec<(i64, Vec<u8>)>, writer: &'static str) -> Vec<u8> {
+    let rows = groups.iter().map(|(rows, _)| rows).sum();
+    file_of(rows, body, groups, writer)
+}
+
+/// A file that names `rows` rows.
+fn file_of(rows: i64, body: &[u8], groups: Vec<(i64, Vec<u8>)>, writer: &'static str) -> Vec<u8> {
+    let groups = groups.into_iter().map(|(_, group)| group).collect();
     let footer = fields(&[
         (1, Of::I32(2)),
-        (3, Of::I64(1)),
+        (3, Of::I64(rows)),
         (4, Of::Structs(groups)),
         (6, Of::Text(writer)),
     ]);
@@ -233,6 +242,12 @@ fn pages_as_the_engine_goes() {
     };
     let one = |body: &[u8]| of(body, "a writer");
     let places = "the places and sizes of its columns are not those of one file";
+    let rows = "the rows of its row groups are not together those of the file";
+    let of_rows = |file: i64, groups: &[i64]| {
+        let column = chunk(1, two.len(), 4, None, false);
+        let groups = groups.iter().map(|rows| group(vec![column.clone()], *rows));
+        file_of(file, &two, groups.collect(), "")
+    };
     let unpacks = "its page at byte 4 does not unpack to the 12 bytes that its header names";
     let form = "its footer is not as a writer of Parquet writes it";
     let header = "its page at byte 4 has no header of a page";
@@ -429,6 +444,21 @@ fn pages_as_the_engine_goes() {
              no compression",
             ),
         ),
+        ("the rows of two groups", of_rows(5, &[2, 0, 3]), Ok(())),
+        ("no group", of_rows(0, &[]), Ok(())),
+        ("a row more", of_rows(5, &[2, 4]), Err(rows)),
+        ("a row less", of_rows(5, &[2, 2]), Err(rows)),
+        ("a group with every row", of_rows(5, &[i64::MAX]), Err(rows)),
+        (
+            "more rows than a number holds",
+            of_rows(0, &[i64::MAX, i64::MAX, 2]),
+            Err(form),
+        ),
+        (
+            "a group with less than no row",
+            of_rows(5, &[6, -1]),
+            Err(form),
+        ),
         ("deep", ended(b"", &deep), Err(form)),
         ("a field twice", ended(b"", &unsorted), Err(form)),
         ("half a footer", ended(b"", &[0x19]), Err(form)),
@@ -526,4 +556,50 @@ fn lists_as_the_engine_reads_them() {
         }
     }
     assert_eq!(says(&of(as_written(), true)), form, "an encrypted column");
+}
+
+// Property: a list in a field that the format does not have, or has with another type, is passed over by the types that
+// the file names, and what comes after it is walked. Source of truth: `dict-page-offset-zero.parquet` of the project
+// apache/parquet-testing, of which ClickHouse reads the 39 rows: its writer (Dremio) keeps the headers of the pages in
+// the field 15 of a column, as a list of structs, where the format has a number.
+#[test]
+fn lists_of_a_writer_of_its_own() {
+    let good = page(0, 12, &zstd(b"twelve bytes"));
+    let endless = page(0, 13, &zstd(b"twelve bytes"));
+    let bytes = |page: &[u8]| i64::try_from(page.len()).unwrap();
+    let column = |page: &[u8], at: i64, own: Option<(u8, Of)>| {
+        let mut meta = vec![
+            (4, Of::I32(ZSTD)),
+            (7, Of::I64(bytes(page))),
+            (9, Of::I64(at)),
+        ];
+        meta.extend(own);
+        fields(&[(2, Of::I64(0)), (3, Of::Struct(fields(&meta)))])
+    };
+    let text = |t: &str| [size(t.len()), t.as_bytes().to_vec()].concat();
+    let header = || fields(&[(1, Of::Struct(fields(&[(1, Of::I32(0))]))), (2, Of::I64(4))]);
+    let own = || {
+        [
+            (15, Of::List(12, vec![header(), header()])),
+            (14, Of::List(8, vec![text("a"), text("")])),
+            (18, Of::List(1, vec![vec![1], vec![2]])),
+            (30, Of::Struct(fields(&[(1, Of::List(12, vec![header()]))]))),
+        ]
+    };
+    for n in 0..own().len() {
+        let of = |second: &[u8]| {
+            let [first, more] = [&good[..], second].map(<[u8]>::to_vec);
+            let columns = vec![
+                column(&first, 4, own().into_iter().nth(n)),
+                column(&more, 4 + bytes(&first), None),
+            ];
+            file(&[first, more].concat(), vec![group(columns, 1)], "")
+        };
+        assert_eq!(says(&of(&good)), Ok(()), "field {n}");
+        let why = says(&of(&endless)).unwrap_err();
+        assert!(
+            why.ends_with("does not unpack to the 13 bytes that its header names"),
+            "field {n}: {why}"
+        );
+    }
 }
