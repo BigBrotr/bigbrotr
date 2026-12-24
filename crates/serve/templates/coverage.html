@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block main %}
+{{ title }}
+{%- if let Some((from, to)) = range %}
+<p class="say">Only the history{% if let Some(from) = from %} from <span class="d nowrap">{{ from }}</span>{% endif %}{% if let Some(to) = to %} to <span class="d nowrap">{{ to }}</span>{% endif %}, by <code>created_at</code>. <a href="{{ all_times }}">All of the history</a></p>
+{%- endif %}
+{%- if !is_ready %}
+<div class="notice"><div><p><b>No complete day yet</b></p><p>Coverage is counted when a day is complete, soon after 00:00 UTC. The sessions of today are on the page of each relay.</p></div></div>
+{%- endif %}
+{%- if let Some(months) = months %}
+<section class="block" id="months" aria-labelledby="h-months">
+  <div class="head"><h2 id="h-months">By month</h2>{% if let (Some(last), Some(first)) = (months.first(), months.last()) %}<span class="aside"><span class="d">{{ first.month }}</span> to <span class="d">{{ last.month }}</span></span>{% endif %}</div>
+  {%- if months.is_empty() %}
+  <p class="say">No month{% if range.is_some() %} in this range{% endif %}: {{ self.unknown("not asked") }}. No session has asked for history{% if range.is_some() %} there{% endif %} yet.</p>
+  {%- else %}
+  <div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr><th>Month</th><th><span class="sr">The five parts</span></th><th class="num">Collected</th><th class="num">Covered</th><th class="num">Partly</th><th class="num">Refused</th><th class="num">Paused</th><th class="num">Not asked</th><th class="num">Weighted</th><th class="num">Events seen</th></tr></thead><tbody>
+  {%- for m in months -%}
+  <tr><td><a href="{{ m.href }}"><span class="d">{{ m.month }}</span></a>{% if m.is_low %} <span class="words muted">low coverage</span>{% endif %}</td><td class="meterc">{{ m.meter }}</td><td class="num">{{ fmt::number(m.collected) }}</td>{% for part in m.parts %}<td class="num">{{ fmt::number(part.count) }}</td>{% endfor %}<td class="num">{% if let Some(weighted) = m.weighted %}{{ weighted }}{% else %}<span class="muted" title="no events in the three months before">–</span>{% endif %}</td><td class="num">{{ m.events }}</td></tr>
+  {%- endfor -%}
+  </tbody></table></div>
+  <p class="cap">Months by <code>created_at</code>, the newest first. The meter: covered solid, partly half, then refused, paused and not asked hatched. The five parts add up to collected.</p>
+  {%- endif %}
+  {%- if let Some(earlier) = earlier %}
+  <p class="more"><a href="{{ earlier }}">The earlier months</a></p>
+  {%- endif %}
+  <details class="fold how"><summary>How it is counted</summary><div class="fold-b"><dl><dt>Collected</dt><dd>The relays read at any time from the start of the month to the last complete day, so an older month has more.</dd><dt>Covered, partly, refused, paused, not asked</dt><dd>Each collected relay is counted once, in the first column that holds for it: an <code>ok</code> session covers the month; a session covers a part of it; the relay refused; its host is paused; no session asked yet.</dd><dt>Weighted</dt><dd>The covered share with each relay weighted by its events of the three months before.</dd><dt>Low coverage</dt><dd>A month whose covered share or weighted share is under <span class="d">0.8</span>. A number that rests on it says so.</dd></dl><p class="more">These months are the denominators that the statistics pages print.</p></div></details>
+  {{ months_source }}
+</section>
+{%- endif %}
+{%- if let Some(relays) = relays %}
+<section class="block" id="relays" aria-labelledby="h-relays">
+  <div class="head"><h2 id="h-relays">By relay and method</h2><span class="aside">by relay, then method</span></div>
+  <dl class="filters" aria-label="Filters">{% for choice in choices %}<dt>{{ choice.name }}</dt><dd>{% for value in choice.values %}<a href="{{ value.href }}"{% if value.is_on %} aria-current="true"{% endif %}>{% if value.is_word %}<span class="fv">{{ value.text }}</span>{% else %}{{ value.text }}{% endif %}</a>{% endfor %}</dd>{% endfor %}</dl>
+  {%- if relays.is_empty() %}
+  <p class="say">No relay with this filter has a session over its history yet: {{ self.unknown("not asked") }}, not empty.</p>
+  {%- else %}
+  {{ key }}
+  <table class="tbl rows wide dense relays"><thead><tr><th>Relay</th><th>Method</th><th>History on <code>created_at</code><span class="yticks" aria-hidden="true">{{ years }}</span></th><th class="num">Covered</th><th>Stopped windows</th></tr></thead><tbody>
+  {%- for r in relays -%}
+  <tr><td class="lead">{{ r.relay }}</td><td class="r"><span class="d">{{ r.method }}</span></td><td class="bandc br">{{ r.band }}<span class="yticks inrow" aria-hidden="true">{{ years }}</span></td><td class="num" data-k="covered">{% if let Some(covered) = r.covered %}{{ covered }}{% else %}<span class="muted" title="nothing is asked for in this range">–</span>{% endif %}</td><td class="w" data-k="stopped windows"><span class="say">{% if r.stopped.is_empty() %}<span class="muted">none</span>{% endif %}{% for w in r.stopped %}{% if !loop.first %}, {% endif %}<span class="nowrap">{{ w.status }} <span class="d">{{ w.months }}</span></span>{% endfor %}{% if r.more > 0 %} and {{ fmt::number(r.more) }} more{% endif %}{% if r.refused > 0 %}&nbsp;· {{ fmt::number(r.refused) }} refused {% if r.refused == 1 %}session{% else %}sessions{% endif %}{% endif %}</span></td></tr>
+  {%- endfor -%}
+  </tbody></table>
+  <p class="cap">Each band runs on <code>created_at</code> from <span class="d nowrap">{{ from }}</span>; a thin line marks each new year. Covered: the share of the asked time with an <code>ok</code> session. A gap was never asked: unknown, not zero.</p>
+  {%- endif %}
+  <div class="pager"><span>{{ fmt::number(relays.len()) }} on this page{% if next.is_none() %}&nbsp;· the end of the list{% endif %}</span><span class="pager-r">{% if !is_first %}<a class="btn" href="{{ first }}">First page</a>{% endif %}{% if let Some(next) = next %}<a class="btn" href="{{ next }}">Next page</a>{% endif %}</span></div>
+  {{ relays_source }}
+</section>
+{%- endif %}
+{% endblock %}

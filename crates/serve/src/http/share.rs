@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use bigbrotr_core::doc::Quota;
-use bigbrotr_query::RowCount;
+use bigbrotr_query::{Budget, RowCount};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
@@ -45,6 +45,10 @@ pub struct Limits {
     pub anonymous_slots: usize,
     /// The requests of one class that wait.
     pub waiting: usize,
+    /// The most that one request with a token reads (docs/spec/api.md#budget).
+    pub operator_budget: Budget,
+    /// The most that an anonymous one reads.
+    pub anonymous_budget: Budget,
 }
 
 impl Limits {
@@ -57,6 +61,8 @@ impl Limits {
         operator_slots: 16,
         anonymous_slots: 8,
         waiting: 64,
+        operator_budget: Budget::OPERATOR,
+        anonymous_budget: Budget::ANONYMOUS,
     };
 }
 
@@ -223,6 +229,24 @@ impl Shares {
         }
     }
 
+    pub(super) fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// The rows of a minute of one anonymous address, and its requests at once.
+    pub(super) fn of_address(&self) -> (u64, usize) {
+        (self.limits.address_rows, self.limits.address_open)
+    }
+
+    /// The most that one request reads.
+    pub(super) fn budget(&self, has_token: bool) -> Budget {
+        if has_token {
+            self.limits.operator_budget
+        } else {
+            self.limits.anonymous_budget
+        }
+    }
+
     fn windows(&self) -> MutexGuard<'_, Windows> {
         self.windows.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -235,19 +259,8 @@ impl Shares {
         address: IpAddr,
         rows: RowCount,
     ) -> Result<Pass, Problem> {
-        let payers = self.pay(holder, address, Instant::now())?;
         // From here the pass counts, also while it waits: a client that goes away gives its place back.
-        let open = holder.is_none().then(|| Open {
-            shares: Arc::clone(self),
-            payers: payers.clone(),
-        });
-        let mut pass = Pass {
-            shares: Arc::clone(self),
-            payers,
-            rows,
-            slot: None,
-            open,
-        };
+        let mut pass = self.open(holder, address, rows)?;
         let queue = match holder {
             Some(_) => &self.operator,
             None => &self.anonymous,
@@ -257,6 +270,28 @@ impl Shares {
             Some(_) => Ok(pass),
             None => Err(Problem::busy()),
         }
+    }
+
+    /// The same for a request that reads no table: it is one of the requests at once of its address, and it waits for no
+    /// slot.
+    pub(super) fn open(
+        self: &Arc<Self>,
+        holder: Option<&Holder>,
+        address: IpAddr,
+        rows: RowCount,
+    ) -> Result<Pass, Problem> {
+        let payers = self.pay(holder, address, Instant::now())?;
+        let open = holder.is_none().then(|| Open {
+            shares: Arc::clone(self),
+            payers: payers.clone(),
+        });
+        Ok(Pass {
+            shares: Arc::clone(self),
+            payers,
+            rows,
+            slot: None,
+            open,
+        })
     }
 
     /// The payers of a request at `now`, each with a quota that is not used.

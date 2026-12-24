@@ -1,0 +1,155 @@
+//! The list of the events of a filter (docs/spec/web.md#events), over a socket.
+
+use std::net::SocketAddr;
+
+use bigbrotr_query::Budget;
+use bigbrotr_serve::http::{Limits, Trust};
+use bigbrotr_serve::{http, web};
+
+use crate::common::{HOUR, OPS, app, asked, get, limited, start};
+use crate::markup::{Tag, said, tags, within};
+use crate::recorded::AUTHOR;
+use crate::story::{ASKED, NOTE, id, story};
+
+async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
+    let page = asked(addr, target, OPS).await;
+    assert_eq!(page.status, 200, "{target}: {}", page.text());
+    tags(page.text())
+}
+
+/// The ids of the rows, in their order.
+fn rows(page: &[Tag]) -> Vec<String> {
+    let links = within(page, "list").iter().filter_map(|t| t.get("href"));
+    links
+        .filter_map(|href| href.strip_prefix("/events/"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn ids(doc: &serde_json::Value) -> Vec<String> {
+    let items = doc["items"].as_array().unwrap().iter();
+    items
+        .map(|item| item["event"]["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn link<'a>(page: &'a [Tag], text: &str) -> Option<&'a str> {
+    page.iter().find(|t| t.text == text)?.get("href")
+}
+
+// Property (`web::events_filter_url`): the query string of the page is the one of `/v1/events`: the same ids in the same
+// order, the same query in the link to the document and in the one to the count, whose number the page says; the pages of
+// a walk are those of the document. Source of truth: the answers of `/v1/events` and `/v1/events/count`.
+#[tokio::test]
+async fn events_filter_url() {
+    let db = story("mara", "a text").await;
+    let pages = web::with_api(web::pages());
+    let addr = start(app(&db).await, http::api(), pages).await;
+    let (note, gone) = (id(NOTE), "ab".repeat(32));
+    for query in [
+        "kinds=1&limit=50".to_owned(),
+        format!("authors={AUTHOR}&kinds=1,7&limit=10"),
+        "%23t=nostr".to_owned(),
+        "since=2026-11-28&until=2026-11-28&limit=500".to_owned(),
+        format!("ids={note},{gone}"),
+        "relay=wss:%2F%2Fr1.example".to_owned(),
+        "kinds=30023&until=5".to_owned(),
+    ] {
+        let doc = asked(addr, &format!("/v1/events?{query}"), OPS).await.ok();
+        let page = page(addr, &format!("/events?{query}")).await;
+        assert_eq!(rows(&page), ids(&doc), "{query}");
+        let json = format!("/v1/events?{query}");
+        assert_eq!(link(&page, "JSON"), Some(json.as_str()), "{query}");
+        let mut links = page.iter().filter_map(|t| t.get("href"));
+        let count = links.find(|href| href.starts_with("/v1/events/count"));
+        let count = asked(addr, count.unwrap(), OPS).await.ok();
+        let number = count["count"].as_u64().unwrap();
+        let words = said(within(&page, "list"));
+        let says = match number {
+            1 => "1 event matches".to_owned(),
+            n => format!("{n} events match"),
+        };
+        assert!(words.contains(&says), "{query}: {says}: {words}");
+        let has = |head: &str| page.iter().any(|t| t.name == "th" && t.text == head);
+        let is_empty = ids(&doc).is_empty();
+        assert_eq!(
+            has("Kind"),
+            !is_empty && !query.contains("kinds=1&"),
+            "{query}"
+        );
+        assert_eq!(
+            has("Author"),
+            !is_empty && !query.contains("authors="),
+            "{query}"
+        );
+        assert_eq!(
+            words.contains("Not stored here: abab"),
+            query.starts_with("ids=")
+        );
+    }
+
+    for order in ["created_at", "arrived_ms"] {
+        let query = format!("kinds=1&limit=20&sort={order}");
+        let (mut json, mut html) = (format!("/v1/events?{query}"), format!("/events?{query}"));
+        for step in 0..3 {
+            let doc = asked(addr, &json, OPS).await.ok();
+            let page = page(addr, &html).await;
+            assert_eq!(rows(&page), ids(&doc), "{order} {step}");
+            let first = link(&page, "First page").map(str::to_owned);
+            let wanted = (step > 0).then(|| format!("/events?{query}"));
+            assert_eq!(first, wanted, "{order} {step}");
+            let Some(next) = doc["next"].as_str() else {
+                assert_eq!(link(&page, "Next page"), None);
+                break;
+            };
+            json = format!("/v1/events?{query}&cursor={next}");
+            html = format!("/events?{query}&cursor={next}");
+            let to = link(&page, "Next page").or(link(&page, "Check for new events"));
+            assert_eq!(to, Some(html.as_str()), "{order} {step}");
+        }
+    }
+
+    // what the form of the page sends is the address of its filter
+    let sent = "/events?ids=&coordinates=&authors=&kinds=1%2C+7&%23t=&since=&until=&relay=&limit=&sort=created_at";
+    let moved = get(addr, sent).await;
+    assert_eq!(
+        (moved.status, moved.header("location")),
+        (303, Some("/events?kinds=1,7"))
+    );
+    assert_eq!(get(addr, "/events?kinds=x").await.status, 400);
+}
+
+// Property (`web::events_filter_url`): a filter over the budget of its reader gets the status of `/v1/events` on a page
+// with the filter, the words of the document, and the changes that it names as links. Source of truth: the `fix` of the
+// document.
+#[tokio::test]
+async fn a_filter_over_the_budget() {
+    let db = story("mara", "a text").await;
+    let small = Limits {
+        operator_budget: Budget {
+            max_rows_to_read: 1,
+            ..HOUR.operator_budget
+        },
+        ..HOUR
+    };
+    let app = limited(&db, small, Trust::default()).await;
+    let addr = start(app, http::api(), web::pages()).await;
+    // with no end the page would hold the empty time after the newest event, and be short
+    let query = format!("kinds=1&until={ASKED}");
+    let doc = asked(addr, &format!("/v1/events?{query}"), OPS).await;
+    assert_eq!(doc.status, 422, "{}", doc.text());
+    let page = asked(addr, &format!("/events?{query}"), OPS).await;
+    assert_eq!(page.status, 422, "{}", page.text());
+    let page = tags(page.text());
+    let words = said(&page);
+    let fixes = doc.json()["fix"].as_array().unwrap().clone();
+    assert!(!fixes.is_empty());
+    for fix in fixes {
+        assert!(words.contains(fix.as_str().unwrap()), "{fix}: {words}");
+    }
+    assert_eq!(link(&page, "add authors"), Some("#f-authors"));
+    assert!(
+        page.iter()
+            .any(|t| t.get("id") == Some("f-kinds") && t.get("value") == Some("1"))
+    );
+}

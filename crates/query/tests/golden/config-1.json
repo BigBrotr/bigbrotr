@@ -1,0 +1,91 @@
+{
+  "format": "bigbrotr.config/1",
+  "values": [
+    {
+      "key": "resources.memory",
+      "value": "16GB"
+    },
+    {
+      "key": "collect.relays",
+      "value": "discovered"
+    },
+    {
+      "key": "collect.networks",
+      "value": [
+        "clearnet"
+      ]
+    },
+    {
+      "key": "collect.since",
+      "value": "all"
+    }
+  ],
+  "memory": {
+    "memory_bytes": 16000000000,
+    "fixed_bytes": 2147483648,
+    "tor_bytes": 0,
+    "rank_bytes": 0,
+    "clickhouse_bytes": 8588560138,
+    "collect_bytes": 3878704578,
+    "serve_bytes": 969676145,
+    "postgres_bytes": 415575491
+  },
+  "collect": {
+    "discovered": true,
+    "relays": 1812,
+    "need_bytes": 15100000000,
+    "seeds_date": "2026-12-01",
+    "sockets": 2212,
+    "live": 1812,
+    "history_pool": 400,
+    "socket_room": 4120,
+    "history_floor": 40,
+    "socket_bytes": 589824,
+    "message_pool_bytes": 67108864,
+    "events_per_day": 1500000,
+    "dedupe_map_bytes": 380000000,
+    "working_memory_bytes": 500000000,
+    "pool_floor_bytes": 200000000,
+    "live_pool_bytes": 25600000,
+    "history_cap_bytes": 204800000,
+    "cold_total_bytes": 204800000,
+    "cold_per_relay_bytes": 25600000,
+    "max_event_size_bytes": 262144,
+    "message_limit_bytes": 263168
+  },
+  "disk": {
+    "refuse": {
+      "bytes": 31000000000
+    },
+    "collection_stop": {
+      "bytes": 41333333333
+    },
+    "history_stop": {
+      "bytes": 51666666667
+    },
+    "alert": {
+      "bytes": 62000000000
+    }
+  },
+  "traffic": {
+    "bandwidth_bytes_per_s": null,
+    "transfer_per_month_bytes": null,
+    "live_month_bytes": 92000000000
+  },
+  "filters": {
+    "live_kinds": null,
+    "live_known": false,
+    "history_kinds": null,
+    "live_only": [],
+    "live": "all kinds",
+    "history": "all kinds"
+  },
+  "history_from": "all",
+  "config_loaded": {
+    "collect": "5e1d07c2a1b94f60d3c8e7726b5a4f1902e3d4c5b6a798f0e1d2c3b4a5968778",
+    "census": "5e1d07c2a1b94f60d3c8e7726b5a4f1902e3d4c5b6a798f0e1d2c3b4a5968778",
+    "serve": "5e1d07c2a1b94f60d3c8e7726b5a4f1902e3d4c5b6a798f0e1d2c3b4a5968778",
+    "maintain": null
+  },
+  "as_of_ms": 1796812937104
+}

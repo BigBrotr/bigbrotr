@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, ProblemField, RelayDoc, RelaysDoc, SessionsDoc, Sought,
+    ChecksDoc, EventDoc, Nip11VersionDoc, Nip11VersionsDoc, ProblemField, RelayCountsDoc, RelayDoc,
+    RelaysBy, RelaysDoc, SessionsDoc, Sought,
 };
+use bigbrotr_core::time::{Axis, Time};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::lookup::{
@@ -77,6 +79,58 @@ impl Query {
             .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
     }
 
+    /// The collected relays whose URL is no secret, by URL.
+    pub async fn collected_relays(&self) -> Result<Vec<RelayUrl>, ReadError> {
+        let door = self.door(Rest::of(Budget::OPERATOR));
+        Ok(lookup::collected_relays(door, &self.collect).await?)
+    }
+
+    /// The number of relays of `filter` per value of `by`, with their distinct addresses (docs/spec/api.md#res-relays).
+    pub async fn relay_counts(
+        &self,
+        filter: &RelayFilter,
+        by: RelaysBy,
+        budget: Budget,
+    ) -> Result<RelayCountsDoc, ReadError> {
+        let door = self.door(Rest::of(budget));
+        lookup::relay_counts(door, &self.collect, filter, by, Wall.now_ms())
+            .await
+            .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
+    }
+
+    /// The page of the versions of the NIP-11 document of the relay of `url`, the one it gave last first (`-/nip11`,
+    /// docs/spec/api.md#res-relay).
+    pub async fn nip11(
+        &self,
+        url: &RelayUrl,
+        limit: u16,
+        after: Option<&str>,
+        budget: Budget,
+    ) -> Result<Nip11VersionsDoc, ReadError> {
+        let limit = rows(limit)?;
+        let door = self.door(Rest::of(budget));
+        lookup::nip11(door, url, limit, after, Wall.now_ms())
+            .await
+            .map(|doc| self.give(doc))
+            .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
+    }
+
+    /// The version `sha256` of the NIP-11 document of the relay of `url` (`-/nip11/{sha256}`).
+    pub async fn nip11_version(
+        &self,
+        url: &RelayUrl,
+        sha256: [u8; 32],
+        budget: Budget,
+    ) -> Result<Nip11VersionDoc, ReadError> {
+        lookup::nip11_version(self.door(Rest::of(budget)), url, sha256)
+            .await
+            .map(|doc| self.give(doc))
+            .map_err(|e| match e {
+                LookupError::NotFound => from_lookup(e, Sought::Nip11),
+                e => of_relay(e, url, budget, vec![USE_SQL.to_owned()]),
+            })
+    }
+
     /// The page of the checks of the relay of `url`, newest first (`-/checks`, docs/spec/api.md#res-relay).
     pub async fn checks(
         &self,
@@ -87,6 +141,7 @@ impl Query {
         budget: Budget,
     ) -> Result<ChecksDoc, ReadError> {
         let limit = rows(limit)?;
+        in_order(filter.since, filter.until, after)?;
         let door = self.door(Rest::of(budget));
         lookup::checks(door, url, filter, limit, after, Wall.now_ms())
             .await
@@ -108,6 +163,7 @@ impl Query {
         budget: Budget,
     ) -> Result<SessionsDoc, ReadError> {
         let limit = rows(limit)?;
+        in_order(filter.since, filter.until, after)?;
         let door = self.door(Rest::of(budget));
         lookup::sessions(door, url, filter, limit, after, Wall.now_ms())
             .await
@@ -209,6 +265,13 @@ impl Query {
     }
 }
 
+/// The value of the filter `country`, in any case: an ISO 3166 code of two letters.
+pub fn country_code(text: &str) -> Result<String, String> {
+    let is_code = text.len() == 2 && text.bytes().all(|b| b.is_ascii_alphabetic());
+    let code = is_code.then(|| text.to_ascii_uppercase());
+    code.ok_or_else(|| "not a country code of two letters, as DE".to_owned())
+}
+
 /// What is left of one request: each of its statements may read the rows of the budget, all of them together take its
 /// time.
 #[derive(Clone, Copy, Debug)]
@@ -272,6 +335,26 @@ pub(crate) fn rows(limit: u16) -> Result<usize, ReadError> {
             "limit",
             format!("not a number from 1 to {MAX_LIMIT}"),
         )]))
+    }
+}
+
+/// Refuses a range on this installation's clock that ends before it begins (docs/spec/api.md#time-values). Page 1 alone:
+/// a later page has the bounds of its cursor, and a span back from its own time could pass `until`.
+fn in_order(
+    since: Option<Time>,
+    until: Option<Time>,
+    after: Option<&str>,
+) -> Result<(), ReadError> {
+    let now_ms = Wall.now_ms();
+    let at = |t: Time| t.resolve(Axis::Clock, now_ms);
+    match since.zip(until) {
+        Some((since, until)) if after.is_none() && at(since) > at(until) => {
+            Err(invalid(vec![ProblemField::new(
+                "since",
+                "after until".to_owned(),
+            )]))
+        }
+        _ => Ok(()),
     }
 }
 

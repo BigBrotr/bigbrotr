@@ -2,6 +2,8 @@
 //! its line, each way forward on a line of its own; in a pipe one tab-separated record for each line of facts, never
 //! cut. `Screen` is the one place that measures and breaks a line, so no renderer counts columns.
 
+use bigbrotr_query::status::ScreenLine;
+
 use super::form::DOT;
 use super::inert::{columns, wide};
 use super::mark::Mark;
@@ -12,13 +14,28 @@ pub(crate) const WIDTH: usize = 80;
 /// The columns of a state after its label: the mark, a space and the word.
 const STATE: usize = 12;
 
+/// What a renderer says, line by line. The terminal, a pipe and the status page (`lines`) lay out the same words.
 pub(crate) struct Screen<'a> {
     style: &'a Style,
     /// The column where the text starts, after the label.
     at: usize,
-    out: String,
+    said: Vec<Said>,
+}
+
+enum Said {
+    Row(String, Vec<Vec<String>>),
+    /// A row with the mark of a check.
+    Checked(Option<String>, String, Vec<Vec<String>>),
+    Name(String, Vec<String>),
+    State(String, Mark, String, Vec<Vec<String>>),
+    Fix(usize, Vec<String>),
+    Text(String, String),
+    /// A label and a text that is never cut.
+    Whole(String, String),
     /// The end of the answer.
-    answer: Option<usize>,
+    Answered,
+    Gap,
+    Line(String),
 }
 
 impl<'a> Screen<'a> {
@@ -26,20 +43,26 @@ impl<'a> Screen<'a> {
         Screen {
             style,
             at,
-            out: String::new(),
-            answer: None,
+            said: Vec::new(),
         }
     }
 
-    /// The text; with `-q` its answer, or its first line, alone.
-    pub(crate) fn end(mut self) -> String {
-        let line = || self.out.find('\n').map(|end| end + 1);
-        if self.style.quiet
-            && let Some(end) = self.answer.or_else(line)
-        {
-            self.out.truncate(end);
-        }
-        self.out
+    /// `label`, then the facts. On a terminal each group starts a line of its own.
+    pub(crate) fn row(&mut self, label: &str, groups: &[Vec<String>]) {
+        self.said.push(Said::Row(label.to_owned(), groups.to_vec()));
+    }
+
+    /// `row` with the mark of a check before the label; a line of facts has the columns of it.
+    pub(crate) fn checked(&mut self, mark: Option<&str>, label: &str, groups: &[Vec<String>]) {
+        let mark = mark.map(str::to_owned);
+        self.said
+            .push(Said::Checked(mark, label.to_owned(), groups.to_vec()));
+    }
+
+    /// `label`, then a text that is never cut: a path or a URL.
+    pub(crate) fn whole(&mut self, label: &str, text: &str) {
+        self.said
+            .push(Said::Whole(label.to_owned(), text.to_owned()));
     }
 
     /// The first line of a screen of details (docs/spec/cli.md#first-screen, rule 5): what holds now in plain words,
@@ -53,7 +76,7 @@ impl<'a> Screen<'a> {
 
     /// What stands so far is the answer: `-q` keeps it.
     pub(crate) fn answered(&mut self) {
-        self.answer = Some(self.out.len());
+        self.said.push(Said::Answered);
     }
 
     /// The first line of a command that did something: its mark, then what is done, or what is not.
@@ -63,14 +86,120 @@ impl<'a> Screen<'a> {
         self.answered();
     }
 
-    /// `label`, then the facts. On a terminal each group starts a line of its own.
-    pub(crate) fn row(&mut self, label: &str, groups: &[Vec<String>]) {
+    /// A name with no column of its own, then the facts beside it; those that its line does not hold stand under the
+    /// text of the other lines.
+    pub(crate) fn name(&mut self, name: &str, facts: &[String]) {
+        self.said.push(Said::Name(name.to_owned(), facts.to_vec()));
+    }
+
+    /// `label`, the state with its mark, then the facts beside it.
+    pub(crate) fn state(&mut self, label: &str, mark: Mark, word: &str, groups: &[Vec<String>]) {
+        let (label, word) = (label.to_owned(), word.to_owned());
+        self.said
+            .push(Said::State(label, mark, word, groups.to_vec()));
+    }
+
+    /// The ways forward under what they mend: each a whole command, never cut; a longer one goes on under its first
+    /// word.
+    pub(crate) fn fix<T: AsRef<str>>(&mut self, indent: usize, commands: &[T]) {
+        let commands = commands.iter().map(|c| c.as_ref().to_owned());
+        self.said.push(Said::Fix(indent, commands.collect()));
+    }
+
+    /// `head`, then a sentence broken between its words, each line after the first under the first word. In a pipe
+    /// `head` without its spaces is the first field.
+    pub(crate) fn text(&mut self, head: &str, sentence: &str) {
+        self.said
+            .push(Said::Text(head.to_owned(), sentence.to_owned()));
+    }
+
+    /// An empty line between two blocks on a terminal; a pipe has none.
+    pub(crate) fn gap(&mut self) {
+        self.said.push(Said::Gap);
+    }
+
+    pub(crate) fn line(&mut self, text: &str) {
+        self.said.push(Said::Line(text.to_owned()));
+    }
+
+    /// The text; with `-q` its answer, or its first line, alone.
+    pub(crate) fn end(self) -> String {
+        let mut layout = Layout {
+            style: self.style,
+            at: self.at,
+            out: String::new(),
+        };
+        let mut answer = None;
+        for said in &self.said {
+            match said {
+                Said::Row(label, groups) => layout.row(label, groups),
+                Said::Checked(mark, label, groups) => {
+                    layout.checked(mark.as_deref(), label, groups);
+                }
+                Said::Name(name, facts) => layout.name(name, facts),
+                Said::State(label, mark, word, groups) => layout.state(label, *mark, word, groups),
+                Said::Fix(indent, commands) => layout.fix(*indent, commands),
+                Said::Text(head, sentence) => layout.text(head, sentence),
+                Said::Whole(label, text) => layout.whole(label, text),
+                Said::Answered => answer = Some(layout.out.len()),
+                Said::Gap => layout.gap(),
+                Said::Line(text) => layout.line(text),
+            }
+        }
+        let mut out = layout.out;
+        let line = || out.find('\n').map(|end| end + 1);
+        if self.style.quiet
+            && let Some(end) = answer.or_else(line)
+        {
+            out.truncate(end);
+        }
+        out
+    }
+
+    /// The same for the status page, which lays the words out by itself.
+    pub(crate) fn lines(self) -> Vec<ScreenLine> {
+        let mut lines: Vec<ScreenLine> = Vec::new();
+        for said in self.said {
+            let (label, state, groups) = match said {
+                Said::Row(label, groups) => (label, None, groups),
+                Said::Checked(mark, label, groups) => (label, mark, groups),
+                Said::Name(name, facts) => (name, None, vec![facts]),
+                Said::State(label, _, word, groups) => (label, Some(word), groups),
+                Said::Text(head, text) | Said::Whole(head, text) => (head, None, vec![vec![text]]),
+                Said::Line(text) => (String::new(), None, vec![vec![text]]),
+                Said::Fix(_, commands) => {
+                    if let Some(line) = lines.last_mut() {
+                        line.fix.extend(commands);
+                    }
+                    continue;
+                }
+                Said::Gap | Said::Answered => continue,
+            };
+            lines.push(ScreenLine {
+                label,
+                state,
+                groups: groups.into_iter().filter(|g| !g.is_empty()).collect(),
+                fix: Vec::new(),
+            });
+        }
+        lines
+    }
+}
+
+/// The lines of a `Screen` as text.
+struct Layout<'a> {
+    style: &'a Style,
+    at: usize,
+    out: String,
+}
+
+impl Layout<'_> {
+    fn row(&mut self, label: &str, groups: &[Vec<String>]) {
         let head = self.label(label);
         self.facts(head, self.at, groups);
     }
 
-    /// `row` with the mark of a check before the label; a line of facts has the columns of it.
-    pub(crate) fn checked(&mut self, mark: Option<&str>, label: &str, groups: &[Vec<String>]) {
+    fn checked(&mut self, mark: Option<&str>, label: &str, groups: &[Vec<String>]) {
         let head = match (mark, self.style.tty) {
             (Some(mark), true) => pad(&format!("{mark} {label}"), self.at),
             (None, true) => pad(&format!("  {label}"), self.at),
@@ -80,8 +209,7 @@ impl<'a> Screen<'a> {
         self.facts(head, self.at, groups);
     }
 
-    /// `label`, then a text that is never cut: a path or a URL.
-    pub(crate) fn whole(&mut self, label: &str, text: &str) {
+    fn whole(&mut self, label: &str, text: &str) {
         let head = self.label(label);
         self.text(&head, text);
     }
@@ -98,9 +226,7 @@ impl<'a> Screen<'a> {
         " ".repeat(self.at)
     }
 
-    /// A name with no column of its own, then the facts beside it; those that its line does not hold stand under the
-    /// text of the other lines.
-    pub(crate) fn name(&mut self, name: &str, facts: &[String]) {
+    fn name(&mut self, name: &str, facts: &[String]) {
         if !self.style.tty {
             self.facts(name.to_owned(), 0, &[facts.to_vec()]);
             return;
@@ -124,8 +250,7 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// `label`, the state with its mark, then the facts beside it.
-    pub(crate) fn state(&mut self, label: &str, mark: Mark, word: &str, groups: &[Vec<String>]) {
+    fn state(&mut self, label: &str, mark: Mark, word: &str, groups: &[Vec<String>]) {
         if self.style.tty {
             let state = format!("{} {word}", mark.show(self.style));
             let head = format!("{}{}", pad(label, self.at), pad(&state, STATE));
@@ -153,11 +278,8 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// The ways forward under what they mend: each a whole command, never cut; a longer one goes on under its first
-    /// word.
-    pub(crate) fn fix<T: AsRef<str>>(&mut self, indent: usize, commands: &[T]) {
+    fn fix(&mut self, indent: usize, commands: &[String]) {
         for (i, command) in commands.iter().enumerate() {
-            let command = command.as_ref();
             if !self.style.tty {
                 self.line(&format!("fix\t{command}"));
                 continue;
@@ -167,9 +289,7 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// `head`, then a sentence broken between its words, each line after the first under the first word. In a pipe
-    /// `head` without its spaces is the first field.
-    pub(crate) fn text(&mut self, head: &str, sentence: &str) {
+    fn text(&mut self, head: &str, sentence: &str) {
         if !self.style.tty {
             self.line(&format!("{}\t{sentence}", head.trim()));
             return;
@@ -185,14 +305,13 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// An empty line between two blocks on a terminal; a pipe has none.
-    pub(crate) fn gap(&mut self) {
+    fn gap(&mut self) {
         if self.style.tty {
             self.out.push('\n');
         }
     }
 
-    pub(crate) fn line(&mut self, text: &str) {
+    fn line(&mut self, text: &str) {
         self.out.push_str(text.trim_end());
         self.out.push('\n');
     }

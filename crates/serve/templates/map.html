@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block main %}
+{{ title }}
+{%- let tab = "map" %}
+{% include "relays-tabs.html" %}
+<ul class="inline sub"><li>{{ fmt::number(networks.total) }} {{ scope }} {% if networks.total == 1 %}relay{% else %}relays{% endif %} on {{ fmt::number(networks.addresses) }} addresses and {{ fmt::number(networks.addresses_cdn) }} CDN addresses</li>
+{%- if countries.is_some() %}<li>every place is the place of the address the relay answered on, seen from this installation</li>{% endif -%}
+</ul>
+<dl class="filters" aria-label="Filters"><dt>scope</dt><dd>{% for c in choices %}<a href="{{ c.href }}"{% if c.is_on %} aria-current="true"{% endif %}><span class="fv">{{ c.name }}</span>{{ fmt::number(c.relays) }}</a>{% endfor %}</dd></dl>
+{%- if !has_geo %}
+<div class="notice"><div><p><b>Location not measured: no geo database in <code>[census]</code></b></p><p>The census looks up each address in a geo database that the operator gives (<code>geo_database</code>); this installation has none, so no relay has a country. The network split and the CDN group do not need it.</p></div></div>
+{%- else if countries.is_none() %}
+<div class="notice"><div><p><b>No relay has a country yet</b></p><p>The census looks up an address after the relay answered on it. An address that is not in the database of the operator has no country.</p></div></div>
+{%- endif %}
+{%- if let Some(c) = countries %}
+<section class="block" id="countries" aria-labelledby="h-countries">
+  <div class="head"><h2 id="h-countries">By country</h2><span class="aside">{{ fmt::number(cdn.0) }} behind a CDN, apart</span></div>
+  <p class="cap">Relays by the country of the address that each answered on, by its ISO 3166 code, from the geo database that the operator gave. The addresses are distinct: two relays on one server count once.{% if c.unplaced > 0 %} {{ fmt::number(c.unplaced) }} {% if c.unplaced == 1 %}relay has{% else %}relays have{% endif %} no place: no address that answered, or one that is not in the database.{% endif %}</p>
+  {{ c.chart }}
+</section>
+{%- endif %}
+<div class="grid">
+<section class="block c-6" id="networks" aria-labelledby="h-networks">
+  <div class="head"><h2 id="h-networks">By network</h2></div>
+  <table class="tbl dense"><thead><tr><th>Network</th><th class="num">Relays</th><th class="num">Addresses</th><th class="num">CDN</th></tr></thead><tbody>
+  {%- for n in networks.items -%}
+  <tr><td>{% if let Some(name) = n.value %}<span class="d">{{ name }}</span>{% endif %}</td><td class="num">{{ fmt::number(n.relays) }}</td><td class="num">{{ fmt::number(n.addresses) }}</td><td class="num">{% if self.is_overlay(n) %}<span class="na">–</span>{% else %}{{ fmt::number(n.addresses_cdn) }}{% endif %}</td></tr>
+  {%- endfor -%}
+  <tr><td><b><span class="words">all networks</span></b></td><td class="num"><b>{{ fmt::number(networks.total) }}</b></td><td class="num"><b>{{ fmt::number(networks.addresses) }}</b></td><td class="num"><b>{{ fmt::number(networks.addresses_cdn) }}</b></td></tr></tbody></table>
+  <p class="cap">CDN: the addresses of a CDN edge, shared by many relays, counted apart. An overlay relay (Tor, I2P, Lokinet) counts its host name as its address, and has no country.</p>
+  {{ networks_source }}
+</section>
+<section class="block c-6" id="cdn" aria-labelledby="h-cdn">
+  <div class="head"><h2 id="h-cdn">Outside the countries</h2></div>
+  <div class="figs n1" role="group" aria-label="Behind a CDN"><div><p class="fig-label">Behind a CDN</p><p class="fig-num">{{ fmt::number(cdn.0) }}<span class="unit">&nbsp;{% if cdn.0 == 1 %}relay{% else %}relays{% endif %}</span></p><p class="fig-sub">on {{ fmt::number(cdn.1) }} {% if cdn.1 == 1 %}address{% else %}addresses{% endif %}</p></div></div>
+  <p class="say">An address in the shipped CDN ranges is the edge of the CDN, not the relay: its country would be the country of the edge. These relays are one group outside the countries.</p>
+  {{ countries_source }}
+</section>
+</div>
+{% endblock %}

@@ -346,6 +346,20 @@ fn saved<T: serde::Serialize + serde::de::DeserializeOwned>(doc: &T) -> T {
     serde_json::from_str(&serde_json::to_string(doc).unwrap()).unwrap()
 }
 
+/// What `ask` reads. While the shared server stalls, a read of 10 s says nothing of its answer when its time ended, so
+/// it is asked again.
+async fn in_time<T>(ask: impl AsyncFn() -> Result<T, crate::cli::Failure>) -> T {
+    let mut read = ask().await;
+    for _ in 0..30 {
+        match &read {
+            Err(e) if e.problem.detail.contains("the time of the request ended") => {}
+            _ => break,
+        }
+        read = ask().await;
+    }
+    read.unwrap()
+}
+
 // Property: the text of `event`, `event --relays`, `relay list`, `relay show`, `relay show --sessions` and `relay show
 // --checks` on a record with sightings, sessions and checks is the rendering of the document that `--json` prints,
 // written as JSON and read back: equal on a terminal and in a pipe, and not empty. Source of truth:
@@ -391,7 +405,17 @@ async fn text_renders_from_document() {
     let covered = (e.created_at - 3_600, e.created_at + 3_600);
     record::session(&db, 81, 2, covered, now - DAY).await;
     record::session(&db, 82, 1, covered, now - DAY + MIN).await;
-    let store = db.store_as(&db.reader().await).await;
+    let config = crate::config::Config {
+        relays: crate::config::Relays::Listed(vec![
+            bigbrotr_core::url::canonical("wss://a.example").unwrap(),
+            bigbrotr_core::url::canonical("wss://b.example").unwrap(),
+        ]),
+        ..crate::config::Config::default()
+    };
+    let core = db.store_as(&db.reader().await).await;
+    let core = crate::read::on(core, &db.postgres_url(), &config)
+        .await
+        .unwrap();
 
     let input = crate::event_reference(&e.id).unwrap();
     let mut args = EventArgs {
@@ -406,17 +430,17 @@ async fn text_renders_from_document() {
         since: None,
         page: Page::default(),
     };
-    let Read::Event(doc, page) = event::read(&store, &input, &args, now).await.unwrap() else {
+    let read = in_time(async || event::read(&core, &input, &args, now).await).await;
+    let Read::Event(doc, page) = read else {
         panic!("not the event")
     };
     args.relays = true;
-    let Read::Relays(id) = event::read(&store, &input, &args, now).await.unwrap() else {
+    let read = in_time(async || event::read(&core, &input, &args, now).await).await;
+    let Read::Relays(id) = read else {
         panic!("not the pages of the relays")
     };
     let filter = event::words(&args);
-    let relays = event::relays(&store, &id, &filter, &args, now, None)
-        .await
-        .unwrap();
+    let relays = in_time(async || event::relays(&core, &id, &filter, &args, None).await).await;
     assert_eq!(page.items.len(), 1, "{page:?}");
     assert_eq!(relays.items.len(), 2, "{relays:?}");
     let (doc_s, page_s, relays_s) = (saved(doc.as_ref()), saved(page.as_ref()), saved(&relays));
@@ -430,13 +454,6 @@ async fn text_renders_from_document() {
         );
     }
 
-    let listed = super::collect(&crate::config::Config {
-        relays: crate::config::Relays::Listed(vec![
-            bigbrotr_core::url::canonical("wss://a.example").unwrap(),
-            bigbrotr_core::url::canonical("wss://b.example").unwrap(),
-        ]),
-        ..crate::config::Config::default()
-    });
     let list_args = RelayListArgs {
         scope: None,
         state: Vec::new(),
@@ -446,15 +463,16 @@ async fn text_renders_from_document() {
         nip: None,
         software: None,
         requires: None,
+        country: Vec::new(),
+        count_by: None,
         sort: None,
         page: Page::default(),
         candidates: false,
         aliases: false,
     };
-    let list =
-        bigbrotr_store::lookup::relays(&store, &listed, &super::filter(&list_args), 100, None, now)
-            .await
-            .unwrap();
+    let budget = bigbrotr_query::Budget::OPERATOR;
+    let filter = super::filter(&list_args);
+    let list = core.relays(&filter, 100, None, budget).await.unwrap();
     assert_eq!(list.items.len(), 2, "{list:?}");
     let list_s = saved(&list);
     for style in [PIPE, TTY] {
@@ -464,25 +482,34 @@ async fn text_renders_from_document() {
         );
     }
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    let nip11 = format!(
+        "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, doc) \
+         VALUES ('nip11', 1, 1, {}, 1, 1, 1, 'ok', unhex(repeat('aa', 32)))",
+        (now - record::HOUR) / 1000
+    );
+    record::ch(&db, &nip11).await;
     let of_file = super::OfFile {
-        collect: listed,
         cold_per_relay: 1,
         postgres_url: db.postgres_url(),
     };
-    for (sessions, checks) in [(false, false), (true, false), (false, true)] {
+    for (sessions, checks, nip11) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         let show = RelayShowArgs {
             relay: url.as_str().to_owned(),
             sessions,
             checks,
+            nip11,
             check_type: None,
             since: None,
             until: None,
             page: Page::default(),
         };
-        let file = (!sessions && !checks).then_some(&of_file);
-        let shown = super::shown(&store, &url, &show, file, now, None)
-            .await
-            .unwrap();
+        let file = (!sessions && !checks && !nip11).then_some(&of_file);
+        let shown = in_time(async || super::shown(&core, &url, &show, file, None).await).await;
         for style in [PIPE, TTY] {
             let copy = match &shown {
                 super::Shown::Relay(d) => super::Shown::Relay(Box::new(saved(d.as_ref()))),
@@ -491,8 +518,12 @@ async fn text_renders_from_document() {
                     super::Shown::Sessions(Box::new(saved(d.as_ref())))
                 }
                 super::Shown::Checks(d) => {
-                    assert_eq!(d.items.len(), 6, "{d:?}");
+                    assert_eq!(d.items.len(), 7, "{d:?}");
                     super::Shown::Checks(Box::new(saved(d.as_ref())))
+                }
+                super::Shown::Nip11(d) => {
+                    assert_eq!(d.items.len(), 1, "{d:?}");
+                    super::Shown::Nip11(Box::new(saved(d.as_ref())))
                 }
             };
             let [a, b] = [&shown, &copy].map(|s| s.text(&style, &mut Listing::default()));
@@ -517,26 +548,31 @@ async fn show_where_no_collect_runs() {
     relay_status::upsert_changed(db.postgres(), std::time::SystemTime::now(), &[Tick::new(1)])
         .await
         .unwrap();
-    let store = db.store_as(&db.reader().await).await;
     let args = crate::cli::RelayShowArgs {
         relay: url.as_str().to_owned(),
         sessions: false,
         checks: false,
+        nip11: false,
         check_type: None,
         since: None,
         until: None,
         page: Page::default(),
     };
-    for runs in [true, false] {
-        let mut collect = super::collect(&crate::config::Config::default());
-        collect.runs = runs;
+    let monitor_only = crate::status::tests::monitor_only_start().config;
+    for (config, runs) in [
+        (crate::config::Config::default(), true),
+        (monitor_only, false),
+    ] {
+        assert_eq!(config.collects(), runs);
+        let store = db.store_as(&db.reader().await).await;
+        let core = crate::read::on(store, &db.postgres_url(), &config).await;
+        let core = core.unwrap();
         let file = super::OfFile {
-            collect,
             cold_per_relay: 1,
             postgres_url: db.postgres_url(),
         };
-        let shown = super::shown(&store, &url, &args, Some(&file), now, None);
-        let super::Shown::Relay(doc) = shown.await.unwrap() else {
+        let shown = in_time(async || super::shown(&core, &url, &args, Some(&file), None).await);
+        let super::Shown::Relay(doc) = shown.await else {
             panic!("not the relay")
         };
         assert_eq!((doc.relay.live.is_some(), doc.now.is_some()), (runs, runs));
@@ -547,12 +583,13 @@ async fn show_where_no_collect_runs() {
     }
 }
 
-// Property: the range from a span to a fixed instant is in order on page 1, and page 2 keeps that range when the span
-// alone now counts back to after its end; the same range as a new walk at that time is refused. Source of truth:
+// Property: a range from a span to a fixed instant that was in order on page 1, an hour ago, is kept by page 2, though the
+// span alone now counts back to after its end; the same range as a new walk is refused. Source of truth:
 // docs/spec/api.md#pagination ("All pages of a walk have one window") and #time-values, and the checks written here.
 #[tokio::test]
 async fn later_page_keeps_the_range() {
     use bigbrotr_core::time::Span;
+    use bigbrotr_store::lookup::{self, CheckFilter};
     use bigbrotr_store::ops::page::Page;
     use record::{DAY, HOUR, MIN};
 
@@ -560,7 +597,8 @@ async fn later_page_keeps_the_range() {
     let now = record::now_ms();
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
     record::registry(&db, &[record::R::active(1, url.as_str(), 1, "up")], now).await;
-    let at = [now - DAY + 20 * MIN, now - DAY + 10 * MIN];
+    let then = now - HOUR;
+    let at = [then - DAY + 20 * MIN, then - DAY + 10 * MIN];
     let rows = at.map(|at| record::Chk::census("open", 1, 1, at, "ok"));
     record::checks(&db, &rows).await;
     let store = db.store_as(&db.reader().await).await;
@@ -568,28 +606,36 @@ async fn later_page_keeps_the_range() {
         relay: url.as_str().to_owned(),
         sessions: false,
         checks: true,
+        nip11: false,
         check_type: None,
         since: Some(Time::Back(Span::Hours(24))),
-        until: Some(Time::At(u64::try_from(now - DAY + 30 * MIN).unwrap())),
+        until: Some(Time::At(u64::try_from(then - DAY + 30 * MIN).unwrap())),
         page: Page {
             limit: Some(1),
             ..Page::default()
         },
     };
-    let page = async |now: i64, cursor: Option<&str>| match super::shown(
-        &store, &url, &args, None, now, cursor,
-    )
-    .await
-    {
-        Ok(super::Shown::Checks(page)) => Ok((page.items[0].at_ms, page.next)),
-        Ok(other) => panic!("{other:?}"),
-        Err(failure) => Err(failure.problem.title),
+    let asked = CheckFilter {
+        kind: None,
+        since: args.since,
+        until: args.until,
     };
-    let (first, next) = page(now, None).await.unwrap();
-    assert_eq!(first, at[0]);
-    let second = page(now + HOUR, next.as_deref()).await.unwrap();
+    let first = lookup::checks(&store, &url, &asked, 1, None, then).await;
+    let first = first.unwrap();
+    assert_eq!(first.items[0].at_ms, at[0]);
+    let config = crate::config::Config::default();
+    let core = crate::read::on(store, &db.postgres_url(), &config)
+        .await
+        .unwrap();
+    let page =
+        async |cursor: Option<&str>| match super::shown(&core, &url, &args, None, cursor).await {
+            Ok(super::Shown::Checks(page)) => Ok((page.items[0].at_ms, page.next)),
+            Ok(other) => panic!("{other:?}"),
+            Err(failure) => Err(failure.problem.title),
+        };
+    let second = page(first.next.as_deref()).await.unwrap();
     assert_eq!(second, (at[1], None));
-    let refused = page(now + HOUR, None).await.unwrap_err();
+    let refused = page(None).await.unwrap_err();
     assert_eq!(refused, "--since is after --until");
 }
 

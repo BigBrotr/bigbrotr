@@ -1,13 +1,15 @@
 //! The HTTP surface (docs/spec/api.md): one router, and the rules that every route shares. A route is one handler that
-//! asks the query core one question. The rest is here once: the parameters (`params`), the path of a relay
+//! asks the query core one question (`api`). The rest is here once: the parameters (`params`), the path of a relay
 //! (`relay_path`), the document and its `etag` (`document`), the errors (`problem`), who asks (`caller`), from where
 //! (`client`, `origins`) and how much (`share`), the headers and the log (`front`), the listener and its limits (`conn`).
 
+pub(crate) mod api;
 mod caller;
 mod client;
 mod conn;
 mod document;
 mod front;
+mod openapi;
 mod origins;
 pub mod params;
 mod problem;
@@ -19,10 +21,12 @@ use std::future::Future;
 use std::io;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::middleware::{from_fn, from_fn_with_state};
+use axum::{Extension, Router};
 use tokio::net::TcpListener;
 
+pub use api::api;
+pub(crate) use caller::Unread;
 pub use caller::{App, Caller};
 pub(crate) use client::Client;
 pub use client::Trust;
@@ -32,24 +36,28 @@ pub use front::Relay;
 pub use params::Asked;
 pub use problem::Problem;
 pub use relay_path::link;
-pub use routes::{Mark, Pages, Routes};
+pub(crate) use routes::Listed;
+pub use routes::{Mounted, Pages, Routes};
 pub use share::Limits;
 
 /// The surfaces as one service: the routes of the API, the pages, and the front layer with the access check around both.
 /// With no `api`, no path of the API is a route, `/openapi.json` neither. The metrics, `/healthz` and `/readyz` are not
 /// here: they are on the metrics port (docs/spec/deploy.md#services).
 pub fn router(app: Arc<App>, api: Option<Routes>, web: Pages) -> Router {
+    let listed = api.as_ref().map(Routes::listed).unwrap_or_default();
+    let mounted = web.mounted();
     let routes = api
         .map_or_else(Router::new, Routes::into_router)
         .merge(web.into_router())
         .route_layer(from_fn(front::template))
         .fallback(async || Problem::no_route("no route has this path"))
+        .layer(Extension(listed))
         .with_state(Arc::clone(&app));
     // The front layer runs before the routes match, so it can refuse a request for any path, and take the relay out of
     // the path.
     Router::new()
         .fallback_service(routes)
-        .layer(from_fn_with_state(app, front::front))
+        .layer(from_fn_with_state((app, mounted), front::front))
 }
 
 /// Answers on `listener` until `stop`; then no new connection, and each open one ends after its answer.

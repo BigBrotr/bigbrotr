@@ -16,13 +16,14 @@ pub struct DeletionsDoc {
     pub meaning: DeletionsMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
-    /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut: `deletion` keeps
-    /// only its last state (docs/spec/api.md#cut).
+    // docs/spec/api.md#cut.
+    /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut: `deletion` keeps only
+    /// its last state.
     pub targets: Option<Targets>,
     /// Null when `targets` is, with the same word: `current` keeps only its last state.
     pub marked: Option<Marked>,
-    /// Null, with its word, when an empty list would read as "none exist" and it is not known
-    /// (docs/spec/api.md#res-stats, "An empty answer").
+    // docs/spec/api.md#res-stats, "An empty answer".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<Deletions>>,
     pub missing: Missing,
     #[serde(flatten)]
@@ -40,6 +41,7 @@ pub struct Deletions {
     pub month: String,
     /// 5: deletion; 62: vanish.
     pub kind: u16,
+    /// The number of requests.
     pub requests: u64,
 }
 
@@ -52,13 +54,17 @@ pub struct Targets {
     pub id_not_stored: u64,
     /// The coordinate names the request's author.
     pub coordinate: u64,
+    /// The vanish requests, which name relays and no event.
     pub vanish: u64,
 }
 
 /// The current winners of `current` that a request marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Marked {
+    /// The events that a deletion request names by their id.
     pub deletion_requested_by_id: u64,
+    /// The events that a deletion request names by their coordinate.
     pub deletion_requested_by_coordinate: u64,
+    /// The events of authors that asked relays to drop everything.
     pub vanish_requested: u64,
 }

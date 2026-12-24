@@ -269,6 +269,11 @@ fn rank_publish_check_block() {
 
     let (doc, text) = checked(&path, &folder, Some(&db));
     assert_eq!((doc.exit(), doc.warnings.len()), (0, 0), "{text}");
+    // maintain ranks and signs, and the census sends: the build applies each key of the two tables
+    for key in ["rank.seeds", "rank.publish.enabled", "rank.publish.relays"] {
+        let row = doc.values.iter().find(|v| v.key == key).unwrap();
+        assert_eq!((row.set, row.not_applied.as_deref()), (true, None), "{key}");
+    }
     let service = format!("  service   {SERVICE}");
     let lines = |new: &str, pushed: &[&str], floor: &str| {
         let mut lines = vec![

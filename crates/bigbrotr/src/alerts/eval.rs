@@ -5,11 +5,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{Pending, Verdict, VerdictState};
+use bigbrotr_core::doc::{Pending, Verdict};
+use bigbrotr_query::status::verdict;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
 use super::{
-    Inputs, MAINTAIN, NOTHING_LIVE, RESTARTS_MS, RULES, RoleRow, Rule, Severity, fix, rule,
+    Inputs, MAINTAIN, NOTHING_LIVE, RESTARTS_MS, RULES, RoleRow, Rule, Severity, rule, said,
 };
 
 /// The rule that compares an engine counter with its last reading, which its row keeps.
@@ -338,45 +339,11 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
         });
         next.rules.insert(r.name, Held { onset, row });
     }
-    let verdict = verdict(&next.rows());
+    let verdict = verdict(said(), &next.rows());
     Evaluation {
         changes,
         verdict,
         next,
-    }
-}
-
-/// The verdict of the firing rows (docs/spec/flow.md#alerts, "Severity and verdict"), in the order of `RULES`.
-pub(crate) fn verdict(rows: &[&Alert]) -> Verdict {
-    let fires = |r: &'static Rule| {
-        let row = rows
-            .iter()
-            .find(|w| w.state == State::Firing && w.alert == r.name)?;
-        Some((r, *row))
-    };
-    let firing: Vec<(&Rule, &Alert)> = RULES.iter().filter_map(fires).collect();
-    let critical = |w: &Alert| w.severity == alert_state::Severity::Critical;
-    let first = firing
-        .iter()
-        .find(|(_, w)| critical(w))
-        .or_else(|| firing.first());
-    match first {
-        None => Verdict {
-            state: VerdictState::Ok,
-            reason: None,
-            value: None,
-            fix: Vec::new(),
-        },
-        Some((r, w)) => Verdict {
-            state: if critical(w) {
-                VerdictState::Fail
-            } else {
-                VerdictState::Warn
-            },
-            reason: Some(r.name.to_owned()),
-            value: w.value.clone(),
-            fix: fix(r, w),
-        },
     }
 }
 

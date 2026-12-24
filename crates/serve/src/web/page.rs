@@ -1,7 +1,9 @@
-//! The frame of every page (`templates/base.html`): the head, the bar, the footer.
+//! The frame of every page (`templates/base.html`): the head, the bar, the context line, the footer.
 
 use super::assets;
+use super::head::{Context, Share};
 use super::html::Html;
+use super::login;
 
 /// Who reads a page. It decides what the bar offers: nothing that the reader cannot open (docs/spec/web.md#access).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -13,6 +15,17 @@ pub enum Reader {
     Visitor,
     /// A token, in `public` or in `private` mode; `ops`: its scope opens the operator view.
     Token { public: bool, ops: bool },
+}
+
+impl Reader {
+    pub fn is_ops(self) -> bool {
+        matches!(self, Reader::Token { ops: true, .. })
+    }
+
+    /// The installation runs in `public` mode.
+    pub fn in_public(self) -> bool {
+        matches!(self, Reader::Visitor | Reader::Token { public: true, .. })
+    }
 }
 
 /// A place of the bar.
@@ -58,13 +71,26 @@ impl Place {
 pub struct Page {
     /// The thing first: `Relays`. Never a byte of a stranger but an id (docs/spec/web.md#share).
     pub title: String,
-    pub reader: Reader,
+    /// `title` is the whole title: the page of one event or key, the home, the status.
+    pub alone: bool,
+    /// `None`: a page that another site has no use for, an error or the login.
+    pub share: Option<Share>,
+    pub context: Context,
+    /// The time of the data, `as_of_ms` of the document: 0 before the first acknowledged epoch, `None` on a page that
+    /// shows no data.
+    pub as_of_ms: Option<i64>,
     /// The place that this page belongs to.
     pub place: Option<Place>,
+    /// No event is stored yet, so the bar does not lead to the events.
+    pub no_events: bool,
+    /// The page loads the one script, which fetches it again (docs/spec/web.md#status).
+    pub script: bool,
     /// The page has the universal box in its body, so the bar has none.
     pub own_box: bool,
     /// The documents that the page shows, as paths of the API.
     pub json: Vec<String>,
+    /// The address of the page with the data of this instant.
+    pub instant: Option<String>,
     /// The command that prints the same.
     pub cli: Option<String>,
 }
@@ -74,8 +100,34 @@ impl Page {
         self.place.as_ref() == Some(place)
     }
 
-    /// The places of the bar that this reader can open.
-    pub fn places(&self) -> &'static [Place] {
+    /// The words of the tab.
+    pub fn full_title(&self) -> String {
+        match (self.alone, self.context.reader.in_public()) {
+            (true, _) => self.title.clone(),
+            (false, true) => format!("{} · {}", self.title, self.context.installation()),
+            (false, false) => format!("{} · BigBrotr", self.title),
+        }
+    }
+
+    /// What another site shows, with the absolute address; `None` in `private` mode, whose pages nobody else opens.
+    pub fn shared(&self) -> Option<(String, &str)> {
+        let share = self.share.as_ref()?;
+        let origin = self.context.origin.as_ref()?;
+        let public = self.context.reader.in_public();
+        public.then(|| {
+            (
+                format!("{origin}{}", share.path),
+                share.description.as_str(),
+            )
+        })
+    }
+
+    pub fn context_line(&self) -> Html {
+        self.context.line(self.as_of_ms)
+    }
+
+    /// The places of the bar: what this serve has and this reader can open.
+    pub fn places(&self) -> Vec<&'static Place> {
         const ALL: &[Place] = &[
             Place::Relays,
             Place::Events,
@@ -85,22 +137,32 @@ impl Page {
             Place::Status,
             Place::Config,
         ];
-        match self.reader {
+        let open = match self.context.reader {
             Reader::Stranger => &[],
             Reader::Visitor | Reader::Token { ops: false, .. } => ALL.get(..5).unwrap_or_default(),
             Reader::Token { ops: true, .. } => ALL,
-        }
+        };
+        let there = |place: &&Place| self.context.leads(place.path());
+        open.iter().filter(there).collect()
+    }
+
+    /// Why a place of the bar has nothing to show yet (docs/spec/web.md#status); its page still answers.
+    pub fn closed(&self, place: &Place) -> Option<&'static str> {
+        let empty = self.no_events || self.as_of_ms == Some(0);
+        (empty && !self.is_at(place) && *place == Place::Events).then_some("no event is stored yet")
     }
 
     /// Whether the footer leads to the login.
     pub fn login(&self) -> bool {
-        matches!(self.reader, Reader::Stranger | Reader::Visitor)
+        matches!(self.context.reader, Reader::Stranger | Reader::Visitor)
+            && self.context.leads(login::PATH)
     }
 
     pub fn mode(&self) -> &'static str {
-        match self.reader {
-            Reader::Stranger | Reader::Token { public: false, .. } => "private",
-            Reader::Visitor | Reader::Token { public: true, .. } => "public",
+        if self.context.reader.in_public() {
+            "public"
+        } else {
+            "private"
         }
     }
 

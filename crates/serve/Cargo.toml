@@ -20,10 +20,13 @@ rand.workspace = true
 serde.workspace = true
 # raw_value: the etag leaves the volatile keys of a document out without a second copy of the body.
 serde_json = { workspace = true, features = ["raw_value"] }
+# all: the bound on the unsent bytes of a connection, which tokio does not set.
+socket2 = { workspace = true, features = ["all"] }
 # The listener, the deadlines of a connection and its permit.
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
-utoipa.workspace = true
+# The name of the document of a route comes from the type that its handler returns.
+utoipa = { workspace = true, features = ["auto_into_responses"] }
 # The encoding of an answer (docs/spec/api.md#conventions).
 zstd.workspace = true
 

@@ -2,12 +2,12 @@
 //! error, the verify cycle and its failures, and the commands to go on, from the rows of PostgreSQL alone.
 
 use bigbrotr_core::doc::{SetupId, every_key_required};
+use bigbrotr_query::status::{View, start};
 use bigbrotr_store::ops::backup::verify;
 use bigbrotr_store::pg::rows::job::{self, BACKUP_RUN, BackupRun, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::View;
 use crate::alerts::BACKUP_LATE_MS;
 use crate::date::unix_ms;
 
@@ -26,6 +26,7 @@ pub(crate) struct BackupDoc {
     pub(crate) target: Option<String>,
     /// The end of the last backup that is complete, and its id.
     pub(crate) last_ok_ms: Option<i64>,
+    /// The id of that backup.
     pub(crate) last_ok: Option<String>,
     /// The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on
     /// a later one. Null while a partition has no passed proof.
@@ -45,6 +46,7 @@ pub(crate) struct BackupDoc {
     pub(crate) last_failure_ms: Option<i64>,
     /// How many partitions and files have a failed proof, and the newest of them.
     pub(crate) failures: u64,
+    /// The newest failed proofs.
     pub(crate) failed: Vec<FailedProof>,
     /// The commands to go on; empty when there is nothing to do.
     pub(crate) fix: Vec<String>,
@@ -61,6 +63,7 @@ pub(crate) fn late(last_ok_ms: i64, now_ms: i64) -> bool {
 pub(crate) struct Running {
     /// `backup run` or `backup verify`.
     pub(crate) command: String,
+    /// The id of the backup that it works on; null before it has one.
     pub(crate) backup: Option<String>,
     pub(crate) started_ms: i64,
 }
@@ -72,6 +75,7 @@ pub(crate) struct RunRow {
     /// The backup that it worked on; null for a run refused before it had one.
     pub(crate) backup: Option<String>,
     pub(crate) started_ms: i64,
+    /// The time of the end, in Unix milliseconds; null when the process died.
     pub(crate) ended_ms: Option<i64>,
     /// Why it failed; null when it did not, and when its process died.
     pub(crate) error: Option<String>,
@@ -79,7 +83,7 @@ pub(crate) struct RunRow {
     pub(crate) waits: Option<String>,
 }
 
-/// How a run that ended came out.
+/// How a run that ended came out. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RunState {
@@ -89,8 +93,11 @@ pub(crate) enum RunState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct Cycle {
+    /// The number of the cycle.
     pub(crate) cycle: u32,
+    /// The partitions that this cycle proved.
     pub(crate) done: u64,
+    /// The partitions of the backup.
     pub(crate) total: u64,
     /// The partitions with no passed proof at all.
     pub(crate) unproven: u64,
@@ -103,7 +110,9 @@ pub(crate) struct FailedProof {
     pub(crate) table: String,
     /// `""` for a table without partitions.
     pub(crate) partition: String,
+    /// The id of the backup.
     pub(crate) backup: String,
+    /// When the proof failed, in Unix milliseconds.
     pub(crate) at_ms: i64,
     /// The step that failed.
     pub(crate) detail: Option<String>,
@@ -125,27 +134,27 @@ impl From<&BackupRun> for RunRow {
     }
 }
 
-impl View {
-    pub(crate) fn backup_part(&self) -> BackupDoc {
-        let b = &self.backup;
+impl BackupDoc {
+    pub(super) fn of(v: &View) -> BackupDoc {
+        let b = &v.backup;
         let ended = |own: bool| {
             let mut runs = b.runs.iter().filter(|r| r.ended.is_some());
             runs.find(|r| (r.by == BACKUP_RUN) == own)
         };
         let (run, verify) = (ended(true), ended(false));
         let running = b.runs.iter().find(|r| r.ended.is_none());
-        let target = self
+        let target = v
             .doc
             .backup
             .as_ref()
             .map(|b| b.target.clone().unwrap_or_else(|| NO_TARGET.to_owned()));
         let failed = |run: Option<&BackupRun>| run.is_some_and(|r| r.state == State::Failed);
         let cycle = b.cycle.as_ref();
-        let late_proof = cycle.filter(|c| verify::late(c, self.doc.as_of_ms).is_some());
+        let late_proof = cycle.filter(|c| verify::late(c, v.doc.as_of_ms).is_some());
         let command = |c: &str| c.to_owned();
         let fix = match target.as_deref() {
-            None => super::text::start("maintain").to_vec(),
-            Some(NO_TARGET) => self
+            None => start("maintain").to_vec(),
+            Some(NO_TARGET) => v
                 .doc
                 .setup
                 .iter()
@@ -159,7 +168,7 @@ impl View {
                 let late = b
                     .last_ok
                     .as_ref()
-                    .is_none_or(|(at, _)| late(unix_ms(*at), self.doc.as_of_ms));
+                    .is_none_or(|(at, _)| late(unix_ms(*at), v.doc.as_of_ms));
                 let again = failed(run) || late || b.failures > 0;
                 let prove = failed(verify) || b.failures > 0 || late_proof.is_some();
                 let waits = verify.is_some_and(|r| r.waits.is_some());
@@ -176,7 +185,7 @@ impl View {
         BackupDoc {
             format: BackupFormat::V1,
             ok: true,
-            as_of_ms: self.doc.as_of_ms,
+            as_of_ms: v.doc.as_of_ms,
             target,
             last_ok_ms: b.last_ok.as_ref().map(|(at, _)| unix_ms(*at)),
             last_ok: b.last_ok.as_ref().and_then(|(_, id)| id.clone()),

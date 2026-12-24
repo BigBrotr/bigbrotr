@@ -10,6 +10,7 @@ mod history;
 pub(super) mod relays;
 
 pub(crate) use backup::backup as backup_part;
+pub(crate) use bigbrotr_query::status::start;
 pub(crate) use collect::{collect, duration};
 pub(crate) use disk::disk;
 pub(crate) use history::history;
@@ -20,16 +21,16 @@ use bigbrotr_core::doc::{
     MemoryUse, RoleState, SearchSurface, SetupGap, StatusDoc, VerdictState,
 };
 use bigbrotr_core::sign::may_sign;
-
+use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
 
 use super::form::{
-    age, age_between, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute, or_dash,
-    rounded, thousands, word,
+    age, age_between, bytes, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute,
+    or_dash, rounded, thousands, word,
 };
 use super::inert::inert_line;
 use super::mark::Mark;
-use super::screen::Screen;
+use super::screen::{Screen, WIDTH};
 use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
@@ -49,6 +50,22 @@ pub(super) const NOTHING_LOST: &str = "Nothing was deleted, and nothing stored w
 
 /// The text of `status`; `-q`: the verdict line alone.
 pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
+    screen(doc, style).end()
+}
+
+/// The same lines for the status page (docs/spec/web.md#status), as a terminal has them.
+pub(crate) fn lines(doc: &StatusDoc) -> Vec<ScreenLine> {
+    let page = Style {
+        tty: true,
+        color: false,
+        quiet: false,
+        detail: false,
+        width: WIDTH,
+    };
+    screen(doc, &page).lines()
+}
+
+fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
     let mut s = Screen::new(style, LABEL);
     let first = doc.collects
         && doc
@@ -72,6 +89,7 @@ pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     disk_room(&mut s, style, doc);
     backup(&mut s, style, doc);
     migration(&mut s, style, doc);
+    ranking(&mut s, style, doc);
     memory(&mut s, style, doc);
     alerts(&mut s, style, doc);
     notify(&mut s, style, doc);
@@ -88,7 +106,7 @@ pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     {
         s.line(NOTHING_LOST);
     }
-    s.end()
+    s
 }
 
 /// Three commands that answer in the first minutes.
@@ -99,11 +117,6 @@ const TRY: [&str; 3] = [
 ];
 /// The parts of this build.
 const MORE: &str = "bigbrotr status collect|history|relays|census|disk|backup";
-
-/// The command that starts a role again.
-pub(crate) fn start(role: &str) -> [String; 1] {
-    [format!("docker compose up -d {role}")]
-}
 
 /// `ok · nothing to do`, `warn · BackupLate: last backup 31 h ago`, `unknown · maintain does not run`: the state, and
 /// the reason with its value; the fix is on the lines under it.
@@ -325,6 +338,13 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
             let facts = census_facts(style, doc, c);
             role(s, "census", (c.state, starts), c.heartbeat_age_s, &facts);
         }
+    }
+    if let Some(v) = &r.serve {
+        let facts = vec![vec![
+            format!("{} {}", inert_line(&v.listen), word(&v.access_mode)),
+            counted(style, v.requests, "request", "requests"),
+        ]];
+        role(s, "serve", (v.state, starts), v.heartbeat_age_s, &facts);
     }
     match &r.maintain {
         None => no_state(s, "maintain", starts),
@@ -572,6 +592,41 @@ fn migration(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     if matches!(m.state, HeavyState::Waiting | HeavyState::Failed) {
         s.fix(LABEL, &[format!("bigbrotr migrate --confirm={name}")]);
     }
+}
+
+/// `run 412 of 2026-12-09 · 84 passes`: the last run of the ranking. Behind one that did not converge, and behind a graph
+/// over the memory bound, stands the run whose keys the surfaces still show.
+fn ranking(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let Some(r) = doc.roles.maintain.as_ref().and_then(|m| m.rank.as_ref()) else {
+        return;
+    };
+    let mut facts = Vec::new();
+    if let Some(over) = &r.over {
+        facts.push(format!(
+            "not computed: the graph of {} needs {} ({} nodes, {} edges), more than the bound of {}",
+            inert_line(&over.as_of),
+            bytes(over.need_bytes),
+            count(style, over.nodes),
+            count(style, over.edges),
+            bytes(over.bound_bytes),
+        ));
+    } else if let Some(run) = &r.last {
+        facts.push(format!("run {} of {}", run.run, inert_line(&run.as_of)));
+        facts.push(format!("{} passes", run.passes));
+        if !run.converged {
+            facts.push("converged: false".to_owned());
+        }
+    } else {
+        facts.push("no run yet".to_owned());
+    }
+    let shown = r.last.as_ref().filter(|_| r.over.is_none());
+    if shown.map(|run| run.run) != r.in_force {
+        facts.push(r.in_force.map_or_else(
+            || "no run in force".to_owned(),
+            |run| format!("run {run} in force"),
+        ));
+    }
+    s.row("rank", &[facts]);
 }
 
 /// What collect has written: rounded with `about`; exact, with the time of the start, in the first hours.
@@ -947,5 +1002,7 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("notify", &groups);
 }
 
+#[cfg(test)]
+mod page;
 #[cfg(test)]
 pub(super) mod tests;
