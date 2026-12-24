@@ -131,6 +131,7 @@ The census follows `[collect] relays`. There is no separate key.
 
 - `relays = "discovered"`: the census validates candidates and measures every `active` relay of the registry, and runs the dormant re-check on `dormant` relays.
 - `relays = [list]`: the census measures only the listed relays. Discovery still writes candidates; they wait in the queue, not validated, until the user changes to `"discovered"`.
+- `relays = []`: the census runs and makes no round: no check, and no probe of the [canary](#canary), which is a connection to a relay too.
 - The URLs of a `[collect] relays` list enter the registry directly as `active` with health `unknown`. The list is the user's explicit permission, so writing these rows is a user transition, like `relay add` ([life cycle](#life-cycle)): any process that reads the file applies it at start and at reload.
 - `alias`, `blocked` and `expired` rows are never contacted, but for a redirect of a NIP-11 `GET` to the URL of an `expired` candidate ([dial guard](#dial-guard), step 5).
 

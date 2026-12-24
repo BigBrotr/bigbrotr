@@ -191,6 +191,13 @@ pub fn signature(id: &EventId, pubkey: &PubKey, sig: &[u8; 64]) -> Result<(), Re
     secp256k1::schnorr::verify(&sig, &id.0, &pubkey).map_err(|_| Reject::BadSig)
 }
 
+/// Whether `sig` is the signature by `pubkey` of the `MANIFEST.json` whose bytes are `manifest`
+/// (`Signer::sign_manifest`).
+pub fn manifest(manifest: &[u8], pubkey: &PubKey, sig: &[u8; 64]) -> bool {
+    let sum = EventId(Sha256::digest(manifest).into());
+    manifest.starts_with(b"{") && signature(&sum, pubkey, sig).is_ok()
+}
+
 /// The first 8 bytes of SHA-256 over the 64 signature bytes.
 fn sig_fingerprint(sig: &[u8; 64]) -> [u8; 8] {
     let digest: [u8; 32] = Sha256::digest(sig).into();

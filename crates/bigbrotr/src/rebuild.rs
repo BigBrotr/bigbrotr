@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::time::Partition;
 use bigbrotr_jobs::stats::monthly;
 use bigbrotr_jobs::stats::rebuild::{self as statistics, Leaving, Said};
 use bigbrotr_jobs::stats::run::Job;
@@ -628,8 +629,8 @@ fn millis(took: Duration) -> u64 {
 }
 
 /// The partition values of the time before 2020 and of that from 2040 (docs/spec/data.md#conventions).
-const BEFORE_2020: u32 = 0;
-const FROM_2040: u32 = 1;
+const BEFORE_2020: u32 = Partition::BEFORE_2020.value();
+const FROM_2040: u32 = Partition::FROM_2040.value();
 
 /// The place of a partition value among the months: the partition from 2040 is the last, though its value is 1.
 fn oldest(month: u32) -> u32 {

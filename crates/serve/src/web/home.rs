@@ -38,17 +38,15 @@ pub(super) async fn home(
     p.done()?;
     let (q, budget) = (visit.query(), visit.budget());
     let now_ms = unix_ms(std::time::SystemTime::now());
-    let collects = q
-        .collection()
-        .await?
-        .roles
-        .contains(&CollectionRole::Collect);
+    let roles = q.collection().await?.roles;
+    let collects = roles.contains(&CollectionRole::Collect);
     // One after the other: a request has one slot of its ClickHouse user.
     let up = q
         .relay_counts(&RelayFilter::default(), RelaysBy::Health, budget)
         .await;
     let mut known = Known {
         collects,
+        only_imports: roles.is_empty(),
         up: there(up)?,
         ..Known::default()
     };
@@ -136,6 +134,8 @@ fn last_month(day: &str) -> Option<String> {
 #[derive(Default)]
 struct Known {
     collects: bool,
+    /// No role asks a relay.
+    only_imports: bool,
     up: Option<RelayCountsDoc>,
     /// The last complete insert day.
     day: Option<String>,
@@ -351,6 +351,15 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
         }
         .into()
     };
+    if known.only_imports {
+        return Some(note(
+            "This installation holds imported data and asks no relay",
+            vec![state::words(
+                Lens::Unknown,
+                "not collected: coverage, and every statistic of a complete insert day",
+            )],
+        ));
+    }
     if !known.collects {
         return Some(note(
             "This installation checks relays and collects no events",
@@ -407,6 +416,26 @@ mod tests {
         ] {
             assert_eq!(last_month(day).as_deref(), Some(month), "{day}");
         }
+    }
+
+    // Property: with no collect the notice says which of the two it is: an installation that checks relays, or one that
+    // asks none and holds imported data. Source of truth: docs/spec/web.md#states ("Monitor only", "Import only").
+    #[test]
+    fn what_an_installation_with_no_collect_is() {
+        let of = |only_imports| {
+            let known = Known {
+                only_imports,
+                ..Known::default()
+            };
+            notice(&known, 0).unwrap().as_str().to_owned()
+        };
+        let (checks, imports) = (of(false), of(true));
+        assert!(checks.contains("This installation checks relays and collects no events"));
+        assert!(imports.contains("This installation holds imported data and asks no relay"));
+        assert!(
+            !imports.contains("checks relays") && !imports.contains("skip"),
+            "{imports}"
+        );
     }
 
     // Property: the overview is expected at the first half hour after a midnight that is still to come. Source of truth:

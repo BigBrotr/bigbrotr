@@ -3088,13 +3088,6 @@ fn errors_v03() {
             "resources.memory",
         ),
         (
-            "empty relays",
-            format!("[collect]\nrelays = []\n{res}"),
-            "empty-relays",
-            2,
-            "collect.relays",
-        ),
-        (
             "credentials",
             format!("[collect]\nrelays = [\"wss://alice:pw@relay.example.com\"]\n{res}"),
             "credentials",
@@ -3225,7 +3218,65 @@ fn errors_v03() {
     }
 }
 
-/// Property: a kind list keeps current state honest only with kinds 5 and 62 at `lean` or richer, a `skip` inside an
+/// Property: each file that stores an event and has kind 5 or 62 below `full` gets one warning, which names the rule that
+/// decides, what is lost at that level and the lines that end it; a file with both at `full`, or with no event, gets
+/// none. Source of truth: docs/spec/config.md#filters, by hand.
+#[test]
+fn requests_below_full_warn() {
+    const BOTH: &str = "deletion and vanish requests (kinds 5 and 62)";
+    const ADD: &str = "add \"5\" = \"full\" and \"62\" = \"full\"";
+    const LIVE: &str = "deleted and vanished events show as live";
+    const PROOF: &str = "a request without its content proves nothing in another installation";
+    let whole = "\"5\" = \"full\"\n\"62\" = \"full\"\n";
+    let both = |rule: &str, why: &str| {
+        Some(format!(
+            "{rule} does not keep the {BOTH} whole: {why}; {ADD}"
+        ))
+    };
+    let lean = "default = \"lean\"";
+    for (n, (default, kinds, says)) in [
+        (lean, String::new(), both(lean, PROOF)),
+        (lean, whole.to_owned(), None),
+        (
+            lean,
+            "\"5\" = \"full\"\n".to_owned(),
+            Some(format!(
+                "{lean} does not keep the vanish requests (kind 62) whole: {PROOF}; add \"62\" = \"full\""
+            )),
+        ),
+        (
+            "default = \"full\"",
+            "\"5\" = \"meta\"\n\"62\" = \"lean\"\n".to_owned(),
+            both("\"5\" = \"meta\"", LIVE),
+        ),
+        ("default = \"meta\"", String::new(), both("default = \"meta\"", LIVE)),
+        (
+            "default = \"skip\"",
+            "encrypted = \"skip\"\n\"1\" = \"full\"\n".to_owned(),
+            both("default = \"skip\"", LIVE),
+        ),
+        ("default = \"skip\"", "encrypted = \"skip\"\n".to_owned(), None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = named(
+            &format!("requests-{n}"),
+            &format!(
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\n{default}\n[collect.kinds]\n{kinds}[resources]\nmemory = \"6GB\"\n"
+            ),
+        );
+        let (_, doc) = check(&file, &[]);
+        let warnings = doc["warnings"].as_array().unwrap().iter();
+        let found: Vec<&str> = warnings
+            .filter(|w| w["rule"] == "deletions")
+            .map(|w| w["message"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, Vec::from_iter(says.as_deref()), "{default} {kinds}");
+    }
+}
+
+/// Property: a kind list without kinds 5 and 62 warns and proposes `full`, a `skip` inside an
 /// open default warns and proposes `meta`, the filters list the kept kinds with at most 64 of them, whatever the
 /// default is, and with `encrypted` below `full` the note says that encrypted content is not stored, in `--json` and in
 /// the text, with no mark on the `encrypted` row. Source of truth: the bullets and the example warning of
@@ -3252,12 +3303,11 @@ fn level_warnings_and_filters() {
     assert_eq!(w["line"], 3);
     let message = w["message"].as_str().unwrap();
     assert!(
-        message
-            .starts_with("default = \"skip\" keeps replaceable or addressable kinds 0, 3, 10002"),
+        message.starts_with("default = \"skip\" does not keep the deletion"),
         "{message}"
     );
     assert!(
-        message.ends_with("add \"5\" = \"lean\" and \"62\" = \"lean\""),
+        message.ends_with("add \"5\" = \"full\" and \"62\" = \"full\""),
         "{message}"
     );
     assert_eq!(
@@ -3281,7 +3331,7 @@ fn level_warnings_and_filters() {
     let honest = file(
         "kind-list-honest",
         "default = \"skip\"\n",
-        "encrypted = \"skip\"\n\"0\" = \"full\"\n\"5\" = \"lean\"\n\"62\" = \"lean\"\n",
+        "encrypted = \"skip\"\n\"0\" = \"full\"\n\"5\" = \"full\"\n\"62\" = \"full\"\n",
     );
     let (code, doc) = check(&honest, &["--strict"]);
     assert_eq!(code, 0, "{doc}");

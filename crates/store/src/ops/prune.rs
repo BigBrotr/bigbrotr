@@ -19,6 +19,7 @@ mod keys;
 mod kinds;
 mod level;
 mod marked;
+mod past;
 mod provenance;
 mod room;
 
@@ -49,6 +50,7 @@ pub use self::import::ImportDoc;
 use self::import::Undo;
 pub use self::kinds::{KindList, named_kinds};
 pub use self::marked::MarkedDoc;
+pub use self::past::{Past, Took, past};
 pub use crate::calendar::Month;
 
 /// The first and the last month that `--before` takes: the partition expression of `events` and `POINTERS` puts every
@@ -98,7 +100,7 @@ impl Poorer {
     }
 
     pub(crate) fn as_str(self) -> &'static str {
-        level_name(self.level())
+        self.level().as_str()
     }
 
     /// The level of the name that `as_str` gives.
@@ -114,16 +116,6 @@ impl Poorer {
             Poorer::Lean => &["content"],
             Poorer::Meta => &["content", "tags", "sig"],
         }
-    }
-}
-
-/// The name of a level in `bigbrotr.toml` and in `events.level`.
-fn level_name(level: Level) -> &'static str {
-    match level {
-        Level::Full => "full",
-        Level::Lean => "lean",
-        Level::Meta => "meta",
-        Level::Skip => "skip",
     }
 }
 
@@ -937,7 +929,7 @@ fn still_stored(kinds: &[u16], stores: &[Level], target: Level) -> Result<(), Er
             .map(|(kind, _)| *kind)
             .collect();
         if !at.is_empty() {
-            named.push(format!("{} as {}", named_kinds(&at), level_name(level)));
+            named.push(format!("{} as {}", named_kinds(&at), level.as_str()));
             keys.push(kinds::runs(&at));
         }
     }
@@ -947,7 +939,7 @@ fn still_stored(kinds: &[u16], stores: &[Level], target: Level) -> Result<(), Er
     let rules: Vec<String> = keys
         .iter()
         .flat_map(|runs| runs.split(", "))
-        .map(|run| format!("\"{run}\" = \"{}\"", level_name(target)))
+        .map(|run| format!("\"{run}\" = \"{}\"", target.as_str()))
         .collect();
     Err(Error::PruneRefused {
         reason: format!(
@@ -1137,7 +1129,7 @@ impl Action {
                     .zip(&plans)
                     .map(|((kind, stores), plan)| KindDoc {
                         kind: *kind,
-                        stores: level_name(*stores).to_owned(),
+                        stores: stores.as_str().to_owned(),
                         from: plan.levels.clone(),
                         months: plan.months.clone(),
                         events: plan.events.unwrap_or_default(),
@@ -1786,6 +1778,14 @@ impl Form {
     }
 }
 
+/// The error of a row of `prune_log` that `Form::parse` does not know.
+fn unread(id: u64, what: &str) -> Error {
+    Error::PruneRefused {
+        reason: format!("prune_log row {id} has a form {what} whose arg this build does not read"),
+        fix: "bigbrotr doctor --report > report.json: open an issue and attach the file".to_owned(),
+    }
+}
+
 /// One action as its `prune_log` row holds it.
 #[derive(Clone, Debug)]
 pub(super) struct Run {
@@ -1822,15 +1822,7 @@ impl Run {
             .map_err(ch_error("read the running prune actions"))?;
         rows.into_iter()
             .map(|r| {
-                let form = Form::parse(&r.what, &r.arg).ok_or_else(|| Error::PruneRefused {
-                    reason: format!(
-                        "prune_log row {} has a form {} whose arg this build does not read",
-                        r.id, r.what
-                    ),
-                    fix:
-                        "bigbrotr doctor --report > report.json: open an issue and attach the file"
-                            .to_owned(),
-                })?;
+                let form = Form::parse(&r.what, &r.arg).ok_or_else(|| unread(r.id, &r.what))?;
                 Ok(Run {
                     id: r.id,
                     at_ms: r.at_ms,

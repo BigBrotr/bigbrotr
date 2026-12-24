@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::url::{self, HIDDEN_PATH, RelayUrl};
-use bigbrotr_store::pg::rows::registry::{self as rows, Discovery};
+use bigbrotr_store::pg::rows::registry::{self as rows, Brought};
 use bigbrotr_store::{Store, canon};
 use tokio_postgres::Client;
 
@@ -39,8 +39,42 @@ pub(super) struct Found {
     placeholders: BTreeSet<String>,
     /// The canonical URL of each text of the folder that the URL rules take.
     canonical: HashMap<String, String>,
+    /// The texts of the folder that the URL rules refuse.
+    refused: HashSet<String>,
     pub(super) counts: Relays,
     pub(super) conflicts: Vec<Conflict>,
+}
+
+impl Address {
+    /// An address that only the sightings of a folder name.
+    pub(super) fn of_url(url: String) -> Address {
+        let network = url
+            .split_once(':')
+            .filter(|(start, _)| *start == PLACEHOLDER);
+        Address {
+            network: network.map_or(String::new(), |(network, _)| network.to_owned()),
+            url,
+            state: String::new(),
+            alias_of: String::new(),
+        }
+    }
+}
+
+impl Found {
+    /// The addresses of the folder, and those of them that the registry does not hold yet.
+    pub(super) fn addresses(&self) -> (u64, u64) {
+        let Relays {
+            new,
+            known,
+            refused,
+            replaced,
+        } = self.counts;
+        let placeholders = super::count(self.placeholders.len());
+        (
+            new + known + refused + replaced + placeholders,
+            super::count(self.new.len()),
+        )
+    }
 }
 
 fn is_alias(address: &Address) -> bool {
@@ -66,12 +100,16 @@ pub(super) async fn find(
         if address.network == PLACEHOLDER {
             match placeholder(&address.url) {
                 Some(url) => _ = found.placeholders.insert(url),
-                None => found.counts.refused += 1,
+                None => {
+                    found.counts.refused += 1;
+                    found.refused.insert(address.url);
+                }
             }
             continue;
         }
         let Ok(url) = url::canonical(&address.url) else {
             found.counts.refused += 1;
+            found.refused.insert(address.url);
             continue;
         };
         let canonical = url.as_str().to_owned();
@@ -115,15 +153,38 @@ pub(super) async fn find(
     Ok(found)
 }
 
-/// Writes the new addresses of `found`, `active` when `open` holds the URL as the folder writes it, else `dormant`,
-/// and gives the registry id of each URL of the folder.
+/// The new addresses of one transaction: about a second of work, so a stop loses no more, and no writer of one of
+/// these URLs waits longer.
+const GROUP: usize = 500;
+
+/// The URLs of a folder in the registry.
+pub(super) struct Entered {
+    ids: HashMap<String, RelayId>,
+    refused: HashSet<String>,
+}
+
+impl Entered {
+    /// The registry id of a URL as the folder writes it; `Err`: the reason why it has none.
+    pub(super) fn id(&self, url: &str) -> Result<RelayId, &'static str> {
+        match self.ids.get(url) {
+            Some(id) => Ok(*id),
+            None if self.refused.contains(url) => Err("refused_url"),
+            None => Err("unlisted_url"),
+        }
+    }
+}
+
+/// Writes the new addresses of `found`, `active` when `open` holds the URL as the folder writes it, else `dormant`, in
+/// groups, each whole or not there: a run that goes on finds those that are there. `entered` hears their number after
+/// each group. Gives the registry id of each URL of the folder.
 pub(super) async fn enter(
     pg: &mut Client,
     run: NonZeroU16,
     found: &Found,
     open: &HashSet<String>,
     now_ms: i64,
-) -> Result<HashMap<String, RelayId>, Error> {
+    entered: &mut dyn FnMut(usize),
+) -> Result<Entered, Error> {
     let now = time(now_ms);
     let start = |a: &Address| {
         if open.contains(&a.url) {
@@ -134,75 +195,79 @@ pub(super) async fn enter(
     };
     // The target of an alias first: it can be new too.
     let (aliases, others): (Vec<_>, Vec<_>) = found.new.iter().partition(|(_, a)| is_alias(a));
-    for (url, address) in others {
-        write(pg, run, url, start(address), None, now).await?;
+    let mut done = 0;
+    for group in others.chunks(GROUP) {
+        let brought = group.iter().map(|(url, address)| Brought {
+            url,
+            state: start(address),
+            alias_of: None,
+        });
+        write(pg, run, &brought.collect::<Vec<_>>(), now).await?;
+        done += group.len();
+        entered(done);
     }
-    for (url, address) in aliases {
-        let target = match url::canonical(&address.alias_of) {
-            Ok(target) if target != *url => rows::relay_of(pg, &target).await?.map(|(id, _)| id),
-            _ => None,
-        };
-        let state = target.map_or(start(address), |_| RelayState::Alias);
-        write(pg, run, url, state, target, now).await?;
+    for group in aliases.chunks(GROUP) {
+        let target = |of: &Address| url::canonical(&of.alias_of).ok();
+        let targets: Vec<Option<RelayUrl>> = group.iter().map(|(_, a)| target(a)).collect();
+        let ids = ids_of(pg, targets.iter().flatten().map(RelayUrl::as_str)).await?;
+        let brought = group.iter().zip(&targets).map(|((url, address), target)| {
+            let target = target.as_ref().filter(|target| *target != url);
+            let alias_of = target.and_then(|target| ids.get(target.as_str()).copied());
+            Brought {
+                url,
+                state: alias_of.map_or(start(address), |_| RelayState::Alias),
+                alias_of,
+            }
+        });
+        write(pg, run, &brought.collect::<Vec<_>>(), now).await?;
+        done += group.len();
+        entered(done);
     }
     let mut ids = HashMap::new();
     for url in &found.placeholders {
         ids.insert(url.clone(), enter_placeholder(pg, run, url, now_ms).await?);
     }
-    let names: Vec<&str> = found.canonical.values().map(String::as_str).collect();
+    let relays = ids_of(pg, found.canonical.values().map(String::as_str)).await?;
+    for (text, canonical) in &found.canonical {
+        if let Some(id) = relays.get(canonical) {
+            ids.insert(text.clone(), relay_id(*id));
+        }
+    }
+    Ok(Entered {
+        ids,
+        refused: found.refused.clone(),
+    })
+}
+
+/// The registry ids of the relays of `urls`, by their URL.
+async fn ids_of<'u>(
+    pg: &Client,
+    urls: impl Iterator<Item = &'u str>,
+) -> Result<HashMap<String, i32>, Error> {
+    let urls: Vec<&str> = urls.collect();
     let relays = pg
         .query(
             "SELECT url, id FROM relay WHERE url = ANY($1) AND id >= 0",
-            &[&names],
+            &[&urls],
         )
         .await
         .map_err(pg_failed("read the registry ids of an import"))?;
-    let relays: HashMap<String, RelayId> = relays
-        .iter()
-        .map(|r| (r.get(0), relay_id(r.get(1))))
-        .collect();
-    for (text, canonical) in &found.canonical {
-        if let Some(id) = relays.get(canonical) {
-            ids.insert(text.clone(), *id);
-        }
-    }
-    Ok(ids)
+    Ok(relays.iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
-/// Writes a new address under its URL lock (docs/spec/census.md#registry-writes), so no other writer of the URL makes a
+/// Writes new addresses under their URL locks (docs/spec/census.md#registry-writes), so no other writer of a URL makes a
 /// second row or a candidate of it. A URL that has a relay by now keeps it.
 async fn write(
     pg: &mut Client,
     run: NonZeroU16,
-    url: &RelayUrl,
-    state: RelayState,
-    alias_of: Option<i32>,
+    new: &[Brought<'_>],
     now: SystemTime,
 ) -> Result<(), Error> {
-    let at = "enter an address of an import";
+    let at = "enter the addresses of an import";
     let tx = pg.transaction().await.map_err(pg_failed(at))?;
-    rows::lock(&tx, url).await?;
-    if rows::relay_of(&tx, url).await?.is_none() {
-        let candidate = rows::take_candidate(&tx, url).await?;
-        let discovery = Discovery {
-            at: now,
-            source: source_of(run),
-            from: None,
-            last_mentioned_at: candidate.and_then(|c| c.last_mentioned_at),
-        };
-        let host = rows::host(&tx, url).await?;
-        if let Some(id) = rows::insert_relay(&tx, url, host, state, now, &discovery).await? {
-            tx.execute(
-                "WITH decided AS (UPDATE relay SET alias_of = $2, alias_method = 'import', alias_at = $3 \
-                   WHERE id = $1 AND $2::integer IS NOT NULL) \
-                 INSERT INTO relay_state_log (relay, at, to_state, health, alias_of, reason) \
-                 SELECT id, $3, state, health, $2, $4 FROM relay WHERE id = $1",
-                &[&id, &alias_of, &now, &source_of(run)],
-            )
-            .await
-            .map_err(pg_failed(at))?;
-        }
-    }
+    let urls: Vec<&str> = new.iter().map(|r| r.url.as_str()).collect();
+    rows::lock_all(&tx, &urls).await?;
+    rows::insert_brought(&tx, new, now, &source_of(run)).await?;
     tx.commit().await.map_err(pg_failed(at))
 }
 

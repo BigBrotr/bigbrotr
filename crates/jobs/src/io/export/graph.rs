@@ -22,24 +22,28 @@ const SOURCES: [Source; 4] = {
             table: follows,
             rows: include_str!("sql/follows.sql"),
             key: &[Bytes, Bytes],
+            cut: None,
             twice: false,
         },
         Source {
             table: follow_span,
             rows: include_str!("sql/follow_span.sql"),
             key: &[Bytes, Bytes, Number("UInt64"), Bytes],
+            cut: None,
             twice: false,
         },
         Source {
             table: rank,
             rows: include_str!("sql/rank.sql"),
             key: &[Number("UInt32")],
+            cut: None,
             twice: false,
         },
         Source {
             table: rank_runs,
             rows: include_str!("sql/rank_runs.sql"),
             key: &[Number("UInt32")],
+            cut: None,
             twice: false,
         },
     ]
@@ -130,6 +134,7 @@ impl Graph {
                 ("run", found.run.into()),
                 ("last_run", found.last_run.into()),
             ],
+            session: None,
         };
         Ok(Graph {
             found,
