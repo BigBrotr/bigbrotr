@@ -438,6 +438,8 @@ impl Inputs<'_> {
         // history windows, the cold quota of the collector share and the wall clock.
         let (epoch, epoch_rx) = watch::channel(governor::EPOCH_MIN);
         let (hot, hot_rx) = watch::channel(Hot::History(BTreeSet::new()));
+        // The scheduler counts a session of an acknowledged epoch as the record does.
+        let (closed, closed_rx) = mpsc::unbounded_channel();
         // With provenance `off` the chain writes no sighting and counts each copy after the first of its id
         // (docs/spec/config.md#provenance).
         let writer = writer
@@ -458,7 +460,7 @@ impl Inputs<'_> {
         let keys = writer.wanted_keys();
         // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
         let (neg, neg_rx) = watch::channel(governor::State::START.neg);
-        let mut chain = tokio::spawn(chain::run(items_rx, writer, acks));
+        let mut chain = tokio::spawn(chain::run(items_rx, writer, acks, closed));
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
         let account = memory::Account::new(share.lists);
@@ -583,6 +585,7 @@ impl Inputs<'_> {
                 tally,
                 neg: neg_rx,
                 keys,
+                closed: closed_rx,
             },
             self.setup.clone(),
         );
@@ -1089,10 +1092,9 @@ where
 /// every start: any stop between the bodies of an epoch and its acknowledgement leaves a journal row, also a stop
 /// that leaves no `open` session. Its error ends the start before the rest, so no key is read beside an insert of the
 /// earlier process that the engine did not stop (`Error::ChainHeld` names the table, never the id). The cursor check
-/// runs at every start: the `batch` rows do not name the cursors that an epoch moved, and after a clean stop no cursor
-/// is ahead of its sessions, so it moves nothing then. The close goes last: an `open` row is the sign of an unclean
-/// stop, so a stop during the repair leaves the sign, and the next start runs the whole repair again. Each step is
-/// idempotent and deletes no row of the record.
+/// runs at every start; after a clean stop no cursor is above W, so it moves nothing then. The close goes last: an
+/// `open` row is the sign of an unclean stop, so a stop during the repair leaves the sign, and the next start runs the
+/// whole repair again. Each step is idempotent and deletes no row of the record.
 async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
     for done in writer.complete_journal().await? {
         tracing::warn!(
@@ -1102,7 +1104,10 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
             "start repair: cut epoch completed, the journaled sightings of its stored bodies written"
         );
     }
-    let moved = reconcile::cursors(store, None).await?;
+    let moved = reconcile::cursors(store).await?.moved_back;
+    if moved > 0 {
+        tracing::warn!(cursors = moved, "start repair: cursors moved back to W");
+    }
     // Step 3.2: an `open` row is the sign of an unclean stop, which can lose the locator rows of acknowledged epochs.
     if writer.open_sessions().await? > 0 {
         let now = SystemTime::now();
@@ -1116,11 +1121,10 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
         );
     }
     let closed = writer.close_open_sessions().await?;
-    if closed > 0 || !moved.back.is_empty() {
+    if closed > 0 {
         tracing::warn!(
             sessions = closed,
-            cursors = moved.back.len(),
-            "start repair: open sessions closed as interrupted at W, cursors moved back to what the sessions prove"
+            "start repair: open sessions closed as interrupted at W"
         );
     }
     Ok(())
@@ -1422,7 +1426,12 @@ mod tests {
             .with_provenance(provenance);
         let (items, items_rx) = mpsc::channel(1);
         let (acks, acks_rx) = watch::channel(None);
-        let chain = tokio::spawn(chain::run(items_rx, writer, acks));
+        let chain = tokio::spawn(chain::run(
+            items_rx,
+            writer,
+            acks,
+            tokio::sync::mpsc::unbounded_channel().0,
+        ));
         (items, chain, acks_rx)
     }
 

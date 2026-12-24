@@ -576,7 +576,12 @@ async fn chain_ends_on_a_new_fence() {
     drop(tx);
     let ended = within(
         "the chain ends",
-        Box::pin(bigbrotr_store::chain::run(rx, w, acks)),
+        Box::pin(bigbrotr_store::chain::run(
+            rx,
+            w,
+            acks,
+            tokio::sync::mpsc::unbounded_channel().0,
+        )),
     )
     .await;
     assert!(fenced(ended));
@@ -729,7 +734,12 @@ impl Chain {
             acks,
             deadline: clock.deadline(),
             clock,
-            task: tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx)),
+            task: tokio::spawn(bigbrotr_store::chain::run(
+                rx,
+                w,
+                acks_tx,
+                tokio::sync::mpsc::unbounded_channel().0,
+            )),
         }
     }
 

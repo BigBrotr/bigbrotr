@@ -271,7 +271,7 @@ async fn waiting_bodies_share_a_read() {
     known(&map, &events);
     for e in &events {
         hub.state().leaves(std::iter::once(&e.id));
-        s.rows(vec![body_of(e, server)], Vec::new());
+        s.rows(vec![body_of(e, server)]);
     }
     assert!(!hub.page(1_200), "1,200 wait");
     assert!(hub.page(1_201));

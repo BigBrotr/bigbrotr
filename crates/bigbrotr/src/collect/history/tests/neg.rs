@@ -2857,11 +2857,12 @@ fn some_of(events: &[Event], n: usize, take: usize) -> Vec<EventId> {
 
 // neg::cut_session_covers_its_pieces (docs/spec/collect.md#nip77, "Pieces"). Property: a window of ten times the room of
 // `wanted` comes to its end over sessions that each cover the pieces they finished, with and without `COUNT` and over a
-// restart: each stretch starts right below the last, the final session is `ok`, and no body is asked twice in one run of
-// the role or after it is in the record. The stop comes when a body request has just gone out: the ids that it cuts are
-// asked again after the restart. With `COUNT` the relay names at most half again as many ids as it
-// has. The events lie in 84 minutes of the month, so the first cuts by length do not split them. Source of truth: the
-// 5,000 ids of the corpus, the request log of the relay, and the rows of `sessions FINAL` and of `sightings`.
+// restart: each stretch starts right below the last, the final session is `ok`, and each body is asked once, but for two
+// reasons that the record gives: a check sampled the id, or the stop cut the request that asked it, so its body was not
+// stored then. The stop comes when a body request has just gone out. With `COUNT` the relay names at most half again as
+// many ids as it has. The events lie in 84 minutes of the month, so the first cuts by length do not split them. Source
+// of truth: the 5,000 ids of the corpus, the request log of the relay, and the rows of `sessions FINAL`, `sightings` and
+// `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cut_session_covers_its_pieces() {
     const ROOM: u64 = 500;
@@ -2901,14 +2902,23 @@ async fn cut_session_covers_its_pieces() {
         role.stop().await;
         assert_chain(&november(&db, a).await);
         assert_eq!(sweep::seen(&db, a, "req").await, hex_ids(&events));
-        let asked = ids();
-        let (first, second) = asked.split_at(first_run);
-        for run in [first, second] {
-            let once: BTreeSet<&EventId> = run.iter().collect();
-            assert_eq!(run.len(), once.len(), "count {count}: a body asked twice");
+        let mut may: HashMap<EventId, usize> = HashMap::new();
+        for sample in samples::samples_of(&db, a).await {
+            *may.entry(sample.id).or_default() += 1;
         }
-        let again = second.iter().filter(|id| came.contains(&hex::encode(id.0)));
-        assert_eq!(again.count(), 0, "count {count}: a stored body asked again");
+        let asked = ids();
+        let of_first: BTreeSet<EventId> = asked[..first_run].iter().copied().collect();
+        for id in of_first {
+            if !came.contains(&hex::encode(id.0)) {
+                *may.entry(id).or_default() += 1;
+            }
+        }
+        let mut times: HashMap<EventId, usize> = HashMap::new();
+        for id in &asked {
+            *times.entry(*id).or_default() += 1;
+        }
+        times.retain(|id, n| *n > 1 + may.get(id).copied().unwrap_or(0));
+        assert!(times.is_empty(), "count {count}: asked again: {times:?}");
         assert!(!count || named <= 7_500, "{named} ids named");
     }
 }

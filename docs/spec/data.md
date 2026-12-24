@@ -84,7 +84,7 @@ Release: v0.1
 | `rank_runs`, `rank`, `rank_edges` | ClickHouse | record | one computation of the ranking; one key, and one follow, of one of the two newest converged runs ([statistics.md#rank](statistics.md#rank)): no rebuild gives them again, so a backup holds them | — | — | v0.10 |
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
 | `host`, `endpoint`, `relay`, `candidate`, `candidate_day` | PostgreSQL | coordination | a host name; a scheme, port and parent path of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
-| `cursor`, `batch` | PostgreSQL | coordination | where one stream got to; one acknowledged epoch | — | — | v0.1 |
+| `cursor`, `batch` | PostgreSQL | coordination | the open gap of one relay; one acknowledged epoch | — | — | v0.1 |
 | `wanted`, `wanted_count` | PostgreSQL | coordination | a NIP-77 id whose body is missing; the number of these ids by relay ([#wanted-count](#wanted-count)) | transient | — | v0.2 |
 | `epoch_journal`, `chain_token` | PostgreSQL | coordination | the sightings and, from v0.3, the samples of one epoch of collect that is not acknowledged ([flow.md#epoch](flow.md#epoch)); the token that ends every chain query id of collect ([#writer-stopped](#writer-stopped)) | transient; 1 row | — | v0.2 |
 | `job`, `derived`, `marked_day`, `level_raise` | PostgreSQL | coordination | a job; a checkpoint of a derived table; an insert day to rebuild; a derived table to rebuild after a level raise ([statistics.md#level-raise](statistics.md#level-raise)) | — | — | v0.1, v0.3, v0.2, v0.3 |
@@ -1130,11 +1130,9 @@ CREATE TABLE relay_state_log (           -- every change of state, health or rou
 CREATE INDEX relay_state_log_not_copied ON relay_state_log (relay, at) WHERE NOT copied;  -- v0.3: the rows the census copies next
 
 CREATE TABLE cursor (
-  relay  integer REFERENCES relay(id),
-  stream text CHECK (stream IN ('live', 'history')),  -- one history subscription per relay (collect.md#req-walk)
-  pos    bigint,                         -- history (created_at, s): lowest created_at reached below the top of the range; moves only down, NULL until a session writes a window that starts below that top (collect.md#recovery-windows); live (Unix ms): start of the oldest gap no recovery answered, NULL = none (collect.md#live)
-  pinned bigint,                         -- oldest receive time not yet acknowledged of a cold partition, Unix ms
-  PRIMARY KEY (relay, stream)
+  relay  integer PRIMARY KEY REFERENCES relay(id),
+  pos    bigint,                         -- start of the oldest gap of live that no recovery answered, Unix ms, NULL = none (collect.md#live)
+  pinned bigint                          -- oldest receive time not yet acknowledged of a cold partition, Unix ms
 );
 
 CREATE TABLE batch (                     -- one row per acknowledged epoch: the history of W
@@ -1456,8 +1454,8 @@ The end-of-epoch transaction, as PostgreSQL logs it:
 BEGIN;
 INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms)
   VALUES (1796811262031, 'collect', '2026-12-09 10:14:22.000+00', 20796, 41877, 352);
-UPDATE cursor SET pos = 1796812800 WHERE relay = 412 AND stream = 'history';
-UPDATE cursor SET pinned = NULL WHERE relay = 977 AND stream = 'live';
+UPDATE cursor SET pos = 1796811260911 WHERE relay = 412;
+UPDATE cursor SET pinned = NULL WHERE relay = 977;
 DELETE FROM wanted WHERE (id, relay) IN (('\x9c1e…', 412), ('\x9c1e…', 1033));
 DELETE FROM open_epoch WHERE epoch = 1796811262031;   -- from v0.4: the number is no longer open
 COMMIT;
@@ -1479,7 +1477,7 @@ Every 2 s the writer closes an epoch and writes it in a fixed order: from v0.2 t
 | No sighting before its body | `events` is the first step; NIP-77 ids without a body wait in `wanted` | `sightings_without_event` = 0 |
 | Every event has at least one sighting when provenance is `all` | Body and first sighting are in the same epoch; from v0.2 the epoch's `epoch_journal` row holds those sightings until the epoch is acknowledged, and the next start of collect writes them after a crash between the two steps ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3.0) | `events_without_sighting`, outside `off` periods and removed months, and without the events of `prune_kept`, which a `prune --import` kept with no sighting and `doctor` names by their number ([#prune-import-events](#prune-import-events)); a body that a journal row holds is not counted while collect does not run ([cli.md#doctor](cli.md#doctor)). Until that start the statistics job reads `events` by `ins`, so counts stay exact ([statistics.md#no-sighting](statistics.md#no-sighting)) |
 | No session beyond the data | `sessions` after `sightings`; a final row waits for the cold rows of its relay ([flow.md#cold-wait](flow.md#cold-wait)) | `doctor`: sessions beyond data = 0 |
-| Progress is never newer than the data | cursors and W move only in the last transaction; a cursor move waits with its final row | `doctor`: cursors beyond acknowledged = 0 |
+| Progress is never newer than the data | cursors and W move only in the last transaction; a cursor move waits with its final row; collect takes a window as covered only once its epoch is acknowledged ([collect.md#coverage-ram](collect.md#coverage-ram)) | `doctor`: cursors beyond acknowledged = 0 |
 | The moves of one cursor are written in the order they were reported (from v0.2) | the final rows that move one cursor keep their report order from the actor to the commit ([flow.md#move-order](flow.md#move-order)) | `admit::final_rows_keep_order`, `chain::held_moves_keep_order`, `chain::moves_never_go_back` |
 | A relay or host has its copy before its first row | the copy is inserted synchronously before the first insert that cites it | `doctor`; `reconcile` copies missing rows both ways |
 | A relay, session or import id and the number of a ranking run are never reused | PostgreSQL sequences; after a restore `reconcile` moves them above the maximum in ClickHouse (`import_id` above `imports.id`, `sightings.src` and the runs that `prune_log` names: an import that was cut can have sightings and no `imports` row, and one that `prune --import` removed has neither; `rank_run` above `rank_runs.run`) | restore test with the two stores at different times |
@@ -1555,7 +1553,7 @@ WHERE ins >= {cut}
   AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins >= {cut});
 ```
 
-A body with `ins` at or after the cut has all its sightings at or after it, because a sighting is never written before its body. `reconcile` computes the cursors again from the restored record, whose `sessions` the backup took first ([#engines](#engines)), so the cursors are behind those events and `collect` fetches them again, with their real arrival time. Then `events_without_sighting` is 0 and `doctor` exits 0 after a restore ([deploy.md#restore](deploy.md#restore)).
+A body with `ins` at or after the cut has all its sightings at or after it, because a sighting is never written before its body. The backup took `sessions` first ([#engines](#engines)), so no restored session covers those events and `collect` fetches them again, with their real arrival time. Then `events_without_sighting` is 0 and `doctor` exits 0 after a restore ([deploy.md#restore](deploy.md#restore)).
 
 Release: v0.1 (the invariants); v0.3 (`invariant_day`, `doctor` from stored results, `--full`, the detached-parts check, the cleanup after a restore)
 
@@ -2347,7 +2345,7 @@ Warm unless marked cold. "Load" = with the writer at 300,000 sightings and 20,00
 | Latest 100 with one tag value | `tags` | 2–3 ms warm, 14–49 ms cold | test corpus |
 | Latest kind 0 of one pubkey | `events` key | 1–4 ms; 36 ms cold | test corpus |
 | Latest kind 0 of 10,000 pubkeys | `events` key or `current` | 22–36 ms | test corpus |
-| NIP-77 window load, one day | `sightings` range | 0.06–0.07 s warm, 0.33 s cold (7.3 M rows) | densest month |
+| The ids that were seen, of one day | `sightings` range | 0.06–0.07 s warm, 0.33 s cold (7.3 M rows) | densest month |
 | 50,000 (created_at, id) pairs | `sightings` key, external table | 0.12 s warm, 0.23 s cold | densest month |
 | All events of a relay in a month | `sightings` scan of the month | 0.81 s for a large relay (140.7 M rows read) | densest month |
 | Relay page (90 days, kinds, last 20 events) | `relay_day`, `relay_kind_month` | p50 6.1 ms (224 ms with the day first in the key) | test corpus |

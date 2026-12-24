@@ -10,6 +10,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::SystemTime;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
@@ -157,7 +158,12 @@ impl<'a> Harness<'a> {
         let (items, items_rx) = mpsc::channel(512);
         let (acks_tx, acks) = watch::channel(None);
         let cold = writer.cold();
-        let chain = tokio::spawn(chain::run(items_rx, writer, acks_tx));
+        let chain = tokio::spawn(chain::run(
+            items_rx,
+            writer,
+            acks_tx,
+            tokio::sync::mpsc::unbounded_channel().0,
+        ));
         let mut registry = Registry::default();
         let store = Arc::new(db.store_as("collect").await);
         let map = admit::SharedMap::default();
@@ -254,12 +260,8 @@ impl<'a> Harness<'a> {
 
     /// The written windows of the closed history sessions of `relay`, as the role reads them.
     pub(super) async fn covered(&self, relay: RelayId) -> Vec<bigbrotr_core::Window> {
-        self.store
-            .covered()
-            .await
-            .unwrap()
-            .remove(&relay)
-            .unwrap_or_default()
+        let coverage = self.store.coverage(SystemTime::now()).await.unwrap();
+        coverage.of(relay, []).covered
     }
 
     /// One NIP-77 session of `relay` on `window`, to its final row: the reconciliation, the fetch of each need id
@@ -577,11 +579,12 @@ async fn unserved_id_covers_window() {
         relays: vec![plan::Relay {
             id: relay,
             class: Class::Nip77,
-            cursor: None,
+            top: None,
             served: 0,
             room: true,
             depth_limit: None,
             covered,
+            revisited: None,
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),

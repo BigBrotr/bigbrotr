@@ -164,10 +164,8 @@ mod chain {
             epoch.push_check(collect_check(host, r, at)).unwrap();
             epoch.push_cursor(CursorMove {
                 relay: r,
-                stream: Stream::History,
                 pos: Change::Set(i64::try_from(t_from).unwrap()),
                 pinned: Change::Keep,
-                wanted: Vec::new(),
             });
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
@@ -206,7 +204,7 @@ mod chain {
             ),
             (
                 "cursor",
-                "SELECT concat_ws(' ', relay, stream, pos, 'pinned', pinned) FROM cursor ORDER BY relay, stream",
+                "SELECT concat_ws(' ', relay, pos, 'pinned', pinned) FROM cursor ORDER BY relay",
             ),
         ] {
             let rows = db.postgres().query(sql, &[]).await.unwrap();
@@ -1656,8 +1654,8 @@ mod chain {
     }
 
     // Property: a copy that came `Unsure` of an id that `events` holds at the same level or a richer one adds its
-    // sighting and no row of a body, in `events` or in a table that has a row for each body; one that is richer than the
-    // stored row is written with the first insert day. The chain gives the totals since it started in `Ack::unsure`.
+    // sighting and no row of a body, in `events` or in a table that has a row for each body, so no second arrival; one
+    // that is richer than the stored row is written with the first insert day, and arrives again. The chain gives the totals since it started in `Ack::unsure`.
     // `Unsure` bodies of 3 stored keys and of 2 new ones, the two kinds in one epoch too. An epoch with no `Unsure` body
     // sends no read, each other one read. Source of truth: the copies sent here, the rows by SQL with the merges of
     // `events` stopped, and ClickHouse's own `system.query_log`.
@@ -1723,6 +1721,9 @@ mod chain {
         let ack = run.epoch().await;
         assert_eq!((ack.unsure.known, ack.unsure.repeated), (3, 1));
         assert_eq!(repeated_rows(&db).await, 1);
+        // The leaner body and the richer one are two arrivals.
+        let arrivals = ch_count(&db, "SELECT count() FROM by_arrival").await;
+        assert_eq!(arrivals, 8);
         assert_eq!(events_repeats(&db).await, 1);
         assert_eq!(key_reads(&db, reads + 1).await, reads + 1);
         let lean = "SELECT count() FROM events FINAL WHERE level != 'full'";

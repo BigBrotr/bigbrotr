@@ -22,11 +22,8 @@
 //! asks it; its `unserved::Tally`, which the hub holds, gives its final row. The runner gives the hub the third failure
 //! of each id, the stage each wanted id and each sighting. A session that a request that did not go out ends writes
 //! `t_from = t_to`, `refused`, `no_credit` or `interrupted` by `Fetched.refused` and `Fetched.budget`. The runner
-//! writes the final row through the stage, with the cursor move of its written window: the stage sends the move after
-//! the row, so it commits in the epoch transaction that holds the row or a later one, never before. The `wanted` rows
-//! of the bodies are not the runner's: the stage deletes them as the bodies come (`admit::Stage::came`). The plan reads
-//! the cursor that the runner moved in RAM from the moment the row goes out, so no window is asked twice while its
-//! epoch waits for its acknowledgement.
+//! writes the final row through the stage. The `wanted` rows of the bodies are not the runner's: the stage deletes them
+//! as the bodies come (`admit::Stage::came`).
 //!
 //! A NEG session that failed a check has its `wanted` rows deleted before its final row goes, by `Store::unwant` on a
 //! task of its own (docs/spec/collect.md#spot-checks, "What a failed check does"). Its relay gets no session
@@ -48,14 +45,10 @@
 //! connection of the hour gets none, and a relay with bodies to serve keeps its socket for one visit
 //! (docs/spec/collect.md#limits, "History sockets").
 //!
-//! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) also reads its
-//! history sessions that ended refused or covered a window and the asked windows of its closed live recoveries: from
-//! the store at each step, and from each end before its epoch is acknowledged (the runner's own ends;
-//! `Toward::Recovered` from the stage), so a refused window or a recovery window is never read late for one step. A
-//! recovery window lies above the cursor, which does not hold it, so without the written windows of the runner's own
-//! ends the plan would ask it again at each step until the epoch of its session is acknowledged. RAM keeps only the
-//! ends that the last store read did not hold: the store read is the record, and a list that kept every window would
-//! grow with each recovery and be compared pair by pair at each step.
+//! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) comes from its
+//! closed sessions: `store::coverage::Coverage`, one read of the record at the first step and then the sessions of each
+//! epoch once it is acknowledged (`chain::run`), so a step reads no `sessions` row. The runner's own ends
+//! count from the moment that they go out (`Runner::sent`), so no window is asked twice while its epoch waits.
 //!
 //! The recent window of each relay is asked again (`scheduler::revisit`; docs/spec/collect.md#recent-walk): each step
 //! starts the revisits that are due before the sessions of history, as their relays get no other one meanwhile. A
@@ -88,12 +81,12 @@ use bigbrotr_net::actor::{self, Ids, LocalSet, Report, SessionEnd, Stop, Stored}
 use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
-use bigbrotr_store::coverage::{Cut, Held, HistoryEnd, Revisited};
+use bigbrotr_store::coverage::{Closed, Coverage, Cut, Held, HistoryEnd, Revisited};
 use bigbrotr_store::dedupe::{self, NewestIds};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::pg;
 use bigbrotr_store::pg::rows::wanted;
-use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream, WantedKeys};
+use bigbrotr_store::writer::{Hot, SessionMethod, WantedKeys};
 use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -249,6 +242,8 @@ pub(super) struct Parts {
     pub(super) neg: watch::Receiver<Neg>,
     /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`): while one waits, the sweep reads no page.
     pub(super) keys: watch::Receiver<WantedKeys>,
+    /// The closed sessions of each acknowledged epoch (`chain::run`).
+    pub(super) closed: mpsc::UnboundedReceiver<Vec<Closed>>,
 }
 
 /// The sweep of `wanted` (docs/spec/collect.md#sweep): where its pass reads next, and the session of each relay under
@@ -507,20 +502,11 @@ pub(super) struct Runner {
     /// Each session whose void rows are deleted (`Run::delete`).
     deleted_tx: mpsc::UnboundedSender<SessionId>,
     deleted_rx: mpsc::UnboundedReceiver<SessionId>,
-    /// The history cursor of each relay as the runner moved it, before the store reads it back. A written window
-    /// always starts at the cursor that its session moved, and the plan asks only below the cursor, so this is how
-    /// the plan reads a written window whose epoch waits for its acknowledgement.
-    pos: HashMap<RelayId, u64>,
-    /// The runner's own history ends that ended refused and that the last store read did not hold.
-    refused: HashMap<RelayId, Vec<plan::Refused>>,
-    /// The lowest top of the refused history windows of each relay at the last step, of the store and of RAM.
-    refused_low: HashMap<RelayId, u64>,
-    /// The asked windows of closed live recoveries that the stage sent and the last store read did not hold; none
-    /// while `since` is none, when history asks nothing.
-    recovered: HashMap<RelayId, Vec<Window>>,
-    /// The written windows of the runner's own history ends that the last store read did not hold.
-    written: HashMap<RelayId, Vec<Window>>,
-    /// Those of its cut NIP-77 sessions, as `written`, by the reads of `above`.
+    /// What the closed sessions of the record say of each relay; `None` before the first step that read them.
+    coverage: Option<Coverage>,
+    /// The runner's own ends that went to the stage and whose epoch is not acknowledged.
+    sent: BTreeMap<SessionId, Closed>,
+    /// The runner's own cut NIP-77 sessions that the last read of `above` did not hold.
     cuts: HashMap<RelayId, Vec<Cut>>,
     served: BTreeMap<RelayId, u64>,
     /// The relays that walk no history at the last read of the registry (`plan::walked_by_reference`).
@@ -581,11 +567,8 @@ impl Runner {
             probed_rx,
             deleted_tx,
             deleted_rx,
-            pos: HashMap::new(),
-            refused: HashMap::new(),
-            refused_low: HashMap::new(),
-            recovered: HashMap::new(),
-            written: HashMap::new(),
+            coverage: None,
+            sent: BTreeMap::new(),
             cuts: HashMap::new(),
             served: BTreeMap::new(),
             walked: HashSet::new(),
@@ -673,6 +656,7 @@ impl Runner {
     async fn step(&mut self) {
         // Before the step reads the credit and `neg`: one that comes later gives the next step.
         self.parts.neg.mark_unchanged();
+        self.acknowledged();
         let now = (self.setup.clock)();
         self.now = now;
         let at = now_ms();
@@ -711,6 +695,19 @@ impl Runner {
         self.refetch().await;
         self.pump();
         self.drain().await;
+    }
+
+    /// Takes the sessions that the chain acknowledged since the last step. Before the read of the coverage they are in
+    /// the record that it reads, and one that comes twice changes nothing.
+    fn acknowledged(&mut self) {
+        while let Ok(closed) = self.parts.closed.try_recv() {
+            for s in closed {
+                self.sent.remove(&s.id);
+                if let Some(coverage) = &mut self.coverage {
+                    coverage.add(&s);
+                }
+            }
+        }
     }
 
     /// A body request is late when its relay answers it for `Setup::slow`, and when its dial waits for the next hour:
@@ -1042,7 +1039,7 @@ impl Runner {
             let stored = if live {
                 let gap_from_ms = match self.parts.board.gap_of(relay) {
                     Some(from) => from,
-                    None => self.parts.store.cursor(relay, Stream::Live).await?,
+                    None => self.parts.store.cursor(relay).await?,
                 };
                 self.parts.board.gap(relay, gap_from_ms);
                 Some(Stored {
@@ -1074,7 +1071,7 @@ impl Runner {
         self.runs.retain(|session, run| {
             let lost = run.relay == relay && hub.queued(*session);
             if lost {
-                hub.end(*session, Vec::new());
+                hub.end(*session);
             }
             !lost
         });
@@ -1448,28 +1445,9 @@ impl Runner {
     ) -> Result<(), bigbrotr_store::Error> {
         let clock = unix_s(now);
         let now_ms = unix_ms(now);
-        self.served = self.parts.store.served(now).await?;
-        let holds = |s: &Window, w: &Window| s.t_from <= w.t_from && w.t_to <= s.t_to;
-        let mut covered = self.parts.store.covered().await?;
-        held_back(&mut self.written, &mut covered, holds);
-        let mut recovered = self.parts.store.recoveries().await?;
-        held_back(&mut self.recovered, &mut recovered, holds);
-        let mut refused: BTreeMap<RelayId, Vec<plan::Refused>> = self
-            .parts
-            .store
-            .refused()
-            .await?
-            .into_iter()
-            .map(|(relay, rows)| {
-                let rows = rows.into_iter().map(|r| plan::Refused {
-                    status: r.status,
-                    top: r.t_to,
-                    started_ms: r.started_ms,
-                });
-                (relay, rows.collect())
-            })
-            .collect();
-        held_back(&mut self.refused, &mut refused, |s, r| s == r);
+        if self.coverage.is_none() {
+            self.coverage = Some(self.parts.store.coverage(now).await?);
+        }
         let recent = clock.saturating_sub(revisit::RECENT_S);
         if self.revisited.is_none() {
             let since = UNIX_EPOCH + Duration::from_secs(recent);
@@ -1480,14 +1458,7 @@ impl Runner {
         }
         let actors: Vec<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
         let placed = |r: &RelayId| actors.contains(r) || self.ending.contains_key(r);
-        self.written.retain(|r, _| placed(r));
         self.cuts.retain(|r, _| placed(r));
-        self.recovered.retain(|r, _| placed(r));
-        self.refused.retain(|r, _| placed(r));
-        self.refused_low = actors
-            .iter()
-            .filter_map(|&r| Some((r, refused.get(&r)?.iter().map(|x| x.top).min()?)))
-            .collect();
         let mut relays = Vec::new();
         // The relays that this step may give a session: none in its host pause, whose session would wait for a new
         // connection, in the wait of the ladder, probed, or with a late request, behind which a session would wait. While
@@ -1495,6 +1466,9 @@ impl Runner {
         // (`Inputs::nip77`; docs/spec/flow.md#neg).
         let mut asked = HashSet::new();
         let mut held_hosts = HashMap::new();
+        if let Some(coverage) = &mut self.coverage {
+            self.served = coverage.served(now);
+        }
         // Before the sweep of this step: the relays that found no place at the last one get theirs.
         let mut ways = self.ways(actors.iter().copied());
         ways.keep(self.sweep.lacks);
@@ -1520,45 +1494,26 @@ impl Runner {
             {
                 asked.insert(relay);
             }
-            // A relay of class `live` has no history: only a daily walk, when it has no live socket.
-            let history = class != Class::Live;
-            let stored = if history {
-                self.parts.store.cursor(relay, Stream::History).await?
-            } else {
-                None
-            };
-            let cursor = stored
-                .and_then(|p| u64::try_from(p).ok())
-                .into_iter()
-                .chain(self.pos.get(&relay).copied())
-                .min()
-                // A failed window held the cursor back before a restart (`Ladder::failed_above`): a session covered
-                // seconds that no live recovery asked, and moved nothing. The range goes up to the newest second
-                // again, also when an older window was refused.
-                .or_else(|| {
-                    if !history {
-                        return None;
-                    }
-                    let asked = recovered.get(&relay).map_or(&[][..], Vec::as_slice);
-                    plan::newest_gap(covered.get(&relay)?, asked)
-                        .map(|_| plan::newest(class, clock))
-                });
-            if let Some(c) = cursor {
-                self.pos.insert(relay, c);
-            }
+            let sent = self.sent.values().filter(|s| s.relay == relay);
+            let of = self
+                .coverage
+                .as_ref()
+                .map(|c| c.of(relay, sent))
+                .unwrap_or_default();
             let rows = self.parts.board.wanted_rows(relay);
             relays.push(plan::Relay {
                 id: relay,
                 class,
-                cursor,
+                top: of.top(),
                 served: self.served.get(&relay).copied().unwrap_or(0),
                 room: share::starts(self.setup.wanted, rows, all.saturating_sub(rows)),
                 depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
-                covered: covered.remove(&relay).unwrap_or_default(),
+                covered: of.covered,
+                revisited: of.revisited,
                 broad_filters: p.probe.broad_filters_refused == Some(true),
                 probed_at: p.probe.probed_at.map(unix_ms),
-                refused: refused.remove(&relay).unwrap_or_default(),
-                recovered: recovered.remove(&relay).unwrap_or_default(),
+                refused: of.refused,
+                recovered: of.recovered,
                 walks_history: !self.walked.contains(&relay),
             });
         }
@@ -1793,7 +1748,7 @@ impl Runner {
                 None => h.history(window, class, session, local),
             });
         if sent.is_none() {
-            self.parts.hub.end(session, Vec::new());
+            self.parts.hub.end(session);
             return false;
         }
         tracing::debug!(
@@ -2111,13 +2066,6 @@ impl Runner {
                 self.pump();
                 self.drain().await;
             }
-            // With `since = "none"` history asks nothing, so no recovery window either
-            // (docs/spec/collect.md#recovery-windows).
-            Toward::Recovered { relay, window } => {
-                if self.setup.since.is_some() {
-                    self.recovered.entry(relay).or_default().push(window);
-                }
-            }
         }
     }
 
@@ -2317,7 +2265,7 @@ impl Runner {
         self.finish(session, e).await;
     }
 
-    /// The final row of a session, through the stage, with its cursor move; then the ladder and the window get its end.
+    /// The final row of a session, through the stage; then the ladder and the window get its end.
     async fn finish(&mut self, session: SessionId, mut e: SessionEnd) {
         let Some(run) = self.runs.remove(&session) else {
             return;
@@ -2325,7 +2273,6 @@ impl Runner {
         // Out of the hub first: no failure and no sighting reaches the Tally after its count.
         let tally = self.parts.hub.tally(session).unwrap_or_default();
         let wants = tally.wants();
-        let mut moves = Vec::new();
         if e.method == Method::Neg {
             let bottom = run.window.t_from;
             let end = tally.end(e.status, e.window, bottom, &self.parts.unserved);
@@ -2342,62 +2289,33 @@ impl Runner {
         self.parts.hub.cut_unproved(&mut e);
         let covered = !e.window.is_empty();
         let history = run.revisit.is_none();
-        // A refused revisit stops nothing: its top is the clock, and all of history lies below it
-        // (docs/spec/collect.md#history-asks).
-        if history
-            && matches!(
-                e.status,
-                Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
-            )
-        {
-            self.refused
-                .entry(run.relay)
-                .or_default()
-                .push(plan::Refused {
-                    status: e.status,
-                    top: e.window.t_to,
-                    started_ms: e.started_ms,
-                });
+        // The stage writes no row of a session that asked nothing and covers nothing.
+        if e.asked || covered {
+            let sent = Closed {
+                id: session,
+                relay: run.relay,
+                method: match e.method {
+                    Method::Neg => SessionMethod::Neg,
+                    _ => SessionMethod::Req,
+                },
+                status: e.status,
+                revisit: !history,
+                since: None,
+                window: e.window,
+                started_ms: e.started_ms,
+                ended_ms: e.ended_ms,
+                bytes: e.bytes,
+            };
+            self.sent.insert(session, sent);
         }
-        let low = self
-            .refused
-            .get(&run.relay)
-            .into_iter()
-            .flatten()
-            .map(|r| r.top)
-            .chain(self.refused_low.get(&run.relay).copied())
-            .min();
-        let top = plan::top(self.pos.get(&run.relay).copied(), low, unix_s(self.now));
-        if covered {
-            self.written.entry(run.relay).or_default().push(e.window);
-            if e.method == Method::Neg && e.status == Status::NoCredit {
-                self.parts.hub.widen(run.relay, self.setup.wanted.per_relay);
-                self.cuts.entry(run.relay).or_default().push(Cut {
-                    window: e.window,
-                    missing: e.missing,
-                    remote_ids: e.remote_ids,
-                    ended_ms: e.ended_ms,
-                });
-            }
-            // The cursor moves only down, to the bottom of a written window that starts below the top of the range:
-            // a session on a recovery window at or above it moves nothing (docs/spec/collect.md#recovery-windows).
-            if e.window.t_from < top && !self.ladder.failed_above(run.relay, e.window, top) {
-                self.pos.insert(run.relay, e.window.t_from);
-                moves.push(CursorMove {
-                    relay: run.relay,
-                    stream: Stream::History,
-                    pos: Change::Set(i64::try_from(e.window.t_from).unwrap_or(i64::MAX)),
-                    pinned: Change::Keep,
-                    wanted: Vec::new(),
-                });
-            }
-        } else if history
-            && matches!(e.status, Status::Violation | Status::Inconsistent)
-            && run.window.t_to <= top
-        {
-            // The range of a relay with no cursor ends at its first session (docs/spec/collect.md#history-asks): with
-            // no top in RAM, the seconds since would be a window to ask at each step, before the failed one.
-            self.pos.entry(run.relay).or_insert(run.window.t_to);
+        if covered && e.method == Method::Neg && e.status == Status::NoCredit {
+            self.parts.hub.widen(run.relay, self.setup.wanted.per_relay);
+            self.cuts.entry(run.relay).or_default().push(Cut {
+                window: e.window,
+                missing: e.missing,
+                remote_ids: e.remote_ids,
+                ended_ms: e.ended_ms,
+            });
         }
         tracing::debug!(
             relay_id = run.relay.0,
@@ -2426,7 +2344,7 @@ impl Runner {
             let ended = u64::try_from(e.ended_ms.div_euclid(1_000)).unwrap_or(0);
             self.failed.insert(run.relay, ended);
         }
-        self.parts.hub.end(session, moves);
+        self.parts.hub.end(session);
         if self.parts.stage.send(Report::SessionEnd(e)).await.is_err() {
             tracing::warn!(session = session.0, "the stage has ended: no final row");
         }
@@ -3351,21 +3269,6 @@ fn broad_result(p: &Probed) -> Option<SpotResult> {
 fn apply(after: After, p: &mut pg::Probed) {
     p.probe.class = Some(after.class);
     p.depth_limit = after.depth_limit.and_then(|d| i64::try_from(d).ok());
-}
-
-/// Adds to the store read `stored` each of the runner's `pending` ends that no entry of its relay `holds`, and keeps in
-/// `pending` only those: the ends whose epoch still waits for its acknowledgement.
-fn held_back<T: Copy>(
-    pending: &mut HashMap<RelayId, Vec<T>>,
-    stored: &mut BTreeMap<RelayId, Vec<T>>,
-    holds: impl Fn(&T, &T) -> bool,
-) {
-    for (relay, ends) in pending.iter_mut() {
-        let stored = stored.entry(*relay).or_default();
-        ends.retain(|e| !stored.iter().any(|s| holds(s, e)));
-        stored.extend(ends.iter().copied());
-    }
-    pending.retain(|_, ends| !ends.is_empty());
 }
 
 /// The window of one second.

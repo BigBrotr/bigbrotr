@@ -23,7 +23,6 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State as RoleState
 use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
-use bigbrotr_store::writer::Stream;
 use bigbrotr_store::{Error, Store};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -2217,7 +2216,7 @@ async fn reopens_after_terminate() {
     assert_eq!(store.relay_id(&url, "operator").await.unwrap(), a);
     assert_eq!(opened_since(&db, "store", since).await, 1);
     end_backends(&db).await;
-    assert_eq!(store.cursor(a, Stream::Live).await.unwrap(), None);
+    assert_eq!(store.cursor(a).await.unwrap(), None);
     end_backends(&db).await;
     assert_eq!(store.w_ms().await.unwrap(), None);
     end_backends(&db).await;

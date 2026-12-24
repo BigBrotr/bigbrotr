@@ -93,11 +93,12 @@ async fn overflow_window_covers() {
             state.push(plan::Relay {
                 id,
                 class,
-                cursor: covered.iter().map(|c| c.t_from).min(),
+                top: covered.iter().map(|c| c.t_to).max(),
                 served: 0,
                 room: true,
                 depth_limit: None,
                 covered,
+                revisited: None,
                 broad_filters: false,
                 probed_at: None,
                 refused: Vec::new(),

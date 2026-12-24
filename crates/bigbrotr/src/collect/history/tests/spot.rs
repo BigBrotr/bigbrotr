@@ -1335,7 +1335,8 @@ async fn depth_limit_keeps_class() {
 }
 
 // Property: a depth limit stays when another session fails, days after it: every failed session since the probe is
-// judged by the `ok` sessions of the 7 days before its own end. H (paged) was probed 6 d 22 h ago; the record holds an
+// judged by the `ok` sessions of the 7 days before its own end. H (paged) was probed 6 d 22 h ago; the record holds its
+// first session, a `violation` at the start of the plan, which gives the top of its range, an
 // `ok` `req` window that ended 3 h before that probe, a deeper `inconsistent` one of 5 min after it, and the depth
 // limit that this one gave. H hides events that it serves by id, so its windows fail now: 3 of them move it to `live`,
 // with the depth limit in place, and the deep one is not one of the 3. Hostile: H. Oracles: `sessions FINAL` with SQL
@@ -1381,6 +1382,11 @@ async fn depth_limit_outlives_a_later_failure() {
     let probed_ms = i64::try_from(unix_s(probed) * 1_000).unwrap();
     let ends = [
         (
+            Status::Violation,
+            (START_S, START_S),
+            probed_ms - 4 * 3_600_000,
+        ),
+        (
             Status::Ok,
             (NOV_1, NOV_1 + 3_600),
             probed_ms - 3 * 3_600_000,
@@ -1389,7 +1395,7 @@ async fn depth_limit_outlives_a_later_failure() {
     ];
     let mut epoch = testkit::epoch(2);
     for (n, (status, (from, to), ended_ms)) in (0..).zip(ends) {
-        let proved = status == Status::Ok;
+        let said = status != Status::Inconsistent;
         epoch.push_session(SessionRow {
             // Far from the ids that the writer gives the runner's sessions.
             id: SessionId(1 << 40 | n),
@@ -1397,8 +1403,8 @@ async fn depth_limit_outlives_a_later_failure() {
             access: bigbrotr_core::Access::Anon,
             method: SessionMethod::Req,
             filter: format!(r#"{{"since":{from},"until":{}}}"#, to - 1),
-            t_from: if proved { from } else { 0 },
-            t_to: if proved { to } else { 0 },
+            t_from: if said { from } else { 0 },
+            t_to: if said { to } else { 0 },
             started_ms: ended_ms - 1_000,
             ended_ms,
             found: 0,

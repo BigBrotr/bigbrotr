@@ -507,6 +507,8 @@ type SeenMonths = Arc<Mutex<Vec<BTreeSet<u32>>>>;
 
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
+    /// The dedupe map of the stage.
+    map: admit::SharedMap,
     account: Account,
     acks: watch::Receiver<Option<Ack>>,
     /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`).
@@ -515,8 +517,6 @@ struct Role {
     hot: watch::Receiver<Hot>,
     /// What the runner tells the stage summary.
     tally: crate::collect::stages::Tally,
-    /// The dedupe map of the stage.
-    map: admit::SharedMap,
     /// The verdicts of the stage (`bb_collect_admitted_total`), and its board with the reject counts of each relay's
     /// day.
     verdicts: metrics::AdmitMetrics,
@@ -591,12 +591,15 @@ impl Role {
             .filter(|p| p.probe.broad_filters_refused == Some(true))
             .map(|p| p.relay)
             .collect();
+        let (closed_tx, closed) = mpsc::unbounded_channel();
+        let mut inputs = chain::Inputs {
+            ..chain::Inputs::default()
+        };
         if let Some(keys) = wiring.wanted_limit {
-            writer = writer.with_wanted_limit(keys).with_inputs(chain::Inputs {
-                clock: Arc::new(OneStatement::default()),
-                ..chain::Inputs::default()
-            });
+            writer = writer.with_wanted_limit(keys);
+            inputs.clock = Arc::new(OneStatement::default());
         }
+        let writer = writer.with_inputs(inputs);
         let keys = writer.wanted_keys();
         let waiting = keys.clone();
         let pg = wiring.runner_pg.unwrap_or_else(|| db.postgres_url());
@@ -626,8 +629,8 @@ impl Role {
                 tokio::select! {
                     i = items_rx.recv(), if open && !*unread.borrow() => match i {
                         Some(i) => {
-                            if let Item::Cursor(c) = &i {
-                                sent.fetch_add(c.wanted.len(), Ordering::SeqCst);
+                            if let Item::Arrived(_, ids) = &i {
+                                sent.fetch_add(ids.len(), Ordering::SeqCst);
                             }
                             queue.push_back(i);
                         }
@@ -640,7 +643,7 @@ impl Role {
         });
         let (acks_tx, acks) = watch::channel(None);
         let cold = writer.cold();
-        let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx));
+        let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx, closed_tx));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
         let (hub, toward, checks) = Hub::new();
@@ -1035,6 +1038,7 @@ impl Role {
                 tally: tally.clone(),
                 neg,
                 keys,
+                closed,
             },
             Setup {
                 listed: (!wiring.discovered)
@@ -1065,12 +1069,12 @@ impl Role {
         });
         let runner = tokio::spawn(runner.run(runner_stopped, checks).with_subscriber(pages));
         Role {
+            map,
             account,
             acks,
             keys: waiting,
             hot,
             tally,
-            map,
             verdicts,
             board: stage_board,
             spot_checks,
@@ -1211,7 +1215,11 @@ impl Role {
             }
         })
         .await;
-        assert!(waited.is_ok(), "not reached: {what}");
+        if waited.is_err() {
+            let log = &self.tapped.lock().unwrap().log;
+            let last = &log[log.len().saturating_sub(20)..];
+            panic!("not reached: {what}; the last lines of the runner, with their step: {last:#?}");
+        }
     }
 
     /// The stop of a crash: every task of the role ends where it is, with no final row and no last epoch; the actors
@@ -1308,33 +1316,6 @@ fn holds(windows: &[(u64, u64)], from: u64, to: u64) -> bool {
     true
 }
 
-/// The history cursor of each relay, and the `t_from` of the written windows of its closed sessions, read in that
-/// order: a cursor committed before the read of the sessions has its session in that read.
-async fn cursors_proved(db: &TempDb) -> Vec<(u32, i64, bool)> {
-    let cursors: Vec<(i32, i64)> = db
-        .postgres()
-        .query(
-            "SELECT relay, pos FROM cursor WHERE stream = 'history' AND pos IS NOT NULL",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
-    let windows = written(db).await;
-    cursors
-        .into_iter()
-        .map(|(relay, pos)| {
-            let relay = u32::try_from(relay).unwrap();
-            let proved = windows
-                .get(&relay)
-                .is_some_and(|ws| ws.iter().any(|(f, _)| i64::try_from(*f).unwrap() == pos));
-            (relay, pos, proved)
-        })
-        .collect()
-}
-
 fn hex_ids(events: &[Event]) -> BTreeSet<String> {
     events.iter().map(|e| hex::encode(e.id.0)).collect()
 }
@@ -1350,16 +1331,15 @@ async fn sighted(db: &TempDb, relay: RelayId) -> BTreeSet<String> {
         .collect()
 }
 
-// scheduler::history_covers_replay. Property: the role's history covers every id of every relay, by its class, and
-// proves each cursor before it moves. 3 paged and 2 NIP-77 replay relays hold the same 60 events in 2023-10 and
-// 2023-11; `since` is 2023-10-01 and the plan's clock starts at 2023-12-05. Each relay is probed (its class from the
-// replay, never from the test), then walked or reconciled month by month; the NIP-77 relays fetch their wanted
-// bodies. The chain is held from the 2nd plan step to the 5th: no epoch is acknowledged while sessions end, so the
-// plan reads their written windows from RAM, and no window is asked twice. Oracles, with SQL of this test: the
-// written windows of `sessions FINAL` of each relay hold [2023-10-01, 2023-12-01) and every replay id, each relay has
-// a sighting of each id (on a NIP-77 relay a `neg` one when a walk stored the body first, after the samples of its
-// session pass), the written windows of the history of a relay never overlap, each history cursor read at an ack is the
-// `t_from` of a closed session of its relay; and the request log of each paged relay holds no walk twice.
+// scheduler::history_covers_replay. Property: the role's history covers every id of every relay, by its class. 3 paged
+// and 2 NIP-77 replay relays hold the same 60 events in 2023-10 and 2023-11; `since` is 2023-10-01 and the plan's clock
+// starts at 2023-12-05. Each relay is probed (its class from the replay, never from the test), then walked or
+// reconciled month by month; the NIP-77 relays fetch their wanted bodies. The chain is held from the 2nd plan step to
+// the 5th: no epoch is acknowledged while sessions end, so the plan reads their written windows from RAM, and no window
+// is asked twice. Oracles, with SQL of this test: the written windows of `sessions FINAL` of each relay hold
+// [2023-10-01, 2023-12-01) and every replay id, each relay has a sighting of each id (on a NIP-77 relay a `neg` one
+// when a walk stored the body first, after the samples of its session pass), the written windows of the history of a
+// relay never overlap; and the request log of each paged relay holds no walk twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_covers_replay() {
     let db = TempDb::new().await;
@@ -1408,32 +1388,11 @@ async fn history_covers_replay() {
         {
             role.hold_chain.send_replace(false);
         }
-        for (relay, pos, proved) in cursors_proved(&db).await {
-            assert!(
-                proved,
-                "relay {relay}: cursor {pos} with no closed session that starts there"
-            );
-        }
         if done(&written(&db).await) && !*role.hold_chain.borrow() {
             break;
         }
         let _ = tokio::time::timeout(Duration::from_millis(200), role.acks.changed()).await;
     }
-    // The last moves commit with the epoch of their final rows: each cursor reaches 2023-10-01, proved at each read.
-    role.until("every history cursor at 2023-10-01", || async {
-        let read = cursors_proved(&db).await;
-        for (relay, pos, proved) in &read {
-            assert!(
-                proved,
-                "relay {relay}: cursor {pos} with no closed session that starts there"
-            );
-        }
-        read.len() == relays.len()
-            && read
-                .iter()
-                .all(|(_, pos, _)| *pos == i64::try_from(OCT_1).unwrap())
-    })
-    .await;
     role.until(
         "a sighting of each id on each relay, and each body",
         || async {

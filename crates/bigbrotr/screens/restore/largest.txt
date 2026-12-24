@@ -16,8 +16,8 @@ schema      clickhouse 9999 · postgres 9999
 postgres    9,999,999,999,999 tables · 9,999,999,999,999 rows
 a_table_with_a_name_of_forty_characters_
             9,999,999,999,999 partitions · 9,999,999,999,999 rows
-cursors     9,999,999,999,999 of 9,999,999,999,999 moved back to what the
-            sessions prove
+cursors     9,999,999,999,999 of 9,999,999,999,999 moved back to the last live
+            moment that is stored
 relays      9,999,999,999,999 copied to clickhouse
             9,999,999,999,999 copied to postgres
             not copied: relay 4294967295, 4294967294, 4294967293 … 37 more

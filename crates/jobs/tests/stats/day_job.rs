@@ -869,7 +869,9 @@ async fn clean_end(collect: &Store, ins: i32) {
     let (items, rx) = tokio::sync::mpsc::channel(1);
     drop(items);
     let (acks, _) = tokio::sync::watch::channel(None);
-    chain::run(rx, writer, acks).await.unwrap();
+    chain::run(rx, writer, acks, tokio::sync::mpsc::unbounded_channel().0)
+        .await
+        .unwrap();
 }
 
 /// The closed days at 00:15 UTC after the insert day `day`: the job and `doctor` give the same.

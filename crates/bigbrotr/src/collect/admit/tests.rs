@@ -197,7 +197,12 @@ impl Run {
         let (acks_tx, acks) = watch::channel(None);
         let writer = db.writer().await;
         let cold = writer.cold();
-        let chain = tokio::spawn(chain::run(items_rx, writer, acks_tx));
+        let chain = tokio::spawn(chain::run(
+            items_rx,
+            writer,
+            acks_tx,
+            tokio::sync::mpsc::unbounded_channel().0,
+        ));
         let metrics = AdmitMetrics::default();
         let tally = stages::Tally::new(clock.now_ms(), "all", 0, String::new());
         let board = Board::default();
@@ -356,11 +361,10 @@ fn unread_check_covers_nothing_across_a_stop() {
 // Property: the rows of a body that a request of a waiting NEG session brought go at the end of that request, long
 // before the final row, in this order: its copy, the `neg` sighting of each relay that announced it and did not serve
 // it, then the delete of its `wanted` rows of every announcer. So an epoch sealed between them leaves an announcer its
-// row or its sighting, never neither. The cursor move that the runner attaches to the final row goes after that row, so
-// no cursor is in an epoch before the row that proves it. A body that the map does not hold has no sighting in the
+// row or its sighting, never neither. A body that the map does not hold has no sighting in the
 // chain: its rows stay. The announcers are the `wanted` rows when the body came, so a row written after the runner
 // asked for the body counts too. Source of truth: docs/spec/collect.md#nip77 ("When a body arrives"),
-// docs/spec/flow.md#move-order (a cursor move follows its final row), and the items this test reads off the chain's
+// and the items this test reads off the chain's
 // channel. With provenance `off` the same items go but the `neg` sightings, which the chain of that provenance refuses
 // (docs/spec/config.md#provenance: "no relay link of any kind").
 #[tokio::test]
@@ -443,13 +447,6 @@ async fn runner_rows_with(provenance: bool) {
     actor.send(ended()).await.unwrap();
     // The runner gets the end and gives it back with its rows, as `history::Runner::finish` does.
     assert!(matches!(toward.recv().await, Some(Toward::End(_))));
-    let at = CursorMove {
-        relay: a,
-        stream: Stream::History,
-        pos: Change::Set(5),
-        pinned: Change::Keep,
-        wanted: Vec::new(),
-    };
     hub.known(vec![events[1].id], now - 4_500);
     actor
         .send(copy(&events[0], b, 7, Method::Req, now - 4_500))
@@ -467,7 +464,7 @@ async fn runner_rows_with(provenance: bool) {
     };
     actor.send(fetched).await.unwrap();
     assert!(matches!(toward.recv().await, Some(Toward::Fetched { .. })));
-    hub.end(SessionId(7), vec![at.clone()]);
+    hub.end(SessionId(7));
     actor.send(ended()).await.unwrap();
     stopping.send(()).unwrap();
     drop(actor);
@@ -489,14 +486,10 @@ async fn runner_rows_with(provenance: bool) {
                 hex::encode(id.id().0),
                 recv_ms
             )),
-            Item::Cursor(m) => Some(format!(
-                "move {} {:?} {:?}",
-                m.relay.0,
-                m.pos,
-                m.wanted
-                    .iter()
-                    .map(|id| hex::encode(id.0))
-                    .collect::<Vec<_>>()
+            Item::Arrived(relay, ids) => Some(format!(
+                "move {} {:?}",
+                relay.0,
+                ids.iter().map(|id| hex::encode(id.0)).collect::<Vec<_>>()
             )),
             Item::Copy(c, ..) | Item::Raised(c, ..) => Some(format!(
                 "copy {} {}",
@@ -517,11 +510,10 @@ async fn runner_rows_with(provenance: bool) {
         format!("copy 2 {x}"),
         format!("neg 1 {x} {t}"),
         format!("neg 3 {x} {t}"),
-        format!("move 1 Keep [\"{x}\"]"),
-        format!("move 2 Keep [\"{x}\"]"),
-        format!("move 3 Keep [\"{x}\"]"),
+        format!("move 1 [\"{x}\"]"),
+        format!("move 2 [\"{x}\"]"),
+        format!("move 3 [\"{x}\"]"),
         "row 7".to_owned(),
-        "move 1 Set(5) []".to_owned(),
     ];
     if !provenance {
         want.retain(|i| !i.starts_with("neg "));
@@ -661,7 +653,7 @@ fn neg_end(n: u64, relay: RelayId, status: Status) -> Report {
 async fn come(s: &mut Stage, bodies: Vec<Body>) {
     let hub = s.hub.clone().unwrap();
     hub.state().leaves(bodies.iter().map(|b| &b.id));
-    s.rows(bodies, Vec::new());
+    s.rows(bodies);
     assert!(s.line_out().await.is_ok());
 }
 
@@ -678,10 +670,10 @@ fn seen(chain: &mut mpsc::Receiver<Item>, events: &[Event]) -> Vec<String> {
             Item::Announced { id, relay, .. } => {
                 Some(format!("neg {} {}", relay.0, name(&id.id())))
             }
-            Item::Cursor(m) => Some(format!(
+            Item::Arrived(relay, ids) => Some(format!(
                 "move {} {:?}",
-                m.relay.0,
-                m.wanted.iter().map(name).collect::<Vec<_>>()
+                relay.0,
+                ids.iter().map(name).collect::<Vec<_>>()
             )),
             _ => None,
         })
@@ -754,7 +746,7 @@ async fn arrival_waits_for_samples() {
     // The rows are deleted: the runner takes D's Tally and sends D's final row, past W.
     assert!(hub.tally(SessionId(8)).is_some());
     assert_eq!(hub.void_rows(SessionId(8)), None);
-    hub.end(SessionId(8), Vec::new());
+    hub.end(SessionId(8));
     s.w_ms = i64::MAX;
     assert!(s.report(neg_end(8, d, Status::Violation)).await.is_ok());
     assert!(!s.sessions.contains_key(&SessionId(8)));
@@ -875,12 +867,12 @@ fn skipped_copy(e: &Event, relay: RelayId, session: u64, recv_ms: i64) -> Report
 }
 
 // Property: a copy of a kind at `skip` makes its id skipped only when the id is the SHA-256 of its content
-// (docs/spec/collect.md#skipped-id), so a need list counts a true skipped id as present and still
-// wants the event whose id a relay named under a skipped kind; and a skipped copy that arrives on another socket
-// while a NEG session wants its id deletes the rows of its id with no `neg` sighting. Hostile: F names the id of
-// the kept event K under kind 7. Race: S2 is wanted by the open session D, and its copy comes on a live socket of
-// R before D ends. Source of truth: `Event::computed_id` (NIP-01), the rule of docs/spec/collect.md#skipped-id by hand, and the items
-// this test reads off the chain's channel.
+// (docs/spec/collect.md#skipped-id), so a need list counts a true skipped id as present and still wants the event whose
+// id a relay named under a skipped kind; and a skipped copy that arrives on another socket while a NEG session wants
+// its id deletes the rows of its id with no `neg` sighting. Hostile: F names the id of the kept event K under kind 7.
+// Race: S2 is wanted by the open session D, and its copy comes on a live socket of R before D ends. Source of truth:
+// `Event::computed_id` (NIP-01), the rule of docs/spec/collect.md#skipped-id by hand, and the items this test reads off
+// the chain's channel.
 #[tokio::test]
 async fn skipped_forged_id_not_held() {
     let events = synthetic(3);
@@ -1221,7 +1213,7 @@ async fn samples_before_final() {
         s.report(checked).await.ok().unwrap();
     }
     s.report(end(7, 1_000, 5_000)).await.ok().unwrap();
-    hub.end(session, Vec::new());
+    hub.end(session);
     hub.missing_known(session, 5);
     s.report(end(7, 1_000, 5_000)).await.ok().unwrap();
     let mut rows = || {
@@ -1770,7 +1762,7 @@ async fn no_other_counts_dropped_and_needed_copies() {
             at_ms: now,
             refetch: false,
         };
-        let delivery = s.delivery(vec![body], Vec::new()).unwrap();
+        let delivery = s.delivery(vec![body]).unwrap();
         let items = s.bodies(delivery, (rows.to_vec(), Vec::new()));
         assert_eq!(of_a(), [share; 2], "the body that another relay announced");
         let sightings = items.iter().filter(|i| matches!(i, Item::Announced { .. }));
@@ -2051,7 +2043,7 @@ async fn late_body_leaves_no_session() {
         s.next_read(true).await.is_ok_and(|r| r.is_some())
             && s.answered(Default::default()).await.is_ok()
     );
-    hub.end(SessionId(5), Vec::new());
+    hub.end(SessionId(5));
     let end = neg_end(5, a, Status::NoCredit);
     let Report::SessionEnd(e) = &end else {
         panic!("no end");

@@ -144,12 +144,12 @@ async fn rows_before(db: &TempDb, before: u64) -> u64 {
         .unwrap()
 }
 
-/// The `pinned` of the live cursor of `relay`: set while it has cold rows that no epoch acknowledged
+/// The `pinned` of `relay`: set while it has cold rows that no epoch acknowledged
 /// (docs/spec/flow.md#cold-wait).
 async fn pinned(db: &TempDb, relay: u32) -> Option<i64> {
     db.postgres()
         .query_opt(
-            "SELECT pinned FROM cursor WHERE relay = $1 AND stream = 'live'",
+            "SELECT pinned FROM cursor WHERE relay = $1",
             &[&i32::try_from(relay).unwrap()],
         )
         .await
@@ -296,7 +296,7 @@ async fn copy_after_prune_stores_its_body() {
 // collect::cold_rows_go_before_the_drop. Property: a `Known` copy of E that waits in the cold buffer of 2024-11 when the
 // prune asks is written before the drop, so the drop removes it with its month and no sighting without its body is
 // left. E's body and a `req` sighting are in the record before the start; relay A's live copy of E is known by the
-// chain's read and waits as a cold row (A's live cursor holds `pinned`). The rows that the drop removed are the rows
+// chain's read and waits as a cold row (A's cursor holds `pinned`). The rows that the drop removed are the rows
 // counted before the prune plus that one row, and `pinned` is cleared: the pause acknowledged it. Without the pause
 // the cold row waits up to 300 s and lands after the drop. Sources of truth: docs/spec/collect.md#prune-pause (step 2:
 // "writes every cold row"), docs/spec/flow.md#epoch ("Hot and cold months") and #cold-wait; the rows by SQL before

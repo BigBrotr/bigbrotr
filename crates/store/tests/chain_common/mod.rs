@@ -16,12 +16,13 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_store::chain::{EPOCH_MIN, Inputs, Item};
+use bigbrotr_store::coverage::Closed;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
     Ack, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Retention, SessionMethod, SessionRow,
-    Stream, Transition, Writer,
+    Transition, Writer,
 };
 use sha2::{Digest, Sha256};
 
@@ -112,7 +113,7 @@ pub(crate) fn known_copy_at(e: &Event, relay: RelayId, recv_ms: i64, level: Leve
 }
 
 /// One epoch of a REQ walk: every event served by every relay, each relay's final `ok` session over the window,
-/// and its history cursor at the oldest `created_at` of the window.
+/// and its cursor at the oldest `created_at` of the window.
 pub(crate) fn walk(number: u64, events: &[Event], relays: &[RelayId], first_session: u64) -> Epoch {
     walk_of(testkit::epoch(number), events, relays, first_session, copy)
 }
@@ -155,10 +156,8 @@ pub(crate) fn walk_of(
         ));
         epoch.push_cursor(CursorMove {
             relay: r,
-            stream: Stream::History,
             pos: Change::Set(i64::try_from(t_from).unwrap()),
             pinned: Change::Keep,
-            wanted: Vec::new(),
         });
     }
     testkit::seal(&mut epoch, SEAL_MS, W_MS);
@@ -339,7 +338,7 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
     }
     for sql in [
         "SELECT epoch::text, writer, w::text, ins::text, rows::text FROM batch ORDER BY epoch",
-        "SELECT relay::text, stream, pos::text, coalesce(pinned::text, '') FROM cursor ORDER BY relay, stream",
+        "SELECT relay::text, pos::text, coalesce(pinned::text, '') FROM cursor ORDER BY relay",
     ] {
         let rows = db.postgres().query(sql, &[]).await.unwrap();
         let text: Vec<String> = rows
@@ -381,13 +380,12 @@ pub(crate) async fn broken(db: &TempDb) -> Vec<(&'static str, u64)> {
         .collect()
 }
 
-pub(crate) fn history(relay: RelayId, pos: u64) -> CursorMove {
+/// The gap of `relay` starts at `pos`.
+pub(crate) fn gap(relay: RelayId, pos: i64) -> CursorMove {
     CursorMove {
         relay,
-        stream: Stream::History,
-        pos: Change::Set(i64::try_from(pos).unwrap()),
+        pos: Change::Set(pos),
         pinned: Change::Keep,
-        wanted: Vec::new(),
     }
 }
 
@@ -464,11 +462,11 @@ pub(crate) fn id_hex(e: &Event) -> String {
     hex::encode_upper(e.id.0)
 }
 
-/// The `pinned` time of the live cursor of `relay`.
+/// The `pinned` time of `relay`.
 pub(crate) async fn pinned_of(db: &TempDb, relay: RelayId) -> Option<i64> {
     db.postgres()
         .query_opt(
-            "SELECT pinned FROM cursor WHERE relay = $1 AND stream = 'live'",
+            "SELECT pinned FROM cursor WHERE relay = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
@@ -484,6 +482,8 @@ pub(crate) struct Run {
     pub(crate) deadline: tokio::sync::watch::Receiver<Option<i64>>,
     pub(crate) cold: tokio::sync::watch::Receiver<ColdBytes>,
     pub(crate) length: tokio::sync::watch::Sender<Duration>,
+    /// The closed sessions of each acknowledged epoch, as collect gets them.
+    pub(crate) closed: tokio::sync::mpsc::UnboundedReceiver<Vec<Closed>>,
     /// `Writer::chain_running` of the chain's writer; a test takes it to drop it.
     pub(crate) running: Option<tokio::sync::watch::Receiver<Option<std::time::SystemTime>>>,
     pub(crate) chain: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
@@ -500,6 +500,7 @@ impl Run {
     pub(crate) async fn start_hot(db: &TempDb, clock_ms: i64, cold_quota: u64, hot: Hot) -> Run {
         let clock = Manual::new(clock_ms);
         let (length, epoch) = tokio::sync::watch::channel(EPOCH_MIN);
+        let (closed_tx, closed) = tokio::sync::mpsc::unbounded_channel();
         let (_hot, hot) = tokio::sync::watch::channel(hot);
         let mut registry = prometheus_client::registry::Registry::default();
         let metrics = bigbrotr_store::metrics::register(&mut registry);
@@ -515,7 +516,7 @@ impl Run {
         let (acks_tx, acks) = tokio::sync::watch::channel(None);
         let last =
             u64::try_from(pg_count(db, "SELECT coalesce(max(epoch), 0) FROM batch").await).unwrap();
-        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx));
+        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx, closed_tx));
         Run {
             tx,
             acks,
@@ -523,6 +524,7 @@ impl Run {
             clock,
             cold,
             length,
+            closed,
             running,
             chain,
             last,

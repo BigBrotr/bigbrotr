@@ -14,14 +14,15 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, RelayId, unix_ms};
+use bigbrotr_core::{Access, EventId, RelayId, unix_ms};
 use tokio::sync::{mpsc, watch};
 
 use crate::Error;
+use crate::coverage::Closed;
 use crate::dedupe::{KnownId, Seen};
 use crate::writer::{
-    Ack, Change, CheckRow, Cold, CursorMove, Epoch, Hot, Retention, SampleRow, SessionRow, Stream,
-    Transition, Writer,
+    Ack, Change, CheckRow, Cold, Epoch, Hot, Retention, SampleRow, SessionRow, Stream, Transition,
+    Writer,
 };
 
 /// The shortest epoch; only the governor makes it longer (docs/spec/flow.md#epoch, "The epoch length").
@@ -35,10 +36,10 @@ const RETRY_MAX: Duration = Duration::from_secs(5);
 /// One row for the open epoch, or the watermark of the producer.
 #[derive(Debug)]
 pub enum Item {
-    /// A copy and the permit of its bytes, whose pool is that of its stream: the live part of an actor, recoveries
-    /// too, takes from `Live`, every history session from `History`. The chain keeps the permit, shrunk to the bytes of the rows, until the
-    /// epoch that writes them is acknowledged; a cold row moves those bytes to the total quota instead, unless the
-    /// total holds (docs/spec/flow.md#permits, item 2; docs/spec/flow.md#cold-quota).
+    /// A copy and the permit of its bytes, whose pool is that of its stream: the live part of an actor, recoveries too,
+    /// takes from `Live`, every history session from `History`. The chain keeps the permit, shrunk to the bytes of the
+    /// rows, until the epoch that writes them is acknowledged; a cold row moves those bytes to the total quota instead,
+    /// unless the total holds (docs/spec/flow.md#permits, item 2; docs/spec/flow.md#cold-quota).
     Copy(Admitted, Seen, Permit),
     /// A body that is richer than the stored row of its id, which has this insert day, with the permit of its bytes: it
     /// goes as a copy (`Epoch::push_stored`).
@@ -55,8 +56,8 @@ pub enum Item {
     /// other row): the final row and that change wait together for the cold rows of the relay received before
     /// the row ended, and go into one epoch (docs/spec/flow.md#cold-wait).
     Session(SessionRow, Stream, Change),
-    /// A cursor move: it waits behind the held final rows of its relay that move its cursor (`SessionRow::streams`).
-    Cursor(CursorMove),
+    /// The bodies of the `wanted` rows `(id, relay)` of these ids arrived: the rows go.
+    Arrived(RelayId, Vec<EventId>),
     /// A `checks` row of one of collect's own connections (`Epoch::push_check`): into the open epoch.
     /// Boxed: a row is about ten times the size of the other items.
     Check(Box<CheckRow>),
@@ -111,8 +112,8 @@ pub struct Inputs {
 }
 
 impl Default for Inputs {
-    /// 2 s epochs, every month hot, the largest quota, the wall clock: the chain of a producer without a governor or a
-    /// scheduler.
+    /// 2 s epochs, every month hot, the largest quota, the wall clock: the chain of a producer without a
+    /// governor or a scheduler.
     fn default() -> Inputs {
         Inputs {
             epoch: watch::channel(EPOCH_MIN).1,
@@ -130,7 +131,9 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 /// a slow chain costs delay, and collect waits only at the bound of one epoch. The end does not wait for the `wanted`
 /// keys that the writer holds for later epochs: their rows stay (docs/spec/flow.md#wanted-delete). Each epoch opens
 /// with the length on the governor's channel at that moment. The writer publishes the seal time of the epoch in flight
-/// from its take to its acknowledgement (`Writer::chain_running`). `Err(CollectLocked)` at once when another process
+/// from its take to its acknowledgement (`Writer::chain_running`). `closed_sessions` gets the closed sessions of each
+/// epoch once it is acknowledged, before its `Ack`: with no reader of them history would not see its own sessions, so
+/// every chain says where they go. `Err(CollectLocked)` at once when another process
 /// holds the collect lock, and `Err(CollectFenced)` when a take of the lock again finds another fence token: collect
 /// exits 1 (docs/spec/collect.md#role, #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`,
 /// `Item::Sample`, `Item::Transition` or `Item::Retention` to a writer with provenance `off`, a bug of the producer,
@@ -147,15 +150,17 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 /// let writer = store.collect_writer(store.collect_lock().await?).await?;
 /// let (_items, rx) = tokio::sync::mpsc::channel(1);
 /// let (acks, _) = tokio::sync::watch::channel(None);
-/// bigbrotr_store::chain::run(rx, writer, acks.clone()).await?;
+/// let (closed, _) = tokio::sync::mpsc::unbounded_channel();
+/// bigbrotr_store::chain::run(rx, writer, acks.clone(), closed.clone()).await?;
 /// let (_items, rx) = tokio::sync::mpsc::channel(1);
-/// bigbrotr_store::chain::run(rx, writer, acks).await
+/// bigbrotr_store::chain::run(rx, writer, acks, closed).await
 /// # }
 /// ```
 pub async fn run(
     mut items: mpsc::Receiver<Item>,
     writer: Writer,
     acks: watch::Sender<Option<Ack>>,
+    closed_sessions: mpsc::UnboundedSender<Vec<Closed>>,
 ) -> Result<(), Error> {
     let Inputs {
         epoch: length,
@@ -188,8 +193,13 @@ pub async fn run(
             // The take: the governor reads the age of the chain from it, which only grows while the chain stalls.
             w.taken.send_replace(Some(sealed.sealed_at()));
             // The epoch ends with its commit: the permits of its rows return with the acknowledgement.
+            let closed_sessions = closed_sessions.clone();
             chain = Some(Box::pin(async move {
                 let ack = commit_until_acked(&mut w, &mut sealed).await;
+                if ack.is_ok() {
+                    // A scheduler that has ended reads nothing.
+                    let _ = closed_sessions.send(sealed.closed());
+                }
                 drop(sealed);
                 (w, ack)
             }));
@@ -232,7 +242,7 @@ pub async fn run(
                         cold.announced(&mut open, id, relay, access, recv_ms, now);
                     }
                     Some(Item::Session(s, _, pos)) => cold.session(&mut open, s, pos),
-                    Some(Item::Cursor(c)) => cold.cursor(&mut open, c),
+                    Some(Item::Arrived(relay, ids)) => cold.arrived(&mut open, relay, ids),
                     // A refused row is a fault of collect: the chain logs it and goes on.
                     Some(Item::Check(c)) => if let Err(e) = open.push_check(*c) {
                         tracing::error!(error = %e, "a checks row of collect refused");

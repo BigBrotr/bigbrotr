@@ -182,7 +182,12 @@ async fn guard_closes_subscriptions() {
     let (items, items_rx) = mpsc::channel(512);
     let (acks_tx, mut acks) = watch::channel(None);
     let cold = writer.cold();
-    let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
+    let chain = tokio::spawn(store_chain::run(
+        items_rx,
+        writer,
+        acks_tx,
+        tokio::sync::mpsc::unbounded_channel().0,
+    ));
     let store = Arc::new(db.store_as("collect").await);
     let map = admit::SharedMap::default();
     let shares = Shares::new(
@@ -1063,7 +1068,12 @@ impl Role {
             running: writer.chain_running(),
             cold_per_relay: wiring.cold_per_relay,
         };
-        let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
+        let chain = tokio::spawn(store_chain::run(
+            items_rx,
+            writer,
+            acks_tx,
+            tokio::sync::mpsc::unbounded_channel().0,
+        ));
         let map = admit::SharedMap::default();
         let shares = Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
@@ -2312,11 +2322,11 @@ async fn status_row_of_a_removed_relay() {
     role.stop().await;
 }
 
-/// The `pinned` of the live cursor of `relay`, by SQL; `None` also with no cursor row.
+/// The `pinned` of the cursor of `relay`, by SQL; `None` also with no cursor row.
 async fn live_pinned(db: &TempDb, relay: RelayId) -> Option<i64> {
     db.postgres()
         .query_opt(
-            "SELECT pinned FROM cursor WHERE relay = $1 AND stream = 'live'",
+            "SELECT pinned FROM cursor WHERE relay = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
@@ -2325,9 +2335,9 @@ async fn live_pinned(db: &TempDb, relay: RelayId) -> Option<i64> {
 }
 
 // Property: the `relay_status` row of a relay that holds cold rows and had copies rejected holds the `pinned` of its
-// live cursor and the counts of the day by reject reason, as the session ends gave them; a relay with neither holds
+// cursor and the counts of the day by reject reason, as the session ends gave them; a relay with neither holds
 // NULL in both. A collect started again on the same day keeps those counts in the row, also when PostgreSQL refuses its
-// first write: the counts of the earlier process are taken once. Source of truth: the live cursor by SQL;
+// first write: the counts of the earlier process are taken once. Source of truth: the cursor by SQL;
 // docs/spec/data.md#postgresql (`pinned`, `invalid`: counts by reject reason today); docs/spec/collect.md#verification
 // (the reject reasons, `too_large:<kind>`; `skipped` and `out_of_filter` are no reject) applied by hand to the
 // `rejected` map of the session end that the tap took before the stage; the mode text of `Hostile::Malformed` (one

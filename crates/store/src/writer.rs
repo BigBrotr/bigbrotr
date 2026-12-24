@@ -49,6 +49,7 @@ use transitions::{RetentionRecord, TransitionRecord};
 
 use crate::calendar::{day, partition};
 use crate::chain::Inputs;
+use crate::coverage::{self, Closed};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::dedupe::{KnownId, Seen};
 use crate::governor::ChainTimes;
@@ -114,8 +115,10 @@ pub struct Epoch {
     /// and those with status `ok` transitions and a retention row.
     finals: HashMap<u64, (u32, Status)>,
     sessions: Vec<SessionRecord>,
-    /// The moves of each cursor in this epoch, merged.
-    cursors: BTreeMap<(RelayId, Stream), Move>,
+    /// The moves of the cursor of each relay in this epoch, merged.
+    cursors: BTreeMap<RelayId, Move>,
+    /// Per relay, the ids of its `wanted` rows whose bodies arrived.
+    arrived: BTreeMap<RelayId, BTreeSet<EventId>>,
     /// The permits of the copies whose rows it holds (`keep`). They give their bytes back when the epoch is dropped:
     /// the chain drops it once its commit is acknowledged (docs/spec/flow.md#permits, item 2).
     permits: Vec<Permit>,
@@ -155,12 +158,11 @@ impl Body {
     }
 }
 
-/// The merged moves of one cursor: the last `pos`, the last `pinned` change, every `wanted` id.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The merged moves of one cursor: the last `pos` and the last `pinned` change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Move {
     pub(crate) pos: Change,
     pub(crate) pinned: Change,
-    pub(crate) wanted: BTreeSet<EventId>,
 }
 
 impl Epoch {
@@ -182,6 +184,7 @@ impl Epoch {
             finals: HashMap::new(),
             sessions: Vec::new(),
             cursors: BTreeMap::new(),
+            arrived: BTreeMap::new(),
             permits: Vec::new(),
             provenance,
             copies: 0,
@@ -448,17 +451,21 @@ impl Epoch {
             .map(|(table, session, _)| (table, session))
     }
 
+    /// The bodies of the `wanted` rows `(id, relay)` of `ids` arrived: the transaction of the epoch deletes the rows.
+    pub fn push_arrived(&mut self, relay: RelayId, ids: impl IntoIterator<Item = EventId>) {
+        self.arrived.entry(relay).or_default().extend(ids);
+    }
+
     /// A cursor move. Moves of one cursor in this epoch merge per column: the later `pos` change and the later
-    /// `pinned` change win, a `Change::Keep` changes nothing, and the `wanted` ids add up.
+    /// `pinned` change win, and a `Change::Keep` changes nothing.
     pub fn push_cursor(&mut self, c: CursorMove) {
-        let m = self.cursors.entry((c.relay, c.stream)).or_default();
+        let m = self.cursors.entry(c.relay).or_default();
         if c.pos != Change::Keep {
             m.pos = c.pos;
         }
         if c.pinned != Change::Keep {
             m.pinned = c.pinned;
         }
-        m.wanted.extend(c.wanted);
     }
 
     /// The epoch takes no more: 128 MB of `events` rows, or 1,000,000 rows in one buffer.
@@ -616,8 +623,20 @@ impl Epoch {
             .collect()
     }
 
-    pub(crate) fn cursors(&self) -> impl Iterator<Item = (RelayId, Stream, &Move)> + '_ {
-        self.cursors.iter().map(|(&(r, s), m)| (r, s, m))
+    /// Its closed sessions, for the coverage of their relays.
+    pub(crate) fn closed(&self) -> Vec<Closed> {
+        self.sessions
+            .iter()
+            .filter_map(SessionRecord::closed)
+            .collect()
+    }
+
+    pub(crate) fn cursors(&self) -> &BTreeMap<RelayId, Move> {
+        &self.cursors
+    }
+
+    pub(crate) fn arrived(&self) -> &BTreeMap<RelayId, BTreeSet<EventId>> {
+        &self.arrived
     }
 }
 
@@ -653,18 +672,6 @@ pub struct SessionRow {
     pub missing_known: u64,
 }
 
-impl SessionRow {
-    /// The cursors of its relay whose moves keep their report order through this final row
-    /// (docs/spec/flow.md#move-order): the live cursor when the row carries a change of the live `pos` (a live session
-    /// or a recovery), and the history cursor for a `req` or `neg` row, whose history move follows it
-    /// (`chain::Item::Cursor`).
-    pub fn streams(&self, pos: Change) -> impl Iterator<Item = Stream> + use<> {
-        let live = (pos != Change::Keep).then_some(Stream::Live);
-        let history = (self.method != SessionMethod::Live).then_some(Stream::History);
-        live.into_iter().chain(history)
-    }
-}
-
 /// The methods of a session: an import writes no session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SessionMethod {
@@ -673,35 +680,21 @@ pub enum SessionMethod {
     Neg,
 }
 
-/// The two cursors of a relay (docs/spec/data.md#postgresql).
+/// The two streams of collect: the live part of a relay, with the recoveries of its gaps, and its history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Stream {
     Live,
     History,
 }
 
-impl Stream {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Stream::Live => "live",
-            Stream::History => "history",
-        }
-    }
-}
-
-/// A move of one cursor in the transaction of the epoch (docs/spec/flow.md#epoch, step 5): its position (`created_at`
-/// reached for history, receive time for live), its `pinned` time, and the `wanted` rows of its relay whose bodies
-/// arrived. A field that does not move keeps the stored value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A move of the cursor of a relay in the transaction of the epoch (docs/spec/flow.md#epoch, step 5): the start of its
+/// oldest gap that no recovery answered (docs/spec/collect.md#live), and its `pinned` time. A field that does not move
+/// keeps the stored value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CursorMove {
     pub relay: RelayId,
-    pub stream: Stream,
-    /// The position. Only a live `pos` is cleared: the relay has no gap that no recovery answered
-    /// (docs/spec/collect.md#live).
     pub pos: Change,
     pub pinned: Change,
-    /// The ids of the `wanted` rows `(id, relay)` to delete.
-    pub wanted: Vec<EventId>,
 }
 
 /// A change of one column of a cursor (docs/spec/data.md#postgresql): `pos`, or `pinned`, the receive time of the
@@ -804,7 +797,7 @@ pub struct Writer {
     pub(crate) taken: watch::Sender<Option<SystemTime>>,
     /// The chain times of the epochs that `chain::run` acknowledged.
     pub(crate) times: watch::Sender<ChainTimes>,
-    /// The live cursors with a `pinned` time when the writer opened: the cold rows of a run that stopped without
+    /// The cursors with a `pinned` time when the writer opened: the cold rows of a run that stopped without
     /// writing them. The first epoch clears each one that no cold row of this run holds.
     pub(crate) pinned: Vec<(RelayId, i64)>,
     /// The query ids of the inserts of the chain of collect that have no deadline (docs/spec/data.md#writer-stopped).
@@ -1565,7 +1558,7 @@ impl Writer {
     }
 
     /// The `pos` statement of a start (docs/spec/collect.md#live): sets the live `pos` of each relay of `relays`, and
-    /// of each relay with a live cursor, to the earliest of W, its `pinned` time and its `pos`, in one statement that
+    /// of each relay with a cursor, to the earliest of W, its `pinned` time and its `pos`, in one statement that
     /// also reads W. The gap of the stop starts where it ended the live coverage of the relay: at W, or at `pinned`
     /// when the stop lost its cold rows; an older gap that no recovery answered keeps its start. With no `batch` row
     /// of collect, or a W of 0, it writes nothing: no live row was confirmed, and no gap is asked. Runs between
@@ -1582,11 +1575,11 @@ impl Writer {
             .query(
                 "WITH w AS (SELECT (extract(epoch FROM max(w)) * 1000)::bigint AS ms FROM batch \
                             WHERE writer = 'collect') \
-                 INSERT INTO cursor (relay, stream, pos) \
-                 SELECT r, 'live', w.ms \
-                 FROM w, (SELECT unnest($1::integer[]) UNION SELECT relay FROM cursor WHERE stream = 'live') AS run(r) \
+                 INSERT INTO cursor (relay, pos) \
+                 SELECT r, w.ms \
+                 FROM w, (SELECT unnest($1::integer[]) UNION SELECT relay FROM cursor) AS run(r) \
                  WHERE w.ms > 0 \
-                 ON CONFLICT (relay, stream) DO UPDATE SET pos = LEAST(EXCLUDED.pos, cursor.pinned, cursor.pos) \
+                 ON CONFLICT (relay) DO UPDATE SET pos = LEAST(EXCLUDED.pos, cursor.pinned, cursor.pos) \
                  RETURNING relay, pos",
                 &[&keys],
             )
@@ -2146,11 +2139,11 @@ fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
         .collect()
 }
 
-/// The `pinned` time of each live cursor that has one.
+/// The `pinned` time of each cursor that has one.
 async fn pinned(pg: &tokio_postgres::Client) -> Result<HashMap<RelayId, i64>, Error> {
     let rows = pg
         .query(
-            "SELECT relay, pinned FROM cursor WHERE stream = 'live' AND pinned IS NOT NULL",
+            "SELECT relay, pinned FROM cursor WHERE pinned IS NOT NULL",
             &[],
         )
         .await
@@ -2307,6 +2300,27 @@ impl From<SessionRow> for SessionRecord {
             compared: s.compared,
             missing_known: s.missing_known,
         }
+    }
+}
+
+impl SessionRecord {
+    /// The row as the coverage of its relay takes it (`coverage::History`); `None`: it is open.
+    fn closed(&self) -> Option<Closed> {
+        let note: coverage::Note = serde_json::from_str(&self.filter).unwrap_or_default();
+        coverage::Row {
+            id: self.id,
+            relay: self.relay,
+            of_method: self.method,
+            of_status: self.status,
+            revisit: note.revisit,
+            since: note.since,
+            t_from: self.t_from,
+            t_to: self.t_to,
+            started_ms: self.started,
+            ended_ms: self.ended,
+            bytes: self.bytes,
+        }
+        .closed()
     }
 }
 

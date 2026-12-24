@@ -12,8 +12,8 @@
 //! tick; 1 s later 5.31 more relays serve it on average, as copies of a known id with no body. So an event gets 15
 //! sightings and the two rates hold. 70% of the events are of the current month and 10% of each of three more months
 //! (the previous one and two history months): 4 hot months, one `events` INSERT each per epoch. The copies of
-//! current and previous months are `live` on 1,800 relays; those of the history months are `req` on 64 relays, whose
-//! history cursors move to the oldest `created_at` they served. Each relay has a live session; every second two of
+//! current and previous months are `live` on 1,800 relays; those of the history months are `req` on 64 relays. No cursor
+//! moves: only a gap of live or a cold row moves one. Each relay has a live session; every second two of
 //! them end (their final row) and open again. An event row is about 472 B (the test corpus): 145 B of fixed
 //! columns, two tags of 65 B and a text of 97 to 297 B.
 //!
@@ -48,7 +48,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::EPOCH_MIN;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Ack, CursorMove, SessionMethod, SessionRow, Stream, Writer};
+use bigbrotr_store::writer::{Ack, SessionMethod, SessionRow, Writer};
 use secp256k1::{Keypair, schnorr};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -364,7 +364,6 @@ async fn measure(
     let mut ids = writer.session_ids();
     let mut live: Vec<(SessionId, i64)> = Vec::new();
     let mut last_recv: HashMap<u32, i64> = HashMap::new();
-    let mut history_min: HashMap<u32, u64> = HashMap::new();
     let mut pushed = Pushed::default();
     let mut later: VecDeque<Vec<(Admitted, Seen)>> = VecDeque::new();
     let mut open = testkit::epoch(1);
@@ -492,19 +491,10 @@ async fn measure(
                 if j >= LATER_TICKS {
                     items.extend(later.pop_front().unwrap_or_default());
                 }
-                let mut moved: Vec<u32> = Vec::new();
                 for (a, seen) in items {
                     let r = a.relay().0;
                     let e = last_recv.entry(r).or_insert(a.recv_ms());
                     *e = (*e).max(a.recv_ms());
-                    if a.method() == Method::Req {
-                        let c = a.event().created_at;
-                        let m = history_min.entry(r).or_insert(u64::MAX);
-                        if c < *m {
-                            *m = c;
-                            moved.push(r);
-                        }
-                    }
                     if seen == Seen::New {
                         pushed.events += 1;
                         open_line.events += 1;
@@ -513,12 +503,6 @@ async fn measure(
                     open_line.sightings += 1;
                     open_items += 1;
                     open.push(a, seen);
-                }
-                moved.sort_unstable();
-                moved.dedup();
-                for r in moved {
-                    let pos = i64::try_from(history_min[&r]).unwrap_or(i64::MAX);
-                    open.push_cursor(CursorMove { relay: RelayId(r), stream: Stream::History, pos: bigbrotr_store::writer::Change::Set(pos), pinned: bigbrotr_store::writer::Change::Keep, wanted: Vec::new() });
                 }
                 if j % TICKS_PER_S == 0 && j > 0 {
                     for k in 0..SESSIONS_ENDED_PER_S {
@@ -675,9 +659,9 @@ struct Pushed {
 }
 
 /// The invariants of `docs/spec/data.md#write-chain` with the names of `doctor/1` (`docs/spec/cli.md#doctor`), over
-/// the whole scratch database. Two rows of the table have no check here: a relay or session id is never reused (a
-/// restore) and `events.ins` from the dedupe map (no body is stored twice here); `events_ins_not_first` checks that
-/// the body has the insert day of its first sighting.
+/// the whole scratch database. Three rows of the table have no check here: a relay or session id is never reused (a
+/// restore), `events.ins` from the dedupe map (no body is stored twice here; `events_ins_not_first` checks that the
+/// body has the insert day of its first sighting), and a cursor past W (this load moves none).
 ///
 /// The three checks that match ids run once per id part `{p}` (`ID_PARTS`) and add the counts: the rows of one id
 /// are all in its part, on both sides. Over the whole run in one query, 38.4 M ids needed 7.65 GiB, above the limit
@@ -732,35 +716,7 @@ async fn invariants(db: &TempDb) -> Result<Vec<(&'static str, u64)>, String> {
         out.push((name, n));
     }
 
-    // A history cursor claims the history of its relay down to `pos`: its `req` rows reach that far.
-    let reached: HashMap<u32, u64> = ch
-        .query("SELECT relay, min(created_at) FROM sightings WHERE method = 'req' GROUP BY relay")
-        .fetch_all::<(u32, u64)>()
-        .await
-        .map_err(|e| format!("cursors_beyond_acknowledged: {e}"))?
-        .into_iter()
-        .collect();
     let pg = db.postgres();
-    let cursors = pg
-        .query(
-            "SELECT relay, pos FROM cursor WHERE stream = 'history'",
-            &[],
-        )
-        .await
-        .map_err(|e| format!("cursors_beyond_acknowledged: {e}"))?;
-    let beyond = cursors
-        .iter()
-        .filter(|row| {
-            let relay = u32::try_from(row.get::<_, i32>(0)).unwrap_or(0);
-            let pos = u64::try_from(row.get::<_, Option<i64>>(1).unwrap_or(0)).unwrap_or(0);
-            reached.get(&relay).is_none_or(|&min| pos < min)
-        })
-        .count();
-    out.push((
-        "cursors_beyond_acknowledged",
-        u64::try_from(beyond).unwrap_or(u64::MAX),
-    ));
-
     // The sequences of PostgreSQL are at or above every id that ClickHouse holds.
     let seq = pg
         .query_one(

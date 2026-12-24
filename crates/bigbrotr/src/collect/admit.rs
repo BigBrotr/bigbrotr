@@ -41,8 +41,7 @@ use bigbrotr_store::dedupe::known::{self, Loose};
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
-    Ack, Change, CheckRow, ColdBytes, CursorMove, SampleRow, SessionMethod, SessionRow, Stream,
-    UnsureBodies,
+    Ack, Change, CheckRow, ColdBytes, SampleRow, SessionMethod, SessionRow, Stream, UnsureBodies,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -141,11 +140,6 @@ pub(super) enum Toward {
     },
     /// The actor ended the session: the runner writes its final row (`Hub::end`).
     End(SessionEnd),
-    /// A live recovery of `relay` ended: history asks its asked window (docs/spec/collect.md#recovery-windows).
-    Recovered {
-        relay: RelayId,
-        window: bigbrotr_core::Window,
-    },
 }
 
 /// `session` of `relay` waits for the ids of the spot check of `stretch`, with permits for their answer in its hands.
@@ -193,9 +187,8 @@ struct Deletes {
 }
 
 /// Where the stage and the history runner meet. The runner names its history sessions; the stage then gives it their
-/// reports (`Toward`) in place of writing their final row, and sends what the runner attaches to a final row right
-/// after that row, so a cursor never goes into an epoch before the session that proves it
-/// (docs/spec/collect.md#start-stop-crash). The Tallies of the runner's NEG sessions live here, under one lock, so
+/// reports (`Toward`) in place of writing their final row, and sends the ids that the runner attaches to a final row
+/// right after that row (docs/spec/collect.md#nip77). The Tallies of the runner's NEG sessions live here, under one lock, so
 /// that the stage gives a Tally its wanted ids before their `wanted` rows exist and each sighting as it hands it to
 /// the chain, and the runner each third failure, in the order in which they happen (docs/spec/collect.md#nip77,
 /// "Unserved ids"). Clones share the state.
@@ -232,8 +225,6 @@ struct HubState {
     /// (`Hub::narrow`).
     rooms: HashMap<RelayId, u64>,
     tallies: Tallies,
-    /// The cursor moves that the runner attached to each final row that waits.
-    endings: HashMap<SessionId, Vec<CursorMove>>,
     /// The void `wanted` rows of each NIP-77 session that failed its checks, with its relay, in id order, until the
     /// runner takes its Tally (`Hub::void`).
     void: HashMap<SessionId, (RelayId, Arc<[EventId]>)>,
@@ -424,15 +415,12 @@ impl Hub {
         }
     }
 
-    /// The runner gives the final row of `session` to the stage itself, with `cursors` to send after it.
-    pub(super) fn end(&self, session: SessionId, cursors: Vec<CursorMove>) {
+    /// The runner gives the final row of `session` to the stage itself.
+    pub(super) fn end(&self, session: SessionId) {
         let mut s = self.state();
         s.sessions.remove(&session);
         s.queued.remove(&session);
         s.tallies.take(session);
-        if !cursors.is_empty() {
-            s.endings.insert(session, cursors);
-        }
     }
 
     /// The Tally of the NEG session `session`, which leaves the hub: the runner ends the session with it. Its rows are
@@ -516,14 +504,6 @@ impl Hub {
         s.closed = true;
         s.tallies = Tallies::default();
         s.void.clear();
-    }
-
-    /// A live recovery of `relay` that asked `window` ended: the runner reads it before its row is acknowledged.
-    fn recovered(&self, relay: RelayId, window: bigbrotr_core::Window) {
-        if !self.state().closed {
-            // A runner that has ended reads nothing.
-            let _ = self.tx.send(Toward::Recovered { relay, window });
-        }
     }
 
     /// Gives `t` to the runner when it runs `session`: else nobody waits for it. The end of a body request goes
@@ -991,7 +971,7 @@ struct NeedList {
     reply: oneshot::Sender<Took>,
 }
 
-/// The rows that go with bodies (`Stage::bodies`), then `cursors`.
+/// The rows that go with bodies (`Stage::bodies`).
 #[derive(Default)]
 struct Delivery {
     /// Each body with its name in the map, taken before PostgreSQL is read: the map can drop the id before the answer.
@@ -1000,7 +980,8 @@ struct Delivery {
     skipped: Vec<EventId>,
     /// The bodies that a refetch asked (`Body::refetch`).
     refetched: Vec<EventId>,
-    cursors: Vec<CursorMove>,
+    /// The bodies that a session of this relay has: only its `wanted` rows go.
+    arrived: Option<(RelayId, Vec<EventId>)>,
     /// The void rows among its ids, read just before the announcers (`Stage::bodies`).
     void: HashSet<(RelayId, EventId)>,
 }
@@ -1019,7 +1000,7 @@ impl Delivery {
     /// Every id of which it deletes a row: each holds one place in `HubState::leaving`.
     fn leaving(&self) -> impl Iterator<Item = &EventId> {
         self.asks()
-            .chain(self.cursors.iter().flat_map(|c| &c.wanted))
+            .chain(self.arrived.iter().flat_map(|(_, ids)| ids))
     }
 }
 
@@ -1086,9 +1067,9 @@ impl By {
 /// What the stage keeps of a session from its open row to its final row.
 struct Open {
     relay: RelayId,
-    /// The cursor that the session moves. History: the session is of the runner, a walk, a NIP-77 session (its body fetch sends `req` copies of it) or a sweep. Known
-    /// when the stage meets it first: the runner can end it before its last copies come, or their answers
-    /// (`Hub::end`).
+    /// The stream of its rows. History: the session is of the runner, a walk, a NIP-77 session (its body fetch sends
+    /// `req` copies of it) or a sweep. Known when the stage meets it first: the runner can end it before its last
+    /// copies come, or their answers (`Hub::end`).
     stream: Stream,
     /// Its row is open. Else a body made this entry: of the sweep, which has no row, or of a NIP-77 session whose final
     /// row went before it came (docs/spec/flow.md#history-memory, "The hold"), as one whose relay has no connection left.
@@ -1173,8 +1154,8 @@ struct Stage {
     items: mpsc::Sender<Item>,
     w_ms: i64,
     /// Final rows that wait, in report order, each with the change of its relay's live `pos` that rides with it: they
-    /// end after W, a copy of their session waits for the known read, or an earlier row of one of their cursors
-    /// waits.
+    /// end after W, a copy of their session waits for the known read, or an earlier row that changes the same
+    /// `pos` waits.
     held: Vec<(SessionRow, Change)>,
     last_end_ms: i64,
     map: SharedMap,
@@ -1505,21 +1486,6 @@ impl Stage {
                 if e.method == Method::Neg {
                     self.verdict(&e).await?;
                 }
-                // A live recovery: its asked window `[since, t_to)` goes to history (`store::Store::recoveries`).
-                if e.method == Method::Req
-                    && e.gap_from_ms.is_some()
-                    && let Some(hub) = &self.hub
-                    && let Some(since) = Asked::parse(&e.filter).since
-                    && since < e.window.t_to
-                {
-                    hub.recovered(
-                        e.relay,
-                        bigbrotr_core::Window {
-                            t_from: since,
-                            t_to: e.window.t_to,
-                        },
-                    );
-                }
                 // A history session of the runner: it writes the final row when its wanted ids are done.
                 let e = match &self.hub {
                     Some(hub) => match hub.ended(e) {
@@ -1533,7 +1499,6 @@ impl Stage {
                 // with no request: its row is the proof.
                 if !e.asked && e.window.is_empty() {
                     self.sessions.remove(&e.session);
-                    self.ending(e.session);
                     return Ok(());
                 }
                 self.last_end_ms = self.last_end_ms.max(e.ended_ms);
@@ -1983,21 +1948,16 @@ impl Stage {
             self.send(item).await?;
         }
         if !arrived.is_empty() {
-            let rows = CursorMove {
-                relay: e.relay,
-                stream: Stream::History,
-                pos: Change::Keep,
-                pinned: Change::Keep,
-                wanted: arrived,
-            };
             // A delivery, as the rows of every body that came: the sweep leaves these rows until an acknowledged epoch
             // holds this delete.
             if let Some(hub) = &self.hub {
-                hub.state().leaves(rows.wanted.iter());
+                hub.state().leaves(arrived.iter());
             }
-            if let Some(d) = self.delivery(Vec::new(), vec![rows]) {
-                self.deliver(d, Rows::default()).await?;
-            }
+            let d = Delivery {
+                arrived: Some((e.relay, arrived)),
+                ..Delivery::default()
+            };
+            self.deliver(d, Rows::default()).await?;
         }
         Ok(())
     }
@@ -2242,7 +2202,7 @@ impl Stage {
         if fresh && s.tallies.is_open(&body.id) {
             s.leaves(std::iter::once(&body.id));
             drop(s);
-            self.rows(vec![body], Vec::new());
+            self.rows(vec![body]);
         }
     }
 
@@ -2286,19 +2246,17 @@ impl Stage {
             if batch.is_empty() {
                 return;
             }
-            self.rows(batch, Vec::new());
+            self.rows(batch);
         }
     }
 
-    /// Puts in the line the delivery of `bodies` and `cursors`, whose ids are in `HubState::leaving`. Bodies that come
+    /// Puts in the line the delivery of `bodies`, whose ids are in `HubState::leaving`. Bodies that come
     /// one after another share one read of their announcers, up to the size of a request.
-    fn rows(&mut self, bodies: Vec<Body>, cursors: Vec<CursorMove>) {
-        let Some(d) = self.delivery(bodies, cursors) else {
+    fn rows(&mut self, bodies: Vec<Body>) {
+        let Some(d) = self.delivery(bodies) else {
             return;
         };
         if let Some(Step::Rows(last)) = self.line.back_mut()
-            && last.cursors.is_empty()
-            && d.cursors.is_empty()
             && last.asks().chain(d.asks()).count() <= fetch::IDS_PER_REQUEST
         {
             last.known.extend(d.known);
@@ -2309,13 +2267,10 @@ impl Stage {
         }
     }
 
-    /// The delivery of `bodies` and `cursors`, `None` with no row to send. A body that the map does not hold never
+    /// The delivery of `bodies`, `None` with no row to send. A body that the map does not hold never
     /// reached the chain, or its id left the map since: its rows stay, and are found again.
-    fn delivery(&self, bodies: Vec<Body>, cursors: Vec<CursorMove>) -> Option<Delivery> {
-        let mut d = Delivery {
-            cursors,
-            ..Delivery::default()
-        };
+    fn delivery(&self, bodies: Vec<Body>) -> Option<Delivery> {
+        let mut d = Delivery::default();
         let mut lost = Vec::new();
         {
             let map = read_map(&self.map);
@@ -2334,10 +2289,11 @@ impl Stage {
         if !lost.is_empty() {
             self.hub.as_ref()?.state().stay(lost.iter());
         }
-        (d.asks().next().is_some() || !d.cursors.is_empty()).then_some(d)
+        let any = d.asks().next().is_some();
+        any.then_some(d)
     }
 
-    /// Sends the rows of the bodies of `d` (`bodies`), which are `rows`, then its cursors. The sweep
+    /// Sends the rows of the bodies of `d` (`bodies`), which are `rows`. The sweep
     /// leaves the rows of its ids until an acknowledged epoch holds the deletes (`confirm`).
     async fn deliver(&mut self, d: Delivery, rows: Rows) -> Result<(), Closed> {
         let ids: Vec<EventId> = d.leaving().copied().collect();
@@ -2345,7 +2301,7 @@ impl Stage {
         let relays: BTreeSet<RelayId> = items
             .iter()
             .filter_map(|i| match i {
-                Item::Cursor(c) if !c.wanted.is_empty() => Some(c.relay),
+                Item::Arrived(relay, _) => Some(*relay),
                 _ => None,
             })
             .collect();
@@ -2463,28 +2419,29 @@ impl Stage {
         self.release().await
     }
 
-    /// Sends each held final row that W covers, whose session has no copy waiting, and that moves no cursor of an
-    /// earlier held row (`SessionRow::streams`). The last wait keeps the report order of the moves of one cursor: the
+    /// Sends each held final row that W covers and whose session has no copy waiting; one that changes the live `pos` of
+    /// its relay waits behind an earlier held one that does. That wait keeps the report order of the changes: the
     /// pause limit ends a live session in the past, so a later row can have the earlier `ended`
     /// (docs/spec/flow.md#move-order).
     async fn release(&mut self) -> Result<(), Closed> {
         let mut waiting = HashSet::new();
         let mut ready = Vec::new();
         for (row, pos) in std::mem::take(&mut self.held) {
-            let cursors: Vec<_> = row.streams(pos).map(|m| (row.relay, m)).collect();
-            if !cursors.iter().any(|c| waiting.contains(c))
+            let moves = pos != Change::Keep;
+            if !(moves && waiting.contains(&row.relay))
                 && row.ended_ms <= self.w_ms
                 && self.sessions.get(&row.id).is_none_or(|o| o.pending == 0)
             {
                 ready.push((row, pos));
             } else {
-                waiting.extend(cursors);
+                if moves {
+                    waiting.insert(row.relay);
+                }
                 self.held.push((row, pos));
             }
         }
         for (row, pos) in ready {
-            let id = row.id;
-            let open = self.sessions.remove(&id);
+            let open = self.sessions.remove(&row.id);
             // One that no actor opened is of the runner.
             let stream = open.as_ref().map_or(Stream::History, |o| o.stream);
             // The samples go first: the chain holds them for the final row, so both are in one epoch.
@@ -2492,18 +2449,8 @@ impl Stage {
                 self.send(Item::Sample(sample)).await?;
             }
             self.send(Item::Session(row, stream, pos)).await?;
-            self.ending(id);
         }
         Ok(())
-    }
-
-    /// The cursors that go with the end of `session` (`Hub::end`), once its final row went.
-    fn ending(&mut self, session: SessionId) {
-        let ending = self
-            .hub
-            .as_ref()
-            .and_then(|h| h.state().endings.remove(&session));
-        self.rows(Vec::new(), ending.unwrap_or_default());
     }
 
     async fn send_open(&mut self, row: Option<SessionRow>, stream: Stream) -> Result<(), Closed> {
@@ -2516,7 +2463,7 @@ impl Stage {
     /// The rows of the bodies that came for a session, or on another socket (docs/spec/collect.md#nip77): the relay
     /// that served a body has its sighting from the copy, which went to the chain before; each other relay that
     /// announced it gets a `neg` sighting; then the `wanted` rows of the body go. The sightings go first, so an epoch sealed
-    /// between them leaves an announcer with its sighting and its row, never with neither. The cursors go last.
+    /// between them leaves an announcer with its sighting and its row, never with neither.
     ///
     /// `rows` are the `wanted` rows read since the body came, not when the runner asked for it: a NEG session of
     /// another relay may have written its row of the id since. No row of it comes later: the map knew the body, so
@@ -2540,7 +2487,7 @@ impl Stage {
             known,
             skipped,
             refetched: _,
-            cursors,
+            arrived,
             void,
         } = d;
         let now = self.clock.now_ms();
@@ -2581,16 +2528,8 @@ impl Stage {
         for (id, relay) in refetched {
             deletes.entry(relay).or_default().push(id);
         }
-        items.extend(deletes.into_iter().map(|(relay, wanted)| {
-            Item::Cursor(CursorMove {
-                relay,
-                stream: Stream::History,
-                pos: Change::Keep,
-                pinned: Change::Keep,
-                wanted,
-            })
-        }));
-        items.extend(cursors.into_iter().map(Item::Cursor));
+        let deletes = deletes.into_iter().chain(arrived);
+        items.extend(deletes.map(|(relay, ids)| Item::Arrived(relay, ids)));
         items
     }
 

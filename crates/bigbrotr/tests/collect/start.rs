@@ -45,31 +45,24 @@ pub(super) fn now_ms() -> i64 {
 
 /// The relays of the seeded state, by their role in the tests, with their registry ids.
 struct Seeded {
-    /// History cursor 1000, held by its own `ok` window `[500, 2000)`.
+    /// Its cursor stands 5 min before W, and its one session is an `open` row over `[0, 5000)`.
     held: i32,
-    /// History cursor 1000; the window that proved it was lost, and `[1500, 2000)` is left.
-    lost: i32,
-    /// History cursor 1000, and only rows that claim more than they prove: an `open` row over `[0, 5000)`, a `live`
-    /// row with the same `created_at` window, an `interrupted` `neg` row that covers nothing; its one proof is
-    /// `[3000, 4000)`. The `ok` window of `held` also covers 1000, for another relay.
-    hostile: i32,
-    /// History cursor 1000 and no session.
-    none: i32,
-    /// Live cursor 60 s past W.
+    /// Its cursor stands 60 s after W.
     ahead: i32,
+    /// Its cursor has no position.
+    none: i32,
     /// W of the seeded `batch` row, Unix milliseconds.
     w_ms: i64,
-    /// The id of the `open` row of `hostile`: the sign of an unclean stop.
+    /// The id of the `open` row of `held`: the sign of an unclean stop.
     open_id: u64,
 }
 
-/// The state that an epoch transaction leaves when the disk lied: PostgreSQL holds the `batch` row with W and the
-/// cursors, ClickHouse lost some session rows. Five relays that collect does not list, so no epoch of the test moves
-/// their cursors.
+/// The state that an epoch transaction leaves when the disk lied: PostgreSQL holds the `batch` row with W and a cursor
+/// after it. Three relays that collect does not list, so no epoch of the test moves their cursors.
 async fn seed(db: &TempDb) -> Seeded {
     let pg = db.postgres();
     let mut ids = Vec::new();
-    for name in ["held", "lost", "hostile", "none", "ahead"] {
+    for name in ["held", "ahead", "none"] {
         let host = format!("{name}.seeded.test");
         pg.execute(
             "INSERT INTO host (name, network) VALUES ($1, 'clearnet')",
@@ -89,7 +82,7 @@ async fn seed(db: &TempDb) -> Seeded {
             .get(0);
         ids.push(id);
     }
-    let (held, lost, hostile, none, ahead) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+    let (held, ahead, none) = (ids[0], ids[1], ids[2]);
     let w_ms = now_ms() - 600_000;
     pg.execute(
         "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
@@ -98,64 +91,34 @@ async fn seed(db: &TempDb) -> Seeded {
     )
     .await
     .unwrap();
-    for (relay, stream, pos) in [
-        (held, "history", 1000),
-        (lost, "history", 1000),
-        (hostile, "history", 1000),
-        (none, "history", 1000),
-        (ahead, "live", w_ms + 60_000),
+    for (relay, pos) in [
+        (held, Some(w_ms - 300_000)),
+        (ahead, Some(w_ms + 60_000)),
+        (none, None),
     ] {
         pg.execute(
-            "INSERT INTO cursor (relay, stream, pos) VALUES ($1, $2, $3)",
-            &[&relay, &stream, &pos],
+            "INSERT INTO cursor (relay, pos) VALUES ($1, $2)",
+            &[&relay, &pos],
         )
         .await
         .unwrap();
     }
-    let (ended, started) = (w_ms - 300_000, w_ms - 400_000);
     let open_id = 900_003;
-    // id, relay, method, t_from, t_to, started, ended, status
-    let rows = [
-        (900_001_u64, held, "req", 500, 2000, started, ended, "ok"),
-        (900_002, lost, "req", 1500, 2000, started, ended, "ok"),
-        (open_id, hostile, "req", 0, 5000, w_ms - 200_000, 0, "open"),
-        (900_004, hostile, "live", 0, 5000, started, ended, "ok"),
-        (
-            900_005,
-            hostile,
-            "neg",
-            5000,
-            5000,
-            started,
-            ended,
-            "interrupted",
-        ),
-        (900_006, hostile, "req", 3000, 4000, started, ended, "ok"),
-    ];
-    for (id, relay, method, t_from, t_to, started, ended, status) in rows {
-        db.clickhouse()
-            .query(
-                "INSERT INTO sessions (id, relay, method, t_from, t_to, started, ended, status) \
-                 VALUES (?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?), fromUnixTimestamp64Milli(?), ?)",
-            )
-            .bind(id)
-            .bind(u32::try_from(relay).unwrap())
-            .bind(method)
-            .bind(t_from)
-            .bind(t_to)
-            .bind(started)
-            .bind(ended)
-            .bind(status)
-            .execute()
-            .await
-            .unwrap();
-    }
+    db.clickhouse()
+        .query(
+            "INSERT INTO sessions (id, relay, method, t_from, t_to, started, ended, status) \
+             VALUES (?, ?, 'req', 0, 5000, fromUnixTimestamp64Milli(?), 0, 'open')",
+        )
+        .bind(open_id)
+        .bind(u32::try_from(held).unwrap())
+        .bind(w_ms - 200_000)
+        .execute()
+        .await
+        .unwrap();
     Seeded {
         held,
-        lost,
-        hostile,
-        none,
         ahead,
+        none,
         w_ms,
         open_id,
     }
@@ -175,22 +138,12 @@ async fn positions(db: &TempDb, relays: &[i32]) -> BTreeMap<i32, Option<i64>> {
         .collect()
 }
 
-/// The moves that the log names, by relay: `(from, to)` with `to` as the log writes it.
-fn moves(log: &str) -> BTreeMap<i64, (i64, String)> {
+/// How many cursors the log says that the start moved back.
+fn moved_back(log: &str) -> Option<u64> {
     log.lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|l| {
-            l["msg"]
-                .as_str()
-                .is_some_and(|m| m.contains("cursor moved back"))
-        })
-        .map(|l| {
-            (
-                l["relay_id"].as_i64().unwrap(),
-                (l["from"].as_i64().unwrap(), l["to"].to_string()),
-            )
-        })
-        .collect()
+        .find(|l| (l["msg"].as_str()).is_some_and(|m| m == "start repair: cursors moved back to W"))
+        .and_then(|l| l["cursors"].as_u64())
 }
 
 /// The status, `t_from` and `t_to` of a session, by its id.
@@ -346,19 +299,16 @@ async fn clean_stop_is_no_fault() {
     assert_eq!([state, verdict, reason.unwrap()], stale);
 }
 
-// Property: after an unclean stop, a cursor that its sessions do not prove moves back to what they prove: a history
-// cursor up to the nearest `t_from` of a closed `req` or `neg` window of its relay above it, or to no position; a live
-// cursor down to W. A row that claims more than it proves moves nothing: an `open` row, a `live` row with a
-// `created_at` window, a `neg` row that covers nothing, the window of another relay. The log names each move with its
-// relay, from and to; no session, cursor or relay row is deleted; the `open` row is closed `interrupted` and covers
-// nothing.
-// Source of truth: docs/spec/collect.md#start-stop-crash (step 3) and #sessions (the written window of a closed
-// session is what it covers; `open` covers nothing yet; the two axes never mix); the seeded rows of this test.
+// Property: after an unclean stop, a cursor after W moves back to W, one with no position gets W, where the stop ended
+// live, and one before W, an older gap, does not move. The log says how many moved back; no session, cursor or relay
+// row is deleted; the `open` row is closed `interrupted` and covers nothing. Source of truth:
+// docs/spec/collect.md#start-stop-crash (step 3) and #sessions (the written window of a closed session is what it
+// covers; `open` covers nothing yet); the seeded rows of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repair_after_unclean_stop() {
     let db = TempDb::new().await;
     let s = seed(&db).await;
-    let relays = [s.held, s.lost, s.hostile, s.none, s.ahead];
+    let relays = [s.held, s.ahead, s.none];
     let before = seeded_ids(&db).await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
@@ -366,29 +316,14 @@ async fn repair_after_unclean_stop() {
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 
-    assert_eq!(
-        positions(&db, &relays).await,
-        BTreeMap::from([
-            (s.held, Some(1000)),
-            (s.lost, Some(1500)),
-            (s.hostile, Some(3000)),
-            (s.none, None),
-            (s.ahead, Some(s.w_ms)),
-        ])
-    );
-    assert_eq!(
-        moves(&log),
-        BTreeMap::from([
-            (i64::from(s.lost), (1000, "\"Some(1500)\"".to_owned())),
-            (i64::from(s.hostile), (1000, "\"Some(3000)\"".to_owned())),
-            (i64::from(s.none), (1000, "\"None\"".to_owned())),
-            (
-                i64::from(s.ahead),
-                (s.w_ms + 60_000, format!("\"Some({})\"", s.w_ms))
-            ),
-        ]),
-        "log:\n{log}"
-    );
+    let positions = positions(&db, &relays).await;
+    let want = [
+        (s.held, Some(s.w_ms - 300_000)),
+        (s.ahead, Some(s.w_ms)),
+        (s.none, Some(s.w_ms)),
+    ];
+    assert_eq!(positions, BTreeMap::from(want));
+    assert_eq!(moved_back(&log), Some(1), "log:\n{log}");
     assert_eq!(seeded_ids(&db).await, before);
     assert_eq!(
         session(&db, s.open_id).await,
@@ -403,14 +338,14 @@ async fn repair_after_unclean_stop() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(relay_rows, 5);
+    assert_eq!(relay_rows, 3);
 }
 
 // Property: a stop between the writes of the repair loses no part of it. A stop inside the completion of a cut epoch
 // (PostgreSQL refuses the delete of its journal row after its sightings are written): the start exits 1 before the
 // cursor check, the journal row stays whole, and the `open` row, the sign of the unclean stop, stays. A stop after the
 // completion (ClickHouse refuses the close of the `open` sessions to the user `collect`): the next start writes the
-// same sightings again, deletes the row and logs the epoch, moves the cursors, and exits 2, as for every missing grant,
+// same sightings again, deletes the row and logs the epoch, moves the cursor, and exits 2, as for every missing grant,
 // with the `open` row still there. The last start completes nothing, moves no cursor a second time, and closes the
 // `open` row.
 // Source of truth: docs/spec/collect.md#start-stop-crash (step 3: an `open` row is the sign; each step is idempotent;
@@ -439,8 +374,9 @@ async fn repair_stopped_midway_runs_again() {
     assert!(completed(&log).is_empty(), "log:\n{log}");
     assert_eq!(journal(&db).await, cut);
     assert_eq!(sightings_final(&db).await, want);
-    assert!(moves(&log).is_empty(), "log:\n{log}");
-    assert_eq!(positions(&db, &[s.lost]).await[&s.lost], Some(1000));
+    assert_eq!(moved_back(&log), None, "log:\n{log}");
+    let at = async || positions(&db, &[s.ahead]).await[&s.ahead];
+    assert_eq!(at().await, Some(s.w_ms + 60_000));
     assert_eq!(session(&db, s.open_id).await.0, "open");
 
     refuse_journal_delete(&db, false).await;
@@ -450,12 +386,8 @@ async fn repair_stopped_midway_runs_again() {
     assert_eq!(completed(&log), [(2, 10, 1)], "log:\n{log}");
     assert!(journal(&db).await.is_empty());
     assert_eq!(sightings_final(&db).await, want);
-    assert_eq!(moves(&log).len(), 4, "log:\n{log}");
-    assert_eq!(
-        positions(&db, &[s.lost]).await[&s.lost],
-        Some(1500),
-        "log:\n{log}"
-    );
+    assert_eq!(moved_back(&log), Some(1), "log:\n{log}");
+    assert_eq!(at().await, Some(s.w_ms), "log:\n{log}");
     assert_eq!(session(&db, s.open_id).await.0, "open");
 
     db.grant_insert("sessions").await;
@@ -464,11 +396,8 @@ async fn repair_stopped_midway_runs_again() {
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert!(completed(&log).is_empty(), "log:\n{log}");
-    assert!(moves(&log).is_empty(), "log:\n{log}");
-    assert_eq!(
-        positions(&db, &[s.lost, s.hostile]).await,
-        BTreeMap::from([(s.lost, Some(1500)), (s.hostile, Some(3000))])
-    );
+    assert_eq!(moved_back(&log), None, "log:\n{log}");
+    assert_eq!(at().await, Some(s.w_ms));
     assert_eq!(
         session(&db, s.open_id).await,
         ("interrupted".into(), 5000, 5000)
@@ -950,7 +879,6 @@ async fn replace_refused_stops_the_start() {
     let db = TempDb::new().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     cut_epoch(&db, &net, 20).await.kill();
-    db.grant_insert("sightings").await;
     let cut = journal(&db).await;
     let token = token(&db).await;
     let id = chain_id(&db, "events", &token);
@@ -982,6 +910,8 @@ async fn replace_refused_stops_the_start() {
     assert_eq!(count(&db, "SELECT count() FROM sightings").await, 0);
     assert_eq!(live(&db, "open").await, 1);
 
+    // Only now: the engine can still get an insert that the killed process had sent.
+    db.grant_insert("sightings").await;
     kill_query(&db, &id).await;
     assert!(held.await.unwrap().is_err());
     drop(net);
@@ -1917,7 +1847,7 @@ async fn announcement_races() {
 // collect, which leaves each `pos` at W1, not at the W of the pause; after `migrate` gives up, each relay asks again
 // from W1 − 120 s, and the events published during the pause have their `req` sightings. Hostile: a recovery in
 // flight at the pause. Sources of truth: docs/spec/collect.md#live ("the kept start of a gap") and #start-stop-crash
-// ("An upgrade": the `pos` statement, then step 6); the live cursors by SQL; the `REQ` log of the replay relays.
+// ("An upgrade": the `pos` statement, then step 6); the cursors by SQL; the `REQ` log of the replay relays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announcement_during_gap_keeps_its_start() {
     let db = TempDb::new().await;

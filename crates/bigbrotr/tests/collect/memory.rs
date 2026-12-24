@@ -52,6 +52,7 @@ impl Limited {
         let mut run = Command::new("docker");
         run.args(["run", "--rm", "--name", &name, "--network", "host"])
             .args(["--user", "65534", "--read-only"])
+            .args(["--tmpfs", "/held"])
             .args(["--ulimit", "nofile=65536:65536"])
             .args(["--memory", &limit.to_string()])
             .args(["--memory-swap", &limit.to_string()])
@@ -166,19 +167,25 @@ impl Drop for Limited {
     }
 }
 
+/// The lines of the sessions by their whole message: the reason of a hold ends with the words "no history session starts".
+const STARTS: &str = "\"msg\":\"history session starts\"";
+const ENDS: &str = "\"msg\":\"history session ends\"";
+
 // memory::over_its_share_history_stops. Property: when the memory of the cgroup passes 7/8 of its limit, collect logs
 // one line whose reason names the memory; the NIP-77 session that runs goes on to its end with all its bodies, and no
 // other session starts while the epochs go on, though the plan asks for the next one of its relay; once the limit leaves
 // room, a second line ends the hold and the next session starts. The limit moves under the running process (`docker
-// update`), while the session fetches 5,000 bodies: the budget of a host, 18 requests a minute, keeps it from its end.
-// Hostile: the limit leaves only a ninth above the memory in use. Restricted: the role has no right but to read its own
-// cgroup. Sources of truth: docs/spec/flow.md#history-memory; the cgroup; `sessions`, `events` and `batch` read with
+// update`), while the session fetches 10,000 bodies: the budget of a host, 18 requests a minute, keeps it from its end.
+// Hostile: the limit leaves only a ninth above the memory in use. 160 MB of a file in memory stand for the lists and the
+// map of a real share: a ninth of a process with one relay is less than one epoch. Restricted: the role has no right but
+// to read its own cgroup. Sources of truth: docs/spec/flow.md#history-memory; the cgroup; `sessions`, `events` and `batch` read with
 // SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn over_its_share_history_stops() {
-    const EVENTS: u64 = 5_000;
+    const EVENTS: u64 = 10_000;
     let db = TempDb::new().await;
-    let corpus = synthetic_at(usize::try_from(EVENTS).unwrap(), now_s() - 7_200);
+    // One a second, the last one below the settled top of a NIP-77 session (docs/spec/collect.md#settled-top).
+    let corpus = synthetic_at(usize::try_from(EVENTS).unwrap(), now_s() - EVENTS - 1_200);
     let net = replay(1, corpus, Rate::off()).await;
     // The whole history: a session for each month, one after the other.
     let env = super::common::role::env(&db, &urls(&net));
@@ -201,15 +208,17 @@ async fn over_its_share_history_stops() {
     };
     assert_eq!(holds(&c), []);
 
+    let fill = "head -c 160000000 /dev/zero > /held/lists";
+    docker(&["exec", &c.name, "sh", "-c", fill]);
     let used = c.used();
     c.limit(used / 8 * 9);
     c.until("the hold", async |c| !holds(c).is_empty()).await;
     let (held, reason) = holds(&c).remove(0);
     assert!(held && reason.starts_with("memory "), "{reason}");
-    let started = c.lines("history session starts").len();
+    let started = c.lines(STARTS).len();
     assert!(bodies().await < EVENTS, "the session ended before the hold");
     c.until("the session that runs ends", async |c| {
-        c.lines("history session ends").len() == started
+        c.lines(ENDS).len() == started
     })
     .await;
     c.until("its bodies are stored", async |_| bodies().await == EVENTS)
@@ -222,17 +231,15 @@ async fn over_its_share_history_stops() {
     let epoch = epochs(&db).await;
     c.until("an epoch in the hold", async |_| epochs(&db).await > epoch)
         .await;
-    assert_eq!(c.lines("history session starts").len(), started);
+    assert_eq!(c.lines(STARTS).len(), started);
 
     c.limit(share);
     c.until("the end of the hold", async |c| holds(c).len() > 1)
         .await;
     let (held, reason) = holds(&c).remove(1);
     assert!(!held && reason.starts_with("memory "), "{reason}");
-    c.until("history goes on", async |c| {
-        c.lines("history session starts").len() > started
-    })
-    .await;
+    c.until("history goes on", async |c| c.lines(STARTS).len() > started)
+        .await;
     assert_eq!(c.stat("memory.events", "oom_kill"), 0);
 }
 
@@ -503,7 +510,7 @@ async fn stays_inside_its_share() {
             .find_map(|l| l.strip_prefix("bb_store_dedupe_entries "));
         let holds = c.lines("\"msg\":\"memory of history\"").len();
         let map = map.unwrap_or("");
-        let starts = c.lines("history session starts").len();
+        let starts = c.lines(STARTS).len();
         writeln!(
             csv,
             "{s},{current},{anon},{file},{sock},{kernel},{touched},{map},{holds},{starts}"

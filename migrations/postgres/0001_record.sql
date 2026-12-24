@@ -34,12 +34,10 @@ CREATE TABLE relay (
   last_mentioned_at timestamptz
 );
 
-CREATE TABLE cursor (
-  relay  integer REFERENCES relay(id),
-  stream text CHECK (stream IN ('live', 'history')),  -- one history subscription per relay
-  pos    bigint,                         -- created_at reached (history) or receive time (live)
-  pinned bigint,                         -- oldest receive time not yet acknowledged of a cold partition
-  PRIMARY KEY (relay, stream)
+CREATE TABLE cursor (                    -- live: what history has of a relay is in sessions
+  relay  integer PRIMARY KEY REFERENCES relay(id),
+  pos    bigint,                         -- start of the oldest gap that no recovery answered, a receive time (Unix ms)
+  pinned bigint                          -- oldest receive time not yet acknowledged of a cold partition
 );
 
 CREATE TABLE batch (                     -- one row per acknowledged epoch: the history of W
