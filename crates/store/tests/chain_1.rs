@@ -1968,7 +1968,7 @@ mod writer {
     }
 
     // Property: `bb_store_epoch_rows_total{table}` counts the rows of acknowledged epochs once, also when the epoch
-    // was sent again after a failed transaction, and `bb_store_chain_seconds{step}` observes each step that ran,
+    // was sent again after a failed transaction, and `bb_store_chain_seconds{lane,step}` observes each step that ran,
     // the failed transaction included. The read of the `Unsure` keys is the step `unsure` (docs/spec/flow.md#epoch,
     // step 1): observed for an epoch with an `Unsure` body, never for one with none, which sends no read. Source of
     // truth: the rows counted by ClickHouse, and the attempts and the `Unsure` copies the test made.
@@ -2010,7 +2010,7 @@ mod writer {
                 "{table}"
             );
         }
-        assert_eq!(value("bb_store_chain_seconds_count{step=\"postgres\"}"), 2);
+        assert_eq!(value("bb_store_chain_seconds_count{lane=\"live\",step=\"postgres\"}"), 2);
         for step in [
             "relays",
             "by_arrival",
@@ -2021,7 +2021,7 @@ mod writer {
             "sessions",
         ] {
             assert_eq!(
-                value(&format!("bb_store_chain_seconds_count{{step=\"{step}\"}}")),
+                value(&format!("bb_store_chain_seconds_count{{lane=\"live\",step=\"{step}\"}}")),
                 1,
                 "{step}"
             );
@@ -2036,7 +2036,7 @@ mod writer {
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
         let unsure_reads = text
             .lines()
-            .find_map(|l| l.strip_prefix("bb_store_chain_seconds_count{step=\"unsure\"} "))
+            .find_map(|l| l.strip_prefix("bb_store_chain_seconds_count{lane=\"live\",step=\"unsure\"} "))
             .and_then(|n| n.trim().parse::<u64>().ok());
         assert_eq!(unsure_reads, Some(1), "{text}");
     }

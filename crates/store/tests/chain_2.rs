@@ -1462,7 +1462,7 @@ mod chain {
             .execute("INSERT INTO open_epoch VALUES (5, 'import:9')", &[])
             .await
             .unwrap();
-        let collect = |epoch: u64| (epoch, "collect".to_owned());
+        let collect = |epoch: u64| (epoch, "live".to_owned());
         let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
         for e in [None, Some(&events[0])] {
             if let Some(e) = e {
@@ -1501,7 +1501,7 @@ mod chain {
             permit(),
         ))
         .await;
-        let takes = || run.gauge("bb_store_chain_seconds_count{step=\"open_epoch\"}");
+        let takes = || run.gauge("bb_store_chain_seconds_count{lane=\"live\",step=\"open_epoch\"}");
         let before = takes();
         let due = {
             run.settle().await;
