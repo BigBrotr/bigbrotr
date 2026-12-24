@@ -359,8 +359,8 @@ impl Run<'_> {
         let k = slice_rows(self.file.clickhouse_share);
         let ran = self.runtime.block_on(async {
             let now = SystemTime::now();
-            let work = Box::pin(statistics::asked(job, name, &leaving.months, now, k, &tell));
-            interrupt::until(interrupt::ctrl_c(), work).await
+            let work = statistics::asked(job, name, &leaving.months, now, k, &tell);
+            Box::pin(interrupt::until(interrupt::ctrl_c(), work)).await
         });
         let progress = progress
             .into_inner()

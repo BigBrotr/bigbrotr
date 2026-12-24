@@ -1377,6 +1377,11 @@ impl Rebuild<'_> {
     }
 }
 
+/// Whether the months of `steps` are those of `samples`.
+fn counts_samples(steps: &[&Step]) -> bool {
+    steps.iter().any(|step| step.of_samples())
+}
+
 /// The kinds of the events that the tables of one fill read in the working tables; none: every kind.
 fn kinds(tables: &[&Filled]) -> Vec<u16> {
     let of_pass = || tables.iter().filter(|table| !table.step.pass.is_empty());
@@ -1385,11 +1390,6 @@ fn kinds(tables: &[&Filled]) -> Vec<u16> {
     }
     let kinds: BTreeSet<u16> = of_pass().flat_map(|t| t.step.kinds()).copied().collect();
     kinds.into_iter().collect()
-}
-
-/// Whether the months of `steps` are those of `samples`.
-fn counts_samples(steps: &[&Step]) -> bool {
-    steps.iter().any(|step| step.of_samples())
 }
 
 fn not_built(table: &str) -> Error {
