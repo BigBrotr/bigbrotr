@@ -1,8 +1,11 @@
 //! What a request asks of a statistics question: the periods, the kinds and the page, each checked, and the same filter
 //! as the `cite` line prints it.
 
+use bigbrotr_core::Kind;
 use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::shell_word;
 use bigbrotr_core::time::{Date, DayOrMonth};
+use bigbrotr_core::url::RelayUrl;
 
 use crate::ReadError;
 use crate::denominator::{month_name, month_of};
@@ -154,6 +157,20 @@ pub(super) fn kinds(asked: &[u16]) -> Result<Vec<u16>, ReadError> {
     Ok(kinds)
 }
 
+/// `kinds` for a question that leaves the restricted kinds out: one of them is refused by name, as an empty answer would
+/// say that it has no event.
+pub(super) fn unrestricted(asked: &[u16]) -> Result<Vec<u16>, ReadError> {
+    let kinds = kinds(asked)?;
+    match kinds.iter().find(|kind| Kind(**kind).is_restricted()) {
+        Some(kind) => {
+            let reason =
+                format!("{kind} is not counted here: a relay gives it to its parties alone");
+            Err(invalid(vec![ProblemField::new("kinds", reason)]))
+        }
+        None => Ok(kinds),
+    }
+}
+
 /// The filter of an answer as its `cite` line prints it: in words, and as the arguments of the command that repeats
 /// it. The arguments are one text for one filter, so the cursor is bound to them.
 #[derive(Clone, Debug, Default)]
@@ -207,6 +224,21 @@ impl Filter {
             // `, ` and never `,`: two kinds must not read as one number with a thousands separator
             self.word(format!("kinds {}", kinds.join(", ")));
             self.arg("--kinds", &kinds.join(","));
+        }
+    }
+
+    /// The relay `url` of the parameter `name`, `relay_a`, whose flag has hyphens in place of `_`.
+    pub(super) fn relay(&mut self, name: &str, url: &RelayUrl) {
+        self.word(format!("{name} {}", url.as_str()));
+        let flag = format!("--{}", name.replace('_', "-"));
+        self.arg(&flag, &shell_word(url.as_str()));
+    }
+
+    /// The read parameter `name` when it is not the start value: `cite` names the value of each one beside the filter.
+    pub(super) fn read<T: PartialEq + ToString>(&mut self, name: &str, value: &T, start: &T) {
+        if value != start {
+            let flag = format!("--{}", name.replace('_', "-"));
+            self.arg(&flag, &value.to_string());
         }
     }
 

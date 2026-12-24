@@ -41,7 +41,7 @@ mod zaps;
 
 pub use arrival_spread::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem,
-    KBand, SpreadBounds, SpreadBucket,
+    KBand, SpreadBounds, SpreadBucket, SpreadEvents,
 };
 pub use author_volume::{
     AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, ByParams, VolumeBucket, top_shares,
@@ -66,11 +66,12 @@ pub use index::{
     StatsIndexDoc, StatsIndexFormat,
 };
 pub use meaning::{
-    ArrivalSpreadMeaning, AuthorVolumeMeaning, AuthorsMeaning, Built, CitedMeaning, Counted,
-    DelayMeaning, DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning, GROUP_CONTAINMENT,
-    GROUP_MIN_SHARED, NoHolderLeftMeaning, OverlapMeaning, QUESTIONS, RelayMeaning,
-    RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning,
-    StatsQuestion, Theme, ZapsMeaning, built as questions_of_the_build,
+    AUTHOR_SHARE, ArrivalSpreadMeaning, AuthorVolumeMeaning, AuthorsMeaning, Built, CitedMeaning,
+    Counted, DelayMeaning, DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning,
+    GROUP_CONTAINMENT, GROUP_MIN_SHARED, MIN_ANSWERS, MIN_CHECKS, NoHolderLeftMeaning,
+    OverlapMeaning, QUESTIONS, REACH_DAYS, RELAY_SHARE, RelayMeaning, RelayReachMeaning,
+    ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning, StatsQuestion, Theme,
+    ZapsMeaning, built as questions_of_the_build,
 };
 pub use no_holder_left::{
     NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem,
@@ -240,6 +241,9 @@ pub fn params_slot(params: &impl Serialize) -> Result<String, serde_json::Error>
     Ok(pairs.join(" · "))
 }
 
+/// The rule of an item whose columns are never null.
+const MISSES_NONE: &str = "an item with a value in each column misses none";
+
 /// A row of a v0.8 document whose table reads `sightings`, so that its month can be not recorded: the name of its
 /// schema and its columns after `month`, in order.
 pub trait MonthRow {
@@ -377,6 +381,13 @@ pub trait PageItem {
 )]
 #[schemars(inline)]
 pub struct Items<I>(Vec<I>);
+
+impl<I> Items<I> {
+    /// The items, to write one in place: its key stays its own.
+    fn iter_mut(&mut self) -> std::slice::IterMut<'_, I> {
+        self.0.iter_mut()
+    }
+}
 
 impl<I> std::ops::Deref for Items<I> {
     type Target = [I];

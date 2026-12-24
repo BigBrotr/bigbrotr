@@ -485,7 +485,7 @@ impl ProblemDoc {
                 )
             }
             None => format!(
-                "this question keeps only its last state, so it has no answer as of {as_of}"
+                "this question is not kept per insert day: it keeps only its last state, so it has no answer as of {as_of}"
             ),
         };
         let (recipe, methods, other) = match instead {

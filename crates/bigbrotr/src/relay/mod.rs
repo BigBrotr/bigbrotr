@@ -171,6 +171,7 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
             Some(Sort::Events30d | Sort::UnexplainedShare) | None => lookup::Sort::Events30d,
             Some(Sort::Url) => lookup::Sort::Url,
             Some(Sort::OpenP50Ms) => lookup::Sort::OpenP50Ms,
+            Some(Sort::ReachableShare) => lookup::Sort::ReachableShare,
             Some(Sort::LastCheckMs) => lookup::Sort::LastCheckMs,
         },
     }

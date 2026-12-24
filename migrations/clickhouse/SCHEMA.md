@@ -1435,7 +1435,7 @@ How long each relay was reachable, and how fast it answered, in the last days th
 
 Answers: Which share of the last days was each relay reachable from here, and how fast did it answer?
 
-Cost: ms: one row per address and day.
+Cost: about 2 s with 20,000 relays and 30 days: one row per address and day.
 
 ```sql
 SELECT relay, reachable_share, open_p50_ms FROM bb.relay_reach(days = 30) WHERE network = 'clearnet' ORDER BY reachable_share DESC NULLS LAST, relay LIMIT 20
