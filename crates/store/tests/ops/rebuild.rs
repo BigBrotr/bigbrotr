@@ -349,7 +349,7 @@ async fn locator_equals_events() {
     let tags = actual(&db, Locator::Tags).await;
     let edge: Vec<&String> = tags
         .iter()
-        .filter(|t| t.ends_with("/20797") && t.contains("/1/1E1E1E1E/E1E1E1E1/"))
+        .filter(|t| t.ends_with("/1/1E1E1E1E/E1E1E1E1"))
         .collect();
     assert_eq!(edge.len(), 4, "{edge:?}");
     let meta: Vec<&String> = tags

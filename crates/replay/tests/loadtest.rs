@@ -521,8 +521,13 @@ fn row0_fails_past_its_join_bound() {
         T0 + 20
     ))
     .unwrap();
-    let err =
-        row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", joins_of(ch, 1)).unwrap_err();
+    // The 1,024 buckets take 4 GiB of buffers at once (measured), more than half of a server of 7 GB: with the bound of
+    // such a server the query ends at its own memory, before the limit of the buckets.
+    let bound = row0::Bound {
+        query: 5 << 30,
+        join: 1,
+    };
+    let err = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", bound).unwrap_err();
     assert!(err.to_string().contains("Code: 290."), "{err}");
     let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
     assert_eq!((c.missing, c.extra), (1_500, 0));

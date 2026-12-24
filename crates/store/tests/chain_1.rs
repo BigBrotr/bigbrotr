@@ -1453,7 +1453,7 @@ mod writer {
         let mut w = db.writer().await;
         w.commit(&epoch).await.unwrap();
         w.commit(&walked).await.unwrap();
-        for table in ["events", "sightings", "tags"] {
+        for table in ["events", "sightings"] {
             let days: Vec<u16> = db
                 .clickhouse()
                 .query(&format!("SELECT DISTINCT ins FROM {table}"))

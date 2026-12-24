@@ -609,6 +609,7 @@ fn example_file_passes_with_origins() {
         ("resources.transfer_per_month", "default".to_owned()),
         ("resources.new_connections_per_second", "default".to_owned()),
         ("resources.quiet_hour", "default".to_owned()),
+        ("resources.arrivals", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()

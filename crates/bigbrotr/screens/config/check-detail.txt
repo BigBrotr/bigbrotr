@@ -84,3 +84,4 @@ files       .env generated block matches
                 20 → collect 67 ms · census 200 ms        default
                 between opens
   quiet_hour    03:00                                     default
+  arrivals      35 days                                   default

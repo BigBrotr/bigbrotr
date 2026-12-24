@@ -573,6 +573,10 @@ impl File {
                 }),
             ),
             plain("resources.quiet_hour", json!(config.quiet_hour.to_string())),
+            plain(
+                "resources.arrivals",
+                json!(format!("{} days", config.arrivals)),
+            ),
         ]);
         // The defaults of `[serve]` open nothing without a token, so a file that leaves them has no row of it.
         for (key, value) in serve::shown(&config.serve) {

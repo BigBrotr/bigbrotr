@@ -442,6 +442,7 @@ pub(crate) struct EstimateDoc {
     pub(crate) history_events: Option<u64>,
     /// The disk that the events of history need, in bytes; null when it is not known.
     pub(crate) history_bytes: Option<u64>,
+    /// The same without the large contents that people do not read: the low end of the estimate.
     pub(crate) history_bytes_low: Option<u64>,
     /// `disk_free_min` when the largest partition is a month of these events; `null` for a percent.
     pub(crate) disk_free_min_bytes: Option<u64>,
