@@ -104,6 +104,9 @@ async fn event_presence_line() {
         by("not_provable")
     );
     assert!(answer.contains(&line), "{line}: {answer}");
+    // on a phone the cell has its label in place of the header of the column
+    let mut labels = shown.iter().filter_map(|t| t.get("data-k"));
+    assert!(labels.any(|label| label == "how it is known:"));
     let meter = shown.iter().find(|t| t.is("meter")).unwrap();
     assert_eq!(
         meter.get("aria-label"),
@@ -115,7 +118,7 @@ async fn event_presence_line() {
     for relay in [
         "· absent as of 2026-12-01 on wss://r5.example",
         "· not asked on wss://r9.example",
-        "· not collected by this installation on wss://not.collected.example",
+        "· not read by this installation on wss://not.collected.example",
     ] {
         assert!(answer.contains(relay), "{relay}: {answer}");
     }

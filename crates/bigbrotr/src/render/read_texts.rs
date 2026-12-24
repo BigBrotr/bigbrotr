@@ -67,7 +67,7 @@ fn events_page() -> EventsDoc {
             item(1_810_278_729, 7, "full", "+"),
             item(1_810_234_964, 30_078, "full", "app data"),
         ],
-        "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
+        "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "until": 1_810_286_159, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
         "plan": "by_author", "as_of_ms": 1_810_285_200_000_i64,
     }))
     .unwrap()
@@ -492,6 +492,21 @@ fn events_with_relays() -> EventsDoc {
     items[2]["relays"] = json!([]);
     doc["missing"] = json!({ "items.relays": "not_recorded" });
     serde_json::from_value(doc).unwrap()
+}
+
+// Property: a terminal says under the rows where a list by `created_at` began; under one by arrival, which has another
+// order, and which can have an `until` too, it says no such thing. Source of truth: docs/spec/cli.md#author-coverage-query,
+// docs/spec/api.md#arrival.
+#[test]
+fn only_the_newest_first_begin_at_an_end() {
+    let mut doc = events_page();
+    let line = "newest first, from 2027-05-14 09:15:59 UTC back";
+    assert!(of_events(&doc, &TTY).contains(line));
+    for item in doc.items.iter_mut().flatten() {
+        item.arrived_ms = Some(1_810_285_102_250);
+    }
+    let by_arrival = of_events(&doc, &TTY);
+    assert!(!by_arrival.contains("newest first"), "{by_arrival}");
 }
 
 // Property: a row has the cells of the group that `by` asks for: a kind with its name, a NIP, a family or none; a word

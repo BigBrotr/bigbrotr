@@ -14,7 +14,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::created_day;
 use bigbrotr_core::{Kind, PubKey};
-use bigbrotr_query::{Filter, missing};
+use bigbrotr_query::{Filter, Newest, missing};
 use serde_json::Value as Json;
 
 use super::address::Address;
@@ -60,14 +60,18 @@ pub(super) async fn author(
         return Ok(Redirect::permanent(&format!("/authors/{npub}")).into_response());
     }
     let (q, budget) = (visit.query(), visit.budget());
-    let mut filter = Filter {
+    let filter = Filter {
         authors: vec![PubKey(key.0)],
         limit: LATEST,
         ..Filter::default()
     };
-    filter.until = filter.newest_to(now_ms());
     let doc = q.author(&key, budget);
-    let (doc, latest) = visit.both(doc, q.events(&filter, None, budget)).await;
+    let (doc, latest) = visit
+        .both(
+            doc,
+            q.events(&filter, Newest::ToNow(now_ms()), None, budget),
+        )
+        .await;
     let (doc, latest) = (doc?, latest?);
     let person = Person::of(&doc.pubkey, doc.profile.as_ref()).ok_or_else(Problem::internal)?;
     let installation = &app.installation;

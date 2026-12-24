@@ -14,7 +14,7 @@ use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Event, EventId, Kind, Level, Method, PubKey, Received, RelayId, SessionId};
-use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
+use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query, ReadError};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::rebuild::trim_arrivals;
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
@@ -59,7 +59,7 @@ async fn walk(db: &TempDb, q: &Query, f: &Filter, after: Option<Cursor>, max: u6
     let next = loop {
         starts.push(Reads::from_now(db).await);
         let page = q
-            .events(f, after.as_ref(), budget(max))
+            .events(f, Newest::OfAnyDate, after.as_ref(), budget(max))
             .await
             .unwrap_or_else(|e| panic!("{}, page {}: {e}", f.canonical(), pages.len()));
         let next = next_of(&page).unwrap();
@@ -183,9 +183,15 @@ async fn sliced_from_middle() {
     let q = query(&db).await;
     let (_, expected) = halves(&db).await;
     let f = by_arrival("", 500);
-    let first = q.events(&f, None, budget(20_000)).await.unwrap();
+    let first = q
+        .events(&f, Newest::OfAnyDate, None, budget(20_000))
+        .await
+        .unwrap();
     let visitor = common::anonymous(&db).await;
-    let of_visitor = visitor.events(&f, None, budget(20_000)).await.unwrap();
+    let of_visitor = visitor
+        .events(&f, Newest::OfAnyDate, None, budget(20_000))
+        .await
+        .unwrap();
     assert_eq!(arrived(&of_visitor), arrived(&first));
     let middle = moved(&db, &next_of(&first).unwrap(), MIDDLE, &"ff".repeat(32)).await;
     let got = walk(&db, &q, &f, Some(middle), 20_000).await;
@@ -244,7 +250,11 @@ async fn body_filter_moves() {
     };
     let after = moved(&db, &got.next, E0, &"00".repeat(32)).await;
     for after in [None, Some(&after)] {
-        let (_, fix) = too_broad(&q.events(&f, after, late).await.unwrap_err());
+        let (_, fix) = too_broad(
+            &q.events(&f, Newest::OfAnyDate, after, late)
+                .await
+                .unwrap_err(),
+        );
         assert_eq!(fix, ["send the same request again", "use SQL for scans"]);
     }
 }
@@ -255,7 +265,10 @@ async fn body_filter_moves_from_middle() {
     let db = rising().await;
     let q = query(&db).await;
     let (f, expected) = tagged(&db).await;
-    let first = q.events(&f, None, budget(20_000)).await.unwrap();
+    let first = q
+        .events(&f, Newest::OfAnyDate, None, budget(20_000))
+        .await
+        .unwrap();
     let middle = moved(&db, &next_of(&first).unwrap(), MIDDLE, &"ff".repeat(32)).await;
     let got = walk(&db, &q, &f, Some(middle), 20_000).await;
     assert_eq!(got.items, expected[100..]);
@@ -330,7 +343,10 @@ async fn end_of_data() {
     let hostile = moved(&db, &after.next, u64::MAX, &"ff".repeat(32)).await;
     let reads = Reads::from_now(&db).await;
     for cursor in [&after.next, &hostile] {
-        let page = q.events(&f, Some(cursor), budget(1)).await.unwrap();
+        let page = q
+            .events(&f, Newest::OfAnyDate, Some(cursor), budget(1))
+            .await
+            .unwrap();
         assert_eq!(
             (ids_of(&page).len(), next_of(&page).as_ref()),
             (0, Some(cursor))
@@ -382,7 +398,10 @@ async fn bodies_are_halved() {
     let mut after = None;
     for _ in 0..10 {
         let reads = Reads::from_now(&db).await;
-        let page = q.events(&f, after.as_ref(), budget(50_000)).await.unwrap();
+        let page = q
+            .events(&f, Newest::OfAnyDate, after.as_ref(), budget(50_000))
+            .await
+            .unwrap();
         let of_page = arrived(&page);
         assert!((1..100).contains(&of_page.len()), "{}", of_page.len());
         let reads = reads.so_far(&db).await;
@@ -442,7 +461,10 @@ async fn relay_condition_moves() {
     let mut after = moved(&db, &got.next, E0, &"00".repeat(32)).await;
     for _ in 0..3 {
         let reads = Reads::from_now(&db).await;
-        let page = q.events(&f, Some(&after), budget(1_000_000)).await.unwrap();
+        let page = q
+            .events(&f, Newest::OfAnyDate, Some(&after), budget(1_000_000))
+            .await
+            .unwrap();
         let next = next_of(&page).unwrap();
         let of_events = reads.of(&db, "events").await;
         let bodies: usize = of_events
@@ -478,7 +500,10 @@ async fn relay_condition_moves() {
 async fn relay_condition_moves_from_middle() {
     let (db, f, _, expected) = on_a_relay().await;
     let q = query(&db).await;
-    let first = q.events(&f, None, budget(1_000_000)).await.unwrap();
+    let first = q
+        .events(&f, Newest::OfAnyDate, None, budget(1_000_000))
+        .await
+        .unwrap();
     let middle = moved(&db, &next_of(&first).unwrap(), E0 + 1, &"ff".repeat(32)).await;
     let got = walk(&db, &q, &f, Some(middle), 1_000_000).await;
     assert_eq!(got.items, expected);
@@ -634,12 +659,22 @@ async fn too_many_addresses() {
     let (sql, fewer) = ("use SQL for scans", "fewer coordinates");
 
     let all = by_arrival(&coordinates(&newest), 500);
-    let whole = q.events(&all, None, ANSWER).await.unwrap();
+    let whole = q
+        .events(&all, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     let start = moved(&db, &next_of(&whole).unwrap(), E0, &"00".repeat(32)).await;
     for _ in 0..2 {
-        let (_, fix) = too_broad(&q.events(&all, None, budget(max)).await.unwrap_err());
+        let (_, fix) = too_broad(
+            &q.events(&all, Newest::OfAnyDate, None, budget(max))
+                .await
+                .unwrap_err(),
+        );
         assert_eq!(fix, [fewer, sql]);
-        let refused = q.events(&all, Some(&start), budget(max)).await.unwrap_err();
+        let refused = q
+            .events(&all, Newest::OfAnyDate, Some(&start), budget(max))
+            .await
+            .unwrap_err();
         let without = "fewer coordinates, without the cursor";
         assert_eq!(too_broad(&refused).1, [without, sql]);
     }
@@ -659,7 +694,10 @@ async fn too_many_addresses() {
         .unwrap();
     assert!(max / 2 < rows && rows < max, "{rows}");
     let f = by_arrival(&coordinates(&newest[..20]), 500);
-    let refused = q.events(&f, None, budget(max)).await.unwrap_err();
+    let refused = q
+        .events(&f, Newest::OfAnyDate, None, budget(max))
+        .await
+        .unwrap_err();
     assert_eq!(too_broad(&refused).0, Some(rows));
     assert_eq!(
         refused.problem().detail,
@@ -671,7 +709,7 @@ async fn too_many_addresses() {
     );
     let some = by_arrival(&coordinates(&newest[..5]), 500);
     let other = q
-        .events(&some, Some(&start), budget(max))
+        .events(&some, Newest::OfAnyDate, Some(&start), budget(max))
         .await
         .unwrap_err();
     assert_eq!(other.problem().status, 400);
@@ -680,7 +718,7 @@ async fn too_many_addresses() {
     let (mut left, mut got) = (vec![&newest[..]], Vec::new());
     while let Some(part) = left.pop() {
         let f = by_arrival(&coordinates(part), 500);
-        match q.events(&f, None, budget(max)).await {
+        match q.events(&f, Newest::OfAnyDate, None, budget(max)).await {
             Ok(_) => got.extend(walk(&db, &q, &f, None, max).await.items),
             Err(e) => {
                 assert_eq!(too_broad(&e).1, [fewer, sql]);
@@ -696,6 +734,7 @@ async fn too_many_addresses() {
     while q
         .events(
             &by_arrival(&coordinates(&newest[..=longest]), 500),
+            Newest::OfAnyDate,
             None,
             budget(max),
         )
@@ -713,7 +752,11 @@ async fn too_many_addresses() {
         max_time: Duration::ZERO,
         ..ANSWER
     };
-    let (_, fix) = too_broad(&q.events(&all, None, late).await.unwrap_err());
+    let (_, fix) = too_broad(
+        &q.events(&all, Newest::OfAnyDate, None, late)
+            .await
+            .unwrap_err(),
+    );
     assert_eq!(fix, ["send the same request again", fewer, sql]);
 
     // the other paths that look up each value of a list
@@ -721,14 +764,19 @@ async fn too_many_addresses() {
     let paths: [(Fields<'_>, &str); 2] = [(&coordinates, fewer), (&ids, "fewer ids")];
     for (fields, fewer) in paths {
         let f = |of: &[(String, String)]| filter(&format!("{{{}}}", fields(of)));
-        let page = q.events(&f(&newest), None, budget(max)).await.unwrap_err();
+        let page = q
+            .events(&f(&newest), Newest::OfAnyDate, None, budget(max))
+            .await
+            .unwrap_err();
         assert_eq!(too_broad(&page).1, [fewer, sql]);
         let count = q.count(&f(&newest), None, budget(max)).await.unwrap_err();
         assert_eq!(too_broad(&count).1, [fewer, sql]);
         let mut got = Vec::new();
         for part in newest.chunks(5) {
             got.extend(ids_of(
-                &q.events(&f(part), None, budget(max)).await.unwrap(),
+                &q.events(&f(part), Newest::OfAnyDate, None, budget(max))
+                    .await
+                    .unwrap(),
             ));
             assert_eq!(
                 q.count(&f(part), None, budget(max)).await.unwrap().count,
@@ -740,7 +788,7 @@ async fn too_many_addresses() {
         expected.sort();
         assert_eq!(got, expected);
         let one = q
-            .events(&f(&newest[..1]), None, budget(100))
+            .events(&f(&newest[..1]), Newest::OfAnyDate, None, budget(100))
             .await
             .unwrap_err();
         assert_eq!(too_broad(&one).1, [sql]);
@@ -798,7 +846,10 @@ async fn history_rows_after_cursor() {
     let got = walk(&db, &q, &f, Some(got.next), 1_000_000).await;
     assert_eq!(got.items, [(two, hex::encode(old.id.0))]);
     let by_time = filter(&format!(r#"{{"since": {}}}"#, T0 - 10));
-    let missed = q.events(&by_time, None, ANSWER).await.unwrap();
+    let missed = q
+        .events(&by_time, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     assert_eq!(ids_of(&missed), [hex::encode(live[1].id.0)]);
 }
 
@@ -841,7 +892,7 @@ async fn epoch_of(db: &TempDb, writer: &str, number: u64, n: u64) {
 
 /// The page of `f` after `after`, with no limit of the budget in the way.
 async fn page(q: &Query, f: &Filter, after: Option<&Cursor>) -> (Vec<Arrived>, Option<Cursor>) {
-    let page = q.events(f, after, ANSWER).await.unwrap();
+    let page = q.events(f, Newest::OfAnyDate, after, ANSWER).await.unwrap();
     (arrived(&page), next_of(&page))
 }
 
@@ -978,7 +1029,10 @@ async fn a_position_before_the_window_is_refused() {
 
     let since = by_arrival(&format!(r#""arrived_since": {}"#, start / 1_000 - 1), 2);
     for (f, after) in [(&all, old.as_ref()), (&since, None)] {
-        let refused = q.events(f, after, budget(1_000_000)).await.unwrap_err();
+        let refused = q
+            .events(f, Newest::OfAnyDate, after, budget(1_000_000))
+            .await
+            .unwrap_err();
         assert!(
             matches!(refused, ReadError::ArrivalNotKept { from } if from == start),
             "{refused}"

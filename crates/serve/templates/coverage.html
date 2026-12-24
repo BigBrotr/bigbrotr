@@ -4,7 +4,9 @@
 {%- if let Some((from, to)) = range %}
 <p class="say">Only the history{% if let Some(from) = from %} from <span class="d nowrap">{{ from }}</span>{% endif %}{% if let Some(to) = to %} to <span class="d nowrap">{{ to }}</span>{% endif %}, by the date of the events. <a href="{{ all_times }}">All of the history</a></p>
 {%- endif %}
-{%- if !is_ready %}
+{%- if !is_ready && !collects %}
+<div class="notice"><div><p><b>This installation reads no relay</b></p><p>Coverage says how much of its past each relay was asked for. No relay is asked here, so there is nothing to count.</p></div></div>
+{%- else if !is_ready %}
 <div class="notice"><div><p><b>The months are not counted yet</b></p>{% if let Some(line) = so_far %}<p>{{ fmt::said(line) }}</p>{% endif %}<p>The coverage of each month and of each relay is {{ self.first_count() }}.</p></div></div>
 {%- else %}
 {%- if let Some(months) = months %}

@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 use bigbrotr_core::doc::{EventBody, GroupBy};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::{EventId, PubKey};
-use bigbrotr_query::{NOT_SHOWN, Party, Query, RowCount};
+use bigbrotr_query::{NOT_SHOWN, Newest, Party, Query, RowCount};
 use common::fixture::{A2, A3, Ev, insert_events, tag};
 use common::{
     A1, ALL, ANSWER, INS, T0, anonymous, bodies, budget, database, done, filter, merge, query,
@@ -259,10 +259,16 @@ async fn a_visitor_pays_the_same_for_everybody() {
                 said.push((format!("refused {by:?} {json}"), 0, refused));
             }
             let rows = RowCount::new(u64::MAX);
-            let page = rows.over(q.events(&f, None, ANSWER)).await.unwrap();
+            let page = rows
+                .over(q.events(&f, Newest::OfAnyDate, None, ANSWER))
+                .await
+                .unwrap();
             let kept = json!([common::ids_of(&page), page.page.plan]);
             said.push((format!("list {json}"), rows.rows(), kept));
-            let refused = q.events(&f, None, small).await.unwrap_err();
+            let refused = q
+                .events(&f, Newest::OfAnyDate, None, small)
+                .await
+                .unwrap_err();
             let refused = serde_json::to_value(refused.problem()).unwrap();
             said.push((format!("refused list {json}"), 0, refused));
         }
@@ -328,7 +334,7 @@ async fn a_visitor_pays_the_same_for_everybody() {
             let f = filter(&format!(r#"{{"ids": ["{id}"]}}"#));
             let answers = rows.over(async {
                 let doc = q.event(&of_id, None, ANSWER).await.unwrap_err();
-                let page = q.events(&f, None, ANSWER).await.unwrap();
+                let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
                 (doc.problem(), page.not_found, page.restricted)
             });
             let (doc, not_found, restricted) = Box::pin(answers).await;

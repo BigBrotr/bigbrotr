@@ -58,12 +58,11 @@ async fn events_filter_url() {
         let doc = asked(addr, &format!("/v1/events?{query}"), OPS).await.ok();
         let page = page(addr, &format!("/events?{query}")).await;
         assert_eq!(rows(&page), ids(&doc), "{query}");
-        let json = link(&page, "JSON").unwrap();
-        let own = format!("/v1/events?{query}");
-        let is_open = !query.contains("until=") && !query.starts_with("ids=");
-        let end = json.strip_prefix(&own).unwrap_or_else(|| panic!("{json}"));
-        assert_eq!(end.starts_with("&until="), is_open, "{query}: {json}");
-        assert_eq!(ids(&asked(addr, json, OPS).await.ok()), ids(&doc));
+        assert_eq!(
+            link(&page, "JSON"),
+            Some(&*format!("/v1/events?{query}")),
+            "the document of the page"
+        );
         let (of, _) = query.split_once("&limit=").unwrap_or((&query, ""));
         let count = asked(addr, &format!("/v1/events/count?{of}"), OPS).await;
         let words = said(within(&page, "list"));

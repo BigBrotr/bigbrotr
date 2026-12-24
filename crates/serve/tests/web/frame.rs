@@ -127,13 +127,14 @@ async fn context_line() {
         .into_iter()
         .find(|t| t.text == "Events")
         .unwrap();
+    // collect has written nothing, and the record can hold the events of an import
     assert_eq!(
         (events.get("href"), events.get("title")),
-        (None, Some("no event is stored yet"))
+        (Some("/events"), None)
     );
     assert_eq!(
         words(&early, "ctx", "section"),
-        "Example <b>Observatory · a BigBrotr installation · no data yet · About"
+        "Example <b>Observatory · a BigBrotr installation · nothing collected yet · About"
     );
 
     let unnamed = serve(public(&db, None).await).await;

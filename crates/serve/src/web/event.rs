@@ -427,7 +427,8 @@ fn write(context: &Context, named: &Named) -> Write {
     let why = match item {
         // one answer for a secret URL, whether this installation collects the relay or not
         None if named.is_secret => "not said, because its path can be a secret",
-        None => "not collected by this installation",
+        // it is no relay of the registry, or collect has not read it up to that time
+        None => "not read by this installation",
         Some(item) => item.reason.map_or("", reason),
     };
     let (said, proof) = match (presence, absent_ms, first) {

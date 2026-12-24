@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{CountBasis, EventBody, EventsDoc, GroupBy, ProblemDoc};
 use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_query::live::{Arrived, Watch};
 use bigbrotr_query::search::analyzer::v1;
-use bigbrotr_query::{Budget, Filter, Party, Query, ReadError};
+use bigbrotr_query::{Budget, Filter, Newest, Party, Query, ReadError};
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
@@ -326,7 +326,7 @@ async fn grammar() {
         ("nothing", &[]),
     ] {
         let f = filter(&searches(text));
-        let page = q.events(&f, None, ANSWER).await.unwrap();
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(numbers(&page), found, "{text}");
         assert_eq!(page.matching_at_most, Some(count(found)), "{text}");
         assert_eq!(page.page.plan, "search");
@@ -336,7 +336,10 @@ async fn grammar() {
         assert_eq!(taken(&tail, text), found, "{text}");
     }
     for text in ["", "  ", "\"\"", "!!! —", "language:en"] {
-        let refused = refusal(q.events(&filter(&searches(text)), None, ANSWER).await);
+        let refused = refusal(
+            q.events(&filter(&searches(text)), Newest::OfAnyDate, None, ANSWER)
+                .await,
+        );
         assert_eq!(refused.status, 422, "{text}");
         assert_eq!(refused.kind, "/docs/problems#search-unavailable", "{text}");
         assert!(refused.detail.contains("gives no token"), "{refused:?}");
@@ -367,7 +370,7 @@ async fn cjk_phrase() {
         ("🤙🏽", &[5, 4]),
     ] {
         let f = filter(&searches(text));
-        let page = q.events(&f, None, ANSWER).await.unwrap();
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(numbers(&page), found, "{text}");
         assert_eq!(page.matching_at_most, Some(count(found)), "{text}");
         assert_eq!(taken(&tail, text), found, "{text}");
@@ -408,7 +411,11 @@ async fn pages(q: &Query, f: &Filter, budget: Budget, most: usize) -> Vec<Events
         let Some(after) = after.map_or(Some(None), |next| next.map(Some)) else {
             break;
         };
-        pages.push(q.events(f, after.as_ref(), budget).await.unwrap());
+        pages.push(
+            q.events(f, Newest::OfAnyDate, after.as_ref(), budget)
+                .await
+                .unwrap(),
+        );
     }
     pages
 }
@@ -479,7 +486,7 @@ async fn reads_from_the_index() {
     let (db, q) = archive().await;
     let start = common::Reads::from_now(&db).await;
     let f = filter(r#"{"search": "rare", "limit": 3}"#);
-    let page = q.events(&f, None, ANSWER).await.unwrap();
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
     assert_eq!(common::ids_of(&page).len(), 3);
     let reads = start.so_far(&db).await;
     let rows = common::rows(&reads);
@@ -682,7 +689,7 @@ async fn lowered_event() {
         (r#""gm three""#, &[3], 2),
     ] {
         let f = filter(&searches(text));
-        let page = q.events(&f, None, ANSWER).await.unwrap();
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(numbers(&page), found, "{text}");
         assert_eq!(page.matching_at_most, Some(rows), "{text}");
         let counted = q.count(&f, None, ANSWER).await.unwrap();
@@ -733,7 +740,7 @@ async fn search_marks_inside_the_budget() {
     }
     run(&db, "OPTIMIZE TABLE deletion FINAL").await;
     let f = filter(r#"{"search": "gm", "limit": 60}"#);
-    let whole = q.events(&f, None, ANSWER).await.unwrap();
+    let whole = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
     assert_eq!(whole.page.next, None);
     let whole = whole.items.unwrap();
     assert_eq!(whole.len(), 60);
@@ -775,7 +782,14 @@ async fn holds(kinds: KindRuns, found: &[u16]) {
         json!({ "search": "gm" }),
         json!({ "search": "gm", "ids": all }),
     ] {
-        let page = q.events(&filter(&fields.to_string()), None, ANSWER).await;
+        let page = q
+            .events(
+                &filter(&fields.to_string()),
+                Newest::OfAnyDate,
+                None,
+                ANSWER,
+            )
+            .await;
         assert_eq!(common::ids_of(&page.unwrap()), scan, "{fields}");
     }
     let f = filter(&searches("gm"));
@@ -810,7 +824,10 @@ async fn kinds_list() {
 async fn index_is_used() {
     let (db, q) = searching(&array(&["gm", "gn"])).await;
     let f = filter(&searches("gm"));
-    assert_eq!(numbers(&q.events(&f, None, ANSWER).await.unwrap()), [1]);
+    assert_eq!(
+        numbers(&q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap()),
+        [1]
+    );
     let sent = statements(&db, 1).await;
     let sent = sent.iter().find(|sql| sql.contains("hasAllTokens"));
     let sent = sent.unwrap().replace("['gm']", "['nobody']");
@@ -837,7 +854,7 @@ async fn kind_outside_is_refused() {
     let kinds: KindRuns = [0, 1, 30023].map(Kind).into_iter().collect();
     maintain_says(&db, &ready(&kinds)).await;
     let outside = filter(r#"{"search": "gm", "kinds": [7, 6300]}"#);
-    let refused = refusal(q.events(&outside, None, ANSWER).await);
+    let refused = refusal(q.events(&outside, Newest::OfAnyDate, None, ANSWER).await);
     assert_eq!(
         (refused.status, refused.kind.as_str()),
         (422, "/docs/problems#search-unavailable")
@@ -848,7 +865,10 @@ async fn kind_outside_is_refused() {
     );
     assert_eq!(refusal(q.count(&outside, None, ANSWER).await), refused);
     let beside = filter(r#"{"search": "gm", "kinds": [1, 7]}"#);
-    let page = q.events(&beside, None, ANSWER).await.unwrap();
+    let page = q
+        .events(&beside, Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     assert_eq!(numbers(&page), [1]);
 }
 
@@ -907,7 +927,7 @@ async fn search_with_fields() {
     for (fields, found) in cases {
         let f = filter(&format!(r#"{{"search": "nostr", {fields}}}"#));
         for (q, is_visitor) in [(&q, false), (&visitor, true)] {
-            let page = q.events(&f, None, ANSWER).await.unwrap();
+            let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
             assert_eq!(numbers(&page), found, "{fields}");
             // no row of `events` says these fields
             let is_of_others = !f.ids.is_empty() || !f.coordinates.is_empty() || f.relay.is_some();
@@ -959,6 +979,7 @@ async fn search_with_fields() {
     let refused = refusal(
         q.events(
             &filter(r#"{"search": "gm", "sort": "arrived_ms"}"#),
+            Newest::OfAnyDate,
             None,
             ANSWER,
         )
@@ -981,7 +1002,7 @@ async fn states() {
         .batch_execute("DELETE FROM role_status")
         .await
         .unwrap();
-    let off = refusal(q.events(&f, None, ANSWER).await);
+    let off = refusal(q.events(&f, Newest::OfAnyDate, None, ANSWER).await);
     assert_eq!(
         (off.status, off.kind.as_str()),
         (422, "/docs/problems#search-unavailable")
@@ -996,7 +1017,7 @@ async fn states() {
         r#"{"state": "building", "progress": 41, "kinds": [[1, 1]], "stop": null}"#,
     )
     .await;
-    let building = q.events(&f, None, ANSWER).await;
+    let building = q.events(&f, Newest::OfAnyDate, None, ANSWER).await;
     assert_eq!(building.as_ref().err().map(ReadError::exit_code), Some(1));
     let building = refusal(building);
     assert_eq!(
@@ -1008,5 +1029,8 @@ async fn states() {
     assert_eq!(statements(&db, 0).await, Vec::<String>::new());
 
     maintain_says(&db, &ready(&KindRuns::all())).await;
-    assert_eq!(numbers(&q.events(&f, None, ANSWER).await.unwrap()), [1]);
+    assert_eq!(
+        numbers(&q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap()),
+        [1]
+    );
 }

@@ -7,7 +7,7 @@
 mod common;
 
 use bigbrotr_query::plan::Table;
-use bigbrotr_query::{Budget, Cursor, Filter, Plan, Query, ReadError};
+use bigbrotr_query::{Budget, Cursor, Filter, Newest, Plan, Query, ReadError};
 use bigbrotr_store::testkit::TempDb;
 use common::{
     A1, ALL, ANSWER, INS, Read, Reads, T0, bodies, budget, database, direct, estimated, filter,
@@ -87,7 +87,12 @@ async fn paths_equal_direct() {
             for _ in 0..3 {
                 let reads = Reads::from_now(&db).await;
                 let page = q
-                    .events(&f, after.as_ref(), budget(rows_of_budget))
+                    .events(
+                        &f,
+                        Newest::OfAnyDate,
+                        after.as_ref(),
+                        budget(rows_of_budget),
+                    )
                     .await
                     .unwrap_or_else(|e| panic!("{field}, limit {n}: {e:?}"));
                 assert_eq!(page.page.plan, plan.as_str());
@@ -118,18 +123,27 @@ async fn bodies_keep_their_share() {
     let q = query(&db).await;
     let f = filter(&format!(r#"{{"kinds": [1], "until": {END}}}"#));
     let reads = Reads::from_now(&db).await;
-    let page = q.events(&f, None, budget(100_000)).await.unwrap();
+    let page = q
+        .events(&f, Newest::OfAnyDate, None, budget(100_000))
+        .await
+        .unwrap();
     assert_eq!(ids_of(&page), direct(&db, "1").await[..100]);
     let bodies = rows(&reads.of(&db, "events").await);
     assert!(bodies > 50_000, "{bodies}");
     // a budget for a part of the bodies: a shorter page, and the next one goes on after its last item
     let reads = Reads::from_now(&db).await;
-    let short = q.events(&f, None, budget(50_000)).await.unwrap();
+    let short = q
+        .events(&f, Newest::OfAnyDate, None, budget(50_000))
+        .await
+        .unwrap();
     assert!(rows(&reads.so_far(&db).await) <= 50_000);
     let ids = ids_of(&short);
     assert!((1..100).contains(&ids.len()), "{}", ids.len());
     let next = next_of(&short);
-    let rest = q.events(&f, next.as_ref(), budget(100_000)).await.unwrap();
+    let rest = q
+        .events(&f, Newest::OfAnyDate, next.as_ref(), budget(100_000))
+        .await
+        .unwrap();
     let all = [ids, ids_of(&rest)].concat();
     assert_eq!(all, direct(&db, "1").await[..all.len()]);
 }
@@ -144,7 +158,12 @@ async fn key_order_reads_little() {
     let q = query(&db).await;
     let reads = Reads::from_now(&db).await;
     let page = q
-        .events(&filter(r#"{"kinds": [1]}"#), None, ANSWER)
+        .events(
+            &filter(r#"{"kinds": [1]}"#),
+            Newest::OfAnyDate,
+            None,
+            ANSWER,
+        )
         .await
         .unwrap();
     assert_eq!(ids_of(&page), direct(&db, "kind = 1").await[..100]);
@@ -165,6 +184,7 @@ async fn key_order_reads_little() {
     let page = q
         .events(
             &filter(&format!(r#"{{"authors": ["{A2}"]}}"#)),
+            Newest::OfAnyDate,
             None,
             ANSWER,
         )
@@ -186,7 +206,10 @@ async fn key_order_reads_little() {
     ));
     // the path of the author, which a table of tags with more rows leaves
     let path = path_of(&f, Table::ByAuthor);
-    let page = q.events_by(&f, None, path, ANSWER).await.unwrap();
+    let page = q
+        .events_by(&f, Newest::OfAnyDate, None, path, ANSWER)
+        .await
+        .unwrap();
     assert!(page.page.next.is_none());
     assert_eq!(
         ids_of(&page),
@@ -227,7 +250,10 @@ async fn quiet_relay_reads_its_granules() {
     assert_eq!(expected.len(), 3);
     let reads = Reads::from_now(&db).await;
     let f = filter(r#"{"relay": "wss://quiet.example.com"}"#);
-    let page = q.events(&f, None, budget(100_000)).await.unwrap();
+    let page = q
+        .events(&f, Newest::OfAnyDate, None, budget(100_000))
+        .await
+        .unwrap();
     assert_eq!(page.page.plan, Plan::RelaySightings.as_str());
     assert_eq!(ids_of(&page), expected);
     let reads = reads.of(&db, "sightings").await;
@@ -251,7 +277,7 @@ async fn sorted_read_starts_with_an_hour() {
     ] {
         let f = filter(&format!(r#"{{{field}, "until": {END}}}"#));
         let reads = Reads::from_now(&db).await;
-        let page = q.events(&f, None, ANSWER).await.unwrap();
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
         assert_eq!(ids_of(&page), expected[..100], "{field}");
         let reads = reads.so_far(&db).await;
         assert!(rows(&reads) <= 20_000, "{field}: {reads:?}");
@@ -287,26 +313,46 @@ async fn future_and_crowded_second() {
         for until in [None, Some(hour_ahead + 365 * 86_400)] {
             let until = until.map_or(String::new(), |u| format!(r#", "until": {u}"#));
             let f = filter(&format!(r#"{{{field}{until}, "limit": 1}}"#));
-            let page = q.events(&f, None, budget(40_000)).await.unwrap();
+            let page = q
+                .events(&f, Newest::OfAnyDate, None, budget(40_000))
+                .await
+                .unwrap();
             let next = next_of(&page);
             assert_eq!(ids_of(&page), expected[..1], "{field}{until}");
             // the walk goes on from a cursor that is after the request
-            let page = q.events(&f, next.as_ref(), budget(40_000)).await.unwrap();
+            let page = q
+                .events(&f, Newest::OfAnyDate, next.as_ref(), budget(40_000))
+                .await
+                .unwrap();
             assert_eq!(ids_of(&page), expected[1..2], "{field}{until}");
         }
     }
 
     let f = filter(&format!(r#"{{"kinds": [3], "until": {END}}}"#));
-    let (estimate, fix) = too_broad(&q.events(&f, None, budget(1_000)).await.unwrap_err());
+    let (estimate, fix) = too_broad(
+        &q.events(&f, Newest::OfAnyDate, None, budget(1_000))
+            .await
+            .unwrap_err(),
+    );
     // the 5,000 rows and the rest of the first granule at most
     assert!((5_000..=6_024).contains(&estimate.unwrap()), "{estimate:?}");
     assert_eq!(fix[0], "add authors", "{fix:?}");
-    let page = q.events(&f, None, budget(20_000)).await.unwrap();
+    let page = q
+        .events(&f, Newest::OfAnyDate, None, budget(20_000))
+        .await
+        .unwrap();
     assert_eq!(ids_of(&page), direct(&db, "kind = 3").await[..100]);
 
     // One second is a range; one that ends before its start is no filter, so nothing can read the record for it.
     let range = |until: u64| format!(r#"{{"kinds": [3], "since": {END}, "until": {until}}}"#);
-    let page = q.events(&filter(&range(END)), None, budget(20_000)).await;
+    let page = q
+        .events(
+            &filter(&range(END)),
+            Newest::OfAnyDate,
+            None,
+            budget(20_000),
+        )
+        .await;
     let crowd = direct(&db, &format!("kind = 3 AND created_at = {END}")).await;
     assert_eq!(ids_of(&page.unwrap()), crowd[..100]);
     match Filter::parse(range(END - 1).as_bytes(), 0) {
@@ -324,7 +370,7 @@ async fn walk(q: &Query, f: &Filter, budget: Budget) -> (Vec<String>, usize) {
     let mut after: Option<Cursor> = None;
     for requests in 1.. {
         let page = q
-            .events(f, after.as_ref(), budget)
+            .events(f, Newest::OfAnyDate, after.as_ref(), budget)
             .await
             .unwrap_or_else(|e| panic!("{}: {e:?}", f.canonical()));
         after = next_of(&page);
@@ -449,7 +495,7 @@ async fn statements_of_a_request() {
         let f = filter(&json);
         let reads = Reads::from_now(&db).await;
         let page = q
-            .events(&f, None, budget(max_rows))
+            .events(&f, Newest::OfAnyDate, None, budget(max_rows))
             .await
             .unwrap_or_else(|e| panic!("{json}: {e:?}"));
         assert!(page.page.next.is_none());
@@ -468,10 +514,18 @@ async fn statements_of_a_request() {
         r#"{"kinds": [5, 7], "limit": 15}"#,
     ] {
         let f = filter(json);
-        let first = q.events(&f, None, budget(40_000)).await.unwrap();
+        let first = q
+            .events(&f, Newest::OfAnyDate, None, budget(40_000))
+            .await
+            .unwrap();
         let reads = Reads::from_now(&db).await;
         let last = q
-            .events(&f, next_of(&first).as_ref(), budget(40_000))
+            .events(
+                &f,
+                Newest::OfAnyDate,
+                next_of(&first).as_ref(),
+                budget(40_000),
+            )
             .await
             .unwrap();
         assert!(last.page.next.is_none());
@@ -509,7 +563,10 @@ async fn row_limit_of_the_user() {
         format!(r#""authors": ["{A1}"], "kinds": [1]"#),
     ] {
         let f = filter(&format!(r#"{{{field}, "until": {END}}}"#));
-        let page = q.events(&f, None, limited).await.unwrap();
+        let page = q
+            .events(&f, Newest::OfAnyDate, None, limited)
+            .await
+            .unwrap();
         assert_eq!(
             ids_of(&page),
             direct(&db, "kind = 1").await[..100],
@@ -517,11 +574,19 @@ async fn row_limit_of_the_user() {
         );
     }
     let f = filter(&format!(r#"{{"kinds": [3], "until": {END}}}"#));
-    let (estimate, _) = too_broad(&q.events(&f, None, limited).await.unwrap_err());
+    let (estimate, _) = too_broad(
+        &q.events(&f, Newest::OfAnyDate, None, limited)
+            .await
+            .unwrap_err(),
+    );
     assert!(estimate.unwrap() >= 30_000, "{estimate:?}");
     let f = filter(&format!(
         r#"{{"authors": ["{A2}"], "kinds": [3], "until": {END}}}"#
     ));
-    let (estimate, _) = too_broad(&q.events(&f, None, limited).await.unwrap_err());
+    let (estimate, _) = too_broad(
+        &q.events(&f, Newest::OfAnyDate, None, limited)
+            .await
+            .unwrap_err(),
+    );
     assert!(estimate.unwrap() >= 30_000, "{estimate:?}");
 }

@@ -100,6 +100,7 @@ async fn box_takes_what_people_paste() {
         let page = get(addr, answer.header("location").unwrap()).await;
         let text = said(&tags(page.text()));
         assert_eq!(page.status, status, "{input}: {text}");
+        assert_eq!(text.contains("HTTP"), status != 200, "{input}: {text}");
         assert!(text.contains(says), "{input}: {says}: {text}");
     }
     assert_eq!(get(addr, "/go?q=1&x=1").await.status, 400);
