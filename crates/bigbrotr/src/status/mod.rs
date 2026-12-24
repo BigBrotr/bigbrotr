@@ -199,6 +199,14 @@ pub(crate) struct Engines {
 }
 
 impl Engines {
+    /// PostgreSQL alone, whose rows give the status.
+    pub(crate) fn of_postgres(url: impl Into<String>) -> Engines {
+        Engines {
+            postgres: url.into(),
+            clickhouse: None,
+        }
+    }
+
     fn of_env() -> Result<Engines, Failure> {
         Ok(Engines {
             postgres: crate::postgres_url()?,
@@ -324,10 +332,7 @@ pub(crate) async fn judged(global: &Global, postgres: String) -> (Option<Verdict
     else {
         return (None, Vec::new());
     };
-    let engines = Engines {
-        postgres,
-        clickhouse: None,
-    };
+    let engines = Engines::of_postgres(postgres);
     let (limits, now_ms) = (keys.limits(), crate::date::now_ms());
     let verdict = view(&engines, &limits, &global.config, now_ms).await;
     let rows = async {

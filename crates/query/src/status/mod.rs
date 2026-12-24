@@ -578,6 +578,8 @@ impl View {
             role.config_applied = applied.maintain;
         }
         doc.config_applied = applied.all();
+        let left = applied.not_applied().into_iter().map(str::to_owned).collect();
+        doc.not_applied = doc.config_applied.map(|_| left);
         doc.generated_current = Some(now.current);
         let left = doc.config_applied == Some(false) || !now.current;
         doc.config_fix = Some(if left { apply_steps() } else { Vec::new() });
@@ -761,12 +763,7 @@ pub fn verdict(rules: &[Rule], rows: &[&Alert]) -> Verdict {
         .find(|(_, w)| critical(w))
         .or_else(|| firing.first());
     match first {
-        None => Verdict {
-            state: VerdictState::Ok,
-            reason: None,
-            value: None,
-            fix: Vec::new(),
-        },
+        None => Verdict::ok(),
         Some((r, w)) => Verdict {
             state: if critical(w) {
                 VerdictState::Fail
@@ -1028,6 +1025,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         config_hash: None,
         config_error: None,
         config_applied: None,
+        not_applied: None,
         generated_current: None,
         config_fix: None,
         schema: SchemaVersions {

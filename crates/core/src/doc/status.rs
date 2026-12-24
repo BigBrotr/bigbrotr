@@ -49,13 +49,16 @@ pub struct StatusDoc {
     pub verdict: Verdict,
     /// The parts of the installation that are not set up; they never set the verdict. `[]`: read, and none.
     pub setup: Option<Vec<SetupGap>>,
-    /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the three
+    /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the five
     /// after it are null outside an install folder.
     pub config_hash: Option<String>,
     /// The first error in `bigbrotr.toml`: the roles run on the file applied last; null with none.
     pub config_error: Option<String>,
-    /// The files are applied to every role that is compared; null with none to compare.
+    /// The files are applied to every service that is compared; null with none to compare.
     pub config_applied: Option<bool>,
+    /// The services that run something else than the files say, the engines too, which `docker compose up -d` starts again;
+    /// null when none was compared.
+    pub not_applied: Option<Vec<String>>,
     /// No input of `config env` changed after its last run.
     pub generated_current: Option<bool>,
     // docs/spec/config.md#reload.
@@ -103,6 +106,18 @@ pub struct Verdict {
     /// What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.
     pub value: Option<String>,
     pub fix: Vec<String>,
+}
+
+impl Verdict {
+    /// Nothing is wrong.
+    pub fn ok() -> Verdict {
+        Verdict {
+            state: VerdictState::Ok,
+            reason: None,
+            value: None,
+            fix: Vec::new(),
+        }
+    }
 }
 
 /// `fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires;
@@ -309,7 +324,7 @@ pub struct ServeStatus {
     pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
-    /// The address and the port that serve listens on.
+    /// The address of serve for this computer: the port that Compose publishes, else the one that serve listens on.
     pub listen: String,
     pub access_mode: AccessMode,
     /// The requests since the start of the role.

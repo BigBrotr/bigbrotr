@@ -246,22 +246,14 @@ fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
 /// What the files of the installation still wait for: the roles that do not run them, then the generated files, each on
 /// a line of its own, and the one way under them; no line with nothing to do (docs/spec/config.md#reload).
 fn config(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
-    let r = &doc.roles;
-    let roles = [
-        ("collect", r.collect.as_ref().and_then(|c| c.config_applied)),
-        ("census", r.census.as_ref().and_then(|c| c.config_applied)),
-        ("serve", r.serve.as_ref().and_then(|c| c.config_applied)),
-        (
-            "maintain",
-            r.maintain.as_ref().and_then(|m| m.config_applied),
-        ),
-    ];
-    let roles: Vec<&str> = roles
-        .into_iter()
-        .filter(|(_, applied)| *applied == Some(false))
-        .map(|(role, _)| role)
-        .collect();
-    let left = left(&roles, doc.generated_current);
+    // The roles run on with the file applied last, whatever stands in the edited one.
+    let wrong = doc.config_error.iter().map(|why| {
+        format!("bigbrotr.toml has an error, and the roles run on without the edit: {}", inert_line(why))
+    });
+    let services = inert_all(doc.not_applied.as_deref().unwrap_or_default());
+    let services: Vec<&str> = services.iter().map(String::as_str).collect();
+    let left = left(&services, doc.generated_current);
+    let left: Vec<String> = wrong.chain(left).collect();
     if !left.is_empty() {
         let lines: Vec<Vec<String>> = left
             .iter()

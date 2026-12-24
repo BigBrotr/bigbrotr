@@ -88,7 +88,11 @@ pub(crate) fn command(cmd: &TokenCmd, out: &Out) -> Result<u8, Failure> {
             rows_per_minute,
         } => {
             let scope = if *ops { Scope::Ops } else { Scope::Read };
-            let doc = new(&path, name, scope, rows_per_minute)?;
+            let port = match crate::runtime(out) {
+                Ok(runtime) => runtime.block_on(open::port()).now,
+                Err(code) => return Ok(code),
+            };
+            let doc = new(&path, name, scope, rows_per_minute, &port)?;
             Ok(out.document(&doc, |style| new_text(&doc, style)))
         }
         TokenCmd::List => {
@@ -117,7 +121,13 @@ pub(crate) fn command(cmd: &TokenCmd, out: &Out) -> Result<u8, Failure> {
     }
 }
 
-fn new(path: &Path, name: &str, scope: Scope, quota: &str) -> Result<NewDoc, Failure> {
+fn new(
+    path: &Path,
+    name: &str,
+    scope: Scope,
+    quota: &str,
+    port: &str,
+) -> Result<NewDoc, Failure> {
     let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
     if name.is_empty() || name.len() > NAME_MAX || !name.bytes().all(word) {
         // The text itself is not repeated: it can be a secret on the wrong place.
@@ -172,7 +182,7 @@ fn new(path: &Path, name: &str, scope: Scope, quota: &str) -> Result<NewDoc, Fai
         scope: token.scope.as_str().to_owned(),
         rows_per_minute: token.rows_per_minute,
         header: format!("Authorization: Bearer {}", token.secret()),
-        link: link(format!("http://127.0.0.1:{}", env::http_port())),
+        link: link(format!("http://127.0.0.1:{port}")),
         public_link: env::public_name().map(|domain| link(format!("https://{domain}"))),
         then: THEN.to_owned(),
     })

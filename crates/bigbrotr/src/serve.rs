@@ -50,6 +50,16 @@ const PUBLIC_USER: &str = "reader_public";
 /// At the stop, the answers in flight get this long: under the 10 s after which Compose kills the process.
 const STOP_WAIT: Duration = Duration::from_secs(8);
 
+/// The address of `addr` for a person at this computer: in a container of the release that is the port which Compose
+/// publishes (`port`), because the one of the listener is known in the container alone.
+fn on_host(addr: SocketAddr, port: Option<String>) -> String {
+    let port = port.and_then(|port| port.trim().parse::<u16>().ok());
+    match port.filter(|_| addr.ip().is_unspecified()) {
+        Some(port) => format!("127.0.0.1:{port}"),
+        None => addr.to_string(),
+    }
+}
+
 /// `bigbrotr serve`: exit 0 after SIGTERM once the open answers are written, 130 after SIGINT; 2 with a file that
 /// `config check` refuses, with a secret file that is missing or breaks a rule, and with a listen address that is none,
 /// before any engine is reached; 1 when an engine does not answer or the address is taken. Its status row is
@@ -173,7 +183,7 @@ async fn run(
     let addr = listener.local_addr().unwrap_or(addr);
     say(config, &names, addr, edge);
     let fields = {
-        let (app, listen) = (Arc::clone(&app), addr.to_string());
+        let (app, listen) = (Arc::clone(&app), on_host(addr, crate::env(env::HTTP_PORT)));
         move || serve_fields(&listen, app.installation.about.access_mode, app.requests())
     };
     let role = role_status::Role::Serve;

@@ -5,6 +5,7 @@ x-bigbrotr-env: &bbenv
   BIGBROTR_CLICKHOUSE_URL: http://clickhouse:8123/bigbrotr
   BIGBROTR_POSTGRES_URL: postgres://bigbrotr@postgres:5432/bigbrotr
   BIGBROTR_TOR_PROXY: socks5h://tor:9050  # read only when networks holds "tor" (v0.5)
+x-disk: &disk ${BIGBROTR_DATA:?run bigbrotr init}/disk:/disk:ro   # an empty folder of the data disk: a role reads its free space there
 x-bigbrotr: &bb
   image: __IMAGE__
   environment: *bbenv
@@ -15,7 +16,7 @@ x-bigbrotr: &bb
   security_opt: ["no-new-privileges:true"]
   stop_grace_period: 45s            # collect ends its live sessions, acknowledges the last epoch, closes sessions: 30 s
   restart: unless-stopped
-  logging: {driver: local, options: {max-size: "50m", max-file: "5"}}
+  logging: &log {driver: local, options: {max-size: "50m", max-file: "5"}}
   depends_on:
     migrate: {condition: service_completed_successfully}
 services:
@@ -34,6 +35,7 @@ services:
     ports: ["127.0.0.1:${BIGBROTR_SQL_PORT:-8123}:8123"]   # SQL from this computer as reader (BI tools, mcp-clickhouse); every user reachable here needs its password
     healthcheck: {test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"], interval: 5s, retries: 30}   # needs no user
     restart: unless-stopped
+    logging: *log
   postgres:                         # v0.1
     image: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     hostname: postgres
@@ -46,6 +48,7 @@ services:
     volumes: ["${BIGBROTR_DATA}/postgres:/var/lib/postgresql"]
     healthcheck: {test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "bigbrotr"], interval: 5s, retries: 30}   # over TCP
     restart: unless-stopped
+    logging: *log
   migrate:                          # v0.1
     <<: *bb
     command: migrate
@@ -76,10 +79,13 @@ services:
     command: wait
     mem_limit: 256m                 # for all reads that run at one time; six at once took 49 MB (measured)
     secrets: [ch_reader, pg_reader]
-    volumes: [{type: bind, source: ./deploy/config, target: /etc/bigbrotr/install, read_only: true, bind: {create_host_path: false}}]
+    volumes:
+      - {type: bind, source: ./deploy/config, target: /etc/bigbrotr/install, read_only: true, bind: {create_host_path: false}}
+      - *disk
     environment:
       <<: *bbenv
       BIGBROTR_POSTGRES_URL: postgres://reader@postgres:5432/bigbrotr
+      BIGBROTR_DISK_DIR: /disk
       BIGBROTR_CONFIG: /etc/bigbrotr/install/bigbrotr.toml       # the copy that the last config env made
       BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"
     labels: {bigbrotr.made: "${BIGBROTR_GENERATED:-}"}           # ./bigbrotr uses it only while this is the last config env
@@ -90,9 +96,11 @@ services:
     volumes:                        # a missing file stops the container; the short form makes a folder of root in its place
       - .:/work
       - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
+      - *disk
     working_dir: /work              # writes deploy/, .env block, secrets/, compose.yaml, *.restored
     environment:
       <<: *bbenv
+      BIGBROTR_DISK_DIR: /disk
       BIGBROTR_SECRETS_DIR: /work/secrets   # every engine password, from secrets/
       BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"      # no identity key: empty
       BIGBROTR_BACKUP_CREDENTIALS_FILE: /work/secrets/backup_credentials

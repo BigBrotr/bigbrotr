@@ -10,7 +10,7 @@ use bigbrotr_query::status::verdict;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
 use super::{
-    INSERT_REJECTED, Inputs, NOTHING_LIVE, REFUSED_MS, RULES, Refused, Rule, Severity, rule, said,
+    INSERT_REJECTED, Inputs, NOTHING_LIVE, REFUSED_MS, RULES, Rule, Severity, rule, said,
 };
 
 /// What the evaluation keeps from one tick to the next: per rule the onset of its condition and its row, the last
@@ -185,17 +185,18 @@ impl Previous {
             (Some(last), Some(now)) => now - last,
             _ => 0,
         };
-        let firing = self.firing().contains(&INSERT_REJECTED);
-        let before = self.refused.or(firing.then_some((0, now_ms)));
+        let told = || {
+            let row = self.rules.get(INSERT_REJECTED)?.row.as_ref()?;
+            let n = row.value.as_deref()?.split(' ').next()?.parse().ok();
+            (row.state == State::Firing).then_some((n.unwrap_or(1), now_ms))
+        };
+        let before = self.refused.or_else(told);
         let before = before.filter(|(_, last)| now_ms - last < REFUSED_MS);
         next.refused = match (new, before) {
             (0, before) => before,
             (n, before) => Some((before.map_or(0, |(n, _)| n).saturating_add(n), now_ms)),
         };
-        counted.refused = next.refused.map(|(inserts, last)| Refused {
-            inserts,
-            ago_ms: now_ms - last,
-        });
+        counted.refused = next.refused.map(|(inserts, _)| inserts);
         next.rejected = i.rejected_total.or(self.rejected);
         (counted, next)
     }

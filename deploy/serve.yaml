@@ -1,5 +1,5 @@
 # The Compose piece of the serve role (docs/spec/deploy.md#compose-yaml, #services): the service as the release
-# compose.yaml holds it under `services:`, after the anchors `&bb` and `&bbenv` of the settings that every role shares.
+# compose.yaml holds it under `services:`, after the anchors `&bb`, `&bbenv` and `&disk`.
 # The API and the web interface listen on port 7070, published for this computer only; the metrics, /healthz and
 # /readyz listen on port 9466 of the internal network. The network `edge` is the one of the proxy service.
 serve:                            # v0.6
@@ -11,10 +11,13 @@ serve:                            # v0.6
   environment:
     <<: *bbenv
     BIGBROTR_LISTEN: "0.0.0.0:7070"
+    BIGBROTR_HTTP_PORT: "${BIGBROTR_HTTP_PORT:-7070}"   # the port of the host, which status names
+    BIGBROTR_DISK_DIR: /disk
     BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens
     BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"   # the second name of the source; no identity key: empty
     BIGBROTR_EDGE_SUBNET: "${BIGBROTR_EDGE_SUBNET:-172.31.255.0/28}"   # serve believes the visitor address that a proxy in it names
     COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"   # its start warns of public mode without a proxy
+  volumes: [*disk]
   networks: [default, edge]
   ports: ["127.0.0.1:${BIGBROTR_HTTP_PORT:-7070}:7070"]   # this computer only
   healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}

@@ -219,7 +219,7 @@ pub(super) mod tests {
         Active, CensusStatusFormat, Checks, Dormant, Last24h, NetworkRelays, Probe, Publish,
         Registry, RoundItem, StateHealth,
     };
-    use bigbrotr_core::doc::{Network, Vantage};
+    use bigbrotr_core::doc::{Network, Vantage, Verdict};
 
     use super::*;
 
@@ -247,6 +247,7 @@ pub(super) mod tests {
             format: CensusStatusFormat::V1,
             ok: true,
             as_of_ms: as_of,
+            verdict: Verdict::ok(),
             running_since_ms: Some(since),
             round: Some(RoundItem {
                 number: 1748,

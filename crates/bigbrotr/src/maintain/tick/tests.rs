@@ -19,6 +19,7 @@ use crate::alerts::notify::tests::{Answering, Got, all_answered, courier, idle, 
 use crate::alerts::notify::{Kind, NotifyDoc};
 use crate::collect::Collecting;
 use crate::render;
+use crate::status::Engines;
 use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, monitor_only, part};
 
 #[path = "../../../tests/maintain/held.rs"]
@@ -45,7 +46,7 @@ async fn admin(db: &TempDb) -> Store {
 }
 
 /// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job, beside a
-/// census that its operator stopped, so no rule speaks of it.
+/// census and a serve that their operator stopped, so no rule speaks of them.
 pub(in crate::maintain) async fn maintain<'a>(
     db: &'a TempDb,
     url: &str,
@@ -53,16 +54,19 @@ pub(in crate::maintain) async fn maintain<'a>(
 ) -> Maintain<'a> {
     let coordination = Coordination::connect(url).await.unwrap();
     crate::status::tests::stopped(db, Role::Census).await;
+    crate::status::tests::stopped(db, Role::Serve).await;
     Maintain {
         store: db.store(),
         coordination,
         keys: derived().keys,
         listed: None,
         target: None,
+        guards: None,
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
         since: at(NOW - 60_000),
         config: String::new(),
+        clickhouse: None,
         previous: Previous::default(),
         courier,
         loaded: false,
@@ -1292,6 +1296,7 @@ async fn a_prune_is_no_alert() {
         .await
         .unwrap()
         .1
+        .live
         .contains_key("collect")
     {
         tokio::task::yield_now().await;
@@ -2045,7 +2050,7 @@ async fn keep_announcement() {
             .unwrap();
         m.status(at(NOW), State::Idle).await;
         let view = crate::status::view(
-            &db.postgres_url(),
+            &Engines::of_postgres(db.postgres_url()),
             &derived().limits(),
             crate::status::tests::no_file(),
             NOW,
@@ -2114,7 +2119,7 @@ async fn setup_gaps_do_not_set_verdict() {
     m.tick(at(NOW)).await;
     unlock(m).await;
     let v = crate::status::view(
-        &url,
+        &Engines::of_postgres(&url),
         &derived().limits(),
         crate::status::tests::no_file(),
         NOW,

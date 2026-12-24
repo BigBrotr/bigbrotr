@@ -13,7 +13,7 @@ use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{RelayState, VerdictState};
 use bigbrotr_jobs::io::keep;
 use bigbrotr_query::search::TEXT_INDEX;
-use bigbrotr_store::applied::LOADED;
+use bigbrotr_store::applied::{ENGINES, LOADED};
 use bigbrotr_store::canon;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
@@ -65,6 +65,8 @@ pub(crate) struct Maintain<'a> {
     pub(crate) since: SystemTime,
     /// The hash of what this maintain runs (`config::Start`).
     pub(crate) config: String,
+    /// The hash of what ClickHouse started with, at the last tick that it answered.
+    pub(crate) clickhouse: Option<String>,
     /// The state of the rules after the last evaluation, and the targets of their posts.
     pub(crate) previous: Previous,
     pub(crate) courier: Courier,
@@ -146,13 +148,15 @@ impl Maintain<'_> {
         };
         // On the heap: each step waits beside the watch of the engine, which makes the future of a tick large.
         Box::pin(self.steps(now, &mut engine)).await;
-        match engine.of(self.store.clickhouse_answers()).await {
-            Some(Ok(())) => {
+        match engine.of(self.store.clickhouse_loaded()).await {
+            Some(Ok(hash)) => {
+                self.clickhouse = hash;
                 self.silent_ms = None;
                 self.answered_ms = Some(unix_ms(now + began.elapsed()));
                 self.status(now, self.state()).await;
             }
             no => {
+                self.clickhouse = None;
                 self.silent_ms.get_or_insert(unix_ms(now));
                 if let Some(Err(e)) = no {
                     tracing::warn!(error = %e, "ClickHouse did not answer at the end of the tick");
@@ -610,6 +614,9 @@ impl Maintain<'_> {
         fields.insert(WAITS.into(), serde_json::json!(self.waits));
         fields.insert(PENDING.into(), serde_json::json!(self.previous.pending()));
         fields.insert(LOADED.into(), serde_json::json!(self.config));
+        let postgres = self.coordination.postgres_loaded().await?;
+        let engines = serde_json::json!({ "clickhouse": self.clickhouse, "postgres": postgres });
+        fields.insert(ENGINES.into(), engines);
         let row = RoleStatus {
             role: Role::Maintain,
             at: now,

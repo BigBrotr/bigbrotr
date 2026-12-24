@@ -23,8 +23,8 @@ use crate::status::parts::{
     CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, Parts as _, StageLimits,
 };
 use crate::status::relays::RelaysDoc;
-use crate::status::tests::{NOW, derived, governor, monitor_only, part, rows};
-use crate::status::{CollectNow, PRUNE, RelayNow, build, roles as judge};
+use crate::status::tests::{NOW, derived, firing, governor, monitor_only, part, rows};
+use crate::status::{CollectNow, PRUNE, RelayNow, build};
 
 /// The document of the first example of docs/spec/cli.md#status.
 fn first_screen() -> StatusDoc {
@@ -87,6 +87,11 @@ fn paused() -> StatusDoc {
     doc
 }
 
+/// The fix of `rule` that fires with `value`.
+fn fix_of(rule: &str, value: &str) -> Vec<String> {
+    alerts::fix(alerts::rule(rule).unwrap(), &firing(rule, value))
+}
+
 /// The roles gave no tick for an hour, so none is compared with the file, and an alert stands beside them.
 fn stale() -> StatusDoc {
     let mut doc: StatusDoc = golden("status");
@@ -112,7 +117,7 @@ fn stale() -> StatusDoc {
         old("serve", hour + 180),
     ];
     doc.verdict.value = Some(old.join(", "));
-    doc.verdict.fix = start("collect").to_vec();
+    doc.verdict.fix = fix_of(alerts::ROLE_DOWN, doc.verdict.value.as_deref().unwrap());
     doc.alerts = Some(vec![alert]);
     doc
 }
@@ -152,7 +157,7 @@ fn late_collect() -> StatusDoc {
     doc.verdict.state = VerdictState::Warn;
     doc.verdict.reason = Some(alerts::ROLE_LATE.to_owned());
     let value = "collect late 47 s: a write takes long";
-    doc.verdict.fix = judge::role_fix(alerts::said(), alerts::ROLE_LATE, value);
+    doc.verdict.fix = fix_of(alerts::ROLE_LATE, value);
     doc.verdict.value = Some(value.to_owned());
     doc.lag.live_p95_s = Some(16.8);
     let c = doc.roles.collect.as_mut().unwrap();
@@ -186,7 +191,7 @@ fn nobody_looks() -> StatusDoc {
     let mut doc = first_start();
     doc.verdict.state = VerdictState::Unknown;
     doc.verdict.value = Some("maintain does not run".to_owned());
-    doc.verdict.fix = start("maintain").to_vec();
+    doc.verdict.fix = vec![Service::Maintain.start()];
     let m = doc.roles.maintain.as_mut().unwrap();
     (m.state, m.heartbeat_age_s) = (RoleState::Stopped, 60);
     doc
@@ -430,7 +435,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let min = 60_000;
     let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
-        "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
+        "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(),
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
         "revisit": [
             { "url": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
@@ -1222,7 +1227,7 @@ fn a_role_that_does_not_run_has_its_fix() {
         edit(&mut doc.roles.collect);
         status(&doc, &TTY)
     };
-    let fix = "\n          fix: docker compose up -d collect\n";
+    let fix = "\n          fix: docker compose up -d --no-recreate collect\n";
     let never = with(&|c| *c = None);
     assert!(
         never.contains(&format!(

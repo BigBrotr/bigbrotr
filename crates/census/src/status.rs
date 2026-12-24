@@ -690,6 +690,7 @@ mod tests {
                 Some(round(42, T0, true)),
             ),
             &beside,
+            Verdict::ok(),
             T0 + 5,
         );
         assert!(doc.ok);
@@ -758,13 +759,14 @@ mod tests {
 
         // No census, no round: not ok, every value of the loop null; a holder whose start is hidden: ok with a null
         // start.
-        let doc = document(&read(None, None), &beside, T0);
+        let doc = document(&read(None, None), &beside, Verdict::ok(), T0);
         assert!(doc.checks.canary_now.is_empty());
         assert!(!doc.ok && doc.running_since_ms.is_none() && doc.round.is_none());
         assert!(doc.vantage.families.is_empty() && doc.vantage.asn.is_none());
         let doc = document(
             &read(Some(Holder { started: None }), None),
             &Beside::default(),
+            Verdict::ok(),
             T0,
         );
         assert!(doc.ok && doc.running_since_ms.is_none());

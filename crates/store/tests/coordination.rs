@@ -1239,7 +1239,7 @@ async fn sessions_of_the_roles() {
     .await
     .unwrap();
     let s = c.snapshot(1).await.unwrap();
-    assert_eq!(s.sessions, started.iter().cloned().collect());
+    assert_eq!(s.sessions.live, started.iter().cloned().collect());
     assert_eq!(s.open_epoch, Some(9));
     assert_eq!(
         db.store().roles_alive().await.unwrap(),
@@ -1248,7 +1248,7 @@ async fn sessions_of_the_roles() {
 
     census.unwrap().release().await.unwrap();
     let (_, alive) = db.store().roles_alive().await.unwrap();
-    assert_eq!(alive.keys().collect::<Vec<_>>(), ["collect"]);
+    assert_eq!(alive.live.keys().collect::<Vec<_>>(), ["collect"]);
 
     // A collect that waits for a prune holds no schema lock, and its session is the sign of its life.
     collect.unwrap().release().await.unwrap();
@@ -1256,9 +1256,9 @@ async fn sessions_of_the_roles() {
         .await
         .unwrap();
     let (_, alive) = db.store().roles_alive().await.unwrap();
-    assert_eq!(alive.keys().collect::<Vec<_>>(), [PRUNE_PAUSE]);
+    assert_eq!(alive.live.keys().collect::<Vec<_>>(), [PRUNE_PAUSE]);
     let waits = Waiting::open(db.store(), "collect").await.unwrap();
     let (_, alive) = db.store().roles_alive().await.unwrap();
-    assert_eq!(alive.keys().collect::<Vec<_>>(), ["collect", PRUNE_PAUSE]);
+    assert_eq!(alive.live.keys().collect::<Vec<_>>(), ["collect", PRUNE_PAUSE]);
     drop(waits);
 }

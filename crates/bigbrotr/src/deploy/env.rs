@@ -14,7 +14,7 @@ use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::Network;
 use bigbrotr_store::Error;
-use bigbrotr_store::applied;
+use bigbrotr_store::applied::{self, SETTING};
 use bigbrotr_store::disk::Volume;
 use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
 use bigbrotr_store::ops::backup::{COPIED, COPIES, COPIES_MOUNTED};
@@ -56,11 +56,13 @@ const FILES: &str = "COMPOSE_FILE";
 const UID: &str = "BIGBROTR_UID";
 const GID: &str = "BIGBROTR_GID";
 const LIMIT: &str = "BIGBROTR_MEM_";
+/// The hash of ClickHouse in its container (`clickhouse/applied.xml`).
+const APPLIED: &str = "BIGBROTR_APPLIED";
 /// The lines of the operator that put Caddy in front of serve (docs/spec/deploy.md#compose-override).
 const PROFILES: &str = "COMPOSE_PROFILES";
 const DOMAIN: &str = "BIGBROTR_DOMAIN";
 /// Your line with the port of serve on 127.0.0.1 of the host.
-const HTTP_PORT: &str = "BIGBROTR_HTTP_PORT";
+pub(crate) const HTTP_PORT: &str = "BIGBROTR_HTTP_PORT";
 const PROXY: &str = "proxy";
 const GENERATED: &str = "BIGBROTR_GENERATED";
 /// The identity key of the installation, from the install folder.
@@ -225,8 +227,8 @@ struct Plan {
     folders: Vec<Folder>,
     /// The whole `.env`, written last.
     env: String,
-    /// The hash of each service.
-    roles: [(Service, String); 5],
+    /// The hash of each role and of each engine.
+    hashes: Vec<(Service, String)>,
 }
 
 struct Planned {
@@ -268,8 +270,8 @@ pub(crate) struct Installed {
     gid: u32,
     /// The bytes that this uid can still write in the data folder; `None`: they cannot be read from here.
     pub(crate) free: Option<u64>,
-    /// The hash of each service.
-    roles: [(Service, String); 5],
+    /// The hash of each role and of each engine.
+    hashes: Vec<(Service, String)>,
 }
 
 impl Installed {
@@ -281,7 +283,7 @@ impl Installed {
     /// What the running roles are compared with.
     pub(crate) fn now(&self) -> applied::Installed {
         let of = |service: Service| {
-            let hash = self.roles.iter().find(|(s, _)| *s == service);
+            let hash = self.hashes.iter().find(|(s, _)| *s == service);
             hash.map(|(_, hash)| hash.clone()).unwrap_or_default()
         };
         applied::Installed {
@@ -289,6 +291,8 @@ impl Installed {
             census: of(Service::Census),
             maintain: of(Service::Maintain),
             serve: of(Service::Serve),
+            clickhouse: of(Service::Clickhouse),
+            postgres: of(Service::Postgres),
             current: self.stale.is_empty(),
         }
     }
@@ -439,7 +443,7 @@ fn compare(plan: &Plan) -> Result<Installed, Refusal> {
         data: machine.data.clone(),
         uid: machine.uid,
         gid: machine.gid,
-        roles: plan.roles.clone(),
+        hashes: plan.hashes.clone(),
     })
 }
 
@@ -808,7 +812,13 @@ impl Machine {
             mode: DATA_MODE,
             owned: true,
         };
-        let mut folders = vec![data("clickhouse"), data("postgres")];
+        // Mounted into the services that read the free space of the data disk. Nothing is ever in it.
+        let disk = Folder {
+            path: format!("{}/disk", self.data),
+            mode: 0o755,
+            owned: false,
+        };
+        let mut folders = vec![data("clickhouse"), data("postgres"), disk];
         // The service reads your additions from it. It is yours: only made when it is missing.
         let local = |name: &str| Folder {
             path: format!("./local/{name}"),
@@ -878,7 +888,25 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     let publish = &input.toml.config.publish;
     let publish_key = publish.key_file.as_deref().filter(|_| publish.enabled);
     let publish_key = publish_key.map(publish_key_name).transpose()?;
-    let added = Added::of(&input, &machine, cores, &databases, publish_key.as_deref());
+    let engine: Vec<Planned> = [
+        ("applied", include_str!("clickhouse/applied.xml").to_owned()),
+        ("database", include_str!("clickhouse/database.xml").to_owned()),
+        ("listen", include_str!("clickhouse/listen.xml").to_owned()),
+        ("logs", include_str!("clickhouse/logs.xml").to_owned()),
+        ("machine", machine_xml(input.toml.memory, cores)),
+        ("storage", storage_xml(machine.backups().is_some())),
+    ]
+    .into_iter()
+    .map(|(name, text)| file(&format!("deploy/clickhouse/config.d/{name}.xml"), &text))
+    .collect();
+    let added = Added::of(
+        &input,
+        &machine,
+        cores,
+        &databases,
+        publish_key.as_deref(),
+        &engine,
+    );
     let mut files: Vec<Planned> = added
         .roles
         .iter()
@@ -890,27 +918,8 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     let copies = COPIED.map(|name| format!("{COPIES}/{name}"));
     let copies = copies.into_iter().zip([input.toml.text.clone(), own_lines]);
     files.extend(copies.map(|(path, text)| private(path, text)));
+    files.extend(engine);
     files.extend([
-        file(
-            "deploy/clickhouse/config.d/database.xml",
-            include_str!("clickhouse/database.xml"),
-        ),
-        file(
-            "deploy/clickhouse/config.d/listen.xml",
-            include_str!("clickhouse/listen.xml"),
-        ),
-        file(
-            "deploy/clickhouse/config.d/logs.xml",
-            include_str!("clickhouse/logs.xml"),
-        ),
-        file(
-            "deploy/clickhouse/config.d/machine.xml",
-            &machine_xml(input.toml.memory, cores),
-        ),
-        file(
-            "deploy/clickhouse/config.d/storage.xml",
-            &storage_xml(machine.backups().is_some()),
-        ),
         private(
             "deploy/clickhouse/users.d/users.xml".into(),
             include_str!("clickhouse/users.xml")
@@ -966,7 +975,7 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         machine,
         files,
         env,
-        roles: added.roles,
+        hashes: added.roles.into_iter().chain(added.engines).collect(),
     })
 }
 
@@ -1110,10 +1119,38 @@ fn machine_xml(memory: u64, cores: u64) -> String {
     text
 }
 
-/// The start command of PostgreSQL with its settings for the share `memory` (`pg::server_settings`).
-fn postgres_command(memory: u64) -> String {
-    let settings = server_settings(memory).map(|(name, value)| format!(", -c, {name}={value}"));
-    format!("[postgres{}]", settings.concat())
+/// The release `compose.yaml`, whose text of an engine is a part of its hash.
+const RELEASE: &str = include_str!("release.yaml");
+
+/// The hash of what the engine `name` starts with: its text in the release `compose.yaml` with the lines of `.env` that it
+/// names, its `keys`, and the files that it reads at its start alone (`texts`; `users.d` is read again while it runs). A
+/// change of it makes the container again at the next `docker compose up -d`, as a change of any of these does.
+fn engine_hash<'a>(
+    input: &Input,
+    keys: &Keys,
+    name: &str,
+    texts: impl Iterator<Item = &'a str>,
+) -> String {
+    let start = format!("\n  {name}:");
+    let of_engine = RELEASE.split_once(&start).map_or("", |(_, rest)| rest);
+    // Up to the next service, with no comment.
+    let lines = of_engine.lines().enumerate();
+    let lines = lines.take_while(|(n, line)| *n == 0 || line.starts_with("    "));
+    let release: Vec<&str> = lines.filter_map(|(_, line)| line.split(" #").next()).collect();
+    let release = release.join("\n");
+    let named = input.env.set().filter(|(key, _)| release.contains(&format!("${{{key}")));
+    let split = input.toml.split;
+    let limit = match name {
+        "clickhouse" => split.clickhouse,
+        _ => split.postgres,
+    };
+    let mut hash = Sha256::new();
+    hash.update(&release);
+    named.for_each(|(key, value)| hash.update(format!("\n{key}={value}")));
+    hash.update(format!("\n{limit} {keys:?}"));
+    texts.for_each(|text| hash.update(text));
+    let hash = hash.finalize();
+    hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// `text` as a YAML string that Compose passes on as it is.
@@ -1122,9 +1159,10 @@ fn quoted(text: &str) -> String {
 }
 
 /// What `deploy/compose.yaml` adds to one service.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Keys {
-    command: Option<String>,
+    /// The settings in the start command of PostgreSQL.
+    settings: Vec<(&'static str, String)>,
     /// How many containers run, where the installation decides it.
     scale: Option<u8>,
     /// The limit of the processor, in hundredths of a core.
@@ -1238,8 +1276,10 @@ fn publish_key_name(path: &str) -> Result<String, Refusal> {
 /// What `deploy/compose.yaml` adds to the release `compose.yaml`: all that depends on the installation and is no memory
 /// limit (docs/spec/deploy.md#compose-yaml).
 struct Added {
-    /// The hash of each service, which the name of its file holds.
+    /// The hash of each role, which the name of its file holds.
     roles: [(Service, String); 5],
+    /// The hash of each engine, which its container holds (`engine_hash`).
+    engines: [(Service, String); 2],
     /// In the order of the file.
     services: [(&'static str, Keys); 10],
 }
@@ -1251,6 +1291,7 @@ impl Added {
         cores: u64,
         databases: &[(String, bool)],
         publish_key: Option<&str>,
+        engine: &[Planned],
     ) -> Added {
         let config = &input.toml.config;
         let [
@@ -1268,7 +1309,7 @@ impl Added {
         let cpus = Cpus::of(cores);
         clickhouse.cpus = Some(cpus.clickhouse);
         collect.cpus = Some(cpus.collect);
-        postgres.command = Some(postgres_command(input.toml.split.postgres));
+        postgres.settings = server_settings(input.toml.split.postgres).into();
         if !config.collects() {
             collect.scale = Some(0);
         }
@@ -1303,9 +1344,6 @@ impl Added {
             secrets: &targets,
         };
         let roles = crate::config::INSTALLED.map(|s| (s, role_hash(config, s, &given)));
-        let hashes = roles.iter().map(|(s, hash)| format!("{}:{hash}", s.name()));
-        let hashes: Vec<String> = hashes.collect();
-        reader.line(ROLE_HASHES, &hashes.join(" "));
         let of_roles = [
             &mut migrate,
             &mut collect,
@@ -1344,11 +1382,24 @@ impl Added {
         // A data folder outside the install folder is mounted into the cli at its own path, where config env and config
         // check look for it. Not one below a mount that the cli has: Docker would make the place of the mount in it.
         let data = Path::new(&machine.data);
+        let texts = engine.iter().map(|f| f.text.as_str());
+        let of_clickhouse = engine_hash(input, &clickhouse, "clickhouse", texts);
+        clickhouse.line(APPLIED, &of_clickhouse);
+        let of_postgres = engine_hash(input, &postgres, "postgres", std::iter::empty());
+        postgres.settings.push((SETTING, of_postgres.clone()));
+        let engines = [
+            (Service::Clickhouse, of_clickhouse),
+            (Service::Postgres, of_postgres),
+        ];
+        let hashes = roles.iter().chain(&engines);
+        let hashes: Vec<String> = hashes.map(|(s, hash)| format!("{}:{hash}", s.name())).collect();
+        reader.line(ROLE_HASHES, &hashes.join(" "));
         if data.is_absolute() && ![WORK, FILE_MOUNT].iter().any(|m| data.starts_with(m)) {
             cli.volumes.push(mount(&machine.data, &machine.data));
         }
         Added {
             roles,
+            engines,
             services: [
                 ("clickhouse", clickhouse),
                 ("postgres", postgres),
@@ -1374,8 +1425,11 @@ impl Added {
         );
         for (name, service) in &self.services {
             let mut keys = String::new();
-            if let Some(command) = &service.command {
-                let _ = writeln!(keys, "    command: {command}");
+            if !service.settings.is_empty() {
+                let settings = service.settings.iter();
+                let settings: String =
+                    settings.map(|(name, value)| format!(", -c, {name}={value}")).collect();
+                let _ = writeln!(keys, "    command: [postgres{settings}]");
             }
             if let Some(cpus) = service.cpus {
                 let _ = writeln!(keys, "    cpus: {}.{:02}", cpus / 100, cpus % 100);

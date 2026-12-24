@@ -2,6 +2,7 @@
 //! answers. It starts no browser and no other process, whose arguments every user of the host could read.
 
 use std::fmt::Write as _;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,7 +11,9 @@ use bigbrotr_core::service::Service;
 use bigbrotr_core::shell_word;
 use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_serve::tokens::{self, OPS, Token};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::Request;
 use hyper::header::USER_AGENT;
@@ -32,6 +35,8 @@ const IN_COMPOSE: &str = "serve:7070";
 const WITHIN: Duration = Duration::from_secs(5);
 /// The wait after a connection that serve did not take.
 const AGAIN: Duration = Duration::from_millis(500);
+/// What gives serve the port of `.env`.
+const APPLY: &str = "docker compose up -d";
 /// Its answer has the routes of the API, some KiB.
 const ANSWER_MAX: usize = 1024 * 1024;
 
@@ -48,6 +53,8 @@ pub(crate) struct OpenDoc {
     tunnel: String,
     /// The link on the public name; `null` with the profile `proxy` off.
     public_link: Option<String>,
+    /// The port that `.env` names and that serve gets at the next `docker compose up -d`; `null` when the link has it.
+    next_port: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -69,19 +76,60 @@ pub(crate) fn command(name: Option<&str>, out: &Out) -> Result<u8, Failure> {
             vec![format!("bigbrotr open --token {}", shell_word(first))],
         ));
     };
-    let port = env::http_port();
-    let address = if in_cli_service() {
-        IN_COMPOSE.to_owned()
-    } else {
-        format!("127.0.0.1:{port}")
-    };
     let runtime = match crate::runtime(out) {
         Ok(runtime) => runtime,
         Err(code) => return Ok(code),
     };
+    let port = runtime.block_on(port());
+    let address = if in_cli_service() {
+        IN_COMPOSE.to_owned()
+    } else {
+        format!("127.0.0.1:{}", port.now)
+    };
     runtime.block_on(answers(&address))?;
-    let doc = document(token, &port, env::public_name());
+    let doc = document(token, port, env::public_name());
     Ok(out.document(&doc, |_| text(&doc)))
+}
+
+/// The port of this host where serve answers.
+pub(crate) struct Port {
+    /// The one of the serve that runs, by its status row; without one that of `.env`.
+    pub(crate) now: String,
+    /// The one of `.env` when that is another: no container has it yet.
+    pub(crate) next: Option<String>,
+}
+
+pub(crate) async fn port() -> Port {
+    let of_env = env::http_port();
+    let of_serve = async {
+        let c = Coordination::connect_now(&crate::postgres_url().ok()?).await.ok()?;
+        let rows = c.role_statuses().await.ok()?;
+        applied(&rows)
+    };
+    Port::of(of_serve.await, of_env)
+}
+
+/// The port of the host in the row of a serve that runs: one in a container of the release writes it.
+fn applied(rows: &[RoleStatus]) -> Option<String> {
+    let serve = rows.iter().find(|r| r.role == Role::Serve && r.state != State::Stopped)?;
+    let listen = serve.fields.get("listen")?.as_str()?;
+    let address: SocketAddr = listen.parse().ok()?;
+    address.ip().is_loopback().then(|| address.port().to_string())
+}
+
+impl Port {
+    fn of(of_serve: Option<String>, of_env: String) -> Port {
+        match of_serve {
+            Some(now) if now != of_env => Port {
+                now,
+                next: Some(of_env),
+            },
+            _ => Port {
+                now: of_env,
+                next: None,
+            },
+        }
+    }
 }
 
 /// Whether the serve of an installation is behind `address`: a link that leads nowhere, or to another program, which would
@@ -143,7 +191,8 @@ fn is_no_http(e: &hyper_util::client::legacy::Error) -> bool {
     of_hyper.is_some_and(hyper::Error::is_parse)
 }
 
-fn document(token: &Token, port: &str, domain: Option<String>) -> OpenDoc {
+fn document(token: &Token, port: Port, domain: Option<String>) -> OpenDoc {
+    let Port { now: port, next } = port;
     let login = |origin: String| format!("{origin}/login?token={}", token.secret());
     OpenDoc {
         format: OpenFormat::V1,
@@ -152,6 +201,7 @@ fn document(token: &Token, port: &str, domain: Option<String>) -> OpenDoc {
         link: login(format!("http://127.0.0.1:{port}")),
         tunnel: format!("ssh -L {port}:127.0.0.1:{port} <this host>"),
         public_link: domain.map(|domain| login(format!("https://{domain}"))),
+        next_port: next,
     }
 }
 
@@ -162,6 +212,13 @@ fn text(doc: &OpenDoc) -> String {
     );
     if let Some(link) = &doc.public_link {
         let _ = writeln!(s, "on its public name:  {link}");
+    }
+    if let Some(port) = &doc.next_port {
+        let _ = writeln!(
+            s,
+            "the port {} of .env is not applied yet:  {APPLY}",
+            crate::render::inert(port)
+        );
     }
     s
 }

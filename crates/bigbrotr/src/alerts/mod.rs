@@ -101,14 +101,6 @@ pub(crate) struct RelayDown {
     pub(crate) word: &'static str,
 }
 
-/// The refused inserts of `InsertRejected`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Refused {
-    pub(crate) inserts: u64,
-    /// The time since the last tick with a new one, ms.
-    pub(crate) ago_ms: i64,
-}
-
 /// The backup facts of an installation with a backup target.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Backup {
@@ -152,7 +144,7 @@ pub(crate) struct Inputs {
     /// The inserts that the engine rejected with less than `REFUSED_MS` between them, from the evaluations before
     /// (`Previous::count`), with the restart rule of docs/spec/flow.md#governor: a value of the counter below the last one
     /// is the new value. `None` with none and from `inputs`.
-    pub(crate) refused: Option<Refused>,
+    pub(crate) refused: Option<u64>,
     /// `ingest.repeated_bodies_share` of the part of collect.
     pub(crate) repeated_bodies: Option<f64>,
     /// The lowest free space of the policy, bytes.
@@ -359,11 +351,11 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: INSERT_REJECTED,
         severity: Severity::Critical,
-        when: "any rejected insert, until none came for 10 min",
+        when: "any rejected insert; it ends 10 min after the last one",
         condition: |i| {
-            let r = i.refused?;
-            let ago = age(u64::try_from(r.ago_ms).unwrap_or(0));
-            Some(format!("{} inserts refused, the last {ago} ago", r.inserts))
+            let n = i.refused?;
+            let inserts = if n == 1 { "insert" } else { "inserts" };
+            Some(format!("{n} {inserts} refused"))
         },
         hold_s: 0,
         at_once: None,
@@ -886,7 +878,10 @@ pub(crate) fn inputs(
         engine_silent_ms: beside.engine_silent_ms,
         live,
         paused,
-        live_lag_p95_s: collect.and_then(|c| c.measured().live_p95_s),
+        // With a live relay 0 says that no copy waits; with none it says nothing.
+        live_lag_p95_s: collect
+            .filter(|c| c.relays.live > 0 || c.lag.live_p95_s > 0.0)
+            .map(|c| c.lag.live_p95_s),
         credit: collect.and(g).map(|g| g.credit),
         rejected_total: rows
             .governor

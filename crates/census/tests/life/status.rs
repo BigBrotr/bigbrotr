@@ -2,6 +2,7 @@
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_census::status::{self, Outward};
+use bigbrotr_core::doc::Verdict;
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Try};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -19,7 +20,7 @@ async fn document(db: &TempDb, outward: Outward) -> Value {
     let beside = status::beside(&store, &read, &mut pools, outward, T0)
         .await
         .unwrap();
-    serde_json::to_value(status::document(&read, &beside, T0)).unwrap()
+    serde_json::to_value(status::document(&read, &beside, Verdict::ok(), T0)).unwrap()
 }
 
 async fn pg(db: &TempDb, sql: &str) {
