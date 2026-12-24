@@ -63,8 +63,8 @@ pub(crate) fn first_page_names(file: &[u8], more: i64) -> (Vec<u8>, i64) {
 
 // Property: a file of each writer that people use passes, whatever its format of pages, its dictionaries, its nulls, its
 // index and its codecs, also with no row; one with brotli does not, nor one whose page names a byte more or less than it
-// has, with the place and the size of that page. Source of truth: the files of ClickHouse 26.8, Arrow 25, DuckDB 2.0 and
-// Polars 2, and their first page header by the format.
+// has, with the place and the size of that page, nor one whose row group names more rows than the file. Source of truth:
+// the files of ClickHouse 26.8, Arrow 25, DuckDB 2.0 and Polars 2, and their first page header by the format.
 #[test]
 fn pages_of_each_writer() {
     let mut packed = 0;
@@ -81,6 +81,13 @@ fn pages_of_each_writer() {
                 says(&file)
                     .unwrap_err()
                     .contains("its page at byte 4 does not unpack"),
+                "{name}"
+            );
+        } else if name.contains("false-rows") {
+            assert!(
+                says(&file)
+                    .unwrap_err()
+                    .contains("the rows of its row groups"),
                 "{name}"
             );
         } else {
