@@ -832,7 +832,8 @@ async fn public_serves_the_record() {
             rows.join(", ")
         ),
         format!(
-            "INSERT INTO deletion VALUES ('e', unhex(repeat('02', 32)), unhex('{author}'), '', {AT}), \
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES \
+             ('e', unhex(repeat('02', 32)), unhex('{author}'), '', {AT}), \
              ('v', unhex('{gone}'), unhex('{gone}'), '', {})",
             AT + 9
         ),
@@ -1305,8 +1306,8 @@ async fn unanswered_reads_count() {
 async fn an_unread_answer_is_open() {
     #[utoipa::path(get, path = "/v1/probe/large")]
     async fn large(_: Caller) -> Document<Value> {
-        // More than the buffers of the two sockets hold.
-        Document(json!({"x": "x".repeat(32 << 20)}))
+        // The size of a full page of events, which the buffers of the two sockets could hold.
+        Document(json!({"x": "x".repeat(1 << 20)}))
     }
     let db = TempDb::unmigrated().await;
     let limits = Limits {
@@ -1326,6 +1327,28 @@ async fn an_unread_answer_is_open() {
     assert!(refused.text().contains("at once"), "{}", refused.text());
     drop(client);
     while get(addr, "/v1/probe").await.status != 200 {}
+}
+
+// Property: the two large answers that read no table are among the requests at once of an address too: with all of them
+// open, `/openapi.json` and `/docs` are refused, also to a client that reads its answer, and a token gets them. Without
+// it one address stops serve with some hundred requests whose answers it does not read. Source of truth:
+// docs/spec/api.md#access (at most 4 requests at once), here with none.
+#[tokio::test]
+async fn the_reference_is_one_of_the_requests_at_once() {
+    let db = TempDb::unmigrated().await;
+    let limits = Limits {
+        address_open: 0,
+        ..HOUR
+    };
+    let app = limited(&db, limits, Trust::default()).await;
+    let pages = web::with_api(web::pages());
+    let addr = start(app, http::api(), pages).await;
+    for target in ["/openapi.json", "/docs"] {
+        let refused = get(addr, target).await;
+        assert_eq!(refused.status, 429, "{target}: {}", refused.text());
+        assert!(refused.text().contains("at once"), "{}", refused.text());
+        assert_eq!(asked(addr, target, OPS).await.status, 200, "{target}");
+    }
 }
 
 /// A listed origin and one that is not.

@@ -404,6 +404,7 @@ dependencies = [
  "rand 0.10.5",
  "serde",
  "serde_json",
+ "socket2",
  "tokio",
  "tracing",
  "tracing-subscriber",

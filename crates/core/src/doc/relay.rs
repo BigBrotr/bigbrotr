@@ -253,7 +253,6 @@ pub struct RemovalFields {
 }
 
 // docs/spec/statistics.md#relay-removal-month.
-// docs/spec/statistics.md#relay-removal-month.
 /// The events that the relay stopped serving in a month, by cause, those that came `back`, and the ids that were
 /// audited.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

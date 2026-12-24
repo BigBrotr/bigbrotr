@@ -507,7 +507,8 @@ fn the_bar_hides_what_is_closed() {
 #[tokio::test]
 async fn error_pages_hold_the_problem() {
     for (target, answer) in pages(&Written::hostile()).await {
-        if target.starts_with("/probe/") && answer.status == 200 {
+        let is_page = target.starts_with("/probe/") || target.starts_with("/docs");
+        if is_page && answer.status == 200 {
             continue;
         }
         let tags = tags(answer.text());

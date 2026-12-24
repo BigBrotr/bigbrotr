@@ -14,7 +14,7 @@ use bigbrotr_core::doc::{IndexRoute, RouteAccess};
 use utoipa::openapi::RefOr;
 use utoipa::openapi::path::{HttpMethod, Paths};
 
-use super::caller::{App, ops_only};
+use super::caller::{App, Unread, ops_only};
 use super::document::Text;
 use super::openapi;
 use super::problem::Problem;
@@ -150,7 +150,7 @@ impl Routes {
         self.listed.sort_by(|a, b| a.path.cmp(&b.path));
         let text: Arc<str> = openapi::text(self.paths).into();
         self.mounted
-            .public("/openapi.json", get(|| async move { Text(text) }))
+            .public("/openapi.json", get(async |_: Unread| Text(text)))
             .into_router()
             .layer(Extension(Listed(self.listed.into())))
     }

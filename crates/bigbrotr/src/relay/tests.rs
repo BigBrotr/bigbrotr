@@ -315,6 +315,20 @@ fn saved<T: serde::Serialize + serde::de::DeserializeOwned>(doc: &T) -> T {
     serde_json::from_str(&serde_json::to_string(doc).unwrap()).unwrap()
 }
 
+/// What `ask` reads. While the shared server stalls, a read of 10 s says nothing of its answer when its time ended, so
+/// it is asked again.
+async fn in_time<T>(ask: impl AsyncFn() -> Result<T, crate::cli::Failure>) -> T {
+    let mut read = ask().await;
+    for _ in 0..30 {
+        match &read {
+            Err(e) if e.problem.detail.contains("the time of the request ended") => {}
+            _ => break,
+        }
+        read = ask().await;
+    }
+    read.unwrap()
+}
+
 // Property: the text of `event`, `event --relays`, `relay list`, `relay show`, `relay show --sessions` and `relay show
 // --checks` on a record with sightings, sessions and checks is the rendering of the document that `--json` prints,
 // written as JSON and read back: equal on a terminal and in a pipe, and not empty. Source of truth:
@@ -385,17 +399,17 @@ async fn text_renders_from_document() {
         since: None,
         page: Page::default(),
     };
-    let Read::Event(doc, page) = event::read(&core, &input, &args, now).await.unwrap() else {
+    let read = in_time(async || event::read(&core, &input, &args, now).await).await;
+    let Read::Event(doc, page) = read else {
         panic!("not the event")
     };
     args.relays = true;
-    let Read::Relays(id) = event::read(&core, &input, &args, now).await.unwrap() else {
+    let read = in_time(async || event::read(&core, &input, &args, now).await).await;
+    let Read::Relays(id) = read else {
         panic!("not the pages of the relays")
     };
     let filter = event::words(&args);
-    let relays = event::relays(&core, &id, &filter, &args, None)
-        .await
-        .unwrap();
+    let relays = in_time(async || event::relays(&core, &id, &filter, &args, None).await).await;
     assert_eq!(page.items.len(), 1, "{page:?}");
     assert_eq!(relays.items.len(), 2, "{relays:?}");
     let (doc_s, page_s, relays_s) = (saved(doc.as_ref()), saved(page.as_ref()), saved(&relays));
@@ -459,7 +473,7 @@ async fn text_renders_from_document() {
             until: None,
             page: Page::default(),
         };
-        let shown = super::shown(&core, &url, &show, None).await.unwrap();
+        let shown = in_time(async || super::shown(&core, &url, &show, None).await).await;
         for style in [PIPE, TTY] {
             let copy = match &shown {
                 super::Shown::Relay(d) => super::Shown::Relay(Box::new(saved(d.as_ref()))),

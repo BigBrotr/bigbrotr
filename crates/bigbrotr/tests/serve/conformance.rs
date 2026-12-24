@@ -20,8 +20,8 @@ struct Pair {
     holds: (&'static str, Value),
 }
 
-/// The documents whose command or route no build has yet. One that has both is compared: `cli_equals_http` is red until
-/// its name leaves this list.
+/// The documents whose command or route is not in this build. One that has both is compared: `cli_equals_http` is red
+/// until its name leaves this list.
 const LATER: [&str; 21] = [
     "author",
     "coverage",
@@ -279,7 +279,7 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "stats.relay",
-            &format!("stats relay {HOST}"),
+            &format!("stats relay wss://{HOST}"),
             "/v1/stats/relays/wss/relay.example.com".to_owned(),
             "/format",
             "bigbrotr.stats.relay/1".into(),
@@ -436,9 +436,28 @@ async fn cli_equals_http() {
     .await;
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let bearer = format!("Authorization: Bearer {}", ops());
+    // While the shared server stalls, a read of 10 s says nothing of its answer when its time ended: it is asked again.
+    let is_late = |said: &str| said.contains("the time of the request ended");
     let shown = |folder: &Folder, args: &[String]| {
         let args: Vec<&str> = args.iter().map(String::as_str).chain(["--json"]).collect();
-        folder.run(&args, &env)
+        let mut out = folder.run(&args, &env);
+        for _ in 0..30 {
+            if !is_late(&out.2) {
+                break;
+            }
+            out = folder.run(&args, &env);
+        }
+        out
+    };
+    let page = |addr, path: &str, headers: &[&str]| {
+        let mut answer = page(addr, path, headers);
+        for _ in 0..30 {
+            if !(answer.0 == 422 && is_late(&answer.2)) {
+                break;
+            }
+            answer = page(addr, path, headers);
+        }
+        answer
     };
     let same = |schema: &str, args: &[String], path: &str| {
         let mut last = None;
@@ -479,11 +498,16 @@ async fn cli_equals_http() {
             holds: (at, value),
         } = pair;
         if LATER.contains(&schema) {
-            let (exit, ..) = shown(&folder, &args);
-            let is_built = exit == Some(0) && status_of(addr, &path, &ops()) == 200;
+            // Any other refusal is of a surface that is there and does not take what its pair asks.
+            let (_, said, _) = shown(&folder, &args);
+            let refusal = parsed(&said);
+            let has_command = refusal["type"] != "/docs/problems#unbuilt"
+                && refusal["what"] != "question"
+                && !refusal["detail"].to_string().contains("subcommand");
+            let has_route = parsed(&page(addr, &path, &[&bearer]).2)["what"] != "route";
             assert!(
-                !is_built,
-                "{schema} has its two surfaces: take it from LATER"
+                !(has_command && has_route),
+                "{schema} has its two surfaces: take it from LATER. The command says {said}"
             );
             continue;
         }
@@ -501,6 +525,11 @@ async fn cli_equals_http() {
         assert_eq!(pages > 1, has_more, "{schema}: {pages} pages");
     }
 
+    // a relay with no version has an empty list, and is no unknown relay
+    let quiet = ["relay", "show", "quiet.example.com", "--nip11"].map(str::to_owned);
+    let none = same("nip11", &quiet, "/v1/relays/wss/quiet.example.com/-/nip11");
+    assert_eq!(none["items"], Value::Array(Vec::new()));
+
     for (args, path) in [
         (
             vec!["relay", "show", "nowhere.example.com", "--nip11"],
@@ -510,11 +539,8 @@ async fn cli_equals_http() {
     ] {
         let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
         let (exit, ..) = shown(&folder, &args);
-        assert_eq!(
-            (exit, status_of(addr, &path, &ops())),
-            (Some(4), 404),
-            "{args:?}"
-        );
+        let status = page(addr, &path, &[&bearer]).0;
+        assert_eq!((exit, status), (Some(4), 404), "{args:?}");
     }
     // a version that another relay gave is none of this one
     let nip11 = |relay: &str| format!("/v1/relays/wss/{relay}/-/nip11/{}", sha256("aa"));

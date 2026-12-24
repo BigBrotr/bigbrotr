@@ -239,6 +239,16 @@ impl Caller {
         Ok(())
     }
 
+    /// Takes a place among the requests at once of its address, and no slot (`Unread`).
+    fn hold(&self) -> Result<(), Problem> {
+        let (visit, holder) = (&self.visit, self.holder.as_ref());
+        let pass = visit
+            .shares
+            .open(holder, visit.address, visit.rows.clone())?;
+        *visit.pass() = Some(pass);
+        Ok(())
+    }
+
     /// The count of the rows of this request.
     pub(super) fn rows(&self) -> &RowCount {
         &self.visit.rows
@@ -283,6 +293,20 @@ impl<S: Sync> FromRequestParts<S> for Caller {
         let caller = caller.ok_or_else(Problem::token_required)?;
         caller.enter().await?;
         Ok(caller)
+    }
+}
+
+/// For a handler with a large answer that reads no table: serve holds the answer until its client has read it, so the
+/// request is one of those at once of its address, as one that reads.
+pub(crate) struct Unread;
+
+impl<S: Sync> FromRequestParts<S> for Unread {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Unread, Problem> {
+        let caller = parts.extensions.get::<Caller>();
+        caller.ok_or_else(Problem::token_required)?.hold()?;
+        Ok(Unread)
     }
 }
 

@@ -240,19 +240,8 @@ impl Shares {
         address: IpAddr,
         rows: RowCount,
     ) -> Result<Pass, Problem> {
-        let payers = self.pay(holder, address, Instant::now())?;
         // From here the pass counts, also while it waits: a client that goes away gives its place back.
-        let open = holder.is_none().then(|| Open {
-            shares: Arc::clone(self),
-            payers: payers.clone(),
-        });
-        let mut pass = Pass {
-            shares: Arc::clone(self),
-            payers,
-            rows,
-            slot: None,
-            open,
-        };
+        let mut pass = self.open(holder, address, rows)?;
         let queue = match holder {
             Some(_) => &self.operator,
             None => &self.anonymous,
@@ -262,6 +251,28 @@ impl Shares {
             Some(_) => Ok(pass),
             None => Err(Problem::busy()),
         }
+    }
+
+    /// The same for a request that reads no table: it is one of the requests at once of its address, and it waits for no
+    /// slot.
+    pub(super) fn open(
+        self: &Arc<Self>,
+        holder: Option<&Holder>,
+        address: IpAddr,
+        rows: RowCount,
+    ) -> Result<Pass, Problem> {
+        let payers = self.pay(holder, address, Instant::now())?;
+        let open = holder.is_none().then(|| Open {
+            shares: Arc::clone(self),
+            payers: payers.clone(),
+        });
+        Ok(Pass {
+            shares: Arc::clone(self),
+            payers,
+            rows,
+            slot: None,
+            open,
+        })
     }
 
     /// The payers of a request at `now`, each with a quota that is not used.

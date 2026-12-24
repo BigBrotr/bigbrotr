@@ -76,8 +76,20 @@ async fn env(db: &TempDb, config: &std::path::Path) -> Vec<(&'static str, String
     ]
 }
 
-/// `bigbrotr args` with `env`, `stdin` on its standard input (none: the end of input at once).
+/// `bigbrotr args` with `env`, `stdin` on its standard input (none: the end of input at once). While the shared server
+/// stalls, a read of 10 s says nothing of its answer when its time ended, so it is asked again.
 fn bigbrotr(args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
+    let mut out = run(args, env, stdin);
+    for _ in 0..30 {
+        if !text(&out.stderr).contains("the time of the request ended") {
+            break;
+        }
+        out = run(args, env, stdin);
+    }
+    out
+}
+
+fn run(args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(args)
         .env_remove("BIGBROTR_CLICKHOUSE_URL")

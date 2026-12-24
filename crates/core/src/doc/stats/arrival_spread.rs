@@ -181,7 +181,7 @@ impl JsonSchema for KBand {
 pub struct SpreadBounds {
     /// The start of the bucket in milliseconds, included.
     pub from_ms: u64,
-    /// The end of the bucket in milliseconds, not included; null for the last one, which has no end.
+    /// The end of the bucket in milliseconds, not included.
     pub to_ms: u64,
 }
 

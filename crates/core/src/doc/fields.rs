@@ -91,11 +91,11 @@ const COMMON: &[(&str, &str)] = &[
     ),
     (
         "reason",
-        "The word for what went wrong; null when nothing did.",
+        "The word for what went wrong; absent when nothing did.",
     ),
     (
         "reason_text",
-        "What the relay or the system said, for people; null when it said nothing.",
+        "What the relay or the system said, for people; absent when it said nothing.",
     ),
     ("relay", "The URL of the relay."),
     ("relays", "The number of relays."),

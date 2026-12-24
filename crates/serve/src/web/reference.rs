@@ -11,10 +11,10 @@ use serde_json::{Map, Value};
 
 use super::html::Html;
 use super::page::{Page, Reader};
-use crate::http::api;
+use crate::http::{Unread, api};
 
 /// `/docs`: every route of the API. Its body is the same for each reader, so it is drawn once.
-pub(super) async fn docs(Extension(reader): Extension<Reader>) -> Html {
+pub(super) async fn docs(_: Unread, Extension(reader): Extension<Reader>) -> Html {
     static BODY: LazyLock<Html> = LazyLock::new(|| {
         let document: Value = serde_json::from_str(&api().openapi()).unwrap_or_default();
         Html::of(&Api {

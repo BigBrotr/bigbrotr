@@ -36,7 +36,7 @@ pub struct DelayFields {
     pub kind: u16,
     /// `from_s ≤ delay < to_s`, in whole seconds; null with `to_s` 0 for the arrivals before `created_at`.
     pub from_s: Option<u64>,
-    /// The end of the bucket in seconds, not included; null for the last one, which has no end.
+    /// The end of the bucket in seconds, not included.
     #[schemars(title = "Delay below")]
     pub to_s: u64,
     pub late: Late,
