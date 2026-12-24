@@ -22,6 +22,7 @@ mod marked;
 mod past;
 mod provenance;
 mod room;
+pub mod statistics;
 
 use std::fmt::Write;
 use std::num::NonZeroU16;
@@ -33,6 +34,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
+use self::statistics::Seen;
 use super::backup::manifest;
 use super::{APPLY, Hooks, LOCATORS, bulk};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
@@ -732,10 +734,12 @@ async fn carry_out(
 ) -> Result<Option<Stopped>, Error> {
     let mut changed = false;
     for (at, plan) in plans.iter_mut().enumerate() {
+        let statistics = plan.statistics();
         let Some(mut form) = plan.form.clone() else {
             // Nothing found, or only `samples` months: a drop of `samples` needs no row, and a run that stops before
             // it is done again whole by the next prune.
             if !plan.samples_months.is_empty() && !hooks.halted(|&s| s == 0).await {
+                statistics::copy(store, lock, statistics, &Seen::new()).await?;
                 drop_partitions(store, lock, "samples", &plan.samples_months).await?;
             }
             continue;
@@ -761,8 +765,12 @@ async fn carry_out(
             // Under its lock: the run can have gone on since the plan.
             *undo = Undo::of(store, undo.import).await?;
         }
+        // Before the row, so a month that `prune_log` names has its copy, and before the pause, which it would make long.
+        let seen = statistics::copy(store, lock, statistics, &Seen::new()).await?;
         let pause = Pause::of(store, &form, hooks.bound).await?;
         let mut run = Run::start(store, lock, form).await?;
+        // A day of the day job, or a rebuild, that ended since then changed the rows.
+        statistics::copy(store, lock, statistics, &seen).await?;
         changed = true;
         plan.id = Some(run.id);
         let ended = steps(store, lock, pause, &mut run, hooks).await;
@@ -1165,6 +1173,20 @@ impl Action {
 impl Plan {
     fn is_empty(&self) -> bool {
         self.form.is_none() && self.samples_months.is_empty()
+    }
+
+    /// The months that go whole, whose statistics rows stay.
+    fn statistics(&self) -> statistics::Months<'_> {
+        let (events, sightings): (&[u32], &[u32]) = match &self.form {
+            Some(Form::Months(_) | Form::Keep(_)) => (&self.months, &self.months),
+            Some(Form::Provenance(_)) => (&[], &self.months),
+            _ => (&[], &[]),
+        };
+        statistics::Months {
+            events,
+            sightings,
+            samples: &self.samples_months,
+        }
     }
 
     /// One plan per kind of `list`, in its order. The kinds with a stored row are found first, so a range of thousands

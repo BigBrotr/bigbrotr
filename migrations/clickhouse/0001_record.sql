@@ -293,6 +293,19 @@ PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
 ORDER BY (ins, created_at, id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
+CREATE TABLE IF NOT EXISTS prune_stats (
+  month UInt32                 CODEC(ZSTD(3)), -- the removed month as a partition value: YYYYMM, 0, 1
+  tbl   LowCardinality(String) CODEC(ZSTD(3)), -- the statistics table
+  at    UInt64                 CODEC(ZSTD(3)), -- the copy that the row is of: its time in ms; the newest whole one counts
+  row   String                 CODEC(ZSTD(3)), -- a row of the table, as the text of a tuple; empty: the copy is whole
+  done  UInt16                 CODEC(ZSTD(3)), -- the insert day of the row; of the last row, the last one that the copy counts
+  canon UInt32                 CODEC(ZSTD(3)), -- in the last row: the oldest relay map version of the rows
+  rows  UInt64                 CODEC(ZSTD(3))  -- in the last row: how many rows the copy has
+) ENGINE = MergeTree
+PARTITION BY month
+PRIMARY KEY (tbl, at) ORDER BY (tbl, at, row)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
 -- One row per import run
 CREATE TABLE IF NOT EXISTS imports (
   id        UInt16 COMMENT 'The src value of its sightings: the PostgreSQL sequence import_id, never reused.' CODEC(LZ4),

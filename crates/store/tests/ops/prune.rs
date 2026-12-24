@@ -32,6 +32,7 @@ use bigbrotr_store::writer::{
 use bigbrotr_store::{Error, Store};
 
 mod marked;
+mod statistics;
 
 use super::doctor::{DAY_MS, within};
 use super::{SEAL_MS, W_MS, another_store, copy, end_session, random_rows, record, session};
