@@ -1207,7 +1207,7 @@ fn inputs(
         chain: g.chain,
         cold_bytes: c.stages.writer.cold_bytes,
         cold_quota: limits.cold_quota,
-        fallback: u64::from(c.stages.dedupe.fallback),
+        waiting: u64::from(c.stages.dedupe.waiting),
         verify_busy: c.stages.admission.verify_busy_share,
         wanted: g.wanted,
         wanted_max: g.wanted_max,

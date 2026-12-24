@@ -15,13 +15,14 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::{EventId, Kind, PubKey};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use tokio::sync::watch;
 
 use crate::chain::Clock;
-
+use crate::dedupe::fallback::Key;
+use crate::dedupe::known::stored;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
@@ -579,6 +580,43 @@ impl TempDb {
         if let Err(e) = lower(&self.store, id).await {
             panic!("{e}");
         }
+    }
+
+    /// The rule that the known read rests on (docs/spec/collect.md#loose-months): the read knows each body of the record, so
+    /// no copy of one is written again, and each sighting has its body. A test of what takes rows away, brings them back
+    /// or cuts an epoch calls it at its end.
+    pub async fn known_by_the_rule(&self) {
+        #[derive(clickhouse::Row, serde::Deserialize)]
+        struct Body {
+            kind: u16,
+            pubkey: [u8; 32],
+            created_at: u64,
+            id: [u8; 32],
+        }
+        let ch = self.clickhouse();
+        let bodies = ch
+            .query("SELECT DISTINCT kind, pubkey, created_at, id FROM events")
+            .fetch_all::<Body>()
+            .await
+            .expect("read the keys of the bodies");
+        let key = |b: Body| Key {
+            kind: Kind(b.kind),
+            pubkey: PubKey(b.pubkey),
+            created_at: b.created_at,
+            id: EventId(b.id),
+        };
+        let keys: Vec<Key> = bodies.into_iter().map(key).collect();
+        let known = stored(&self.store, Provenance::All, &keys)
+            .await
+            .expect("the known read");
+        let lacks: Vec<&Key> = keys.iter().filter(|k| !known.contains(&k.id)).collect();
+        assert!(lacks.is_empty(), "the known read leaves out {lacks:?}");
+        let alone = ch
+            .query("SELECT uniqExact(id) FROM sightings WHERE id NOT IN (SELECT id FROM events)")
+            .fetch_one::<u64>()
+            .await
+            .expect("count the sightings with no body");
+        assert_eq!(alone, 0, "sightings with no body");
     }
 
     /// The stored events `ids` are lowered to `to` by the level copy of `prune --marked`, whatever their marks.

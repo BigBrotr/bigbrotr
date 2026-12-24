@@ -10,14 +10,15 @@ use serde_json::Value;
 use crate::common::role::{Collect, env, wait_until};
 use crate::{collect_ticks, receiver, secret, unix_ms};
 
-/// The tick of a collect on the small file system: 60 MB free, and live stops below 12 MB (`disk_free_min` 9 MB).
+/// The tick of a collect on the small file system: 60 MB free, and live stops below 12 MB (`disk_free_min` 9 MB). The
+/// clock of the host is right, so no rule fires.
 async fn ticks(db: &TempDb) {
     // In one commit: a tick of maintain between the two would judge the other disk.
     db.postgres().batch_execute("BEGIN").await.unwrap();
     collect_ticks(db).await;
-    let sql = "UPDATE governor SET disk_free = 60000000, stages = jsonb_set(jsonb_set(jsonb_set(stages, \
-                 '{store,disk_free_min_bytes}', '9000000'), '{store,volume_bytes}', '67108864'), \
-                 '{collect,ingest,repeated_bodies_share}', '0.0'); COMMIT";
+    let sql = "UPDATE governor SET disk_free = 60000000, stages = jsonb_set(jsonb_set(stages, \
+                 '{store,disk_free_min_bytes}', '9000000'), '{store,volume_bytes}', '67108864'); \
+               UPDATE role_status SET fields = '{}' WHERE role = 'census'; COMMIT";
     db.postgres().batch_execute(sql).await.unwrap();
 }
 

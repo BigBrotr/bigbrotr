@@ -14,9 +14,8 @@ permits   live 4.1 MB       —       —                 █▁▁▁▁▁▁�
           history 612 MB    —       —                 █████████▁ 96 % of 640 MB
 admission 0.3 MB            8 ms    27,970 events     new 2.1 %
                                     received/s        verify busy 20 %
-dedupe    fallback 1,204    41 ms   —                 █▁▁▁▁▁▁▁▁▁ 2 % of 50,000
+dedupe    waiting 1,204     41 ms   —                 █▁▁▁▁▁▁▁▁▁ 2 % of 50,000
                                                       map 6,120,334 ids
-                                                      unproven 0.4 % of new
 writer    hot 3 months      1.2 s   —                 cold 41 MB
                                                       █▁▁▁▁▁▁▁▁▁ 8 % of 512 MB
 chain     epoch 10:42:08Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s

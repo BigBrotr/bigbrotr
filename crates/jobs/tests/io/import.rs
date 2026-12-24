@@ -389,6 +389,7 @@ async fn round_trip() {
             sightings.len()
         )]
     );
+    here.db.known_by_the_rule().await;
 }
 
 // Property: with `bulk = pause` and collect running no block starts, and the import says that it waits; with the
@@ -560,9 +561,8 @@ async fn governor(pg: &Client, bulk: Bulk) {
 }
 
 /// Writes the ticks of collect, whose lock `collect` holds, with the go-ahead `bulk`, until the import `run` waits for
-/// that go-ahead. It waits for two ticks first, with its job lock held and no look at `prune_pause`
-/// (docs/spec/collect.md#proven-ranges, "An import beside collect"). After them each second of its wait reads its job row
-/// on the session of the lock, so that is the last statement there.
+/// that go-ahead: each second of its wait reads its job row on the session of the lock, so that is the last statement
+/// there.
 pub(crate) async fn waits_for_go_ahead(collect: &Client, bulk: Bulk, run: u16) {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid) \
@@ -2920,6 +2920,7 @@ async fn goes_on_after_a_stop() {
     );
     assert_eq!(here.rejects(5).len(), 1);
     assert!(!here.file("rejects/5.2.jsonl").exists());
+    here.db.known_by_the_rule().await;
 }
 
 // Property: the `imports` row of a run names each kind of which the run stores an event at `meta`, before the first
@@ -3058,6 +3059,7 @@ async fn again_goes_on_after_a_stop() {
         );
     }
     assert_eq!(run().await.1, 0);
+    here.db.known_by_the_rule().await;
 }
 
 // Property: a stop at the start of a run, before its first block, keeps the number of its source, for a new source and
@@ -3192,6 +3194,7 @@ async fn second_ctrl_c_keeps_the_locators() {
         assert_eq!(rebuilt.unwrap().len(), LOCATORS.len());
         assert_eq!(locators(&here).await, whole);
         assert!(lookup::event(store, &id, None, NOON).await.is_ok());
+        here.db.known_by_the_rule().await;
     }
 }
 
@@ -3414,6 +3417,7 @@ async fn an_event_in_two_blocks() {
     ] {
         assert_eq!(here.ch(sql).await, ["3"], "{sql}");
     }
+    here.db.known_by_the_rule().await;
 }
 
 // Property: the plan, the progress and the result of an import are the lines of the examples of docs/spec/cli.md#import,

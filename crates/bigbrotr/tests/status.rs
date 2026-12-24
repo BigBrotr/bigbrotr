@@ -89,7 +89,7 @@ fn part(at_ms: i64) -> Value {
             "permits": { "live_bytes": 1_000_000u64, "history_bytes": 10_000_000u64 },
             "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
                            "verify_busy_share": 0.01 },
-            "dedupe": { "fallback": 0, "oldest_ms": 0 },
+            "dedupe": { "waiting": 0, "oldest_ms": 0 },
             "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64 },
             "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
             "derived": { "tables": [], "oldest_ms": 0 }

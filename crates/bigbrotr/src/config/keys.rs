@@ -476,20 +476,6 @@ pub(crate) const KEYS: &[Key] = &[
         write: |c| Some(string(c.census.asn_database.as_deref().unwrap_or(""))),
     },
     Key {
-        table: "census",
-        name: "geohash_precision",
-        release: "v0.5",
-        takes: "integer 0 to 9",
-        unit: Some("characters"),
-        readers: &[Census],
-        read: |file, item, config| {
-            if let Some(digits) = file.geohash_precision(item) {
-                config.census.geohash_precision = digits;
-            }
-        },
-        write: |c| Some(c.census.geohash_precision.to_string()),
-    },
-    Key {
         table: "census.publish",
         name: "enabled",
         release: "v0.5",

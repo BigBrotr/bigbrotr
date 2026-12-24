@@ -300,7 +300,7 @@ fn bodies(got: &mut mpsc::UnboundedReceiver<Got>) -> Vec<(Kind, String)> {
 }
 
 // alerts::notify_keeps_the_order. Property: the posts of one alert reach the webhook in the order of their changes, and
-// each body carries the time of its change (`at`). `RepeatedBodies` fires at t and ends at t+10 s; the webhook answers
+// each body carries the time of its change (`at`). `ClockOffset` fires at t and ends at t+10 s; the webhook answers
 // 503 to the first post and 200 after: the `resolved` post goes at t+10 s and the waiting retry of `firing` is dropped,
 // so no tick at 1, 5 or 15 min sends `firing` again and the receiver's last word is `resolved`; the answer of the old
 // post keeps its own time in the row, before the end, so a process that dies now posts the end after its start. With
@@ -309,25 +309,25 @@ fn bodies(got: &mut mpsc::UnboundedReceiver<Got>) -> Vec<(Kind, String)> {
 // retries after 1, 5 and 15 min), the bodies the receiver read.
 #[tokio::test]
 async fn notify_keeps_the_order() {
-    let with = |share: f64| Inputs {
-        repeated_bodies: Some(share),
+    let with = |offset: i64| Inputs {
+        clock_offset_s: Some(offset),
         ..calm()
     };
     let (url, mut got) = receiver(Answering::FailFirst(1)).await;
     let mut c = courier(Some(url), None);
-    let base = evaluate(&with(0.0), &Previous::default(), NOW - 10_000).next;
-    let fired = evaluate(&with(0.5), &base, NOW);
+    let base = evaluate(&with(0), &Previous::default(), NOW - 10_000).next;
+    let fired = evaluate(&with(120), &base, NOW);
     tick(&mut c, Some((&fired.changes, &fired.verdict)), NOW);
     let a = c.answer().await;
     assert_eq!(a.error.as_deref(), Some("HTTP 503"));
-    let ended = evaluate(&with(0.0), &fired.next, NOW + 10_000);
+    let ended = evaluate(&with(0), &fired.next, NOW + 10_000);
     assert_eq!(ended.changes.len(), 1);
     let mut prev = ended.next.clone();
-    prev.delivered("RepeatedBodies", NOW, a.at_ms, a.error.clone());
+    prev.delivered("ClockOffset", NOW, a.at_ms, a.error.clone());
     let row = |p: &Previous| {
         p.rows()
             .into_iter()
-            .find(|r| r.alert == "RepeatedBodies")
+            .find(|r| r.alert == "ClockOffset")
             .cloned()
             .unwrap()
     };
@@ -347,7 +347,7 @@ async fn notify_keeps_the_order() {
     tick(&mut c, Some((&ended.changes, &ended.verdict)), NOW + 10_000);
     let a = c.answer().await;
     assert_eq!(a.error, None);
-    prev.delivered("RepeatedBodies", NOW + 10_000, a.at_ms, None);
+    prev.delivered("ClockOffset", NOW + 10_000, a.at_ms, None);
     assert_eq!(
         row(&prev).notified_at,
         Some(crate::status::tests::at(NOW + 10_000))
@@ -404,7 +404,7 @@ async fn heartbeat_stops_when_unhealthy() {
     let mut c = courier(None, Some(url));
     let ok = calm();
     let mut warn = calm();
-    warn.repeated_bodies = Some(0.5);
+    warn.clock_offset_s = Some(120);
     let mut fail = calm();
     fail.roles = vec![crate::alerts::tests::role("collect", 31_000)];
     let mut paused = calm();

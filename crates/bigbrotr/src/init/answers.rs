@@ -14,7 +14,6 @@ use crate::config::kinds::{Left, SearchKinds, content_max, level_name};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Derived, GB, Since, duration, kind_left, size};
 use crate::date::Date;
-use crate::render::form::thousands;
 
 /// Question 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -333,42 +332,13 @@ impl Answers {
             let checked = config::check_text(self.keys(seeds, memory), today, seeds);
             match checked.valid {
                 Some((config, derived)) => Ok(Draft { config, derived }),
-                None => {
-                    let error = checked.errors.first();
-                    Err((
-                        error.is_some_and(|f| f.rule == "collect-share"),
-                        self.masked(error.map_or("", |f| f.message.as_str())),
-                    ))
-                }
+                None => Err(self.masked(checked.errors.first().map_or("", |f| f.message.as_str()))),
             }
         };
         // No answer but the memory depends on the memory, so any size that holds them all gives the need.
-        let whole = || read(1_000_000 * GB).map_err(|(_, why)| why);
-        let Some(memory) = self.memory else {
-            return read(whole()?.need()).map_err(|(_, why)| why);
-        };
-        match read(memory) {
-            Ok(draft) => Ok(draft),
-            // `config check` names the parts of the share; the answer to a question is a number.
-            Err((true, _)) => {
-                let whole = whole()?;
-                let need = whole.need();
-                let least = (memory.div_ceil(GB)..need.div_ceil(GB))
-                    .map(|gb| gb * GB)
-                    .find(|least| read(*least).is_ok());
-                let relays = whole.derived.load.relays;
-                Err(format!(
-                    "{} relay{} {}{}",
-                    thousands(relays),
-                    if relays == 1 { " needs" } else { "s need" },
-                    size::text(need),
-                    least.map_or(String::new(), |gb| format!(
-                        "; {} is the least",
-                        size::text(gb)
-                    ))
-                ))
-            }
-            Err((false, why)) => Err(why),
+        match self.memory {
+            Some(memory) => read(memory),
+            None => read(read(1_000_000 * GB)?.need()),
         }
     }
 

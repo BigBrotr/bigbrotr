@@ -163,12 +163,19 @@ async fn offset_from_dates() {
     let nine = measured(1).await;
     assert_eq!(nine["clock_offset_s"], Value::Null);
     ticks(&nine).await;
-    wait_until("the rules are evaluated", &maintain, || async {
-        ticks(&nine).await;
-        let sql = "SELECT count(*) FROM alert_state WHERE state = 'firing'";
-        let n: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
-        n > 0
-    })
+    let told = unix_ms();
+    wait_until(
+        "the rules read the row of the census",
+        &maintain,
+        || async {
+            ticks(&nine).await;
+            let sql =
+                "SELECT (fields->>'evaluated_ms')::bigint FROM role_status WHERE role = 'maintain'";
+            let row = db.postgres().query_opt(sql, &[]).await.unwrap();
+            row.and_then(|r| r.get::<_, Option<i64>>(0))
+                .is_some_and(|ms| ms > told)
+        },
+    )
     .await;
     assert!(alert(&db).await.is_none_or(|(state, _)| state != "firing"));
     let text = status(&env, &[]);

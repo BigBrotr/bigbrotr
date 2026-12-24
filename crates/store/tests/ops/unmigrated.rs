@@ -95,7 +95,7 @@ async fn state(db: &TempDb) -> (Vec<String>, u64, Vec<String>) {
         .await
         .unwrap();
     for sql in [
-        "SELECT relay || ' ' || stream || ' ' || coalesce(pos::text, '-') FROM cursor ORDER BY 1",
+        "SELECT relay || ' ' || coalesce(pos::text, '-') FROM cursor ORDER BY 1",
         "SELECT 'relay_id_seq ' || last_value || ' ' || is_called FROM relay_id_seq \
          UNION ALL SELECT 'host_id_seq ' || last_value || ' ' || is_called FROM host_id_seq \
          UNION ALL SELECT 'session_id ' || last_value || ' ' || is_called FROM session_id",

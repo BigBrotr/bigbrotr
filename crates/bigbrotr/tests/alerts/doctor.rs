@@ -410,7 +410,7 @@ async fn report_with_a_problem() {
     collect_ticks(&db).await;
     let url = canonical("wss://relay.example.org").unwrap();
     let id = db.store().relay_id(&url, "operator").await.unwrap().0;
-    let ahead = "INSERT INTO cursor (relay, stream, pos) VALUES ($1, 'live', $2)";
+    let ahead = "INSERT INTO cursor (relay, pos) VALUES ($1, $2)";
     let id = i32::try_from(id).unwrap();
     db.postgres().execute(ahead, &[&id, &1_i64]).await.unwrap();
 

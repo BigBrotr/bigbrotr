@@ -20,6 +20,6 @@ The record is whole: 16 checks passed.
               inserts refused at 31 GB
 ✓ host        disk 1,000 synced writes a second (200 needed)
               processor 53,250 signature checks a second (2,035 needed)
-              memory 64.0 GB (10.9 GB needed)
+              memory 64.0 GB (8.6 GB needed)
               not measured: the network: see bigbrotr status while collect runs
 ✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC

@@ -4,7 +4,7 @@ this machine   4 cores · 8.0 GB RAM, 6.9 GB available
 data folder    ./data on /dev/sda2 (ext4, SSD) · 466 GB free
 speed          disk 1,000 synced writes a second (200 needed)
                processor 14,200 signature checks a second for each core
-carries        the best 20 relays of the seed list, with 6GB of memory
+carries        the best 327 relays of the seed list, with 6GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
@@ -14,11 +14,11 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays · memory need 11GB
+  → 1,812 relays · memory need 9GB
     traffic: live about 2.2 TB a month
-  ! 11 GB of memory does not fit in 6.9 GB available. With less memory live
-    comes first: the relays beyond the live sockets get one revisit a day.
-    Narrower: seeds:20 needs 5.9 GB (6GB).
+  ! 9 GB of memory does not fit in 6.9 GB available. With less memory live comes
+    first: the relays beyond the live sockets get one revisit a day. Narrower:
+    seeds:327 needs 6.0 GB (6GB).
 
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
@@ -40,11 +40,11 @@ To try it small first, answer 2 with 20 relays, then 7d.
     history stops at 68 GB free. --content-max 16KiB leaves out about 63 GB of
     it, large contents that people do not read. Narrower: 180d (about 306 GB).
 
-? 4/4 Memory for the whole installation (need: 11GB)                 [11GB]
+? 4/4 Memory for the whole installation (need: 9GB)                   [9GB]
   → live first: 1,812 live sockets, then 400 for history
 
 these answers do not fit this machine
-  ! 11 GB of memory does not fit in 6.9 GB available
+  ! 9 GB of memory does not fit in 6.9 GB available
   ! about 793 GB of history with its text index does not fit: 466 GB free, and
     history stops at 68 GB free
 ? Change the answers? [Y/n]
@@ -86,7 +86,7 @@ summary
             a backup target needs about 181 GB, then about 25 GB a month
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 563f1b60
+✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash c0d4b3cd
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        7 engine passwords and the identity key, mode 0600

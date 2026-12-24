@@ -74,7 +74,6 @@ fn collect_plan(config: &Config, derived: &Derived) -> CollectPlan {
         history_floor: HISTORY_FLOOR,
         socket_bytes: SOCKET,
         message_pool_bytes: MESSAGE_POOL,
-        events_per_day: k.events_per_day,
         live_month_bytes: derived.load.live_month(),
         dedupe_map_bytes: k.map_bytes,
         working_memory_bytes: WORKING_MEMORY,
