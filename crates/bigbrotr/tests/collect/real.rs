@@ -69,9 +69,9 @@ async fn collected(db: &TempDb, c: &Collect, oldest: u64, newest: u64) {
     .await;
 }
 
-/// Two days of the month before this one: their first second, and its date. They are the same in each run of a month and
-/// lie in one month on every day, so history asks them in one session of the same requests: over a border of two months
-/// the second session starts at a later step of the plan, up to 30 s after the first ends.
+/// Two days of the month before this one: their first second, and its date. They lie in one month on every date, so
+/// history asks them in one session of the same requests: over a border of two months the second session starts at a
+/// later step of the plan, up to 30 s after the first ends.
 async fn days_of_last_month(db: &TempDb) -> (u64, String) {
     db.clickhouse()
         .query(
@@ -295,9 +295,10 @@ async fn strfry_replaced_versions() {
     let db = TempDb::new().await;
     canon_loader(&db).await;
     let (strfry, urls, relays) = by_both_methods(&db, &[]).await;
-    let (oldest, since) = days_of_last_month(&db).await;
-    let at = oldest + 24 * HOUR;
-    read_down_to(&db, &relays, oldest + 48 * HOUR).await;
+    // Just above the hour below which no id is asked. The paged relay is asked the seconds before the second start of
+    // collect first, so the events lie in the same session as these. In the first 62 minutes of a month (UTC) they do
+    // not, and the test takes up to two steps of the plan more, 30 s each.
+    let at = now_s() - HOUR - 100;
     let deleted = event(1, at, &[], "deleted by its author");
     let old = [
         event(10_002, at, &[["r", "wss://a.example"]], ""),
@@ -321,8 +322,7 @@ async fn strfry_replaced_versions() {
     strfry.publish(&new);
     assert_eq!(strfry.keeps("{}"), ids(&new));
 
-    let since = format!("since = \"{since}\"\n");
-    let c = with_kinds(env(&db, &urls), "days", &since, "");
+    let c = Collect::spawn(&history_env(&db, &urls), &[], Stdio::null());
     collected(&db, &c, at, at + 60).await;
     stopped(&db, c).await;
     let ended = [
