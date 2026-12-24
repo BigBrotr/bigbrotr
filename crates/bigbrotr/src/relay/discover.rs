@@ -151,7 +151,7 @@ async fn run(
         return Err(Failure::unavailable(
             ProblemType::Busy,
             "another discovery pass runs now".into(),
-            "the census makes one every 10 minutes, and only one pass writes at a time".into(),
+            "the census makes one an hour, and only one pass writes at a time".into(),
             vec!["bigbrotr relay discover --dry-run".into()],
         ));
     };

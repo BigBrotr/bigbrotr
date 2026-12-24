@@ -1,4 +1,4 @@
-//! The doors of discovery (docs/spec/census.md#sources): the URLs that the stored events of an insert day name, the
+//! The doors of discovery (docs/spec/census.md#sources): the URLs that the events name which arrived since a pass, the
 //! rows of a URL in the registry and the queue of candidates, the positions of a pass in `job`, and the relays that
 //! the census listens to when no event with URLs is stored. `census::discover` decides what becomes a candidate.
 //!
@@ -7,18 +7,20 @@
 //! beside each other would each count the cap of a host for themselves.
 
 use std::collections::HashSet;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, RelayId};
 use clickhouse::query::{Query, RowCursor};
 use serde::{Deserialize, Serialize};
 
+use crate::locator::Look;
 use crate::ops::doctor::Day;
 use crate::pg::Again;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::candidate::Candidate;
-use crate::pg::rows::{get, job, registry as rows};
+use crate::pg::rows::marked_day::Locator;
+use crate::pg::rows::{batch, get, job, open_epoch, registry as rows};
 use crate::writer::COLLECT_METHOD;
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -32,6 +34,7 @@ pub const READ_URLS: usize = 50_000;
 const TEXT_CHARS: usize = 2 * bigbrotr_core::url::MAX_CHARS;
 /// The events over `EVENT_URLS` of one read are named up to this many.
 const CAPPED: usize = 10_000;
+const DAY_MS: i64 = 86_400_000;
 
 /// The URLs that a source of stored events holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,14 +50,22 @@ pub enum Events {
 }
 
 impl Events {
-    /// The rows of the source. A `meta` row has no tag with a URL, and only a `full` one has content.
-    fn rows(self) -> &'static str {
+    fn kinds(self) -> &'static str {
         match self {
-            Events::RelayLists => "kind = 10002 AND level != 'meta'",
-            Events::Contacts => "kind = 3 AND level = 'full'",
-            Events::Monitors => "kind = 30166 AND level != 'meta'",
-            Events::Links => "kind NOT IN (10002, 30166) AND level != 'meta'",
+            Events::RelayLists => "kind = 10002",
+            Events::Contacts => "kind = 3",
+            Events::Monitors => "kind = 30166",
+            Events::Links => "kind NOT IN (10002, 30166)",
         }
+    }
+
+    /// The rows of the source. A `meta` row has no tag with a URL, and only a `full` one has content.
+    fn rows(self) -> String {
+        let level = match self {
+            Events::RelayLists | Events::Monitors | Events::Links => "level != 'meta'",
+            Events::Contacts => "level = 'full'",
+        };
+        format!("{} AND {level}", self.kinds())
     }
 
     /// The URL texts of one row, in their order in the event.
@@ -127,10 +138,89 @@ const MENTIONS: &str = "read the URLs of the stored events";
 /// `discover:directory:<name>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
-    /// The last insert day read after it closed; for a directory the day of the last `GET`.
-    pub ins: Day,
-    /// The time of the last pass.
+    #[serde(flatten)]
+    pub read: UpTo,
+    /// The time of the pass that wrote it.
     pub at_ms: i64,
+}
+
+/// What the passes of a source have read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpTo {
+    /// Every event that arrived with an epoch number up to this one.
+    Epoch(u64),
+    /// Every insert day up to this one, read after it closed; for a directory the day of the last `GET`.
+    Ins(Day),
+}
+
+/// The events that one read of `Store::mentions` takes. `days`: their insert days, the first and the last one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrived {
+    pub days: (Day, Day),
+    /// Only those that `by_arrival` has with a number over the first one, up to the second one; `None`: the whole days.
+    pub epochs: Option<(u64, u64)>,
+}
+
+/// A read of what arrived after a position, with the position after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub arrived: Arrived,
+    pub epoch: u64,
+}
+
+/// The steps from the epoch `read` to `end`, an insert day each, so that a pass that stops goes on after the last one.
+/// `days`: the insert days of the epochs from the one to the other, in order, each with its lowest number: that of `read`
+/// too, since an epoch that a stop cut after it has rows of that day and no number here. An import can write a day
+/// beside a later one, so the rows of a day are those of its step and of the later ones: each step takes the days up to
+/// the last one. Without `is_known`, `by_arrival` cannot tell what arrived after `read`: each step is a whole day, from
+/// `first` when no pass has read before.
+fn steps(
+    read: Option<u64>,
+    end: u64,
+    days: &[(Day, u64)],
+    first: Option<Day>,
+    is_known: bool,
+) -> Vec<Step> {
+    let (Some(&(from, _)), Some(&(last, _))) = (days.first(), days.last()) else {
+        return Vec::new();
+    };
+    // Every number below that of a later day is read with this one.
+    let up_to = |day: Day| {
+        let later = days
+            .iter()
+            .filter(|(d, _)| *d > day)
+            .map(|(_, low)| low.saturating_sub(1));
+        later.min().unwrap_or(end)
+    };
+    if !is_known {
+        let days = first.unwrap_or(from).min(from)..=last;
+        return days
+            .map(|day| Step {
+                arrived: Arrived {
+                    days: (day, day),
+                    epochs: None,
+                },
+                epoch: up_to(day).max(read.unwrap_or(0)),
+            })
+            .collect();
+    }
+    let mut after = read.unwrap_or(0);
+    let mut steps = Vec::new();
+    for (day, _) in days {
+        let epoch = up_to(*day);
+        if epoch > after {
+            steps.push(Step {
+                arrived: Arrived {
+                    days: (from, last),
+                    epochs: Some((after, epoch)),
+                },
+                epoch,
+            });
+            after = epoch;
+        }
+    }
+    steps
 }
 
 /// What `Queue::enter` wrote.
@@ -159,11 +249,58 @@ impl Store {
         Ok(first.map(Day::from))
     }
 
-    /// The URLs that the events of `source` with an insert day from `from` to `to` name, by insert day and never by
-    /// `created_at`, so an old event that arrived today is read today. Each text comes once, the ones that the most
-    /// events name first.
-    pub async fn mentions(&self, source: Events, from: Day, to: Day) -> Result<Mentions, Error> {
+    /// What arrived for `sources` after the epoch `read` and is acknowledged, in the reads that take it, in order; none
+    /// when nothing did. With no `read` it is every stored event of them. It reads `by_arrival` for it, and whole insert
+    /// days where that table does not go back so far, or lacks rows as its rebuild runs (docs/spec/data.md#locators).
+    pub async fn arrived_after(
+        &self,
+        queue: Option<&Queue>,
+        sources: &[Events],
+        read: Option<u64>,
+    ) -> Result<Vec<Step>, Error> {
+        let after = read.unwrap_or(0);
+        let (end, days, look) = self
+            .discovery_read(queue, |pg| async move {
+                let Some(end) = open_epoch::end_of_walk(pg)
+                    .await?
+                    .filter(|end| *end > after)
+                else {
+                    return Ok((0, Vec::new(), None));
+                };
+                let days = batch::days_between(pg, after, end).await?;
+                Ok((end, days, Some(Look::take(pg, Locator::ByArrival).await?)))
+            })
+            .await?;
+        let Some(look) = look else {
+            return Ok(Vec::new());
+        };
+        let is_known = read.is_some()
+            && look.complete().is_ok()
+            && look.first_kept().is_none_or(|first| after + 1 >= first);
+        let first = match read {
+            Some(_) => None,
+            None => match self.first_day(sources).await? {
+                Some(first) => Some(first),
+                None => return Ok(Vec::new()),
+            },
+        };
+        Ok(steps(read, end, &days, first, is_known))
+    }
+
+    /// The URLs that the events of `source` in `arrived` name, by arrival and never by `created_at`, so an old event that
+    /// arrived today is read today. Each text comes once, the ones that the most events name first.
+    pub async fn mentions(&self, source: Events, arrived: Arrived) -> Result<Mentions, Error> {
         let (rows, urls) = (source.rows(), source.urls());
+        let (from, to) = arrived.days;
+        // `created_at` and the start of the id come before the tags and the content, which only the rows that arrived
+        // give. With none, the engine reads no row of `events`: `created_at` is in its key.
+        let new = arrived.epochs.map_or(String::new(), |(after, to)| {
+            format!(
+                " AND (created_at, substring(id, 1, 8)) IN (SELECT created_at, id8 FROM by_arrival \
+                 WHERE epoch > {after} AND epoch <= {to} AND {})",
+                source.kinds()
+            )
+        });
         // The copies of an event that are not merged yet hold the same tags: one of them counts. Each event has one item
         // beside its URLs, so the group of that item, the first row, counts the events, those with no URL too.
         let most = READ_URLS + 1;
@@ -178,7 +315,7 @@ impl Store {
                                arrayMap(v -> (false, substringUTF8(v, 1, {TEXT_CHARS})), arraySlice(named, 1, {EVENT_URLS})) \
                              )) AS item \
                            FROM (SELECT id, created_at, {urls} AS named FROM events \
-                                 WHERE ins BETWEEN {from} AND {to} AND {rows} LIMIT 1 BY id)) \
+                                 WHERE ins BETWEEN {from} AND {to} AND {rows}{new} LIMIT 1 BY id)) \
                      GROUP BY item ORDER BY item.1 DESC, events DESC, item.2 LIMIT {most}"
                 ),
             )
@@ -322,8 +459,8 @@ pub struct Queue {
 impl Queue {
     /// Writes one part of a pass at `at`, in one transaction: the mention of each URL of `known`, then the candidates
     /// `new`, but those that another writer entered meanwhile (`relay add`, `relay block`, the seed list). A mention
-    /// moves `last_mentioned_at` and nothing else, but for an `expired` candidate past the time that its last attempt
-    /// set: it is `waiting` again, due at once (docs/spec/census.md#validation).
+    /// moves `last_mentioned_at` once a UTC day and nothing else, but for an `expired` candidate past the time that its
+    /// last attempt set: it is `waiting` again, due at once (docs/spec/census.md#validation).
     pub async fn enter(
         &mut self,
         known: &[&str],
@@ -331,25 +468,29 @@ impl Queue {
         at: SystemTime,
     ) -> Result<Entered, Error> {
         let step = "write the discovered URLs";
+        let day_ms = bigbrotr_core::unix_ms(at).div_euclid(DAY_MS) * DAY_MS;
+        let day = UNIX_EPOCH + Duration::from_millis(u64::try_from(day_ms).unwrap_or(0));
         let tx = self.lock.pg.transaction().await.map_err(pg_error(step))?;
         // The judgements of a round write the relay rows in id order: this one takes them in the same order.
         tx.execute(
-            "UPDATE relay SET last_mentioned_at = greatest(last_mentioned_at, $2) \
-             WHERE id IN (SELECT id FROM relay WHERE url = ANY($1) ORDER BY id FOR UPDATE)",
-            &[&known, &at],
+            "UPDATE relay SET last_mentioned_at = $2 WHERE id IN \
+               (SELECT id FROM relay WHERE url = ANY($1) AND coalesce(last_mentioned_at < $3, true) ORDER BY id FOR UPDATE)",
+            &[&known, &at, &day],
         )
         .await
         .map_err(pg_error(step))?;
         let again = tx
             .query_one(
                 "WITH hit AS (SELECT url, status = 'expired' AND coalesce(next_attempt_at <= $2, true) AS again \
-                   FROM candidate WHERE url = ANY($1) ORDER BY url FOR UPDATE), \
+                   FROM candidate WHERE url = ANY($1) \
+                     AND (last_mentioned_at < $3 OR status = 'expired' AND coalesce(next_attempt_at <= $2, true)) \
+                   ORDER BY url FOR UPDATE), \
                  up AS (UPDATE candidate AS c SET last_mentioned_at = greatest(c.last_mentioned_at, $2), \
                    status = CASE WHEN hit.again THEN 'waiting' ELSE c.status END, \
                    next_attempt_at = CASE WHEN hit.again THEN $2 ELSE c.next_attempt_at END \
                    FROM hit WHERE c.url = hit.url RETURNING hit.again) \
                  SELECT count(*) FILTER (WHERE again) FROM up",
-                &[&known, &at],
+                &[&known, &at, &day],
             )
             .await
             .map_err(pg_error(step))?;
@@ -371,7 +512,7 @@ impl Queue {
         position: Position,
         at: SystemTime,
     ) -> Result<(), Error> {
-        let checkpoint = serde_json::json!({ "ins": position.ins, "at_ms": position.at_ms });
+        let checkpoint = serde_json::to_value(position).unwrap_or_default();
         job::set_position(&self.lock.pg, name, &checkpoint, at).await
     }
 

@@ -154,19 +154,56 @@ fn at(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
 }
 
-/// A stored event with the id 32 × `byte`, of 2020, that arrived in the insert day `ins`; `tags` is a SQL expression.
-async fn event(db: &TempDb, byte: u8, kind: u16, ins: i64, tags: &str, content: &str) {
-    db.clickhouse()
-        .query(&format!(
+/// A stored event with the id 32 × `byte`, of 2020, that arrived in the insert day `ins`, with an epoch of its own, which
+/// it returns; `tags` is a SQL expression.
+async fn event(db: &TempDb, byte: u8, kind: u16, ins: i64, tags: &str, content: &str) -> i64 {
+    let number = db
+        .postgres()
+        .query_one(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+             SELECT greatest($1, 1 + max(epoch), 1 + (SELECT max(epoch) FROM open_epoch)), 'import:9', now(), \
+               $2::bigint::integer, 1, 0 FROM batch RETURNING epoch",
+            &[&(ins * DAY), &ins],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    body(db, byte, kind, (ins, number), tags, content).await;
+    number
+}
+
+/// The rows of `event` in the record, under the number `epoch`, which may still be open.
+async fn body(
+    db: &TempDb,
+    byte: u8,
+    kind: u16,
+    (ins, epoch): (i64, i64),
+    tags: &str,
+    content: &str,
+) {
+    let run = async |sql: String, values: &[&str]| {
+        let query = values
+            .iter()
+            .fold(db.clickhouse().query(&sql), |q, v| q.bind(*v));
+        query.execute().await.unwrap();
+    };
+    run(
+        format!(
+            "INSERT INTO by_arrival SELECT {epoch}, unhex(repeat('{byte:02x}', 8)), {kind}, 1600000000, \
+             unhex(repeat('ee', 4))"
+        ),
+        &[],
+    )
+    .await;
+    run(
+        format!(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              SELECT {kind}, unhex(repeat('ee', 32)), 1600000000, unhex(repeat('{byte:02x}', 32)), \
                unhex(repeat('00', 64)), {tags}, ?, length(?), 'full', {ins}"
-        ))
-        .bind(content)
-        .bind(content)
-        .execute()
-        .await
-        .unwrap();
+        ),
+        &[content, content],
+    )
+    .await;
 }
 
 /// Collect has acknowledged an epoch of the insert day `ins`: the days before it are closed.
@@ -179,16 +216,35 @@ async fn collected(db: &TempDb, ins: i64) {
         .unwrap();
 }
 
-/// The checkpoint of the job `name`: its insert day and its time.
-async fn position(db: &TempDb, name: &str) -> Option<(i64, i64)> {
+/// The checkpoint of the job `name`: what is read, as JSON, and its time.
+async fn position(db: &TempDb, name: &str) -> Option<(String, i64)> {
     db.postgres()
         .query_opt(
-            "SELECT (checkpoint->>'ins')::bigint, (checkpoint->>'at_ms')::bigint FROM job WHERE name = $1",
+            "SELECT (checkpoint - 'at_ms')::text, (checkpoint->>'at_ms')::bigint FROM job WHERE name = $1",
             &[&name],
         )
         .await
         .unwrap()
         .map(|r| (r.get(0), r.get(1)))
+}
+
+/// Every row that a pass can write, each with the transaction that wrote it.
+async fn written_rows(db: &TempDb) -> String {
+    db.postgres()
+        .query_one(
+            "SELECT concat((SELECT string_agg(concat(c.xmin, c::text), ';' ORDER BY url) FROM candidate AS c), '|', \
+               (SELECT string_agg(concat(r.xmin, r::text), ';' ORDER BY id) FROM relay AS r), '|', \
+               (SELECT string_agg(concat(j.xmin, j::text), ';' ORDER BY id) FROM job AS j))",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The events that a pass read in the sources of the relay lists, the contacts and the monitors.
+fn read(report: &Report) -> [u64; 3] {
+    [0, 1, 2].map(|i| report.read[i].events)
 }
 
 /// The candidates whose URL is LIKE `like`.
@@ -227,21 +283,25 @@ async fn written(store: &Store, ms: i64) -> Report {
     report
 }
 
-// Property: of an event with 10,000 `r` tags the first 100 URLs become candidates, and `discover_capped` is 1, also
-// after a second pass over the same open day; 1,140 random paths of one host give 50 candidates in a UTC day and 1,090
-// in `discover_host_capped`; the next UTC day takes 50 more and counts the 1,040 that are left. Source of truth: the two
-// caps of docs/spec/census.md#sources and the arithmetic of this comment.
+// Property: of an event with 10,000 `r` tags the first 100 URLs become candidates, and `discover_capped` is 1; 1,140
+// random paths of one host give 50 candidates in a UTC day and 1,090 in `discover_host_capped`, also after a pass that
+// reads the same paths in other events of that day; the next UTC day takes 50 of them more, when events name them
+// again, and counts the 1,040 that are left. Source of truth: the two caps of docs/spec/census.md#sources and the
+// arithmetic of this comment.
 #[tokio::test]
 async fn caps() {
     let db = TempDb::new().await;
     let many = "arrayMap(i -> ['r', concat('wss://h', toString(i), '.example.com')], range(10000))";
     event(&db, 0xa1, 10_002, TODAY, many, "").await;
-    for k in 1..=12 {
-        let paths = format!(
-            "arrayMap(i -> ['r', concat('wss://one.example.net/', lower(hex(sipHash64({k}, i))))], range(95))"
-        );
-        event(&db, k, 10_002, TODAY, &paths, "").await;
-    }
+    let lists = async |first_id: u8, ins: i64| {
+        for k in 0..12 {
+            let paths = format!(
+                "arrayMap(i -> ['r', concat('wss://one.example.net/', lower(hex(sipHash64({k}, i))))], range(95))"
+            );
+            event(&db, first_id + k, 10_002, ins, &paths, "").await;
+        }
+    };
+    lists(0x10, TODAY).await;
     let run = Run::start(&db, Fixed::default(), Options::default(), Vec::new()).await;
     run.passed(&db, "discover:event", T0).await;
     let first = urls((0..100).map(|i| format!("wss://h{i}.example.com")));
@@ -250,15 +310,17 @@ async fn caps() {
     let kept = candidates(&db, paths).await;
     assert_eq!((kept.len(), run.capped()), (50, (1, 1_090)));
 
+    lists(0x20, TODAY).await;
     run.tick_at(T0 + 10 * MIN).await;
     run.passed(&db, "discover:event", T0 + 10 * MIN).await;
     assert_eq!(candidates(&db, paths).await, kept);
     assert_eq!(run.capped(), (1, 1_090));
 
+    lists(0x30, TODAY + 1).await;
     run.tick_at(T0 + 120 * MIN).await;
     run.passed(&db, "discover:event", T0 + 120 * MIN).await;
     assert_eq!(candidates(&db, paths).await.len(), 100);
-    assert_eq!(run.capped(), (2, 2_130));
+    assert_eq!(run.capped(), (1, 2_130));
     assert_eq!(candidates(&db, "%.example.com").await, first);
     run.stop().await;
 }
@@ -306,10 +368,11 @@ async fn cut_import_stops_no_pass() {
 }
 
 // Property: an event of 2020 that arrived today is read today, and its URL is a candidate with the source `event` and
-// the id of the event; a second pass over the same day enters nothing and moves `last_mentioned_at` alone; a link in a
-// tag of another kind is read once its insert day has closed; the position of a source is the last closed day. An
-// expired candidate mentioned before the time that its last attempt set stays `expired`, and at that time, 30 days after
-// it expired, it is `waiting` and due, its attempts kept. The URL of an import placeholder is refused, and its relay row
+// the id of the event; another event of that day that names it changes no row, and one of another day moves
+// `last_mentioned_at` alone; a link in a tag of another kind is read once its insert day has closed; the position of the
+// lists is the last epoch, that of the links the last closed day. An expired candidate mentioned before the time that
+// its last attempt set stays `expired`, and one mentioned at that time, 30 days after it expired, is `waiting` and due,
+// its attempts kept. The URL of an import placeholder is refused, and its relay row
 // stays as it was. Source of truth: docs/spec/census.md#sources and #validation; the rows read here with SQL.
 #[tokio::test]
 async fn insert_day_position() {
@@ -334,7 +397,7 @@ async fn insert_day_position() {
     for _ in 0..2 {
         event(&db, 0xa1, 10_002, TODAY, &tags, "").await;
     }
-    event(&db, 0xa2, 1, TODAY, &format!("[['r', '{link}']]"), "").await;
+    let last = event(&db, 0xa2, 1, TODAY, &format!("[['r', '{link}']]"), "").await;
 
     let report = written(&store, T0).await;
     assert_eq!(report.new, BTreeMap::from([(Network::Clearnet, 1)]));
@@ -349,21 +412,29 @@ async fn insert_day_position() {
         (&"event".into(), &format!("\\x{}", "a1".repeat(32)).into())
     );
     assert_eq!((mentioned, row(&db, link).await), (T0, None));
-    assert_eq!(position(&db, "discover:event").await, Some((TODAY - 1, T0)));
+    let epoch = |number: i64| format!("{{\"epoch\": {number}}}");
+    let read_to = Some((epoch(last), T0));
+    assert_eq!(position(&db, "discover:event").await, read_to);
+    assert_eq!(position(&db, "discover:links").await, None);
 
-    let again = T0 + 10 * MIN;
-    let report = written(&store, again).await;
+    event(&db, 0xa4, 10_002, TODAY, &tags, "").await;
+    let report = written(&store, T0 + 10 * MIN).await;
     assert_eq!((report.known, report.new), (1, BTreeMap::new()));
-    assert_eq!(row(&db, old).await, Some((first, again)));
+    assert_eq!(row(&db, old).await, Some((first.clone(), T0)));
     assert_eq!(candidates(&db, "%").await, urls([old]));
 
     // The day closes.
     collected(&db, TODAY + 1).await;
+    let last = event(&db, 0xa5, 10_002, TODAY + 1, &tags, "").await;
     let next = T0 + DAY;
     written(&store, next).await;
     assert_eq!(candidates(&db, "%").await, urls([old, link]));
-    for job in ["discover:event", "discover:links"] {
-        assert_eq!(position(&db, job).await, Some((TODAY, next)), "{job}");
+    assert_eq!(row(&db, old).await, Some((first, next)));
+    for (job, read) in [
+        ("discover:event", epoch(last)),
+        ("discover:links", format!("{{\"ins\": {TODAY}}}")),
+    ] {
+        assert_eq!(position(&db, job).await, Some((read, next)), "{job}");
     }
 
     // As the last attempt of the ladder leaves it (`attempt_ladder` of validate.rs).
@@ -390,6 +461,7 @@ async fn insert_day_position() {
     event(&db, 0xa3, 10_002, TODAY + 31, &tags, "").await;
     written(&store, due - 1).await;
     assert_eq!(status().await, ("expired".into(), 5, due, due - 1));
+    event(&db, 0xa6, 10_002, TODAY + 31, &tags, "").await;
     written(&store, due).await;
     assert_eq!(status().await, ("waiting".into(), 5, due, due));
 
@@ -401,6 +473,150 @@ async fn insert_day_position() {
         .await
         .unwrap();
     assert_eq!((placeholder.get(0), placeholder.get(1)), ("dormant", true));
+}
+
+// Property: a pass reads each event that arrived once. The next pass, with nothing new, reads no source and writes no
+// row. A pass takes no event of an epoch that is not acknowledged, nor of one after it, and the next pass after the
+// acknowledgement takes both: an import holds a lower number than an epoch of collect that ended before it. A relay that
+// is mentioned twice in a day is written once. Source of truth: docs/spec/census.md#sources, docs/spec/flow.md#epoch-number
+// and the events counted here.
+#[tokio::test]
+async fn each_arrival_is_read_once() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let pg = db.postgres();
+    let known = "wss://known.example.com";
+    pg.batch_execute(&format!(
+        "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+         VALUES ('{known}', 1, 'clearnet', 'active', now(), now(), 'operator')"
+    ))
+    .await
+    .unwrap();
+    let list = |name: &str| format!("[['r', 'wss://{name}.example.com'], ['r', '{known}']]");
+    event(&db, 1, 10_002, TODAY - 1, &list("a"), "").await;
+    event(&db, 2, 3, TODAY, "[]", r#"{"wss://b.example.com": {}}"#).await;
+    let seen = "[['d', 'wss://c.example.com']]";
+    let third = event(&db, 3, 30_166, TODAY, seen, "").await;
+    let report = written(&store, T0).await;
+    assert_eq!((read(&report), report.known), ([1, 1, 1], 1));
+    let of = |names: &str| urls(names.chars().map(|c| format!("wss://{c}.example.com")));
+    assert_eq!(candidates(&db, "%").await, of("abc"));
+
+    let rows = written_rows(&db).await;
+    let report = written(&store, T0 + 10 * MIN).await;
+    assert_eq!((report.days, read(&report)), (None, [0; 3]));
+    assert_eq!(written_rows(&db).await, rows);
+
+    let open = third + 1;
+    pg.execute(
+        "INSERT INTO open_epoch (epoch, writer) VALUES ($1, 'import:8')",
+        &[&open],
+    )
+    .await
+    .unwrap();
+    body(&db, 4, 10_002, (TODAY, open), &list("d"), "").await;
+    let after = event(&db, 5, 10_002, TODAY, &list("e"), "").await;
+    assert_eq!(after, open + 1);
+    let report = written(&store, T0 + 20 * MIN).await;
+    assert_eq!((report.days, read(&report)), (None, [0; 3]));
+    assert_eq!(written_rows(&db).await, rows);
+
+    pg.batch_execute(&format!(
+        "DELETE FROM open_epoch; \
+         INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({open}, 'import:8', now(), {TODAY}, 1, 0)"
+    ))
+    .await
+    .unwrap();
+    let mentioned = async || -> String {
+        let sql = "SELECT concat(xmin, relay::text) FROM relay";
+        pg.query_one(sql, &[]).await.unwrap().get(0)
+    };
+    let relay = mentioned().await;
+    let report = written(&store, T0 + 30 * MIN).await;
+    assert_eq!((read(&report), report.known), ([2, 0, 0], 1));
+    assert_eq!(candidates(&db, "%").await, of("abcde"));
+    assert_eq!(mentioned().await, relay);
+
+    event(&db, 6, 10_002, TODAY + 1, &list("f"), "").await;
+    let report = written(&store, T0 + 150 * MIN).await;
+    assert_eq!((read(&report), report.known), ([1, 0, 0], 1));
+    assert_ne!(mentioned().await, relay);
+}
+
+// Property: a pass that stops in the second of two insert days goes on after the first one, and enters what the cut read
+// did not. Where `by_arrival` cannot tell what is new, a pass reads the whole insert days from that of its position on, and
+// lacks no event: while a rebuild has emptied the table, and with a position before the days that it holds. After that
+// it reads by arrival again. Source of truth: docs/spec/census.md#sources, docs/spec/data.md#arrival-window, and the
+// events written here.
+#[tokio::test]
+async fn a_pass_goes_on_from_its_position() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let pg = db.postgres();
+    let list = |name: &str| format!("[['r', 'wss://{name}.example.com']]");
+    let of = |names: &str| urls(names.chars().map(|c| format!("wss://{c}.example.com")));
+    event(&db, 1, 10_002, TODAY - 3, &list("a"), "").await;
+    written(&store, T0 - 3 * DAY).await;
+
+    let second = event(&db, 2, 10_002, TODAY - 2, &list("b"), "").await;
+    event(&db, 3, 10_002, TODAY - 1, &list("c"), "").await;
+    pg.batch_execute(
+        "CREATE FUNCTION cut() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''cut''; END'; \
+         CREATE TRIGGER cut BEFORE INSERT ON candidate FOR EACH ROW WHEN (NEW.url LIKE '%//c.%') EXECUTE FUNCTION cut()",
+    )
+    .await
+    .unwrap();
+    let mut queue = store.discovery().await.unwrap().unwrap();
+    let cut = pass(&store, Some(&mut queue), None, None, T0 - DAY).await;
+    assert!(cut.is_err());
+    queue.close().await.unwrap();
+    assert_eq!(candidates(&db, "%").await, of("ab"));
+    let (read_to, _) = position(&db, "discover:event").await.unwrap();
+    let epoch: serde_json::Value = serde_json::from_str(&read_to).unwrap();
+    assert!((second..(TODAY - 1) * DAY).contains(&epoch["epoch"].as_i64().unwrap()));
+    pg.batch_execute("DROP TRIGGER cut ON candidate")
+        .await
+        .unwrap();
+    let report = written(&store, T0 - DAY).await;
+    assert_eq!((report.known, read(&report)), (0, [1, 0, 0]));
+    assert_eq!(candidates(&db, "%").await, of("abc"));
+
+    event(&db, 4, 10_002, TODAY - 1, &list("d"), "").await;
+    event(&db, 5, 10_002, TODAY, &list("e"), "").await;
+    let empty = async |sql: &str| {
+        let ch = db.clickhouse();
+        ch.query("TRUNCATE TABLE by_arrival")
+            .execute()
+            .await
+            .unwrap();
+        pg.batch_execute(sql).await.unwrap();
+    };
+    empty(
+        "INSERT INTO derived (tbl, done_ins, state, updated) VALUES ('by_arrival', 0, 'rebuilding', now())",
+    )
+    .await;
+    let report = written(&store, T0).await;
+    assert_eq!((report.known, read(&report)), (1, [3, 0, 0]));
+    assert_eq!(candidates(&db, "%").await, of("abcde"));
+
+    // The weeks up to tomorrow are gone.
+    event(&db, 6, 10_002, TODAY + 1, &list("f"), "").await;
+    empty(&format!(
+        "UPDATE derived SET state = 'ok', rolled = {}",
+        TODAY + 1
+    ))
+    .await;
+    let report = written(&store, T0 + DAY).await;
+    assert_eq!(read(&report), [2, 0, 0]);
+    assert_eq!(candidates(&db, "%").await, of("abcdef"));
+
+    event(&db, 7, 10_002, TODAY + 3, &list("g"), "").await;
+    let report = written(&store, T0 + 3 * DAY).await;
+    assert_eq!(read(&report), [2, 0, 0]);
+    event(&db, 8, 10_002, TODAY + 3, &list("h"), "").await;
+    let report = written(&store, T0 + 3 * DAY).await;
+    assert_eq!(read(&report), [1, 0, 0]);
+    assert_eq!(candidates(&db, "%").await, of("abcdefgh"));
 }
 
 // Property: each source is read from its own place in an event: the `r` tags of kind 10002, the keys of the relay map of
