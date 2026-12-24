@@ -973,6 +973,7 @@ impl Staging {
         ];
         let mut want = services.map(|s| format!("{s} healthy")).to_vec();
         want.push("reader ".to_owned()); // it runs, with no check of its own
+        want.sort_unstable();
         assert_eq!(ps, want);
     }
 

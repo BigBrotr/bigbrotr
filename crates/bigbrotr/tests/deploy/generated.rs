@@ -245,15 +245,16 @@ fn the_users_are_the_generated_ones(stack: &Stack) {
     refused(read("other"), "ACCESS_DENIED");
 }
 
-// Property: a new password of `admin` holds after config env alone, with no restart. Source of truth:
+// Property: a new password of `admin` holds after config env alone, with no restart; the files written again are the one
+// with its hash, the sums and `.env`, and not the wrapper, whose commands are the same. Source of truth:
 // docs/spec/deploy.md#secrets, and the login.
 fn a_new_password_needs_no_restart(stack: &Stack) {
     let started = || stack.compose(&["ps", "-q", "clickhouse"]).stdout;
     let container = started();
     stack.install.secret("ch_admin", "the second password");
     let doc = stack.install.config_env();
-    let files = doc["files"].to_string();
-    assert_eq!(files, "[\"deploy/clickhouse/users.d/users.xml\",\".env\"]");
+    let written = ["deploy/clickhouse/users.d/users.xml", "deploy/made", ".env"];
+    assert_eq!(doc["files"], serde_json::json!(written));
     until("the new password holds", || {
         stack
             .ask(From::Another, "admin", "the second password", "SELECT 1")

@@ -57,7 +57,9 @@ for word; do
 done
 case $words in ''|@reads@) reads=${reads:-yes} ;; esac
 
-if [ "$reads" = yes ] && [ "${state%%|*}" = 'running @made@' ] && @there@ &&
+# The last config env, by its line in .env, whose lines can end with a carriage return.
+[ "$reads" = yes ] && last=$(sed -n 's/^@generated@=\([[:graph:] ]*\).*/\1/p' .env 2>/dev/null)
+if [ "$reads" = yes ] && [ "${state%%|*}" = "running $last" ] && @there@ &&
   sha256sum -c deploy/made >/dev/null 2>&1 &&
   way=$(mktemp -d) && mkfifo "$way/in"; then
   # The program ends when its stdin does, and that is open as long as this shell is there: also a kill -9 ends both.

@@ -934,7 +934,7 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     files.push(private(SUMS.into(), made.concat()));
     files.push(Planned {
         path: WRAPPER.into(),
-        text: wrapper(&input, &machine.project, &block),
+        text: wrapper(&input, &machine.project),
         mode: PROGRAM,
     });
     // Not in `SUMS`: only the run that makes a missing secret has it, and no later one plans it.
@@ -1009,9 +1009,8 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
     lines
 }
 
-/// The text of `WRAPPER` for the Compose project `project` and the lines `block` of `.env`.
-fn wrapper(input: &Input, project: &str, block: &[String]) -> String {
-    let key = |line: &String| Some(line.strip_prefix(GENERATED)?.strip_prefix('=')?.to_owned());
+/// The text of `WRAPPER` for the Compose project `project`.
+fn wrapper(input: &Input, project: &str) -> String {
     let not_with = NOT_WITH.map(|option| match option.strip_prefix("--") {
         Some(_) => format!("{option}|{option}=*"),
         None => format!("{option}*"),
@@ -1026,7 +1025,7 @@ fn wrapper(input: &Input, project: &str, block: &[String]) -> String {
     include_str!("bigbrotr.sh")
         .replace("@version@", env!("CARGO_PKG_VERSION"))
         .replace("@project@", project)
-        .replace("@made@", &block.iter().find_map(key).unwrap_or_default())
+        .replace("@generated@", GENERATED)
         .replace("@not_with@", &not_with.join("|"))
         .replace(
             "@reads@",
