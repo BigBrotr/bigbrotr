@@ -220,17 +220,17 @@ configs:
     content: |
       <clickhouse><users><bigbrotr><named_collection_control>1</named_collection_control></bigbrotr></users></clickhouse>
   # The logs of this test server. The tests read query_log, part_log and text_log (every level, for leaked secrets), each
-  # the rows of its own minutes: they stay 1 hour by event_time, and they are in memory: 3 hours
-  # held 11 GB of the engine of a busy host. A read of a day of query_log cost the tests 21 GB of
-  # disk reads an hour (2026-12-23). The logs no test reads are off, and the server log has warnings only. Staging and
-  # installations use the release settings (deploy/), never this file; the measurement stacks of gates/ set their own.
+  # the rows of its own minutes, and no test runs for 15 minutes: they stay 25 minutes by event_time. They are in memory,
+  # which the server takes from what its queries may use: 1 hour held 10 GB on a busy host (2026-12-24). The logs no test
+  # reads are off, and the server log has warnings only. Staging and installations use the release settings (deploy/),
+  # never this file; the measurement stacks of gates/ set their own.
   clickhouse-logs:
     content: |
       <clickhouse>
         <logger><level>warning</level></logger>
-        <query_log><ttl>event_time + INTERVAL 1 HOUR DELETE</ttl></query_log>
-        <part_log><ttl>event_time + INTERVAL 1 HOUR DELETE</ttl></part_log>
-        <text_log><ttl>event_time + INTERVAL 1 HOUR DELETE</ttl></text_log>
+        <query_log><ttl>event_time + INTERVAL 25 MINUTE DELETE</ttl><settings>merge_with_ttl_timeout = 300, old_parts_lifetime = 60</settings></query_log>
+        <part_log><ttl>event_time + INTERVAL 25 MINUTE DELETE</ttl><settings>merge_with_ttl_timeout = 300, old_parts_lifetime = 60</settings></part_log>
+        <text_log><ttl>event_time + INTERVAL 25 MINUTE DELETE</ttl><settings>merge_with_ttl_timeout = 300, old_parts_lifetime = 60</settings></text_log>
         <processors_profile_log remove="1"/>
         <trace_log remove="1"/>
         <metric_log remove="1"/>
