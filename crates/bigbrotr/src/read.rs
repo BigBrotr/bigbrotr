@@ -4,7 +4,7 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought, Source,
+    EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought,
 };
 use bigbrotr_core::nip19::{Bad, Input, decode};
 use bigbrotr_core::time::DayOrMonth;
@@ -86,11 +86,7 @@ pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, R
 pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query, ReadError> {
     let coordination = Coordination::connect(pg).await?;
     let collect = crate::relay::collect(config);
-    let npub = std::env::var(crate::deploy::env::NPUB).ok();
-    let source = Source {
-        name: config.identity.name.clone(),
-        npub: npub.filter(|npub| !npub.is_empty()),
-    };
+    let source = crate::config::source(&config.identity, |key| std::env::var(key).ok());
     let kinds = config.kinds.policy().clone();
     Query::new(store, coordination, collect, kinds, source).await
 }

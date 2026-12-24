@@ -28,6 +28,7 @@ use self::release::{Build, NotTaken, build_of, can_take, images, verify};
 use crate::cli::{
     Action, COPY_FOLDER, Class, Confirm, Failure, Global, Out, UpgradeArgs, out_of_sight,
 };
+use crate::deploy::owner::Owner;
 use crate::login::User;
 use crate::{config, deploy, render};
 
@@ -110,6 +111,7 @@ struct Here<'a> {
     folder: &'a Path,
     /// The command runs in the `cli` service, which sees `folder` alone.
     in_service: bool,
+    owner: Owner,
 }
 
 /// What it moves to.
@@ -139,6 +141,7 @@ fn run(args: &UpgradeArgs, global: &Global, out: &Out) -> Result<u8, u8> {
         version: env!("CARGO_PKG_VERSION"),
         folder: Path::new("."),
         in_service: in_cli_service(),
+        owner: Owner::default(),
     };
     let github = GitHub::new().map_err(failed)?;
     let runtime = crate::runtime(out)?;
@@ -149,6 +152,10 @@ fn run(args: &UpgradeArgs, global: &Global, out: &Out) -> Result<u8, u8> {
             let doc = runtime.block_on(next(&here, &github)).map_err(failed)?;
             return Ok(out.document(&doc, |style| render::upgrade::next(&doc, style)));
         }
+    };
+    let here = Here {
+        owner: deploy::env::owner_here().map_err(|why| failed(why.into()))?,
+        ..here
     };
     let Planned {
         mut doc,
@@ -313,7 +320,7 @@ async fn plan(here: &Here<'_>, to: &To<'_>, github: &GitHub) -> Result<Planned, 
     if let To::Release(version) = to {
         takes(&own, *version)?;
     }
-    let old = fs::read(here.folder.join(COMPOSE)).map_err(|e| {
+    let old = here.owner.bytes(&here.folder.join(COMPOSE)).map_err(|e| {
         Failure::config(
             format!("{COMPOSE} of this folder cannot be read"),
             format!("{e}; upgrade runs in the install folder; nothing was changed"),
@@ -507,7 +514,7 @@ fn place(here: &Here<'_>, old: &[u8], new: &[u8], command: &str) -> Result<(), F
     }
     let kept = here.keeps(old)?;
     let mode = fs::metadata(&path).map_err(not_written)?.mode() & 0o777;
-    deploy::env::replace(&kept, old, mode)
-        .and_then(|()| deploy::env::replace(&path, new, mode))
+    deploy::env::replace(&kept, old, mode, here.owner)
+        .and_then(|()| deploy::env::replace(&path, new, mode, here.owner))
         .map_err(not_written)
 }

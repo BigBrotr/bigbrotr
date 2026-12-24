@@ -1213,7 +1213,8 @@ fn oldest_asked(since: config::Window) -> Option<u64> {
 /// (`default`, `encrypted`, `7`, `30000-30099`, a class), to its level. `config_hash` is the sha256 of the JSON text,
 /// with no spaces and with sorted keys, of the `[collect]` table with each key at its value or its default: so two
 /// files that say the same give the same hash, whatever their order, comments or spelling. The relays of a list are
-/// canonical. `since`: what [`oldest_asked`] gives.
+/// canonical, a secret path as `/…`: the hash is public, and who knows the rest of the table can try the paths that are
+/// made of a public key. `since`: what [`oldest_asked`] gives.
 fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     let rule = |r: &kinds::Rule| {
         (
@@ -1237,7 +1238,7 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     let relays = match &config.relays {
         Relays::Discovered => serde_json::json!("discovered"),
         Relays::Listed(list) => {
-            serde_json::json!(list.iter().map(RelayUrl::as_str).collect::<Vec<_>>())
+            serde_json::json!(list.iter().map(RelayUrl::shown).collect::<Vec<_>>())
         }
     };
     let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
@@ -1695,6 +1696,13 @@ mod tests {
         assert_eq!(all.provenance, Provenance::All);
         assert_eq!(all.levels, row.levels);
         assert_ne!(all.config_hash, row.config_hash);
+        // A path made of a public key is in the text as `/…`, so no list of keys finds it back from the hash.
+        for key in ["a1", "b2"] {
+            let path = format!("wss://nos.lol/{}", key.repeat(32));
+            let secret = logged_of("secret", &short.replace("wss://nos.lol", &path));
+            let text = text.replace("wss://nos.lol", "wss://nos.lol/…");
+            assert_eq!(secret.config_hash, <[u8; 32]>::from(Sha256::digest(text)));
+        }
 
         // 2027-01-18, three days before the day of `checked_of`.
         assert_eq!(row.since, 1_800_230_400);
