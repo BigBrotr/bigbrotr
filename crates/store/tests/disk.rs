@@ -288,6 +288,19 @@ fn partition(table: &str, bytes: u64, record: bool) -> PartitionSize {
     }
 }
 
+// Property: the size of the tables counts each table of the record and each derived one, and none that a step of a run
+// fills and then drops: a run of 20 GB at the reading of a day is no growth. Source of truth: docs/spec/flow.md#growth, the
+// names of docs/spec/statistics.md (#in-place, #parts, #slice-cut).
+#[test]
+fn tables_of_a_step_are_no_growth() {
+    let of = |table: &str| partition(table, 20 * GB, false);
+    let stay = ["sightings", "author_dist", "partners"].map(of);
+    assert_eq!(disk::table_bytes(&stay), 60 * GB);
+    let step = ["author_dist_next", "author_dist_part", "day_pairs_slice"].map(of);
+    assert_eq!(disk::table_bytes(&step), 0);
+    assert_eq!(disk::table_bytes(&[&stay[..], &step].concat()), 60 * GB);
+}
+
 // Property: `"auto"` is max(10 GB, 1.2 × the largest partition of a record table); a derived table's partition does
 // not count; a partition that grows between two ticks moves the guards at the second.
 // Source of truth: docs/spec/flow.md#disk (the 150 GB column of its table: 180, 240, 300 GB), docs/spec/config.md
