@@ -494,7 +494,7 @@ fn a_share_of_few_answers_says_so() {
 
 // Property: the other explanations of a missing event stand before the first number, on a terminal and among the lines
 // of a pipe on stderr, whole; the authors stand under their relay and kind, and those that are left out are counted; a
-// pipe names the list of each row. No word of the text says why an event is missing. Source of truth:
+// pipe names the list of each row. Source of truth:
 // docs/spec/statistics.md#selective-absence and docs/spec/cli.md#stats.
 #[test]
 fn absence_is_no_verdict() {
@@ -524,8 +524,38 @@ fn absence_is_no_verdict() {
     let mut names: Vec<&str> = lists.collect();
     names.dedup();
     assert_eq!(names, ["relays", "authors"]);
-    for word in ["censor", "propagat", "availab", "evidence", "lost"] {
-        assert!(!shown.to_lowercase().contains(word), "{word}: {shown}");
+}
+
+// Property (`stats_words_v08`): no text of the questions on what relays give and keep has a word that claims more than
+// they measure: on a terminal of 80 and of 200 columns, in a pipe, and in the lines of a pipe on stderr. Source of truth:
+// the list of words of docs/spec/statistics.md#v08.
+#[test]
+fn stats_words_v08() {
+    fn every_text<D: Paged + DeserializeOwned>(name: &str) -> String {
+        let doc = golden::<D>(name);
+        let wide = Style { width: 200, ..TTY };
+        let notes = stats::notes(&doc, &PIPE).join("\n");
+        [
+            page(&doc, &TTY),
+            page(&doc, &wide),
+            page(&doc, &PIPE),
+            notes,
+        ]
+        .join("\n")
+    }
+    let of_reach: RelayReachDoc = golden("stats.relay_reach");
+    let texts = [
+        every_text::<ArrivalSpreadDoc>("stats.arrival_spread"),
+        every_text::<SpotChecksDoc>("stats.spot_checks"),
+        every_text::<DeletionComplianceDoc>("stats.deletion_compliance"),
+        every_text::<NoHolderLeftDoc>("stats.no_holder_left"),
+        every_text::<SelectiveAbsenceDoc>("stats.selective_absence"),
+        page(&of_reach, &TTY),
+    ];
+    for text in texts {
+        for word in ["propagat", "censor", "evidence", "lost", "availab"] {
+            assert!(!text.to_lowercase().contains(word), "{word}: {text}");
+        }
     }
 }
 
@@ -554,9 +584,9 @@ fn fits(name: &str, text: &str) {
     }
 }
 
-// Property: no line of the five texts, and of the other answers, is wider than 80 columns, with a relay URL of 200
-// characters, an author with 30 write relays, counts of 13 digits, and a month of 49,995 relays and 99.99 billion events. Source of truth: docs/spec/cli.md#first-screen,
-// rule 1.
+// Property: no line of a text is wider than 80 columns, with a relay URL of 200 characters, an author with 30 write
+// relays, counts of 13 digits, and a month of 49,995 relays and 99.99 billion events. Source of truth:
+// docs/spec/cli.md#first-screen, rule 1.
 #[test]
 fn first_screen_fits() {
     let far = format!("wss://{}.example.org/", "a".repeat(181));
@@ -705,6 +735,56 @@ fn first_screen_fits() {
         }
     });
     fits("stats summary", &page(&doc, &TTY));
+
+    let doc: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
+        let item = doc["items"].as_array_mut().unwrap().last_mut().unwrap();
+        (item["kind"], item["events"]) = (65_535.into(), large.into());
+    });
+    fits("stats arrival-spread", &page(&doc, &TTY));
+    let doc: SpotChecksDoc = changed("stats.spot_checks", |doc| {
+        doc["items"][0]["relay"] = far.clone().into();
+        for claim in ["announced", "claimed_absent"] {
+            for field in ["served", "not_served", "not_checkable"] {
+                doc["items"][0][claim][field] = large.into();
+            }
+        }
+    });
+    fits("stats spot-checks", &page(&doc, &TTY));
+    let doc: DeletionComplianceDoc = changed("stats.deletion_compliance", |doc| {
+        let item = &mut doc["items"][0];
+        (item["relay"], item["kind"]) = (far.clone().into(), 65_535.into());
+        for field in [
+            "told",
+            "still_served",
+            "still_announced",
+            "removed",
+            "unknown",
+        ] {
+            item[field] = 99_990_000_u64.into();
+        }
+    });
+    fits("stats deletion-compliance", &page(&doc, &TTY));
+    let doc: NoHolderLeftDoc = changed("stats.no_holder_left", |doc| {
+        let item = doc["items"].as_array_mut().unwrap().last_mut().unwrap();
+        for field in ["events", "none_left", "caused", "not_audited"] {
+            item[field] = 99_990_000_000_u64.into();
+        }
+    });
+    fits("stats no-holder-left", &page(&doc, &TTY));
+    let doc: SelectiveAbsenceDoc = changed("stats.selective_absence", |doc| {
+        let item = &mut doc["items"][0];
+        (item["relay"], item["kind"]) = (far.clone().into(), 65_535.into());
+        for field in ["expected", "refused_or_never", "removed", "audited"] {
+            item[field] = 99_990_000_u64.into();
+        }
+    });
+    fits("stats selective-absence", &page(&doc, &TTY));
+    let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
+        let item = &mut doc["items"][0];
+        (item["relay"], item["checks"]) = (far.clone().into(), 1_000_000.into());
+        (item["open_p50_ms"], item["read_p50_ms"]) = (99_999.into(), 99_999.into());
+    });
+    fits("stats relay-reach", &page(&doc, &TTY));
 }
 
 // Property: `stats` has a line for each question with its number now, the unit in words, and under it what it counts; a

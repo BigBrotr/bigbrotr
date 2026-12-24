@@ -15,7 +15,10 @@ pub(crate) const AUTHOR: &str = "11111111111111111111111111111111111111111111111
 /// The time of the last acknowledged batch: the `as_of_ms` of an answer that reads the record.
 pub(crate) const AS_OF: u64 = 1_796_860_000_000;
 
-const DAILY: [&str; 14] = [
+const DAILY: [&str; 17] = [
+    "arrival_spread",
+    "id_checks",
+    "relay_reach",
     "kind_day",
     "seen_day",
     "relay_day",
@@ -31,7 +34,11 @@ const DAILY: [&str; 14] = [
     "delay_first",
     "headline_log",
 ];
-const MONTHLY: [&str; 5] = [
+const MONTHLY: [&str; 9] = [
+    "deletion_compliance",
+    "no_holder_left",
+    "selective_absence",
+    "selective_absence_author",
     "author_volume_month",
     "overlap",
     "replication_month",
@@ -217,6 +224,40 @@ async fn statistics(db: &TempDb) {
         (
             "coverage_span",
             format!("(1, 'anon', 'req', [(1793491200, 1796860000, [])], [], [], {D})"),
+        ),
+        (
+            "arrival_spread (month, kind, kb, b, ins, n)",
+            format!("(202611, 1, 2, 4, {D}, 9), (202611, 1, 3, 6, {D}, 5)"),
+        ),
+        (
+            "id_checks (relay, month, claim, ins, served, not_served, not_checkable)",
+            // the last row is of the targets of deletion requests: in no answer
+            format!(
+                "(1, 202611, 'announced', {D}, 18, 2, 1), (1, 202611, 'known', {D}, 3, 16, 0), \
+                 (2, 202611, 'deleted_target', {D}, 1, 1, 0)"
+            ),
+        ),
+        (
+            "deletion_compliance (month, relay, kind, told, still_served, still_announced, removed, as_of)",
+            format!("(202611, 1, 1, 5, 0, 1, 2, {D}), (202611, 2, 1, 4, 0, 0, 4, {D})"),
+        ),
+        (
+            "no_holder_left (month, kind, events, not_audited, caused, none_left, as_of)",
+            format!("(202611, 1, 9, 3, 1, 2, {D}), (202611, 5, 2, 2, 0, 0, {D})"),
+        ),
+        (
+            "selective_absence (month, relay, kind, expected, refused_or_never, removed, audited, as_of)",
+            format!("(202611, 1, 1, 1000, 20, 0, 900, {D}), (202611, 2, 1, 4, 0, 0, 0, {D})"),
+        ),
+        (
+            "selective_absence_author (month, relay, author, kind, expected, days, refused_or_never, removed, audited, as_of)",
+            format!("(202611, 1, unhex('{AUTHOR}'), 1, 20, 5, 19, 0, 20, {D})"),
+        ),
+        (
+            "relay_reach (relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms)",
+            format!(
+                "(1, {D}, 86000, 400, 0, 0, 6, [80, 90], [120]), (2, {D}, 0, 0, 86400, 0, 0, [], [])"
+            ),
         ),
     ] {
         run(db, &format!("INSERT INTO {table} VALUES {rows}")).await;
