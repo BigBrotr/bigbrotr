@@ -30,7 +30,7 @@ use crate::cli::{Class, Failure, Global, Out, Role};
 use crate::collect::schema;
 use crate::config::seeds::{self, Seeds};
 use crate::config::serve::{NO_PROXY, public_without_proxy};
-use crate::config::{self, Config, Derived, Service, Start};
+use crate::config::{self, Config, Derived, Service, Split, Start};
 use crate::deploy::env;
 use crate::heartbeat::{Heartbeat, WRITE_WAIT};
 use crate::host::{Signals, Stopped, cause, starts};
@@ -164,9 +164,11 @@ async fn run(
     let relay = relay::Settings {
         url: config.serve.url.clone(),
     };
-    let bound = start.keys.as_ref().map_or(0, |keys| keys.split.rank);
+    let split = start.keys.as_ref().map(|keys| &keys.split);
+    let bound = split.map_or(0, |split| split.rank);
+    let sessions = split.map_or(0, Split::sessions);
     let app = app.trusting(trust).allowing(origins).walking(bound);
-    let app = Arc::new(app.relaying(relay, relay::Limits::START));
+    let app = Arc::new(app.relaying(relay, relay::Limits::with_sessions_in(sessions)));
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(
             Class::Runtime,

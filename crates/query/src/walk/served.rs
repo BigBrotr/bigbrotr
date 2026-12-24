@@ -268,9 +268,19 @@ impl Reads<'_> {
             let rows = self.fetch::<Stamp>(&sql, f).await?.into_iter();
             return Ok(rows.map(|row| (row.created_at, EventId(row.id))).collect());
         }
-        let keys = self.walked(f, most).await?.into_iter();
-        let keys = keys.map(|row| row.key().map(|key| (key.at, key.id)));
-        keys.collect()
+        // A row takes six times the memory of its key, so only the keys are kept.
+        let (mut keys, mut wrong) = (Vec::new(), None);
+        let take = |rows: Vec<Record>| {
+            for row in rows {
+                match row.key() {
+                    Ok(key) => keys.push((key.at, key.id)),
+                    Err(e) => wrong = Some(e),
+                }
+            }
+        };
+        self.walk(f, None, None, Some(most), take).await?;
+        keys.truncate(most);
+        wrong.map_or(Ok(keys), Err)
     }
 
     /// The same with what says which version each is.
@@ -280,14 +290,9 @@ impl Reads<'_> {
             let sql = format!("SELECT {} {from} {settings}", Record::COLUMNS);
             return self.fetch(&sql, f).await;
         }
-        self.walked(f, usize::MAX).await
-    }
-
-    async fn walked(&mut self, f: &Filter, most: usize) -> Result<Vec<Record>, ReadError> {
         let mut rows = Vec::new();
-        self.walk(f, None, None, Some(most), |more| rows.extend(more))
+        self.walk(f, None, None, None, |more| rows.extend(more))
             .await?;
-        rows.truncate(most);
         Ok(rows)
     }
 

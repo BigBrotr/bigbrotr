@@ -844,6 +844,39 @@ fn server_caps() {
     drop(held);
 }
 
+/// All sessions share the memory for records: a set counts its records once, and twice while it opens. A session may
+/// read half of what is free, never above its cap; one that needs more is refused with what is left, and an end or a
+/// refusal gives the memory back.
+#[test]
+fn server_memory_is_shared() {
+    let server = ServerSet::new(Caps {
+        records: 10,
+        in_memory: 30,
+        ..Caps::START
+    });
+    let open = |conn, n| {
+        let mut seat = server.seat(conn).unwrap();
+        (seat.room(), seat.open(many(n).collect::<Vec<_>>()))
+    };
+    let (room, first) = open(1, 10);
+    let first = first.unwrap();
+    assert_eq!(room, 10, "the cap of a session, below the half of 30");
+    let (room, second) = open(2, 10);
+    assert_eq!((room, second.is_ok()), (10, true), "the half of 20");
+    let _second = second;
+    let (room, third) = open(3, 4);
+    assert_eq!((room, third.is_ok()), (5, true), "the half of 10");
+    let _third = third;
+    for _ in 0..2 {
+        let (room, fourth) = open(4, 4);
+        assert_eq!(room, 3, "the half of 6");
+        assert_eq!(refusal(fourth), Refused::Memory { room: 3 });
+    }
+    drop(first);
+    let (room, fourth) = open(4, 8);
+    assert_eq!((room, fourth.is_ok()), (8, true), "the half of 16");
+}
+
 /// 64 connections that open at once share the 16 places of the instance, and 64 openings on one connection its 2.
 #[test]
 fn server_caps_hold_between_threads() {

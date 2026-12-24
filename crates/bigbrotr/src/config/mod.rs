@@ -41,7 +41,7 @@ use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::status::Limits;
-use bigbrotr_serve::settings::Settings;
+use bigbrotr_serve::settings::{Settings, Surface};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -199,7 +199,7 @@ impl Config {
         Layout {
             tor: self.tor(),
             rank: !self.rank.seeds.is_empty(),
-            relay: true,
+            relay: self.serve.surfaces.contains(&Surface::Relay),
             collects: self.collects(),
             parts: self.memory_parts,
         }

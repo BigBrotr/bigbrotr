@@ -16,6 +16,9 @@ use super::{FRAME_MAX, MESSAGE_MAX, NegError};
 pub struct Caps {
     /// Records in the set of one session.
     pub records: usize,
+    /// Records in memory for all sessions, `RECORD` bytes each: those of the sets, and while a session opens also those
+    /// of the list that its set is made of.
+    pub in_memory: usize,
     /// Open sessions of one connection.
     pub per_connection: usize,
     /// Open sessions of the instance.
@@ -25,10 +28,14 @@ pub struct Caps {
 impl Caps {
     pub const START: Caps = Caps {
         records: 1_000_000,
+        in_memory: 16_000_000,
         per_connection: 2,
         per_instance: 16,
     };
 }
+
+/// The bytes of a record in a set and in the list of its session: the second and the id.
+pub const RECORD: usize = 40;
 
 /// Why no session opened. `count` is what the asked session would make, so it is above `cap`. The text is the reason
 /// of the `NEG-ERR`: a client that reads `blocked` asks a smaller set, so a refusal that no smaller set helps is
@@ -46,6 +53,10 @@ pub enum Refused {
     Instance {
         count: usize,
         cap: usize,
+    },
+    /// The other sessions hold the memory; `room` is what is left for the records of this one.
+    Memory {
+        room: usize,
     },
     /// The `negentropy` crate did not take the set.
     Protocol(negentropy::Error),
@@ -72,6 +83,13 @@ impl fmt::Display for Refused {
                     "rate-limited: {count} sessions on this relay, limit {cap}"
                 )
             }
+            Self::Memory { room } => {
+                write!(
+                    f,
+                    "rate-limited: the sessions of this relay leave room for {room} records; ask later, or narrow the \
+                     filter"
+                )
+            }
             Self::Protocol(e) => write!(f, "error: negentropy: {e}"),
         }
     }
@@ -88,8 +106,15 @@ impl From<negentropy::Error> for Refused {
 /// The server side of one instance: it opens each session and counts the open ones against the caps.
 pub struct ServerSet {
     caps: Caps,
+    open: Arc<Mutex<Places>>,
+}
+
+#[derive(Default)]
+struct Places {
     /// The connection of each open session.
-    open: Arc<Mutex<Vec<u64>>>,
+    conns: Vec<u64>,
+    /// The records that they hold in memory.
+    held: usize,
 }
 
 impl ServerSet {
@@ -114,7 +139,7 @@ impl ServerSet {
     pub fn seat(&self, conn: u64) -> Result<Seat, Refused> {
         Ok(Seat {
             slot: self.slot(conn)?,
-            cap: self.caps.records,
+            caps: self.caps,
         })
     }
 
@@ -125,23 +150,24 @@ impl ServerSet {
             per_instance,
             ..
         } = self.caps;
-        let count = open.iter().filter(|c| **c == conn).count() + 1;
+        let count = open.conns.iter().filter(|c| **c == conn).count() + 1;
         if count > per_connection {
             return Err(Refused::Connection {
                 count,
                 cap: per_connection,
             });
         }
-        let count = open.len() + 1;
+        let count = open.conns.len() + 1;
         if count > per_instance {
             return Err(Refused::Instance {
                 count,
                 cap: per_instance,
             });
         }
-        open.push(conn);
+        open.conns.push(conn);
         Ok(Slot {
             conn,
+            held: 0,
             open: Arc::clone(&self.open),
         })
     }
@@ -150,10 +176,21 @@ impl ServerSet {
 /// A place for a session among those of its connection and of the instance.
 pub struct Seat {
     slot: Slot,
-    cap: usize,
+    caps: Caps,
 }
 
 impl Seat {
+    /// The most records that may be read for this session, whose memory it holds from now on: half of what is free, so
+    /// that the next one has room too, and never above the cap of a session.
+    pub fn room(&mut self) -> usize {
+        let mut open = self.slot.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let free = self.caps.in_memory.saturating_sub(open.held);
+        let room = self.caps.records.min(free / 2);
+        open.held += room;
+        self.slot.held += room;
+        room
+    }
+
     /// The session over `records`, (`created_at`, id) in any order; a repeated record counts against the cap and enters
     /// the set once. A record at 2^64 − 1 is left out, the value the protocol keeps for its open bound
     /// (docs/spec/collect.md#req-walk, rule 10). No more than the cap is held.
@@ -161,9 +198,12 @@ impl Seat {
         self,
         records: impl IntoIterator<Item = (u64, EventId)>,
     ) -> Result<Session, Refused> {
-        let Seat { slot, cap } = self;
+        let Seat { mut slot, caps } = self;
+        let cap = caps.records;
         let records = records.into_iter();
-        let mut set = NegentropyStorageVector::with_capacity(records.size_hint().0.min(cap));
+        let listed = records.size_hint().0.min(cap);
+        slot.hold(2 * listed, caps.in_memory)?;
+        let mut set = NegentropyStorageVector::with_capacity(listed);
         let mut count = 0;
         for (at, id) in records.filter(|(at, _)| *at != u64::MAX) {
             count += 1;
@@ -174,6 +214,8 @@ impl Seat {
         if count > cap {
             return Err(Refused::Records { count, cap });
         }
+        // The list is gone.
+        slot.hold(count, caps.in_memory)?;
         set.seal()?;
         Ok(Session(Some((Negentropy::owned(set, FRAME_MAX)?, slot))))
     }
@@ -182,14 +224,31 @@ impl Seat {
 /// The place, until it drops.
 struct Slot {
     conn: u64,
-    open: Arc<Mutex<Vec<u64>>>,
+    /// Its part of `Places::held`.
+    held: usize,
+    open: Arc<Mutex<Places>>,
+}
+
+impl Slot {
+    /// Holds `records` in memory in place of what it holds now, of `most` for all sessions.
+    fn hold(&mut self, records: usize, most: usize) -> Result<(), Refused> {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let room = most.saturating_sub(open.held - self.held);
+        if records > room {
+            return Err(Refused::Memory { room: room / 2 });
+        }
+        open.held = open.held - self.held + records;
+        self.held = records;
+        Ok(())
+    }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(i) = open.iter().position(|c| *c == self.conn) {
-            open.swap_remove(i);
+        open.held -= self.held;
+        if let Some(i) = open.conns.iter().position(|c| *c == self.conn) {
+            open.conns.swap_remove(i);
         }
     }
 }

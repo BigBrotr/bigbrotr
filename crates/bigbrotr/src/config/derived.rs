@@ -515,6 +515,13 @@ impl Split {
         }
     }
 
+    /// What the part of serve leaves for the records of the NIP-77 sessions of the archive relay.
+    pub(crate) fn sessions(&self) -> u64 {
+        self.serve
+            .saturating_sub(self.rank)
+            .saturating_sub(Part::Serve.need())
+    }
+
     /// What the ranking takes of the memory, in both roles.
     pub(crate) fn ranking(&self) -> u64 {
         self.rank * RANK_ROLES

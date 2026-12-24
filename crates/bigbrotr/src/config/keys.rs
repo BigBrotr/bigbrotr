@@ -719,7 +719,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.6",
         takes: r#"array of `"web"`, `"api"`, `"relay"`, at least one"#,
         unit: None,
-        readers: &[Serve, Census],
+        readers: &[Serve, Census, Collect, Maintain, Migrate],
         read: |file, item, config| {
             if let Some(surfaces) = file.surfaces(item) {
                 config.serve.surfaces = surfaces;

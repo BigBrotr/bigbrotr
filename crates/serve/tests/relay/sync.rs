@@ -158,6 +158,7 @@ async fn neg_caps() {
     let limits = Limits {
         sessions: Caps {
             records: 10,
+            in_memory: 100,
             per_connection: 2,
             per_instance: 5,
         },
@@ -235,6 +236,43 @@ async fn neg_caps() {
     drop(client);
     let again = async { while refusal(&mut third, "a", one()).await[0] != "NEG-MSG" {} };
     tokio::time::timeout(super::COMES, again).await.unwrap();
+}
+
+// Property: the sessions of all connections share the memory for records: a set that does not fit beside the open ones is
+// refused with the records that would, with no cap, for the client asks later or for less; a smaller set opens beside
+// them, and the same set opens when others have ended. Source of truth: docs/spec/api.md#archive-relay ("The memory of
+// the sessions") and the number of the events of the fixture.
+#[tokio::test(flavor = "multi_thread")]
+async fn neg_memory() {
+    let db = fixture().await;
+    let n = bodies().iter().filter(|e| e.kind == 7).count();
+    let limits = Limits {
+        sessions: Caps {
+            in_memory: 3 * n,
+            ..Caps::START
+        },
+        ..Limits::START
+    };
+    let app = common::limited(&db, common::HOUR, trust()).await;
+    let app = Arc::into_inner(app).unwrap();
+    let addr = start(Arc::new(app.relaying(Settings::default(), limits))).await;
+    let all = || json!({ "kinds": [7] });
+    let mut first = Client::open(addr).await;
+    for sub in ["a", "b"] {
+        assert_eq!(refusal(&mut first, sub, all()).await[0], "NEG-MSG");
+    }
+    let mut second = Client::open(addr).await;
+    let why = format!(
+        "rate-limited: the sessions of this relay leave room for {} records; ask later, or narrow the filter",
+        n / 2
+    );
+    let refused = refusal(&mut second, "a", all()).await;
+    assert_eq!(refused, json!(["NEG-ERR", "a", why]));
+    let one = refusal(&mut second, "a", json!({ "ids": [TWIN1] })).await;
+    assert_eq!(one[0], "NEG-MSG", "{one}");
+    first.send(&json!(["NEG-CLOSE", "a"])).await;
+    let opens = async { while refusal(&mut second, "a", all()).await[0] != "NEG-MSG" {} };
+    tokio::time::timeout(super::COMES, opens).await.unwrap();
 }
 
 // Property: a session that cannot be says why: kinds stored without their content, a filter over the budget, a message
