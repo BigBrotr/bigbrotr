@@ -3,7 +3,7 @@
 # Pass: `init --yes --json` (bigbrotr.init/1) gives in `estimate.bytes_per_event` the bytes per event of each kind
 # group whose share of the events is over 1% (0.01), and `total`, each equal to the number of its `# bytes:` line of
 # the header of the shipped config/seeds.txt, read from the commit under test (COMMIT, lib.sh sha), not from the
-# working tree (docs/spec/census.md#seeds: `# bytes: <group> <share> <bytes per event>`).
+# working tree (docs/spec/census.md#seeds: `# bytes: <group> <share> <bytes per event> <of large contents>`).
 # The share is `estimate.event_share` (the row's words) or the share of the header line: a group over 1% in either is
 # compared, so a share that init reports wrongly cannot hide a group.
 # Reported, no pass value, but the row is not complete without it: the bytes per event of the row 1 run (RUN_START in
@@ -29,7 +29,7 @@ RUN_LOG=${RUN_LOG:-/work/staging/run-v0.3}
 c=$(sha) || exit 1
 seeds=$(git show "$c:config/seeds.txt" 2> /dev/null) || seeds=""
 [ -n "$seeds" ] || acc_fail "no config/seeds.txt in $c: the seed list is not shipped yet"
-seeds=$(printf '%s\n' "$seeds" | awk '/^#/ { print; next } { exit }' | sed -n 's/^# bytes: \([a-z]*\) \([0-9.]*\) \([0-9.]*\)$/\1 \2 \3/p')
+seeds=$(printf '%s\n' "$seeds" | awk '/^#/ { print; next } { exit }' | sed -n 's/^# bytes: \([a-z]*\) \([0-9.]*\) \([0-9.]*\)\( [0-9]*\)\{0,1\}$/\1 \2 \3/p')
 echo "$seeds" | grep -q '^total ' || acc_fail "the header of config/seeds.txt has no '# bytes: total' line"
 candidate ""
 dir="$ACC_WORK/estimate"
