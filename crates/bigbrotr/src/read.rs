@@ -9,6 +9,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::nip19::{Bad, Input, decode};
 use bigbrotr_core::time::DayOrMonth;
+use bigbrotr_query::filter::Bound;
 use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
 use bigbrotr_serve::settings::{Access, Surface};
@@ -37,10 +38,18 @@ pub(crate) fn coverage(args: &CoverageArgs) -> Result<u8, Failure> {
 /// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as `reader` when
 /// `BIGBROTR_CLICKHOUSE_URL` names no user, under the budget of the operator.
 pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
-    let filter = match asked(args, now_ms()) {
+    let now_ms = now_ms();
+    let mut filter = match asked(args, now_ms) {
         Ok(filter) => filter,
         Err(failure) => return failure.print(out),
     };
+    // each page of the walk ends at the same time: the cursor has it, as that of a span back from now
+    let end = filter.newest_to(now_ms).filter(|_| !args.count);
+    let later = end.map(|end| filter.after(end));
+    if let Some(end) = end {
+        filter.until = Some(end);
+        filter.written.insert(Bound::Until, "now".to_owned());
+    }
     // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
     let (config, _) = match crate::checked_file(global, out, "query does not run") {
         Ok(file) => file,
@@ -59,6 +68,12 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
                 let page = events(&core, &filter, cursor).await?;
                 // A pipe has the rows alone, so there a short page would look like the last one.
                 let style = out.style();
+                if let (Some(later), None, false) = (&later, cursor, style.quiet)
+                    && let Ok(doc) = core.count(later, None, Budget::OPERATOR).await
+                    && let Some(said) = render::query::later(&doc, later.since)
+                {
+                    out.line(&said);
+                }
                 if !(out.json() || style.tty || style.quiet || args.page.all)
                     && let Some(short) = render::query::short(&page, filter.limit)
                 {

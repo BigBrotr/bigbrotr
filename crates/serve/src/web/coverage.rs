@@ -6,7 +6,7 @@ use askama::Template;
 use axum::extract::RawQuery;
 use bigbrotr_core::doc::{CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, Window};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::time::{self, Axis, End, Time};
+use bigbrotr_core::time::{self, Axis, End, Time, created_day};
 use bigbrotr_query::{By, CoverageFilter};
 
 use super::address::Address;
@@ -162,7 +162,7 @@ fn stopped(window: &Window) -> Stopped {
         _ => Lens::Part,
     };
     let month = |second: u64| {
-        let day = fmt::created_day(second);
+        let day = created_day(second);
         day.get(..7).unwrap_or(&day).to_owned()
     };
     let (from, to) = (month(window.t_from), month(window.t_to.saturating_sub(1)));
@@ -377,7 +377,7 @@ impl CoveragePage {
             },
             is_ready: complete_to.is_some(),
             range: (filter.since.is_some() || filter.until.is_some()).then(|| {
-                let day = |second: Option<u64>| second.map(|s| Html::text(&fmt::created_day(s)));
+                let day = |second: Option<u64>| second.map(|s| Html::text(&created_day(s)));
                 (day(filter.since), day(filter.until))
             }),
             all_times: address.to(PATH, &["cursor", "month", "since", "until"], &[]),
@@ -393,7 +393,7 @@ impl CoveragePage {
             choices: choices(address, filter),
             key,
             years,
-            from: fmt::created_day(axis.0),
+            from: created_day(axis.0),
             is_first: !address.has("cursor"),
             first: address.to(PATH, &["by", "cursor"], &[]),
             next: next.map(|next| address.to(PATH, &["by"], &[("cursor", next)])),

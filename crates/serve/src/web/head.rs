@@ -58,6 +58,23 @@ impl Context {
         self.mounted.has(path) && (self.reader != Reader::Stranger || super::is_open(path))
     }
 
+    /// The address of the page `path` with `rest` after it, a query; `None` where it leads nowhere.
+    pub fn to(&self, path: &str, rest: &str) -> Option<String> {
+        self.leads(path).then(|| format!("{path}{rest}"))
+    }
+
+    /// The page of the kind `kind`; `None` where the pages have none.
+    pub fn kind(&self, kind: u16) -> Option<String> {
+        let is_there = self.leads("/kinds/{kind}");
+        is_there.then(|| format!("/kinds/{kind}"))
+    }
+
+    /// `document`, a path of the API, where this serve answers it.
+    pub fn json(&self, document: String) -> Option<String> {
+        // a serve has the reference exactly when it has the API
+        self.leads("/docs").then_some(document)
+    }
+
     pub(crate) async fn with_verdict(mut self, app: &App) -> Context {
         if self.reader.is_ops() {
             self.verdict = app.installation.status().await.ok().map(|doc| doc.verdict);
@@ -150,6 +167,15 @@ impl Visit {
 
     pub fn budget(&self) -> Budget {
         self.caller.budget()
+    }
+
+    /// `Caller::both`.
+    pub(super) async fn both<A, B>(
+        &self,
+        first: impl Future<Output = A>,
+        second: impl Future<Output = B>,
+    ) -> (A, B) {
+        self.caller.both(first, second).await
     }
 
     pub(super) fn limits(&self) -> CallerLimits {

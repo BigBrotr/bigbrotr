@@ -243,6 +243,19 @@ impl Caller {
         Ok(())
     }
 
+    /// The results of two reads: side by side when the queue of the caller has a free slot for the second one, else one
+    /// after the other. So the reads of all requests are never more than the slots of their ClickHouse user.
+    pub(crate) async fn both<A, B>(
+        &self,
+        first: impl Future<Output = A>,
+        second: impl Future<Output = B>,
+    ) -> (A, B) {
+        match self.visit.shares.spare(self.has_token()) {
+            Some(_spare) => tokio::join!(first, second),
+            None => (first.await, second.await),
+        }
+    }
+
     /// Takes a place among the requests at once of its address, and no slot (`Unread`).
     fn hold(&self) -> Result<(), Problem> {
         let (visit, holder) = (&self.visit, self.holder.as_ref());

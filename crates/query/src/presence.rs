@@ -306,13 +306,19 @@ impl Query {
         ] {
             *mark = self.requested(found, kind, periods);
             if mark.is_none() {
-                let word = self.not_known(kind);
-                doc.missing.0.push((field.to_owned(), word));
+                doc.missing
+                    .0
+                    .push((field.to_owned(), self.unmarked(found, kind)));
             }
         }
-        for (field, mark, kind) in [
-            ("deletion_request", marks.deletion_requested, DELETION),
-            ("vanish_request", marks.vanish_requested, VANISH),
+        for (field, mark, found, kind) in [
+            (
+                "deletion_request",
+                marks.deletion_requested,
+                deletion,
+                DELETION,
+            ),
+            ("vanish_request", marks.vanish_requested, vanish, VANISH),
         ] {
             let request = match mark {
                 Some(true) => self.request(&doc.event, kind, rest).await?,
@@ -323,7 +329,7 @@ impl Query {
                 let word = match mark {
                     // the job has read it, and the record has it no more, or without its tags
                     Some(_) => MissingWord::NotMeasured,
-                    None => self.not_known(kind),
+                    None => self.unmarked(found, kind),
                 };
                 doc.missing.0.push((field.to_owned(), word));
             } else if kind == DELETION {
@@ -395,6 +401,16 @@ impl Query {
         periods: &Periods,
     ) -> Option<bool> {
         found.filter(|is_requested| *is_requested || self.has_tags(kind, periods))
+    }
+
+    /// Why the mark by a request of the kind `kind` is not known, with what the statistics job has: it has not closed a
+    /// day, or some request has no tags.
+    fn unmarked(&self, found: Option<bool>, kind: u16) -> MissingWord {
+        if found.is_none() && self.keeps_tags(kind) {
+            MissingWord::NotYet
+        } else {
+            self.not_known(kind)
+        }
     }
 
     /// The marks that are `null` in some item of a page, with the reason that they share.

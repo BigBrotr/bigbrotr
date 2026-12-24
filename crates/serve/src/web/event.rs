@@ -13,7 +13,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::policy::KindClass;
-use bigbrotr_core::time::Time;
+use bigbrotr_core::time::{Time, created_day};
 use bigbrotr_core::url::{RelayUrl, canonical, escape};
 use bigbrotr_core::{EventId, Kind, Method, PubKey};
 use bigbrotr_query::missing::{self, Part as Origin, Reason};
@@ -910,7 +910,7 @@ impl<'a> EventPage<'a> {
 
     fn list_day(&self) -> String {
         let list = self.doc.write_relays.as_ref();
-        list.map_or(String::new(), |list| fmt::created_day(list.list_created_at))
+        list.map_or(String::new(), |list| created_day(list.list_created_at))
     }
 
     fn level(&self) -> &'static str {

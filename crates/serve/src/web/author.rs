@@ -12,6 +12,7 @@ use bigbrotr_core::doc::{
     KindEvents, Marker, MonthEvents, OutboxReason, Profile, RankState, Stored,
 };
 use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_core::time::created_day;
 use bigbrotr_core::{Kind, PubKey};
 use bigbrotr_query::Filter;
 use serde_json::Value as Json;
@@ -237,7 +238,7 @@ impl<'a> AuthorPage<'a> {
     }
 
     fn day(&self, seconds: &u64) -> String {
-        fmt::created_day(*seconds)
+        created_day(*seconds)
     }
 
     fn at(&self, seconds: &u64) -> Html {
@@ -351,6 +352,7 @@ fn reason(why: Option<OutboxReason>) -> &'static str {
         Some(OutboxReason::Removed) => "removed",
         Some(OutboxReason::NotCovered) => "not covered",
         Some(OutboxReason::BelowRetention) => "below retention",
+        Some(OutboxReason::NotYet) => "not counted yet",
         None => "",
     }
 }
@@ -403,7 +405,7 @@ fn declared(item: &DeclaredRelay, events: Option<String>) -> Declared {
             Marker::Read => "read",
             Marker::Write => "write",
         },
-        since: item.declared_since.map(fmt::created_day),
+        since: item.declared_since.map(created_day),
         counts,
         meter: meter.unwrap_or_default(),
         events,

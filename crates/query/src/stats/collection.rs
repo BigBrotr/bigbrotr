@@ -41,7 +41,7 @@ pub(crate) async fn collections(
     let r = Reads::of_part(q, rest);
     let first = |day| last_month(day).min(first_month(day));
     let (days, no_other) = match newest(r, "relay_day", first).await? {
-        None => (Err(MissingWord::NotMeasured), Err(MissingWord::NotMeasured)),
+        None => (Err(MissingWord::NotYet), Err(MissingWord::NotYet)),
         Some((day, off)) => (
             days(r, relay, day, &off).await?,
             on_no_other(r, relay, day, &off).await?,
@@ -135,7 +135,7 @@ async fn on_no_other(
     let run = r.within(run).await?;
     // a run after `day` is one that the days without provenance were not looked up for yet
     let Some(run) = run.filter(|run| *run <= day) else {
-        return Ok(Err(MissingWord::NotMeasured));
+        return Ok(Err(MissingWord::NotYet));
     };
     if off.get(&month).is_some_and(|first| *first <= run) {
         return Ok(Err(MissingWord::NotRecorded));

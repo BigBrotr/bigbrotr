@@ -25,6 +25,7 @@ use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId, shell_word};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
@@ -882,7 +883,7 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
         ),
         StepName::History => {
             let events = counted(style, step.events.unwrap_or(0).into(), "event", "events");
-            let answer = match step.created_at.map(|t| second(secs_ms(t))) {
+            let answer = match step.created_at.map(created) {
                 Some(at) if step.above.unwrap_or(0) > 0 => {
                     format!("{events} ({at}), newer than asked")
                 }

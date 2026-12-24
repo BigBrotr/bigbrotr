@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{CountBasis, CountDoc, EventItem, EventsDoc, Marks, thousands};
 use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_core::time::{created, created_day};
 use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, shell_word};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
@@ -377,11 +378,9 @@ pub(super) fn latest(items: &[EventItem]) -> Html {
 
 fn row(item: &EventItem) -> Row {
     let kind = Kind(item.event.kind);
-    let created_ms = i64::try_from(item.event.created_at);
-    let created_ms = created_ms.map_or(i64::MAX, |s| s.saturating_mul(1000));
     Row {
         id: item.event.id.clone(),
-        created_at: fmt::moment(created_ms, To::Second),
+        created_at: created(item.event.created_at),
         arrived: item.arrived_ms.map(|ms| fmt::moment(ms, To::Milli)),
         kind: kind.0,
         kind_name: kind.name(),
@@ -731,7 +730,7 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
     Add {
         href: Some(href),
         text: fix.to_owned(),
-        why: format!("created from {} on", fmt::created_day(since)),
+        why: format!("created from {} on", created_day(since)),
     }
 }
 

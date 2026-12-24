@@ -200,6 +200,17 @@ impl Queue {
             _slot: slot,
         })
     }
+
+    /// One more slot when one is free now: it waits for none.
+    fn spare(&self) -> Option<Spare> {
+        let slot = Arc::clone(&self.slots).try_acquire_owned().ok()?;
+        Some(Spare { _slot: slot })
+    }
+}
+
+/// A second slot of a request that reads two things side by side.
+pub(super) struct Spare {
+    _slot: OwnedSemaphorePermit,
 }
 
 struct Slot {
@@ -270,6 +281,16 @@ impl Shares {
             Some(_) => Ok(pass),
             None => Err(Problem::busy()),
         }
+    }
+
+    /// A second slot for a request that reads, in the queue of its class, when one is free now.
+    pub(super) fn spare(&self, has_token: bool) -> Option<Spare> {
+        let queue = if has_token {
+            &self.operator
+        } else {
+            &self.anonymous
+        };
+        queue.spare()
     }
 
     /// The same for a request that reads no table: it is one of the requests at once of its address, and it waits for no

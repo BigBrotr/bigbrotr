@@ -303,10 +303,7 @@ pub(crate) async fn shown(
 ) -> Result<Shown, Failure> {
     let (limit, budget) = (limit(&args.page), Budget::OPERATOR);
     if let Some(file) = file {
-        let relay = match core.relay(url, budget).await {
-            Err(ReadError::NoRelay { .. }) => return Err(no_relay(&file.postgres_url, url).await),
-            relay => relay.map_err(|e| unread(&e))?,
-        };
+        let relay = core.relay(url, budget).await.map_err(|e| unread(&e))?;
         let (collect, now) = if relay.live.is_some() {
             let now_ms = crate::date::now_ms();
             status::relay_now(&file.postgres_url, url, file.cold_per_relay, now_ms)
@@ -362,29 +359,12 @@ fn limit(page: &Page) -> u16 {
 fn unread(e: &ReadError) -> Failure {
     match e {
         ReadError::NoRelay { url } => refused(&LookupError::NoRelay, Some(url)),
+        ReadError::RelayWaits { url } => {
+            let said = e.problem();
+            let fix = vec![format!("bigbrotr relay check {}", shell_word(url.as_str()))];
+            Failure::not_found(Sought::Relay, said.title, said.detail, fix)
+        }
         e => Failure::read(e),
-    }
-}
-
-/// The failure for a URL of no relay: one that waits for its validation is a relay only after it, so to add it again
-/// changes nothing.
-async fn no_relay(postgres_url: &str, url: &RelayUrl) -> Failure {
-    let waits = async {
-        let c = Coordination::connect(postgres_url).await?;
-        c.waits_for_validation(url).await
-    };
-    match waits.await {
-        Ok(false) => refused(&LookupError::NoRelay, Some(url)),
-        Ok(true) => Failure::not_found(
-            Sought::Relay,
-            "not found: the census has not checked this URL yet".into(),
-            format!(
-                "{} waits for its first check, and collect reads a relay after it",
-                inert_line(url.as_str())
-            ),
-            vec![format!("bigbrotr relay check {}", shell_word(url.as_str()))],
-        ),
-        Err(e) => Failure::store(&e),
     }
 }
 

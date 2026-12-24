@@ -198,7 +198,8 @@ impl Query {
             (By::Relay, day) => {
                 let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
                 let read = self.by_relay(f, limit, after, day, rest);
-                let (items, next) = rest.within(read).await.map_err(broad)?;
+                let read = rest.within(read).await.map_err(broad);
+                let (items, next) = self.known(read).await?;
                 let next = next.map(|key| cursor::next(&key, &fields));
                 (CoverageItems::Relays(items), next)
             }

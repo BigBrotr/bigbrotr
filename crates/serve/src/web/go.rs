@@ -1,10 +1,12 @@
-//! `GET /go` (docs/spec/web.md#home): the universal box. The resolver of the core says what an input names; this page
-//! sends the reader there, or says why it does not. An input that looks like a secret key comes back in no answer.
+//! `/go` (docs/spec/web.md#home): the universal box. The resolver of the core says what an input names; this page sends
+//! the reader there, or says why it does not. The box is a `POST` form: what a reader types stands in no address before
+//! it was judged. A `GET` with `q` is for links. An input that looks like a secret key comes back in no answer.
 
 use askama::Template;
+use axum::body::Bytes;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bigbrotr_core::doc::{AuthorDoc, EventDoc};
+use bigbrotr_core::doc::{AuthorDoc, EventDoc, SearchSurface};
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::url::{RelayUrl, UrlError, escape};
 use bigbrotr_core::{EventId, Kind, PubKey, shell_word};
@@ -13,55 +15,110 @@ use bigbrotr_query::resolve::Target;
 
 use super::address::Address;
 use super::blocks::{Notice, Title, Tone};
-use super::event;
 use super::fmt;
 use super::head::Visit;
 use super::html::Html;
 use super::page::Page;
 use super::person::Person;
 use super::state::{self, Lens};
-use crate::http::params::Params;
-use crate::http::{Problem, link};
+use super::{event, events, relay};
+use crate::http::Problem;
+use crate::http::params::{self, Params};
 
 pub(super) const PATH: &str = "/go";
 const RESOLVE: &str = "/v1/resolve";
 
+/// `GET /go?q=`: a link to what an input names, and the page that says why it names nothing.
 pub(super) async fn go(visit: Visit, mut p: Params) -> Result<Response, Problem> {
     let input = p.one("q", |text| Ok(text.trim().to_owned()));
     p.done()?;
     let input = input.unwrap_or_default();
-    let target = visit.query().resolve(&input, visit.budget()).await;
-    let answer = match target {
+    match judge(&visit, &input).await? {
+        Way::To(path) => Ok(to(&path)),
+        Way::Page(answer) => Ok(page(&visit, &input, answer)),
+    }
+}
+
+/// `POST /go`: the box. It changes nothing, so a form of another site only opens a page, as a link does.
+pub(super) async fn open(visit: Visit, body: Bytes) -> Result<Response, Problem> {
+    // bytes that are no text name nothing
+    let form = params::pairs(std::str::from_utf8(&body).unwrap_or_default())?;
+    let input = form.into_iter().find(|(name, _)| name == "q");
+    let input = input.map_or(String::new(), |(_, value)| value.trim().to_owned());
+    match judge(&visit, &input).await? {
+        Way::To(path) => Ok(to(&path)),
+        // 64 hex characters that name nothing here can be a secret key: they go into no address
+        Way::Page(answer @ (Answer::Secret | Answer::NoId)) => Ok(page(&visit, &input, answer)),
+        Way::Page(_) if input.is_empty() => Ok(to(PATH)),
+        Way::Page(_) => Ok(to(&asked(&input))),
+    }
+}
+
+/// The address of the page about `input`.
+fn asked(input: &str) -> String {
+    format!("{PATH}?q={}", escape(input))
+}
+
+/// Where an input leads.
+enum Way {
+    To(String),
+    Page(Answer),
+}
+
+async fn judge(visit: &Visit, input: &str) -> Result<Way, Problem> {
+    let context = visit.context();
+    let target = match visit.query().resolve(input, visit.budget()).await {
+        Ok(target) => target,
         // the one refusal of the resolver
-        Err(ReadError::InvalidFilter { .. }) => Answer::Secret,
+        Err(ReadError::InvalidFilter { .. }) => return Ok(Way::Page(Answer::Secret)),
         Err(e) => return Err(e.into()),
-        Ok(target) => match target {
-            Target::Event(id) => return Ok(to(&format!("/events/{}", hex(id.0)))),
-            Target::Address(coordinate) => {
-                let id = nip19::encode(&Input::Address(coordinate));
-                return Ok(to(&format!("/events/{}", escape(&id))));
-            }
-            Target::Author(key) => return Ok(to(&author(key))),
-            Target::Relay(url) => return Ok(to(&link("/relays", &url, None))),
-            Target::Kind(kind) => return Ok(to(&format!("/kinds/{kind}"))),
-            Target::Hashtag(tag) => {
-                let address = Address(vec![("#t".to_owned(), tag)]);
-                return Ok(to(&address.to("/events", &[], &[])));
-            }
-            Target::EventOrAuthor(id, key) => both(&visit, &id, key).await?,
-            Target::NoEventNorAuthor => Answer::NoId,
-            Target::UnknownRelay(url) => Answer::NoRelay {
-                rules: rules(&input, &url),
-                url,
-            },
-            Target::NoRelay(why) => Answer::NoUrl(why),
-            Target::Nip05 => Answer::Name,
-            Target::Text => Answer::Text,
-        },
     };
+    let list = |name: &str, value: String| {
+        let address = Address(vec![(name.to_owned(), value)]);
+        address.to(events::PATH, &[], &[])
+    };
+    Ok(match target {
+        Target::Event(id) => Way::To(format!("/events/{}", hex(id.0))),
+        Target::Address(coordinate) => {
+            let id = nip19::encode(&Input::Address(coordinate));
+            Way::To(format!("/events/{}", escape(&id)))
+        }
+        Target::Author(key) => Way::To(author(key)),
+        Target::Relay(url) => {
+            let page = relay::path(context, &url);
+            Way::To(page.unwrap_or_else(|| list("relay", url.as_str().to_owned())))
+        }
+        Target::Kinds(kinds) => {
+            let page = match kinds.as_slice() {
+                [kind] => context.kind(*kind),
+                _ => None,
+            };
+            let numbers: Vec<String> = kinds.iter().map(u16::to_string).collect();
+            Way::To(page.unwrap_or_else(|| list("kinds", numbers.join(","))))
+        }
+        Target::Hashtag(tag) => Way::To(list("#t", tag)),
+        Target::EventOrAuthor(id, key) => Way::Page(both(visit, &id, key).await?),
+        Target::NoEventNorAuthor => Way::Page(Answer::NoId),
+        Target::WaitingRelay(url) => Way::Page(Answer::Waits(url)),
+        Target::UnknownRelay(url) => Way::Page(Answer::NoRelay {
+            rules: rules(input, &url),
+            url,
+        }),
+        Target::NoRelay(why) => Way::Page(Answer::NoUrl(why)),
+        Target::Nip05 => Way::Page(Answer::Name),
+        Target::Broken => Way::Page(Answer::Broken),
+        Target::Text if input.is_empty() => Way::Page(Answer::Forms),
+        Target::Text => match visit.query().search_state().await? {
+            SearchSurface::Ready => Way::To(list("search", input.to_owned())),
+            state => Way::Page(Answer::NoSearch(state)),
+        },
+    })
+}
+
+fn page(visit: &Visit, input: &str, answer: Answer) -> Response {
     let status = answer.status();
-    let page = Html::of(&GoPage::new(visit.page(String::new()), &input, answer));
-    Ok(super::answer(status, page))
+    let page = Html::of(&GoPage::new(visit.page(String::new()), input, answer));
+    super::answer(status, page)
 }
 
 fn to(path: &str) -> Response {
@@ -109,6 +166,8 @@ struct Both {
 enum Answer {
     Both(Box<Both>),
     NoId,
+    /// A relay that the census has not checked yet.
+    Waits(RelayUrl),
     /// A relay that the registry does not hold, with the rules that wrote its address.
     NoRelay {
         url: RelayUrl,
@@ -118,25 +177,35 @@ enum Answer {
     NoUrl(UrlError),
     /// A NIP-05 name.
     Name,
-    Text,
+    /// An id with a character that is missing or wrong.
+    Broken,
+    /// The box is empty: the forms that it takes.
+    Forms,
+    /// Words to search, and no search now.
+    NoSearch(SearchSurface),
     Secret,
 }
 
 impl Answer {
     fn status(&self) -> StatusCode {
         match self {
-            Answer::Both(_) | Answer::Name | Answer::Text => StatusCode::OK,
-            Answer::NoId | Answer::NoRelay { .. } | Answer::NoUrl(_) => StatusCode::NOT_FOUND,
+            Answer::Both(_) | Answer::Name | Answer::Forms | Answer::NoSearch(_) => StatusCode::OK,
+            Answer::NoId
+            | Answer::Broken
+            | Answer::Waits(_)
+            | Answer::NoRelay { .. }
+            | Answer::NoUrl(_) => StatusCode::NOT_FOUND,
             Answer::Secret => StatusCode::BAD_REQUEST,
         }
     }
 
     fn title(&self) -> &'static str {
         match self {
-            Answer::Both(_) | Answer::Name | Answer::Text => {
+            Answer::Both(_) | Answer::Name | Answer::Forms | Answer::NoSearch(_) => {
                 "Open an event, an author, a relay or a kind"
             }
-            Answer::NoId => "Not found here",
+            Answer::NoId | Answer::Broken => "Not found here",
+            Answer::Waits(_) => "Not checked yet",
             Answer::NoRelay { .. } | Answer::NoUrl(_) => "Not known here",
             Answer::Secret => "Refused: a secret key",
         }
@@ -207,7 +276,7 @@ fn rules(input: &str, url: &RelayUrl) -> Vec<Rule> {
 pub(super) fn field(value: &str, label: Option<&'static str>) -> Html {
     #[derive(Template)]
     #[template(
-        source = r##"{% if let Some(label) = label %}<label class="ubox-l" for="go-q">{{ label }}</label>{% endif %}<form class="ubox" action="/go" role="search" aria-label="Open from this page">{% if label.is_none() %}<label class="sr" for="go-q">An identifier to open</label>{% endif %}<input class="field" id="go-q" name="q" type="search"{% if !value.is_empty() %} value="{{ value }}"{% endif %} placeholder="Event id, npub, relay, kind or #hashtag" spellcheck="false" autocomplete="off"><button class="btn primary">Go</button></form>"##,
+        source = r##"{% if let Some(label) = label %}<label class="ubox-l" for="go-q">{{ label }}</label>{% endif %}<form class="ubox" action="/go" method="post" role="search" aria-label="Open from this page">{% if label.is_none() %}<label class="sr" for="go-q">An identifier to open, or words to search</label>{% endif %}<input class="field" id="go-q" name="q" type="search"{% if !value.is_empty() %} value="{{ value }}"{% endif %} placeholder="{{ HINT }}" spellcheck="false" autocomplete="off"><button class="btn primary">Go</button></form>"##,
         ext = "html"
     )]
     struct Field {
@@ -220,6 +289,9 @@ pub(super) fn field(value: &str, label: Option<&'static str>) -> Html {
     })
 }
 
+/// What stands in the empty box.
+pub(super) const HINT: &str = "Event id, npub, relay, kind or words";
+
 #[derive(Template)]
 #[template(path = "go.html")]
 struct GoPage {
@@ -227,18 +299,24 @@ struct GoPage {
     title: Html,
     field: Html,
     notice: Option<Html>,
-    /// The box takes nothing yet: no word of refusal.
-    is_empty: bool,
+    /// The search of the events for this input, where this installation has one.
+    search: Option<String>,
     answer: Answer,
 }
 
 impl GoPage {
     fn new(base: Page, input: &str, answer: Answer) -> GoPage {
         let is_secret = matches!(answer, Answer::Secret);
-        let is_form = matches!(answer, Answer::Name | Answer::Text);
+        let is_form = matches!(
+            answer,
+            Answer::Name | Answer::Forms | Answer::NoSearch(_) | Answer::Broken | Answer::NoId
+        );
         let given = if is_secret { "" } else { input };
         let twin = format!("{RESOLVE}?q={}", escape(given));
+        let search = Address(vec![("search".to_owned(), input.to_owned())]);
+        let is_name = matches!(answer, Answer::Name) && base.context.leads(events::PATH);
         GoPage {
+            search: is_name.then(|| search.to(events::PATH, &[], &[])),
             page: Page {
                 title: answer.title().to_owned(),
                 json: (!is_secret && !is_form)
@@ -260,7 +338,6 @@ impl GoPage {
             .into(),
             field: field(given, None),
             notice: notice(&answer),
-            is_empty: input.is_empty(),
             answer,
         }
     }
@@ -273,36 +350,35 @@ impl GoPage {
         Kind(*kind).name()
     }
 
-    /// The search of the known relays for the host of `url`.
-    fn known(&self, url: &RelayUrl) -> String {
+    /// The search of the known relays for the host of `url`, where the list of relays is a page.
+    fn known(&self, url: &RelayUrl) -> Option<String> {
+        const LIST: &str = "/relays";
         let address = Address(vec![
             ("scope".to_owned(), "known".to_owned()),
             ("q".to_owned(), url.host().to_owned()),
         ]);
-        address.to("/relays", &[], &[])
+        let is_there = self.page.context.leads(LIST);
+        is_there.then(|| address.to(LIST, &[], &[]))
     }
 
-    /// An input that is no form, and not an empty box.
-    fn is_unknown(&self) -> bool {
-        matches!(self.answer, Answer::Text) && !self.is_empty
-    }
-
-    fn add(&self, url: &RelayUrl) -> String {
-        format!("bigbrotr relay add {}", shell_word(url.as_str()))
+    /// The command of the operator for the relay of `url`.
+    fn command(&self, what: &str, url: &RelayUrl) -> String {
+        format!("bigbrotr relay {what} {}", shell_word(url.as_str()))
     }
 }
 
-/// The address of an unknown relay as the registry would hold it.
-fn canonical_form(url: &RelayUrl) -> Html {
+/// A URL in its one form, and what this installation has of it.
+fn url_line(url: &RelayUrl, what: &'static str) -> Html {
     #[derive(Template)]
-    #[template(
-        source = "The canonical form of this address is <code>{{ url }}</code>. No relay of the registry has it, as a relay or as an alias, so this installation has no data about it.",
-        ext = "html"
-    )]
-    struct Form<'a> {
+    #[template(source = "<code>{{ url }}</code> {{ what }}", ext = "html")]
+    struct Line<'a> {
         url: &'a str,
+        what: &'static str,
     }
-    Html::of(&Form { url: url.as_str() })
+    Html::of(&Line {
+        url: url.as_str(),
+        what,
+    })
 }
 
 fn notice(answer: &Answer) -> Option<Html> {
@@ -327,9 +403,37 @@ fn notice(answer: &Answer) -> Option<Html> {
                 ),
             ],
         ),
+        Answer::Waits(url) => note(
+            "This relay waits for its first check",
+            vec![url_line(
+                url,
+                "is known here, and nothing of it is read yet: the census checks it first, and only then its events are \
+                 collected. This happens by itself.",
+            )],
+        ),
         Answer::NoRelay { url, .. } => note(
-            "No relay with this address in the registry",
-            vec![canonical_form(url)],
+            "No relay of this installation has this address",
+            vec![url_line(
+                url,
+                "is no relay of the registry, and no other name of one, so this installation has no data about it.",
+            )],
+        ),
+        Answer::Broken => note(
+            "This id is not whole",
+            vec![Html::text(
+                "A character is missing or wrong. Copy the id again, from its first character to its last.",
+            )],
+        ),
+        Answer::NoSearch(SearchSurface::Building) => note(
+            "These are words, and the search is not ready yet",
+            vec![Html::text(
+                "This installation is still building the index of the words. Until then the box opens one thing by its \
+                 identifier.",
+            )],
+        ),
+        Answer::NoSearch(_) => note(
+            "These are words, and the search is off on this installation",
+            vec![Html::text("The box opens one thing by its identifier.")],
         ),
         Answer::NoUrl(why) => note(
             "No relay can have this address",
@@ -347,14 +451,14 @@ fn notice(answer: &Answer) -> Option<Html> {
                 tone: Tone::Error,
                 lead: "This looks like a secret key: never paste it anywhere".to_owned(),
                 lines: vec![Html::text(
-                    "Anyone who has it can sign as you. It was not stored and not logged, and this page does not show \
-                     it back. If you pasted it into other places too, move to a new key.",
+                    "Anyone who has it can sign as you. This installation did not store it, did not log it and does \
+                     not show it back. If you pasted it into other places too, move to a new key.",
                 )],
                 ..Notice::default()
             }
             .into(),
         ),
-        Answer::Both(_) | Answer::Text => None,
+        Answer::Both(_) | Answer::Forms => None,
     }
 }
 

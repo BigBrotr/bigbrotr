@@ -392,6 +392,8 @@ pub enum MissingWord {
     NotAudited,
     /// The census or the job that measures it is off, or an input kind is stored at `meta`.
     NotMeasured,
+    /// The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.
+    NotYet,
     /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
     NotKeptPerInsertDay,
     /// The count does not fit the budget of the request.

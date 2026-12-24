@@ -22,6 +22,7 @@ pub fn label(word: MissingWord) -> &'static str {
         MissingWord::NotCollected => "not collected",
         MissingWord::NotAudited => "not audited",
         MissingWord::NotMeasured => "not measured by this installation",
+        MissingWord::NotYet => "not counted yet",
         MissingWord::NotKeptPerInsertDay => "not kept per insert day",
         MissingWord::OverBudget => "over budget",
     }
@@ -33,6 +34,10 @@ pub struct Reason {
     pub text: String,
     pub fix: Option<&'static str>,
 }
+
+/// When a number of the daily job is there: it runs half an hour after midnight UTC.
+pub const FIRST_COUNT: &str =
+    "counted once a day, after midnight UTC: the numbers of a day are there at 00:30 UTC";
 
 /// The command that starts the census again.
 pub const START_CENSUS: &str = "docker compose up -d census";
@@ -69,10 +74,10 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
             ("the census has not come to it yet".to_owned(), None)
         }
         (MissingWord::NotMeasured, Part::Record) => (
-            "its job has not come to it yet, or a kind that it reads is stored at the level meta"
-                .to_owned(),
+            "a kind that it needs is stored without its tags, at the level meta".to_owned(),
             None,
         ),
+        (MissingWord::NotYet, _) => (FIRST_COUNT.to_owned(), None),
         (MissingWord::NotRecorded, _) => ("provenance was off for this period".to_owned(), None),
         (MissingWord::NotAudited, _) => ("no audit that ended ok covers it".to_owned(), None),
         (MissingWord::NotKeptPerInsertDay, _) => (

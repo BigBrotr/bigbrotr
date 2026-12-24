@@ -54,6 +54,10 @@ pub enum Bound {
     ArrivedUntil,
 }
 
+/// The clocks of authors differ from the one of this installation: an event dated up to 15 min ahead is a new one, and
+/// one dated later says nothing of when it was written.
+const AHEAD_S: u64 = 15 * 60;
+
 /// The two bounds of a range, the start first.
 const CREATED: [Bound; 2] = [Bound::Since, Bound::Until];
 const ARRIVED: [Bound; 2] = [Bound::ArrivedSince, Bound::ArrivedUntil];
@@ -124,6 +128,27 @@ pub struct Filter {
 }
 
 impl Filter {
+    /// Where a list of the newest events for a person ends at `now_ms`: a date in the future would stand on top of it for
+    /// ever (docs/spec/api.md#newest). `None`: the filter says its own end, names its events, starts later, or follows
+    /// the arrivals.
+    pub fn newest_to(&self, now_ms: i64) -> Option<u64> {
+        let end = u64::try_from(now_ms / 1000).unwrap_or_default() + AHEAD_S;
+        let is_open = self.until.is_none()
+            && self.sort == EventSort::CreatedAt
+            && self.ids.is_empty()
+            && self.coordinates.is_empty()
+            && self.since.is_none_or(|since| since <= end);
+        is_open.then_some(end)
+    }
+
+    /// The events of the filter that are dated after `end`.
+    pub fn after(&self, end: u64) -> Filter {
+        let mut later = self.clone();
+        later.written.remove(&Bound::Since);
+        later.since = Some(end.saturating_add(1));
+        later
+    }
+
     /// The filter of a JSON object with the keys of NIP-01 (`ids`, `authors`, `kinds`, `#<letter>`, `since`, `until`,
     /// `limit`), NIP-50 (`search`) and the extensions of this core (`coordinates`, `relay`, `month`, `sort`,
     /// `arrived_since`, `arrived_until`). The bounds and `month` take a time value (docs/spec/api.md#time-values), a span

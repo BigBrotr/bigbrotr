@@ -41,6 +41,7 @@ use axum::routing::{get, post};
 use crate::http::{OwnPage, Pages};
 
 pub(crate) use crawl::tag as robots_tag;
+pub(crate) use go::HINT;
 pub use head::{Context, Share, Visit};
 pub use html::Html;
 pub use page::{Page, Place, Reader};
@@ -51,12 +52,12 @@ pub fn pages() -> Pages {
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
         .public(home::PATH, get(home::home))
-        .public(go::PATH, get(go::go))
+        .public(go::PATH, get(go::go).post(go::open))
         .public(about::PATH, get(about::about))
         .public(author::PATH, get(author::author))
         .public(map::PATH, get(map::map))
         .public(coverage::PATH, get(coverage::coverage))
-        .public(events::PATH, get(events::events))
+        .public(events::PATH, get(events::events).post(events::ask))
         .public(event::PATH, get(event::event))
         .ops(status::PATH, get(status::status))
         .ops(config::PATH, get(config::config))

@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
     AuthorsDoc, CollectionRole, CoverageDoc, CoverageItems, Health, MonthRelays, Period,
     RelayCountsDoc, RelaysBy,
 };
-use bigbrotr_core::time::{Axis, End, Time, parse};
+use bigbrotr_core::time::{Axis, End, Time, created_day, parse};
 use bigbrotr_core::unix_ms;
 use bigbrotr_query::stats::{self, AuthorsAsk, Paging, Range, When};
 use bigbrotr_query::{By, CoverageFilter, ReadError, RelayFilter};
@@ -119,7 +119,7 @@ fn last_month(day: &str) -> Option<String> {
     let Ok(Time::At(last)) = parse(day, Axis::CreatedAt, End::Last) else {
         return None;
     };
-    let next = fmt::created_day(last.saturating_add(1));
+    let next = created_day(last.saturating_add(1));
     let (next, this) = (next.get(..7)?, day.get(..7)?);
     if next != this {
         return Some(this.to_owned());
