@@ -18,6 +18,7 @@ use clickhouse::query::{Query, RowCursor};
 use clickhouse::{RowOwned, RowRead};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::admit::{self, Admission};
 use super::dump::Dump;
@@ -365,17 +366,37 @@ impl Source {
             .with_setting("input_format_parquet_use_offset_index", "0")
             // A column that is not there is an error, never a default value.
             .with_setting("input_format_parquet_allow_missing_columns", "0");
+        // The engine reads a Parquet file from its end, so the last part waits until the bytes are those that were proven.
+        let mut sum = (!file.path.ends_with(LINES)).then(Sha256::new);
+        let mut last = Vec::new();
         loop {
             let mut part = vec![0; 1 << 20];
             let n = text.read(&mut part).map_err(Stop::Disk)?;
-            if n == 0 {
+            part.truncate(n);
+            if let Some(sum) = &mut sum {
+                sum.update(&part);
+            }
+            let is_end = n == 0;
+            if is_end
+                && sum
+                    .take()
+                    .is_some_and(|sum| hex::encode(sum.finalize()) != file.sha256)
+            {
+                return Err(Stop::Text(format!(
+                    "{} changed while the import ran: its SHA-256 is no longer that of the {MANIFEST}",
+                    file.path
+                )));
+            }
+            let ready = std::mem::replace(&mut last, part);
+            if !ready.is_empty() {
+                insert
+                    .send(ready.into())
+                    .await
+                    .map_err(|e| loaded.failed(e))?;
+            }
+            if is_end {
                 break;
             }
-            part.truncate(n);
-            insert
-                .send(part.into())
-                .await
-                .map_err(|e| loaded.failed(e))?;
         }
         insert.end().await.map_err(|e| loaded.failed(e))?;
         Ok(loaded)

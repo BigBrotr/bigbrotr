@@ -118,6 +118,8 @@ enum Of {
     False,
     Struct(Vec<u8>),
     Structs(Vec<Vec<u8>>),
+    /// A list whose elements have the type that the file names, and their bytes.
+    List(u8, Vec<Vec<u8>>),
 }
 
 /// A struct of `fields`, each after the one before it by its id.
@@ -132,6 +134,7 @@ fn fields(fields: &[(u8, Of)]) -> Vec<u8> {
             Of::Text(text) => (8, [size(text.len()), text.as_bytes().to_vec()].concat()),
             Of::Struct(bytes) => (12, bytes.clone()),
             Of::Structs(of) => (9, [vec![0xfc], size(of.len()), of.concat()].concat()),
+            Of::List(kind, of) => (9, [vec![0xf0 | kind], size(of.len()), of.concat()].concat()),
         };
         match id.checked_sub(last).filter(|more| (1..16).contains(more)) {
             Some(more) => out.push(more << 4 | kind),
@@ -444,4 +447,83 @@ fn pages_as_the_engine_goes() {
     assert_eq!(walked(24), Ok(()));
     let why = "is after more bytes than an import takes of one file";
     assert!(walked(23).unwrap_err().ends_with(why));
+}
+
+// Property: a list whose elements have another type than the format gives them is refused, wherever it stands. The engine
+// reads them as the format says and the file as it names them, so a text in place of a number is more fields for the one
+// and nothing for the other: with it a file showed the walk no zstd and the engine an endless page. The lists as writers
+// write them pass, also with no element. Source of truth: the lists of `parquet.thrift` of the format.
+#[test]
+fn lists_as_the_engine_reads_them() {
+    const NUMBER: u8 = 5;
+    const LONG: u8 = 6;
+    const TEXT: u8 = 8;
+    const STRUCT: u8 = 12;
+    let text = |t: &str| [size(t.len()), t.as_bytes().to_vec()].concat();
+    let body = page(0, 12, &zstd(b"twelve bytes"));
+    let bytes = i64::try_from(body.len()).unwrap();
+    // The lists of the footer, of a row group, and of a column: its encodings, its path, its words, the counts of its
+    // pages, and the numbers in the struct of its sizes.
+    type Lists = [Option<(u8, Vec<Vec<u8>>)>; 7];
+    let of = |lists: Lists, encrypted: bool| {
+        let [schema, sorting, encodings, path, words, pages, sizes] =
+            lists.map(|list| list.map(|(kind, of)| Of::List(kind, of)));
+        let optional = |id: u8, of: Option<Of>| of.map(|of| (id, of));
+        let meta: Vec<(u8, Of)> = [
+            optional(2, encodings),
+            optional(3, path),
+            Some((4, Of::I32(ZSTD))),
+            Some((7, Of::I64(bytes))),
+            optional(8, words),
+            Some((9, Of::I64(4))),
+            optional(13, pages),
+            optional(16, sizes.map(|of| Of::Struct(fields(&[(2, of)])))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let mut column = vec![(2, Of::I64(0)), (3, Of::Struct(fields(&meta)))];
+        column.extend(encrypted.then(|| (8, Of::Struct(vec![0]))));
+        let mut group = vec![(1, Of::Structs(vec![fields(&column)])), (3, Of::I64(1))];
+        group.extend(optional(4, sorting));
+        let mut footer = vec![(1, Of::I32(2))];
+        footer.extend(optional(2, schema));
+        footer.extend([(3, Of::I64(1)), (4, Of::Structs(vec![fields(&group)]))]);
+        ended(&body, &fields(&footer))
+    };
+    let number = || vec![zigzag(3), zigzag(0)];
+    let as_written = || -> Lists {
+        [
+            Some((STRUCT, vec![vec![0]])),
+            Some((STRUCT, vec![vec![0]])),
+            Some((NUMBER, number())),
+            Some((TEXT, vec![text("content")])),
+            Some((STRUCT, vec![vec![0]])),
+            Some((STRUCT, vec![vec![0]])),
+            Some((LONG, number())),
+        ]
+    };
+    assert_eq!(says(&of(as_written(), false)), Ok(()));
+    assert_eq!(says(&of([const { None }; 7], false)), Ok(()));
+    let empty = as_written().map(|list| list.map(|(kind, _)| (kind, Vec::new())));
+    assert_eq!(says(&of(empty, false)), Ok(()));
+
+    let form = Err("its footer is not as a writer of Parquet writes it".to_owned());
+    for n in 0..7 {
+        for kind in [3, NUMBER, TEXT, STRUCT] {
+            let mut lists = as_written();
+            let right = lists[n].as_ref().unwrap().0;
+            if kind == right || (kind, right) == (NUMBER, LONG) {
+                continue;
+            }
+            let element = match kind {
+                TEXT => text("more fields"),
+                STRUCT => vec![0],
+                _ => vec![2],
+            };
+            lists[n] = Some((kind, vec![element]));
+            assert_eq!(says(&of(lists, false)), form, "list {n} of the type {kind}");
+        }
+    }
+    assert_eq!(says(&of(as_written(), true)), form, "an encrypted column");
 }

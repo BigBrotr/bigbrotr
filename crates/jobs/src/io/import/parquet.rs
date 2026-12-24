@@ -118,6 +118,7 @@ impl Footer {
                         rows = Some(group.number(kind, I64)?);
                         Ok(())
                     }
+                    4 => group.skip_list(kind, STRUCT),
                     _ => group.skip(kind),
                 })?;
                 // The engine passes over a group with no row, whose places can be those of no page.
@@ -130,6 +131,7 @@ impl Footer {
                 writer = file.text(kind)?;
                 Ok(())
             }
+            2 | 5 | 7 => file.skip_list(kind, STRUCT),
             _ => file.skip(kind),
         })?;
         Ok(Footer { chunks, writer })
@@ -146,6 +148,8 @@ impl Footer {
                     7 => &mut bytes,
                     9 => &mut data,
                     11 => &mut dictionary,
+                    3 => return of.skip_list(kind, BINARY),
+                    8 | 13 => return of.skip_list(kind, STRUCT),
                     _ => return of.skip(kind),
                 };
                 *into = Some(of.number(kind, if id == 4 { I32 } else { I64 })?);
@@ -155,6 +159,8 @@ impl Footer {
                 indexed = true;
                 column.skip(kind)
             }
+            // The keys of an encrypted column, with a list of texts in them.
+            8 => Err(malformed()),
             _ => column.skip(kind),
         })?;
         let codec = codec.unwrap_or_default();
@@ -534,7 +540,21 @@ impl<R: BufRead> Thrift<R> {
         (0..n).try_for_each(|_| take(self))
     }
 
-    /// Passes over the value of a field that nobody reads here.
+    /// Passes over a list whose elements have the type `want` in the format. The engine reads them as `want` whatever
+    /// type the file names, so with another one it would go on at another byte than the walk.
+    fn skip_list(&mut self, kind: u8, want: u8) -> io::Result<()> {
+        if kind != LIST {
+            return Err(malformed());
+        }
+        let (of, n) = self.elements()?;
+        if of != want && n > 0 {
+            return Err(malformed());
+        }
+        (0..n).try_for_each(|_| self.skip_value(want, DEPTH))
+    }
+
+    /// Passes over the value of a field that nobody reads here. A list in it is one of numbers, as each list of the
+    /// format is that `skip_list` does not get: the numbers of each size have one form.
     fn skip(&mut self, kind: u8) -> io::Result<()> {
         // The value of a bool is its type.
         if [TRUE, FALSE].contains(&kind) {
@@ -557,7 +577,10 @@ impl<R: BufRead> Thrift<R> {
             }
             LIST | SET => {
                 let (of, n) = self.elements()?;
-                (0..n).try_for_each(|_| self.skip_value(of, depth))
+                if ![I16, I32, I64].contains(&of) && n > 0 {
+                    return Err(malformed());
+                }
+                (0..n).try_for_each(|_| self.varint().map(drop))
             }
             STRUCT => self.fields(|of, _, kind| match kind {
                 TRUE | FALSE => Ok(()),

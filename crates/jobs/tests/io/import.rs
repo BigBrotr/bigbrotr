@@ -2202,6 +2202,33 @@ fn own_folder(here: &Here, name: &str, files: &[(&str, Vec<u8>, u64)]) -> PathBu
     folder
 }
 
+// Property: the server gets the bytes that were proven: a file of a folder that is another one when its turn comes stops
+// the import with its name, and no row of it is there. Source of truth: a whole file with another event, which this test
+// puts in place of the first one once the plan is there, and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_that_changes_under_the_import() {
+    let here = Here::new().await;
+    let [proven, other] = ["proven", "other"].map(|text| stored(1, NOV, 1, &[], text, CUT));
+    let proven = parquet(&here, &rows_of_events(&[line(&proven)])).await;
+    let other = parquet(&here, &rows_of_events(&[line(&other)])).await;
+    let folder = own_folder(&here, "changes", &[("events/part-0000.parquet", proven, 1)]);
+    let policy = KindPolicy::all(Level::Full);
+    let mut said = |said: &Said<'_>| {
+        if matches!(said, Said::Plan(_)) {
+            std::fs::write(folder.join("events/part-0000.parquet"), &other).unwrap();
+        }
+    };
+    let done = here
+        .run_as(here.cmd(&folder, None), &policy, &mut said)
+        .await;
+    let stopped = done.unwrap_err().to_string();
+    assert!(
+        stopped.contains("events/part-0000.parquet changed while the import ran"),
+        "{stopped}"
+    );
+    assert_eq!(here.ch("SELECT toString(count()) FROM events").await, ["0"]);
+}
+
 // Property: no file of a stranger holds a core of a running server. A file of each codec whose first page names a byte
 // more than it has is refused in words, a second import of each too, and then the server has no query and no thread in its
 // reader of Parquet; the whole files come in on the same server. One of zstd and one of brotli are refused before the
