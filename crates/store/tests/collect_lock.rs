@@ -247,6 +247,14 @@ async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
         .unwrap_or_else(|_| panic!("{what}: not in 1,800 s"))
 }
 
+/// `doctor --full` with `wait`: the bodies of the test are read whatever the day of the run is, and before `batch`.
+fn every_day(wait: Duration) -> Args {
+    Args {
+        full: true,
+        ..Args::waiting(wait)
+    }
+}
+
 /// The epoch that doctor waits for, when collect holds the database and its wait is 0.
 fn in_flight<T>(r: Result<T, Error>) -> i64 {
     match r {
@@ -280,7 +288,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     ));
     let first = holder(&db).await.unwrap();
     assert_eq!(
-        in_flight(run_with(db.store(), Args::waiting(Duration::ZERO)).await),
+        in_flight(run_with(db.store(), every_day(Duration::ZERO)).await),
         1
     );
 
@@ -306,7 +314,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     .await;
     assert_eq!(epochs(&db).await, 1);
     assert_eq!(
-        in_flight(run_with(db.store(), Args::waiting(Duration::ZERO)).await),
+        in_flight(run_with(db.store(), every_day(Duration::ZERO)).await),
         1
     );
 
@@ -317,7 +325,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
         .await
         .unwrap();
     let reader = second(&db).await;
-    let run = tokio::spawn(async move { run_with(&reader, Args::waiting(Duration::MAX)).await });
+    let run = tokio::spawn(async move { run_with(&reader, every_day(Duration::MAX)).await });
     let stopped = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
                    AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()";
     let doc = within(

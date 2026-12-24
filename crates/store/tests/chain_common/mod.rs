@@ -356,10 +356,11 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// The invariants that `bigbrotr doctor` finds on `db`: the checks of lane store-ops, apart from the writer.
+/// The invariants that `bigbrotr doctor --full` finds on `db`, on every day: the checks of lane store-ops, apart from the
+/// writer.
 pub(crate) async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     match (OpsCmd::Doctor {
-        full: false,
+        full: true,
         strict: false,
         report: false,
         facts: Default::default(),
