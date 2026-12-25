@@ -83,8 +83,11 @@ pub(super) async fn event(
     });
     let page = match list {
         Some(page) => {
-            let doc = visit.query().event(&asked, at_ms, visit.budget()).await?;
-            super::event_relays::page(&visit, &doc, at_ms, words, &page).await?
+            let found = visit
+                .query()
+                .event_found(&asked, at_ms, visit.budget())
+                .await?;
+            super::event_relays::page(&visit, &found, at_ms, words, &page).await?
         }
         None => {
             let view = View {
@@ -108,7 +111,7 @@ struct View {
 async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Problem> {
     let (q, budget) = (visit.query(), visit.budget());
     let found = q.event_found(&view.address, at_ms, budget).await?;
-    let author = event_id(found.pubkey()).ok_or_else(Problem::internal)?;
+    let author = event_id(&found.doc().event.pubkey).ok_or_else(Problem::internal)?;
     let author = PubKey(author.0);
     // the presence of an event is its one long read: the short ones stand beside it
     let marked = async {
@@ -116,7 +119,10 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
         Ok::<_, ReadError>((doc, q.profile(&author, budget).await?))
     };
     let (seen, marked) = visit
-        .both(q.event_seen(&found, &PresenceWord::ALL, RELAYS), marked)
+        .both(
+            q.event_seen(&found, Some((&PresenceWord::ALL, RELAYS))),
+            marked,
+        )
         .await;
     let (seen, (doc, profile)) = (seen?, marked?);
     let (doc, seen) = seen.complete(doc);

@@ -1,0 +1,11 @@
+$ bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18 --scan --since 2027-05-14
+kind 1 · created 2027-05-14 08:58:21 UTC · level full
+id       a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
+verified ✓ id and signature · checked at admission
+author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj
+content  first light from the relay in the attic. bigbrotr on an old laptop, 100
+         relays, 6GB
+tags     2 tags: t attic, client nostrudel
+marks    no request of its author to delete it
+
+provenance not read: a scan gives the event only
