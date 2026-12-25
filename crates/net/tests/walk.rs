@@ -95,8 +95,10 @@ proptest! {
                 .iter()
                 .filter(|e| e.created_at == *s && asked(e, w, kinds))
                 .count();
+            // Or the last second with events, in doubt (`last_second_in_doubt`).
+            let last = !events.iter().any(|e| e.created_at < *s && asked(e, w, kinds));
             prop_assert!(
-                n >= page,
+                n >= page || (last && n >= 20),
                 "the gap {} holds {} events, under the page {}", s, n, page
             );
         }
@@ -107,6 +109,31 @@ proptest! {
             Status::Saturated
         };
         prop_assert_eq!((run.outcome.status, run.outcome.window), (status, w));
+    }
+
+    /// A relay that cuts its answers at 20 to 60 events, which the walk does not know: also in a window of few seconds,
+    /// where no page below the cut one shows it, every event is read or its second is named. Source of truth: the
+    /// generated content.
+    #[test]
+    fn unknown_cut_loses_nothing_in_silence(
+        seconds in proptest::collection::vec(0_u64..90, 1..5),
+        cut in 20_usize..60,
+        (kinds, below) in (1_u16..5, any::<bool>()),
+    ) {
+        let ids = (0_u64..).map(|n| n.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let events: Vec<Ev> = (100_u64..)
+            .zip(&seconds)
+            .flat_map(|(at, n)| std::iter::repeat_n(at, usize::try_from(*n).unwrap()))
+            .zip(ids)
+            .map(|(at, n)| ev(n, at, u16::try_from(n % u64::from(kinds)).unwrap()))
+            .collect();
+        let w = Window { t_from: if below { 0 } else { 100 }, t_to: 1_000 };
+        let relay = FakeRelay::new(&events, cut);
+        let run = drive(Walk::new(w, None, PAGE_START).up_to(5_000), &relay, None, &events, None);
+        for e in &events {
+            let named = run.outcome.saturated.iter().any(|g| g.second == e.created_at);
+            prop_assert!(run.ids.contains(&e.id) || named, "lost {:?}: {:?}", e, run.outcome);
+        }
     }
 
     #[test]
@@ -293,6 +320,81 @@ fn saturated_second() {
             kinds: vec![]
         }]
     );
+}
+
+/// The last second of a window that gives the same 30 events twice, with nothing below, can be one that the relay cut.
+/// Its kinds are asked one by one. The second is named when they bring more events, or when one kind has all 30, as no
+/// request can tell a cut from a second of 30 events there; with two kinds that bring the same 30, it is complete. No
+/// request more goes out when the relay gave a larger answer before, when its cut is known, or for a few events. Source of
+/// truth: docs/spec/collect.md#req-walk ("The saturated second"); the events by hand.
+#[test]
+fn last_second_in_doubt() {
+    let s = 1_000;
+    let of = |n: u64, kinds: u16| -> Vec<Ev> {
+        let kind = |n: u64| u16::try_from(n % u64::from(kinds)).unwrap();
+        (0..n).map(|n| ev(n, s, kind(n))).collect()
+    };
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
+    let from_s = Window { t_from: s, ..w };
+    let gap = |kinds: &[u16]| {
+        vec![Gap {
+            second: s,
+            kinds: kinds.iter().map(|k| Kind(*k)).collect(),
+        }]
+    };
+    let mut after_more = of(30, 1);
+    after_more.extend((0..40).map(|n| ev(1_000 + n, 1_500, 1)));
+    let unknown = |w| Walk::new(w, None, PAGE_START).up_to(5_000);
+    let cases = [
+        ("cut, two kinds", unknown(w), of(50, 2), 30, gap(&[]), 6),
+        ("cut, one kind", unknown(w), of(50, 1), 30, gap(&[0]), 5),
+        (
+            "cut at the bottom",
+            unknown(from_s),
+            of(50, 2),
+            30,
+            gap(&[]),
+            4,
+        ),
+        (
+            "whole, two kinds",
+            unknown(w),
+            of(30, 2),
+            500,
+            Vec::new(),
+            6,
+        ),
+        ("whole, one kind", unknown(w), of(30, 1), 500, gap(&[0]), 5),
+        (
+            "a larger answer before",
+            unknown(w),
+            after_more,
+            500,
+            Vec::new(),
+            3,
+        ),
+        (
+            "a known cut",
+            Walk::new(w, None, 500),
+            of(30, 1),
+            500,
+            Vec::new(),
+            3,
+        ),
+        ("19 events", unknown(w), of(19, 1), 500, Vec::new(), 3),
+    ];
+    for (name, walk, events, cut, gaps, requests) in cases {
+        let run = drive(walk, &FakeRelay::new(&events, cut), None, &events, None);
+        assert_eq!(run.outcome.saturated, gaps, "{name}");
+        assert_eq!(run.requests.len(), requests, "{name}: {:?}", run.requests);
+        assert_eq!((run.outcome.page, run.outcome.cut), (500, None), "{name}");
+        if name == "cut, two kinds" {
+            assert_eq!(run.ids.len(), 50, "{name}");
+        }
+    }
 }
 
 /// Relays that cut at 300, 500, 1,000 and 5,000: a walk of 20,000 seconds finds the page of each from the answers alone,

@@ -105,6 +105,8 @@ pub struct Walk {
     /// The largest page that came full, and the largest `limit` that got its `EOSE`.
     full: usize,
     answered: usize,
+    /// The most events of one answer, also in the walks before; `None`: the cut of the relay is known.
+    given: Option<usize>,
     /// The last page was full of ids already seen: only a larger one gets on.
     still: bool,
     /// A page above every one that got its `EOSE` went out and got none: the relay can be one that takes no such `limit`
@@ -151,6 +153,10 @@ struct Split {
     filled: Vec<Kind>,
     /// Kinds not asked remain: a walk over every kind.
     open: bool,
+    /// The count at which an answer is a full one, and what is left of it when only that count is in doubt
+    /// (`Walk::in_doubt`): more events than that in the answers show that the relay cut the page.
+    page: usize,
+    left: Option<usize>,
 }
 
 struct Short {
@@ -198,6 +204,7 @@ impl Walk {
             cut: None,
             full: 0,
             answered: 0,
+            given: None,
             still: false,
             refused: false,
             mode,
@@ -215,6 +222,13 @@ impl Walk {
     /// The walk asks twice as much after each full page, up to `most`, until the relay cuts an answer (rule 4).
     pub fn up_to(mut self, most: usize) -> Self {
         self.most = most.max(self.page);
+        // A page above the first one follows a full page of half its size.
+        let before = if self.page > PAGE_START {
+            self.page / 2
+        } else {
+            0
+        };
+        self.given = Some(before);
         self
     }
 
@@ -463,17 +477,18 @@ impl Walk {
     }
 
     fn walk_page(&mut self, until: u64, acc: Acc) {
+        self.given = self.given.map(|given| given.max(acc.received));
         let before = self.short.take();
         let same = before.as_ref().is_some_and(|s| s.count == acc.received);
-        if let Some(short) = before
-            && acc.new > 0
+        if acc.new > 0
+            && let Some(short) = &before
         {
-            if let Some((second, kinds)) = short.complete {
+            if let Some((second, kinds)) = &short.complete {
                 // The cut shows that the page of that second was full: it is a saturated second. The walk asks it
                 // and then asks again below it, so this page counts only as the measure.
                 self.cuts(short.count);
                 self.seen.clear();
-                return self.saturated(second, &kinds);
+                return self.saturated(*second, kinds);
             }
             // Two counts that differ show no cut: the relay leaves events out of its answers, or got one since. One cut
             // is enough: below it a relay of the first sort would lower the page again and again.
@@ -484,6 +499,12 @@ impl Walk {
         let Some(oldest) = acc.oldest else {
             // An empty page, as `end_page` stops a walk at a page with no event inside the request: the end of the
             // walk, once its spot check passes (rule 3).
+            if let Some(short) = &before
+                && let Some((second, kinds)) = &short.complete
+                && self.in_doubt(short.count)
+            {
+                return self.split(*second, kinds, short.count, Some(short.count));
+            }
             return self.advance(None);
         };
         let full = acc.received >= self.page;
@@ -508,9 +529,13 @@ impl Walk {
             // A short page of ids already seen, all at `until`: that second is complete (rule 2), unless the next
             // page shows a cut.
             self.seen.clear();
+            let count = acc.received;
+            if same && until <= self.window.t_from && self.in_doubt(count) {
+                return self.split(until, &acc.kinds_at_oldest, count, Some(count));
+            }
             // A cut can have made it only when the page before was short with the same count.
             self.short = same.then_some(Short {
-                count: acc.received,
+                count,
                 complete: Some((until, acc.kinds_at_oldest)),
             });
             return self.advance(until.checked_sub(1));
@@ -536,21 +561,39 @@ impl Walk {
         self.cut = Some(self.most);
     }
 
+    /// The last second of the window with events gave `count` of them twice and nothing else, and no answer of the relay
+    /// had more: it can be a cut that no later page shows.
+    fn in_doubt(&self, count: usize) -> bool {
+        self.cut.is_none() && count >= CUT_MIN && self.given.is_some_and(|given| given <= count)
+    }
+
     /// A full page inside `second` with `present` kinds: the second is asked kind by kind.
     fn saturated(&mut self, second: u64, present: &BTreeSet<Kind>) {
+        self.split(second, present, self.page, None);
+    }
+
+    fn split(&mut self, second: u64, present: &BTreeSet<Kind>, page: usize, left: Option<usize>) {
         let mut split = Split {
             second,
             ask: Vec::new(),
             queue: VecDeque::new(),
             filled: Vec::new(),
             open: false,
+            page,
+            left,
         };
         split.full(self.kinds.as_deref(), present);
+        // In doubt the kinds present answer first: that others remain shows only when these bring more.
+        split.open &= left.is_none() || present.is_empty();
         self.split_next(split);
     }
 
     fn split_page(&mut self, mut split: Split, acc: &Acc) {
-        if acc.received >= self.page {
+        if let Some(left) = split.left {
+            split.left = left.checked_sub(acc.received);
+            split.open |= split.left.is_none() && self.kinds.is_none();
+        }
+        if acc.received >= split.page {
             let ask = mem::take(&mut split.ask);
             split.full(Some(&ask), &acc.kinds_at_oldest);
         }

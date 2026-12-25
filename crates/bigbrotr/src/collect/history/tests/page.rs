@@ -86,3 +86,34 @@ async fn left_out_events_end_no_window() {
     assert_eq!(lost, 0, "of {} events: {sessions:?}", shown.len());
     assert_eq!(sessions, [("ok".into(), NOV_1, DEC_1, String::new())]);
 }
+
+// page::last_second_is_read_or_named. Property: 400 events of one second, of two kinds, are all that a relay holds in
+// 2023-11, and it cuts each answer at 300: all 400 are in the archive, and the session names the second, as the relay can
+// hold other kinds there. With one page and nothing below it, no answer shows the cut: a walk that takes the second as
+// complete ends `ok`, all of 2023-11 covered, with 100 events lost. Hostile: the cut, below the page of 500. Sources of
+// truth: the corpus; `sessions FINAL` and `sightings`; docs/spec/collect.md#req-walk ("A last second in doubt").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn last_second_is_read_or_named() {
+    let at = NOV_1 + 10 * 86_400;
+    let keys = fixtures::keys();
+    let of_kind = |kind| {
+        let keys = &keys;
+        (0..200).map(move |n| {
+            fixtures::signed(&keys[0], at, Kind(kind), Vec::new(), format!("{kind} {n}"))
+        })
+    };
+    let corpus: Vec<Event> = of_kind(1).chain(of_kind(7)).collect();
+    let held = hex_ids(&corpus);
+    let cap = Hostile::PageCap { events: 300 };
+    let (sessions, archive) = Box::pin(archive_of_november(corpus, cap, |_| false)).await;
+    let lost = held.difference(&archive).count();
+    assert_eq!(lost, 0, "of {} events: {sessions:?}", held.len());
+    let [(status, t_from, t_to, named)] = &sessions[..] else {
+        panic!("one session of 2023-11: {sessions:?}");
+    };
+    assert_eq!(
+        (status.as_str(), *t_from, *t_to),
+        ("saturated", NOV_1, DEC_1)
+    );
+    assert!(named.contains(&at.to_string()), "{named}");
+}
