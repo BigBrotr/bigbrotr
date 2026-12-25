@@ -1387,7 +1387,8 @@ CREATE TABLE IF NOT EXISTS rank_runs (
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY run
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the two newest converged runs, one partition each. The keys above 1 / nodes come first: they are the ranking
+-- The keys of the two newest converged runs, one partition each. No backup holds them, as a run makes them again; they are
+-- synced, because the row in rank_runs says that they are whole. The keys above 1 / nodes come first: they are the ranking
 -- that people read and that NIP-85 publishes, a hundredth of the graph, so a page of them reads no other key. Behind them
 -- a key is found by its bytes in two ranges, and a node by the index, as the nodes follow the keys
 CREATE TABLE IF NOT EXISTS rank (
@@ -1407,7 +1408,7 @@ CREATE TABLE IF NOT EXISTS rank (
   reports_sent   UInt64 COMMENT 'Reports of the key.' CODEC(ZSTD(3)),
   INDEX node node TYPE minmax GRANULARITY 1
 ) ENGINE = MergeTree PARTITION BY run ORDER BY (below, pubkey)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- The graph of the two newest converged runs: serve walks the one of the newest from any key
 CREATE TABLE IF NOT EXISTS rank_edges (
@@ -1415,7 +1416,7 @@ CREATE TABLE IF NOT EXISTS rank_edges (
   source UInt32 COMMENT 'The follower: its node in rank.' CODEC(Delta, ZSTD(3)),
   target UInt32 COMMENT 'The followed key: its node in rank.' CODEC(Delta, ZSTD(3))
 ) ENGINE = MergeTree PARTITION BY run ORDER BY (source, target)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- The working tables of a run of the ranking, which each run makes new (docs/spec/statistics.md#rank-steps).
 
@@ -3302,8 +3303,9 @@ SELECT lower(hex(k.pubkey)) AS pubkey, k.position AS position, k.rank AS rank, k
        r.converged AS converged, r.floor AS floor, r.max_score AS max_score, r.service_key AS service_key
 FROM bigbrotr.rank AS k
 INNER JOIN bb.rank_runs AS r ON r.run = k.run
--- the number alone, so that the read opens the one partition of the run
-WHERE k.run = (SELECT max(run) FROM bigbrotr.rank_runs FINAL WHERE converged = 1)
+-- the number alone, so that the read opens the one partition of the run; of a run whose keys are here
+WHERE k.run = (SELECT max(run) FROM bigbrotr.rank
+               WHERE run IN (SELECT run FROM bigbrotr.rank_runs FINAL WHERE converged = 1))
 COMMENT 'The keys of the newest run of the ranking that converged, from the point of view of its seeds. Every run: bb.rank_runs.';
 
 -- v0.10: the zap receipts.

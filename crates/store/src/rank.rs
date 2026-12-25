@@ -25,7 +25,7 @@ pub struct Run {
 /// The newest runs that a change of `[rank]` is compared with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LastRuns {
-    /// The newest run that converged, whose scores are the ranking.
+    /// The newest run that converged.
     pub converged: Option<Run>,
     /// The newest run with a service key: the key that readers know.
     pub published: Option<Run>,

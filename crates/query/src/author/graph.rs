@@ -116,6 +116,7 @@ impl Author<'_> {
             (None, _) if !self.q.ranks => RankState::NoSeeds,
             (None, _) => match self.q.unranked().await? {
                 RankSurface::OverTheMemoryBound => RankState::OverTheMemoryBound,
+                RankSurface::ComputedAnew => RankState::ComputedAnew,
                 _ => RankState::NoConvergedRun,
             },
         };

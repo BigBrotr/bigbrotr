@@ -268,7 +268,7 @@ pub fn name(table: &str, partition: &str) -> String {
     match (table.strip_prefix("pg:"), partition) {
         (Some(table), _) => format!("the PostgreSQL table {table}"),
         (None, "" | lost::WHOLE) => table.to_owned(),
-        (None, partition) => format!("{table} {}", lost::words(table, partition)),
+        (None, partition) => format!("{table} {}", lost::words(partition)),
     }
 }
 
@@ -514,6 +514,5 @@ mod tests {
             says(&all, &whole, &short),
             (Trust::Damaged, 2, table, false)
         );
-        assert_eq!(name("rank", "7"), "rank run 7");
     }
 }

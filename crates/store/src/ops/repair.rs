@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 use super::bulk::{self, Ids};
 use super::rebuild::{self, Left, Rows};
+use super::restore::lost;
 use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
 use crate::calendar::day;
 use crate::client::IN_TRANSACTION;
@@ -26,6 +27,10 @@ const JOB: &str = "repair";
 pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 const DAY_MS: i64 = 86_400_000;
+
+/// The tables of the keys and the follows of the ranking, one partition a run. No rebuild gives them again, a new run
+/// does. The keys go first: a run counts while they are there.
+const OF_A_RUN: [&str; 2] = ["rank", "rank_edges"];
 
 /// What maintain saw of the engine and of the host at its last check.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -81,7 +86,9 @@ pub struct Checked {
 /// the engine set aside as broken; a broken part of a
 /// record table is `doctor`'s (`RecordPartBroken`), as no rebuild can give its rows. A broken part of a locator can hold
 /// the rows of any insert day, so its state is `rebuilding` from here on (`rebuild::lost`), as is that of a statistics
-/// table, whose numbers lack the rows of the part (`rebuild::statistics_lost`). The marks, the jobs, the
+/// table, whose numbers lack the rows of the part (`rebuild::statistics_lost`). A run of the ranking that lost a part
+/// loses its other rows too, so that no surface shows a ranking with holes, and maintain computes a new one
+/// (docs/spec/statistics.md#rank). The marks, the jobs, the
 /// states and the new checkpoint are one transaction, so a run that stops before its end leaves the old checkpoint and
 /// the next run does it all again. `boot_id`: `boot_id()`; `now`: the clock of the host, which seals the epochs (`ins`).
 pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checked, Error> {
@@ -106,9 +113,9 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         return Ok(Checked::default());
     }
     view_tables::fill(ch).await?;
-    let broken: Vec<(String, String)> = ch
+    let broken: Vec<(String, String, String)> = ch
         .query(
-            "SELECT table, name FROM system.detached_parts WHERE database = currentDatabase() \
+            "SELECT table, name, assumeNotNull(partition_id) FROM system.detached_parts WHERE database = currentDatabase() \
              AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected')) \
              AND table IN (SELECT name FROM system.tables \
                WHERE database = currentDatabase() AND storage_policy = 'derived' AND NOT has(?, name)) \
@@ -118,13 +125,24 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         .fetch_all()
         .await
         .map_err(ch_error("read the broken parts of the derived tables"))?;
-    let parts: Vec<String> = broken.iter().map(|(t, n)| format!("{t}/{n}")).collect();
+    let parts: Vec<String> = broken.iter().map(|(t, n, _)| format!("{t}/{n}")).collect();
     let before = stored.map(|c| c.broken).unwrap_or_default();
-    let mut queued: Vec<String> = broken
+    let new = broken
         .iter()
         .zip(&parts)
         .filter(|(_, part)| !before.contains(part))
-        .map(|((table, _), _)| format!("rebuild:{table}"))
+        .map(|(broken, _)| broken);
+    let (of_runs, of_tables): (Vec<_>, Vec<_>) =
+        new.partition(|(table, ..)| OF_A_RUN.contains(&table.as_str()));
+    for (_, _, run) in of_runs {
+        tracing::warn!(%run, "a part of this run of the ranking is broken: its keys go, and a new run is due");
+        for table in OF_A_RUN {
+            lost::empty(ch, table, run).await?;
+        }
+    }
+    let mut queued: Vec<String> = of_tables
+        .iter()
+        .map(|(table, ..)| format!("rebuild:{table}"))
         .collect();
     queued.dedup();
     let checkpoint = serde_json::json!({

@@ -1211,7 +1211,7 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
 }
 
 /// Whether the ranking has a run to make at `now`: that of a day from the first quiet hour after the day, and at once
-/// that of a view that has none yet.
+/// that of a view that has none yet or whose keys are gone.
 async fn ranking_due(job: block::Job<'_>, with: &With, now: SystemTime) -> Result<bool, Error> {
     let Some(view) = &with.rank else {
         return Ok(false);
@@ -1219,7 +1219,7 @@ async fn ranking_due(job: block::Job<'_>, with: &With, now: SystemTime) -> Resul
     let session = Session::open(job).await?;
     let due = graph::due(job, &session, view).await?;
     Ok(due.is_some_and(|due| {
-        due.new_view || unix_ms(now) >= (i64::from(due.cut) + 1) * DAY_MS + with.quiet_ms
+        due.at_once || unix_ms(now) >= (i64::from(due.cut) + 1) * DAY_MS + with.quiet_ms
     }))
 }
 
@@ -1299,6 +1299,9 @@ fn ranking(standing: &Standing) -> RankStatus {
                 in_force: Some(_), ..
             } => RankSurface::Ready,
             Standing { over: Some(_), .. } => RankSurface::OverTheMemoryBound,
+            Standing {
+                last: Some(last), ..
+            } if last.converged == 1 => RankSurface::ComputedAnew,
             Standing { .. } => RankSurface::NoConvergedRun,
         },
         in_force: standing.in_force.as_ref().map(|run| run.run),

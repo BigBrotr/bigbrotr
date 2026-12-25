@@ -289,6 +289,12 @@ fn surfaces(doc: &MetaDoc) -> Vec<Surface> {
                 "over_memory_bound",
                 "no ranking: the graph needs more memory than this machine gives it",
             ),
+            RankSurface::ComputedAnew => surface(
+                "rank",
+                false,
+                "computed_anew",
+                "the ranking is computed anew: it is back some minutes after the statistics are complete",
+            ),
             RankSurface::Ready => surface("rank", true, "ready", "a ranking can be read"),
         },
     ]

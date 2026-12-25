@@ -154,6 +154,15 @@ pub struct Newest {
     pub passes: u16,
     pub converged: u8,
     pub service_key: [u8; 32],
+    /// 1: its keys are in `rank`. After a restore they are not, as no backup holds them.
+    pub kept: u8,
+}
+
+impl Newest {
+    /// Whether it converged and its keys are gone.
+    fn is_lost(&self) -> bool {
+        self.converged == 1 && self.kept == 0
+    }
 }
 
 /// Where the ranking stands.
@@ -161,7 +170,7 @@ pub struct Newest {
 pub struct Standing {
     /// The newest run.
     pub last: Option<Newest>,
-    /// The newest run that converged, whose keys are the ranking.
+    /// The newest run that converged and has its keys: they are the ranking.
     pub in_force: Option<Newest>,
     /// The graph that was over the bound, when nothing ran after it.
     pub over: Option<Over>,
@@ -178,7 +187,7 @@ pub async fn standing(job: Job<'_>, session: &Session) -> Result<Standing, Error
         .map_err(Error::Json)?;
     Ok(Standing {
         last: runs.first().cloned(),
-        in_force: runs.into_iter().find(|run| run.converged == 1),
+        in_force: runs.into_iter().find(|run| run.kept == 1),
         over: position.and_then(|position| position.over),
     })
 }
@@ -206,26 +215,30 @@ async fn held(session: &Session) -> Result<Option<Vec<(Day, i32)>>, Error> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Due {
     pub cut: u16,
-    /// What the job did last was for another view or another bound: a person who changed the file waits for this run.
-    pub new_view: bool,
+    /// It waits for no quiet hour, because a person waits for it: what the job did last was for another view or another
+    /// bound, or its keys are gone.
+    pub at_once: bool,
 }
 
-/// The run that `view` lacks; `None`: it has the one of now. A run that did not converge is the run of its cut, as is a
+/// The run that `view` lacks; `None`: it has the one of now. A run with no keys any more is none, after a restore or a
+/// broken part. A run that did not converge is the run of its cut, as is a
 /// graph over the bound while the bound is the same: the next one starts from a later cut.
 pub async fn due(job: Job<'_>, session: &Session, view: &View) -> Result<Option<Due>, Error> {
     let Some(cut) = cut(session).await? else {
         return Ok(None);
     };
     let Standing { last, over, .. } = standing(job, session).await?;
-    let ran = last.as_ref().is_some_and(|run| view.made(run));
+    let ran = last
+        .as_ref()
+        .is_some_and(|run| view.made(run) && !run.is_lost());
     let was_over = over.as_ref().is_some_and(|over| view.was(over));
     if (ran && last.is_some_and(|run| run.as_of == cut))
         || (was_over && over.as_ref().is_some_and(|over| over.cut == cut))
     {
         return Ok(None);
     }
-    let new_view = if over.is_some() { !was_over } else { !ran };
-    Ok(Some(Due { cut, new_view }))
+    let at_once = if over.is_some() { !was_over } else { !ran };
+    Ok(Some(Due { cut, at_once }))
 }
 
 /// Computes the ranking of `view` at `cut`, with slices for a memory of `k` rows (docs/spec/statistics.md#slices).
@@ -523,20 +536,13 @@ impl Run<'_> {
         run::statement(self.job, self.session, sql::load(FILE)?, &params, FILE).await
     }
 
-    /// Drops the rows of every run but the two newest that converged, and the slices of a run: they are tables on the
-    /// disks of the record, which the backup and the daily snapshot of the parts copy. The rows of that snapshot go
-    /// first: `doctor` takes a partition that is gone with no word for a lost part.
+    /// Drops the rows of every run but the two newest that converged, and the slices of a run.
     async fn forget(&self) -> Result<(), Error> {
         const FILE: &str = "rank_old";
         self.session.prove().await?;
         for table in [EDGES, RANK] {
-            for name in [table.to_owned(), format!("{table}_slice")] {
-                let old: Vec<u32> = self.rows(FILE, &[("tbl", name.as_str().into())]).await?;
-                let gone: Vec<String> = old.iter().map(u32::to_string).collect();
-                let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
-                part_snapshot::forget(&self.session.pg, &name, &gone).await?;
-                place::drop_partitions(self.job.store, &name, &old).await?;
-            }
+            let old: Vec<u32> = self.rows(FILE, &[("tbl", table.into())]).await?;
+            place::drop_partitions(self.job.store, table, &old).await?;
             place::drop_slice(self.job.store, table).await?;
         }
         Ok(())

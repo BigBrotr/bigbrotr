@@ -372,7 +372,7 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "u8")]
     pub progress: Option<u8>,
-    /// `rank-unavailable`: why there is no ranking, `no_converged_run` or `over_memory_bound`.
+    /// `rank-unavailable`: why there is no ranking, `no_converged_run`, `over_memory_bound` or `computed_anew`.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -380,7 +380,7 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "RankSurface")]
     pub state: Option<RankSurface>,
-    /// `rank-unavailable`: the newest run, which did not converge; `null` before the first.
+    /// `rank-unavailable`: the newest run, which did not converge or lost its keys; `null` before the first.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

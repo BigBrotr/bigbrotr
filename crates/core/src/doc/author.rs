@@ -193,6 +193,10 @@ pub enum RankState {
     /// The graph needs more than `memory` / 16, so the job does not run.
     #[serde(rename = "over_memory_bound")]
     OverTheMemoryBound,
+    /// The keys of the last run are gone, after a restore or a broken part: a new run follows when the statistics are
+    /// complete.
+    #[serde(rename = "computed_anew")]
+    ComputedAnew,
     /// The key follows no one and no one follows it, or it is a one-time key.
     #[serde(rename = "not_in_graph")]
     NotInTheGraph,
@@ -205,6 +209,9 @@ impl RankState {
             RankState::NoSeeds => "no ranking: set [rank] seeds, for example your own key",
             RankState::NoConvergedRun => "no converged run yet",
             RankState::OverTheMemoryBound => "the follow graph is over the memory bound",
+            RankState::ComputedAnew => {
+                "the ranking is computed anew: it is back some minutes after the statistics are complete"
+            }
             RankState::NotInTheGraph => "not in the follow graph",
         }
     }

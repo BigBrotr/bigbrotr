@@ -25,9 +25,6 @@ use crate::{Error, Store, ch_error, pg_error};
 /// The partition of a table with no `PARTITION BY`.
 pub(crate) const WHOLE: &str = "all";
 
-/// The tables whose partition is a run of the ranking, not a month.
-const OF_A_RUN: [&str; 2] = ["rank", "rank_edges"];
-
 /// The tables whose partition is a month of `created_at` and that name an event: a row of them without its body would
 /// say of an event that it is here.
 const OF_AN_EVENT: [&str; 3] = ["transitions", "sightings", "prune_kept"];
@@ -38,7 +35,7 @@ pub struct Damaged {
     pub table: String,
     /// The name of the partition, as the manifest has it.
     pub partition: String,
-    /// The partition in words: `March 2026`, `before 2020`, `run 12`.
+    /// The partition in words: `March 2026`, `before 2020`.
     pub name: String,
     /// What the target lacks, or the step that failed: `file`, `restore`, `count`, `checksum`, with what it found.
     pub detail: String,
@@ -46,10 +43,9 @@ pub struct Damaged {
     pub instead: Option<String>,
 }
 
-/// The partition of `e` in words.
-pub(crate) fn words(table: &str, partition: &str) -> String {
-    match partition.parse::<u32>() {
-        Ok(run) if OF_A_RUN.contains(&table) => format!("run {run}"),
+/// A partition in words.
+pub(crate) fn words(partition: &str) -> String {
+    match partition.parse() {
         Ok(value) => partition_words(value),
         Err(_) => partition.to_owned(),
     }
@@ -60,7 +56,7 @@ impl Damaged {
         Damaged {
             table: e.table.clone(),
             partition: e.partition.clone(),
-            name: words(&e.table, &e.partition),
+            name: words(&e.partition),
             detail,
             instead: instead.map(|m| m.id.clone()),
         }
@@ -166,8 +162,7 @@ pub(super) async fn missing_whole(
 /// 3. an event that lost its sightings stays, named in `prune_kept`: a relay may have deleted it since;
 /// 4. the month proves nothing: no history session covers a second of it, so an answer says "unknown", never "not seen",
 ///    and collect asks each relay for it again (`ask_again`);
-/// 5. a run of the ranking that lost a part is gone, and maintain computes the next one;
-/// 6. the proof of each damaged piece failed, so the next backup copies that partition whole.
+/// 5. the proof of each damaged piece failed, so the next backup copies that partition whole.
 pub(super) async fn settle(
     store: &Store,
     pg: &tokio_postgres::Client,
@@ -199,13 +194,6 @@ pub(super) async fn settle(
     }
     for month in months(&["events", "sightings"]) {
         ask_again(store, month).await?;
-    }
-    // An older piece of a run holds the whole run: its rows never change.
-    let runs = damaged
-        .iter()
-        .filter(|d| OF_A_RUN.contains(&d.table.as_str()) && d.instead.is_none());
-    for run in runs.filter_map(|d| d.partition.parse().ok()) {
-        drop_run(store, run).await?;
     }
     for d in damaged {
         let piece = m
@@ -299,7 +287,7 @@ fn unsighted(day: &str) -> String {
 }
 
 /// Drops one partition of a table, whatever its size (docs/spec/data.md#drop-limits).
-pub(super) async fn empty(ch: &Client, table: &str, partition: &str) -> Result<(), Error> {
+pub(crate) async fn empty(ch: &Client, table: &str, partition: &str) -> Result<(), Error> {
     ch.query(&format!(
         "ALTER TABLE {table} DROP PARTITION ID '{partition}' {NO_DROP_LIMIT}"
     ))
@@ -356,26 +344,12 @@ async fn ask_again(store: &Store, month: u32) -> Result<(), Error> {
     .map_err(at())
 }
 
-/// Removes the run `run` of the ranking, which lost a part (docs/spec/statistics.md#rank).
-async fn drop_run(store: &Store, run: u32) -> Result<(), Error> {
-    let ch = store.clickhouse();
-    ch.query("DELETE FROM rank_runs WHERE run = ?")
-        .bind(run)
-        .execute()
-        .await
-        .map_err(ch_error("remove the run of the ranking that lost a part"))?;
-    for table in OF_A_RUN {
-        empty(ch, table, &run.to_string()).await?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{days, words};
 
-    // Property: each second of a month is in one of its parts, and a run of the ranking is no month. Source of truth: the
-    // days of March 2026 and its first and last second, by `date -u +%s`.
+    // Property: each second of a month is in one of its parts. Source of truth: the days of March 2026 and its first and
+    // last second, by `date -u +%s`.
     #[test]
     fn a_month_in_days_and_words() {
         let parts = days(202603);
@@ -390,8 +364,7 @@ mod tests {
         );
         assert_eq!(days(0), ["created_at >= 0 AND created_at < 1577836800"]);
         assert_eq!(days(1).len(), 1);
-        assert_eq!(words("events", "202603"), "March 2026");
-        assert_eq!(words("rank", "12"), "run 12");
-        assert_eq!(words("samples", "x"), "x");
+        assert_eq!(words("202603"), "March 2026");
+        assert_eq!(words("x"), "x");
     }
 }

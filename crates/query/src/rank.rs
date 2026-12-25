@@ -421,20 +421,27 @@ impl Query {
         Ok(runs)
     }
 
-    /// The two newest runs that converged, as many as `rank` holds (docs/spec/statistics.md#rank).
+    /// The two newest runs that converged and have their keys, as many as `rank` holds (docs/spec/statistics.md#rank).
+    /// `GROUP BY` answers from the parts of `rank` alone, where `DISTINCT` reads every key.
     pub(crate) async fn kept_runs(&self, rest: Rest) -> Result<Vec<Run>, LookupError> {
         let sql = "SELECT run, as_of, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(ended) AS ended_ms, seeds, seeds_hash, algorithm, nodes, listed, dangling, \
                    edges, aged_lists, passes, l1, floor, max_score, service_key \
-                   FROM bigbrotr.rank_runs FINAL WHERE converged = 1 ORDER BY run DESC LIMIT 2";
+                   FROM bigbrotr.rank_runs FINAL \
+                   WHERE converged = 1 AND run IN (SELECT run FROM bigbrotr.rank GROUP BY run) \
+                   ORDER BY run DESC LIMIT 2";
         self.read(sql, "runs of the ranking", rest).await
     }
 
-    /// Why there is no rank with seeds and no converged run.
+    /// Why there is no rank with seeds and no run that has its keys. By the last run, not by the word of maintain: that
+    /// is from before a restore until its first tick there.
     pub(crate) async fn unranked(&self) -> Result<RankSurface, ReadError> {
         let status: Option<RankStatus> = self.of_maintain(RANK).await?;
         Ok(match status {
             Some(RankStatus { over: Some(_), .. }) => RankSurface::OverTheMemoryBound,
+            Some(RankStatus {
+                last: Some(last), ..
+            }) if last.converged => RankSurface::ComputedAnew,
             _ => RankSurface::NoConvergedRun,
         })
     }

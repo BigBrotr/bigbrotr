@@ -560,10 +560,22 @@ fn rank_unavailable(last: Option<RankRun>, over: Option<RankOver>) -> ProblemDoc
             RETRY_NEXT_CUT_S,
             "set a larger memory in [resources]".to_owned(),
         ),
+        (Some(run), None) if run.converged => (
+            RankSurface::ComputedAnew,
+            format!(
+                "the ranking is computed anew: the keys of run {} of the insert day {} are gone, as after a restore, \
+                 because no backup holds them. A new run starts some minutes after the statistics are complete",
+                run.run, run.as_of
+            ),
+            RETRY_FIRST_RUN_S,
+            format!(
+                "ask again in {RETRY_FIRST_RUN_S} s: `bigbrotr status` shows the statistics that are rebuilt"
+            ),
+        ),
         (Some(run), None) => (
             RankSurface::NoConvergedRun,
             format!(
-                "run {} of the insert day {} did not converge in {} passes, and no run before it did",
+                "run {} of the insert day {} did not converge in {} passes, and no run before it has its keys here",
                 run.run, run.as_of, run.passes
             ),
             RETRY_NEXT_CUT_S,
