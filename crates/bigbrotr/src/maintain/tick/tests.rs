@@ -1959,7 +1959,7 @@ async fn a_tick_reads_no_registry() {
                discovered_source) OVERRIDING SYSTEM VALUE \
              SELECT n, 'no url ' || n, 1, 1, 'clearnet', state, 'unknown', now(), now(), 'import:1' \
              FROM (VALUES (1, 'active'), (2, 'dormant')) AS r (n, state); \
-             INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) VALUES (1, now(), 'live', 0, 0.3)",
+             INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) VALUES (1, now(), 'connected', 0, 0.3)",
         )
         .await
         .unwrap();
@@ -1983,7 +1983,7 @@ async fn a_tick_reads_no_registry() {
         m.tick(at(now)).await;
     }
     assert_eq!(reads(), 0);
-    // The rules had the share of the active relay.
+    // The ticks did judge the relay: a tick whose rules were not evaluated reads nothing either.
     let share = stored_row(&db, "SeenOnNoOtherHigh").await;
     assert_eq!(share.state, alert_state::State::Firing);
     unlock(m).await;
