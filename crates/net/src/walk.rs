@@ -217,8 +217,8 @@ impl Walk {
         self
     }
 
-    /// The window is a range of history: when its events do not fit in one page, the walk ends at the start of the month
-    /// that it reached (rule 12).
+    /// The window is a range of history: when its events do not fit in one page, the walk ends at the start of the
+    /// month that it reached (rule 12).
     pub fn by_month(mut self) -> Self {
         self.by_month = true;
         self
@@ -498,8 +498,8 @@ impl Walk {
         self.advance(Some(oldest));
     }
 
-    /// The events of the window do not fit in one page (rule 12), which reached `oldest`: a range of several months ends
-    /// at the start of the month of that second.
+    /// The events of the window do not fit in one page (rule 12), which reached `oldest`: a range of several months
+    /// ends at the start of the month of that second.
     fn outgrows(&mut self, oldest: u64) {
         self.whole = false;
         if self.by_month {

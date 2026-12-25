@@ -1,6 +1,6 @@
-//! How many months the next range of a relay takes (docs/spec/collect.md#ranges): one, then twice as many after each range
-//! whose whole answer came in one page or one list, and one again after any other end. A range of several months that
-//! does not end `ok` says nothing of the relay: its months are asked again, and an answer for one month counts.
+//! How many months the next range of a relay takes (docs/spec/collect.md#ranges): one, then twice as many after each
+//! range whose whole answer came in one page or one list, and one again after any other end. A range of several months
+//! that does not end `ok` says nothing of the relay: its months are asked again, and an answer for one month counts.
 //!
 //! In RAM only: after a restart each relay starts with one month.
 
@@ -15,8 +15,8 @@ use bigbrotr_net::actor::Fit;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Range {
     months: usize,
-    /// Half of the shortest range of several months that the relay refused or left in silence since its last probe: no range
-    /// is longer.
+    /// Half of the shortest range of several months that the relay refused or left in silence since its last probe: no
+    /// range is longer.
     most: usize,
     /// The months in which a spot check of a range of several found a served id: each is asked alone, until it is
     /// covered.
@@ -156,10 +156,10 @@ mod tests {
         }
     }
 
-    // range::doubles_and_falls_back. Property: a relay with nothing in 84 months and in the partition before 2020 is done
-    // in 7 ranges of 1, 2, 4, 8, 16, 32 and 22 months; an answer that does not fit, a refusal and a silence each give one
-    // month next, and after a refusal or a silence no range is longer than half of the failed one until a probe. Source of
-    // truth: docs/spec/collect.md#ranges; the months counted by hand.
+    // range::doubles_and_falls_back. Property: a relay with nothing in 84 months and in the partition before 2020 is
+    // done in 7 ranges of 1, 2, 4, 8, 16, 32 and 22 months; an answer that does not fit, a refusal and a silence each
+    // give one month next, and after a refusal or a silence no range is longer than half of the failed one until a
+    // probe. Source of truth: docs/spec/collect.md#ranges; the months counted by hand.
     #[test]
     fn doubles_and_falls_back() {
         let mut ranges = Ranges::default();
@@ -212,9 +212,9 @@ mod tests {
         }
     }
 
-    // range::a_month_with_a_hole_goes_alone. Property: the months of the ids that a relay served to the check of a range of
-    // several months are each asked alone, and the months above and below them in ranges that leave them out; once one is
-    // covered it is a month as any other. Source of truth: docs/spec/collect.md#ranges.
+    // range::a_month_with_a_hole_goes_alone. Property: the months of the ids that a relay served to the check of a
+    // range of several months are each asked alone, and the months above and below them in ranges that leave them out;
+    // once one is covered it is a month as any other. Source of truth: docs/spec/collect.md#ranges.
     #[test]
     fn a_month_with_a_hole_goes_alone() {
         let mut ranges = Ranges::default();
@@ -247,8 +247,8 @@ mod tests {
     }
 
     proptest! {
-        // Property: a range is the newest part of its gap, never empty for a gap that is not, at most as many months as the
-        // relay may be asked, and it ends at a border of a month or at the bottom of the gap. Source of truth:
+        // Property: a range is the newest part of its gap, never empty for a gap that is not, at most as many months as
+        // the relay may be asked, and it ends at a border of a month or at the bottom of the gap. Source of truth:
         // docs/spec/collect.md#ranges.
         #[test]
         fn a_range_is_the_newest_months_of_its_gap(

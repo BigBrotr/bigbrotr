@@ -1,9 +1,9 @@
 //! The history wait (docs/spec/collect.md#history-wait): per relay, a run of failed history sessions and a run of
 //! violations, and the wait that each gives by `core::retry`. While a wait runs, the role leaves the relay out of the
 //! relays of `plan::next`, so its place is free for another. A month that ended `violation` or `inconsistent` waits by
-//! itself too, after the other windows of its relay (`turn`). The failed end of a range of several months is no end here:
-//! it says nothing of the relay (docs/spec/collect.md#ranges).
-//! The probes of the class have a `Ladder` of their own, where a failed probe is a failure and a result covers.
+//! itself too, after the other windows of its relay (`turn`). The failed end of a range of several months is no end
+//! here: it says nothing of the relay (docs/spec/collect.md#ranges). The probes of the class have a `Ladder` of their
+//! own, where a failed probe is a failure and a result covers.
 //!
 //! In RAM only: after a restart no relay waits. No clock and no random: the role passes the time and the spread of
 //! each end. This wait shares no state with the failure ladder of the live loop.
@@ -499,9 +499,9 @@ mod tests {
         n
     }
 
-    /// Relays 1 to 4 end each session as `kind`: each gets at most `most` in 2 h, at every spread, and the fifth, the last
-    /// in the queue, its one session, also when the pool has one place. Without the ladder the first of them takes that
-    /// place at every step.
+    /// Relays 1 to 4 end each session as `kind`: each gets at most `most` in 2 h, at every spread, and the fifth, the
+    /// last in the queue, its one session, also when the pool has one place. Without the ladder the first of them takes
+    /// that place at every step.
     fn check_freed(kind: Kind, most: u64) {
         let failing = |r: RelayId| (r.0 != 5).then_some(kind);
         for slots in [100, 1] {
@@ -523,9 +523,9 @@ mod tests {
         assert_eq!(without.sessions, HashMap::from([(RelayId(1), STEPS)]));
     }
 
-    // Property: four relays that fail at once at every history session wait by the failure ladder, so their place is free
-    // for a fifth relay, and each gets at most 16 sessions in 2 h (the ladder by hand at -20% spread gives 15). Source of
-    // truth: docs/spec/collect.md#history-wait, #backoff (the failure ladder table).
+    // Property: four relays that fail at once at every history session wait by the failure ladder, so their place is
+    // free for a fifth relay, and each gets at most 16 sessions in 2 h (the ladder by hand at -20% spread gives 15).
+    // Source of truth: docs/spec/collect.md#history-wait, #backoff (the failure ladder table).
     #[test]
     fn down_relays_free_their_place() {
         let by_hand = sessions_by_hand(|n, at| {

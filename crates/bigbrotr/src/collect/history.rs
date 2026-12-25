@@ -51,14 +51,14 @@
 //! count from the moment that they go out (`Runner::sent`), so no window is asked twice while its epoch waits.
 //!
 //! The recent window of each relay is asked again (`scheduler::revisit`; docs/spec/collect.md#recent-walk): each step
-//! starts the revisits that are due before the sessions of history, as their relays get no other one meanwhile. On a task
-//! of its own a NIP-77 revisit first gets its local set, and a daily walk the `COUNT` of its relay; then its session starts
-//! (`Runner::prepared`).
+//! starts the revisits that are due before the sessions of history, as their relays get no other one meanwhile. On a
+//! task of its own a NIP-77 revisit first gets its local set, and a daily walk the `COUNT` of its relay; then its
+//! session starts (`Runner::prepared`).
 //!
 //! At each step the stage summary gets the relays of the history classes and those that `plan::left` gives a window,
-//! also a relay that this step gives no session (paused, in the wait of the ladder, probed); the months that history asks
-//! them and those of them that are done; and of the body fetch, the bodies that came and since when the oldest session
-//! waits on its wanted ids (docs/spec/flow.md#status).
+//! also a relay that this step gives no session (paused, in the wait of the ladder, probed); the months that history
+//! asks them and those of them that are done; and of the body fetch, the bodies that came and since when the oldest
+//! session waits on its wanted ids (docs/spec/flow.md#status).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -1588,8 +1588,8 @@ impl Runner {
         inputs.relays = relays;
         let mut lacks = HashSet::new();
         for start in plan::next(&inputs) {
-            // The sessions come in the order of the plan: one that has no room is not passed by a smaller one, or a large
-            // relay would never have its turn.
+            // The sessions come in the order of the plan: one that has no room is not passed by a smaller one, or a
+            // large relay would never have its turn.
             if lacks.contains(&start.class) {
                 continue;
             }
@@ -1604,8 +1604,8 @@ impl Runner {
         Ok(())
     }
 
-    /// Starts the history session `start` of a relay whose class is `of`, or the read of its local set; `false` when the
-    /// memory of the sessions has no room for it now: a later step starts it.
+    /// Starts the history session `start` of a relay whose class is `of`, or the read of its local set; `false` when
+    /// the memory of the sessions has no room for it now: a later step starts it.
     async fn start(&mut self, start: &Start, of: Class) -> bool {
         let &Start {
             relay,
@@ -1666,9 +1666,10 @@ impl Runner {
         most.map(|most| (charge, most))
     }
 
-    /// Gives a session of `relay` on `window`, all or the newest part of `range`, to its actor, by the method of the first
-    /// class; the second is that of the relay. `local` is the local set of a NIP-77 session, which `charge` counts.
-    /// `false`: the relay has no actor, or the cut sessions above the window were not read; a later step starts it.
+    /// Gives a session of `relay` on `window`, all or the newest part of `range`, to its actor, by the method of the
+    /// first class; the second is that of the relay. `local` is the local set of a NIP-77 session, which `charge`
+    /// counts. `false`: the relay has no actor, or the cut sessions above the window were not read; a later step starts
+    /// it.
     async fn launch(
         &mut self,
         relay: RelayId,
@@ -3088,10 +3089,10 @@ impl Checker {
         Ok((known, elsewhere))
     }
 
-    /// The ids of `window`, of at most `OWN_S`, that other relays gave and the relay of `check` did not. The store cuts its
-    /// answer at a limit, the most replicated first, before the ids that the session itself named leave it: those are
-    /// popular ids most of all, so each read asks for as many more, and for more again while fewer than a sample are
-    /// left of a cut answer.
+    /// The ids of `window`, of at most `OWN_S`, that other relays gave and the relay of `check` did not. The store cuts
+    /// its answer at a limit, the most replicated first, before the ids that the session itself named leave it: those
+    /// are popular ids most of all, so each read asks for as many more, and for more again while fewer than a sample
+    /// are left of a cut answer.
     async fn near(
         &self,
         check: &SpotCheck,
@@ -3119,10 +3120,10 @@ impl Checker {
 }
 
 /// The spans that `relay_set` reads `window` in, in order: each `KNOWN_READ_S` long, or 1/`KNOWN_READS` of a longer
-/// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. A month is read by days, so no read of
-/// it is longer than one of a day. The month before 2020, 18,262 days that hold 1,026,522 ids in the corpus, fewer than its
-/// worst day, is read in 32 spans, as a range of several months is: a read for each day kept the runner on empty reads for
-/// most of a minute.
+/// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. A month is read by days, so no read
+/// of it is longer than one of a day. The month before 2020, 18,262 days that hold 1,026,522 ids in the corpus, fewer
+/// than its worst day, is read in 32 spans, as a range of several months is: a read for each day kept the runner on
+/// empty reads for most of a minute.
 fn read_spans(window: Window) -> impl Iterator<Item = Window> {
     let span = read_length(window);
     let mut from = window.t_from;

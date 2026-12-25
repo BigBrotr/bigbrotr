@@ -118,12 +118,12 @@ async fn relay(
 // out in the next epochs, as few buffers wait, and those that a live relay sends wait while that relay's cursor holds
 // `pinned`; the clean stop writes them and clears `pinned` (docs/spec/collect.md#start-stop-crash). Relay H (`paged`)
 // holds 5 events of month W, about 100 days ago, inside `since` (200 days); a session row of the test covers H from the
-// month after W up to tomorrow, so its first plan step asks W. Relay L (class `live`: no history) holds nothing and, once
-// its live session is open, pushes 4 events of month T, about 400 days ago, before `since`, so no history of H is ever in
-// T; the test checks these premises of the months on the day it runs. Race: the session of W runs while L's rows of T
-// come. Restricted: a cold row of live waits up to 300 s, longer than any wait of this test, so the rows of W in the
-// record did not wait for that. Oracles: the months by ClickHouse (`toStartOfMonth`), the ids given to the replay
-// relays, `events` and the `cursor` row by SQL.
+// month after W up to tomorrow, so its first plan step asks W. Relay L (class `live`: no history) holds nothing and,
+// once its live session is open, pushes 4 events of month T, about 400 days ago, before `since`, so no history of H is
+// ever in T; the test checks these premises of the months on the day it runs. Race: the session of W runs while L's
+// rows of T come. Restricted: a cold row of live waits up to 300 s, longer than any wait of this test, so the rows of W
+// in the record did not wait for that. Oracles: the months by ClickHouse (`toStartOfMonth`), the ids given to the
+// replay relays, `events` and the `cursor` row by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn old_months_wait_in_live_only() {
     let db = TempDb::new().await;

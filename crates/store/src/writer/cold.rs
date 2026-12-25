@@ -1,10 +1,11 @@
 //! Hot and cold months (docs/spec/flow.md#epoch). Each month that an epoch touches adds a part per table, so the rows
 //! of a month before the previous one wait here, one buffer per month. At 8,192 rows or 300 s a buffer is due; an epoch
 //! takes at most `Lane::cold_parts` that are due, the one that waited longest first, and up to `Lane::early_parts` in
-//! all. While a relay has cold rows, its cursor holds `pinned`, the receive time of its oldest unwritten one; the final row of a session, with its change of the live
-//! `pos`, waits for the cold rows of its relay received before it ended, and the deletes of `wanted` rows for the cold
-//! rows of their relay sent before them (docs/spec/flow.md#cold-wait). A held row that changes the `pos` goes out only
-//! after every row of its relay held before it that changes it (docs/spec/flow.md#move-order).
+//! all. While a relay has cold rows, its cursor holds `pinned`, the receive time of its oldest unwritten one; the final
+//! row of a session, with its change of the live `pos`, waits for the cold rows of its relay received before it ended,
+//! and the deletes of `wanted` rows for the cold rows of their relay sent before them (docs/spec/flow.md#cold-wait). A
+//! held row that changes the `pos` goes out only after every row of its relay held before it that changes it
+//! (docs/spec/flow.md#move-order).
 //!
 //! A sighting whose body is in the other lane and not acknowledged waits here too, by the same rules, whatever its
 //! month, and so do the deletes of the `wanted` rows of such a body (docs/spec/flow.md#lanes).
@@ -86,8 +87,8 @@ pub struct Cold {
     lane: Lane,
     hot: Hot,
     buffers: BTreeMap<u32, Buffer>,
-    /// The months whose buffer has a part's worth of rows, so the next epoch takes it: the later rows of the month go into
-    /// `open` with their permits, and the two are one part.
+    /// The months whose buffer has a part's worth of rows, so the next epoch takes it: the later rows of the month go
+    /// into `open` with their permits, and the two are one part.
     full: BTreeSet<u32>,
     /// The sightings whose body the other lane has not acknowledged.
     waiting: Vec<Waiting>,
@@ -445,7 +446,8 @@ impl Cold {
             self.take(open, month);
         }
         let full = std::mem::take(&mut self.full);
-        // The full ones, whose later rows are in `open`; those that are due; the others: each the longest waiting first.
+        // The full ones, whose later rows are in `open`; those that are due; the others: each the longest waiting
+        // first.
         let mut cold: Vec<(u8, i64, u32)> = Vec::with_capacity(self.buffers.len());
         for (&month, b) in &self.buffers {
             let due = drain
@@ -716,8 +718,8 @@ mod tests {
         }
     }
 
-    // Property: at a clock in December 2026 the hot months are 2026-12 and 2026-11; `Every` holds every month. Source of
-    // truth: docs/spec/flow.md#epoch, "Hot and cold months".
+    // Property: at a clock in December 2026 the hot months are 2026-12 and 2026-11; `Every` holds every month. Source
+    // of truth: docs/spec/flow.md#epoch, "Hot and cold months".
     #[test]
     fn hot_months_case_table() {
         // 2026-12-10 00:00:00 UTC.

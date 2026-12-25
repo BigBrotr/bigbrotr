@@ -505,8 +505,8 @@ impl Tally {
     }
 
     /// At a step of the plan: the relays of the history classes, those of them with a second left to ask
-    /// (`plan::left`), the hosts that hold one of those: by their refusal pause, or with no new connection of the
-    /// hour left for it, and the months of those relays.
+    /// (`plan::left`), the hosts that hold one of those: by their refusal pause, or with no new connection left
+    /// for it, and the months of those relays.
     pub(super) fn history(
         &self,
         history: BTreeSet<RelayId>,
@@ -879,8 +879,8 @@ mod tests {
 
     // Property: `stages.hosts.holding` counts each host once that holds history work that is due: by its pause, as the
     // runner finds it, or by a request of a relay with work left that waits for the host at the tick; the wait of a
-    // relay with no work left (its revisit) is none. The months of those relays go into the summary as they are. Source of
-    // truth: docs/spec/flow.md#status (the bottleneck rule, step 3; `history.months`).
+    // relay with no work left (its revisit) is none. The months of those relays go into the summary as they are. Source
+    // of truth: docs/spec/flow.md#status (the bottleneck rule, step 3; `history.months`).
     #[test]
     fn hosts_that_hold_work() {
         let t = tally();
@@ -965,8 +965,8 @@ mod tests {
 
     // Property: a run of the role after a pause starts with none of what the parts of the run before told of their
     // own state, on the one tally of the process: the live copies that no acknowledgement of that run covered count in
-    // no lag of the next one; the copies that waited in the stage, the plan counts and the wait of the
-    // wanted ids are gone. What is since the start of the process stays: its start and its copies. Source of truth: the
+    // no lag of the next one; the copies that waited in the stage, the plan counts and the wait of the wanted ids are
+    // gone. What is since the start of the process stays: its start and its copies. Source of truth: the
     // receive times and the acknowledgement of the second run written here, each lag by hand (the acknowledgement at
     // 191 s less the receipt), rank 95 of 100; a tally that no run told anything, for the values of no state. Race: the
     // acknowledgement of the tail never comes here. Hostile: the pause of 120 s is 60 times the real lag; with the tail

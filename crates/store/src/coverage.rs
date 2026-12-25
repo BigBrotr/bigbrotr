@@ -240,9 +240,9 @@ impl Store {
         Ok(rows.into_iter().map(Held::from).collect())
     }
 
-    /// The ids of `held_elsewhere` for no relay in particular: of the ids of `window` that this installation got from any
-    /// relay, the `most` most replicated of each stretch of `every_s` seconds. The statement holds `most` ids of a stretch
-    /// at a time, whatever the window.
+    /// The ids of `held_elsewhere` for no relay in particular: of the ids of `window` that this installation got from
+    /// any relay, the `most` most replicated of each stretch of `every_s` seconds. The statement holds `most` ids of a
+    /// stretch at a time, whatever the window.
     pub async fn most_held(
         &self,
         window: Window,

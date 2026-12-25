@@ -515,9 +515,9 @@ mod chain {
     }
 
     // Property: the rows of 30 old months that have waited 300 s go out at the same pace in both lanes, 2 parts a
-    // second: 4 months in each epoch of 2 s of live, 20 in one of 10 s of history. Before the 300 s an epoch of live takes
-    // none and one of history 4. Source of truth: the months of the stored bodies by SQL, docs/spec/flow.md#epoch ("Hot
-    // and cold months").
+    // second: 4 months in each epoch of 2 s of live, 20 in one of 10 s of history. Before the 300 s an epoch of live
+    // takes none and one of history 4. Source of truth: the months of the stored bodies by SQL, docs/spec/flow.md#epoch
+    // ("Hot and cold months").
     #[tokio::test]
     async fn cold_parts_follow_the_length_of_the_epoch() {
         let db = TempDb::without_fsync().await;

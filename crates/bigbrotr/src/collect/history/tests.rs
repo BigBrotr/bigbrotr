@@ -2469,16 +2469,16 @@ async fn attempts(db: &TempDb, relay: RelayId) -> Vec<i16> {
         .collect()
 }
 
-// scheduler::rate_limited_fetch_ends (docs/spec/collect.md#backoff, rules 1, 3 and 4; #nip77, "Wanted rows and the
-// body fetch"; #history-wait). Property: a body request refused with a host pause ends its NEG session `refused`, adds
-// no attempt to the wanted row, and the pause, not the history wait, holds the relay back: no session of it starts
-// while its pause runs, and a relay beside them loses nothing. Five NIP-77 replay relays of one server hold one event in each month of `HISTORY`. Four answer every `REQ` with `ids` with `CLOSED
-// rate-limited:` and 1 h as their own wait (`Refusal::RateLimitedIds`); the fifth serves. A session row of the test
-// covers each relay down to its month (the four 2023-10 to 2023-07, the fifth 2023-06), so each is the sole announcer
-// of the event of its month; the four have the lower registry ids, so the plan takes them first. Hostile: the refused
-// fetch. Race: the refusals of the four in the same steps. Oracles: the opens and final rows that the tap saw at their
-// plan steps; the host pause of each relay at each step (`Table::paused` on the plan's clock); the request log of each
-// replay relay; the `wanted` rows by SQL.
+// scheduler::rate_limited_fetch_ends (docs/spec/collect.md#backoff, rules 1, 3 and 4; #nip77, "Wanted rows and the body
+// fetch"; #history-wait). Property: a body request refused with a host pause ends its NEG session `refused`, adds no
+// attempt to the wanted row, and the pause, not the history wait, holds the relay back: no session of it starts while
+// its pause runs, and a relay beside them loses nothing. Five NIP-77 replay relays of one server hold one event in each
+// month of `HISTORY`. Four answer every `REQ` with `ids` with `CLOSED rate-limited:` and 1 h as their own wait
+// (`Refusal::RateLimitedIds`); the fifth serves. A session row of the test covers each relay down to its month (the
+// four 2023-10 to 2023-07, the fifth 2023-06), so each is the sole announcer of the event of its month; the four have
+// the lower registry ids, so the plan takes them first. Hostile: the refused fetch. Race: the refusals of the four in
+// the same steps. Oracles: the opens and final rows that the tap saw at their plan steps; the host pause of each relay
+// at each step (`Table::paused` on the plan's clock); the request log of each replay relay; the `wanted` rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rate_limited_fetch_ends() {
     /// The pauses of each of the four that the test runs through.

@@ -40,8 +40,8 @@ pub(crate) fn random(ids: &[Known], seed: u64) -> Vec<Known> {
     sample.ids()
 }
 
-/// `random` of the ids of each month (docs/spec/collect.md#spot-checks): a session of several months tests its claim for
-/// each as a session of that month alone does.
+/// `random` of the ids of each month (docs/spec/collect.md#spot-checks): a session of several months tests its claim
+/// for each as a session of that month alone does.
 pub(crate) fn of_months(ids: &[Known], seed: u64) -> Vec<Known> {
     let mut months: BTreeMap<Partition, Vec<Known>> = BTreeMap::new();
     for id in ids {
@@ -104,9 +104,9 @@ pub(crate) fn checked(kind: Kind) -> bool {
     !kind.is_restricted() && !kind.has_versions()
 }
 
-/// The ids of the sample "absence of ids held elsewhere", its first ones first: ids of `window` that other relays gave, the
-/// most replicated first, ties in a random order. The caller leaves out the ids of the relay's local set, its need list and
-/// the walk's pages, and the kinds not asked, and takes `SAMPLE`.
+/// The ids of the sample "absence of ids held elsewhere", its first ones first: ids of `window` that other relays gave,
+/// the most replicated first, ties in a random order. The caller leaves out the ids of the relay's local set, its need
+/// list and the walk's pages, and the kinds not asked, and takes `SAMPLE`.
 pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<Known> {
     let mut seen = HashSet::new();
     let mut pool: Vec<Held> = held

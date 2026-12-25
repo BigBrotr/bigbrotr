@@ -1237,8 +1237,8 @@ impl Writer {
         self
     }
 
-    /// The writer whose chain reads the hot months, the cold quota and the clock of `inputs`; without
-    /// it every month is hot and the clock is the wall clock.
+    /// The writer whose chain reads the hot months, the cold quota and the clock of `inputs`; without it every month is
+    /// hot and the clock is the wall clock.
     pub fn with_inputs(mut self, inputs: Inputs) -> Writer {
         self.inputs = inputs;
         self

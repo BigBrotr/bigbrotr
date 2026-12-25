@@ -111,10 +111,10 @@ proptest! {
     }
 
     /// Rule 12: the walks of a range of five months, each from where the one before ended, down to its bottom. A walk
-    /// asks in the end the newest months of its range, whole months but at the bottom, returns every event of them or names
-    /// its second in a gap, and covers exactly them, so the range of the next one leaves no event out. The answer is whole
-    /// exactly when the events of the range are fewer than a page; then the walk asks the range as it is. A walk that is no
-    /// range asks all of its window. The events lie near the borders of the months, on both sides.
+    /// asks in the end the newest months of its range, whole months but at the bottom, returns every event of them or
+    /// names its second in a gap, and covers exactly them, so the range of the next one leaves no event out. The answer
+    /// is whole exactly when the events of the range are fewer than a page; then the walk asks the range as it is. A
+    /// walk that is no range asks all of its window. The events lie near the borders of the months, on both sides.
     #[test]
     fn range_ends_at_the_month_it_reached(
         events in relay_content(),

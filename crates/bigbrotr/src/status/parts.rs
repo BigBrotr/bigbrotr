@@ -73,8 +73,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) collect: Option<CollectStatus>,
     /// `since` as the configuration resolves it: `all`, `none` or a day.
     pub(crate) since: Option<String>,
-    /// The months of `created_at` that history asks its relays, each relay counting its own; null without its part of the
-    /// row.
+    /// The months of `created_at` that history asks its relays, each relay counting its own; null without its part of
+    /// the row.
     pub(crate) months: Option<u32>,
     /// Those of `months` with nothing left to ask; null without its part of the row.
     pub(crate) months_done: Option<u32>,

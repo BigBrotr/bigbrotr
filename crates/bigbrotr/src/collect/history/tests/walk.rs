@@ -32,8 +32,8 @@ async fn sessions(db: &TempDb, relay: RelayId) -> Vec<(String, (u64, u64), (u64,
     rows.into_iter().map(row).collect()
 }
 
-/// Waits until the `ok` sessions of history of each of `relays` reach down to `bottom`, and returns the windows that each
-/// of them asked. They leave nothing out and ask nothing twice.
+/// Waits until the `ok` sessions of history of each of `relays` reach down to `bottom`, and returns the windows that
+/// each of them asked. They leave nothing out and ask nothing twice.
 async fn down_to(
     db: &TempDb,
     role: &mut Role,
@@ -87,11 +87,12 @@ async fn both(
     (net, relays)
 }
 
-// walk::empty_months_are_asked_together. Property: a relay with 46 events in 2 months of 84, and none in the partition before
-// them, is done in 7 history sessions, of 1, 2, 4, 8, 16, 32 and 22 months, by pages and by NIP-77 alike, and gives every
-// event, also those in the first and in the last second of a month. An installation that asks one month at a time takes 85.
-// Restricted: the record holds events of another relay in an empty month, so the check of the range asks them, each once.
-// Source of truth: docs/spec/collect.md#ranges; the months counted by hand; `sessions FINAL`, the request logs.
+// walk::empty_months_are_asked_together. Property: a relay with 46 events in 2 months of 84, and none in the partition
+// before them, is done in 7 history sessions, of 1, 2, 4, 8, 16, 32 and 22 months, by pages and by NIP-77 alike, and
+// gives every event, also those in the first and in the last second of a month. An installation that asks one month at
+// a time takes 85. Restricted: the record holds events of another relay in an empty month, so the check of the range
+// asks them, each once. Source of truth: docs/spec/collect.md#ranges; the months counted by hand; `sessions FINAL`, the
+// request logs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn empty_months_are_asked_together() {
     let db = TempDb::new().await;
@@ -140,12 +141,13 @@ async fn empty_months_are_asked_together() {
     }
 }
 
-// walk::range_falls_back_to_a_month. Property: a full month after many empty ones is read whole, no event lost and none asked
-// for beside the pages of its range, and the next range is one month again. The month 2022-03 holds 1,200 events, above the
-// page of 500 of the walk and above the largest set of the NIP-77 relay (1,000), the last second of 2022-02 one more. By
-// pages the range of 16 months that meets it ends at its first second; by NIP-77 a range that holds it is refused `blocked`
-// and ends at its own newest month, each time, until the month is asked alone or as the newest one, and is cut. Source of
-// truth: docs/spec/collect.md#ranges, #req-walk (rule 12), #nip77 ("Windows"); the ranges by hand.
+// walk::range_falls_back_to_a_month. Property: a full month after many empty ones is read whole, no event lost and none
+// asked for beside the pages of its range, and the next range is one month again. The month 2022-03 holds 1,200 events,
+// above the page of 500 of the walk and above the largest set of the NIP-77 relay (1,000), the last second of 2022-02
+// one more. By pages the range of 16 months that meets it ends at its first second; by NIP-77 a range that holds it is
+// refused `blocked` and ends at its own newest month, each time, until the month is asked alone or as the newest one,
+// and is cut. Source of truth: docs/spec/collect.md#ranges, #req-walk (rule 12), #nip77 ("Windows"); the ranges by
+// hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn range_falls_back_to_a_month() {
     let db = TempDb::new().await;
@@ -181,12 +183,13 @@ async fn range_falls_back_to_a_month() {
     );
 }
 
-// walk::range_ends_where_our_set_ends. Property: a relay with nothing makes no list longer than one session may hold, however
-// much we have of it: it gave 4,000 events of 2023-11 and as many of 2023-10 before, and has none now. A session with the
-// least memory has a set of 6,250 ids (`memory::FIRST`), so the range of these two months ends inside 2023-10, at the
-// newest second below which ours do not fit, and the next one is one month, the rest of 2023-10. Hostile: the relay lists
-// nothing. Restricted: no memory for the lists of the sessions but the first bytes of each. Source of truth:
-// docs/spec/collect.md#ranges ("Our own list"), docs/spec/flow.md#history-memory (rule 4); the events of the test counted.
+// walk::range_ends_where_our_set_ends. Property: a relay with nothing makes no list longer than one session may hold,
+// however much we have of it: it gave 4,000 events of 2023-11 and as many of 2023-10 before, and has none now. A
+// session with the least memory has a set of 6,250 ids (`memory::FIRST`), so the range of these two months ends inside
+// 2023-10, at the newest second below which ours do not fit, and the next one is one month, the rest of 2023-10.
+// Hostile: the relay lists nothing. Restricted: no memory for the lists of the sessions but the first bytes of each.
+// Source of truth: docs/spec/collect.md#ranges ("Our own list"), docs/spec/flow.md#history-memory (rule 4); the events
+// of the test counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn range_ends_where_our_set_ends() {
     let db = TempDb::new().await;
@@ -222,10 +225,10 @@ async fn range_ends_where_our_set_ends() {
     assert_eq!(asked[2..], want);
 }
 
-// walk::hole_in_one_month_of_a_range. Property: a range of 4 months with one month whose events the relay hides from pages
-// and lists, and serves by id, ends `inconsistent` and covers no month. The month of the served ids is then asked alone, and
-// the others beside it are covered while it still fails; once the relay lists its events, it is covered too. Hostile: the
-// relay hides half of its events (`Hostile::HideFromSet`), all of them in 2023-08. Source of truth:
+// walk::hole_in_one_month_of_a_range. Property: a range of 4 months with one month whose events the relay hides from
+// pages and lists, and serves by id, ends `inconsistent` and covers no month. The month of the served ids is then asked
+// alone, and the others beside it are covered while it still fails; once the relay lists its events, it is covered too.
+// Hostile: the relay hides half of its events (`Hostile::HideFromSet`), all of them in 2023-08. Source of truth:
 // docs/spec/collect.md#ranges, #spot-checks ("What a failed check does"), #history-wait; the ranges by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hole_in_one_month_of_a_range() {
@@ -298,9 +301,9 @@ async fn hole_in_one_month_of_a_range() {
 }
 
 // walk::slow_relays_hold_no_month. Property: no relay waits for the month of another. Four slow paged relays are each
-// inside one month, 2023-10 to 2023-07: the tap holds each from the spot check of its walk on, so its session never ends. A
-// fifth paged relay, with one event in each of these months and in 2023-06, gets all of them meanwhile, in ranges of 1, 2
-// and 2 months. Hostile: the slow relays. Sources of truth: `sessions FINAL`; the calendar by hand.
+// inside one month, 2023-10 to 2023-07: the tap holds each from the spot check of its walk on, so its session never
+// ends. A fifth paged relay, with one event in each of these months and in 2023-06, gets all of them meanwhile, in
+// ranges of 1, 2 and 2 months. Hostile: the slow relays. Sources of truth: `sessions FINAL`; the calendar by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_relays_hold_no_month() {
     let db = TempDb::new().await;

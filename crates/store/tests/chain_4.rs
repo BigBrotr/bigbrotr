@@ -1389,11 +1389,11 @@ mod chain {
     }
 
     // Property: the order of `cold_flush_and_session_order` over random epochs (`rounds::rounds`) of hot and cold rows,
-    // known copies and `neg` announcements of earlier events, sessions and moves, with months that the clock turns hot and
-    // cold inside an epoch, up to three refused steps and some crashes: a final row is never in the record before a row of its
-    // relay received in its window, `pinned` is the receive time of the oldest row of its relay not in the record, no
-    // session ends beyond W, no cursor is beyond the record and no sighting is without its body; at the end `doctor`
-    // finds nothing broken. Source of truth: the rows the test sent, the rows read by SQL with the rules of
+    // known copies and `neg` announcements of earlier events, sessions and moves, with months that the clock turns hot
+    // and cold inside an epoch, up to three refused steps and some crashes: a final row is never in the record before a
+    // row of its relay received in its window, `pinned` is the receive time of the oldest row of its relay not in the
+    // record, no session ends beyond W, no cursor is beyond the record and no sighting is without its body; at the end
+    // `doctor` finds nothing broken. Source of truth: the rows the test sent, the rows read by SQL with the rules of
     // docs/spec/data.md#write-chain, and `bigbrotr doctor` (lane store-ops).
     #[tokio::test]
     async fn random_epochs() {

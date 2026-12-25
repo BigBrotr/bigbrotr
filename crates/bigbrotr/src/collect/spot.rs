@@ -475,8 +475,8 @@ impl Sampled {
         }
     }
 
-    /// The months of the ids that `came` as served, of every claim but the need sample: each contradicts the absence that
-    /// the session claims there.
+    /// The months of the ids that `came` as served, of every claim but the need sample: each contradicts the absence
+    /// that the session claims there.
     pub(super) fn holes(&self, came: &[CheckedId]) -> BTreeSet<Partition> {
         let served = |id: EventId| {
             let of = |c: &CheckedId| c.id == id && c.outcome == IdOutcome::Served;

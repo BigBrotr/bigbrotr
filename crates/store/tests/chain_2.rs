@@ -2468,14 +2468,13 @@ mod chain {
     }
 
     // Property: a cold month goes out at 8,192 rows or 300 s after its first row, and not 1 ms before; at most 4 a
-    // epoch, the one that waited longest first. The rows of a month past the 8,192 go out with them and take nothing of the
-    // cold quota. A final session row, the change of the live `pos` that rides with it
-    // and its cursor move wait while the relay has a cold row received before the end of the session, and land in the
-    // epoch that writes those rows; a final row of
-    // a relay without such rows goes at once. A crash before that leaves the open row, which the restart closes at
-    // the relay's `pinned`. The same over random epochs: `random_epochs`, a test of its own so the two run side by
-    // side. Source of truth: the rows the test sent, the rows read by SQL, and the invariants of `bigbrotr doctor`
-    // (lane store-ops).
+    // epoch, the one that waited longest first. The rows of a month past the 8,192 go out with them and take nothing of
+    // the cold quota. A final session row, the change of the live `pos` that rides with it and its cursor move wait
+    // while the relay has a cold row received before the end of the session, and land in the epoch that writes those
+    // rows; a final row of a relay without such rows goes at once. A crash before that leaves the open row, which the
+    // restart closes at the relay's `pinned`. The same over random epochs: `random_epochs`, a test of its own so the
+    // two run side by side. Source of truth: the rows the test sent, the rows read by SQL, and the invariants of
+    // `bigbrotr doctor` (lane store-ops).
     #[tokio::test]
     async fn cold_flush_and_session_order() {
         let db = TempDb::without_fsync().await;

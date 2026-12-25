@@ -1,6 +1,7 @@
-//! The ids held elsewhere that the spot check of a long stretch asks (docs/spec/collect.md#spot-checks): of each month the
-//! 50 most replicated ids of each day, read once for every relay and kept in RAM. So a check reads no more of the record
-//! than which of its candidates the relay gave. A stretch of two days or less reads its own ids: the pool would be too thin.
+//! The ids held elsewhere that the spot check of a long stretch asks (docs/spec/collect.md#spot-checks): of each month
+//! the 50 most replicated ids of each day, read once for every relay and kept in RAM. So a check reads no more of the
+//! record than which of its candidates the relay gave. A stretch of two days or less reads its own ids: the pool would
+//! be too thin.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -22,7 +23,8 @@ const A_DAY: usize = 50;
 const A_MONTH: usize = 31 * A_DAY;
 /// A pool is read again after this time, so that no relay learns the ids that it is asked by.
 const KEPT_MS: i64 = 86_400_000;
-/// A pool with less than half of its ids: the record can hold more of the month since. The month is small, so its read is.
+/// A pool with less than half of its ids: the record can hold more of the month since. The month is small, so its read
+/// is.
 const KEPT_THIN_MS: i64 = 3_600_000;
 
 /// The pools of the months that a check asked for.
@@ -47,8 +49,8 @@ impl Elsewhere {
         }
     }
 
-    /// At most `SAMPLE` ids of each month of `window` that other relays gave and `relay` did not, none of them named by the
-    /// session (`claimed`, `Stretch::absent`).
+    /// At most `SAMPLE` ids of each month of `window` that other relays gave and `relay` did not, none of them named by
+    /// the session (`claimed`, `Stretch::absent`).
     pub(super) async fn sample(
         &mut self,
         relay: RelayId,

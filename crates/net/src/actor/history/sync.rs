@@ -1039,7 +1039,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let each = SAMPLE_MAX.min(self.ctx.ids_per_request() / 3).max(1);
         let mut need = given.need;
         need.truncate(each);
-        // The have and the held-elsewhere ids: asked once. Those of the other months of a range follow the first request.
+        // The have and the held-elsewhere ids: asked once. Those of the other months of a range follow the first
+        // request.
         let mut once = given.have;
         once.extend(given.elsewhere);
         let more = once.split_off(once.len().min(2 * each));
@@ -1107,8 +1108,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The have and the held-elsewhere ids of a range of several months that the first request had no place for, each
-    /// asked once, as many a request as the relay takes. All of them, also after one served: each month with a served id
-    /// is asked again alone.
+    /// asked once, as many a request as the relay takes. All of them, also after one served: each month with a served
+    /// id is asked again alone.
     async fn ask_months(&mut self, more: &[EventId], check: &mut Check<'_>) -> Result<(), Status> {
         for ids in more.chunks(self.ctx.ids_per_request()) {
             let bytes = ids.len().saturating_mul(EVENT_BYTES_START);

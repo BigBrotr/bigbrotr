@@ -1584,11 +1584,11 @@ mod tests {
     }
 
     // Property: each run of the role, the first or one after a pause, starts its tally with none of the state that the
-    // run before told of itself: the months of history that the runner of the run before counted are gone from the stage summary
-    // once the run has paused, as no part of this run (no relay, `since = "none"`) counts one. Restricted: a prune takes
-    // `prune_pause` once the start holds its locks, so the run pauses at a tick of its governor. Failing input (#2164,
-    // the review of #658): a `once` that took `self.tally.clone()` showed the state of the run before. Source of truth:
-    // the doc of `stages::Run`; the months by hand.
+    // run before told of itself: the months of history that the runner of the run before counted are gone from the
+    // stage summary once the run has paused, as no part of this run (no relay, `since = "none"`) counts one.
+    // Restricted: a prune takes `prune_pause` once the start holds its locks, so the run pauses at a tick of its
+    // governor. Failing input (#2164, the review of #658): a `once` that took `self.tally.clone()` showed the state of
+    // the run before. Source of truth: the doc of `stages::Run`; the months by hand.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn run_after_a_pause_starts_a_new_tally() {
         const LIVE_ONLY: &str = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"none\"\n\n[resources]\nmemory = \"8GB\"\n";

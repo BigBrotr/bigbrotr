@@ -1,6 +1,6 @@
-//! One step of the history plan (docs/spec/collect.md#scheduler, #limits): from a snapshot of the relays and the credit,
-//! the history sessions to start. No I/O and no clock of its own: the role reads the inputs, calls `next` and starts the
-//! sessions in order.
+//! One step of the history plan (docs/spec/collect.md#scheduler, #limits): from a snapshot of the relays and the
+//! credit, the history sessions to start. No I/O and no clock of its own: the role reads the inputs, calls `next` and
+//! starts the sessions in order.
 //!
 //! What history still asks a relay is `left` alone (docs/spec/collect.md#history-asks): `next` takes each range from
 //! it, and a relay that it gives nothing is done. How many months of it a session asks is `Range`.
@@ -84,11 +84,11 @@ pub(crate) struct Start {
 }
 
 /// The next step of the plan. Credit goes first to the relays in a visit, then to the others, each in order of bytes
-/// served in 24 h, fewest first (rule 3), to a relay that a session can start on now (`Ways::fits`); each relay gets the
-/// newest part of what `left` gives it, as long as its `Range`. No relay waits for the range of another. A NIP-77 relay
-/// without the broad-filters flag gets a window whose top is the top of a `refused_size` window by paged `REQ`, one month
-/// of it (docs/spec/collect.md#history-asks), also while new NIP-77 sessions are held (`Inputs::nip77`), when it gets no
-/// other session.
+/// served in 24 h, fewest first (rule 3), to a relay that a session can start on now (`Ways::fits`); each relay gets
+/// the newest part of what `left` gives it, as long as its `Range`. No relay waits for the range of another. A NIP-77
+/// relay without the broad-filters flag gets a window whose top is the top of a `refused_size` window by paged `REQ`,
+/// one month of it (docs/spec/collect.md#history-asks), also while new NIP-77 sessions are held (`Inputs::nip77`), when
+/// it gets no other session.
 pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
     if inputs.credit == 0 {
         return Vec::new();
@@ -143,7 +143,8 @@ pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
     gaps(&asks(relay, inputs), &relay.covered).pop()
 }
 
-/// The months of `created_at` that history asks, and those of them with no second left to ask. Each relay counts its own.
+/// The months of `created_at` that history asks, and those of them with no second left to ask. Each relay counts its
+/// own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Months {
     pub(crate) all: usize,
@@ -173,12 +174,12 @@ pub(crate) fn months(relay: &Relay, inputs: &Inputs) -> Months {
     }
 }
 
-/// What history asks `relay`, asked or not: its range and each of its recovery windows, sorted, each run that overlaps or
-/// touches as one. The range goes from `top`, the start of its first history session, down to
-/// `since`, the depth limit and the highest top of a refused window that stops history; a recovery window is clipped
-/// to the same bottom and to the clock, and on a NIP-77 relay it waits until its end is settled (`newest`): asked up to
-/// there, the rest would be one more session at each step. A `refused_auth` or `refused_size` window that started
-/// before `probed_at` stops nothing: a new probe asks it once more. Nothing is asked of a relay that walks no history
+/// What history asks `relay`, asked or not: its range and each of its recovery windows, sorted, each run that overlaps
+/// or touches as one. The range goes from `top`, the start of its first history session, down to `since`, the depth
+/// limit and the highest top of a refused window that stops history; a recovery window is clipped to the same bottom
+/// and to the clock, and on a NIP-77 relay it waits until its end is settled (`newest`): asked up to there, the rest
+/// would be one more session at each step. A `refused_auth` or `refused_size` window that started before `probed_at`
+/// stops nothing: a new probe asks it once more. Nothing is asked of a relay that walks no history
 /// (`Relay::walks_history`).
 fn asks(relay: &Relay, inputs: &Inputs) -> Vec<Window> {
     if !relay.walks_history {
@@ -351,8 +352,8 @@ mod tests {
     /// 2040-01-01 00:00 UTC, the start of partition 1.
     const Y2040: u64 = 2_208_988_800;
 
-    /// The start of the scheduler month of `t`: 0 before 2020 and 2040 from then on, as one partition holds every second
-    /// there, else the UTC month of `month_start` (docs/spec/collect.md#scheduler, rule 2).
+    /// The start of the scheduler month of `t`: 0 before 2020 and 2040 from then on, as one partition holds every
+    /// second there, else the UTC month of `month_start` (docs/spec/collect.md#scheduler, rule 2).
     fn plan_month(t: u64) -> u64 {
         match t {
             ..Y2020 => 0,
@@ -544,11 +545,12 @@ mod tests {
     }
 
     proptest! {
-        // Property: over a simulated run (random relays, classes, coverage, tops, depth limits, `since`, credit, sessions
-        // that end ok, interrupted or with a part of their window, a clock that crosses months), every step keeps the rules
-        // of `check_step`: no window is asked that a closed session covered, a relay has one session at a time and each
-        // asks its newest gap. While there is credit and a place, a relay with work and no session gets one, whatever the
-        // others do. Source of truth: docs/spec/collect.md#scheduler, #sessions (a written window is covered), #limits.
+        // Property: over a simulated run (random relays, classes, coverage, tops, depth limits, `since`, credit,
+        // sessions that end ok, interrupted or with a part of their window, a clock that crosses months), every step
+        // keeps the rules of `check_step`: no window is asked that a closed session covered, a relay has one session at
+        // a time and each asks its newest gap. While there is credit and a place, a relay with work and no session gets
+        // one, whatever the others do. Source of truth: docs/spec/collect.md#scheduler, #sessions (a written window is
+        // covered), #limits.
         #[test]
         fn every_step_keeps_the_rules(
             seed in any::<u64>(),
@@ -675,10 +677,10 @@ mod tests {
         assert_eq!(sessions(&starts), want);
     }
 
-    // Property: a relay whose session would wait for a new connection gets none, and each new connection of a host counts
-    // for one relay of it: the relays past the last one get no session either. Source of truth:
-    // docs/spec/collect.md#limits ("History sockets"), the relays by hand. Hostile: the relays that wait served the fewest
-    // bytes, so they come first.
+    // Property: a relay whose session would wait for a new connection gets none, and each new connection of a host
+    // counts for one relay of it: the relays past the last one get no session either. Source of truth:
+    // docs/spec/collect.md#limits ("History sockets"), the relays by hand. Hostile: the relays that wait served the
+    // fewest bytes, so they come first.
     #[test]
     fn no_session_for_a_relay_that_waits() {
         let mut input = inputs(
@@ -841,9 +843,8 @@ mod tests {
     }
 
     // Property: hostile inputs end in a step that keeps every rule: reversed and overlapping covered windows, a top
-    // past the clock, a depth limit above the top, `since` past the clock, one relay id twice. No panic, no loop, no session
-    // outside its range.
-    // Source of truth: the rules of `check_step`, read from docs/spec/collect.md#scheduler.
+    // past the clock, a depth limit above the top, `since` past the clock, one relay id twice. No panic, no loop, no
+    // session outside its range. Source of truth: the rules of `check_step`, read from docs/spec/collect.md#scheduler.
     #[test]
     fn hostile_inputs_keep_the_rules() {
         let mut odd = relay(1, Class::Paged, 0);
@@ -884,9 +885,9 @@ mod tests {
         }
     }
 
-    /// The one relay of `input` walked by the plan until it asks nothing more. Each session ends at once and covers what
-    /// `answer` says, from its top down, with how the answer fit; the next range is that of `Ranges`. Every step keeps
-    /// `check_step`. Returns the windows asked, in order.
+    /// The one relay of `input` walked by the plan until it asks nothing more. Each session ends at once and covers
+    /// what `answer` says, from its top down, with how the answer fit; the next range is that of `Ranges`. Every step
+    /// keeps `check_step`. Returns the windows asked, in order.
     fn walk(mut input: Inputs, answer: impl Fn(Window) -> (Window, Fit)) -> Vec<Window> {
         let mut asked = Vec::new();
         let mut ranges = Ranges::default();
@@ -1057,10 +1058,11 @@ mod tests {
         assert_eq!(walked_by_reference(&tested), HashSet::from([RelayId(5)]));
     }
 
-    // Property: the reference moves at the next step. While the root of a catch-all endpoint is `active` it alone walks.
-    // Set `dormant`, the oldest `active` path walks, from its own top, and the other path does not; `active` again,
-    // the root goes on from its top. A row that turns to "routes by path" makes every path walk from its own top.
-    // Race: a session of a path that runs when the row says catch-all goes on. Source of truth: docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test; the tops by hand.
+    // Property: the reference moves at the next step. While the root of a catch-all endpoint is `active` it alone
+    // walks. Set `dormant`, the oldest `active` path walks, from its own top, and the other path does not; `active`
+    // again, the root goes on from its top. A row that turns to "routes by path" makes every path walk from its own
+    // top. Race: a session of a path that runs when the row says catch-all goes on. Source of truth:
+    // docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test; the tops by hand.
     #[test]
     fn reference_moves() {
         let at = |id, days: u64| Relay {
@@ -1103,12 +1105,12 @@ mod tests {
         assert_eq!(sessions(&steps), [own(3, 5)]);
     }
 
-    // Property: with `since = "all"` a fresh relay at 2026-12-15 is done in 7 history sessions when each whole answer comes in
-    // one page or one list: 1, 2, 4, 8, 16, 32 and 22 of its 84 months and the partition before 2020. When no answer does, it
-    // gets 85, one a month. With two full months, the 21st and the 51st, it is done in 16: a range ends at a full month, and the
-    // next one is one month. Each time the union of what it asked is `[0, clock)`, and `months` goes from none done to all.
-    // Source of truth: docs/spec/collect.md#ranges and #scheduler rule 2 ("85 months at 2026-12, not 684"); the counts by
-    // hand: 7 years of 12 months and partition 0.
+    // Property: with `since = "all"` a fresh relay at 2026-12-15 is done in 7 history sessions when each whole answer
+    // comes in one page or one list: 1, 2, 4, 8, 16, 32 and 22 of its 84 months and the partition before 2020. When no
+    // answer does, it gets 85, one a month. With two full months, the 21st and the 51st, it is done in 16: a range ends
+    // at a full month, and the next one is one month. Each time the union of what it asked is `[0, clock)`, and
+    // `months` goes from none done to all. Source of truth: docs/spec/collect.md#ranges and #scheduler rule 2 ("85
+    // months at 2026-12, not 684"); the counts by hand: 7 years of 12 months and partition 0.
     #[test]
     fn to_the_bottom() {
         let fresh = inputs(vec![relay(1, Class::Paged, 0)]);
@@ -1201,10 +1203,10 @@ mod tests {
         assert_eq!(sessions(&next(&inputs(vec![r]))), vec![]);
     }
 
-    /// A simulated history run: each step runs the plan on `input` and keeps `check_step`. Each session ends at once, by
-    /// `answer` (`None`: `ok`, its window written and its answer whole; else that refusal, nothing written: a refused
-    /// window only when it is one month), and the first one of a relay gives the top of its range. Then the clock moves on
-    /// by up to 1 h.
+    /// A simulated history run: each step runs the plan on `input` and keeps `check_step`. Each session ends at once,
+    /// by `answer` (`None`: `ok`, its window written and its answer whole; else that refusal, nothing written: a
+    /// refused window only when it is one month), and the first one of a relay gives the top of its range. Then the
+    /// clock moves on by up to 1 h.
     struct Run {
         input: Inputs,
         ranges: Ranges,

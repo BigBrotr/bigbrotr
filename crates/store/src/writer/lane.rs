@@ -55,9 +55,9 @@ impl Lane {
         }
     }
 
-    /// The buffers of old months that an epoch takes before they are due, the longest waiting first, so that a history of few
-    /// months waits for one epoch and not for 300 s (start value). None in the lane of live, whose old months get a row now
-    /// and then.
+    /// The buffers of old months that an epoch takes before they are due, the longest waiting first, so that a history
+    /// of few months waits for one epoch and not for 300 s (start value). None in the lane of live, whose old months
+    /// get a row now and then.
     pub(super) const fn early_parts(self) -> usize {
         match self {
             Lane::Live => 0,

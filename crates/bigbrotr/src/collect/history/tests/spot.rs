@@ -1580,11 +1580,12 @@ fn november(relay: RelayId, named: HashMap<EventId, u64>, full: u64) -> admit::S
     }
 }
 
-// spot::pool_read_past_unclaimed_ids. Property: the ids that a session claims the absence of are found behind more
-// than a sample of more replicated ids that it claims nothing of, in a month, from its pool, as in a stretch of two days,
-// from the seconds of it: 45 ids of a full second, each held from two relays, and 5 of the days after it from one. Hostile: a relay that fills a second
-// with popular ids to push the others out of the sample. Source of truth: the 5 events, by hand;
-// docs/spec/collect.md#spot-checks ("at most 20, the most replicated first", and a full second claims nothing).
+// spot::pool_read_past_unclaimed_ids. Property: the ids that a session claims the absence of are found behind more than
+// a sample of more replicated ids that it claims nothing of, in a month, from its pool, as in a stretch of two days,
+// from the seconds of it: 45 ids of a full second, each held from two relays, and 5 of the days after it from one.
+// Hostile: a relay that fills a second with popular ids to push the others out of the sample. Source of truth: the 5
+// events, by hand; docs/spec/collect.md#spot-checks ("at most 20, the most replicated first", and a full second claims
+// nothing).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pool_read_past_unclaimed_ids() {
     let db = TempDb::new().await;
@@ -1628,11 +1629,12 @@ async fn pool_read_past_unclaimed_ids() {
     }
 }
 
-// spot::ids_of_each_month_from_its_pool. Property: a stretch of two months gets 20 ids held elsewhere of each month, the most
-// replicated ones that the relay did not give, also when it gave all of the most replicated ones; the pool of a month is
-// read once for every relay, and again an hour later while it is thin. X gave 60 events of one day of 2023-11, Y the first 25
-// of them too and R the first 25 and the next 10; X gave 30 events of 2023-10. Hostile: R gave the most replicated ones.
-// Source of truth: docs/spec/collect.md#spot-checks ("Where the ids held elsewhere come from"); the events by hand.
+// spot::ids_of_each_month_from_its_pool. Property: a stretch of two months gets 20 ids held elsewhere of each month,
+// the most replicated ones that the relay did not give, also when it gave all of the most replicated ones; the pool of
+// a month is read once for every relay, and again an hour later while it is thin. X gave 60 events of one day of
+// 2023-11, Y the first 25 of them too and R the first 25 and the next 10; X gave 30 events of 2023-10. Hostile: R gave
+// the most replicated ones. Source of truth: docs/spec/collect.md#spot-checks ("Where the ids held elsewhere come
+// from"); the events by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ids_of_each_month_from_its_pool() {
     let db = TempDb::new().await;
