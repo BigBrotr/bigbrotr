@@ -6,13 +6,12 @@
 use super::neg::lone;
 use super::*;
 
-/// The class of `relay`, probed at the plan's first instant with page 500 and no flag, so the role does not probe it.
+/// The class of `relay`, probed at the plan's first instant with no flag, so the role does not probe it.
 pub(super) async fn write_class(db: &TempDb, relay: RelayId, class: Class) {
     let start = UNIX_EPOCH + Duration::from_secs(START_S);
     let probe = bigbrotr_store::pg::Probe {
         class: Some(class),
         probed_at: Some(start),
-        page: Some(500),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
     };

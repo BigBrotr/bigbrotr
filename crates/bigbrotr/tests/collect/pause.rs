@@ -379,7 +379,6 @@ async fn neg_session_open_across_the_pause() {
     let probe = Probe {
         class: Some(Class::Nip77),
         probed_at: Some(SystemTime::now()),
-        page: Some(500),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
     };

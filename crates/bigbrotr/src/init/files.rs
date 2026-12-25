@@ -439,7 +439,7 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             of_default("the most to one relay host; collect finds what each host takes, from 18 up")
         }
         "resources.page_max" => of_default(
-            "the most events that one request asks; less when a relay or the memory gives less",
+            "the most events of one request; less when the relay or the memory gives less",
         ),
         "resources.quiet_hour" if host.quiet_hour == QuietHour::default() => {
             of_default("the daily backup and checks start here; UTC, or \"03:00+09:00\"")

@@ -2259,7 +2259,6 @@ async fn status_rows_tick() {
     let probe = Probe {
         class: Some(bigbrotr_core::Class::Paged),
         probed_at: Some(at),
-        page: Some(500),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
     };

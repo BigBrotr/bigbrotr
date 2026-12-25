@@ -19,7 +19,7 @@ use super::history::history_env;
 use super::served::{listening, scrape};
 
 const POOLS: [&str; 3] = ["live", "history", "message"];
-/// The page that the probe of each relay names.
+/// The first page of a walk (docs/spec/collect.md#page).
 const PAGE: i32 = 500;
 /// The reservation of that page: 2,500 B an event (docs/spec/flow.md#permits, item 3).
 const PAGE_BYTES: f64 = 1_250_000.0;
@@ -182,7 +182,6 @@ pub(super) async fn probed(db: &TempDb, urls: &[String], classes: &[Class]) -> V
                 Class::Nip77(_) => bigbrotr_core::Class::Nip77,
             }),
             probed_at: Some(SystemTime::now()),
-            page: Some(PAGE),
             auth_required: Some(false),
             broad_filters_refused: None,
         };

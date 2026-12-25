@@ -1427,6 +1427,8 @@ memory = "9GB"                       # the whole installation; computed need for
 # [resources]
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
+# requests_per_minute = 60           # the most to one relay host; collect finds what each host takes, from 18 up
+# page_max = 5000                    # the most events of one request; less when the relay or the memory gives less
 # arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay
 ```
 

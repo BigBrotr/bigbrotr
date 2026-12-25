@@ -17,11 +17,17 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, EventId, Kind, Method, SessionId, Window};
-use bigbrotr_net::actor::{IdOutcome, Report};
-use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, PAGE_START, Step, Walk};
+use bigbrotr_net::actor::{IdOutcome, Limits, Report};
+use bigbrotr_net::addr::Part;
+use bigbrotr_net::walk::{
+    CHECK_EVERY, CheckResult, EVENT_BYTES_START, Fate, Filter, Gap, PAGE_START, Step, Walk,
+};
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
-use common::actor::{Counter, Run, most_in_a_minute, replay, spawn, spawn_at, spawn_with, turn};
+use common::actor::{
+    Counter, POOL_BYTES, Run, limits, most_in_a_minute, replay, spawn, spawn_at, spawn_in,
+    spawn_with, turn,
+};
 use common::tap::{Frame, Play, Tap, Up, lower_limit};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
 use proptest::prelude::*;
@@ -3021,6 +3027,81 @@ async fn pace_grows_and_halves() {
     assert_eq!(most_in_a_minute(&times), 60);
     assert_eq!(most_in_a_minute(&times[times.len() - 200..]), 60);
     assert_eq!(run.table.pace_of(&run.url), 60);
+}
+
+/// Fifteen relays whose largest page gets no answer hold the room of that page and stop no other relay: as a page reserves
+/// at most 1/16 of the history pool, the walk of the sixteenth goes to its end beside them, before the silence of the first
+/// one ends. Source of truth: docs/spec/collect.md#page; the pool by hand, 16 pages of 800 events.
+#[tokio::test(start_paused = true)]
+async fn large_pages_share_the_pool() {
+    const RELAYS: usize = 16;
+    let limits = Limits {
+        page_max: 800,
+        ..limits()
+    };
+    let page = u64::try_from(limits.page_max * EVENT_BYTES_START).unwrap();
+    let pool = Pool::new(POOL_BYTES, 16 * page, POOL_BYTES);
+    pool.credit().set(16 * page);
+    let net = replay(config(fixtures::synthetic(3_000), 1, Vec::new())).await;
+    let play = Play {
+        up: Box::new(|text| match text.contains(r#""limit":800"#) {
+            true => Up::Later(Vec::new()),
+            false => Up::Pass(text.to_owned()),
+        }),
+        ..Play::pass()
+    };
+    let silent = Tap::play(net.addr(0), play).await;
+    let first = spawn_in(silent.addr, pool.clone(), limits);
+    // The relays are of one address and one host: neither is the limit here.
+    first.table.part(Part {
+        other_sockets: RELAYS,
+        requests_per_minute: 1_000,
+        requests_per_minute_max: 1_000,
+        learns: false,
+    });
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 3_000,
+    };
+    let start = tokio::time::Instant::now();
+    let mut runs = vec![first];
+    for n in 1..RELAYS {
+        let at = if n < RELAYS - 1 {
+            silent.addr
+        } else {
+            net.addr(0)
+        };
+        let relay = bigbrotr_core::RelayId(7 + u32::try_from(n).unwrap());
+        runs.push(runs[0].beside_in(at, relay, limits));
+    }
+    let mut last = runs.pop().unwrap();
+    for (n, run) in runs.iter_mut().enumerate() {
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        // Its first page comes full, and the larger one after it gets no answer.
+        while pool.in_use(PoolKind::History) < page * u64::try_from(n + 1).unwrap() {
+            tokio::select! {
+                biased;
+                _ = run.next() => {}
+                () = turn() => {}
+            }
+        }
+    }
+    last.actor.history(w, Class::Paged, SessionId(101), None);
+    let (reports, _, end) = walk_to_end(&mut last, SessionId(101), &[]).await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+    let copies = reports.iter().filter(|r| matches!(r, Report::Copy { .. }));
+    assert_eq!(copies.count(), 3_000);
+    assert!(
+        start.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    drop(reports);
+    assert_eq!(
+        pool.in_use(PoolKind::History),
+        15 * page,
+        "the fifteen still wait"
+    );
 }
 
 /// A relay whose answers take 5 s is busy with us for at most half of the time: each request goes out at least 5 s after the
