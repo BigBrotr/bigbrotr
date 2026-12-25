@@ -13,9 +13,9 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::{CallerLimits, SearchSurface};
+use bigbrotr_core::doc::{CallerLimits, SearchSurface, StatusDoc};
 use bigbrotr_query::live::{Arrivals, Lane, Position};
-use bigbrotr_query::{Budget, Filter, Installation, Query, RowCount, meta};
+use bigbrotr_query::{Budget, Filter, Installation, Query, ReadError, RowCount, meta};
 
 use super::client::{Client, Trust};
 use super::origins::Operator;
@@ -87,6 +87,12 @@ impl App {
     /// The requests since the start, also the refused ones.
     pub fn requests(&self) -> u64 {
         self.requests.load(Ordering::Relaxed)
+    }
+
+    /// `bigbrotr.status/1` of now. With ClickHouse down it has no count of sightings, and all the rest.
+    pub(crate) async fn status(&self) -> Result<StatusDoc, ReadError> {
+        let (status, sightings) = tokio::join!(self.installation.status(), self.ops.sightings());
+        status.map(|doc| StatusDoc { sightings, ..doc })
     }
 
     pub(super) fn count(&self) {

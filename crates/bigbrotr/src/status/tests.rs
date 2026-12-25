@@ -12,6 +12,7 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::Lanes;
 use serde_json::{Value, json};
 
 use bigbrotr_core::doc::{
@@ -36,6 +37,11 @@ pub(crate) fn no_file() -> &'static Path {
     Path::new("no-file.toml")
 }
 
+/// PostgreSQL at `url` alone: the ledgers of a test database are not read.
+pub(crate) fn engines(url: &str) -> Engines {
+    Engines::of_postgres(url)
+}
+
 /// The limits of the shipped example file, with a two-line seed list.
 pub(crate) fn derived() -> Derived {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml");
@@ -53,11 +59,21 @@ pub(crate) fn monitor_only_start() -> config::Start {
     of_monitor_only(|file| config::for_role(file, config::Service::Maintain, today, None)).unwrap()
 }
 
+/// The limits of a file that names no relay: nothing asks one, and the record holds what is imported.
+fn only_imports() -> Derived {
+    let text = "[collect]\nrelays = []\n[resources]\nmemory = \"6GB\"\n";
+    of_text(text, derived_of)
+}
+
 fn of_monitor_only<T>(read: impl FnOnce(&Path) -> T) -> T {
     let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
                 [resources]\nmemory = \"6GB\"\n";
+    of_text(text, read)
+}
+
+fn of_text<T>(text: &str, read: impl FnOnce(&Path) -> T) -> T {
     let (process, thread) = (std::process::id(), std::thread::current().id());
-    let name = format!("bigbrotr-monitor-only-{process}-{thread:?}.toml");
+    let name = format!("bigbrotr-limits-{process}-{thread:?}.toml");
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, text).unwrap();
     let read = read(&path);
@@ -89,7 +105,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 3_600_000,
         "no_other": { "since_ms": at_ms - 3_600_000, "enough": true },
-        "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "backoff": 155, "paused": 9,
+        "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "spent": 0, "backoff": 155, "paused": 9,
                     "refusing": 3, "history": 1812, "history_done": 1211 },
         "ingest": { "events_per_s": 34.7, "received_per_s": 336.0, "dedupe_hit_share": 0.996,
                     "repeated_bodies_share": 0.0002 },
@@ -167,7 +183,7 @@ pub(crate) async fn stopped(db: &TempDb, role: Role) {
     }
 }
 
-/// `g`, with census and maintain that ticked when it was written.
+/// `g`, with each other role that ticked when it was written.
 pub(crate) fn rows(g: Governor) -> Rows {
     let at_ms = unix_ms(g.at);
     Rows {
@@ -175,14 +191,29 @@ pub(crate) fn rows(g: Governor) -> Rows {
         epochs: Vec::new(),
         marked_days: 0,
         postgres_schema: Some(5),
-        roles: vec![ticked(Role::Census, at_ms), ticked(Role::Maintain, at_ms)],
+        roles: well(at_ms),
         sessions: Sessions::new(),
-        open_epoch: None,
+        open_epoch: Lanes::default(),
         alerts: Vec::new(),
         growth_per_day: None,
         backup: BackupStatus::default(),
         seen: None,
     }
+}
+
+/// The row of the rule `name` that fires with `value`.
+pub(crate) fn firing(name: &str, value: &str) -> Alert {
+    Alert {
+        value: Some(value.to_owned()),
+        ..alert(name, Some(NOW - 60_000), None, None)
+    }
+}
+
+/// The rows of the roles but collect, each with a tick at `at_ms`.
+pub(crate) fn well(at_ms: i64) -> Vec<RoleStatus> {
+    [Role::Census, Role::Maintain, Role::Serve]
+        .map(|role| ticked(role, at_ms))
+        .into()
 }
 
 pub(crate) const PIPE: Style = Style {
@@ -220,10 +251,8 @@ async fn stale_collect() {
             build(&read(&mut c, at(NOW)).await.unwrap(), &d.limits(), NOW)
         }
     };
-    assert_eq!(
-        build(&read(&mut c, at(NOW)).await.unwrap(), &d.limits(), NOW),
-        Err(Unread::NoRow)
-    );
+    let none = build(&read(&mut c, at(NOW)).await.unwrap(), &d.limits(), NOW);
+    assert!(matches!(none, Err(Unread::NoRow)));
 
     let v = read_at(governor(NOW - 31_000, Some(part(NOW - 31_000))))
         .await
@@ -263,12 +292,13 @@ async fn stale_collect() {
         v.doc.verdict.value.as_deref(),
         Some("collect has no status row")
     );
-    assert_eq!(v.doc.verdict.fix, ["docker compose up -d collect"]);
+    let start = Service::Collect.start();
+    assert_eq!(v.doc.verdict.fix, [start.clone(), Service::Collect.log()]);
     assert_eq!(v.doc.wrong_values, None);
     let first = text::status(&v.doc, &PIPE);
     assert!(first.contains("\ncollect\tno state\t"), "{first}");
     assert!(
-        first.contains("\nfix\tdocker compose up -d collect\n"),
+        first.contains("\nfix\tdocker compose up -d --no-recreate collect\n"),
         "{first}"
     );
     for (answer, part) in [
@@ -281,12 +311,13 @@ async fn stale_collect() {
             text::history(&v.history_part(), &PIPE),
         ),
     ] {
+        // The verdict before the answer has the way forward.
         assert!(
-            part.starts_with(&format!(
-                "answer\t{answer}\nfix\tdocker compose up -d collect\n"
-            )),
+            part.starts_with("verdict\tfail\tRoleDown: collect has no status row\n"),
             "{part}"
         );
+        assert!(part.contains(&format!("\nfix\t{start}\n")), "{part}");
+        assert!(part.contains(&format!("\nanswer\t{answer}\n")), "{part}");
     }
 
     let mut done_above = part(NOW);
@@ -797,7 +828,7 @@ fn disk_part_says_what_is_old() {
         text::disk(&doc, &PIPE)
     };
     let resumes = "collection resumes within 60 s; nothing to restart";
-    let fix = "\nfix\tdocker compose up -d collect\n";
+    let fix = "\nfix\tdocker compose up -d --no-recreate collect";
 
     let old = text(days_5, Some(days_5));
     assert!(old.contains("\ncollect\tstale\tlast tick 5 d ago"), "{old}");
@@ -865,10 +896,13 @@ async fn renders_from_document() {
         let mut g = governor(NOW - 1_000, Some(part(at_ms)));
         g.p = Some(412.0);
         row::upsert(db.postgres(), &g).await.unwrap();
-        let (collect, _) = relay_now(&url, &relay_url, 1, NOW).await.unwrap();
+        let (collect, _) = relay_now(&url, &relay_url, (1, false), NOW).await.unwrap();
         let ticks = collect.unwrap().state == RoleState::Running;
         assert_eq!(ticks, at_ms == NOW - 2_000);
-        let v = view(&url, &d.limits(), no_file(), NOW).await.ok().unwrap();
+        let v = view(&engines(&url), &d.limits(), no_file(), NOW)
+            .await
+            .ok()
+            .unwrap();
         for style in [PIPE, TTY] {
             for text in [
                 saved(&v.doc, |doc| text::status(doc, &style)),
@@ -886,9 +920,8 @@ async fn renders_from_document() {
         let stages = text::collect(&v.collect_part(), &TTY);
         assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
     }
-    let (collect, now) = relay_now(&url, &relay_url, d.collect.cold_per_relay, NOW)
-        .await
-        .unwrap();
+    let of_file = (d.collect.cold_per_relay, false);
+    let (collect, now) = relay_now(&url, &relay_url, of_file, NOW).await.unwrap();
     let doc = crate::relay::RelayShown {
         relay: crate::render::examples::golden("relay"),
         now,
@@ -909,7 +942,66 @@ async fn renders_from_document() {
     let added = canonical("wss://added.example.org").unwrap();
     db.store().relay_id(&added, "operator").await.unwrap();
     for none in [added, canonical("wss://no.such.example.org").unwrap()] {
-        assert_eq!(relay_now(&url, &none, 1, NOW).await.unwrap().1, None);
+        assert_eq!(
+            relay_now(&url, &none, (1, false), NOW).await.unwrap().1,
+            None
+        );
+    }
+}
+
+// Property: `relay show` of a relay whose host spent its budget names the time of the next connection; on a host of the
+// user it names no limit of the host, and the budget of the relay stays. Source of truth: docs/spec/collect.md#own-hosts,
+// and #limits: 60 a host and one back each minute, 12 a relay, 20 requests a minute.
+#[tokio::test]
+async fn an_own_host_shows_no_limit() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let relay = canonical("wss://relay.example.org").unwrap();
+    let id = db.store().relay_id(&relay, "operator").await.unwrap();
+    let c = Coordination::connect(&url).await.unwrap();
+    c.count_connection(id, at(NOW)).await.unwrap();
+    let spent = "UPDATE host SET conns_full = $1";
+    db.postgres()
+        .execute(spent, &[&at(NOW + 3_600_000)])
+        .await
+        .unwrap();
+    for (own, left, per_minute, next, words) in [
+        (
+            false,
+            Some((0, 60)),
+            Some(20),
+            Some(NOW + 60_000),
+            "(host 0 of 60)",
+        ),
+        (true, None, None, None, "(your own host: no limit)"),
+    ] {
+        let now = relay_now(&url, &relay, (1, own), NOW).await.unwrap().1;
+        let h = now.as_ref().unwrap().host;
+        assert_eq!(h.host_connections_left.zip(h.host_connections_max), left);
+        assert_eq!(
+            (h.requests_per_minute_max, h.next_connection_ms),
+            (per_minute, next)
+        );
+        assert_eq!(
+            (h.relay_connections_left, h.relay_connections_max),
+            (11, 12)
+        );
+        let doc = crate::relay::RelayShown {
+            relay: crate::render::examples::golden("relay"),
+            now,
+            collect: None,
+        };
+        let text = crate::render::relay::relay(
+            &doc,
+            &crate::cli::Style {
+                detail: true,
+                ..PIPE
+            },
+        );
+        assert!(
+            text.contains(&format!("new connections left 11 of 12 {words}")),
+            "{text}"
+        );
     }
 }
 
@@ -952,12 +1044,14 @@ async fn one_builder() {
             ),
             (&None, None, None)
         );
-        let mut command = Source::Rows {
-            part: Part::First,
-            limits: Box::new((config::Config::default(), derived)),
-            file: no_file().to_owned(),
+        let mut command = Source {
+            part: None,
+            engines: engines(&url),
+            file: (Config::default(), derived),
+            path: no_file().to_owned(),
+            pools: Pools::new(&[], &[]),
         };
-        let Ok(Reading::First(doc)) = command.read(&url).await else {
+        let Ok(Reading::First(doc)) = command.read().await else {
             panic!("the command gives no first screen");
         };
         assert_eq!(timeless(&doc), timeless(&core));
@@ -1007,7 +1101,7 @@ async fn seen_days() {
         w.commit(&e).await.unwrap();
     };
     let days = async |now_ms: i64| {
-        let seen = view(&url, &d.limits(), no_file(), now_ms)
+        let seen = view(&engines(&url), &d.limits(), no_file(), now_ms)
             .await
             .ok()
             .unwrap()
@@ -1068,7 +1162,10 @@ async fn one_tick_per_read() {
     let reads = async {
         let mut seen = Vec::new();
         for _ in 0..100 {
-            let v = view(&url, &d.limits(), no_file(), NOW).await.ok().unwrap();
+            let v = view(&engines(&url), &d.limits(), no_file(), NOW)
+                .await
+                .ok()
+                .unwrap();
             let role = v.doc.roles.collect.unwrap();
             let version = i64::from(role.relays.live);
             assert_eq!(v.governor.credit, version.unsigned_abs());
@@ -1156,7 +1253,7 @@ async fn thresholds_of_the_governor_row() {
         ("prune", prune),
     ] {
         row::upsert(db.postgres(), &g).await.unwrap();
-        let v = view(&db.postgres_url(), &d.limits(), no_file(), NOW)
+        let v = view(&engines(&db.postgres_url()), &d.limits(), no_file(), NOW)
             .await
             .ok()
             .unwrap();
@@ -1194,10 +1291,15 @@ async fn chain_row_shows_the_seal_time() {
         .await
         .unwrap();
     let chain = async || {
-        let v = view(&db.postgres_url(), &derived().limits(), no_file(), NOW)
-            .await
-            .ok()
-            .unwrap();
+        let v = view(
+            &engines(&db.postgres_url()),
+            &derived().limits(),
+            no_file(),
+            NOW,
+        )
+        .await
+        .ok()
+        .unwrap();
         let out = text::collect(&v.collect_part(), &PIPE);
         out.lines()
             .find(|l| l.starts_with("chain"))
@@ -1248,12 +1350,13 @@ fn not_read_lines() {
             .replace('\t', " · ")
     };
     let stages = text::collect(&v.collect_part(), &PIPE);
+    assert!(stages.contains("\nchain\thistory\t—\t—\t—\n"), "{stages}");
     for (label, want) in [
         (
             "governor",
             "governor · credit — · parts — · merges — · wanted 12408",
         ),
-        ("chain", "chain · — of the 2 s epoch (—)"),
+        ("chain", "chain · live — of its 2 s epoch (—)"),
     ] {
         assert_eq!(line(&stages, label), want, "{stages}");
     }
@@ -1289,7 +1392,7 @@ fn not_read_lines() {
             "governor",
             "governor · credit 100 % · parts 87 · merges 31 % · wanted 12408",
         ),
-        ("chain", "chain · 0.31 s of the 2 s epoch (16 %)"),
+        ("chain", "chain · live 0.31 s of its 2 s epoch (16 %)"),
     ] {
         assert_eq!(line(&stages, label), want, "{stages}");
     }
@@ -1335,7 +1438,10 @@ fn store_part_without_sizes() {
     for key in ["tables_bytes", "volume_bytes", "disk_free_min_bytes"] {
         let mut g = governor(NOW, Some(part(NOW)));
         g.stages["store"].as_object_mut().unwrap().remove(key);
-        assert_eq!(build(&rows(g), &d.limits(), NOW), Err(Unread::Store(key)));
+        assert_eq!(
+            build(&rows(g), &d.limits(), NOW).map(drop),
+            Err(Unread::Store(key))
+        );
         for odd in [
             json!("180000000000"),
             json!(-1),
@@ -1347,7 +1453,7 @@ fn store_part_without_sizes() {
             let mut g = governor(NOW, Some(part(NOW)));
             g.stages["store"][key] = odd.clone();
             assert_eq!(
-                build(&rows(g), &d.limits(), NOW),
+                build(&rows(g), &d.limits(), NOW).map(drop),
                 Err(Unread::Store(key)),
                 "{key} {odd}"
             );
@@ -1372,8 +1478,8 @@ fn store_part_without_sizes() {
     let mut g = governor(NOW, None);
     g.stages.as_object_mut().unwrap().remove("store");
     assert_eq!(
-        build(&rows(g), &d.limits(), NOW),
-        Err(Unread::Store("tables_bytes"))
+        build(&rows(g), &d.limits(), NOW).map(drop),
+        Err(Unread::Store("volume_bytes"))
     );
 }
 
@@ -1445,6 +1551,7 @@ async fn alert_targets() {
         .await
         .unwrap();
     stopped(&db, Role::Census).await;
+    stopped(&db, Role::Serve).await;
     let gaps = |backup, notify, heartbeat| Some(json!(setup_gaps(backup, notify, heartbeat, true)));
     let read_back = async |fields: Option<Value>, rows: &[Alert]| {
         c.upsert_role_status(&maintain(fields)).await.unwrap();
@@ -1453,7 +1560,7 @@ async fn alert_targets() {
             .await
             .unwrap();
         c.put_alerts(rows).await.unwrap();
-        view(&db.postgres_url(), &d.limits(), no_file(), NOW)
+        view(&engines(&db.postgres_url()), &d.limits(), no_file(), NOW)
             .await
             .ok()
             .unwrap()
@@ -1466,7 +1573,7 @@ async fn alert_targets() {
         })
     };
 
-    let v = view(&db.postgres_url(), &d.limits(), no_file(), NOW)
+    let v = view(&engines(&db.postgres_url()), &d.limits(), no_file(), NOW)
         .await
         .ok()
         .unwrap();
@@ -1596,7 +1703,7 @@ async fn migration_line() {
             row.fields.insert(MIGRATION.to_owned(), value);
         }
         c.upsert_role_status(&row).await.unwrap();
-        let v = view(&db.postgres_url(), &d.limits(), no_file(), NOW)
+        let v = view(&engines(&db.postgres_url()), &d.limits(), no_file(), NOW)
             .await
             .ok()
             .unwrap();
@@ -1694,7 +1801,9 @@ async fn migration_line() {
 fn ranking_off_setup_line() {
     let of = |ranking: bool| {
         let mut rows = rows(governor(NOW, Some(part(NOW))));
-        rows.roles = vec![maintain(Some(json!(setup_gaps(true, true, true, ranking))))];
+        rows.roles.retain(|r| r.role != Role::Maintain);
+        let gaps = json!(setup_gaps(true, true, true, ranking));
+        rows.roles.push(maintain(Some(gaps)));
         build(&rows, &derived().limits(), NOW).unwrap().doc
     };
     let (off, on) = (of(false), of(true));
@@ -1800,60 +1909,171 @@ fn rank_over_bound() {
     }
 }
 
-// status::maintain_down_printed. Property: a fresh part of collect that names maintain down gives the verdict line,
-// alone with `-q`, with its count of starts when that is past the limit, and under it on the first screen the fix for
-// maintain, and nothing of the stored value, which a foreign writer of the row may have made; an old part says nothing of maintain: the reason is collect's own
-// `RoleDown`; without the value the verdict is `ok`. Source of truth: docs/spec/flow.md#alerts
-// (collect evaluates `RoleDown` for maintain; its fix) and docs/spec/cli.md#status (the verdict line is the first).
+// status::maintain_down_printed. Property: `status` judges maintain as each other role, from its own row, its session
+// and its starts, also while collect is old or stopped: the verdict line, alone with `-q`, names what it found, and
+// under it stands the way forward. Race: collect and maintain down at once are one verdict with one start. Source of
+// truth: docs/spec/flow.md#alerts (`RoleDown`) and docs/spec/cli.md#status (the verdict line is the first).
 #[test]
 fn maintain_down_printed() {
     let quiet = Style {
         quiet: true,
         ..PIPE
     };
-    let line = "verdict\tfail\tRoleDown: maintain gives no tick\n";
-    let fix = "fix\tdocker compose ps\nfix\tdocker compose logs maintain\n";
-    let ok = build(
-        &rows(governor(NOW, Some(part(NOW)))),
-        &derived().limits(),
-        NOW,
-    )
-    .unwrap();
-    assert!(text::status(&ok.doc, &PIPE).starts_with("verdict\tok"));
-    let mut p = part(NOW - 1_000);
-    let down = "maintain status row 31 s old\u{1b}[31m wss://hostile.example";
-    p["maintain"] = json!({ "down": down, "restarts": 4 });
-    let view = build(
-        &rows(governor(NOW, Some(p.clone()))),
-        &derived().limits(),
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(
-        text::status(&view.doc, &quiet),
-        "verdict\tfail\tRoleDown: maintain restarted 4 times in 10 min\n"
+    let of = |maintain_ms: i64, starts: usize, collect_ms: i64| {
+        let mut rows = rows(governor(NOW, Some(part(collect_ms))));
+        rows.roles.retain(|r| r.role != Role::Maintain);
+        rows.roles.push(ticked(Role::Maintain, maintain_ms));
+        let starts = vec![at(NOW - 60_000); starts];
+        rows.sessions.unclean.insert("maintain".to_owned(), starts);
+        let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
+        (text::status(&doc, &quiet), doc.verdict.fix)
+    };
+    let log = Service::Maintain.log();
+    let both = "docker compose up -d --no-recreate collect maintain";
+    for (maintain_ms, starts, collect_ms, value, fix) in [
+        (NOW - 30_000, 3, NOW, None, vec![]),
+        (
+            NOW - 31_000,
+            0,
+            NOW,
+            Some("maintain status row 31 s old"),
+            vec![Service::Maintain.start(), log.clone()],
+        ),
+        (
+            NOW,
+            4,
+            NOW,
+            Some("maintain restarted 4 times in 10 min"),
+            vec![log],
+        ),
+        (
+            NOW - 40_000,
+            0,
+            NOW - 31_000,
+            Some("collect status row 31 s old, maintain status row 40 s old"),
+            vec![both.to_owned(), Service::Collect.log()],
+        ),
+    ] {
+        let line = match value {
+            Some(value) => format!("verdict\tfail\tRoleDown: {value}\n"),
+            None => "verdict\tok\tfirst start\n".to_owned(),
+        };
+        assert_eq!(of(maintain_ms, starts, collect_ms), (line, fix));
+    }
+}
+
+// status::maintain_is_judged_from_its_rows. Property: `status` finds a dead maintain by itself, from the rows that
+// PostgreSQL holds, with a collect that ticks, one that its operator stopped, and a file that runs none: a row 30 s old
+// is well, one 31 s old is `RoleDown` with the start as its fix, and one that says `stopped` is no fault, however old,
+// but nobody evaluates the rules, so the verdict is `unknown`. With no row it is `unknown` for the first 2 min of
+// collect, then `RoleDown`; an old row of census is no row of maintain, and is named alone. The fourth start in 10 min
+// after a run with no clean stop is `RoleDown` beside a fresh row, until the first of them is older than that.
+// Restricted: roles that cannot be read give no verdict at all. Source of truth: docs/spec/flow.md#alerts (`RoleDown`)
+// and #who-watches; the rows and the starts written here.
+#[tokio::test]
+async fn maintain_is_judged_from_its_rows() {
+    const MIN: i64 = 60_000;
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let put = async |row: RoleStatus| role_status::upsert(pg, &row).await.unwrap();
+    // A collect that ticks at `now` and started `ago` ms before, or a governor row with no collect.
+    let collect = async |now: i64, ago: Option<i64>| {
+        let part = ago.map(|ago| {
+            let mut part = part(now);
+            part["since_ms"] = json!(now - ago);
+            part
+        });
+        row::upsert(pg, &governor(now, part)).await.unwrap();
+    };
+    let mut judged = async |file: &Derived, now: i64| {
+        let rows = read(&mut c, at(now)).await?;
+        Ok::<_, Error>(build(&rows, &file.limits(), now).unwrap().doc.verdict)
+    };
+    let (runs, none) = (derived(), monitor_only());
+    let down = |value: &str, fix: Vec<String>| Verdict {
+        state: VerdictState::Fail,
+        reason: Some("RoleDown".to_owned()),
+        value: Some(value.to_owned()),
+        fix,
+    };
+    let begin = |s: Service| vec![s.start(), s.log()];
+
+    put(ticked(Role::Serve, NOW)).await;
+    put(ticked(Role::Census, NOW - 900_000)).await;
+    collect(NOW, Some(2 * MIN)).await;
+    let v = judged(&runs, NOW).await.unwrap();
+    let census = down("census status row 900 s old", begin(Service::Census));
+    assert_eq!(v, census, "no row of maintain");
+    put(ticked(Role::Census, NOW)).await;
+    let v = judged(&runs, NOW).await.unwrap();
+    let nobody = (VerdictState::Unknown, Some("maintain does not run"));
+    assert_eq!((v.state, v.value.as_deref()), nobody);
+    collect(NOW, Some(2 * MIN + 1)).await;
+    let v = judged(&runs, NOW).await.unwrap();
+    let never = down("maintain has no status row", begin(Service::Maintain));
+    assert_eq!(v, never);
+
+    for (file, stopped) in [(&runs, false), (&runs, true), (&none, false)] {
+        collect(NOW, file.collects.then_some(60 * MIN)).await;
+        if stopped {
+            row::stop_collect(pg).await.unwrap();
+        }
+        let beside = (file.collects, stopped);
+        put(ticked(Role::Maintain, NOW - 30_000)).await;
+        let v = judged(file, NOW).await.unwrap();
+        assert_ne!(v.state, VerdictState::Fail, "{beside:?}: {v:?}");
+        put(ticked(Role::Maintain, NOW - 31_000)).await;
+        let v = judged(file, NOW).await.unwrap();
+        let old = down("maintain status row 31 s old", begin(Service::Maintain));
+        assert_eq!(v, old, "{beside:?}");
+        put(RoleStatus {
+            state: State::Stopped,
+            ..ticked(Role::Maintain, NOW - 86_400_000)
+        })
+        .await;
+        let v = judged(file, NOW).await.unwrap();
+        assert_eq!((v.state, v.reason), (VerdictState::Unknown, None));
+        assert!(v.value.unwrap().contains("maintain do"), "{beside:?}");
+    }
+
+    // The first start comes after a clean stop, each of the next four after a run with none.
+    let ticks = async |now: i64, since: i64| {
+        collect(now, Some(60 * MIN)).await;
+        for role in [Role::Census, Role::Serve] {
+            put(ticked(role, now)).await;
+        }
+        put(RoleStatus {
+            since: at(since),
+            ..ticked(Role::Maintain, now)
+        })
+        .await;
+    };
+    let again = down(
+        "maintain restarted 4 times in 10 min",
+        vec![Service::Maintain.log()],
     );
-    p["maintain"] = json!({ "down": down, "restarts": 0 });
-    let view = build(
-        &rows(governor(NOW, Some(p.clone()))),
-        &derived().limits(),
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(text::status(&view.doc, &quiet), line);
-    let lines = text::status(&view.doc, &PIPE);
-    assert!(lines.starts_with(&format!("{line}{fix}")), "{lines}");
-    assert!(
-        !lines.contains("hostile") && !lines.contains('\u{1b}'),
-        "{lines}"
-    );
-    let old = build(
-        &rows(governor(NOW, Some(p))),
-        &derived().limits(),
-        NOW + 30_001,
-    )
-    .unwrap();
-    assert_eq!(old.doc.verdict.fix, ["docker compose up -d collect"]);
+    for n in 0..=4 {
+        let since = NOW + n * MIN;
+        let start = role_status::start(pg, Role::Maintain, at(since), &[], true);
+        start.await.unwrap();
+        ticks(since + 10_000, since).await;
+        let v = judged(&runs, since + 10_000).await.unwrap();
+        match n {
+            4 => assert_eq!(v, again),
+            _ => assert_eq!(v.state, VerdictState::Ok, "start {n}: {v:?}"),
+        }
+    }
+    let last = NOW + 4 * MIN;
+    for (now, ends) in [(NOW + 11 * MIN, false), (NOW + 11 * MIN + 1, true)] {
+        ticks(now, last).await;
+        let v = judged(&runs, now).await.unwrap();
+        assert_eq!(v.state == VerdictState::Ok, ends, "{v:?}");
+    }
+
+    let away = "ALTER TABLE role_status RENAME TO away";
+    pg.batch_execute(away).await.unwrap();
+    assert!(judged(&runs, last).await.is_err());
 }
 
 // status::alerts_of_the_rows. Property: `alerts` and `warnings` hold the firing rules of this build, the critical ones
@@ -1918,10 +2138,10 @@ fn alerts_of_the_rows() {
         ]
     );
     let down = &doc.alerts.as_ref().unwrap()[0];
-    let census = ["docker compose ps", "docker compose logs census"];
+    let census = [Service::Census.start(), Service::Census.log()];
     assert_eq!(
         (down.severity, &down.fix[..]),
-        (AlertSeverity::Critical, &census.map(str::to_owned)[..])
+        (AlertSeverity::Critical, &census[..])
     );
     assert!(down.doc.ends_with("/alerts#role-down"), "{}", down.doc);
     assert_eq!(doc.verdict.state, VerdictState::Fail);
@@ -1973,7 +2193,8 @@ fn roles_of_the_rows() {
     };
     let of = |roles: Vec<RoleStatus>| {
         let mut rows = rows(governor(NOW, Some(part(NOW))));
-        rows.roles = roles;
+        rows.roles.retain(|r| r.role == Role::Serve);
+        rows.roles.extend(roles);
         build(&rows, &derived().limits(), NOW).unwrap().doc
     };
     let alone = of(Vec::new());
@@ -2036,7 +2257,7 @@ fn roles_of_the_rows() {
     assert_eq!(states, [RoleState::Stale, RoleState::Stopped]);
     assert_eq!(stale.verdict.state, VerdictState::Fail);
     assert_eq!(stale.verdict.reason.as_deref(), Some("RoleDown"));
-    let fix = ["docker compose ps", "docker compose logs census"];
+    let fix = [Service::Census.start(), Service::Census.log()];
     assert_eq!(stale.verdict.fix, fix);
 
     let closed = |part_ms: i64| {
@@ -2049,6 +2270,225 @@ fn roles_of_the_rows() {
     assert_eq!(closed(NOW - 30_001), RoleState::Stale);
 }
 
+// status::a_census_that_stands_still. Property: a census that lives and ticks, and has ended no round for more than
+// 30 min, is late and down, with its restart as the fix; one that has just started has the 30 min from its start, also
+// beside an old round, and with no round at all, so the first hour of an installation is no fault. Restricted: one that
+// its operator stopped is well. Source of truth: docs/spec/flow.md#late-role; the ages written here, one ms at each
+// side of the bound.
+#[test]
+fn a_census_that_stands_still() {
+    const STILL: i64 = 1_800_000;
+    let of = |since_ms: i64, round_ms: Option<i64>, state: State| {
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        let live = &mut rows.sessions.live;
+        live.insert("census".to_owned(), Some(at(NOW - since_ms)));
+        let census = rows.roles.iter_mut().find(|r| r.role == Role::Census);
+        let census = census.unwrap();
+        (census.since, census.state) = (at(NOW - since_ms), state);
+        let ended = round_ms.map(|age| NOW - age);
+        census.fields.insert("last_round_ms".into(), json!(ended));
+        build(&rows, &derived().limits(), NOW).unwrap().doc
+    };
+    let day = 86_400_000;
+    for (since_ms, round_ms) in [
+        (STILL, None),
+        (STILL, Some(day)),
+        (day, Some(STILL)),
+        (0, None),
+    ] {
+        let doc = of(since_ms, round_ms, State::Running);
+        assert_eq!(
+            doc.verdict.state,
+            VerdictState::Ok,
+            "{since_ms} {round_ms:?}"
+        );
+        assert_eq!(doc.roles.census.unwrap().state, RoleState::Running);
+    }
+    for (since_ms, round_ms) in [(STILL + 1, None), (day, Some(STILL + 1))] {
+        let doc = of(since_ms, round_ms, State::Running);
+        let v = &doc.verdict;
+        assert_eq!(
+            (v.state, v.reason.as_deref(), v.value.as_deref()),
+            (
+                VerdictState::Fail,
+                Some("RoleDown"),
+                Some("census late 30 min: it ends no round of checks")
+            )
+        );
+        assert_eq!(v.fix[0], "docker compose restart census");
+        assert_eq!(doc.roles.census.unwrap().state, RoleState::Late);
+    }
+    let stopped = of(day, None, State::Stopped);
+    assert_eq!(stopped.verdict.state, VerdictState::Ok);
+}
+
+/// The verdict and the state of a census that lives since a day, ticks, and whose last round ended an hour ago, or never
+/// where the file names no relay, beside `alerts`.
+fn standing_census(file: &Derived, alerts: Vec<Alert>) -> (VerdictState, RoleState) {
+    let mut rows = rows(governor(NOW, file.collects.then(|| part(NOW))));
+    let live = &mut rows.sessions.live;
+    live.insert("census".to_owned(), Some(at(NOW - DAY_MS)));
+    let census = rows.roles.iter_mut().find(|r| r.role == Role::Census);
+    let census = census.unwrap();
+    census.since = at(NOW - DAY_MS);
+    let ended = file.collects.then_some(NOW - 3_600_000);
+    census.fields.insert("last_round_ms".into(), json!(ended));
+    rows.alerts = alerts;
+    let doc = build(&rows, &file.limits(), NOW).unwrap().doc;
+    (doc.verdict.state, doc.roles.census.unwrap().state)
+}
+
+// status::a_census_with_no_relay_to_check. Property: a census that lives and ticks is well for as long as it runs where
+// the file names no relay, though it ends no round; beside a file that names some it stands still. Source of truth:
+// docs/spec/config.md#which-relays (`relays = []`: no relay is asked) and docs/spec/flow.md#late-role (30 min).
+#[test]
+fn a_census_with_no_relay_to_check() {
+    let well = (VerdictState::Ok, RoleState::Running);
+    assert_eq!(standing_census(&only_imports(), Vec::new()), well);
+    let still = (VerdictState::Fail, RoleState::Late);
+    assert_eq!(standing_census(&derived(), Vec::new()), still);
+}
+
+// status::a_round_that_an_outage_held. Property: a dead engine and a full disk hold the round of the census, so for 30
+// min after the end of either, that minute included, a census whose last round ended before is no `RoleDown`: the
+// outage was one message. After them it is, and the end of another alert is no excuse. Source of truth:
+// docs/spec/flow.md#one-message (what a cause did ends with it) and #late-role (30 min); the ages written here.
+#[test]
+fn a_round_that_an_outage_held() {
+    const STILL: i64 = 1_800_000;
+    let of = |name: &str, ago: i64| {
+        let ended = alert(name, Some(NOW - 3_000_000), Some(NOW - ago), None);
+        standing_census(&derived(), vec![ended])
+    };
+    let well = (VerdictState::Ok, RoleState::Running);
+    let still = (VerdictState::Fail, RoleState::Late);
+    for cause in ["EngineDown", "CollectionPaused"] {
+        assert_eq!(of(cause, 0), well, "{cause}");
+        assert_eq!(of(cause, STILL), well, "{cause}");
+        assert_eq!(of(cause, STILL + 1), still, "{cause}");
+    }
+    assert_eq!(of("DiskLow", 1_000), still);
+}
+
+// status::starts_of_a_clock_ahead. Property: after the clock of the host was set back, the starts that it wrote before, of
+// a time that is still to come, are no restarts of the last 10 min. Source of truth: docs/spec/flow.md#restarts; the
+// times written here.
+#[test]
+fn starts_of_a_clock_ahead() {
+    for (from, down) in [(NOW + 3_600_000, false), (NOW - 60_000, true)] {
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        let unclean = vec![at(from); 4];
+        rows.sessions.unclean.insert("collect".to_owned(), unclean);
+        let verdict = build(&rows, &derived().limits(), NOW).unwrap().doc.verdict;
+        assert_eq!(verdict.reason.as_deref() == Some("RoleDown"), down);
+    }
+}
+
+// status::a_lane_that_stands_still_says_so. Property: collect ticks, no live copy waits and the last epochs were fast.
+// An epoch of live open for more than 5 s is the lag of live, in the document and in the rule `LiveLagHigh`, and the
+// time of its chain: `status collect` says that collect is behind because of the database, and names the chain. An epoch
+// of history open for as long is no lag of live: its share L names the chain, holds `ChainSlow`, and is on the line of
+// history. An epoch at the bound, one sealed after this instant (a clock that was set back) and one of a collect whose
+// process is gone, which `RoleDown` judges, change no number. Source of truth: docs/spec/flow.md#status (the
+// bottleneck, step 2), docs/spec/api.md#res-status (`lag`); the ages written here, one ms at each side of the bound.
+#[test]
+fn a_lane_that_stands_still_says_so() {
+    const CALM: &str = "Collect keeps up: a new event is stored 310 ms after it arrives.";
+    let of = |open: Lanes<Option<i64>>, share: f32, alive: bool| {
+        let mut part = part(NOW);
+        part["lag"]["live_p95_s"] = json!(0.31);
+        let mut g = governor(NOW, Some(part));
+        g.l = Some(share);
+        let mut rows = rows(g);
+        rows.epochs = vec![Batch {
+            epoch: NOW - 60_000,
+            w: at(NOW - 60_000),
+            ins: 0,
+            rows: 1,
+            chain_ms: 310,
+        }];
+        rows.open_epoch = open;
+        if alive {
+            let session = Some(at(NOW - 86_400_000));
+            rows.sessions.live.insert("collect".to_owned(), session);
+        }
+        let v = build(&rows, &derived().limits(), NOW).unwrap();
+        let i = alerts::inputs(&rows, &[], &derived(), &alerts::Beside::default(), NOW).unwrap();
+        let holds: Vec<&str> = (alerts::RULES.iter())
+            .filter(|r| (r.condition)(&i).is_some())
+            .map(|r| r.name)
+            .collect();
+        let screen = text::collect(&v.collect_part(), &PIPE);
+        let answer = screen.lines().next().unwrap().to_owned();
+        (v.doc.lag, answer, screen, holds)
+    };
+    let live = |age_ms| Lanes {
+        live: Some(NOW - age_ms),
+        bulk: None,
+    };
+
+    let (lag, answer, screen, holds) = of(live(40_000), 0.16, true);
+    assert_eq!((lag.live_p95_s, lag.chain_s), (Some(40.0), Some(40.0)));
+    assert!(
+        answer.contains("Collect is behind: a new event is stored 40 s after it arrives. The database writes too slowly"),
+        "{answer}"
+    );
+    assert!(screen.ends_with("bottleneck now: chain.\n"), "{screen}");
+    assert_eq!(holds, ["LiveLagHigh"]);
+
+    let bulk = Lanes {
+        live: None,
+        bulk: Some(NOW - 40_000),
+    };
+    let (lag, answer, screen, holds) = of(bulk, 2.0, true);
+    assert_eq!((lag.live_p95_s, lag.chain_s), (Some(0.31), Some(0.31)));
+    assert!(answer.contains(CALM), "{answer}");
+    assert!(screen.ends_with("bottleneck now: chain.\n"), "{screen}");
+    assert!(screen.contains("\nchain\thistory\t"), "{screen}");
+    assert!(screen.contains("200 % of 10 s"), "{screen}");
+    assert_eq!(holds, ["ChainSlow"]);
+
+    for (open, alive) in [
+        (live(5_000), true),
+        (live(-3_600_000), true),
+        (live(40_000), false),
+    ] {
+        let (lag, answer, _, holds) = of(open, 0.16, alive);
+        assert_eq!((lag.live_p95_s, lag.chain_s), (Some(0.31), Some(0.31)));
+        assert!(answer.contains(CALM), "{open:?}: {answer}");
+        assert_eq!(holds, [""; 0], "{open:?}");
+    }
+    let (lag, ..) = of(live(5_001), 0.16, true);
+    assert_eq!((lag.live_p95_s, lag.chain_s), (Some(5.001), Some(5.001)));
+}
+
+// status::an_epoch_of_the_process_before_says_nothing. Property: a collect that starts after a kill finds the open epoch
+// of the process before it, as old as the time that collect was off, and ends it before its first tick. It is the lag
+// of no event of now: no number changes, whatever its age. An epoch that the new process sealed counts, and so does one
+// that is older than the session of a collect that ticks: it took the schema lock again on a new connection. Source of
+// truth: docs/spec/api.md#res-status (`lag`); the ages written here.
+#[test]
+fn an_epoch_of_the_process_before_says_nothing() {
+    let lag = |tick_ms: i64, session_ms: i64, sealed_ms: i64| {
+        let mut part = part(NOW - tick_ms);
+        part["lag"]["live_p95_s"] = json!(0.31);
+        let mut rows = rows(governor(NOW - tick_ms, Some(part)));
+        rows.open_epoch.live = Some(NOW - sealed_ms);
+        let session = Some(at(NOW - session_ms));
+        rows.sessions.live.insert("collect".to_owned(), session);
+        build(&rows, &derived().limits(), NOW)
+            .unwrap()
+            .doc
+            .lag
+            .live_p95_s
+    };
+    const NIGHT: i64 = 8 * 3_600_000;
+    assert_eq!(lag(NIGHT, 4_000, NIGHT - 3_000), Some(0.31));
+    assert_eq!(lag(12_000, 9_000, 10_000), Some(0.31));
+    assert_eq!(lag(NIGHT, 20_000, 15_000), Some(15.0));
+    assert_eq!(lag(2_000, 12_000, 60_000), Some(60.0));
+}
+
 // status::a_late_role_is_not_down. Property: at a fixed reading time, a collect whose process lives (its session holds
 // the schema lock) and whose last tick is older than 30 s is `late` with the verdict `warn` and the stage that holds it;
 // after 10 min the verdict is `RoleDown` with a restart as its fix, and no line starts a role that runs. One with no
@@ -2059,9 +2499,10 @@ fn roles_of_the_rows() {
 fn a_late_role_is_not_down() {
     let of = |age_ms: i64, session_ms: Option<i64>| {
         let mut rows = rows(governor(NOW, Some(part(NOW - age_ms))));
-        rows.open_epoch = Some(NOW - age_ms);
+        rows.open_epoch.live = Some(NOW - age_ms);
         if let Some(age) = session_ms {
             rows.sessions
+                .live
                 .insert("collect".to_owned(), Some(at(NOW - age)));
         }
         build(&rows, &derived().limits(), NOW).unwrap().doc
@@ -2136,7 +2577,7 @@ fn a_late_role_is_not_down() {
         );
         let fix = match (verdict, session) {
             (VerdictState::Fail, Some(_)) => "docker compose restart collect",
-            (VerdictState::Fail, None) => "docker compose up -d collect",
+            (VerdictState::Fail, None) => "docker compose up -d --no-recreate collect",
             (VerdictState::Warn, _) => "bigbrotr status collect",
             _ => continue,
         };
@@ -2144,7 +2585,7 @@ fn a_late_role_is_not_down() {
         // A role that runs has no line that starts it.
         let text = text::status(&doc, &PIPE);
         assert_eq!(
-            text.contains("up -d collect"),
+            text.contains("up -d --no-recreate collect"),
             session.is_none(),
             "{case}: {text}"
         );
@@ -2161,7 +2602,7 @@ fn a_late_role_is_not_down() {
 fn a_prune_has_collect_wait() {
     const HOUR_MS: i64 = 3_600_000;
     let says = "collect waits for a prune: no relay is read until it ends";
-    let start = "docker compose up -d collect";
+    let start = "docker compose up -d --no-recreate collect";
     let restart = "docker compose restart collect";
     for (prunes, session, state, verdict, value, fix) in [
         (
@@ -2206,13 +2647,15 @@ fn a_prune_has_collect_wait() {
         ),
     ] {
         let mut rows = rows(governor(NOW - HOUR_MS, Some(part(NOW - HOUR_MS))));
-        rows.roles = vec![ticked(Role::Census, NOW), ticked(Role::Maintain, NOW)];
+        rows.roles = well(NOW);
         if prunes {
             rows.sessions
+                .live
                 .insert("prune_pause".to_owned(), Some(at(NOW - HOUR_MS)));
         }
         if let Some(ms) = session {
             rows.sessions
+                .live
                 .insert("collect".to_owned(), Some(at(NOW - ms)));
         }
         let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
@@ -2237,9 +2680,9 @@ fn a_prune_has_collect_wait() {
 }
 
 // status::a_held_engine_is_no_role_down. Property: a collect that lives and gave no tick for 20 min is `RoleDown`, but
-// while `EngineDown` fires, whose engine can hold its start, the verdict is that alert and collect is late; one with no
-// session is down beside it too, and an alert that ended is no excuse. Source of truth: docs/spec/flow.md#late-role; the
-// ages and the row of the alert written here.
+// while `EngineDown` fires, whose engine can hold its start, the verdict is that alert and collect is late, and one
+// with no session is stale under the same verdict: its cause comes first. An alert that ended is no excuse. Source of
+// truth: docs/spec/flow.md#late-role; the ages and the row of the alert written here.
 #[test]
 fn a_held_engine_is_no_role_down() {
     const LAST: i64 = NOW - 20 * 60_000;
@@ -2249,13 +2692,14 @@ fn a_held_engine_is_no_role_down() {
         (vec![], true, RoleState::Late, "RoleDown"),
         (vec![ended], true, RoleState::Late, "RoleDown"),
         (vec![fires.clone()], true, RoleState::Late, "EngineDown"),
-        (vec![fires], false, RoleState::Stale, "RoleDown"),
+        (vec![fires], false, RoleState::Stale, "EngineDown"),
     ] {
         let mut rows = rows(governor(LAST, Some(part(LAST))));
-        rows.roles = vec![ticked(Role::Census, NOW), ticked(Role::Maintain, NOW)];
+        rows.roles = well(NOW);
         rows.alerts = alerts;
         if lives {
             rows.sessions
+                .live
                 .insert("collect".to_owned(), Some(at(LAST - 60_000)));
         }
         let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
@@ -2281,10 +2725,10 @@ fn a_stopped_collect() {
             part["started_ms"] = json!(ms);
         }
         let mut rows = rows(governor(NOW - HOUR_MS, Some(part)));
-        rows.roles = vec![ticked(Role::Census, NOW), ticked(Role::Maintain, NOW)];
+        rows.roles = well(NOW);
         build(&rows, &derived().limits(), NOW).unwrap().doc
     };
-    let up = "docker compose up -d collect";
+    let up = "docker compose up -d --no-recreate collect";
     for (stopped, started_ms, state, verdict, reason, value) in [
         (
             true,
@@ -2333,8 +2777,10 @@ fn a_stopped_collect() {
 fn a_migrate_that_hangs() {
     for migrates in [true, false] {
         let mut rows = rows(governor(NOW - 60_000, Some(part(NOW - 60_000))));
+        rows.roles = well(NOW);
         if migrates {
             rows.sessions
+                .live
                 .insert("migrate".to_owned(), Some(at(NOW - 50_000)));
         }
         let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
@@ -2346,11 +2792,11 @@ fn a_migrate_that_hangs() {
         let said = v.value.as_deref().unwrap();
         assert_eq!(said.ends_with(": the roles wait for migrate"), migrates);
         let fix = if migrates {
-            MIGRATE_LOG
+            Service::Migrate.log()
         } else {
-            "docker compose up -d collect"
+            Service::Collect.start()
         };
-        assert_eq!(v.fix, [fix]);
+        assert_eq!(v.fix[0], fix);
         assert_eq!(text.contains("docker compose up -d"), !migrates, "{text}");
     }
 }
@@ -2398,7 +2844,8 @@ fn a_role_with_no_row() {
         let mut part = part(NOW);
         part["since_ms"] = json!(NOW - age_ms);
         let mut rows = rows(governor(NOW, Some(part)));
-        rows.roles = vec![ticked(Role::Maintain, NOW)];
+        rows.roles = well(NOW);
+        rows.roles.retain(|r| r.role != Role::Census);
         let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
         assert_eq!(
             (doc.verdict.state, doc.verdict.value.as_deref()),
@@ -2418,12 +2865,12 @@ fn a_role_with_no_row() {
         let mut rows = rows(governor(NOW, None));
         let mut maintain = ticked(Role::Maintain, NOW);
         maintain.since = at(since_ms);
-        rows.roles = vec![maintain];
+        rows.roles = vec![maintain, ticked(Role::Serve, NOW)];
         if file.collects {
             rows.roles.push(ticked(Role::Census, NOW));
         }
         if let Some(ms) = session_ms {
-            rows.sessions.insert("collect".into(), Some(at(ms)));
+            rows.sessions.live.insert("collect".into(), Some(at(ms)));
         }
         build(&rows, &file.limits(), NOW).unwrap().doc.verdict
     };
@@ -2467,8 +2914,8 @@ fn a_role_with_no_row() {
         if state == VerdictState::Fail {
             let (verb, role) = match session_ms {
                 Some(_) => ("restart", "collect"),
-                None if file.collects => ("up -d", "collect"),
-                None => ("up -d", "census"),
+                None if file.collects => ("up -d --no-recreate", "collect"),
+                None => ("up -d --no-recreate", "census"),
             };
             assert_eq!(v.fix[0], format!("docker compose {verb} {role}"));
         }
@@ -2509,7 +2956,7 @@ fn never_ok_without_an_evaluation() {
         let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
         assert_eq!(doc.verdict.state, state, "{ago}");
     }
-    let start = "docker compose up -d maintain";
+    let start = "docker compose up -d --no-recreate maintain";
     let log = "docker compose logs maintain --tail 50";
     for (row, value, fix) in [
         (Some(maintain(State::Idle, Some(NOW - 30_000))), None, None),
@@ -2638,10 +3085,15 @@ async fn disk_growth() {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let shown = async |now: i64| {
         // The part of collect is of `NOW`: only the growth is of `now`.
-        let v = view(&db.postgres_url(), &derived().limits(), no_file(), now)
-            .await
-            .ok()
-            .unwrap();
+        let v = view(
+            &engines(&db.postgres_url()),
+            &derived().limits(),
+            no_file(),
+            now,
+        )
+        .await
+        .ok()
+        .unwrap();
         let text = text::disk(&v.disk_part(DiskFreeMin::Auto), &PIPE);
         let line = text.lines().find(|l| l.starts_with("growth\t")).unwrap();
         (line.to_owned(), v.doc.disk)
@@ -2695,7 +3147,9 @@ fn backup_of_the_rows() {
             row.fields.insert(BACKUP_TARGET.to_owned(), target);
         }
         let mut rows = rows(governor(NOW, Some(part(NOW))));
-        (rows.roles, rows.backup) = (vec![row], backup);
+        rows.roles.retain(|r| r.role != Role::Maintain);
+        rows.roles.push(row);
+        rows.backup = backup;
         build(&rows, &derived().limits(), NOW).unwrap()
     };
     let line = |v: &View| {
@@ -2722,7 +3176,7 @@ fn backup_of_the_rows() {
     let part = never.backup_part();
     assert_eq!(
         (part.target.as_deref(), &part.fix[..]),
-        (None, &text::start("maintain")[..])
+        (None, &[Service::Maintain.start()][..])
     );
     let old = of(None, BackupStatus::default());
     assert_eq!((&old.doc.backup, line(&old)), (&None, None));
@@ -2876,7 +3330,7 @@ mod health {
         let c = Coordination::connect(&db.postgres_url()).await.unwrap();
         let judged = async |now_ms: i64| {
             installation(
-                &db.postgres_url(),
+                &engines(&db.postgres_url()),
                 &derived(),
                 Path::new("bigbrotr.toml"),
                 now_ms,
@@ -2892,9 +3346,9 @@ mod health {
         row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
             .await
             .unwrap();
-        c.upsert_role_status(&ticked(Role::Census, NOW))
-            .await
-            .unwrap();
+        for role in [Role::Census, Role::Serve] {
+            c.upsert_role_status(&ticked(role, NOW)).await.unwrap();
+        }
         let why = judged(NOW).await.unwrap_err();
         assert_eq!(why, "RoleDown: maintain has no status row");
         let mut silent = ticked(Role::Maintain, NOW);
@@ -2934,9 +3388,14 @@ mod health {
             "{why}"
         );
         let closed = "postgres://bigbrotr:bigbrotr@127.0.0.1:1/bigbrotr";
-        let why = installation(closed, &derived(), Path::new("bigbrotr.toml"), NOW)
-            .await
-            .unwrap_err();
+        let why = installation(
+            &engines(closed),
+            &derived(),
+            Path::new("bigbrotr.toml"),
+            NOW,
+        )
+        .await
+        .unwrap_err();
         assert!(why.starts_with("PostgreSQL does not answer"), "{why}");
     }
 }

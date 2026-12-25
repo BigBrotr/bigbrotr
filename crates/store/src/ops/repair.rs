@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::bulk::{self, Ids};
 use super::rebuild::{self, Left, Rows};
-use super::{Hooks, LOCATORS, REBUILT, collect_span, open_postgres};
+use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
 use crate::calendar::day;
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
@@ -75,7 +75,7 @@ pub struct Checked {
     pub queued: Vec<String>,
 }
 
-/// The steps when ClickHouse or the host started since the last check (`check`): `collect_span` filled again, broken
+/// The steps when ClickHouse or the host started since the last check (`check`): `view_tables` filled again, broken
 /// parts or not, the marks of the last 24 h, and a `rebuild:<table>` job for each other derived table with a part that
 /// the engine set aside as broken; a broken part of a
 /// record table is `doctor`'s (`RecordPartBroken`), as no rebuild can give its rows. A broken part of a locator can hold
@@ -104,15 +104,16 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
     if marks.is_empty() {
         return Ok(Checked::default());
     }
-    collect_span::fill(ch).await?;
+    view_tables::fill(ch).await?;
     let broken: Vec<(String, String)> = ch
         .query(
             "SELECT table, name FROM system.detached_parts WHERE database = currentDatabase() \
              AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected')) \
              AND table IN (SELECT name FROM system.tables \
-               WHERE database = currentDatabase() AND storage_policy = 'derived' AND name != 'collect_span') \
+               WHERE database = currentDatabase() AND storage_policy = 'derived' AND NOT has(?, name)) \
              ORDER BY table, name",
         )
+        .bind(view_tables::TABLES.as_slice())
         .fetch_all()
         .await
         .map_err(ch_error("read the broken parts of the derived tables"))?;

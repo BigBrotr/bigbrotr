@@ -12,6 +12,7 @@ mod normalize;
 mod tests;
 
 use bigbrotr_core::doc::{self as d, RelayState};
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::time::{Axis, DayOrMonth};
 use bigbrotr_core::url::RelayUrl;
@@ -39,7 +40,7 @@ use crate::cli::{
     Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayListArgs, RelayShowArgs,
     RelaySyncArgs, Style, relay_reference,
 };
-use crate::config::{self, Relays};
+use crate::config;
 use crate::read::{from_core, with_core};
 use crate::render;
 use crate::render::form::Listing;
@@ -50,10 +51,7 @@ use crate::status::{self, CollectNow, RelayNow};
 pub(crate) fn collect(config: &config::Config) -> lookup::Collect {
     lookup::Collect {
         runs: config.collects(),
-        relays: match &config.relays {
-            Relays::Discovered => lookup::Relays::Discovered,
-            Relays::Listed(list) => lookup::Relays::List(list.clone()),
-        },
+        relays: config.measured(),
         own_hosts: config.own_hosts.clone(),
     }
 }
@@ -191,6 +189,7 @@ fn socket(s: Socket) -> relay_status::Socket {
         Socket::Connected => relay_status::Socket::Connected,
         Socket::Backoff => relay_status::Socket::Backoff,
         Socket::Refused => relay_status::Socket::Refused,
+        Socket::Spent => relay_status::Socket::Spent,
         Socket::Revisit => relay_status::Socket::Revisit,
     }
 }
@@ -240,6 +239,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         let (config, derived) = crate::file_to_read(global);
         let of_file = OfFile {
             cold_per_relay: derived.collect.cold_per_relay,
+            own_hosts: config.own_hosts.clone(),
             postgres_url: match crate::postgres_url() {
                 Ok(url) => url,
                 Err(failure) => return failure.print(out),
@@ -282,6 +282,7 @@ impl Shown {
 /// What the relay document takes from the file of `-c`, and the address of its status row.
 pub(crate) struct OfFile {
     cold_per_relay: u64,
+    own_hosts: OwnHosts,
     postgres_url: String,
 }
 
@@ -301,7 +302,8 @@ pub(crate) async fn shown(
             .map_err(|e| Failure::read(&e))?;
         let (collect, now) = if relay.live.is_some() {
             let now_ms = crate::date::now_ms();
-            status::relay_now(&file.postgres_url, url, file.cold_per_relay, now_ms)
+            let of_file = (file.cold_per_relay, file.own_hosts.hold(url));
+            status::relay_now(&file.postgres_url, url, of_file, now_ms)
                 .await
                 .map_err(|e| Failure::store(&e))?
         } else {

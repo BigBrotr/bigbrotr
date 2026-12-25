@@ -91,8 +91,8 @@ mod nip11 {
             let store = db.store_as("census").await;
             let held = cycle::start(&store, &clock, STILL).await.unwrap();
             let hosts = Hosts::default();
-            // No dial of a check waits for the next hour.
-            let time = Virtual::new(&clock).no_hour();
+            // No dial of a check waits for a new connection.
+            let time = Virtual::new(&clock).a_minute_at_most();
             let net = dialer(&db, &time, hosts.clone()).await;
             World {
                 db,
@@ -127,6 +127,20 @@ mod nip11 {
             );
             let row = self.db.postgres().query_one(&sql, &[]).await.unwrap();
             RelayId(row.get::<_, i32>(0).cast_unsigned())
+        }
+
+        /// Another role takes `n` connections of `relay`, up to the time of its check in the round of `from`: none of
+        /// them is back at that check. It must be the last one of its round, or less than 5 min before it: the clock
+        /// goes on to the next check while one waits for its answer.
+        async fn taken_at_its_check(&self, relay: RelayId, from: i64, n: usize) {
+            let others = Coordination::connect(&self.db.postgres_url())
+                .await
+                .unwrap();
+            let point = STILL.point(relay, HALF, from, from + HALF).unwrap();
+            let at = UNIX_EPOCH + Duration::from_millis(point.unsigned_abs());
+            for _ in 0..n {
+                others.count_connection(relay, at).await.unwrap();
+            }
         }
 
         /// Gives `host`, a host of no relay, the address of `addr`.
@@ -181,9 +195,9 @@ mod nip11 {
             (nip11, docs)
         }
 
-        /// The connections of this hour in the row of `relay` in the shared budget.
+        /// The connections of the day in the row of `relay` in the shared budget.
         async fn conns(&self, relay: RelayId) -> i64 {
-            let sql = "SELECT conns_hour::bigint FROM relay_status WHERE relay = $1";
+            let sql = "SELECT conns_day::bigint FROM relay_status WHERE relay = $1";
             let row = self
                 .db
                 .postgres()
@@ -511,9 +525,10 @@ mod nip11 {
     }
 
     // Property: a `GET` that the budget has no room for makes no request and no row, and goes with the next check of
-    // the relay: here the `open` takes the 12th connection of the relay in its hour. A host that refuses the `open`
+    // the relay: here the `open` takes the last of the 12 connections of the relay. A host that refuses the `open`
     // with 429 is paused: no `GET` goes out until the pause ends, each `nip11` check in it is `skip` `monitor`, and the
-    // first check after it has its `GET`. Restricted: both. Source of truth: docs/spec/collect.md#limits (12 an hour),
+    // first check after it has its `GET`. Restricted: both. Source of truth: docs/spec/collect.md#limits (12, one back
+    // each 5 min),
     // docs/spec/census.md#cadence ("gets `skip` with reason `monitor` until the pause ends"); the GETs that the replay
     // relays counted.
     #[tokio::test]
@@ -527,11 +542,7 @@ mod nip11 {
         let w = World::new().await;
         let full = w.relay("full", net.addr(0), "active", "up").await;
         let paused = w.relay("paused", net.addr(1), "active", "up").await;
-        let others = Coordination::connect(&w.db.postgres_url()).await.unwrap();
-        let at = UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
-        for _ in 0..11 {
-            others.count_connection(full, at).await.unwrap();
-        }
+        w.taken_at_its_check(full, T0, 11).await;
         let got = || (gets(&net, 0), gets(&net, 1));
         let skipped = |rows: &HashMap<u32, CheckRow>| {
             let row = &rows[&paused.0];
@@ -541,6 +552,7 @@ mod nip11 {
         let mut checks = w.checks();
         let (rows, _) = w.round(&mut checks, T0).await;
         assert!(rows.len() == 1 && skipped(&rows), "{rows:?}");
+        w.taken_at_its_check(full, T0 + HALF, 11).await;
         let (rows, _) = w.round(&mut checks, T0 + HALF).await;
         assert!(rows.len() == 1 && skipped(&rows), "{rows:?}");
         assert_eq!(got(), (0, 0));
@@ -553,8 +565,8 @@ mod nip11 {
 
     // Property: a relay that the canary probe checked at the start of its round gets no second `open` there, and still
     // the `GET` that is due with its check, so a relay whose check point is always at its probe has its document. The
-    // `GET` of a relay of the pool leaves room in its hour for the probes still to come: in a pool of 9 the next turn,
-    // over two families, so the 10 connections before it hold it, and do not hold that of a relay outside the pool.
+    // `GET` of a relay of the pool leaves the connections of its next probe: in a pool of 9 two, one for each family, so
+    // the 10 connections before it hold it, and do not hold that of a relay outside the pool.
     // Source of truth: docs/spec/census.md#canary ("Canary relays", "Canary probe"); the GETs and the upgrades that the
     // relays counted.
     #[tokio::test]
@@ -562,31 +574,27 @@ mod nip11 {
         let net = replay(3, Vec::new()).await;
         let w = World::new().await;
         let mut ids = Vec::new();
-        for (i, name) in ["roomy", "busy", "outside"].into_iter().enumerate() {
+        for (i, name) in ["busy", "roomy", "outside"].into_iter().enumerate() {
             ids.push(w.relay(name, net.addr(i), "active", "up").await);
         }
-        let others = Coordination::connect(&w.db.postgres_url()).await.unwrap();
-        let at = UNIX_EPOCH + Duration::from_millis((T0 + HALF).unsigned_abs());
-        for id in &ids[1..] {
-            for _ in 0..9 {
-                others.count_connection(*id, at).await.unwrap();
-            }
+        for id in [ids[0], ids[2]] {
+            w.taken_at_its_check(id, T0 + HALF, 9).await;
         }
         let mut pool: Vec<RelayUrl> = (0..7)
             .map(|i| canonical(&format!("wss://other{i}.test")).unwrap())
             .collect();
-        for (i, name) in ["roomy", "busy"].into_iter().enumerate() {
+        for (i, name) in ["busy", "roomy"].into_iter().enumerate() {
             pool.push(canonical(&format!("ws://{name}.test:{}", net.addr(i).port())).unwrap());
         }
         let probe = [CheckKind::Open, CheckKind::Read]
-            .map(|kind| CheckRow::new(kind, 1, ids[0].0, T0 + HALF, CheckStatus::Ok));
+            .map(|kind| CheckRow::new(kind, 1, ids[1].0, T0 + HALF, CheckStatus::Ok));
 
         let mut checks = w.checks();
         checks.pool(&pool);
         checks.probed(&mut probe.to_vec());
         let (rows, _) = w.round(&mut checks, T0 + HALF).await;
         let got = [0, 1, 2].map(|i| (net.counters(i).upgrades.len(), gets(&net, i)));
-        assert_eq!(got, [(0, 1), (1, 0), (1, 1)]);
+        assert_eq!(got, [(1, 0), (0, 1), (1, 1)]);
         assert_eq!(rows.len(), 2);
     }
 
@@ -868,10 +876,12 @@ mod nip11 {
         assert_eq!(paused.get::<_, i64>(0), 0);
     }
 
-    // Property: the round ends with 13 relays whose `GET` is redirected to one URL (hostile), and no dial of it waits for
-    // the next hour: the URL gets its 12 connections, 12 checks give the document, and the 13th gives no row but a line
-    // of the log, and goes again with the next check of its relay. Source of truth: docs/spec/collect.md#limits (12 an
-    // hour) and docs/spec/census.md#pace, rule 2 ("late"), and #cadence; the connections that the servers counted, on a clock that fails the test at a wait for the hour.
+    // Property: the round ends with 16 relays whose `GET` is redirected to one URL (hostile), and no dial of it waits for
+    // a new connection: the URL gets its 12 and those that come back while the turns of its host pass, as many checks give
+    // the document, and each other one gives no row but a line of the log, and goes again with the next check of its relay.
+    // Source of truth: docs/spec/collect.md#limits (12, one back each 5 min) and docs/spec/census.md#pace, rule 2
+    // ("late"), and #cadence; the connections that the servers counted, on a clock that fails the test at a wait for the
+    // budget.
     #[tokio::test]
     async fn redirects_to_one_url_end_the_round() {
         let log = Lines::everything();
@@ -879,7 +889,7 @@ mod nip11 {
         let (landing, landed) = site(|_| answer(OK, r#"{"version":"1"}"#), false).await;
         w.name("landing.test", landing);
         let (mut opened, mut ids) = (Vec::new(), Vec::new());
-        for i in 0..13 {
+        for i in 0..16 {
             let url = format!("http://landing.test:{}/", landing.port());
             let (addr, seen) = site(move |_| to("302 Found", &url), false).await;
             ids.push(w.relay(&format!("r{i}"), addr, "active", "up").await.0);
@@ -891,35 +901,38 @@ mod nip11 {
         };
         let mut checks = w.checks();
         let (rows, docs) = w.round(&mut checks, T0).await;
-        assert_eq!((rows.len(), docs), (12, 1));
+        let back = usize::try_from((w.time.unix_ms() - T0) / 300_000).unwrap();
+        let (got, most) = (rows.len(), (12 + back).min(15));
+        assert!((12..=most).contains(&got), "{got} with {back} back");
+        assert_eq!(docs, 1);
         assert!(
             rows.values().all(|r| r.status == CheckStatus::Ok),
             "{rows:?}"
         );
-        assert_eq!((gets(), landed.lock().unwrap().len()), (13, 12));
-        let late = r#""its connection would wait for the next hour""#;
-        assert_eq!(log.text().matches(late).count(), 1);
-        let waits = ids.into_iter().find(|id| !rows.contains_key(id)).unwrap();
+        assert_eq!((gets(), landed.lock().unwrap().len()), (16, got));
+        let late = r#""its connection would wait for the budget""#;
+        assert_eq!(log.text().matches(late).count(), 16 - got);
+        ids.retain(|id| !rows.contains_key(id));
         // The interval of another one can start here too.
         let (rows, _) = w.round(&mut checks, T0 + HOUR).await;
-        assert!(rows.contains_key(&waits), "{rows:?}");
+        assert!(ids.iter().all(|id| rows.contains_key(id)), "{rows:?}");
         let made = (gets(), landed.lock().unwrap().len());
-        assert_eq!(made, (13 + rows.len(), 12 + rows.len()));
+        assert_eq!(made, (16 + rows.len(), got + rows.len()));
     }
 
     // Property: each redirect of a `GET` is a connection of the shared budget and a turn of its own. On the host of the
-    // relay: `conns_hour` is the connections that the server got, each `GET` 20 s after the one before; the 12th
-    // connection of the hour is the last one, so the redirect after it gives no row; a redirect to another relay of the
-    // host counts in the row of that one. On another host: it goes out while the row that counts it, that of the relay
-    // with the URL or else of the first relay of the host, has fewer than 6 connections in the hour, and its host fewer
-    // than 30; to a canary relay only while its probes keep theirs (at the start of an hour, 4 turns over 2 families: 8
-    // of the 12); and in no pause (`skip` `monitor`). Each `GET` with no row has a line of the log. Restricted: the
+    // relay: `conns_day` is the connections that the server got, each `GET` 20 s after the one before; the 12th
+    // connection is the last one, so the redirect after it gives no row; a redirect to another relay of the host counts
+    // in the row of that one. On another host: it goes out while the row that counts it, that of the relay with the URL or
+    // else of the first relay of the host, has fewer than 6 of its 12 connections taken, and its host fewer than 30; a
+    // redirect to another URL of the host of the check leaves a canary relay there the connections of its next probe, 2
+    // of the 12; and in no pause (`skip` `monitor`). Each `GET` with no row has a line of the log. Restricted: the
     // cases with no connection. Source of truth: docs/spec/census.md#pace, rule 2, and #canary;
     // docs/spec/collect.md#limits; `relay_status` read with SQL; the connections that the servers counted.
     #[tokio::test]
     async fn redirects_in_the_budget() {
         let log = Lines::everything();
-        // Each checked relay is new, so its check is due at once: at the start of the hour.
+        // Each checked relay is new, so its check is due at once.
         let w = World::new().await;
         let doc = || answer(OK, r#"{"version":"1"}"#);
         let chain = move |path: &str| match path {
@@ -968,6 +981,12 @@ mod nip11 {
         let home = w.relay("home", addr, "dormant", "down").await;
         let path = w.beside(home, "/a", "active", "unknown").await;
 
+        // In the pool, with 8 taken: its `open` and its `GET` leave the 2 of its next probe, and a redirect would not.
+        let (addr, pooled) = site(chain, false).await;
+        let pool_port = addr.port();
+        let probed = w.relay("probed", addr, "active", "unknown").await;
+        before(probed, 8).await;
+
         let mut away = Vec::new();
         for (name, path, counted, beside) in [
             ("five", "/", 5, 0),
@@ -976,7 +995,6 @@ mod nip11 {
             ("documents", "/doc", 6, 0),
             ("quiet", "/", 0, 29),
             ("crowd", "/", 0, 30),
-            ("probed", "/", 4, 0),
             ("paused", "/", 0, 0),
         ] {
             let (addr, opened) = site(move |_| doc(), false).await;
@@ -995,16 +1013,15 @@ mod nip11 {
              UPDATE relay SET state = 'blocked' WHERE url LIKE '%whole%'";
         w.db.postgres().batch_execute(rest).await.unwrap();
         let hour = Duration::from_secs(3_600);
-        let [.., probed, paused] = away.as_slice() else {
-            panic!("{away:?}");
-        };
+        let paused = away.last().unwrap();
         others
             .pause_host(paused.1, now, now + hour, 3_600)
             .await
             .unwrap();
         let mut checks = w.checks();
         checks.pool(&vec![
-            canonical(&probed.4.replace("http", "ws")).unwrap();
+            canonical(&format!("ws://probed.test:{pool_port}"))
+                .unwrap();
             9
         ]);
         let (rows, _) = w.round(&mut checks, T0).await;
@@ -1012,6 +1029,9 @@ mod nip11 {
         assert_eq!(full.lock().unwrap().clone(), ["upgrade", "/", "/n1"]);
         assert_eq!(w.conns(near).await, 12);
         assert!(!rows.contains_key(&near.0));
+        assert_eq!(pooled.lock().unwrap().clone(), ["upgrade", "/"]);
+        assert_eq!(w.conns(probed).await, 10);
+        assert!(!rows.contains_key(&probed.0));
         assert_eq!(root.lock().unwrap().clone(), ["upgrade", "/a", "/"]);
         assert_eq!((w.conns(path).await, w.conns(home).await), (2, 1));
         assert_eq!(rows[&path.0].status, CheckStatus::Ok);
@@ -1030,7 +1050,6 @@ mod nip11 {
                 ("documents", 0, None),
                 ("quiet", 1, ok),
                 ("crowd", 0, None),
-                ("probed", 0, None),
                 ("paused", 0, skip),
             ]
         );
@@ -1038,7 +1057,7 @@ mod nip11 {
             assert_eq!(w.conns(away[i].1).await, conns, "{}", away[i].0);
         }
         let text = log.text();
-        for from in [near, away[1].2, away[3].2, away[5].2, away[6].2] {
+        for from in [near, probed, away[1].2, away[3].2, away[5].2] {
             let line = format!(
                 r#""relay_id": "{}", "why": "the budget let no connection of it go""#,
                 from.0
@@ -1340,7 +1359,10 @@ mod nip11 {
             governor::Every::new(),
             stop,
         );
-        tokio::time::timeout(DEADLINE, run).await.unwrap().unwrap();
+        tokio::time::timeout(DEADLINE, Box::pin(run))
+            .await
+            .unwrap()
+            .unwrap();
 
         assert_eq!(count(&db, "SELECT count() FROM docs").await, 2);
         let read =

@@ -249,7 +249,10 @@ impl EngineSetting {
     fn of(min: DiskFreeMin, parts: &[PartitionSize]) -> EngineSetting {
         match min {
             DiskFreeMin::Auto => EngineSetting {
-                bytes: auto_value(parts),
+                bytes: match auto_value(parts) {
+                    AUTO_FLOOR => AUTO_FLOOR,
+                    value => step_up(value),
+                },
                 ratio: 0.0,
             },
             DiskFreeMin::Bytes(bytes) => EngineSetting { bytes, ratio: 0.0 },
@@ -259,9 +262,26 @@ impl EngineSetting {
             },
         }
     }
+
+    /// Whether a table with `has` keeps it. The value of `"auto"` falls when a merge removes rows of the largest
+    /// partition, so one step above it stays: a partition at the edge of a step would else be written at each merge.
+    fn is_kept_by(&self, has: &EngineSetting, min: DiskFreeMin) -> bool {
+        let most = match min {
+            DiskFreeMin::Auto => step_up(self.bytes.saturating_add(1)),
+            DiskFreeMin::Bytes(_) | DiskFreeMin::Percent(_) => self.bytes,
+        };
+        (self.bytes..=most).contains(&has.bytes) && (has.ratio - self.ratio).abs() < 1e-9
+    }
 }
 
-/// Writes the engine refusal of `min` into each record table whose setting differs, with `ALTER TABLE … MODIFY
+/// `bytes` rounded up to a step of a sixteenth of the highest power of two in it, so at most 1/16 above it: a partition
+/// that doubles passes 16 steps, and no more `ALTER`s of each record table follow from it.
+fn step_up(bytes: u64) -> u64 {
+    let step = (1_u64 << bytes.max(16).ilog2()) / 16;
+    bytes.div_ceil(step).saturating_mul(step)
+}
+
+/// Writes the engine refusal of `min` into each record table that does not hold it (`is_kept_by`), with `ALTER TABLE … MODIFY
 /// SETTING` (per table on ClickHouse 26.8), so a new `"auto"` value reaches the engine without a `migrate` run. The
 /// store is the admin user. maintain calls it at its tick (docs/spec/flow.md#disk). Returns the tables it changed.
 pub async fn apply_engine_setting(store: &Store, min: DiskFreeMin) -> Result<Vec<String>, Error> {
@@ -285,7 +305,7 @@ pub async fn apply_engine_setting(store: &Store, min: DiskFreeMin) -> Result<Vec
         .map_err(ch_error(at))?;
     let mut changed = Vec::new();
     for (table, bytes, ratio) in tables {
-        if bytes == want.bytes && (ratio - want.ratio).abs() < 1e-9 {
+        if want.is_kept_by(&EngineSetting { bytes, ratio }, min) {
             continue;
         }
         store
@@ -301,4 +321,75 @@ pub async fn apply_engine_setting(store: &Store, min: DiskFreeMin) -> Result<Vec
         changed.push(table);
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GB: u64 = 1_000_000_000;
+
+    fn wanted(bytes: u64) -> EngineSetting {
+        let month = PartitionSize {
+            table: "events".to_owned(),
+            partition: "202612".to_owned(),
+            parts: 1,
+            bytes,
+            record: true,
+        };
+        EngineSetting::of(DiskFreeMin::Auto, &[month])
+    }
+
+    // Property (docs/spec/flow.md#disk): while the largest partition grows from 1 to 100 GB by 5 MB a tick, and a merge
+    // takes 40 MB of it at every tenth, the refusal of `"auto"` is written 59 times in 20,000 ticks, and at each tick it
+    // is from 1.2 × the partition, and from 10 GB, to 1/8 above that: under the collection guard, 4/3. When the partition
+    // goes, the refusal follows it down to 10 GB, once. A size and a percent are written as they are, each once. Source of
+    // truth: 10 GB, then the steps of 1/16 from there to 120 GB, counted by hand: 14 of 0.5 GiB up to 16 GiB, 16 up to
+    // 32 GiB, 16 up to 64 GiB, and 12 of 4 GiB up to 112 GiB (120.3 GB).
+    #[test]
+    fn auto_is_written_in_steps() {
+        let auto = DiskFreeMin::Auto;
+        let mut has = EngineSetting {
+            bytes: 0,
+            ratio: 0.0,
+        };
+        let (mut bytes, mut writes, mut ticks) = (GB, 0, 0);
+        while bytes < 100 * GB {
+            ticks += 1;
+            bytes += if ticks % 10 == 0 {
+                5_000_000
+            } else {
+                9_000_000
+            };
+            if ticks % 10 == 0 {
+                bytes -= 40_000_000;
+            }
+            let want = wanted(bytes);
+            if !want.is_kept_by(&has, auto) {
+                (has, writes) = (want, writes + 1);
+                assert!(want.is_kept_by(&has, auto), "{want:?}");
+            }
+            let least = (bytes * 6 / 5).max(10 * GB);
+            assert!(has.bytes >= least, "{bytes}: {has:?}");
+            assert!(has.bytes <= least + least / 8, "{bytes}: {has:?}");
+        }
+        assert!(ticks > 20_000, "{ticks}");
+        assert_eq!(writes, 1 + 14 + 16 + 16 + 12);
+
+        let small = wanted(GB);
+        assert_eq!(small.bytes, 10 * GB);
+        assert!(!small.is_kept_by(&has, auto));
+
+        let (size, percent) = (DiskFreeMin::Bytes(33 * GB + 1), DiskFreeMin::Percent(15));
+        for min in [size, percent] {
+            let want = EngineSetting::of(min, &[]);
+            assert!(want.is_kept_by(&want, min), "{want:?}");
+            assert!(!want.is_kept_by(&has, min), "{want:?}");
+        }
+        assert_eq!(EngineSetting::of(size, &[]).bytes, 33 * GB + 1);
+        assert_eq!(EngineSetting::of(percent, &[]).ratio, 0.15);
+        for bytes in [0, 1, 15, 16, 17, u64::MAX] {
+            assert!(step_up(bytes) >= bytes, "{bytes}");
+        }
+    }
 }

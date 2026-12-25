@@ -1,5 +1,5 @@
 $ bigbrotr config check -v
-0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
+0 errors, 0 warnings in bigbrotr.toml. The file needs no change.
 file        hash 3e0ba035 · 2 keys set, every other one a default
 exposed
   pages, api    with a token only

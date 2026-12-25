@@ -1,18 +1,20 @@
 //! The judgement of the roles from their status rows and their sessions (docs/spec/flow.md#alerts, #late-role): the one
 //! that `status`, the page and the rules `RoleDown` and `RoleLate` of maintain share.
 
+use std::time::SystemTime;
+
+use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::time::age;
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
-use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, Role, RoleStatus, Sessions, State};
+use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, RESTARTS_MS, Role, Sessions, State};
 
 use super::stages::Collect;
-use super::{Rows, Rule};
+use super::{Rows, field};
 
-/// `RoleDown`: more starts of one role than this in `RESTARTS_MS` (start values).
+/// `RoleDown`: more starts of one role after a run with no clean stop than this in `RESTARTS_MS` (start values).
 pub const RESTARTS: usize = 3;
-pub const RESTARTS_MS: i64 = 600_000;
 /// `RoleDown` for a role whose process lives and gives no tick for this long. A guard, not a measure (start value): a
 /// healthy role ends a tick in seconds, and while an engine that holds it has its own alert (`EngineDown`) no time makes
 /// it down, so after this time the process hangs and a restart costs less than more waiting.
@@ -20,25 +22,43 @@ pub const LATE_MS: i64 = 600_000;
 /// `RoleDown` for a role with no row this long after the start of collect (start value): each role starts with it, and
 /// its first tick is 10 s after its start.
 const FIRST_TICK_MS: i64 = 120_000;
-/// The word of a value that names a role whose process lives, and those of one that never gave a tick: the fix of the
-/// role follows from them.
-pub const LATE: &str = " late ";
-pub const NO_ROW: &str = "has no status row";
+/// The word of a value that names a role whose process lives: its fix follows from it.
+const LATE: &str = " late ";
 /// What holds a late collect when an epoch of it has been open for longer than 3 ticks.
 const CHAIN: &str = "chain";
+/// What a census that lives and ends no round is late with, and after how long (start value): it ends one every 5 min,
+/// whatever its relays answer.
+const STILL: &str = "still";
+/// The end of its newest round, in its row.
+pub const LAST_ROUND: &str = "last_round_ms";
+const STILL_MS: i64 = 1_800_000;
 /// What a person reads for the stage that holds a role: no word for a part of the program
 /// (docs/spec/cli.md#first-screen, rule 5).
 pub fn held(stage: Option<&str>) -> &'static str {
     match stage {
         Some(CHAIN) => "a write takes long",
+        Some(STILL) => "it ends no round of checks",
         _ => "an engine or the disk is slow",
     }
 }
 
+/// The rule of a disk below the collection guard, which is the cause of most others.
+pub const COLLECTION_PAUSED: &str = "CollectionPaused";
 /// The rule of a ClickHouse that does not answer.
 pub const ENGINE_DOWN: &str = "EngineDown";
-/// The word of a `RoleDown` value that restarts fired: the stored row of an earlier maintain tells its cause by it.
-pub const RESTARTED: &str = "restarted";
+/// The rules of an engine that starts again and again: each start ends the connections of every role.
+pub const POSTGRES_RESTARTS: &str = "PostgresRestarts";
+pub const CLICKHOUSE_RESTARTS: &str = "ClickHouseRestarts";
+/// The rules that explain a role that is down or late and a chain that stands still (docs/spec/flow.md#one-message): the
+/// verdict names one of them first.
+pub const CAUSES: [&str; 4] = [
+    COLLECTION_PAUSED,
+    ENGINE_DOWN,
+    POSTGRES_RESTARTS,
+    CLICKHOUSE_RESTARTS,
+];
+/// The word of a `RoleDown` value that restarts fired: its fix follows from it.
+const RESTARTED: &str = " restarted ";
 /// The names of collect and of maintain in the rows of the roles.
 pub const COLLECT: &str = "collect";
 pub const MAINTAIN: &str = "maintain";
@@ -79,12 +99,8 @@ pub struct RoleRow {
     pub engine_down: bool,
     /// The row says the role stopped cleanly: its operator stopped it, so it is not down.
     pub stopped: bool,
-    /// The start of this run of the role, Unix ms: a new value is a start.
-    pub since_ms: i64,
-    /// The starts of the role in the last 10 min, as `Starts` counted them; those of maintain as collect did.
+    /// The starts of the role in the last 10 min after a run with no clean stop.
     pub restarts: usize,
-    /// `restarts` misses no start: the counter ran for the last 10 min, or the role started before them.
-    pub restarts_known: bool,
 }
 
 impl RoleRow {
@@ -126,32 +142,40 @@ pub fn role_name(role: Role) -> &'static str {
 
 /// The `role_status` rows as the rules of the roles read them at `now_ms`, with the sessions of the roles that live. A
 /// role with no row counts from the start of collect, `started_ms`; with no start known it is left out.
-pub fn role_rows(
-    rows: &[RoleStatus],
-    sessions: &Sessions,
-    started_ms: Option<i64>,
-    now_ms: i64,
-) -> Vec<RoleRow> {
+/// `measures`: the census has a relay to check.
+fn role_rows(rows: &Rows, measures: bool, started_ms: Option<i64>, now_ms: i64) -> Vec<RoleRow> {
+    let sessions = &rows.sessions;
+    // A dead engine and a full disk hold the round of the census: its time counts from the end of both.
+    let held = rows
+        .alerts
+        .iter()
+        .filter(|a| [COLLECTION_PAUSED, ENGINE_DOWN].contains(&a.alert.as_str()));
+    let held_ms = held.map(|a| match a.state {
+        AlertState::Firing => now_ms,
+        AlertState::Resolved => a.resolved_at.map_or(0, unix_ms),
+    });
+    let held_ms = held_ms.max().unwrap_or(0);
     let of = |role: Role| {
         let name = role_name(role);
-        let row = rows.iter().find(|r| r.role == role);
-        // An installation can run with no serve: one that never ran is not down.
-        if row.is_none() && role == Role::Serve {
-            return None;
-        }
+        let row = rows.roles.iter().find(|r| r.role == role);
         let at_ms = row.map(|r| unix_ms(r.at)).or(started_ms)?;
-        let since_ms = row.map_or(at_ms, |r| unix_ms(r.since));
+        let age_ms = last_sign(sessions, name, at_ms, now_ms);
+        let alive = sessions.live.contains_key(name);
+        let rounds = measures && alive && role == Role::Census;
+        let still = row.filter(|_| rounds).map(|r| {
+            let ended = field(r, LAST_ROUND).unwrap_or(0).max(held_ms);
+            last_sign(sessions, name, unix_ms(r.since).max(ended), now_ms)
+        });
+        let still = still.filter(|still_ms| *still_ms > STILL_MS);
         Some(RoleRow {
-            age_ms: last_sign(sessions, name, at_ms, now_ms),
-            alive: sessions.contains_key(name),
+            age_ms: still.unwrap_or(age_ms),
+            alive,
             no_row: row.is_none(),
             starts: starts(sessions, name, row.map(|r| unix_ms(r.at)), now_ms),
-            held_by: None,
+            held_by: still.map(|_| STILL),
             engine_down: false,
             stopped: row.is_some_and(|r| r.state == State::Stopped),
-            since_ms,
-            restarts: 0,
-            restarts_known: now_ms - since_ms > RESTARTS_MS,
+            restarts: restarts(sessions, name, now_ms),
             role: name,
         })
     };
@@ -161,35 +185,48 @@ pub fn role_rows(
         .collect()
 }
 
+/// The starts of `role` in the last 10 min after a run with no clean stop.
+fn restarts(sessions: &Sessions, role: &str, now_ms: i64) -> usize {
+    // A start of a time to come is of a clock that was set back since.
+    let recent =
+        |t: &&SystemTime| (-STALE_MS..=RESTARTS_MS).contains(&now_ms.saturating_sub(unix_ms(**t)));
+    let starts = sessions.unclean.get(role);
+    starts.map_or(0, |starts| starts.iter().filter(recent).count())
+}
+
 /// The age of the last sign of life of `role`: its tick `at_ms`, or the start of its session when that is newer, so a
 /// role that has just started is not late for the time that it was off.
 fn last_sign(sessions: &Sessions, role: &str, at_ms: i64, now_ms: i64) -> i64 {
-    let session = sessions.get(role).copied().flatten().map(unix_ms);
+    let session = sessions.live.get(role).copied().flatten().map(unix_ms);
     now_ms.saturating_sub(session.map_or(at_ms, |s| s.max(at_ms)))
 }
 
 /// `RoleRow::starts` of `role`, whose last tick is `at_ms`.
 fn starts(sessions: &Sessions, role: &str, at_ms: Option<i64>, now_ms: i64) -> bool {
-    let session = sessions.get(role).copied().flatten().map(unix_ms);
+    let session = sessions.live.get(role).copied().flatten().map(unix_ms);
     let recent = |at: i64| now_ms.saturating_sub(at) <= STALE_MS;
     session.is_some_and(recent) && !at_ms.is_some_and(recent)
 }
 
 /// Every role as the rules and `status` judge it at `now_ms`: collect, where the file runs it (`collects`), from its
 /// part of the `governor` row, the others from `role_status`. A collect with no part and no session never started.
-pub fn roles(rows: &Rows, collects: bool, collect: Option<&Collect>, now_ms: i64) -> Vec<RoleRow> {
+/// `measures`: the file gives the census a relay to check.
+pub fn roles(
+    rows: &Rows,
+    (collects, measures): (bool, bool),
+    collect: Option<&Collect>,
+    now_ms: i64,
+) -> Vec<RoleRow> {
     // The number of an epoch is the ms of its seal.
-    let held = rows
-        .open_epoch
-        .is_some_and(|e| now_ms.saturating_sub(e) > STALE_MS);
+    let old = |e: &Option<i64>| e.is_some_and(|e| now_ms.saturating_sub(e) > STALE_MS);
+    let held = rows.open_epoch.both().into_iter().any(old);
     let at_ms = collect.map_or(0, |c| c.started_ms.map_or(c.at_ms, |s| s.max(c.at_ms)));
     let age_ms = last_sign(&rows.sessions, COLLECT, at_ms, now_ms);
     // A collect that waits holds a session of its own, a new one at each look, and one that died in the wait has none
     // (docs/spec/collect.md#prune-pause). With an old one it hangs, and the prune is no excuse for it.
-    let alive = rows.sessions.contains_key(COLLECT);
-    let prunes = alive && age_ms <= LATE_MS && rows.sessions.contains_key(PRUNE_PAUSE);
+    let alive = rows.sessions.live.contains_key(COLLECT);
+    let prunes = alive && age_ms <= LATE_MS && rows.sessions.live.contains_key(PRUNE_PAUSE);
     let fires = |a: &Alert| a.alert == ENGINE_DOWN && a.state == AlertState::Firing;
-    let since_ms = collect.map_or(now_ms, |c| c.since_ms);
     let mut roles: Vec<RoleRow> = collects
         .then(|| RoleRow {
             role: COLLECT,
@@ -205,9 +242,7 @@ pub fn roles(rows: &Rows, collects: bool, collect: Option<&Collect>, now_ms: i64
             },
             engine_down: rows.alerts.iter().any(fires),
             stopped: collect.is_some_and(|c| c.stopped),
-            since_ms,
-            restarts: 0,
-            restarts_known: now_ms - since_ms > RESTARTS_MS,
+            restarts: restarts(&rows.sessions, COLLECT, now_ms),
         })
         .into_iter()
         .collect();
@@ -216,26 +251,24 @@ pub fn roles(rows: &Rows, collects: bool, collect: Option<&Collect>, now_ms: i64
         Some(c) => Some(c.since_ms),
         None => maintain.map(|r| unix_ms(r.since)),
     };
-    roles.extend(role_rows(&rows.roles, &rows.sessions, started_ms, now_ms));
+    roles.extend(role_rows(rows, measures, started_ms, now_ms));
     roles
-}
-
-/// `census restarted 4 times in 10 min`.
-pub fn restarted(role: &str, times: usize) -> String {
-    format!("{role} {RESTARTED} {times} times in 10 min")
 }
 
 /// The value of `RoleDown`: the roles that are down or restart again and again.
 pub fn roles_down(roles: &[RoleRow]) -> Option<String> {
     let down = |r: &RoleRow| {
         if r.restarts > RESTARTS {
-            return Some(restarted(r.role, r.restarts));
+            return Some(format!(
+                "{}{RESTARTED}{} times in 10 min",
+                r.role, r.restarts
+            ));
         }
         (r.life() == Life::Down).then(|| {
             if r.alive {
                 r.late()
             } else if r.no_row {
-                format!("{} {NO_ROW}", r.role)
+                format!("{} has no status row", r.role)
             } else {
                 format!("{} status row {} s old", r.role, r.age_ms / 1000)
             }
@@ -255,24 +288,32 @@ fn joined(values: impl Iterator<Item = String>) -> Option<String> {
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-/// The commands of the fix of `RoleDown` or `RoleLate` with the value `value`, for the role that it names first. A role
-/// whose process lives and hangs needs a restart, and `up -d` starts only one that does not run.
-pub fn role_fix(rules: &[Rule], name: &str, value: &str) -> Vec<String> {
-    let first = value.split(", ").next().unwrap_or_default();
-    let role = first.split(' ').next().unwrap_or_default();
-    if name == ROLE_DOWN && first.contains(LATE) {
-        return vec![
-            format!("docker compose restart {role}"),
-            format!("docker compose logs {role}"),
-        ];
+/// The commands of the fix of `RoleDown` with the value `value`: a start for all the roles that do not run, a restart
+/// for each that hangs, which a start leaves as it is, and the log of the first one. A role that ends again and again
+/// has its reason in its log alone.
+pub(super) fn down_fix(value: &str) -> Vec<String> {
+    let parts: Vec<(Service, &str)> = value.split(", ").filter_map(of_part).collect();
+    let restarted = |part: &str| part.contains(RESTARTED);
+    let hangs = |part: &str| part.contains(LATE);
+    let gone: Vec<Service> = parts
+        .iter()
+        .filter(|(_, part)| !restarted(part) && !hangs(part))
+        .map(|(role, _)| *role)
+        .collect();
+    let mut fix = Vec::new();
+    if !gone.is_empty() {
+        fix.push(service::start(&gone));
     }
-    if name == ROLE_DOWN && first.ends_with(NO_ROW) {
-        return vec![
-            format!("docker compose up -d {role}"),
-            format!("docker compose logs {role}"),
-        ];
-    }
-    let rule = rules.iter().find(|r| r.name == name);
-    let fix = rule.map(|r| r.fix.as_slice()).unwrap_or_default();
-    fix.iter().map(|c| c.replace("<role>", role)).collect()
+    let hung = parts.iter().filter(|(_, part)| hangs(part));
+    fix.extend(hung.map(|(role, _)| role.restart()));
+    fix.extend(parts.first().map(|(role, _)| role.log()));
+    fix
+}
+
+/// The service that a part of a value names first, and the part. The value is of a row: a word that names no service is
+/// in no command.
+pub(super) fn of_part(part: &str) -> Option<(Service, &str)> {
+    let name = part.split(' ').next()?;
+    let service = Service::ALL.into_iter().find(|s| s.name() == name)?;
+    Some((service, part))
 }

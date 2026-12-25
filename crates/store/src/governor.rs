@@ -727,7 +727,17 @@ impl Governor {
     /// The row gives the `disk_free_min` of the tick, the one source of the thresholds for `status` and the alerts. A
     /// prune takes it from the engine refusal, which reads 0 while no maintain has written it: that 0 is no threshold
     /// to show, so the tick of a job at 0 leaves the value of the row as it was.
+    ///
+    /// The tick is also the look of collect at its engines, which `/readyz` gives.
     pub async fn tick(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
+        let ticked = self.tick_of(store, at).await;
+        if let Err(e) = &ticked {
+            self.metrics.engines.looked(Err::<(), _>(e.line()));
+        }
+        ticked
+    }
+
+    async fn tick_of(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
         let cap = self.limits.transfer_per_month;
         let mut kept_free_min = None;
         let month = match self.month {
@@ -785,6 +795,7 @@ impl Governor {
                 (step.state, step.reason, Some((s, sizes)))
             }
             Err(e) => {
+                self.metrics.engines.looked(Err::<(), _>(e.line()));
                 tracing::warn!(error = %e, "governor: the engines cannot be read");
                 // No read is no proof that `wanted` is under its bound either.
                 let mut next = State {
@@ -896,6 +907,9 @@ impl Governor {
         store
             .postgres_run(Again::Always, |pg| row::upsert(pg, &g))
             .await?;
+        if known {
+            self.metrics.engines.looked(Ok(()));
+        }
         Ok(next)
     }
 

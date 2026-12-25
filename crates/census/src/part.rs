@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bigbrotr_core::pace::{HostPlan, OwnHosts};
 
+use crate::judge::Judge;
+
 const HOUR_MS: i64 = 3_600_000;
 /// A use of the rest that had no room holds its place in the order this long: it asks again in the next round or pass,
 /// 5 min later, or it has nothing left to ask.
@@ -114,6 +116,11 @@ impl Parts {
         }
     }
 
+    /// A judge that knows no relay yet and plans the hosts as the checks do.
+    pub(crate) fn judge(&self) -> Judge {
+        Judge::new(self.part, self.own.clone())
+    }
+
     /// The same part, with the hosts of the user.
     pub(crate) fn with_own(self, own: OwnHosts) -> Parts {
         Parts { own, ..self }
@@ -121,10 +128,7 @@ impl Parts {
 
     /// The plan of `host` with `active` relays.
     pub(crate) fn plan(&self, host: &str, active: u64) -> HostPlan {
-        match self.own.has(host) {
-            true => HostPlan::own(active, self.part),
-            false => HostPlan::of(active, self.part),
-        }
+        self.own.plan(host, active, self.part)
     }
 
     /// The `active` relays of each host from the round at `at_ms` on. Forgets the hosts with nothing in this hour.

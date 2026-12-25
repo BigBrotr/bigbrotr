@@ -109,7 +109,7 @@ mod probe {
             let clock = Manual::new(T0 - HALF);
             let store = db.store_as("census").await;
             let held = cycle::start(&store, &clock, STILL).await.unwrap();
-            let time: Arc<dyn Clock> = Arc::new(Virtual::new(&clock).no_hour());
+            let time: Arc<dyn Clock> = Arc::new(Virtual::new(&clock).a_minute_at_most());
             let net = async |probe| {
                 Net::new(
                     Guard::default(),

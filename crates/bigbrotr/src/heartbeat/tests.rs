@@ -20,6 +20,10 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::*;
+use proxy::Proxy;
+
+#[path = "../../tests/common/proxy.rs"]
+mod proxy;
 
 /// 2026-12-09 22:15:00 UTC, a slice boundary.
 const T0: i64 = 1_796_854_500_000;
@@ -45,6 +49,7 @@ fn tick_of(ms: i64) -> i64 {
 struct Beat {
     ticks: mpsc::Sender<SystemTime>,
     clean: oneshot::Sender<()>,
+    engines: LastLook,
     task: JoinHandle<()>,
 }
 
@@ -52,17 +57,34 @@ struct Beat {
 const LOADED_HASH: &str = "5e1d07c2";
 
 impl Beat {
-    async fn start(url: &str, fields: watch::Receiver<Map<String, Value>>, wait: Duration) -> Beat {
+    async fn start(
+        db: &TempDb,
+        url: &str,
+        fields: watch::Receiver<Map<String, Value>>,
+        wait: Duration,
+    ) -> Beat {
+        Beat::asking(db.store_as("census").await, url, fields, wait).await
+    }
+
+    /// `start` with the store whose ClickHouse is asked.
+    async fn asking(
+        asked: Store,
+        url: &str,
+        fields: watch::Receiver<Map<String, Value>>,
+        wait: Duration,
+    ) -> Beat {
         let fields = move || fields.borrow().clone();
-        let loaded = LOADED_HASH.into();
-        let heartbeat = Heartbeat::connect(url, Role::Census, at(0), loaded, fields, wait);
+        let of_run = (Role::Census, at(0), LOADED_HASH.into());
+        let heartbeat = Heartbeat::connect(url, Arc::new(asked), of_run, fields, wait);
         let heartbeat = heartbeat.await.unwrap();
         let (ticks, ticked) = mpsc::channel(1);
         let (clean, stop) = oneshot::channel();
+        let engines = LastLook::default();
         Beat {
             ticks,
             clean,
-            task: tokio::spawn(heartbeat.run(ticked, stop)),
+            engines: engines.clone(),
+            task: tokio::spawn(heartbeat.run(ticked, engines, stop)),
         }
     }
 
@@ -195,14 +217,17 @@ async fn a_tick_refused_or_hung_ends_no_round() {
         .await;
     };
 
-    let refused = Beat::start(&restricted, fields.clone(), LONG).await;
+    let refused = Beat::start(&db, &restricted, fields.clone(), LONG).await;
     refused.tick(0).await;
     until("tick 0 is written", async || row(&db).await == running(0)).await;
+    until("ready", async || refused.engines.answer() == Ok(())).await;
     pg.batch_execute(&format!("REVOKE UPDATE ON role_status FROM {user}"))
         .await
         .unwrap();
     refused.tick(1).await;
     refused.tick(2).await;
+    // Of tick 1: its write has ended.
+    let refused_look = refused.engines.answer();
     close_round(1).await;
     assert_eq!(row(&db).await, running(0));
     pg.batch_execute(&format!("GRANT UPDATE ON role_status TO {user}"))
@@ -214,7 +239,8 @@ async fn a_tick_refused_or_hung_ends_no_round() {
     refused.task.await.unwrap();
     assert_eq!(row(&db).await, running(3));
 
-    let hung = Beat::start(&restricted, fields, Duration::from_secs(1)).await;
+    assert!(refused_look.is_err());
+    let hung = Beat::start(&db, &restricted, fields, Duration::from_secs(1)).await;
     pg.batch_execute("BEGIN; LOCK TABLE role_status IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
@@ -243,6 +269,29 @@ async fn a_tick_refused_or_hung_ends_no_round() {
         .unwrap();
 }
 
+// Property: a tick is ready when both engines answered it: with a ClickHouse that is gone it names ClickHouse, and the row
+// is written as before; with it back it is ready again. Source of truth: docs/spec/deploy.md#ready; a proxy that this test
+// turns off; the row, read here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_tick_looks_at_both_engines() {
+    let db = TempDb::new().await;
+    let proxy = Proxy::to(db.clickhouse_addr().to_owned()).await;
+    let asked = db.store_through("census", proxy.addr).await;
+    let (_fields, fields) = watch::channel(Map::new());
+    let beat = Beat::asking(asked, &db.postgres_url(), fields, LONG).await;
+    beat.tick(1).await;
+    until("ready", async || beat.engines.answer() == Ok(())).await;
+    proxy.set(false);
+    beat.tick(2).await;
+    until("not ready", async || beat.engines.answer().is_err()).await;
+    let why = beat.engines.answer().unwrap_err();
+    assert!(why.starts_with("ClickHouse does not answer: "), "{why}");
+    assert_eq!(row(&db).await, running(2));
+    proxy.set(true);
+    beat.tick(3).await;
+    until("ready again", async || beat.engines.answer() == Ok(())).await;
+}
+
 // Property: `stopped` is the last write of a run, also when the stop comes while the write of a tick waits in
 // PostgreSQL and the next tick is due: the write in flight ends first, the due tick is never written, and the row
 // keeps the start of the run and the fields read last. Source of truth: docs/spec/data.md#postgresql (`role_status`:
@@ -254,7 +303,7 @@ async fn stopped_is_the_last_write() {
     let pg = db.postgres();
     pg.batch_execute(SEE).await.unwrap();
     let (read, fields) = watch::channel(Map::new());
-    let beat = Beat::start(&db.postgres_url(), fields, LONG).await;
+    let beat = Beat::start(&db, &db.postgres_url(), fields, LONG).await;
     beat.tick(1).await;
     until("tick 1 is written", async || row(&db).await == running(1)).await;
 
@@ -324,7 +373,7 @@ async fn stopped_is_last_after_a_stall() {
     .unwrap();
     let (_read, fields) = watch::channel(Map::new());
     // The stall ends when the test says, so the order does not depend on how long a wait is: a short one.
-    let beat = Beat::start(&db.postgres_url(), fields, Duration::from_secs(1)).await;
+    let beat = Beat::start(&db, &db.postgres_url(), fields, Duration::from_secs(1)).await;
     // On a busy host a tick can be given up before its commit: the ticks go on until one waits there.
     let mut n = 0;
     until("a commit stalls", async || {

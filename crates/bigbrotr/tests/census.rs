@@ -58,6 +58,16 @@ fn admin_env(db: &TempDb) -> Vec<(&'static str, String)> {
     env
 }
 
+/// `admin_env` with `urls` as the relays of the file, which are those that the census measures.
+fn listed_env(db: &TempDb, urls: &[&str]) -> Vec<(&'static str, String)> {
+    let mut env = admin_env(db);
+    let text = format!("[collect]\nrelays = {urls:?}\n[resources]\nmemory = \"8GB\"\n");
+    let config = file(&format!("{}-listed.toml", db.name()), &text);
+    let of = env.iter_mut().find(|(key, _)| *key == "BIGBROTR_CONFIG");
+    of.unwrap().1 = config.display().to_string();
+    env
+}
+
 /// The document that `bigbrotr <args> --json` prints.
 fn document(args: &[&str], env: &[(&str, String)]) -> serde_json::Value {
     let out = bigbrotr(&[args, &["--json"]].concat(), env);
@@ -136,9 +146,9 @@ where
     }
 }
 
-/// Relays in every state and health, two candidates waiting and one expired: (state, health, relays) per pair, as
-/// `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` gives them, sorted.
-async fn seed(db: &TempDb) -> Vec<(String, String, u64)> {
+/// Relays in every state and health, two candidates waiting and one expired: (state, relays), as
+/// `SELECT state, count(*) FROM relay GROUP BY 1` gives them, sorted. None is in the list of `env`.
+async fn seed(db: &TempDb) -> Vec<(String, u64)> {
     db.postgres()
         .batch_execute(
             "INSERT INTO host (name, network) VALUES ('h.example.com', 'clearnet'); \
@@ -155,16 +165,13 @@ async fn seed(db: &TempDb) -> Vec<(String, String, u64)> {
         )
         .await
         .unwrap();
-    let mut counts: Vec<(String, String, u64)> = db
+    let mut counts: Vec<(String, u64)> = db
         .postgres()
-        .query(
-            "SELECT state, health, count(*) FROM relay GROUP BY 1, 2",
-            &[],
-        )
+        .query("SELECT state, count(*) FROM relay GROUP BY 1", &[])
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get::<_, i64>(2).unsigned_abs()))
+        .map(|r| (r.get(0), r.get::<_, i64>(1).unsigned_abs()))
         .collect();
     counts.sort();
     counts
@@ -181,27 +188,6 @@ impl bigbrotr_net::dial::Resolve for Fixed {
             .cloned()
             .ok_or(bigbrotr_net::dial::Dns::NoName)
     }
-}
-
-/// The dialer of a census run in this process that names no relay, paced at the census gap of the default key (200
-/// ms, docs/spec/census.md#pace, rule 6).
-async fn idle_net(db: &TempDb) -> bigbrotr_census::checks::Net<Fixed> {
-    use std::sync::Arc;
-    let clock: Arc<dyn bigbrotr_net::addr::Clock> =
-        Arc::new(bigbrotr_net::addr::TokioClock::default());
-    bigbrotr_census::checks::Net::new(
-        bigbrotr_net::dial::Guard::default(),
-        Fixed::default(),
-        bigbrotr_net::addr::Table::new(
-            Arc::clone(&clock),
-            &bigbrotr_net::metrics::NetMetrics::default(),
-        ),
-        clock,
-        bigbrotr_store::coordination::Coordination::connect(&db.postgres_url())
-            .await
-            .unwrap(),
-        Duration::from_millis(200),
-    )
 }
 
 /// The address of the endpoints of `role`, from its log line.
@@ -428,23 +414,19 @@ mod role_status {
         }
     }
 
-    /// The `fields` of the census by the registry and `relay_latest`: the `active` relays by health; no relay here has
-    /// an address or a run of refused rounds, and fewer than 10 hosts give no offset of the clock
-    /// (docs/spec/census.md#clock).
+    /// The `fields` of the census by `relay_latest` and `rounds`: no relay here has an address, fewer than 10 hosts
+    /// give no offset of the clock (docs/spec/census.md#clock), and the reader counts the relays by health itself.
     async fn counted(db: &TempDb) -> Value {
-        let mut relays = json!({"up": 0, "down": 0, "unknown": 0, "refusing": 0, "addresses": 0,
-                                "addresses_cdn": 0});
-        let sql = "SELECT health, count(*) FROM relay WHERE state = 'active' GROUP BY 1";
-        for r in db.postgres().query(sql, &[]).await.unwrap() {
-            relays[r.get::<_, &str>(0)] = r.get::<_, i64>(1).into();
-        }
-        let last: Option<i64> = db
-            .clickhouse()
-            .query("SELECT toUnixTimestamp64Milli(maxOrNull(at)) FROM relay_latest WHERE type IN ('open', 'read')")
-            .fetch_one()
-            .await
-            .unwrap();
-        json!({"last_check_ms": last, "clock_offset_s": null, "relays": relays})
+        let relays = json!({"up": null, "down": null, "unknown": null, "refusing": null, "addresses": 0,
+                            "addresses_cdn": 0});
+        let newest = async |sql: &str| -> Option<i64> {
+            let read = db.clickhouse().query(sql).fetch_one();
+            read.await.unwrap()
+        };
+        let check = "SELECT toUnixTimestamp64Milli(maxOrNull(at)) FROM relay_latest WHERE type IN ('open', 'read')";
+        let round = "SELECT toUnixTimestamp64Milli(maxOrNull(finished)) FROM rounds";
+        let (check, round) = (newest(check).await, newest(round).await);
+        json!({"last_check_ms": check, "last_round_ms": round, "clock_offset_s": null, "relays": relays})
     }
 
     /// Announces a `migrate` that waits (docs/spec/deploy.md#upgrade, step 1): its row, and its key "bbmigrat"
@@ -461,9 +443,9 @@ mod role_status {
 
     // Property: from its start on, before its first round closes, the census has a `running` row whose `at` and
     // `since` are of this start; a later tick moves `at` while the same round is open (both times are in one slice of
-    // the clock), and `fields` holds the counts of the registry. SIGTERM (exit 0) and SIGINT (exit 130) leave the row
-    // `stopped` with the `since` of the run, and a new start makes it `running` with a new `since`. A census that
-    // waits for an announced `migrate` goes on with its row, and a stop in that wait leaves it `stopped`.
+    // the clock), and `fields` holds the end of the newest check and round. SIGTERM (exit 0) and SIGINT (exit 130)
+    // leave the row `stopped` with the `since` of the run, and a new start makes it `running` with a new `since`. A
+    // census that waits for an announced `migrate` goes on with its row, and a stop in that wait leaves it `stopped`.
     // Source of truth: docs/spec/data.md#postgresql (`role_status`), docs/spec/deploy.md#upgrade (step 2),
     // docs/spec/api.md#res-status (`roles.census`); the clock of this host; the SQL of `counted`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -503,7 +485,7 @@ mod role_status {
                 (later.state.as_str(), later.since_ms),
                 ("running", first.since_ms)
             );
-            until("the counts of the registry", async || {
+            until("the fields of the row", async || {
                 let mut fields = row(&db).await.unwrap().fields;
                 // The hash of what the role runs: `applied` of `tests/status/applied.rs` proves its value.
                 let loaded = fields.as_object_mut().unwrap().remove("config_loaded");
@@ -549,10 +531,11 @@ mod status {
     use super::*;
 
     // Property: `status census --json` is `bigbrotr.status.census/1`, valid under the schema that `schema json
-    // status.census` prints, with the counts by state and health of the registry, the relays without the aliases, the
-    // aliases and the candidates; `ok` is false with no census and true with the start of the holding session while one
+    // status.census` prints, with the counts of the registry by state, each with no health because no census measures
+    // them, the relays without the aliases, the aliases and the candidates; it answers though no collect has written a
+    // row, with no verdict; `ok` is false with no census and true with the start of the holding session while one
     // holds the lock; the same counts read as the user `census`; the text has the v0.3 lines of status census, one per
-    // label, in their order. Source of truth: `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and
+    // label, in their order. Source of truth: `SELECT state, count(*) FROM relay GROUP BY 1` and
     // `backend_start` of `pg_stat_activity`, run here; the labels of the example of docs/spec/census.md#reading.
     #[tokio::test]
     async fn census_part_document() {
@@ -570,16 +553,15 @@ mod status {
         assert!(errors.is_empty(), "{errors:#?}\n{doc:#}");
         assert_eq!(doc["ok"], false);
         assert!(doc["running_since_ms"].is_null() && doc["round"].is_null());
-        let mut items: Vec<(String, String, u64)> = doc["relays"]
+        assert!(doc["verdict"].is_null(), "{}", doc["verdict"]);
+        let mut items: Vec<(String, u64)> = doc["relays"]
             .as_array()
             .unwrap()
             .iter()
             .map(|r| {
-                (
-                    r["state"].as_str().unwrap().to_owned(),
-                    r["health"].as_str().unwrap().to_owned(),
-                    r["relays"].as_u64().unwrap(),
-                )
+                assert!(r["health"].is_null(), "{r}");
+                let state = r["state"].as_str().unwrap().to_owned();
+                (state, r["relays"].as_u64().unwrap())
             })
             .collect();
         items.sort();
@@ -588,7 +570,7 @@ mod status {
             counts
                 .iter()
                 .filter(|c| (c.0 == "alias") == alias)
-                .map(|c| c.2)
+                .map(|c| c.1)
                 .sum()
         };
         let r = &doc["registry"];
@@ -812,7 +794,9 @@ mod status {
         dormant(&db, 10, now - 25 * DAY, "refused-30d").await;
         dormant(&db, 10, now - 2 * DAY, "down-7d").await;
 
-        let env = admin_env(&db);
+        let listed: Vec<String> = (1..=11).map(url).collect();
+        let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+        let env = listed_env(&db, &listed);
         let doc = document(&["status", "census"], &env);
         let as_of = doc["as_of_ms"].as_i64().unwrap();
         let of = |words: &str| {
@@ -901,9 +885,9 @@ mod status {
 
     // Property: one `dormant` relay with the reason `refused-30d` and one `active` relay whose run of refused rounds is
     // 8 days read apart from the relays that are down: the document has 1 in `dormant.refused` and in
-    // `active.refusing`, and no `active` relay by health; the text prints 1 `active` relay, and "refuse 1"
-    // beside "unknown 0" and beside "down 0". Source of truth: docs/spec/census.md#reading and #refusals ("in place of
-    // the health word").
+    // `active.refusing`, and the `active` relay is `unknown`; the text prints 1 `active` relay, and "refuse 1"
+    // beside "down 0", with no relay that is "not checked yet". Source of truth: docs/spec/census.md#reading and
+    // #refusals ("in place of the health word").
     #[tokio::test]
     async fn refusals_apart() {
         let db = record::database().await;
@@ -918,8 +902,9 @@ mod status {
         record::registry(&db, &relays, now).await;
         record::status(&db, 1, ("refused", now), Some(now - 8 * DAY), None).await;
         dormant(&db, 2, now - DAY, "refused-30d").await;
+        db.census_measures(std::time::SystemTime::now()).await;
 
-        let env = admin_env(&db);
+        let env = listed_env(&db, &["wss://refuses.example", "wss://refused.example"]);
         let doc = document(&["status", "census"], &env);
         assert_eq!(
             (&doc["dormant"]["refused"], &doc["active"]["refusing"]),
@@ -927,14 +912,17 @@ mod status {
         );
         assert_eq!(
             doc["relays"],
-            serde_json::json!([{"state": "dormant", "health": "down", "relays": 1}])
+            serde_json::json!([
+                {"state": "active", "health": "unknown", "relays": 1},
+                {"state": "dormant", "health": "down", "relays": 1}
+            ])
         );
         let out = bigbrotr(&["status", "census"], &env);
         assert_eq!(out.status.code(), Some(0));
         let text = String::from_utf8(out.stdout).unwrap();
         for line in [
             "\nactive\t1 relay on 0 addresses and 0 CDN addresses\t\
-             up 0\tdown 0\tunknown 0\trefuse 1\t",
+             up 0\tdown 0\trefuse 1\t",
             "\tdown 0\trefuse 1\n",
         ] {
             assert!(text.contains(line), "{line:?}: {text}");
@@ -943,40 +931,22 @@ mod status {
 }
 
 mod health {
-    use bigbrotr_census::cycle;
-    use bigbrotr_census::metrics::CensusMetrics;
-    use bigbrotr_store::testkit::Manual;
-    use tokio::sync::oneshot;
 
+    use super::common::role::{health, no_role_at};
     use super::*;
 
-    /// `bigbrotr health census` as the census service runs it: exit code and stderr.
-    fn health(db: &TempDb) -> (Option<i32>, String) {
-        let out = bigbrotr(&["health", "census"], &env(db));
-        (out.status.code(), String::from_utf8(out.stderr).unwrap())
-    }
-
     // Property: the census role serves its three metrics with a HELP line each on its port, and the registry counts
-    // by state and health from its start, the URL of its list among them, `active` `unknown`; `health census` and
-    // `/readyz` say not ready, with one line, before a census holds the lock and before it has stored a round, and
-    // ready once a round of the holding census is stored, until that census stops; SIGTERM exits 0. The role closes
-    // its own rounds on the wall clock, so while the test reads it, ClickHouse refuses its `rounds` inserts (REVOKE
-    // INSERT from `census`): it stores no round, at whatever time the test runs. Source of truth: the census rows of
-    // docs/spec/flow.md#metrics; docs/spec/deploy.md#monitoring; docs/spec/census.md#scope (a listed URL enters
-    // `active` `unknown`); `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` before the role starts, and the
-    // `rounds` rows, read here.
+    // from its start, the URL of its list among them, `active` `unknown`; a relay that is not in the list counts as
+    // `unknown` whatever word its row has, because this census does not measure it; `health census` and `/readyz` say
+    // ready beside a census that has stored no round; SIGTERM exits 0, and `health census` then says not ready, with one
+    // line. The role closes its own rounds on the wall clock, so ClickHouse refuses its `rounds` inserts
+    // (REVOKE INSERT from `census`): it stores no round, at whatever time the test runs. Source of truth: the census
+    // rows of docs/spec/flow.md#metrics; docs/spec/deploy.md#ready; docs/spec/census.md#scope (a listed URL enters
+    // `active` `unknown`); `SELECT state, count(*) FROM relay GROUP BY 1` before the role starts.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn metrics_then_ready_after_a_round() {
+    async fn metrics_and_ready_before_a_round() {
         let db = TempDb::new().await;
         let mut counts = seed(&db).await;
-        assert_eq!(
-            health(&db),
-            (
-                Some(1),
-                "census is not ready: no census holds the census lock of this database\n".into()
-            )
-        );
-
         db.revoke_insert_from("census", "rounds").await;
         let role = census(&db);
         let addr = listening(&role).await;
@@ -1003,13 +973,10 @@ mod health {
             );
         }
         // The role entered the one URL of its list, which has no seeded row.
-        let listed = counts
-            .iter_mut()
-            .find(|c| (c.0.as_str(), c.1.as_str()) == ("active", "unknown"))
-            .unwrap();
-        listed.2 += 1;
-        for (state, health, n) in &counts {
-            let line = format!("bb_census_relays{{state=\"{state}\",health=\"{health}\"}} {n}");
+        let listed = counts.iter_mut().find(|c| c.0 == "active").unwrap();
+        listed.1 += 1;
+        for (state, n) in &counts {
+            let line = format!("bb_census_relays{{state=\"{state}\",health=\"unknown\"}} {n}");
             assert!(body.lines().any(|l| l == line), "{line}: {body}");
         }
         assert_eq!(
@@ -1018,103 +985,22 @@ mod health {
                 .count(),
             counts.len()
         );
-        let not_yet = "census is not ready: no round is stored yet";
-        assert_eq!(get(addr, "/readyz").await, (503, format!("{not_yet}\n")));
-        assert_eq!(health(&db), (Some(1), format!("{not_yet}\n")));
+        until("the first look at the engines", || async {
+            get(addr, "/readyz").await == (200, "ready\n".to_owned())
+        })
+        .await;
+        assert_eq!(health("census", addr), (Some(0), String::new()));
         // A round that the role closed meanwhile is committed at the stop.
         db.grant_insert_to("census", "rounds").await;
         let (status, log) = role.term().await;
         assert_eq!(status.code(), Some(0), "{log}");
 
-        // The loop of the role on a clock that the test moves, from the wall clock on.
-        let store = db.store_as("census").await;
-        let held = cycle::start(&store, &bigbrotr_store::chain::Wall, STILL)
-            .await
-            .unwrap();
-        let first = held.first();
-        // Read after the take: the first round ends after this time, so after the start of the lock session, which
-        // is what the readiness asks of a round. Read before the take, a 5-minute boundary of the wall clock between
-        // the two would end the round before that session started, and the census would never be ready.
-        let now = i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis(),
-        )
-        .unwrap();
-        let clock = Manual::new(now);
-        let (stop, stopped) = oneshot::channel::<()>();
-        let net = idle_net(&db).await;
-        let run = {
-            let clock = clock.clone();
-            tokio::spawn(async move {
-                let metrics = CensusMetrics::default();
-                cycle::run(
-                    &store,
-                    held,
-                    &net,
-                    None,
-                    bigbrotr_census::places::Places::default(),
-                    bigbrotr_census::discover::Options::default(),
-                    bigbrotr_census::canary::Canary::new(
-                        &[],
-                        &[],
-                        Box::new(|| Ok(Fixed::default())),
-                    ),
-                    &clock,
-                    &metrics,
-                    bigbrotr_store::governor::Every::new(),
-                    async {
-                        let _ = stopped.await;
-                    },
-                )
-                .await
-            })
-        };
-        let end = cycle::slice_end(now);
-        // The round goes on to each of its checks, then waits for its end.
-        until("the checks of the first round have ended", || async {
-            let next = *clock.deadline().borrow();
-            if let Some(at) = next.filter(|at| (clock.now()..end).contains(at)) {
-                clock.set(at);
-            }
-            next == Some(end)
-        })
-        .await;
-        // Not ready: no round yet, or only one of the stopped role, which ended before this lock session started.
-        let (code, line) = health(&db);
-        assert_eq!(code, Some(1));
-        assert!(
-            line.starts_with("census is not ready: no round is stored ")
-                && line.lines().count() == 1,
-            "{line}"
-        );
-        clock.set(end + cycle::EVIDENCE_WAIT_MS);
-        until("the first round of the run is stored", || async {
-            db.clickhouse()
-                .query("SELECT count() FROM rounds WHERE round = ?")
-                .bind(first)
-                .fetch_one::<u64>()
-                .await
-                .unwrap()
-                == 1
-        })
-        .await;
-        assert_eq!(health(&db), (Some(0), String::new()));
-        stop.send(()).unwrap();
-        run.await.unwrap().unwrap();
         // PostgreSQL frees the key when its backend has read the end of the dropped session, not when the run returns.
         until("the census key is free", || async {
             holder(&db).await.is_none()
         })
         .await;
-        assert_eq!(
-            health(&db),
-            (
-                Some(1),
-                "census is not ready: no census holds the census lock of this database\n".into()
-            )
-        );
+        assert_eq!(health("census", addr), no_role_at("census", addr));
     }
 }
 
@@ -1132,10 +1018,13 @@ mod census_status {
     async fn addresses() {
         let db = record::database().await;
         let now = record::now_ms();
-        let relays: Vec<R> = (1..=9)
-            .map(|id| R::active(id, &format!("wss://a{id}.example"), id, "up"))
+        let urls: Vec<String> = (1..=9).map(|id| format!("wss://a{id}.example")).collect();
+        let relays: Vec<R> = (1..)
+            .zip(&urls)
+            .map(|(id, url)| R::active(id, url, id, "up"))
             .collect();
         record::registry(&db, &relays, now).await;
+        db.census_measures(std::time::SystemTime::now()).await;
         let ips = ["127.0.0.1", "127.0.0.2", "127.0.0.3"];
         let rows: Vec<Chk> = relays
             .iter()
@@ -1149,7 +1038,7 @@ mod census_status {
             })
             .collect();
         record::checks(&db, &rows).await;
-        let env = admin_env(&db);
+        let env = listed_env(&db, &urls.iter().map(String::as_str).collect::<Vec<_>>());
         let doc = document(&["status", "census"], &env);
         assert_eq!(
             (&doc["active"]["addresses"], &doc["active"]["addresses_cdn"]),
@@ -1506,13 +1395,13 @@ async fn round_paced() {
     );
 }
 
-// Property: at the key 1 (the census gap of 4 s), 20 relays counted in the last 10 s of a UTC clock hour open over the
-// next 76 s, past the end of that hour: no `open` or `read` row is `fail` or `skip`, and each `open` row has its `at`
-// at its start, in the hour of its count. The `GET` of each relay, 20 s after its `open` at the earliest, is a
-// connection of the next hour: PostgreSQL counts it there, and its row has its `at` in that hour. Source of truth:
-// docs/spec/census.md#pace, rule 6 ("a check that waits is late, never failed. Its row keeps the `at` of its start, the
-// instant of its count") and rule 2 (20 s); `hour_start`, `conns_hour` and `conns_day` of `relay_status`, read here
-// with SQL, and the upgrade instants of the replay relays.
+// Property: at the key 1 (the census gap of 4 s), 20 relays that are due together open over the next 76 s: no `open` or
+// `read` row is `fail` or `skip`, and each `open` row has its `at` at its start, the instant of its count. The `GET` of
+// each relay comes 20 s after its `open` at the earliest, and its row has its own `at`, the instant of its count in
+// PostgreSQL. Source of truth: docs/spec/census.md#pace, rule 6 ("a check that waits is late, never failed. Its row
+// keeps the `at` of its start, the instant of its count") and rule 2 (20 s), docs/spec/collect.md#limits (a connection
+// is back after 5 min); `conns_full` and `conns_day` of `relay_status`, read here with SQL, and the upgrade instants of
+// the replay relays.
 #[tokio::test]
 async fn late_not_failed() {
     use bigbrotr_store::writer::CheckKind;
@@ -1528,27 +1417,23 @@ async fn late_not_failed() {
     }
     assert!(
         ups[19] >= pace::HOUR + 60_000,
-        "the last open is not past the hour: {ups:?}"
+        "the last open came too early: {ups:?}"
     );
-    let counted: Vec<(i32, i64, i64, i64)> = db
+    let counted: Vec<(i32, i64, i64)> = db
         .postgres()
         .query(
-            "SELECT relay, (extract(epoch FROM hour_start) * 1000)::bigint, conns_hour::bigint, conns_day::bigint \
+            "SELECT relay, (extract(epoch FROM conns_full) * 1000)::bigint, conns_day::bigint \
              FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
             &[&paced.ids],
         )
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
         .collect();
     assert_eq!(counted.len(), 20);
-    for (relay, hour, in_hour, in_day) in &counted {
-        assert_eq!(
-            (*hour, *in_hour, *in_day),
-            (pace::HOUR, 1, 2),
-            "relay {relay}"
-        );
+    for (relay, full, in_day) in &counted {
+        assert_eq!(*in_day, 2, "relay {relay}");
         let at = |kind: CheckKind| {
             let mut rows = paced.checked.rows.iter();
             let row = rows.find(|r| r.kind == kind && r.relay == relay.cast_unsigned());
@@ -1556,10 +1441,10 @@ async fn late_not_failed() {
         };
         assert_eq!(at(CheckKind::Open), pace::HOUR - 10_000, "relay {relay}");
         let get = at(CheckKind::Nip11);
-        assert!(
-            (pace::HOUR + 10_000..pace::HOUR + 3_600_000).contains(&get),
-            "relay {relay}: at {get} not in the hour of its count"
-        );
+        assert!(get >= pace::HOUR + 10_000, "relay {relay}: at {get}");
+        // Two connections are back 10 min after the first count, or 5 min after a second one that came later than that.
+        let first = pace::HOUR - 10_000 + 300_000;
+        assert_eq!(*full, first.max(get) + 300_000, "relay {relay}");
     }
 }
 

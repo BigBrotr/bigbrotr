@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, Network, RelayState};
 use bigbrotr_core::url::canonical;
-use bigbrotr_store::census::{Holder, Refused, RelayCount, StoredRound};
+use bigbrotr_store::census::{CensusStatus, Holder, RelayCount, StoredRound};
+use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{
     CensusEpoch, CheckKind, CheckRow, Families, HostCopy, RelayCopy, Round, RoundRow,
@@ -26,6 +27,15 @@ const KEY: i64 = 0x626263656e737573;
 const T0: i64 = 1_796_854_400_000;
 /// The length of a census round (docs/spec/census.md#cadence).
 const ROUND_MS: i64 = 300_000;
+
+/// 2026-12-09 00:00:00 UTC, from which the runs of refusals of `status_equals_sql` count.
+const READ_S: u64 = 1_796_774_400;
+
+/// The rows of `status census` at `READ_S`.
+async fn census_status(census: &Store) -> Result<CensusStatus, Error> {
+    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(READ_S);
+    census.census_status(&Relays::Discovered, at, false).await
+}
 
 /// The output of `wait`, or a panic that says `what` did not happen: a hang guard only, never a measure.
 async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
@@ -557,8 +567,13 @@ async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
     let pg = db.postgres();
     let relays = pg
         .query(
-            "SELECT state, health, network, count(*) FROM relay WHERE network <> 'import' \
-             GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+            "WITH w AS (SELECT r.state, r.network, \
+                 r.state = 'active' AND s.refused_since <= to_timestamp(1796774400) - interval '7 days' AS refusing, \
+                 r.state = 'active' AND s.refused_since > to_timestamp(1796774400) - interval '7 days' AS paused, r.health \
+               FROM relay r LEFT JOIN relay_status s ON s.relay = r.id WHERE r.network <> 'import') \
+             SELECT state, CASE WHEN refusing THEN 'unknown' ELSE health END, network, count(*), \
+               count(*) FILTER (WHERE refusing), count(*) FILTER (WHERE paused) \
+             FROM w GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
             &[],
         )
         .await
@@ -566,9 +581,11 @@ async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
         .iter()
         .map(|r| RelayCount {
             state: state(r.get(0)),
-            health: health(r.get(1)),
+            health: Some(health(r.get(1))),
             network: network(r.get(2)),
             relays: u64::try_from(r.get::<_, i64>(3)).unwrap(),
+            refusing: u64::try_from(r.get::<_, i64>(4)).unwrap(),
+            paused: u64::try_from(r.get::<_, i64>(5)).unwrap(),
         })
         .collect();
     let candidates = |status: &'static str| async move {
@@ -663,21 +680,22 @@ async fn latest(db: &TempDb, kind: &str, relay: u32, at_ms: i64) {
 
 // Property: each field of `status census` equals the test's own count (docs/spec/census.md#reading, the v0.3 lines),
 // read by the census with the ClickHouse user `census`: the relays of every state, health and network (the placeholder
-// relay of an import is none of them, docs/spec/census.md#sources), the health, the network and the start of each run of refusals of an `active` relay (the runs of `dormant` ones
-// are not among them), the `dormant` relays whose newest change has the reason `refused-30d` (not one that was refused
-// earlier and is dormant with `down-7d` now), the candidates waiting and expired, the newest `rounds` row by number
-// (inserted first), the rounds `unknown`, every `checks` row (of the census and of collect), and the newest `open` or
-// `read` of `relay_latest` (a newer `nip11` row is not one). The holder: none with no lock, none for a session that holds the
-// key shared, and with the census lock the `backend_start` of the pid that holds the key. Source of truth: the SQL of
-// this file on the seeded rows, pg_locks and pg_stat_activity.
+// relay of an import is none of them, docs/spec/census.md#sources), with the `active` ones that have refused for 7
+// days, whose word is `unknown`, and those that refuse since a shorter time (the runs of `dormant` ones are not among
+// them), the `dormant` relays whose newest change has the reason `refused-30d` (not one that was refused earlier and is
+// dormant with `down-7d` now), the candidates waiting and expired, the newest `rounds` row by number (inserted first),
+// the rounds `unknown`, every `checks` row (of the census and of collect), and the newest `open` or `read` of
+// `relay_latest` (a newer `nip11` row is not one). The holder: none with no lock, none for a session that holds the key
+// shared, and with the census lock the `backend_start` of the pid that holds the key. Source of truth: the SQL of this
+// file on the seeded rows, pg_locks and pg_stat_activity.
 #[tokio::test]
 async fn status_equals_sql() {
     let db = TempDb::new().await;
     let census = db.store_as("census").await;
-    let empty = census.census_status().await.unwrap();
+    let empty = census_status(&census).await.unwrap();
     assert_eq!(
         (
-            (empty.relays.len(), empty.refused.len()),
+            empty.relays.len(),
             empty.dormant_refused,
             empty.candidates_waiting,
             empty.candidates_expired,
@@ -687,7 +705,7 @@ async fn status_equals_sql() {
             empty.checks_rows,
             empty.last_check_ms
         ),
-        ((0, 0), 0, 0, 0, None, &None, 0, 0, None)
+        (0, 0, 0, 0, None, &None, 0, 0, None)
     );
 
     db.postgres()
@@ -721,6 +739,8 @@ async fn status_equals_sql() {
         )
         .await
         .unwrap();
+    db.census_measures(SystemTime::UNIX_EPOCH + Duration::from_secs(READ_S))
+        .await;
     round_row(&db, 7, "fail", "unknown", "v4").await;
     for round in 1..=6 {
         let status = if round % 3 == 0 { "unknown" } else { "ok" };
@@ -734,7 +754,7 @@ async fn status_equals_sql() {
     latest(&db, "open", 2, T0 + 4 * ROUND_MS).await;
     latest(&db, "nip11", 1, T0 + 9 * ROUND_MS).await;
 
-    let got = census.census_status().await.unwrap();
+    let got = census_status(&census).await.unwrap();
     let (relays, waiting, expired, unknown, rows) = counted(&db).await;
     assert_eq!(relays.len(), 13, "{relays:?}");
     assert_eq!(got.relays, relays);
@@ -743,28 +763,13 @@ async fn status_equals_sql() {
         (waiting, expired)
     );
     assert_eq!((waiting, expired), (3, 2));
-    let mut refused = got.refused.clone();
-    refused.sort_by_key(|r| r.since);
-    let runs = db
-        .postgres()
-        .query(
-            "SELECT r.health, r.network, s.refused_since FROM relay r JOIN relay_status s ON s.relay = r.id \
-             WHERE r.state = 'active' AND r.health <> 'down' ORDER BY s.refused_since",
-            &[],
-        )
-        .await
-        .unwrap();
-    let runs: Vec<Refused> = runs
+    // The 5 `up` relays, 2 of them on Tor, and the 2 `unknown` ones are in a run of refusals.
+    let runs = got
+        .relays
         .iter()
-        .map(|r| Refused {
-            health: health(r.get(0)),
-            network: network(r.get(1)),
-            since: r.get(2),
-        })
-        .collect();
-    assert_eq!(refused, runs);
-    // 5 `up`, 2 of them on Tor, and 2 `unknown`; the 2 `dormant` relays that are `down`.
-    assert_eq!((runs.len(), got.dormant_refused), (7, 2));
+        .map(|c| c.refusing + c.paused)
+        .sum::<u64>();
+    assert_eq!((runs, got.dormant_refused), (7, 2));
     let newest = newest_round(&db).await;
     assert_eq!(got.newest_round, newest);
     assert_eq!(newest.map(|r| (r.number, r.row.unknown)), Some((7, true)));
@@ -784,21 +789,21 @@ async fn status_equals_sql() {
         .await
         .unwrap();
     assert!(!ended.is_empty());
-    assert_eq!(census.census_status().await.unwrap(), got);
+    assert_eq!(census_status(&census).await.unwrap(), got);
 
     // Each value of `families` of a newer round.
     for (round, families) in [(8, ""), (9, "v6"), (10, "v4v6")] {
         round_row(&db, round, "ok", "ok", families).await;
         let newest = newest_round(&db).await;
         assert_eq!(newest.as_ref().map(|r| r.number), Some(round));
-        assert_eq!(census.census_status().await.unwrap().newest_round, newest);
+        assert_eq!(census_status(&census).await.unwrap().newest_round, newest);
     }
 
     let pg = session(&db).await;
     pg.execute("SELECT pg_advisory_lock_shared($1)", &[&KEY])
         .await
         .unwrap();
-    assert_eq!(census.census_status().await.unwrap().holder, None);
+    assert_eq!(census_status(&census).await.unwrap().holder, None);
     pg.execute("SELECT pg_advisory_unlock_shared($1)", &[&KEY])
         .await
         .unwrap();
@@ -816,14 +821,14 @@ async fn status_equals_sql() {
         .unwrap()
         .get(0);
     assert_eq!(
-        census.census_status().await.unwrap().holder,
+        census_status(&census).await.unwrap().holder,
         Some(Holder {
             started: Some(started)
         })
     );
     drop(lock);
     key_free(&pg).await;
-    assert_eq!(census.census_status().await.unwrap().holder, None);
+    assert_eq!(census_status(&census).await.unwrap().holder, None);
 }
 
 /// Whether a backend of the database `name` other than the caller's waits on a lock.
@@ -855,7 +860,7 @@ async fn status_is_one_snapshot() {
         .batch_execute("BEGIN; LOCK TABLE candidate IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    let mut read = std::pin::pin!(census.census_status());
+    let mut read = std::pin::pin!(census_status(&census));
     loop {
         tokio::select! {
             r = read.as_mut() => panic!("the read ended before it waited: {r:?}"),
@@ -880,7 +885,9 @@ async fn status_is_one_snapshot() {
         .unwrap();
     let during = within("the read after the commit", read).await.unwrap();
     assert_eq!((during.relays, during.candidates_waiting), (Vec::new(), 0));
-    let after = census.census_status().await.unwrap();
+    db.census_measures(SystemTime::UNIX_EPOCH + Duration::from_secs(READ_S))
+        .await;
+    let after = census_status(&census).await.unwrap();
     let (relays, waiting, ..) = counted(&db).await;
     assert_eq!((after.relays, after.candidates_waiting), (relays, waiting));
     assert_eq!(waiting, 1);

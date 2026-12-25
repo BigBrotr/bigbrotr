@@ -4,7 +4,7 @@
 //! stored events that cite it.
 
 use bigbrotr_core::doc::{
-    EventDoc, EventItem, EventRelaysDoc, Missing, MissingWord, References, Sought,
+    EventDoc, EventItem, EventRelaysDoc, Missing, MissingWord, PresenceWord, References, Sought,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
@@ -154,6 +154,11 @@ fn sought(input: &Input) -> Sought {
 }
 
 impl FoundEvent {
+    /// The document without its marks, its references and the parts of `Query::event_seen`.
+    pub fn into_doc(self) -> EventDoc {
+        self.head.into_doc()
+    }
+
     fn refused(&self, e: LookupError) -> ReadError {
         let fix = vec![USE_SQL.to_owned()];
         refused(e, Sought::Event, Some(self.rest.budget), fix)
@@ -195,10 +200,15 @@ impl Query {
         Ok(FoundEvent { head, rest })
     }
 
-    /// Where the event was seen, with its first `limit` relays, whatever their word, as `event_relays` gives them.
-    pub async fn event_seen(&self, found: &FoundEvent, limit: u16) -> Result<SeenEvent, ReadError> {
+    /// Where the event was seen, with its first `limit` relays that have one of `words`, as `event_relays` gives them.
+    pub async fn event_seen(
+        &self,
+        found: &FoundEvent,
+        words: &[PresenceWord],
+        limit: u16,
+    ) -> Result<SeenEvent, ReadError> {
         let FoundEvent { head, rest } = found;
-        let seen = lookup::event_seen(self.door(*rest), head, rows(limit)?).await;
+        let seen = lookup::event_seen(self.door(*rest), head, words, rows(limit)?).await;
         let (parts, relays) = seen.map_err(|e| self.of_id(found.refused(e)))?;
         Ok(SeenEvent {
             parts,

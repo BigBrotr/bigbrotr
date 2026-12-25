@@ -4,7 +4,7 @@
 
 use std::net::SocketAddr;
 
-use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, OTHER_SOCKETS, Reach};
+use bigbrotr_net::addr::OTHER_SOCKETS;
 use bigbrotr_replay::fixtures;
 
 use super::neg::verdicts;
@@ -308,11 +308,11 @@ async fn one_history_socket_serves_all() {
     }
 }
 
-// Property: a relay that is down, with no class and the lowest id, does not hold the only history socket until its new
-// connections of the hour are over: its failed probe leaves the socket, and no probe goes while its live part is in
-// backoff, so a relay that turns `active` later gets its probe and its history. Source of truth:
-// docs/spec/collect.md#class (when a probe waits) and #backoff; the connections that the table of the process counts,
-// the windows by SQL. Hostile: the relay refuses every connection. Restricted: a pool of one socket.
+// Property: a relay that is down, with no class and the lowest id, does not hold the only history socket: its failed
+// probe leaves the socket, and no probe goes while its live part is in backoff, so a relay that turns `active` later gets
+// its probe and its history. Source of truth:
+// docs/spec/collect.md#class (when a probe waits) and #backoff; the failed probes that the runner logged, the windows by
+// SQL. Hostile: the relay refuses every connection. Restricted: a pool of one socket.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn down_relay_leaves_the_history_pool() {
     let db = TempDb::new().await;
@@ -329,14 +329,15 @@ async fn down_relay_leaves_the_history_pool() {
         ..discovered(2)
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
-    // More steps than the relay has new connections in an hour: a probe at each step uses them all.
     let steps = Arc::clone(&role.steps);
     role.until("20 steps with the relay down", || async {
         steps.load(Ordering::SeqCst) >= 20
     })
     .await;
-    let reach = role.table.reach(&relays[0].1);
-    assert!(matches!(reach, Reach::Dial(_)), "its hour is used up");
+    // At most those of the failure ladder: `sweep::a_relay_that_is_down_is_dialled_by_its_ladder` has the sum.
+    let failed = super::sweep::unreached(&role);
+    let dials = failed.iter().filter(|(step, _)| *step <= 20).count();
+    assert!(dials <= 9, "{failed:?}");
     set_state(&db, up, "active").await;
     role.until("the history of the relay that is up", || async {
         written(&db).await.contains_key(&up.0)
@@ -345,15 +346,15 @@ async fn down_relay_leaves_the_history_pool() {
     role.stop().await;
 }
 
-// Property: a body request that cannot go out in this hour holds no place that another relay can use: more relays than the
-// fetch has connections, each with a `wanted` row and no new connection of the hour left, stop neither the body of one
-// more relay nor the plan, and they get no work: no session opens on them. When their hour has room again, their bodies
-// come. Source of truth: docs/spec/collect.md#limits ("History sockets") and #nip77 (the bodies of other relays do not
-// wait); the rows of `wanted` and the sessions by SQL, the requests by id that the replay relays count. Hostile: the
-// relays with no connection left come first in every order (id, bytes served). Race: the count of the other roles falls
-// in the middle of the hour.
+// Property: a body request that cannot go out now holds no place that another relay can use: more relays than the
+// fetch has connections, each with a `wanted` row and no new connection left, stop neither the body of one more relay
+// nor the plan, and they get no work: no session opens on them. When their connections are back, their bodies come.
+// Source of truth: docs/spec/collect.md#limits ("History sockets") and #nip77 (the bodies of other relays do not wait);
+// the rows of `wanted` and the sessions by SQL, the requests by id that the replay relays count. Hostile: the relays with
+// no connection left come first in every order (id, bytes served). Race: the count of the other roles falls between two
+// steps.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn spent_hours_leave_the_fetch_to_the_others() {
+async fn spent_budgets_leave_the_fetch_to_the_others() {
     const SPENT: usize = FETCH_SLOTS + 4;
     let db = TempDb::new().await;
     // Below the range of history: no walk brings them.
@@ -376,23 +377,23 @@ async fn spent_hours_leave_the_fetch_to_the_others() {
             live: SPENT + 1,
             history: OTHER_SOCKETS / 2,
         },
-        one_hour: true,
         ..discovered(SPENT + 1)
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     let (table, actors) = (role.table.clone(), Arc::clone(&role.actors));
-    let tell = |conns: usize| {
+    let spend = || {
         for (_, url) in spent {
-            table.others(url, i64::try_from(START_S * 1_000).unwrap(), conns, conns);
+            // All are back in an hour: none is left now.
+            table.told(url, now_ms() + 3_600_000, 0);
         }
     };
-    tell(CONNECTIONS_PER_RELAY);
+    spend();
     for (relay, _) in &relays {
         set_state(&db, *relay, "active").await;
     }
     // The rows come after the actors: the sweep deletes those of a relay that collect does not read.
     role.until("an actor of each relay", || async {
-        tell(CONNECTIONS_PER_RELAY);
+        spend();
         read_actors(&actors).len() == relays.len()
     })
     .await;
@@ -404,7 +405,7 @@ async fn spent_hours_leave_the_fetch_to_the_others() {
             .unwrap();
     }
     role.until("the body and the history of the last relay", || async {
-        tell(CONNECTIONS_PER_RELAY);
+        spend();
         net.counters(SPENT).upgrades.len() > 1
             && neg::wanted_rows(&db, last).await == 0
             && written(&db).await.contains_key(&last.0)
@@ -420,9 +421,11 @@ async fn spent_hours_leave_the_fetch_to_the_others() {
     };
     assert_eq!(opened, BTreeSet::from([last]), "a session that only waits");
     role.until(
-        "the bodies of the others, with room in their hour",
+        "the bodies of the others, with their connections back",
         || async {
-            tell(0);
+            for (_, url) in spent {
+                table.told(url, 0, 0);
+            }
             all_wanted(&db).await == 0
         },
     )
@@ -583,9 +586,9 @@ async fn all_wanted(db: &TempDb) -> i64 {
     pg_count(db, rows, RelayId(0)).await
 }
 
-// Property: with fewer history sockets than relays, history opens at most 4 connections in an hour to each relay: a live
-// socket that drops in minute 35 comes back, and history goes on. Source of truth: docs/spec/collect.md#limits (12 an
-// hour, 6 of them of live, 2 of the census), the upgrades and the live subscriptions that the replay relays count, on
+// Property: with fewer history sockets than relays, history leaves each relay the 6 connections of its live part: a live
+// socket that drops in minute 35 comes back, and history goes on. Source of truth: docs/spec/collect.md#limits (12 to a
+// relay, one back each 5 min, and history opens while more than 6 are left), the upgrades and the live subscriptions that the replay relays count, on
 // the clock of the plan: step 1 is 00:00 UTC and 120 steps are an hour. That live is back in the same hour is
 // `history_dial::live_comes_back_beside_history` of net, on a clock that waits for the sockets. Restricted: 6 relays with
 // work at each step and 2 sockets.
@@ -610,16 +613,9 @@ async fn history_leaves_live_its_connections() {
         ..discovered(6)
     };
     let mut role = Role::start_with(&db, &relays, SINCE, wiring).await;
-    let (steps, table) = (Arc::clone(&role.steps), role.table.clone());
+    let steps = Arc::clone(&role.steps);
     let tapped = Arc::clone(&role.tapped);
-    // The part of the census in the first hour, as `collect::budget` tells it at each of its reads; the step that runs.
-    let step = || {
-        let hour_ms = i64::try_from(START_S * 1_000).unwrap();
-        for (_, url) in &relays {
-            table.others(url, hour_ms, 2, 10);
-        }
-        steps.load(Ordering::SeqCst)
-    };
+    let step = || steps.load(Ordering::SeqCst);
     let last = || tapped.lock().unwrap().opened.last().map_or(0, |(_, n)| *n);
     role.until("minute 35", || async { step() > 70 }).await;
     net.kill(DROPS).await;
@@ -628,12 +624,12 @@ async fn history_leaves_live_its_connections() {
         step() > 100 && net.live_subscriptions(DROPS) == 1 && last() > 100
     })
     .await;
-    // A slow run ends in a later hour, whose census part nobody tells: history has 6 there.
-    let later = usize::try_from(step().saturating_sub(1) / 120).unwrap();
+    // Two steps a minute; a connection comes back each 5 min.
+    let back = usize::try_from(step() / 10).unwrap() + 1;
     for i in 0..relays.len() {
         let upgrades = net.counters(i).upgrades.len();
         let live = if i == DROPS { 6 } else { 1 };
-        assert!(upgrades <= live + 4 + 6 * later, "relay {i}: {upgrades}");
+        assert!(upgrades <= live + 6 + back, "relay {i}: {upgrades}");
     }
     role.stop().await;
 }

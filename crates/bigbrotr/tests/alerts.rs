@@ -20,6 +20,8 @@ use serde_json::json;
 #[path = "alerts/clock.rs"]
 mod clock;
 mod common;
+#[path = "alerts/disk.rs"]
+mod disk;
 #[path = "alerts/doctor.rs"]
 mod doctor;
 #[path = "../../census/tests/common/clock.rs"]
@@ -82,7 +84,7 @@ async fn governor_ticks(db: &TempDb) {
     let (now, ms) = (SystemTime::now(), unix_ms());
     let collect = json!({
         "at_ms": ms, "since_ms": 1_700_000_000_000_i64,
-        "relays": { "live": 1, "beyond_live_budget": 0, "connecting": 0, "backoff": 0, "paused": 0, "refusing": 0,
+        "relays": { "live": 1, "beyond_live_budget": 0, "connecting": 0, "spent": 0, "backoff": 0, "paused": 0, "refusing": 0,
                     "history": 1, "history_done": 0 },
         "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
                     "repeated_bodies_share": 0.0125 },
@@ -125,17 +127,27 @@ async fn governor_ticks(db: &TempDb) {
 }
 
 /// `governor_ticks`, beside a census whose host clock is off by 2 min: `ClockOffset` fires at once, and its severity
-/// `warn` keeps the heartbeat.
+/// `warn` keeps the heartbeat; and beside a serve that its operator stopped, so it is not down.
 async fn collect_ticks(db: &TempDb) {
     governor_ticks(db).await;
-    let census = RoleStatus {
-        role: Role::Census,
-        at: SystemTime::now(),
-        state: State::Running,
-        since: SystemTime::now(),
-        fields: serde_json::Map::from_iter([("clock_offset_s".to_owned(), json!(120))]),
-    };
-    role_status::upsert(db.postgres(), &census).await.unwrap();
+    let off = [("clock_offset_s".to_owned(), json!(120))];
+    for (role, state, fields) in [
+        (
+            Role::Census,
+            State::Running,
+            serde_json::Map::from_iter(off),
+        ),
+        (Role::Serve, State::Stopped, serde_json::Map::new()),
+    ] {
+        let row = RoleStatus {
+            role,
+            at: SystemTime::now(),
+            state,
+            since: SystemTime::now(),
+            fields,
+        };
+        role_status::upsert(db.postgres(), &row).await.unwrap();
+    }
 }
 
 /// `docker compose` on the compose.yaml of this checkout.

@@ -1,7 +1,7 @@
 //! A page of the live tail of the archive relay (docs/spec/api.md#archive-relay): what a relay serves of the next rows of
 //! the epochs of one lane. It takes the same few statements whatever its events are, so the tail follows what arrives.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
 use super::super::marks::winners;
@@ -109,7 +109,7 @@ impl Reads<'_> {
             since,
             ..Filter::default()
         };
-        let mut c = Conditions::new(f, None);
+        let mut c = Conditions::new(f, &HashSet::new(), None);
         c.sql.push_str(&format!(" AND {}", one_of("epoch", epochs)));
         let sql = c.oldest(&Span { from, to }, after.rows, self.q.settings(IN_ORDER));
         let rows: Vec<Arrival> = self.fetch(&sql, f).await?;

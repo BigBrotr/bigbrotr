@@ -20,7 +20,7 @@ pub(crate) struct Ways {
     relays: BTreeMap<RelayId, Way>,
     /// The relays whose history socket is in its visit.
     visits: BTreeSet<RelayId>,
-    /// The new connections of the hour that each host has left for history.
+    /// The new connections that each host has left for history.
     hosts: HashMap<String, usize>,
     /// The relays whose actor runs a session or a probe: it does one thing at a time, so a body request would wait
     /// behind it.

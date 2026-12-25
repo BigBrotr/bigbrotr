@@ -434,7 +434,7 @@ async fn text_renders_from_document() {
         page: Page::default(),
     };
     let read = in_time(async || event::read(&core, &input, &args, now).await).await;
-    let Read::Event(doc, page) = read else {
+    let Read::Event(doc, listed) = read else {
         panic!("not the event")
     };
     args.relays = true;
@@ -444,13 +444,13 @@ async fn text_renders_from_document() {
     };
     let filter = event::words(&args);
     let relays = in_time(async || event::relays(&core, &id, &filter, &args, None).await).await;
-    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(relays.items.len(), 2, "{relays:?}");
-    let (doc_s, page_s, relays_s) = (saved(doc.as_ref()), saved(page.as_ref()), saved(&relays));
+    let (doc_s, listed_s, relays_s) = (saved(doc.as_ref()), saved(&listed), saved(&relays));
     for style in [PIPE, TTY] {
-        let text = render::event::event(&doc, &page, &style);
+        let text = render::event::event(&doc, &listed, &style);
         assert!(!text.is_empty());
-        assert_eq!(text, render::event::event(&doc_s, &page_s, &style));
+        assert_eq!(text, render::event::event(&doc_s, &listed_s, &style));
         assert_eq!(
             render::event::relays(&relays, &style, &mut Listing::default()),
             render::event::relays(&relays_s, &style, &mut Listing::default())
@@ -494,6 +494,7 @@ async fn text_renders_from_document() {
     record::ch(&db, &nip11).await;
     let of_file = super::OfFile {
         cold_per_relay: 1,
+        own_hosts: Default::default(),
         postgres_url: db.postgres_url(),
     };
     for (sessions, checks, nip11) in [
@@ -573,6 +574,7 @@ async fn show_where_no_collect_runs() {
         let core = core.unwrap();
         let file = super::OfFile {
             cold_per_relay: 1,
+            own_hosts: Default::default(),
             postgres_url: db.postgres_url(),
         };
         let shown = in_time(async || super::shown(&core, &url, &args, Some(&file), None).await);
@@ -669,11 +671,10 @@ async fn add_own_relay() {
     assert_eq!(rows.len(), 0);
 }
 
-// Property: `relay add` of a URL whose host already made its hourly ceiling of new connections (another relay of the
-// host counted `CONNECTIONS_PER_HOST` in this clock hour) does not dial: the URL is `waiting`, the replay relay counts
-// no upgrade, and the candidate keeps 0 attempts, due at the hold of `relay add`. Source of truth:
-// docs/spec/cli.md#relay (the CLI counts in the budget of the roles), docs/spec/collect.md#limits (60 new connections a
-// host an hour), docs/spec/census.md#validation; the rows read here and the replay counters.
+// Property: `relay add` of a URL whose host has no new connection left does not dial: the URL is `waiting`, the replay
+// relay counts no upgrade, and the candidate keeps 0 attempts, due at the hold of `relay add`. Source of truth:
+// docs/spec/cli.md#relay (the CLI counts in the budget of the roles), docs/spec/collect.md#limits (60 new connections to
+// a host, one back each minute), docs/spec/census.md#validation; the rows read here and the replay counters.
 #[tokio::test]
 async fn add_cap_reached() {
     let db = record::database().await;
@@ -694,12 +695,11 @@ async fn add_cap_reached() {
         HOUR,
     )
     .await;
-    let ceiling = i16::try_from(bigbrotr_net::addr::CONNECTIONS_PER_HOST).unwrap();
+    // All 60 are taken: they are back in an hour.
     db.postgres()
         .execute(
-            "INSERT INTO relay_status (relay, at, socket, attempts, hour_start, conns_hour) \
-             VALUES (1, to_timestamp($1::float8 / 1000), 'probe', 0, to_timestamp($1::float8 / 1000), $2)",
-            &[&(HOUR as f64), &ceiling],
+            "UPDATE host SET conns_full = to_timestamp($1::float8 / 1000) + interval '61 min'",
+            &[&(HOUR as f64)],
         )
         .await
         .unwrap();

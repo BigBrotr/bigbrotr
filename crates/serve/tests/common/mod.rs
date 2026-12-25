@@ -165,6 +165,8 @@ pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
         postgres_memory: 300_000_000,
         collects: true,
         rules: &[],
+        disk: || None,
+        relays: Relays::Discovered,
     };
     let coordination = Coordination::connect(url).await.unwrap();
     let frame = Frame {

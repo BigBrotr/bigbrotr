@@ -1,4 +1,7 @@
 $ bigbrotr status backup
+verdict   warn
+          BackupLate: 1 partition of the backup has had no passed proof for 34
+          days
 The check of the backup is late: a part of it did not pass one for 34 d. The
 newest good one is 7 h old.
 fix: bigbrotr status disk

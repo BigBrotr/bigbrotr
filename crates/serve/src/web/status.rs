@@ -36,7 +36,7 @@ pub(super) async fn status(
         _ => Err("the one value is off".to_owned()),
     });
     p.done()?;
-    let doc = app.installation.status().await?;
+    let doc = app.status().await?;
     let lines = app.installation.screen(&doc);
     Ok(page(context, &doc, &lines, refresh.is_none()))
 }
@@ -390,14 +390,16 @@ impl StatusPage<'_> {
     }
 
     /// The collected relays by what collect does with them now.
-    fn contacts(&self, c: &CollectStatus) -> [(&'static str, u32, &'static str); 6] {
+    fn contacts(&self, c: &CollectStatus) -> [(&'static str, u32, &'static str); 7] {
         let r = &c.relays;
         let backoff = "the connection failed; the next try waits longer each time";
         let paused = "the host refused, and is asked again when its pause ends";
         let revisit = "beyond the live budget or the cap of an address";
+        let spent = "the shared budget of new connections is spent; the next one comes in minutes";
         [
             ("live", r.live, "an open live subscription"),
             ("connecting", r.connecting, ""),
+            ("without a new connection", r.spent, spent),
             ("in backoff", r.backoff, backoff),
             ("waiting (rate limit)", r.paused, paused),
             (
@@ -409,12 +411,14 @@ impl StatusPage<'_> {
         ]
     }
 
-    fn health(&self, c: &CensusStatus) -> [(Lens, &'static str, Option<u32>); 3] {
+    /// Each word of the health, its text and its count.
+    fn health(&self, c: &CensusStatus) -> [(Lens, &'static str, &'static str, Option<u32>); 3] {
         let r = &c.relays;
+        let unknown = "not checked yet, or not sure";
         [
-            (Lens::Ok, "up", r.up),
-            (Lens::Down, "down", r.down),
-            (Lens::Unknown, "unknown", r.unknown),
+            (Lens::Ok, "up", "up", r.up),
+            (Lens::Down, "down", "down", r.down),
+            (Lens::Unknown, "unknown", unknown, r.unknown),
         ]
     }
 

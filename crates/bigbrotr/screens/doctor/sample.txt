@@ -1,10 +1,12 @@
 $ bigbrotr doctor
-No check found a problem: 13 passed, and the open days by a sample. Nothing to
-do.
+No check found a problem: 13 passed, and the open days by a sample.
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
 ✓ config      valid · applied to every role · generated files current
-  data        about 857,204,118 events · about 8,301,557,004 sightings
+  census      last round ended 2027-05-18 07:35 UTC
+  data        about 857,204,118 events
+              8,301,557,004 sightings up to 2027-05-17
+              their relays and times not yet: after the next closed day
 ✓ invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
               events without sighting 0

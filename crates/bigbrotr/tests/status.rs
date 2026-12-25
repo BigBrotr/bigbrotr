@@ -8,7 +8,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
+use bigbrotr_core::pace::RELAY_CONNS;
 use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::service::Service;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_replay::Rate;
@@ -31,6 +33,8 @@ mod changes;
 mod common;
 #[path = "common/record.rs"]
 mod record;
+#[path = "status/verdict.rs"]
+mod verdict;
 
 use common::closed_port;
 use common::role::{Collect, DEADLINE, live_open, recent, replay, urls, wait_until};
@@ -72,7 +76,7 @@ fn ms(t: SystemTime) -> i64 {
 fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 600_000,
-        "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "backoff": 1, "paused": 0,
+        "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "spent": 0, "backoff": 1, "paused": 0,
                     "refusing": 0, "history": 19, "history_done": 0 },
         "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
                     "repeated_bodies_share": 0.0125 },
@@ -130,8 +134,9 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
         .unwrap();
 }
 
-/// The rows of a census with no round yet and of an idle maintain that evaluated the rules at `at`, with an `s3` backup
-/// target; and the alert rows of a `BackupLate` that fires, of a rule that ended `ended_h` hours ago for each, and of a sent alert.
+/// The rows of a census with no round yet, of a serve, and of an idle maintain that evaluated the rules at `at`, with
+/// an `s3` backup target; and the alert rows of a `BackupLate` that fires, of a rule that ended `ended_h` hours ago for
+/// each, and of a sent alert.
 async fn other_roles(db: &TempDb, at: SystemTime, ended_h: [(&str, u64); 2]) {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let hours = |h: u64| at - Duration::from_secs(h * 3_600);
@@ -139,6 +144,11 @@ async fn other_roles(db: &TempDb, at: SystemTime, ended_h: [(&str, u64); 2]) {
     let gap = json!([ { "id": "heartbeat", "state": "off", "fix": ["docker compose up -d"] } ]);
     for (role, state, fields) in [
         (Role::Census, State::Running, json!({})),
+        (
+            Role::Serve,
+            State::Running,
+            json!({ "listen": "0.0.0.0:7070", "access_mode": "private", "requests": 0 }),
+        ),
         (
             Role::Maintain,
             State::Idle,
@@ -255,7 +265,8 @@ async fn document_from_rows() {
         (&census["state"], &census["last_check_ms"]),
         (&json!("running"), &Value::Null)
     );
-    assert_eq!(census["relays"]["up"], Value::Null);
+    // A census that runs measures the relays of the registry, and has judged none.
+    assert_eq!(census["relays"]["up"], 0);
     assert_eq!(doc["backup"]["target"], "s3");
     let quiet = stdout(&bigbrotr(&["status", "-q"], &env));
     assert_eq!(quiet, "verdict\twarn\tBackupLate: last backup 31 h ago\n");
@@ -404,7 +415,7 @@ async fn relays_and_backup_parts() {
     for line in [
         "daily\twss://small.example.net\tover the limit of live relays at one address\n",
         "waiting\tpaused.example.net\twaits (rate limit)\t429\tends in ",
-        "down\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
+        "backoff\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
@@ -412,7 +423,9 @@ async fn relays_and_backup_parts() {
 
     let text = stdout(&with_file(&listed, &["status", "relays"], &env));
     assert!(
-        text.contains("\ndaily\tnone\nwaiting\tnone\ndown\twss://down.example.net\t"),
+        text.contains(
+            "\ndaily\tnone\nwaiting\tnone\nspent\tnone\nbackoff\twss://down.example.net\t"
+        ),
         "{text}"
     );
 
@@ -437,6 +450,51 @@ async fn relays_and_backup_parts() {
     for path in [&discovered, &listed] {
         std::fs::remove_file(path).unwrap();
     }
+}
+
+// status::spent_budget_is_named. Property: a relay whose live socket waits for a new connection stands in `status relays`
+// in a group of its own, with what it waits for and when that ends: the time that the shared budget of the relay gives,
+// 5 min after its 12 connections went. Source of truth: docs/spec/collect.md#limits (12, one back each 5 min) and
+// docs/spec/cli.md#status (the table "Parts"); the twelve connections counted here as another role counts them. What
+// `relay show`, `relay check` and the first screen say of it: the screens `relay/show-spent` and `status/unknown`, and
+// `cli_in_budget`.
+#[tokio::test]
+async fn spent_budget_is_named() {
+    let db = TempDb::postgres_only().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let (pg, url) = (db.postgres(), db.postgres_url());
+    let coordination = Coordination::connect(&url).await.unwrap();
+    let name = canonical("wss://spent.example.net").unwrap();
+    let relay = db.store().relay_id(&name, "operator").await.unwrap();
+    for _ in 0..12 {
+        coordination.count_connection(relay, now).await.unwrap();
+    }
+    let (row, _) = coordination.url_host(&name, now).await.unwrap().unwrap();
+    let next = RELAY_CONNS.room_at(row.conns_full, now, 0).unwrap_err();
+    assert_eq!(next, now + Duration::from_secs(300));
+    let id = i32::try_from(relay.0).unwrap();
+    let tick = Tick {
+        socket: Socket::Spent,
+        next_attempt: Some(next),
+        ..Tick::new(id)
+    };
+    relay_status::upsert_changed(pg, now, &[tick])
+        .await
+        .unwrap();
+    let path = format!("{}/{}-spent.toml", env!("CARGO_TARGET_TMPDIR"), db.name());
+    let file = "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"8GB\"\n";
+    std::fs::write(&path, file).unwrap();
+    let env = [("BIGBROTR_POSTGRES_URL", url.as_str())];
+    let doc = stdout(&with_file(&path, &["status", "relays", "--json"], &env));
+    let doc: Value = serde_json::from_str(&doc).unwrap();
+    let want = json!([{ "relay": name.as_str(), "relay_id": id, "next_attempt_ms": ms(next) }]);
+    assert_eq!(doc["spent"], want, "{doc}");
+    assert_eq!(doc["backoff"], json!([]), "{doc}");
+    let text = stdout(&with_file(&path, &["status", "relays"], &env));
+    let line = "\nspent\twss://spent.example.net\tthe shared budget of new connections is spent\tnext attempt in ";
+    assert!(text.contains(line), "{text}");
+    std::fs::remove_file(&path).unwrap();
 }
 
 // Property: with a file in which every kind is `skip`, a missing `governor` row names maintain, which writes it. With the
@@ -472,7 +530,8 @@ async fn an_installation_with_no_collect() {
         let runs = parts.map(|part| scope.spawn(|| refused(part)));
         for doc in runs.map(|run| run.join().unwrap()) {
             assert_eq!(doc["title"], "maintain has written no status row yet");
-            assert_eq!(doc["fix"], json!(["docker compose up -d maintain"]));
+            let fix = [Service::Maintain.start(), Service::Maintain.log()];
+            assert_eq!(doc["fix"], json!(fix));
         }
     });
 
@@ -523,7 +582,9 @@ async fn an_installation_with_no_collect() {
         "s3"
     );
     let doc = document(&["status", "relays"], "status.relays");
-    assert_eq!((&doc["revisit"], &doc["backoff"]), (&json!([]), &json!([])));
+    for group in ["revisit", "spent", "backoff"] {
+        assert_eq!(doc[group], json!([]), "{group}");
+    }
     assert_eq!(doc["paused"][0]["host"], "paused.example.net");
     let text = stdout(&run(&["status", "relays"]));
     let head = "answer\tCollect does not run: the file names no relay, or stores no kind. Nothing to do.\n\
@@ -678,7 +739,7 @@ async fn parts_print_their_documents() {
     );
 }
 
-// Property: `status` reads PostgreSQL alone: with the ClickHouse address at a closed port, or not set, every variant
+// Property: `status` answers without ClickHouse: with its address at a closed port, or not set, every variant
 // exits 0 and prints the last state of a collect that died (stale); only `status census`,
 // whose counts are in ClickHouse, exits 1 with `store-unavailable`. It runs in a
 // read-only session (`default_transaction_read_only`), so it writes nothing, and the rows are as written after it.
@@ -735,9 +796,11 @@ async fn works_without_clickhouse() {
         ] {
             let text = stdout(&bigbrotr(&["status", part], &env));
             assert!(text.contains(&format!("\n{first}")), "{part}: {text}");
-            assert!(text.starts_with("answer\t"), "{part}: {text}");
+            let down = "verdict\tfail\tRoleDown: collect status row ";
+            assert!(text.starts_with(down), "{part}: {text}");
+            assert!(text.contains("\nanswer\t"), "{part}: {text}");
             assert!(
-                text.contains("\nfix\tdocker compose up -d collect\n"),
+                text.contains("\nfix\tdocker compose up -d --no-recreate collect\n"),
                 "{part}: {text}"
             );
         }
@@ -954,7 +1017,10 @@ async fn slow_is_not_down() {
             );
             assert!(value.starts_with("collect status row "), "{doc}");
             assert_eq!(doc["verdict"]["state"], "fail");
-            assert_eq!(doc["verdict"]["fix"][0], "docker compose up -d collect");
+            assert_eq!(
+                doc["verdict"]["fix"][0],
+                "docker compose up -d --no-recreate collect"
+            );
             break;
         }
         assert!(reason.is_empty() || age == 30, "{doc}");
@@ -972,6 +1038,7 @@ async fn a_collect_that_does_not_come_back() {
     let db = TempDb::postgres_only().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now) - 600_000).await;
+    other_roles(&db, now, [("RefusedHigh", 23), ("DiskLow", 25)]).await;
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
     for clean in [false, true] {
@@ -984,7 +1051,7 @@ async fn a_collect_that_does_not_come_back() {
         assert_eq!(doc["verdict"]["reason"], "RoleDown", "clean {clean}");
         let text = stdout(&bigbrotr(&["status"], &env));
         assert!(text.starts_with("verdict\tfail\tRoleDown"), "{text}");
-        let fix = "\nfix\tdocker compose up -d collect\n";
+        let fix = "\nfix\tdocker compose up -d --no-recreate collect\n";
         assert_eq!(text.matches(fix).count(), 2, "{text}");
     }
 }
@@ -1787,13 +1854,13 @@ async fn record_counts(db: &TempDb) -> (u64, u64, u64) {
 }
 
 /// Publishes `events`, event `k` on every relay of `net` but relay `k` modulo their number, and waits until the
-/// acknowledged epochs hold `all` events and `sightings` sightings.
+/// acknowledged epochs hold `all` events and the record `sightings` sightings.
 async fn publish(
     db: &TempDb,
     c: &common::role::Collect,
     net: &bigbrotr_replay::Handle,
     events: &[bigbrotr_core::Event],
-    (all, sightings): (i64, i64),
+    (all, sightings): (i64, u64),
 ) {
     let relays = net.urls().len();
     for (k, e) in events.iter().enumerate() {
@@ -1802,21 +1869,16 @@ async fn publish(
         }
     }
     common::role::wait_until("the epochs of the copies are acknowledged", c, || async {
-        db.postgres()
-            .query_one(
-                "SELECT coalesce(sum(events) >= $1::bigint AND sum(sightings) >= $2::bigint, false) FROM seen",
-                &[&all, &sightings],
-            )
-            .await
-            .unwrap()
-            .get::<_, bool>(0)
+        let events = "SELECT coalesce(sum(events) >= $1::bigint, false) FROM seen";
+        let row = db.postgres().query_one(events, &[&all]).await.unwrap();
+        row.get(0) && record_counts(db).await.1 >= sightings
     })
     .await;
 }
 
-// Property: after at least 3 epochs with 1,000 new events, each on 4 of 5 relays, `seen` has 1,000 events, 4,000
-// sightings and 5 relays, the counts of the record, and all are of the days since the first epoch. Source of truth: the
-// events published here and the SQL of `record_counts` on the record.
+// Property: after at least 3 epochs with 1,000 new events, each on 4 of 5 relays, `seen` has 1,000 events and 5 relays,
+// the counts of the record, and all are of the days since the first epoch. Source of truth: the events published here
+// and the SQL of `record_counts` on the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn seen_counts() {
     let db = TempDb::new().await;
@@ -1828,15 +1890,12 @@ async fn seen_counts() {
     let mut sent = 0;
     for part in events.chunks(334) {
         sent += i64::try_from(part.len()).unwrap();
-        publish(&db, &c, &net, part, (sent, sent * 4)).await;
+        publish(&db, &c, &net, part, (sent, sent.cast_unsigned() * 4)).await;
     }
     assert!(common::role::epochs_of(&db, &["live"]).await >= 3);
     let seen = seen(&db);
     let n = |key: &str| seen[key].as_u64().unwrap();
-    assert_eq!(
-        (n("events"), n("sightings"), n("relays")),
-        (1_000, 4_000, 5)
-    );
+    assert_eq!((n("events"), n("relays")), (1_000, 5));
     assert_eq!(record_counts(&db).await, (1_000, 4_000, 5));
     assert_eq!(n("events_today") + n("events_yesterday"), 1_000, "{seen}");
     let since = seen["since_ms"].as_i64().unwrap();
@@ -1860,22 +1919,19 @@ async fn seen_survives_restart() {
         // The sessions of the run before are closed.
         common::role::live_open(&db, &c, 2).await;
         let all = i64::try_from(run * 20 + part.len()).unwrap();
-        publish(&db, &c, &net, part, (all, all)).await;
+        publish(&db, &c, &net, part, (all, all.cast_unsigned())).await;
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "{log}");
         let seen = seen(&db);
         let n = |key: &str| seen[key].as_u64().unwrap();
-        let (events, sightings, relays) = record_counts(&db).await;
-        assert_eq!(
-            (n("events"), n("sightings"), n("relays")),
-            (events, sightings, relays)
-        );
+        let (events, _, relays) = record_counts(&db).await;
+        assert_eq!((n("events"), n("relays")), (events, relays));
         assert_eq!((events, relays), (all.cast_unsigned(), 2));
         let first = seen["since_ms"].as_i64().unwrap();
         assert_eq!(*since.get_or_insert(first), first);
         let pg = db.postgres_url();
         let text = stdout(&bigbrotr(&["status"], &[("BIGBROTR_POSTGRES_URL", &pg)]));
-        let line = format!("\nstored\t{all} events\t{sightings} sightings\ton 2 relays\t");
+        let line = format!("\nstored\t{all} events on 2 relays\t");
         assert!(text.contains(&line), "{text}");
     }
 }
@@ -1893,7 +1949,7 @@ async fn seen_nothing_yet_and_no_import() {
     let text = || stdout(&bigbrotr(&["status"], &[("BIGBROTR_POSTGRES_URL", &pg)]));
     assert_eq!(seen(&db), Value::Null);
     let first = text();
-    assert!(first.contains("\nstored\tnothing yet\n"), "{first}");
+    assert!(first.contains("\nstored\tnothing yet\t"), "{first}");
     assert_eq!(first.matches("\ntry\t").count(), 3, "{first}");
 
     let home =
@@ -1938,7 +1994,7 @@ async fn seen_nothing_yet_and_no_import() {
         let want: (i64, i64) = if n == 0 { (0, 0) } else { (1, 7) };
         assert_eq!((row.get(0), row.get(1)), want);
         if n == 0 {
-            let one = "INSERT INTO seen VALUES ('live', 7, 8, '{1}', now(), 20000, 7, 0)";
+            let one = "INSERT INTO seen VALUES ('live', 7, '{1}', now(), 20000, 7, 0)";
             db.postgres().batch_execute(one).await.unwrap();
         }
     }

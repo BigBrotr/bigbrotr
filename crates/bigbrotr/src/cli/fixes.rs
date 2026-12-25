@@ -10,7 +10,7 @@ use clap::error::ErrorKind;
 
 use super::Cli;
 use crate::alerts;
-use crate::status::roles;
+use crate::status::tests::firing;
 
 /// What a placeholder of a command can stand for.
 const VALUES: [&str; 14] = [
@@ -296,8 +296,9 @@ fn literals(source: &str) -> Vec<String> {
 // as a command of this binary or of Compose, and is one that this build runs: none is a typing error, a command that
 // went or a service that is not there. The commands of the texts are read from the sources of the crates of the
 // program: each literal that starts with one, up to a `:`, `;`, `(` or `,` after it. The fix of a role that is down or
-// late names that role and holds no placeholder, and that of an engine that is down asks no engine. Source of truth:
-// the command tree of clap, the options of Compose in its reference, the services of docs/spec/deploy.md#compose-yaml.
+// late names that role and holds no placeholder, and that of an engine that is down asks no engine. A command that
+// starts one service leaves every container that runs as it is. Source of truth: the command tree of clap, the options
+// of Compose in its reference, the services of docs/spec/deploy.md#compose-yaml.
 #[test]
 fn exist_where_printed() {
     let mut files = Vec::new();
@@ -340,15 +341,15 @@ fn exist_where_printed() {
             }
         }
     }
-    for role in ["collect", "census", "maintain"] {
+    for role in ["collect", "census", "maintain", "serve"] {
         for (rule, value) in [
             ("RoleDown", format!("{role} status row 40 s old")),
             ("RoleDown", format!("{role} restarted 4 times in 10 min")),
-            ("RoleDown", format!("{role} {}", roles::NO_ROW)),
-            ("RoleDown", format!("{role}{}700 s", roles::LATE)),
-            ("RoleLate", format!("{role}{}40 s, census", roles::LATE)),
+            ("RoleDown", format!("{role} has no status row")),
+            ("RoleDown", format!("{role} late 700 s")),
+            ("RoleLate", format!("{role} late 40 s, census late 40 s")),
         ] {
-            let fix = roles::role_fix(alerts::said(), rule, &value);
+            let fix = alerts::fix(alerts::rule(rule).unwrap(), &firing(rule, &value));
             assert!(fix.iter().any(|c| c.contains(role)), "{value}: {fix:?}");
             for command in fix {
                 assert!(!command.contains('<'), "{value}: {command}");
@@ -356,7 +357,7 @@ fn exist_where_printed() {
             }
         }
     }
-    let mut read = 0;
+    let (mut read, mut starts) = (0, Vec::new());
     for (file, text) in &texts {
         for literal in literals(text) {
             if !["bigbrotr ", "./bigbrotr ", "docker compose "]
@@ -373,6 +374,11 @@ fn exist_where_printed() {
             );
             // `status` names its parts in one word: `status collect|history|…`.
             let command = command.split('|').next().unwrap().trim_end();
+            // Compose makes a container whose settings changed again, and with it those that it depends on.
+            let one = command.strip_prefix("docker compose up -d ");
+            if one.is_some_and(|service| !service.starts_with('-')) {
+                starts.push(format!("{file}: {command}"));
+            }
             // A title names the command that this build does not run.
             if command != "bigbrotr {command}" {
                 check(file, command);
@@ -381,4 +387,39 @@ fn exist_where_printed() {
     }
     assert!(read > 100, "{read} literals: the sources are not read");
     assert!(bad.is_empty(), "{bad:#?}");
+    assert!(starts.is_empty(), "no --no-recreate: {starts:#?}");
+}
+
+// fixes::rank_has_its_own_repair. Property: an installation with no ranking says what to set and how to apply
+// it, with the steps that the setup gap of `status` gives; each of its commands is one that this build runs, and no
+// problem of `rank` offers `rank`, which has just failed. Source of truth: docs/spec/deploy.md#setup-gaps,
+// docs/spec/cli.md#repairs, and the command tree of clap.
+#[test]
+fn rank_has_its_own_repair() {
+    use bigbrotr_core::doc::{SetupId, Sought};
+    use bigbrotr_query::ReadError;
+
+    let gaps = bigbrotr_query::status::setup_gaps(true, true, true, false);
+    let [gap] = gaps.as_slice() else {
+        panic!("{gaps:?}");
+    };
+    assert_eq!(gap.id, SetupId::Ranking);
+    let none = ReadError::NotFound {
+        what: Sought::Ranking,
+    };
+    assert_eq!(none.problem().fix, gap.fix);
+    assert!(gap.fix[0].contains("[rank] seeds"), "{:?}", gap.fix);
+    let no_run = ReadError::RankUnavailable {
+        last: None,
+        over: None,
+    };
+    for problem in [none.problem(), no_run.problem()] {
+        assert!(!problem.fix.is_empty());
+        for fix in problem.fix {
+            assert!(!fix.contains("bigbrotr rank"), "{fix}");
+            if fix.starts_with("bigbrotr ") || fix.starts_with("docker compose ") {
+                assert_eq!(wrong(&fix, &[]), None, "{fix}");
+            }
+        }
+    }
 }

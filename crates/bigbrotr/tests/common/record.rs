@@ -145,14 +145,15 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R], now: i64) {
     );
     for r in relays {
         sql.push_str(&format!(
-            "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+            "INSERT INTO relay (id, url, norm_version, host, network, state, health, health_until, state_at, discovered_at, \
                discovered_source) OVERRIDING SYSTEM VALUE \
-             VALUES ({}, {}, 1, {}, 'clearnet', '{}', '{}', {}, {}, 'seed');",
+             VALUES ({}, {}, 1, {}, 'clearnet', '{}', '{}', {}, {}, {}, 'seed');",
             r.id,
             pq(&r.url),
             r.host,
             r.state,
             r.health,
+            ts(now + DAY),
             ts(now - 30 * DAY),
             ts(now - 40 * DAY),
         ));
@@ -483,11 +484,11 @@ pub(crate) async fn session(
         "{{\"since\":{t_from},\"until\":{},\"skipped\":[],\"saturated\":[]}}",
         t_to - 1
     );
+    let started = ch_ms(ended - HOUR);
     let row = |ended: i64, status: &str| {
         format!(
-            "({id}, {relay}, 'anon', 'req', {}, {t_from}, {t_to}, {}, {}, 12, 0, '{status}')",
+            "({id}, {relay}, 'anon', 'req', {}, {t_from}, {t_to}, {started}, {}, 12, 0, '{status}')",
             quote(&filter),
-            ch_ms(ended - HOUR),
             ch_ms(ended)
         )
     };

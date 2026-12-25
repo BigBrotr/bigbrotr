@@ -308,7 +308,7 @@ impl Resolve for Fixed {
 /// The dialer of a run on `clock` with `hosts`, paced at the census gap of the default key (200 ms,
 /// docs/spec/census.md#pace, rule 6). Each of its waits ends at once and moves its own time only, never `clock`.
 async fn dialer(db: &TempDb, clock: &Manual, hosts: Fixed) -> Net<Fixed> {
-    let clock: Arc<dyn Clock> = Arc::new(Virtual::new(clock).no_hour());
+    let clock: Arc<dyn Clock> = Arc::new(Virtual::new(clock).a_minute_at_most());
     Net::new(
         Guard::default(),
         hosts,
@@ -402,8 +402,10 @@ async fn registry_counts(db: &TempDb) -> Vec<(String, String, u64)> {
     let mut counts: Vec<(String, String, u64)> = db
         .postgres()
         .query(
-            "SELECT state, health, count(*) FROM relay WHERE network <> 'import' GROUP BY 1, 2",
-            &[],
+            "SELECT r.state, CASE WHEN r.state = 'active' AND s.refused_since <= to_timestamp($1::bigint / 1000) - interval '7 days' \
+               THEN 'unknown' ELSE r.health END, count(*) \
+             FROM relay r LEFT JOIN relay_status s ON s.relay = r.id WHERE r.network <> 'import' GROUP BY 1, 2",
+            &[&T0],
         )
         .await
         .unwrap()
@@ -596,25 +598,9 @@ async fn lost_lock_ends_a_read_of_the_counts() {
     pg.batch_execute("ROLLBACK").await.unwrap();
 }
 
-/// The `active` relays of `relay` by the words of `roles.census.relays` at T0, the import pseudo relays left out
-/// (docs/spec/data.md#import: no relay evidence): the health word, or `refusing` when the run of refused rounds is
-/// 7 days or more (docs/spec/census.md#refusals). Then the addresses and the CDN addresses that the test knows.
-async fn role_relays(db: &TempDb, addresses: u32, cdn: u32) -> Value {
-    let row = db
-        .postgres()
-        .query_one(
-            "WITH active AS (SELECT CASE WHEN s.refused_since <= to_timestamp($1::bigint / 1000) - interval '7 days' \
-               THEN 'refusing' ELSE r.health END AS word \
-               FROM relay r LEFT JOIN relay_status s ON s.relay = r.id \
-               WHERE r.state = 'active' AND r.network <> 'import') \
-             SELECT count(*) FILTER (WHERE word = 'up'), count(*) FILTER (WHERE word = 'down'), count(*) FILTER (WHERE word = 'unknown'), \
-               count(*) FILTER (WHERE word = 'refusing') FROM active",
-            &[&T0],
-        )
-        .await
-        .unwrap();
-    let n = |i: usize| row.get::<_, i64>(i);
-    json!({"up": n(0), "down": n(1), "unknown": n(2), "refusing": n(3), "addresses": addresses, "addresses_cdn": cdn})
+/// `relays` of the fields: the addresses alone, as the reader counts the relays by their word.
+fn role_relays(addresses: u32, cdn: u32) -> Value {
+    json!({"up": null, "down": null, "unknown": null, "refusing": null, "addresses": addresses, "addresses_cdn": cdn})
 }
 
 /// The next fields of the `role_status` row that a run reads; a read that never comes fails the test at `DEADLINE`.
@@ -627,24 +613,22 @@ async fn next_fields(fields: &mut watch::Receiver<Map<String, Value>>) -> Value 
 }
 
 // Property: a run reads the registry at its start and again after a stored round: `bb_census_relays` holds its counts,
-// and a pair that has no relay any more has no series; and the fields of `roles.census` are each time equal to the SQL
-// of this test over the registry: the `active` relays by health, a relay that refuses for 7 days or more in
-// `refusing` in place of its health word (one ms less: still its word), the distinct addresses of their newest `open`
-// with the CDN apart, and the newest check. No relay of another state counts there, and the placeholder relay of an
-// import (docs/spec/census.md#sources) neither there nor in the metric. An empty registry gives 0 in each count and no
-// check, which is a value that was read; before the first read the fields are empty. With no `Date` of 10 hosts the
-// offset of the clock is not known (docs/spec/census.md#clock). With the keys that the row has as
-// columns they are `roles.census` of the document. Source of truth:
-// the census rows of docs/spec/flow.md#metrics, docs/spec/api.md#res-status (`roles.census`),
-// docs/spec/census.md#refusals (the table) and #reading (addresses); the SQL of `registry_counts` and `role_relays`,
-// and the counts, addresses and times written here.
+// by their word (one that has refused for 7 days is `unknown`; one ms less: still its word), and a pair that has no
+// relay any more has no series; and the fields of `roles.census` are the distinct addresses of the newest `open` of the
+// `active` relays with the CDN apart, and the newest check. No relay of another state counts there, and the placeholder
+// relay of an import (docs/spec/census.md#sources) neither there nor in the metric. An empty registry gives 0 in each
+// count and no check, which is a value that was read; before the first read the fields are empty. With no `Date` of 10
+// hosts the offset of the clock is not known (docs/spec/census.md#clock). With the keys that the row has as columns
+// they are `roles.census` of the document. Source of truth: the census rows of docs/spec/flow.md#metrics,
+// docs/spec/api.md#res-status (`roles.census`), docs/spec/census.md#refusals (the table) and #reading (addresses); the
+// SQL of `registry_counts`, and the counts, addresses and times written here.
 #[tokio::test]
 async fn relay_counts_and_role_fields_follow_the_registry() {
     let db = TempDb::new().await;
     let mut run = Run::start(&db, &Manual::new(T0)).await;
     assert_eq!(
         next_fields(&mut run.fields).await,
-        json!({"last_check_ms": null, "clock_offset_s": null, "relays": role_relays(&db, 0, 0).await})
+        json!({"last_check_ms": null, "last_round_ms": null, "clock_offset_s": null, "relays": role_relays(0, 0)})
     );
     run.stop().await.unwrap();
     key_free(&db).await;
@@ -689,6 +673,8 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         .await
         .unwrap();
     }
+    let at = |ms: i64| SystemTime::UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs());
+    db.census_measures(at(T0)).await;
     // The newest `open` of each relay: `up1` and `up2` on one address (`up1` was on another before), `cdn` on a CDN
     // address, `week` on a second one, `dormant` on an address of its own. `down` reached none.
     let ch = db.clickhouse();
@@ -730,18 +716,17 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
 
     let mut registry = Registry::default();
     let metrics = bigbrotr_census::metrics::register(&mut registry);
-    let mut run = Run::listed(&db, &clock, metrics, Fixed::default(), Vec::new()).await;
+    let every = pg.query("SELECT url FROM relay WHERE network != 'import'", &[]);
+    let every = every.await.unwrap();
+    let every = every.iter().map(|r| canonical(r.get(0)).unwrap()).collect();
+    let mut run = Run::listed(&db, &clock, metrics, Fixed::default(), every).await;
     // The task of the run has not run yet: this test has one thread.
     assert!(run.fields.borrow().is_empty());
     let read = next_fields(&mut run.fields).await;
-    let relays = role_relays(&db, 2, 1).await;
-    assert_eq!(
-        relays,
-        json!({"up": 4, "down": 1, "unknown": 1, "refusing": 1, "addresses": 2, "addresses_cdn": 1})
-    );
+    let relays = role_relays(2, 1);
     assert_eq!(
         read,
-        json!({"last_check_ms": T0 - 5 * MIN, "clock_offset_s": null, "relays": relays})
+        json!({"last_check_ms": T0 - 5 * MIN, "last_round_ms": null, "clock_offset_s": null, "relays": relays})
     );
     let series = |counts: &[(&str, &str, u64)]| -> Vec<(String, String, u64)> {
         let owned = |c: &(&str, &str, u64)| (c.0.to_owned(), c.1.to_owned(), c.2);
@@ -754,8 +739,8 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         counted,
         series(&[
             ("active", "down", 1),
-            ("active", "unknown", 1),
-            ("active", "up", 5),
+            ("active", "unknown", 2),
+            ("active", "up", 4),
             ("alias", "up", 1),
             ("blocked", "up", 1),
             ("dormant", "down", 1),
@@ -784,16 +769,13 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     .await
     .unwrap();
     checked(T0 + MIN).await.unwrap();
+    db.census_measures(at(T0 + 2 * SLICE_MS)).await;
     close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
     let read = next_fields(&mut run.fields).await;
-    let relays = role_relays(&db, 2, 1).await;
-    assert_eq!(
-        relays,
-        json!({"up": 3, "down": 2, "unknown": 1, "refusing": 0, "addresses": 2, "addresses_cdn": 1})
-    );
+    let relays = role_relays(2, 1);
     assert_eq!(
         read,
-        json!({"last_check_ms": T0 + MIN, "clock_offset_s": null, "relays": relays})
+        json!({"last_check_ms": T0 + MIN, "last_round_ms": T0 + SLICE_MS, "clock_offset_s": null, "relays": relays})
     );
     let counted = relay_series(&registry);
     assert_eq!(counted, registry_counts(&db).await);

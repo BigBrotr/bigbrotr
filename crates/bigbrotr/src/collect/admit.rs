@@ -347,10 +347,10 @@ impl Hub {
     }
 
     /// `relay` could be asked no more after `came` bodies of a NIP-77 session, which covers nothing: its next one wants
-    /// at most half as many, but one body request in any case (docs/spec/collect.md#nip77, "What the relay can serve").
+    /// at most half as many, but `ROOM_LEAST` in any case (docs/spec/collect.md#nip77, "What the relay can serve").
     pub(super) fn narrow(&self, relay: RelayId, came: u64) {
-        let least = u64::try_from(fetch::IDS_PER_REQUEST).unwrap_or(u64::MAX);
-        self.state().rooms.insert(relay, (came / 2).max(least));
+        let room = (came / 2).max(ROOM_LEAST);
+        self.state().rooms.insert(relay, room);
     }
 
     /// Each body of a NIP-77 session of `relay` that its room cut came: the next one may want twice as many, and with
@@ -634,6 +634,9 @@ fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
+/// The smallest room of a NIP-77 session (`Hub::narrow`, start value): fewer bodies than a relay that closes early gives
+/// on one connection, as its connections come back one at a time.
+const ROOM_LEAST: u64 = 50;
 /// A piece of one second is not cut: it is taken past the room of its session with up to this many ids without a body
 /// (docs/spec/collect.md#nip77, "Pieces"; start value: the densest second of the test corpus holds 2,180 events).
 const SECOND_MOST: u64 = 2_500;

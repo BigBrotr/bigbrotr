@@ -2,28 +2,29 @@ $ bigbrotr status
 verdict   fail
           RoleDown: collect status row 3600 s old, census status row 3660 s old,
           maintain status row 3720 s old, serve status row 3780 s old
-          fix: docker compose up -d collect
+          fix: docker compose up -d --no-recreate collect census maintain serve
+               docker compose logs collect --tail 50
 setup     heartbeat off · how: https://bigbrotr.com/docs/0.6/setup
 bigbrotr 0.6.0 · config 5e1d07c2 · 2027-07-09 09:40 UTC
 collect   ○ stale     last tick 1 h ago, its last numbers:
                       0 of 1,812 relays answer · 1,641 connect now
-                      159 are down · 9 wait · 3 refuse
+                      159 do not connect now · 9 wait · 3 refuse
                       0.0 events/s stored
-          fix: docker compose up -d collect
+          fix: docker compose up -d --no-recreate collect
 census    ○ stale     last tick 1 h 1 min ago, its last numbers:
                       last check 4 min ago
-          fix: docker compose up -d census
+          fix: docker compose up -d --no-recreate census
 serve     ○ stale     last tick 1 h 3 min ago, its last numbers:
                       127.0.0.1:7070 private · 1,204 requests
-          fix: docker compose up -d serve
+          fix: docker compose up -d --no-recreate serve
 maintain  ○ stale     last tick 1 h 2 min ago, its last numbers:
                       next: backup in 12 min · verify in 42 min
                       daily statistics wait for more than 43 GB of free space
                       monthly statistics, rebuilds and compaction wait for more
                       than 54 GB of free space
-          fix: docker compose up -d maintain
-stored    about 857 M events · 8.30 billion sightings
-          on 1,702 relays · today 401,220 · yesterday 1.1 M
+          fix: docker compose up -d --no-recreate maintain
+stored    about 857 M events on 1,702 relays · today 401,220 · yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full !
 traffic   1.5 of 6TB this month
 disk      412 GB used · 41 GB free of 466 GB ✗

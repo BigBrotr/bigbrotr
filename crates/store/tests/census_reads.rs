@@ -557,36 +557,30 @@ async fn registry_equals_sql() {
         async move {
             let r = pg
                 .query_one(
-                    "SELECT coalesce(sum(conns_hour) FILTER (WHERE hour_start = $2), 0)::bigint, \
-                       coalesce(sum(conns_day) FILTER (WHERE day = ($3::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint \
+                    "SELECT coalesce(sum(conns_day) FILTER (WHERE day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint \
                      FROM relay_status s JOIN relay r ON r.id = s.relay WHERE r.host = $1",
-                    &[&a, &t(at - at.rem_euclid(HOUR)), &t(at - at.rem_euclid(DAY))],
+                    &[&a, &t(at - at.rem_euclid(DAY))],
                 )
                 .await
                 .unwrap();
-            (r.get::<_, i64>(0), r.get::<_, i64>(1))
+            r.get::<_, i64>(0)
         }
     };
     let a_id = u32::try_from(a).unwrap();
-    // `up` counted at t0 and in hour 1 of day 0, `failed_one` twice in hour 0 and once in day 1. Each row keeps its newest
-    // hour and day only: in hour 0 neither row counts (both moved on), day 0 holds the 2 of `up`; hour 1 the 1 of
-    // `up`; day 1 the 1 of `failed_one`.
-    let cases = [
-        (t0 + 30 * 60_000, (0, 2)),
-        (t0 + HOUR + 2, (1, 2)),
-        (t0 + DAY + 5, (1, 1)),
-    ];
-    for (at, (hour, day)) in cases {
+    // `up` counted at t0 and an hour later on day 0, `failed_one` twice on day 0 and once on day 1. Each row keeps its
+    // newest day only: day 0 holds the 2 of `up`, day 1 the 1 of `failed_one`. The last one of the host is back 1 min
+    // after its time.
+    for (at, day) in [(t0 + HOUR + 2, 2), (t0 + DAY + 5, 1)] {
         let got = coord.host(a_id, t(at)).await.unwrap();
-        assert_eq!((got.conns_hour, got.conns_day), own(at).await, "{at}");
-        assert_eq!((got.conns_hour, got.conns_day), (hour, day), "{at}");
+        assert_eq!((got.conns_day, day), (own(at).await, day), "{at}");
+        assert_eq!(got.conns_full, Some(t(t0 + DAY + 60_000)));
     }
     assert_eq!(
         coord.host(u32::MAX, t(t0)).await.unwrap(),
         HostStatus {
             refused_until: None,
             refused_wait: None,
-            conns_hour: 0,
+            conns_full: None,
             conns_day: 0,
             requests_day: 0,
             refusals_day: 0,
@@ -595,11 +589,11 @@ async fn registry_equals_sql() {
     );
 }
 
-/// The `relay_status` rows of `host`: (relay, refused_until, conns_hour), by relay.
-async fn host_rows(db: &TempDb, host: i32) -> Vec<(i32, Option<SystemTime>, i16)> {
+/// The `relay_status` rows of `host`: (relay, refused_until, conns_day), by relay.
+async fn host_rows(db: &TempDb, host: i32) -> Vec<(i32, Option<SystemTime>, i32)> {
     db.postgres()
         .query(
-            "SELECT s.relay, s.refused_until, s.conns_hour FROM relay_status s JOIN relay r ON r.id = s.relay \
+            "SELECT s.relay, s.refused_until, s.conns_day FROM relay_status s JOIN relay r ON r.id = s.relay \
              WHERE r.host = $1 ORDER BY s.relay",
             &[&host],
         )
@@ -610,9 +604,9 @@ async fn host_rows(db: &TempDb, host: i32) -> Vec<(i32, Option<SystemTime>, i16)
         .collect()
 }
 
-// Property: a URL with no relay row, of a host with 2 relays, reads the pause and the summed counts of that host and
-// the state and the count of its lowest relay id, a URL of a relay those of that relay; a count of the hour before is 0.
-// `count_url` adds 1 to the host's sum, in the row that was read; `pause_url` reaches both rows. A URL of a
+// Property: a URL with no relay row, of a host with 2 relays, reads the pause and the budget of that host and the state
+// and the budget of its lowest relay id, a URL of a relay those of that relay. `count_url` takes one of the budget of
+// the host and of the row that was read, and `give_back` gives it back; `pause_url` reaches both rows. A URL of a
 // host with no relay (no host row, or a host row with no relay) gives `None`, counts nothing and pauses nothing, and
 // the status table is as before. Two connections that count the URL at once lose no count. Source of truth: the rows
 // read by the test's SQL, hand counts.
@@ -656,37 +650,35 @@ async fn url_budget() {
 
     let new = canonical("wss://two.example.com/new").unwrap();
     let (_, status) = coord.url_host(&new, t(at)).await.unwrap().unwrap();
-    assert_eq!(status.conns_hour, 3);
+    assert_eq!(status.conns_full, Some(t(at + 3 * 60_000)));
     assert_eq!(status.refused_until, Some(t(at + 60_000)));
     assert_eq!(status.refused_wait, Some(60));
     let lowest = ("wss://two.example.com/a", RelayState::Active);
     let own = ("wss://two.example.com/b", RelayState::Dormant);
-    for (url, now, (counts, state), conns) in [
-        ("wss://two.example.com/new", at, lowest, 1),
-        ("wss://two.example.com/b", at, own, 2),
-        ("wss://two.example.com/b", at + HOUR, own, 0),
+    for (url, (counts, state), conns) in [
+        ("wss://two.example.com/new", lowest, 1),
+        ("wss://two.example.com/b", own, 2),
     ] {
         let url = canonical(url).unwrap();
-        let (row, _) = coord.url_host(&url, t(now)).await.unwrap().unwrap();
-        let got = (row.url.as_str(), row.state, row.conns_hour);
-        assert_eq!(got, (counts, state, conns), "{url} {now}");
+        let (row, _) = coord.url_host(&url, t(at)).await.unwrap().unwrap();
+        let got = (row.url.as_str(), row.state, row.conns_full);
+        assert_eq!(got, (counts, state, Some(t(at + conns * 300_000))), "{url}");
     }
 
     assert!(coord.count_url(&new, t(at + 1)).await.unwrap());
-    assert_eq!(
-        coord
-            .url_host(&new, t(at + 2))
-            .await
-            .unwrap()
-            .unwrap()
-            .1
-            .conns_hour,
-        4
-    );
+    let fulls = async || {
+        let (row, host) = coord.url_host(&new, t(at + 2)).await.unwrap().unwrap();
+        (row.conns_full, host.conns_full)
+    };
+    let four = (Some(t(at + 2 * 300_000)), Some(t(at + 4 * 60_000)));
+    assert_eq!(fulls().await, four);
+    assert!(coord.count_url(&new, t(at + 1)).await.unwrap());
+    coord.give_back(&new).await.unwrap();
+    assert_eq!(fulls().await, four);
     assert_eq!(
         host_rows(&db, h).await,
         [
-            (low, Some(t(at + 60_000)), 2),
+            (low, Some(t(at + 60_000)), 3),
             (high, Some(t(at + 60_000)), 2)
         ]
     );
@@ -699,7 +691,7 @@ async fn url_budget() {
     );
     assert_eq!(
         host_rows(&db, h).await,
-        [(low, Some(t(at + HOUR)), 2), (high, Some(t(at + HOUR)), 2)]
+        [(low, Some(t(at + HOUR)), 3), (high, Some(t(at + HOUR)), 2)]
     );
 
     // Race: two connections count the URL 10 times each at once, beside counts of the relay itself: no count is lost.
@@ -717,15 +709,10 @@ async fn url_budget() {
         counts(&other, Some(&new), id(low), at + 10),
         counts(&other, None, id(low), at + 10),
     );
+    let (_, status) = coord.url_host(&new, t(at + 30)).await.unwrap().unwrap();
     assert_eq!(
-        coord
-            .url_host(&new, t(at + 30))
-            .await
-            .unwrap()
-            .unwrap()
-            .1
-            .conns_hour,
-        34
+        (status.conns_day, status.conns_full),
+        (35, Some(t(at + 34 * 60_000)))
     );
 
     let before: i64 = db
@@ -738,6 +725,7 @@ async fn url_budget() {
         let url = canonical(url).unwrap();
         assert_eq!(coord.url_host(&url, t(at)).await.unwrap(), None, "{url}");
         assert!(!coord.count_url(&url, t(at)).await.unwrap(), "{url}");
+        coord.give_back(&url).await.unwrap();
         assert_eq!(
             coord
                 .pause_url(&url, t(at), t(at + HOUR), 60)
