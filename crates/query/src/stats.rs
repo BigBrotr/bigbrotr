@@ -8,6 +8,7 @@ mod author_volume;
 mod authors;
 mod cited;
 mod collection;
+mod compare;
 mod cursor;
 mod delay;
 mod deletion_compliance;

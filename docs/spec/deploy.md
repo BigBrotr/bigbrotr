@@ -43,8 +43,8 @@ What it needs and what it costs, before the first command (the numbers of [cli.m
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 9 GB of memory available to BigBrotr, and an SSD for the disk row |
-| Memory for BigBrotr | 6 GB | 9 GB |
+| Machine | 4 cores, 4 GB of RAM, 250 GB of SSD: the smallest supported | 7 GB of memory available to BigBrotr, and an SSD for the disk row |
+| Memory for BigBrotr | 3 GB | 7 GB |
 | Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
 | Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
 | Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
@@ -123,12 +123,12 @@ COMPOSE_PROFILES=
 # BIGBROTR_DOMAIN=bigbrotr.example.org      # the public name, for the proxy profile (v0.6)
 # >>> bigbrotr config env · generated · do not edit between these lines
 COMPOSE_FILE=compose.yaml:deploy/compose.yaml
-BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory: bigbrotr config check
-BIGBROTR_MEM_POSTGRES=265575490
-BIGBROTR_MEM_COLLECT=2478704578
-BIGBROTR_MEM_CENSUS=1073741824
-BIGBROTR_MEM_MAINTAIN=1073741824
-BIGBROTR_MEM_SERVE=619676144
+BIGBROTR_MEM_CLICKHOUSE=6954299809          # the memory limits in bytes, from memory: bigbrotr config check
+BIGBROTR_MEM_POSTGRES=268435456
+BIGBROTR_MEM_COLLECT=3307502686
+BIGBROTR_MEM_CENSUS=134217728
+BIGBROTR_MEM_MAINTAIN=67108864
+BIGBROTR_MEM_SERVE=268435456
 BIGBROTR_IDENTITY_NPUB=npub1lycg5qvjtcp3qjf5f7zl382j9x6nrjz9sdhenvyxq8c3808qxmus6vq6j2
 BIGBROTR_GENERATED=0.5.0 toml:5e1d07c2 env:9a41c3d0 secrets:3b07e911
 # <<< bigbrotr config env
@@ -367,7 +367,7 @@ services:
     cpus: 11.25                      # [resources] cores = "auto" on 16 cores
     volumes: [{type: bind, source: "/mnt/usb/bigbrotr-backups", target: "/backups", bind: {create_host_path: true}}]
   postgres:
-    command: [postgres, -c, shared_buffers=63MB, -c, work_mem=4052kB]   # from its share of memory
+    command: [postgres, -c, shared_buffers=32MB, -c, work_mem=1024kB, …]   # from its part of memory
   migrate:                           # reads the target: the backup before an upgrade (#upgrade)
     environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups"}
     volumes:
@@ -401,7 +401,7 @@ secrets:
 
 A role mounts one file of `deploy/roles/`, named with the hash of the role, in the long form with `create_host_path: false`: with a missing file Docker refuses to make the container (`bind source path does not exist`) and makes no folder of root with that name, which the short form does (measured, Docker 29.10.1 and Compose v5.8.1). The `cli` names no such mount, so `./bigbrotr config env` runs whatever file of a role is missing (measured: `docker compose run cli` ends 0 while the file of a role is missing); without `deploy/compose.yaml` itself no command of Compose runs ([When something goes wrong](#troubleshooting)). The mount of the backup folder has the long form too, with `create_host_path: true` in each service: a backup disk that is not mounted must not stop the archive. Docker then makes the missing folder as root, the services start and collect goes on. Only the backup fails (`Permission denied`), and maintain runs to send `BackupLate` (test: `generated::clickhouse_runs_on_the_generated_files`, which starts ClickHouse again with the folder away). With an `s3://` target `migrate` and `maintain` get the Compose secret `backup_credentials` instead of the mount. The values of the two lines of `.env` are written as YAML strings with each `$` doubled, so Compose passes them as they are (measured with a value that holds `$`, `"`, a space and `#`).
 
-`config env` writes each limit into the `.env` block in bytes, because Compose reads the suffix `m` as MiB: `mem_limit: 2480m` becomes 2,600,468,480 B, 5% more than the 2.48 GB share (measured with `docker compose config`). The block above holds the limits for `memory = "11GB"` ([config.md#shares](config.md#shares)); the fixed limits of census and maintain are 1 GiB. `mem_limit: ${BIGBROTR_MEM_COLLECT:?…}` reads the byte value as it is (measured with `docker compose config`, Compose v5.8.1).
+`config env` writes each limit into the `.env` block in bytes, because Compose reads the suffix `m` as MiB: `mem_limit: 2480m` becomes 2,600,468,480 B, 5% more than 2.48 GB (measured with `docker compose config`). The block above holds the limits for `memory = "11GB"` ([config.md#shares](config.md#shares)). `mem_limit: ${BIGBROTR_MEM_COLLECT:?…}` reads the byte value as it is (measured with `docker compose config`, Compose v5.8.1).
 
 The `cli` service also passes the variables of the terminal of the person: `NO_COLOR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE` and `COLUMNS`, each named with no value in its `environment`, so Compose gives the container the value of the shell that runs `./bigbrotr`. So `NO_COLOR` holds through the wrapper, a locale that is not UTF-8 gives the ASCII marks, and the binary knows the width ([cli.md#output](cli.md#output)). 
 The mount of `bigbrotr.toml` has the long form, so a command in a folder with no such file ends before a container starts (`bind source path does not exist`) and Docker makes no folder of root with its name (test: `deploy::stack::cli_service_terminal_and_config`).
@@ -562,7 +562,7 @@ A command that the wrapper cannot place has a container of its own; a wrong choi
 
 A path argument is a path inside the install folder, the backup target, or a folder that the operator mounts into the service `cli`: it sees nothing else ([cli.md#rules](cli.md#rules)). A printed command has the name that the person typed ([cli.md#grammar](cli.md#grammar)). Tests: `deploy::wrapper_from_any_folder` (a call by path from `/`, a call through a link, and a pipe: each prints the answer of the binary and nothing before it), `caller::each_command_has_its_place`, `cli::reads_at_once` (no container for a read; none left after a kill or a closed terminal; a container with a near name stays; a question on a terminal; its case `printed_commands_run_as_printed`).
 
-<a id="reader-service"></a>**The service `reader`.** It stays up and runs `bigbrotr wait`, which does nothing until SIGTERM. What it has is what a read needs and no more: the password of the ClickHouse user `reader`, which is read-only; the password of the PostgreSQL user `reader`, which reads every table, starts each transaction read-only and has no right to write; and the folder `deploy/config` with the copies of `bigbrotr.toml` and of your lines of `.env`, read-only. It has no other secret, no published port, and the read-only root and no capabilities of each BigBrotr container ([Container hardening](#hardening)). Two reads run at one time (start value) and the others wait for their turn, at most 10 s: without it 20 reads that began at once ended the PostgreSQL of `"6GB"`, and ClickHouse refused some of 6 (measured). `mem_limit` is 256 MiB for all reads that run at one time, outside `memory` ([config.md#shares](config.md#shares)): at rest it used 6 MB, and at most 49 MB with three answers of `sql` of 250 MB each and three `status` at one time (measured): an answer goes through it row by row. One row of more than about 20 MB does not fit: Docker ends that read alone, with exit 137, and the wrapper gives the command that runs it in a container of its own. Its label `bigbrotr.made` is the line `BIGBROTR_GENERATED` of `.env`: `config env` changes it, so the next `docker compose up -d` makes the container again, and until then the wrapper sees that the container is older than the files. It depends on `migrate` as the roles do, and no role depends on it: when it stops, each read takes a container of its own and is slower. Why a service of its own and not `cli`: `cli` mounts the install folder with every secret and writes there, and `docker compose run` needs it as it is. Test: `cli::reads_at_once` (its cases `the_reader_cannot_write` and `an_edit_ends_the_reader`).
+<a id="reader-service"></a>**The service `reader`.** It stays up and runs `bigbrotr wait`, which does nothing until SIGTERM. What it has is what a read needs and no more: the password of the ClickHouse user `reader`, which is read-only; the password of the PostgreSQL user `reader`, which reads every table, starts each transaction read-only and has no right to write; and the folder `deploy/config` with the copies of `bigbrotr.toml` and of your lines of `.env`, read-only. It has no other secret, no published port, and the read-only root and no capabilities of each BigBrotr container ([Container hardening](#hardening)). Two reads run at one time (start value) and the others wait for their turn, at most 10 s: without it 20 reads that began at once ended a PostgreSQL with 110 MiB, and ClickHouse refused some of 6 (measured). `mem_limit` is 256 MiB for all reads that run at one time, outside `memory` ([config.md#shares](config.md#shares)): at rest it used 6 MB, and at most 49 MB with three answers of `sql` of 250 MB each and three `status` at one time (measured): an answer goes through it row by row. One row of more than about 20 MB does not fit: Docker ends that read alone, with exit 137, and the wrapper gives the command that runs it in a container of its own. Its label `bigbrotr.made` is the line `BIGBROTR_GENERATED` of `.env`: `config env` changes it, so the next `docker compose up -d` makes the container again, and until then the wrapper sees that the container is older than the files. It depends on `migrate` as the roles do, and no role depends on it: when it stops, each read takes a container of its own and is slower. Why a service of its own and not `cli`: `cli` mounts the install folder with every secret and writes there, and `docker compose run` needs it as it is. Test: `cli::reads_at_once` (its cases `the_reader_cannot_write` and `an_edit_ends_the_reader`).
 
 **The binary.**
 
@@ -650,17 +650,17 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 
 | Answers | Relays · new events a day · r | Per event | Per month | All history (1.4 G events) | Live traffic a month | Memory need |
 |---|---|---|---|---|---|---|
-| the default: `discovered`, `full` (encrypted content not stored), `all` | about 1,800 · 3 M · 9.69 | 282 + 67 + 117 + 15 = 481 B | 44 GB | 673 GB | 2.2 TB | 9 GB |
-| the same with `--encrypted full` | same | 646 B | 59 GB | 904 GB | 2.2 TB | 9 GB |
-| `--store lean` | same | 368 B | 34 GB | 515 GB | 2.2 TB | 9 GB |
-| `--store meta` | same | 210 B | 19 GB | 294 GB | 2.2 TB | 9 GB |
-| `--relays seeds:100 --since 180d` | 100 · 2.51 M (83.6% of events) · 2.04 | 282 + 14 + 117 + 15 = 428 B | 33 GB | 193 GB (180 days) | 0.39 TB | 6 GB |
-| `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 11 + 117 + 15 = 425 B | 25 GB | 149 GB (180 days) | 0.23 TB | 6 GB |
-| the default at the planning rate | about 1,800 · 10 M · 9.69 | 481 B (4.8 GB a day) | 146 GB | 673 GB | 7.4 TB | 9 GB |
+| the default: `discovered`, `full` (encrypted content not stored), `all` | about 1,800 · 3 M · 9.69 | 282 + 67 + 117 + 15 = 481 B | 44 GB | 673 GB | 2.2 TB | 7 GB |
+| the same with `--encrypted full` | same | 646 B | 59 GB | 904 GB | 2.2 TB | 7 GB |
+| `--store lean` | same | 368 B | 34 GB | 515 GB | 2.2 TB | 7 GB |
+| `--store meta` | same | 210 B | 19 GB | 294 GB | 2.2 TB | 7 GB |
+| `--relays seeds:100 --since 180d` | 100 · 2.51 M (83.6% of events) · 2.04 | 282 + 14 + 117 + 15 = 428 B | 33 GB | 193 GB (180 days) | 0.39 TB | 4 GB |
+| `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 11 + 117 + 15 = 425 B | 25 GB | 149 GB (180 days) | 0.23 TB | 3 GB |
+| the default at the planning rate | about 1,800 · 10 M · 9.69 | 481 B (4.8 GB a day) | 146 GB | 673 GB | 7.4 TB | 7 GB |
 
-The table is the record without the text index: with search on it adds about 86 B per event (estimate, [config.md#search-cost](config.md#search-cost)), at the default answers 7.8 GB a month and 120 GB for all history, and `init` counts it; with `[search] kinds = "all"` about 247 B, 23 GB and 346 GB. Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.9 B per copy (67 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the test corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on test corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs about 11 GB at 3 M events a day and about 15 GB at 10 M (estimate). The dedupe map of a `seeds:N` answer uses the scaled rate (the `seeds:20` row: 1.94 M a day, a need of 5.9 GB, written as `"6GB"`). The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).
+The table is the record without the text index: with search on it adds about 86 B per event (estimate, [config.md#search-cost](config.md#search-cost)), at the default answers 7.8 GB a month and 120 GB for all history, and `init` counts it; with `[search] kinds = "all"` about 247 B, 23 GB and 346 GB. Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.9 B per copy (67 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the test corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on test corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs 6.2 GB, written as `"7GB"`, and 20 relays 2.9 GB, written as `"3GB"`; the events a day do not change it. The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).
 
-The smallest supported memory is an error, not a warning: `config check` exits 2 below `"6GB"`, and `init` exits 2 without writing on a machine whose available memory is below it ([cli.md#init](cli.md#init)). Its value comes from the smallest-memory load test, a fast row on replay at v0.3 ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 14), and a 72 h run at that memory is a row of v1.0 ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 17). The other load test is the whole network with the computed memory (the scale run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
+The smallest supported memory is an error, not a warning: `config check` exits 2 below what the services of the file need together (`"3GB"` at the default keys, [config.md#shares](config.md#shares)), and `init` exits 2 without writing on a machine whose available memory is below it ([cli.md#init](cli.md#init)). The needs are measured on the release; the smallest-memory load test runs at that value, a fast row on replay at v0.3 ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 14), and a 72 h run at that memory is a row of v1.0 ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 17). The other load test is the whole network with the computed memory (the scale run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
 
 **Check of the estimate.** One check, in the 7-day run, a row of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total. A measure passes inside the range that `init` prints, or within 30% of its middle, that of the two printed numbers; so a group with one number has ±30% of it. The whole test corpus (167.4 M events, 1.62 G sightings with aliases mapped) takes 83.6 GB of record (447 + 52 B per event) plus 9 GB of `id_index` and `tags` and 10.7 GB of statistics (measured). One sighting per address (3.86 G rows), as an import keeps them, is 69 B of sightings per event, about 2.9 GB more on the whole test corpus ([data.md#sizes](data.md#sizes)).
 
@@ -677,19 +677,22 @@ So NIP-77 is the first history method on every relay that serves it, and paged R
 
 <a id="engine-settings"></a>**The settings of the engines follow the machine.** `config env` writes them from `memory` and `cores` ([config.md#cores](config.md#cores)):
 
-| Setting | Value | At `"6GB"`, 4 cores | At `"24GB"`, 28 cores |
+| Setting | Value | At `"3GB"`, 4 cores | At `"24GB"`, 28 cores |
 |---|---|---|---|
 | `cpus` of ClickHouse and of collect | 3/4 and 1/4 of the cores | 2.25 and 0.75 | 20.25 and 6.75 |
-| ClickHouse, merge threads (`background_pool_size`) | the cores, from 2 to 16; at most 4 below 16 GB | 3 | 16 |
-| ClickHouse, below 16 GB | a mark cache of 256 MiB, no uncompressed cache, 20 queries at once | these | the defaults of ClickHouse |
-| PostgreSQL `shared_buffers` | a quarter of its share ([config.md#shares](config.md#shares)) | 27 MB of 115 MB | 156 MB of 655 MB |
-| PostgreSQL `work_mem` | a 64th of its share | 1.8 MB | 10 MB |
+| ClickHouse, merge threads (`background_pool_size`) | the cores, from 2 to 16; at most 4 with a part below 10 GB | 3 | 16 |
+| ClickHouse, with a part below 10 GB | a mark cache of an eighth of the part, at most 256 MiB, no uncompressed cache, 20 queries at once | these, 179 MB of marks | the defaults of ClickHouse |
+| PostgreSQL `shared_buffers` | an eighth of its part ([config.md#shares](config.md#shares)): shared memory counts in the limit of the container, beside the connections | 32 MB of 256 MiB | the same |
+| PostgreSQL `work_mem`, `hash_mem_multiplier` | a 256th of its part, 1: a large sort or hash in every session at once fits the part, and what does not fit in one goes to disk | 1 MB | the same |
+| PostgreSQL `maintenance_work_mem` | a 16th of its part, for each of 2 autovacuum workers | 16 MB | the same |
+| PostgreSQL `backend_flush_after` | 256 kB: a session gives what it writes to the disk at once. The kernel can take a file page back only when it is on the disk, so pages that wait for a slow disk count in the part | 256 kB | the same |
+| PostgreSQL `max_connections`, parallel workers, JIT | 50 (30 are open at rest), none, off: each takes memory of its own, and no statement of the product needs one | these | these |
 
-The merge tree of ClickHouse counts the free slots of the pool, two for each merge thread, in three thresholds (`number_of_free_entries_in_pool_to_execute_mutation`, `…_to_lower_max_size_of_merge`, `…_to_execute_optimize_entire_partition`). Their defaults, 20, 8 and 25, are those of 32 slots, and with fewer slots ClickHouse 26.8 does not start (measured), so each keeps its part of the slots. The default `shared_buffers` of PostgreSQL, 128 MB, is more than the share of `memory = "6GB"`. The limits of reads follow the same two keys ([flow.md#reader-limits](flow.md#reader-limits)). A clean stop has its time: 45 s for the roles, which end within 30 s ([collect.md#start-stop-crash](collect.md#start-stop-crash)), and 2 minutes for the engines, where the 10 s of Docker end a slow disk with a kill. These are start values until the smallest-memory load test (v0.3). Test: `config_env::engine_settings_follow_the_machine`.
+The merge tree of ClickHouse counts the free slots of the pool, two for each merge thread, in three thresholds (`number_of_free_entries_in_pool_to_execute_mutation`, `…_to_lower_max_size_of_merge`, `…_to_execute_optimize_entire_partition`). Their defaults, 20, 8 and 25, are those of 32 slots, and with fewer slots ClickHouse 26.8 does not start (measured), so each keeps its part of the slots. The defaults of PostgreSQL do not fit in its part: 128 MB of `shared_buffers` and 64 MB of `maintenance_work_mem` for each of 3 autovacuum workers. The limits of reads follow the same two keys ([flow.md#reader-limits](flow.md#reader-limits)). A clean stop has its time: 45 s for the roles, which end within 30 s ([collect.md#start-stop-crash](collect.md#start-stop-crash)), and 2 minutes for the engines, where the 10 s of Docker end a slow disk with a kill. The parts of memory are measured ([config.md#shares-measured](config.md#shares-measured)); the thresholds are start values. Test: `config_env::engine_settings_follow_the_machine`.
 
 Release: v0.3 (`init` and `config check` print the same arithmetic)
 
-Open: bytes per event of newer data (larger content), the cost of millisecond times and backup increment sizes are measured on the soak on staging; the full-density month (10 G sightings) is a study of the harden phase and a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6). The smallest supported memory is set by its load test at v0.3.
+Open: bytes per event of newer data (larger content), the cost of millisecond times and backup increment sizes are measured on the soak on staging; the full-density month (10 G sightings) is a study of the harden phase and a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6). The smallest supported memory follows from the measured needs, and its load test runs there.
 
 <a id="disk-thresholds"></a>
 ## Disk thresholds
@@ -746,7 +749,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 | What | How | When |
 |---|---|---|
 | ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention`, `prune_kept`, `prune_stats` and `headline_log` from v0.4, `transitions` from v0.5, `rank_runs`, `rank` and `rank_edges` from v0.10); the other statistics tables are built again after a restore ([statistics.md#rebuild](statistics.md#rebuild)), the months that `keep` or a prune removed from their copies in `prune_stats` ([data.md#prune-stats](data.md#prune-stats)) | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
-| PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table but `part_snapshot` itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
+| PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table but `part_snapshot` itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. A table goes to the target in parts of 4 MiB of text (start value), and a proof and a restore load it part by part, so maintain holds one part and not the 160 MB of `wanted` at its bound (test `verify::a_large_table_is_copied_in_parts`). The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `part_snapshot` | not copied: it holds block numbers of this ClickHouse, and `RESTORE` gives each part new ones; maintain writes it again each day ([data.md#postgresql](data.md#postgresql)) | — |
 | `bigbrotr.toml` and your lines of `.env` | copied as the last `config env` read them: the two files of `deploy/config/` ([The copy for the backup](#install-files)) | with each backup |
 | Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
@@ -761,13 +764,13 @@ An archive holds what no relay returns: first sighting times, provenance, events
 ```
 <target>/INSTALLATION.json                           the id of the installation whose backups the target holds
 <target>/pieces/<table>/<partition>/<backup id>/     one ClickHouse BACKUP of one partition (base or increment)
-<target>/backups/<backup id>/postgres/<table>.copy.zst
+<target>/backups/<backup id>/postgres/<table>.copy.zst          the first part of a table; the next ones are <table>.copy.zst.2, .3
 <target>/backups/<backup id>/config/bigbrotr.toml, env
 <target>/backups/<backup id>/PROOF.json              what is known of its pieces and PostgreSQL files (Proofs, below)
 <target>/backups/<backup id>/BACKUP.json             written last: if it is there, the backup is complete
 ```
 
-`BACKUP.json` (`bigbrotr.backup/1`) names, for every record table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count of that piece; the files of each piece (their number, their bytes and a hash of their names and sizes); then the PostgreSQL files with rows, bytes and BLAKE3; the config files; the id of the installation; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. The keys:
+`BACKUP.json` (`bigbrotr.backup/1`) names, for every record table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count of that piece; the files of each piece (their number, their bytes and a hash of their names and sizes); then the PostgreSQL files with rows, parts, bytes and BLAKE3, both of all parts one after the other; the config files; the id of the installation; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. The keys:
 
 ```json
 { "format": "bigbrotr.backup/1", "id": "2027-02-02T0300Z", "tag": null,
@@ -780,7 +783,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
                 "piece": "pieces/events/202701/2027-02-02T0300Z", "chain": ["pieces/events/202701/2027-01-05T0300Z"] } ],
   "files": { "pieces/events/202701/2027-01-05T0300Z": { "files": 31, "bytes": 18011604228, "names": "77d1…", "list": "e51b…" },
              "pieces/events/202701/2027-02-02T0300Z": { "files": 12, "bytes": 518622886, "names": "c04e…", "list": "90af…" } },
-  "postgres": [ { "table": "relay", "rows": 19286, "file": "postgres/relay.copy.zst", "bytes": 812044,
+  "postgres": [ { "table": "relay", "rows": 19286, "file": "postgres/relay.copy.zst", "parts": 2, "bytes": 812044,
                   "blake3": "3b1f6a2e9c0d47b85e1a6f3c2d9b8e7a4c5f60718293a4b5c6d7e8f9a0b1c2d3" } ],
   "config": [ "config/bigbrotr.toml", "config/env" ] }
 ```
@@ -1215,6 +1218,7 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | An engine does not answer | `EngineDown`, or `cannot reach ClickHouse` or `cannot reach PostgreSQL` from a command | its container was stopped, or it does not start | `docker compose up -d --no-recreate clickhouse` (or `postgres`), which starts it when it does not run; else `docker compose logs clickhouse --tail 50`, where the engine writes its warnings and errors |
 | The release cannot use the record: `SchemaRefused` | `status`, `config env` | an upgrade that skipped what its notes say, or a build of another schema | the fix that `status` prints: the `compose.yaml` that ran before, kept as `compose.yaml.<version>`, then `bigbrotr config env` and `docker compose up -d`; nothing of the record was changed |
 | collect restarts again and again | `RoleDown`; `docker compose ps`: restarting | out of memory for the relays and the rate | `bigbrotr config check` shows the need; raise `memory`, or narrow `relays` |
+| An engine starts again and again, and every role loses its connections | `PostgresRestarts`, `ClickHouseRestarts`; the log of the engine (`terminated by signal 9` in that of PostgreSQL) | the engine works beyond its part of `memory`, so the kernel ends its processes | the part of that engine by hand in `[resources.memory_parts]` ([config.md#shares](config.md#shares)), or a larger `memory`; then `bigbrotr config env`, `docker compose up -d` |
 | Rejected inserts | `InsertRejected` | free space below `disk_free_min`, or too many parts | free disk; collection resumes by itself |
 | No backup target | the `setup` line of `status` and `doctor` | the default install sets none | set `BIGBROTR_BACKUP_URL` in `.env`, `bigbrotr config env`, `docker compose up -d` ([Backup](#backup)) |
 | Backup late | `BackupLate` (only with a target) | a full target, wrong S3 credentials, the target disk not mounted, a backup that keeps waiting for the job lock | `bigbrotr backup run` prints the error; `bigbrotr doctor`. Target disk not mounted: `config check` and `doctor` name the folder that Docker made in its place, owned by uid 0, and ask first `is its disk mounted?`: mount the disk, then `docker compose restart clickhouse maintain`, because a running container keeps the folder that it started with; the `chown` is for a folder that is on the right disk |
@@ -1278,7 +1282,7 @@ The operator paths of this file are proven by rows of the exit tables: fast chec
 | Retention keeps bases | [v0.3](../EXIT.md#v0.3), row "Retention keeps bases" | — | `backup_expiry_keeps_bases`, with a dropped partition ([Backup](#backup)) |
 | Alerts leave the host | [v0.3](../EXIT.md#v0.3), row "Alerts leave the host" | — | `notify_url` and `heartbeat_url` from a running stack ([Monitoring](#monitoring)) |
 | Estimate check | — | [v1.0](../EXIT.md#v1.0), in the 7-day run | the bytes per event that `init` printed ([Sizing](#sizing)) |
-| Smallest supported memory | [v0.3](../EXIT.md#v0.3), row "Smallest memory" | [v1.0](../EXIT.md#v1.0), the 72 h run at the smallest memory | the `"6GB"` floor of [Sizing](#sizing) |
+| Smallest supported memory | [v0.3](../EXIT.md#v0.3), row "Smallest memory" | [v1.0](../EXIT.md#v1.0), the 72 h run at the smallest memory | the `"3GB"` floor of [Sizing](#sizing) |
 | Export round trip | [v0.4](../EXIT.md#v0.4), row "Export round trip" | [v1.0](../EXIT.md#v1.0), the full-density month through export and import | `export` of a cut, then `import` into an empty installation: the same rows and `bb.*` counts |
 | Going public behind the proxy | [v0.6](../EXIT.md#v0.6), row "Going public behind the proxy" | — | the steps of [Going public](#public) |
 | Engine tests on the target disk class | — | [v1.0](../EXIT.md#v1.0) row 8, the owner's run on the target disks | the scope is stated once, in that row; its disk probe scripts are files of `tests/acceptance/` |
@@ -1375,15 +1379,15 @@ The project runs a staging instance on the development VM, under `/data/staging`
 
 | Stage | Relay set | Computed need | Staging `memory` |
 |---|---|---|---|
-| v0.1 | the 20 tracer relays, live only | 6.34 GB (measured: `config check --json`; each listed relay counts at the upper bound of [config.md#shares](config.md#shares)) | `"8GB"` |
-| v0.2 | 200 relays with history | 7.10 GB on the v0.1 binary (measured the same way); computed again when its staging starts | about `"9GB"` |
-| v0.3 and later | every relay of the registry: the default installation, not a smaller one | about 8.6 GB ([Sizing](#sizing)) | about `"11GB"` |
+| v0.1 | the 20 tracer relays, live only | 2.87 GB (`config check --json`, the computed need of [config.md#shares](config.md#shares)): what the services need holds the 40 sockets too | `"4GB"` |
+| v0.2 | 200 relays with history | 3.42 GB (the same way, 400 sockets) | `"5GB"` |
+| v0.3 and later | every relay of the registry: the default installation, not a smaller one | about 6.2 GB ([Sizing](#sizing)) | about `"8GB"` |
 
 Who computes the size, and when: at v0.1 and v0.2 the relay set was a list, and its size was committed with it. From v0.3 the relay set is the registry, which changes, so `deploy/staging/install` computes `⌈1.25 × .collect.need_bytes / 10⁹⌉` GB with `config check --json` at each install, on the file that `init --yes` wrote, and writes it in place of the value of `init`.
 
 **The install and the drill.** `deploy/staging/install [SHA]` makes the installation folder of a build with the steps of a user, from the image `dev-<sha>`; an image with no Compose file in it, or no image, is refused while the old build runs on. What differs from a user's install is in `deploy/staging/compose.override.yaml` (the cores, the port of ClickHouse, the seed list as a file), in the lines of `.env` for the project name, the port of `serve` (27070) and the `edge` network, and in the two keys above. The engine data and the secrets go from build to build, because the engines keep the passwords that they started with. When `migrate` says that another build made the database ([Upgrade and migrations](#upgrade)), `install` prints its words, deletes the data folder and starts on empty engines; it deletes nothing for any other failure. The backups go to a folder on another file system than the data, as each installation needs ([Backup](#backup)): `install` refuses a folder beside the data. `deploy/staging/restore-drill` restores the newest backup by the steps of [Restore](#restore) into a second project on empty engines, ends with the exit code of `doctor` there, and removes that project. Tests: `install::install_runs_each_build_as_a_user_does`, `install::install_failure_keeps_the_old_stack`.
 
-The margin covers the part of the need that moves while the soak runs: the relays of the registry. It is test room, not a product limit: it is never raised after a failure, and a check that runs out of memory on staging at its share is a product defect ([config.md#shares](config.md#shares)). The tight case has its own rows: the smallest supported memory, `"6GB"`, in the small-memory load test of v0.3 and the 72 h run of v1.0.
+The margin covers the part of the need that moves while the soak runs: the relays of the registry. It is test room, not a product limit: it is never raised after a failure, and a check that runs out of memory on staging at its share is a product defect ([config.md#shares](config.md#shares)). The tight case has its own rows: the smallest supported memory, `"3GB"`, in the small-memory load test of v0.3 and the 72 h run of v1.0.
 
 The project's host budget reads the size from the staging `bigbrotr.toml` (`memory`) in `/data/staging/current`: `tools/profile --check` takes it as the staging share and lowers the number of parallel gate slots (`host_slots`) so that the gates, the engines of the gates and staging fit in the host together (for example 2 gate slots while staging holds 16 GB).
 

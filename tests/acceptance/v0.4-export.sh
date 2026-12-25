@@ -83,7 +83,7 @@ for t in $(jq -r '.tables | keys[]' "$e1/MANIFEST.json"); do
   case $t in
     events) v=event; spec="id pubkey kind created_at tags content sig level received_bytes insert_day deletion_requested expired vanish_requested" ;;
     sightings) v=sighting; spec="id created_at kind url relay method access import_id first_seen insert_day" ;;
-    relays) v=relay; spec="relay_id url relay network state state_reason health round_outcome alias_of discovered_at discovered_source" ;;
+    relays) v=relay; spec="relay_id url relay network state state_reason health round_outcome alias_of discovered_at discovered_source software version" ;;
     samples) v=spot_check; spec="" ;;
     *) v=${t%s}; spec="" ;;
   esac

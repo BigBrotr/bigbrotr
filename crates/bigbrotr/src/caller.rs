@@ -52,8 +52,8 @@ pub(crate) const NOT_WITH: [&str; 5] = ["-c", "--config", "--from", "--out", "--
 const LONGEST: Duration = Duration::from_secs(3600);
 
 /// The reads that run at one time in the service `reader` (start value); the others wait for their turn. ClickHouse takes
-/// 4 statements at once from this user on the smallest machine, and PostgreSQL has 115 MB there: 20 reads that began in
-/// one second ended it (measured).
+/// 4 statements at once from this user on the smallest machine, and each read opens sessions of PostgreSQL that its part
+/// of the memory does not hold for many at once.
 const AT_ONCE: usize = 2;
 /// The longest wait for a turn: after it a read runs beside the long ones that hold every place.
 const TURN: Duration = Duration::from_secs(10);

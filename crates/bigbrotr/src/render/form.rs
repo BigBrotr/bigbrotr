@@ -568,11 +568,11 @@ mod tests {
     };
 
     // Property: sizes and counts round to their last digit, half up, in the units of 10^3: GB = 10^9 B. Source of truth:
-    // the rows of docs/spec/config.md#shares (2,388,517,662 B = 2.39 GB) and the examples of docs/spec/cli.md#output,
+    // the rows of docs/spec/config.md#shares (827,502,686 B = 0.83 GB) and the examples of docs/spec/cli.md#output,
     // worked by hand.
     #[test]
     fn sizes_and_counts() {
-        assert_eq!(gb(2_388_517_662_u64), "2.39");
+        assert_eq!(gb(827_502_686_u64), "0.83");
         assert_eq!(gb1(2_350_000_000), "2.4");
         assert_eq!(gb_short(6_000_000_000), "6");
         assert_eq!(gb_short(6_500_000_000), "6.50");
