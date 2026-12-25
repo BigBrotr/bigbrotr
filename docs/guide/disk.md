@@ -23,8 +23,8 @@ rate of the whole network, history stops at about 338 GB free (estimate, with th
 size.
 
 Once a day the statistics put the events of that day into working tables, which take up to 0.4 times the space that the
-day added to your data, and stay until the next day. That is no space to add: near step 2 the statistics wait, as history
-does.
+day added to your data, and stay until the next day. That is no space to add: near step 3 the statistics wait, and
+nothing is lost.
 
 ## Make room
 

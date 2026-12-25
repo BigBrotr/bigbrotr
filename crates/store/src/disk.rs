@@ -14,6 +14,8 @@ pub enum DiskFreeMin {
     Auto,
     Bytes(u64),
     Percent(u8),
+    /// The engine refusal, which a prune has in place of the key: it can be up to a step (`step_up`) above its value.
+    Refusal(u64),
 }
 
 impl DiskFreeMin {
@@ -21,7 +23,7 @@ impl DiskFreeMin {
     pub fn value(self, volume: Volume, parts: &[PartitionSize]) -> u64 {
         match self {
             DiskFreeMin::Auto => auto_value(parts),
-            DiskFreeMin::Bytes(b) => b,
+            DiskFreeMin::Bytes(b) | DiskFreeMin::Refusal(b) => b,
             DiskFreeMin::Percent(p) => scale(volume.total, u64::from(p), 100),
         }
     }
@@ -30,7 +32,7 @@ impl DiskFreeMin {
     pub fn follows(self, parts: &[PartitionSize]) -> Option<&PartitionSize> {
         match self {
             DiskFreeMin::Auto => largest(parts),
-            DiskFreeMin::Bytes(_) | DiskFreeMin::Percent(_) => None,
+            _ => None,
         }
     }
 }
@@ -255,7 +257,9 @@ impl EngineSetting {
                 },
                 ratio: 0.0,
             },
-            DiskFreeMin::Bytes(bytes) => EngineSetting { bytes, ratio: 0.0 },
+            DiskFreeMin::Bytes(bytes) | DiskFreeMin::Refusal(bytes) => {
+                EngineSetting { bytes, ratio: 0.0 }
+            }
             DiskFreeMin::Percent(p) => EngineSetting {
                 bytes: 0,
                 ratio: f64::from(p) / 100.0,
@@ -268,7 +272,7 @@ impl EngineSetting {
     fn is_kept_by(&self, has: &EngineSetting, min: DiskFreeMin) -> bool {
         let most = match min {
             DiskFreeMin::Auto => step_up(self.bytes.saturating_add(1)),
-            DiskFreeMin::Bytes(_) | DiskFreeMin::Percent(_) => self.bytes,
+            _ => self.bytes,
         };
         (self.bytes..=most).contains(&has.bytes) && (has.ratio - self.ratio).abs() < 1e-9
     }

@@ -482,10 +482,7 @@ pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) 
 /// cannot be written, are no go-ahead: `pause`.
 pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
     let decided = match store.collect_locked().await {
-        Ok(true) => store
-            .postgres_run(Again::Always, row::read)
-            .await
-            .map(|r| go_ahead_at(r.as_ref(), SystemTime::now())),
+        Ok(true) => told(store).await,
         Ok(false) => tick_alone(store, disk_free_min, SystemTime::now())
             .await
             .map(|state| state.bulk),
@@ -497,19 +494,22 @@ pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
     })
 }
 
+/// The go-ahead of the last tick, with no tick here: of collect, or of the job that asks for its own go-ahead now. The
+/// tick of a prune tells nothing: the engine refusal can be above the value that the others go by.
+pub(crate) async fn told(store: &Store) -> Result<Bulk, Error> {
+    let row = store.postgres_run(Again::Always, row::read).await?;
+    let row = row.filter(|row| row.stages["store"]["of_refusal"] != true);
+    Ok(go_ahead_at(row.as_ref(), SystemTime::now()))
+}
+
 /// Whether a disk guard holds now: then no go-ahead comes until space is free. A job that needs no space, or that frees
 /// some, does not wait for it (docs/spec/flow.md#disk).
 pub async fn disk_guarded(store: &Store, disk_free_min: DiskFreeMin) -> Result<bool, Error> {
-    Ok(disk_guard(store, disk_free_min).await? != Disk::None)
-}
-
-/// The disk guard that holds now.
-pub(crate) async fn disk_guard(store: &Store, disk_free_min: DiskFreeMin) -> Result<Disk, Error> {
     let volume = disk::volume(store).await?;
     let partitions = disk::partitions(store).await?;
     let guards = disk::thresholds(disk_free_min.value(volume, &partitions));
     // With a guard as the last state, so that it ends where it ends for the governor.
-    Ok(guards.disk(volume.free, Disk::History))
+    Ok(guards.disk(volume.free, Disk::History) != Disk::None)
 }
 
 /// The turns of two jobs of one process (docs/spec/code.md#maintain-jobs): a long job takes one for each of its steps,
@@ -1023,6 +1023,9 @@ struct Sizes {
     volume_bytes: u64,
     /// `disk_free_min` of the tick: every threshold of docs/spec/flow.md#disk is a multiple of it.
     disk_free_min_bytes: u64,
+    /// The tick is of a prune, by the engine refusal; no key in another row.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    of_refusal: bool,
     /// The partition that `"auto"` follows; no key when it follows none.
     #[serde(skip_serializing_if = "Option::is_none")]
     largest_partition: Option<Largest>,
@@ -1112,6 +1115,7 @@ impl Sizes {
             tables_bytes: disk::table_bytes(partitions),
             volume_bytes: volume.total,
             disk_free_min_bytes: min.value(volume, partitions),
+            of_refusal: matches!(min, DiskFreeMin::Refusal(_)),
             largest_partition: min.follows(partitions).map(|p| Largest {
                 table: p.table.clone(),
                 partition: p.partition.clone(),

@@ -40,7 +40,7 @@ impl Room {
         Ok(Room {
             free: volume.free,
             refuse,
-            stopped: governor::go_ahead(store, DiskFreeMin::Bytes(refuse)).await == Bulk::Stop,
+            stopped: governor::go_ahead(store, DiskFreeMin::Refusal(refuse)).await == Bulk::Stop,
         })
     }
 
@@ -90,7 +90,7 @@ async fn refusal_of(store: &Store, table: &str, total: u64) -> Result<u64, Error
 /// The engine refusal of `events` as the floor of the disk guards.
 pub(super) async fn floor(store: &Store) -> Result<DiskFreeMin, Error> {
     let total = disk::volume(store).await?.total;
-    Ok(DiskFreeMin::Bytes(
+    Ok(DiskFreeMin::Refusal(
         refusal_of(store, "events", total).await?,
     ))
 }

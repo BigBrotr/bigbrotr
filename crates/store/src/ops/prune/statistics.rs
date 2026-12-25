@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use super::{Lock, room};
 use crate::disk::DiskFreeMin;
-use crate::governor::{self, Bulk, Disk};
+use crate::governor::{self, Bulk};
 use crate::ops::bulk;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::derived::{self, Derived, State};
@@ -185,17 +185,16 @@ pub(super) async fn alone_now(store: &Store) -> Result<Option<Alone>, Error> {
 /// removal brings: under the collection guard anyone, past the history guard a rebuild alone. `None`: no disk guard holds,
 /// or the daily statistics go on past the history guard and end by themselves (docs/spec/flow.md#days).
 pub async fn beside(store: &Store, disk_free_min: DiskFreeMin) -> Result<Option<Alone>, Error> {
-    let guard = governor::disk_guard(store, disk_free_min).await?;
-    if guard == Disk::None {
+    if !governor::disk_guarded(store, disk_free_min).await? {
         return Ok(None);
     }
     // No day runs, so a rebuild has the lock. It can end at the guard: with this one no day starts beside the removal.
     if let Some(lock) = JobLock::try_take(store, Key::DAY_JOB).await? {
         return Ok(Some(Alone(Some(lock))));
     }
-    // The governor leaves the collection guard some space above it: until then the day stands still too.
-    let still =
-        guard == Disk::Collection || governor::go_ahead(store, disk_free_min).await == Bulk::Stop;
+    // The day goes by the last tick, so that tick says whether it stands still, and no guard that is read here: the engine
+    // refusal, from which `prune` has its `disk_free_min`, can be above the one of the governor (`EngineSetting`).
+    let still = governor::told(store).await? == Bulk::Stop;
     Ok(still.then_some(Alone(None)))
 }
 

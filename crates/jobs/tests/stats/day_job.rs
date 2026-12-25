@@ -845,9 +845,18 @@ async fn no_day_starts_beside_a_removal_that_met_a_rebuild() {
 
 // Property (race): `prune --before` past the history guard waits for the day of the statistics that goes on there: the
 // events of the removed month that this day counts are in the copy of the month, so a rebuild after both gives them. Source
-// of truth: the 200 events of November and the 10 of December written here, `pg_locks`, docs/spec/data.md#prune-stats.
+// of truth: the 200 events of November and the 10 of December written here, `pg_locks`, docs/spec/data.md#prune-stats. The
+// numbers are percents of the free space: `disk_free_min`, and the engine refusal, by which a removal reads the guards and
+// which `auto` writes up to 1/8 above it. The history guard is 5/3 and the collection guard 4/3 of each: in the second case
+// the removal is under the collection guard and the day is not.
 #[tokio::test]
 async fn a_removal_waits_for_the_day_past_the_history_guard() {
+    for (min, refusal) in [(66, 66), (70, 78)] {
+        Box::pin(a_day_beside_a_removal(min, refusal)).await;
+    }
+}
+
+async fn a_day_beside_a_removal(min: u64, refusal: u64) {
     let rig = Rig::new().await;
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
@@ -856,16 +865,15 @@ async fn a_removal_waits_for_the_day_past_the_history_guard() {
                 toFixedString(unhex(hex(sipHash128(number))), 32), 1, 'full', {D} FROM numbers(210)"
     ))
     .await;
-    // The history guard is at 10/9 of the free space, and the collection guard ends at 14/15 of it.
     let free = disk::volume(rig.db.store()).await.unwrap().free;
-    let refuse = free / 3 * 2;
     rig.ch(&format!(
-        "ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {refuse}"
+        "ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {}",
+        free / 100 * refusal
     ))
     .await;
     let turns = Turns::default();
     let job = Job {
-        disk_free_min: DiskFreeMin::Bytes(refuse),
+        disk_free_min: DiskFreeMin::Bytes(free / 100 * min),
         turns: Some(InTurns {
             of: &turns,
             days: true,
