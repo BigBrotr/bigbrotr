@@ -13,6 +13,7 @@ use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::rebuild::{self, Rebuild, Step};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
+use common::whole::Whole as _;
 use common::{
     A1, ALL, ANSWER, INS, T0, arrive, bodies, database, direct, filter, ids_of, next_of, query,
     rebuild as index, run,

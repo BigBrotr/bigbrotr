@@ -13,7 +13,7 @@ use bigbrotr_core::policy::KindClass;
 use super::{Beside, Body, FINAL, Group, Item, Reads, TERMS, join, now, seen};
 use crate::ReadError;
 use crate::filter::Filter;
-use crate::presence::{DELETION, Periods, VANISH};
+use crate::presence::{DELETION, PeriodRow, Periods, VANISH};
 
 /// The parts of the rows and of the time of a page that its other reads leave for the marks.
 const KEPT: u64 = 16;
@@ -257,16 +257,16 @@ fn conditions(columns: &str, mut terms: Vec<Term>) -> Vec<String> {
 fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
     let requests = rows.iter().flat_map(|b| of(b).requests()).collect();
     let winners = winners(rows.iter().filter_map(|b| b.version()));
-    let periods = Periods::sql();
     let requests = conditions("tk, target, author", requests)
         .into_iter()
         .map(|c| {
             format!(
-                "SELECT toString(tk), lower(hex(BLAKE3(target))), max(del_ca) \
+                "SELECT toString(tk), lower(hex(BLAKE3(target))), max(del_ca), 0 \
                  FROM bigbrotr.deletion WHERE {c} AND scope = '' GROUP BY tk, target \
-                 UNION ALL SELECT 'day', '', toUInt64(max(done_ins)) \
+                 UNION ALL SELECT 'day', '', toUInt64(max(done_ins)), 0 \
                  FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion' \
-                 UNION ALL {periods}"
+                 UNION ALL {}",
+                Periods::SQL
             )
         });
     (requests.collect(), winners)
@@ -368,13 +368,13 @@ impl Reads<'_> {
         let mut requests = Requests::new();
         let (mut to, mut periods) = (0, Vec::new());
         for sql in of_requests {
-            for (tk, target, at) in self.fetch::<(String, String, u64)>(&sql, f).await? {
+            for (tk, target, at, ms) in self.fetch::<PeriodRow>(&sql, f).await? {
                 match tk.as_str() {
                     "day" => to = u16::try_from(at).unwrap_or(u16::MAX),
                     "e" | "a" | "v" => {
                         requests.insert((tk, target), at);
                     }
-                    _ => periods.push((tk, target, at)),
+                    _ => periods.push((tk, target, at, ms)),
                 }
             }
         }

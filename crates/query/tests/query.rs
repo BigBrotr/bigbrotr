@@ -27,6 +27,7 @@ use bigbrotr_store::lookup::{self, Collections};
 use bigbrotr_store::testkit::{TempDb, without_cost};
 use serde::Serialize;
 
+use common::whole::Whole as _;
 use common::{
     A1, ANSWER, T0, bodies, budget, database, done, filter, query, query_of, run, too_broad,
 };
@@ -616,7 +617,7 @@ async fn doors_have_the_budget() {
             q.sessions(u, &SessionFilter::default(), 500, None, b)
                 .await
                 .err(),
-            q.event_relays(&event, None, &EventRelayFilter::default(), 500, None, b)
+            q.relays_of(&event, None, &EventRelayFilter::default(), 500, None, b)
                 .await
                 .err(),
             denominator::month(&q, &[(month, 1)], cut, Rest::of(b))

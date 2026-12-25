@@ -17,6 +17,7 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use std::time::SystemTime;
 
+use common::whole::Whole as _;
 use common::{
     A1, ALL, ANSWER, INS, T0, acknowledge, acknowledge_of, anonymous, bodies, budget, database,
     done, filter, query, query_storing, rebuild, run,
@@ -644,7 +645,9 @@ async fn one_slot_has_one_statement() {
         assert_eq!(doc.items.unwrap().len(), 2);
         let found = q.event_found(&input(1), None, ANSWER).await.unwrap();
         q.event_marked(&found).await.unwrap();
-        q.event_seen(&found, &PresenceWord::ALL, 5).await.unwrap();
+        q.event_seen(&found, Some((&PresenceWord::ALL, 5)))
+            .await
+            .unwrap();
         q.author(&PubKey(bytes(A1)), ANSWER).await.unwrap();
     });
     Box::pin(in_turn).await;

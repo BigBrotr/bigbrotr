@@ -124,9 +124,9 @@ async fn requests_read(here: &Here) {
 type Said = (Option<References>, [Option<bool>; 2], Vec<String>);
 
 async fn doc_of(q: &Query, of: &Stored) -> EventDoc {
-    q.event(&Input::Event(of.event.id), None, ANSWER)
-        .await
-        .unwrap()
+    let input = Input::Event(of.event.id);
+    let found = q.event_found(&input, None, ANSWER).await.unwrap();
+    q.event_marked(&found).await.unwrap()
 }
 
 fn said(doc: &EventDoc) -> Said {

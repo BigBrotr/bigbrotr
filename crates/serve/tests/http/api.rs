@@ -35,6 +35,7 @@ use crate::common::{
     ANSWER, Answer, OPS, READ, app, asked, get, private, query, query_over, send, start, tick,
     with_proxy,
 };
+use crate::record::whole::Whole as _;
 use crate::recorded::{AUTHOR, D, id, world};
 
 fn relay(n: u32) -> RelayUrl {
@@ -123,9 +124,7 @@ async fn data_routes_equal_query() {
     same(addr, &format!("/v1/events/{article}"), doc, &id(40)).await;
 
     let all = EventRelayFilter::Words(vec![PresenceWord::Unknown, PresenceWord::Served]);
-    let doc = q
-        .event_relays(&event_id(1), None, &all, 1, None, ANSWER)
-        .await;
+    let doc = q.relays_of(&event_id(1), None, &all, 1, None, ANSWER).await;
     let next = doc.as_ref().unwrap().next.clone().unwrap();
     let list = format!("/v1/events/{}/relays?presence=served,unknown", id(1));
     same(
@@ -136,13 +135,13 @@ async fn data_routes_equal_query() {
     )
     .await;
     let doc = q
-        .event_relays(&event_id(1), None, &all, 5, Some(&next), ANSWER)
+        .relays_of(&event_id(1), None, &all, 5, Some(&next), ANSWER)
         .await;
     let target = format!("{list}&limit=5&cursor={next}");
     same(addr, &target, doc, "wss://r2.example").await;
     let two = EventRelayFilter::Relay(relay(2));
     let doc = q
-        .event_relays(&event_id(1), None, &two, 100, None, ANSWER)
+        .relays_of(&event_id(1), None, &two, 100, None, ANSWER)
         .await;
     let target = format!("/v1/events/{}/relays?relay=wss://r2.example", id(1));
     same(addr, &target, doc, "wss://r2.example").await;

@@ -115,9 +115,13 @@ pub(crate) async fn relays(
     cursor: Option<&str>,
 ) -> Result<EventRelaysDoc, Failure> {
     let limit = args.page.limit.unwrap_or(DEFAULT_LIMIT);
-    core.event_relays(id, args.at, filter, limit, cursor, Budget::OPERATOR)
-        .await
-        .map_err(|e| refused(&e, Some(&Input::Event(*id))))
+    let input = Input::Event(*id);
+    let page = async {
+        let found = core.event_found(&input, None, Budget::OPERATOR).await?;
+        core.event_relays(&found, args.at, filter, limit, cursor)
+            .await
+    };
+    page.await.map_err(|e| refused(&e, Some(&input)))
 }
 
 /// The documents of `args` for the reference `input`, as of `now_ms` (the instant of a `--since` duration).
@@ -151,7 +155,7 @@ pub(crate) async fn read(
         if args.raw {
             return Ok((found.into_doc(), Vec::new()));
         }
-        let seen = core.event_seen(&found, &EventRelayFilter::DEFAULT, DEFAULT_LIMIT);
+        let seen = core.event_seen(&found, Some((&EventRelayFilter::DEFAULT, DEFAULT_LIMIT)));
         let (seen, doc) = tokio::try_join!(seen, core.event_marked(&found))?;
         let (doc, relays) = seen.complete(doc);
         Ok((doc, relays.items))

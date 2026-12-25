@@ -383,6 +383,8 @@ pub struct Store {
     /// The ClickHouse URL without its password, which `ch_password` holds: `bigbrotr sql` names its address and opens
     /// the client on its host.
     ch_url: ClickHouseUrl,
+    /// The database of the record: that of the URL, else the one of the user, which the first lookup asks for.
+    database: tokio::sync::OnceCell<String>,
 }
 
 async fn answers(client: &clickhouse::Client) -> Result<(), Error> {
@@ -510,6 +512,7 @@ impl Store {
                 password: String::new(),
                 ..ch.clone()
             },
+            database: tokio::sync::OnceCell::new_with(ch.database.clone()),
         }
     }
 
@@ -552,6 +555,18 @@ impl Store {
     /// The client of this store for a read of the read path, which a request can count.
     pub fn reading(&self) -> reading::Reading {
         self.ch.clone().into()
+    }
+
+    /// The database of the record.
+    async fn database(&self) -> Result<&str, Error> {
+        let asked = || async {
+            let name = self.reading().query("SELECT currentDatabase()").fetch_one();
+            name.await.map_err(ch_error("read the database name"))
+        };
+        self.database
+            .get_or_try_init(asked)
+            .await
+            .map(String::as_str)
     }
 
     pub(crate) fn clickhouse_url(&self) -> &ClickHouseUrl {

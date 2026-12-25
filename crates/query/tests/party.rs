@@ -12,6 +12,7 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_query::{NOT_SHOWN, Newest, Party, Query, RowCount};
 use common::fixture::{A2, A3, Ev, insert_events, tag};
+use common::whole::Whole as _;
 use common::{
     A1, ALL, ANSWER, INS, T0, anonymous, bodies, budget, database, done, filter, merge, query,
     rebuild, run, with_limit,

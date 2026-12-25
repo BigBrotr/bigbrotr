@@ -55,9 +55,12 @@ pub struct Budget { pub max_rows_to_read: u64, pub max_time: Duration } // memor
 impl Query {
     pub async fn events(&self, f: &Filter, after: Option<&Cursor>, b: Budget) -> Result<EventsDoc, ReadError>; // bigbrotr.events/1
     pub async fn count(&self, f: &Filter, by: Option<GroupBy>, b: Budget) -> Result<CountDoc, ReadError>;      // bigbrotr.count/1
-    pub async fn event(&self, input: &Input, at_ms: Option<i64>, b: Budget) -> Result<EventDoc, ReadError>;    // bigbrotr.event/1
-    pub async fn event_relays(&self, id: &EventId, at_ms: Option<i64>, f: &EventRelayFilter, limit: u16, after: Option<&str>,
-                              b: Budget) -> Result<EventRelaysDoc, ReadError>;                                 // bigbrotr.event_relays/1
+    pub async fn event_found(&self, input: &Input, at_ms: Option<i64>, b: Budget) -> Result<FoundEvent, ReadError>;
+    // the two parts of bigbrotr.event/1, which a door reads side by side: SeenEvent::complete joins them
+    pub async fn event_marked(&self, e: &FoundEvent) -> Result<EventDoc, ReadError>;
+    pub async fn event_seen(&self, e: &FoundEvent, first: Option<(&[PresenceWord], u16)>) -> Result<SeenEvent, ReadError>;
+    pub async fn event_relays(&self, e: &FoundEvent, at: Option<Time>, f: &EventRelayFilter, limit: u16,
+                              after: Option<&str>) -> Result<EventRelaysDoc, ReadError>;                       // bigbrotr.event_relays/1
     pub async fn author(&self, pubkey: &PubKey, b: Budget) -> Result<AuthorDoc, ReadError>;                    // bigbrotr.author/1
     pub async fn coverage(&self, by: By, f: &CoverageFilter, limit: u16, after: Option<&str>,
                           b: Budget) -> Result<CoverageDoc, ReadError>;                                        // bigbrotr.coverage/1
@@ -135,7 +138,7 @@ Every request through the core has a budget: rows to read, time, memory. The cor
 | operator: SQL (`bigbrotr sql`, any ClickHouse client) | `reader` | no limit | 600 s; a session may set up to 3,600 s | 4 GB | the same 16 | — |
 | anonymous request in `public` mode | `reader_public` | 20 M rows (start value) | 5 s (start value) | 1 GB (start value), less on a small machine ([flow.md#reader-limits](flow.md#reader-limits)) | 8 (start value) | 64 (start value) |
 
-The two users have separate query limits in ClickHouse and separate queues in `serve` ([The reader users](#sql-limits)). So anonymous traffic can fill only its own slots: an operator request, `bigbrotr event` and `bigbrotr sql` never wait behind it. ClickHouse takes as many statements of a user as `serve` has slots for it, so a request sends one statement at a time in the slot that it holds; one that makes two reads side by side holds a second slot for them: a page ([web.md#event](web.md#event)), and a count with what stands beside it ([Counts](#counts)). A request that finds its queue full, or that ClickHouse refuses for too many queries of its user, gets `503 busy` with `Retry-After`. A request of `serve` that has two reads to make runs them side by side, on a second slot, only while half of the slots of its class stay free after it, else one after the other. So at most a quarter of the slots are second ones, and an address with its 4 requests at once ([Access](#access)) holds at most 6 of the 8.
+The two users have separate query limits in ClickHouse and separate queues in `serve` ([The reader users](#sql-limits)). So anonymous traffic can fill only its own slots: an operator request, `bigbrotr event` and `bigbrotr sql` never wait behind it. ClickHouse takes as many statements of a user as `serve` has slots for it, so a request sends one statement at a time in the slot that it holds; one that makes two reads side by side holds a second slot for them: a page ([web.md#event](web.md#event)), the document of an event ([Events](#res-event)), and a count with what stands beside it ([Counts](#counts)). A request that finds its queue full, or that ClickHouse refuses for too many queries of its user, gets `503 busy` with `Retry-After`. A request of `serve` that has two reads to make runs them side by side, on a second slot, only while half of the slots of its class stay free after it, else one after the other. So at most a quarter of the slots are second ones, and an address with its 4 requests at once ([Access](#access)) holds at most 6 of the 8.
 
 On top of the per-address quota of [Access](#access), `serve` counts the rows read by all anonymous requests together and refuses new anonymous requests with `429 rate-limited` above 2 G rows per minute (start value). So many client addresses (for example the 65,536 /64 networks of one IPv6 /48) cannot together take more than this share.
 

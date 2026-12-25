@@ -23,6 +23,7 @@ mod relay;
 mod relays;
 
 use std::fmt;
+use std::num::NonZeroU64;
 
 use bigbrotr_core::EventId;
 pub use bigbrotr_core::doc::RelayScope as Scope;
@@ -130,10 +131,8 @@ impl std::error::Error for LookupError {
     }
 }
 
-/// One event with its presence summary at `at_ms` (default: W, so what live brought is in it at once; before the first
-/// epoch of collect `now_ms`, the time of the caller).
-/// An id goes through `bb.event_by_id`; an address gives the current version of its coordinate
-/// (docs/spec/data.md#current-state, future rule included).
+/// The event of `event_head` with its versions and the parts of `event_seen`.
+#[cfg(feature = "testkit")]
 pub async fn event(
     door: impl Into<Door<'_>>,
     input: &Input,
@@ -152,7 +151,7 @@ pub async fn current(
 ) -> Result<EventId, LookupError> {
     let door = door.into();
     door.within(async {
-        let body = Reads::of(door).await?.current(coordinate).await?;
+        let (body, _) = Reads::of(door).await?.current(coordinate).await?;
         let mut id = EventId([0; 32]);
         hex::decode_to_slice(&body.id, &mut id.0).map_err(|_| LookupError::NotFound)?;
         Ok(id)
@@ -172,7 +171,10 @@ pub async fn event_with(
     event_in(store.into(), input, at_ms, now_ms, hooks).await
 }
 
-/// `event` in two reads that a caller can put beside others: first this one, then `event_seen`.
+/// The event that `input` names, for `event_versions`, `event_seen` and `event_relays`, at `at_ms`: by default W, so what
+/// live brought is in it at once; before the first epoch of collect `now_ms`, the time of the caller. An id goes through
+/// `id_index`; an address gives the current version of its coordinate (docs/spec/data.md#current-state, future rule
+/// included).
 pub async fn event_head(
     door: impl Into<Door<'_>>,
     input: &Input,
@@ -184,26 +186,29 @@ pub async fn event_head(
         .await
 }
 
-/// Where the event of `head` was seen, with its first `limit` relays that have one of `words`, both from one read of each
-/// view.
+/// The stored versions of the coordinate of `head`, with whether another one is the current one: `None` and false for a
+/// kind that has no coordinate.
+pub async fn event_versions(
+    door: impl Into<Door<'_>>,
+    head: &Head,
+) -> Result<(Option<NonZeroU64>, bool), LookupError> {
+    let door = door.into();
+    door.within(async { Reads::of(door).await?.versions(head).await })
+        .await
+}
+
+/// Where the event of `head` was seen, and with `first` its first relays too: those with one of these words, that many.
+/// Both come from one read of each view.
 pub async fn event_seen(
     door: impl Into<Door<'_>>,
     head: &Head,
-    words: &[PresenceWord],
-    limit: usize,
+    first: Option<(&[PresenceWord], usize)>,
 ) -> Result<(Seen, FirstRelays), LookupError> {
     let door = door.into();
-    let (seen, first) = door
-        .within(seen_in(door, head, Some((words, limit))))
-        .await?;
-    let first = first.unwrap_or_else(|| FirstRelays {
-        items: Vec::new(),
-        has_more: false,
-        declared: Vec::new(),
-    });
-    Ok((seen, first))
+    door.within(seen_in(door, head, first)).await
 }
 
+#[cfg(feature = "testkit")]
 async fn event_in(
     door: Door<'_>,
     input: &Input,
@@ -212,8 +217,10 @@ async fn event_in(
     hooks: Hooks<'_, ()>,
 ) -> Result<Found, LookupError> {
     let head = head_in(door, input, at_ms, now_ms, hooks).await?;
+    let versions = Reads::of(door).await?.versions(&head).await?;
     let (seen, _) = seen_in(door, &head, None).await?;
     let Head { mut doc, plan, .. } = head;
+    (doc.versions, doc.marks.replaced) = versions;
     seen.fill(&mut doc);
     Ok(Found { doc, plan })
 }
@@ -228,17 +235,22 @@ async fn head_in(
     let reads = Reads::of(door).await?;
     let (at_ms, before) = reads.start(at_ms, now_ms).await?;
     hooks.reached(|()| true).await;
-    let (body, plan) = match input {
-        Input::Event(id) | Input::Hex(id) => (
-            reads.by_id(&hex::encode(id.0), &before).await?,
-            Plan::IdIndex,
-        ),
-        Input::Address(c) => (reads.current(c).await?, Plan::Address),
+    let (body, plan, versions) = match input {
+        Input::Event(id) | Input::Hex(id) => {
+            let body = reads.by_id(&hex::encode(id.0), &before).await?;
+            (body, Plan::IdIndex, None)
+        }
+        Input::Address(c) => {
+            let (body, versions) = reads.current(c).await?;
+            (body, Plan::Address, versions)
+        }
         Input::Author(_) => return Err(LookupError::NotAnEvent),
     };
     Ok(Head {
+        d: event::d_tag(&body).to_owned(),
         doc: reads.bare(body).await?,
         plan,
+        versions,
         at_ms,
         before,
     })
@@ -248,19 +260,14 @@ async fn seen_in(
     door: Door<'_>,
     head: &Head,
     first: Option<(&[PresenceWord], usize)>,
-) -> Result<(Seen, Option<FirstRelays>), LookupError> {
+) -> Result<(Seen, FirstRelays), LookupError> {
     if head.doc.provenance == Provenance::Off {
-        return Ok((Seen::not_recorded(), None));
+        return Ok((Seen::not_recorded(), FirstRelays::default()));
     }
     let reads = Reads::of(door).await?;
     let (seen, first) = reads.seen(&head.doc.event, head.at_ms, first).await?;
-    // An address finds its body by the key of `events`, and the views its sightings and presence through `id_index`. An
-    // event with no sighting can have none, or the index hides them: only the row of the event there tells.
-    if head.plan == Plan::Address && seen.sightings.is_none() {
-        match reads.by_id(&head.doc.event.id, &head.before).await {
-            Ok(_) | Err(LookupError::NotFound) => {}
-            Err(e) => return Err(e),
-        }
+    if seen.sightings.is_none() {
+        reads.unseen(head).await?;
     }
     Ok((seen, first))
 }
@@ -271,7 +278,10 @@ async fn seen_in(
 /// months, so no request limits it: the profile of the ClickHouse user holds (docs/spec/api.md#budget).
 pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found, LookupError> {
     let reads = Reads::of(store.into()).await?;
-    let mut doc = reads.bare(reads.scan(id, since).await?).await?;
+    let body = reads.scan(id, since).await?;
+    let d = event::d_tag(&body).to_owned();
+    let mut doc = reads.bare(body).await?;
+    (doc.versions, doc.marks.replaced) = reads.coordinate(&doc.event, &d).await?;
     if doc.provenance == Provenance::Off {
         Seen::not_recorded().fill(&mut doc);
     }
@@ -281,12 +291,12 @@ pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found
     })
 }
 
-/// The page of the collected relays of the event `id` at `at` that `filter` names (docs/spec/api.md#res-event-relays), at
+/// The page of the collected relays of the event of `head` at `at` that `filter` names (docs/spec/api.md#res-event-relays), at
 /// most `limit` items after the cursor `after`, a `next` of an earlier page. A span back from `now_ms` as `at` is one
 /// instant on every page: that of page 1. `NoRelay` for the URL of a relay that collect did not read up to then.
 pub async fn event_relays(
     door: impl Into<Door<'_>>,
-    id: &EventId,
+    head: &Head,
     at: Option<Time>,
     now_ms: i64,
     filter: &EventRelayFilter,
@@ -296,12 +306,11 @@ pub async fn event_relays(
     let door = door.into();
     door.within(async {
         let reads = Reads::of(door).await?;
-        let place = page::place(id, filter, at, after, now_ms)?;
+        let place = page::place(&head.doc.event.id, filter, at, after, now_ms)?;
         let [at] = place.at;
         let at_ms = at.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
-        let (at_ms, before) = reads.start(at_ms, now_ms).await?;
-        let body = reads.by_id(&hex::encode(id.0), &before).await?;
-        page::relays(&reads, &body, at_ms, filter, &place, limit).await
+        let at_ms = reads.at(at_ms, now_ms).await?;
+        page::relays(&reads, head, at_ms, filter, &place, limit).await
     })
     .await
 }
@@ -511,16 +520,10 @@ struct Reads<'s> {
 
 impl<'s> Reads<'s> {
     async fn of(door: Door<'s>) -> Result<Reads<'s>, Error> {
-        let database: String = door
-            .clickhouse()
-            .query("SELECT currentDatabase()")
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the database name"))?;
         Ok(Reads {
             door,
             target: Target {
-                database,
+                database: door.store.database().await?.to_owned(),
                 reads_threads: 1,
             },
         })
@@ -586,6 +589,19 @@ impl<'s> Reads<'s> {
                 self.missed(before).await?;
                 Err(LookupError::NotFound)
             }
+        }
+    }
+
+    /// `IndexIncomplete` where the event of `head` has no sighting because `id_index` hides them. An address finds its body
+    /// by the key of `events`, and the views its sightings and presence through `id_index`: only the row of the event there
+    /// tells.
+    async fn unseen(&self, head: &Head) -> Result<(), LookupError> {
+        if head.plan != Plan::Address {
+            return Ok(());
+        }
+        match self.by_id(&head.doc.event.id, &head.before).await {
+            Ok(_) | Err(LookupError::NotFound) => Ok(()),
+            Err(e) => Err(e),
         }
     }
 
