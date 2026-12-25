@@ -642,8 +642,9 @@ CREATE TABLE bigbrotr.author_kind (
   n         SimpleAggregateFunction(sum, UInt64),
   first_ca  SimpleAggregateFunction(min, UInt64),
   last_ca   SimpleAggregateFunction(max, UInt64),
-  first_ins SimpleAggregateFunction(min, UInt16)
-) ENGINE = AggregatingMergeTree ORDER BY (pubkey, kind)
+  first_ins SimpleAggregateFunction(min, UInt16),
+  restricted UInt8 MATERIALIZED kind IN (4, 78, 1059, 30078)   -- 1: hidden from a reader without a token
+) ENGINE = AggregatingMergeTree PARTITION BY restricted ORDER BY (pubkey, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 

@@ -945,8 +945,10 @@ CREATE TABLE bigbrotr.id_index (
   id8        FixedString(8) CODEC(ZSTD(3)),
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
-  pk4        FixedString(4) CODEC(ZSTD(3))
+  pk4        FixedString(4) CODEC(ZSTD(3)),
+  restricted UInt8          MATERIALIZED kind IN (4, 78, 1059, 30078)   -- 1: hidden from a reader without a token
 ) ENGINE = ReplacingMergeTree
+PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
 SETTINGS index_granularity = 256, storage_policy = 'derived';
 
@@ -957,7 +959,7 @@ CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
   id4        FixedString(4) CODEC(ZSTD(3)),
-  restricted UInt8          MATERIALIZED kind IN (4, 78, 1059, 30078)   -- 1: hidden from a reader without a token
+  restricted UInt8          MATERIALIZED kind IN (4, 78, 1059, 30078)
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
@@ -1663,7 +1665,7 @@ Release: v0.2 (the marks and the drill without repair); v0.3 (steps 1 and 2); v0
 | `checks` | `toYYYYMM(at)` | one per month of census |
 | `samples` | `toYYYYMM(asked_at)` | one per month of collect |
 | `by_arrival` | a week of epoch numbers | those of its window ([#arrival-window](#arrival-window)) |
-| `tags`, `by_author`, `author_relay` | `restricted` ([#restricted-partition](#restricted-partition)) | 2 |
+| `id_index`, `tags`, `by_author`, `author_relay`, `author_kind` | `restricted` ([#restricted-partition](#restricted-partition)) | 2 |
 | the statistics tables of months | the month of the row | [statistics.md](statistics.md) |
 | all others | none | — |
 

@@ -449,6 +449,74 @@ async fn a_slice_of_a_person_is_a_slice() {
     }
 }
 
+// Property: the rows of the restricted kinds move no granule of `id_index` and of `author_kind` for the anonymous reader. Its
+// estimate for an id, and for a key, is the same with 40,000 of them as with none: for each one that starts a granule of
+// the open rows, the last one, one beside each, one below and one above them all, and some of the hidden ones. So neither
+// the ids of a list nor its last granule tell that hidden rows lie there. `reader` counts them. Source of truth: the same
+// open rows before and after, `EXPLAIN ESTIMATE`, and docs/spec/api.md#restricted-cost.
+#[tokio::test]
+async fn hidden_rows_move_no_granule() {
+    let db = TempDb::new().await;
+    let (reader, public) = (db.reader().await, db.reader_public().await);
+    for (table, column, granule, open) in [
+        ("id_index", "id8", 256_u32, 5_000_u32),
+        ("author_kind", "pubkey", 8_192, 20_000),
+    ] {
+        // a key is the hash of a number, cut or doubled to the width of the column
+        let fill = |from: u32, n: u32, kind: &str| {
+            let hash = "reinterpretAsFixedString(sipHash64(number))";
+            let row = match table {
+                "id_index" => {
+                    format!("(id8, created_at, kind, pk4) SELECT {hash}, number, {kind}, 'abcd'")
+                }
+                _ => format!(
+                    "(pubkey, kind, n) SELECT toFixedString(repeat({hash}, 4), 32), {kind}, 1"
+                ),
+            };
+            format!("INSERT INTO {table} {row} FROM numbers({from}, {n})")
+        };
+        let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+        let merge = format!("OPTIMIZE TABLE {table} FINAL");
+        run(fill(0, open, "1")).await;
+        run(merge.clone()).await;
+        let sql = format!("SELECT lower(hex({column})) FROM {table} ORDER BY {column}");
+        let rows: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+        let starts = rows.iter().step_by(granule.try_into().unwrap());
+        let mut keys: Vec<String> = starts.chain(rows.last()).cloned().collect();
+        let beside = |key: &String| {
+            let head = u64::from_str_radix(&key[..16], 16).unwrap();
+            [head - 1, head + 1].map(|head| format!("{head:016x}{}", &key[16..]))
+        };
+        keys.extend(keys.iter().flat_map(beside).collect::<Vec<_>>());
+        keys.extend(["00", "ff"].map(|byte| byte.repeat(rows[0].len() / 2)));
+        let hidden = format!(
+            "SELECT lower(hex(reinterpretAsFixedString(sipHash64(number)))) FROM numbers({open}, 20)"
+        );
+        let hidden: Vec<String> = db.clickhouse().query(&hidden).fetch_all().await.unwrap();
+        keys.extend(hidden.iter().map(|head| head.repeat(rows[0].len() / 16)));
+        let of_keys = async |user: &str| {
+            let mut all = Vec::new();
+            for key in &keys {
+                let sql =
+                    format!("SELECT kind FROM bigbrotr.{table} WHERE {column} IN (unhex('{key}'))");
+                all.push(estimate(&db, user, &sql).await.unwrap());
+            }
+            all
+        };
+        let before = of_keys(&public).await;
+        assert!(before.contains(&u64::from(granule)), "{table}: {before:?}");
+        let last = before[rows.len().div_ceil(granule.try_into().unwrap())];
+        assert!(
+            last > 0 && last < 2 * u64::from(granule),
+            "{table}: {before:?}"
+        );
+        run(fill(open, 40_000, "[4, 78, 1059, 30078][1 + number % 4]")).await;
+        run(merge).await;
+        assert_eq!(of_keys(&public).await, before, "{table}");
+        assert_ne!(of_keys(&reader).await, before, "{table}");
+    }
+}
+
 // Property: the anonymous reader gets no row of a restricted kind from any table that holds a kind beside an id, a key or a
 // tag, and every row of the other kinds; `reader` gets them all. A table with an id or a key and no kind gives it no row,
 // or only those that are marked as open, or stands in `OPEN` with its reason: a new table is red until it does. Source of

@@ -137,7 +137,7 @@ async fn targets(r: Reads<'_>) -> Result<Option<Targets>, ReadError> {
           asked AS (SELECT DISTINCT target, author, toFixedString(substring(target, 1, 8), 8) AS id8 \
                     FROM bigbrotr.deletion WHERE tk = 'e'), \
           found AS (SELECT DISTINCT id8, kind, created_at, pk4 FROM bigbrotr.id_index \
-                    WHERE id8 IN (SELECT id8 FROM asked) AND kind NOT IN ({})) \
+                    WHERE id8 IN (SELECT id8 FROM asked) AND restricted = 0) \
         SELECT 'id', uniqExact(id) FROM bigbrotr.events WHERE (kind, pubkey, created_at, id) IN (\
             SELECT f.kind, a.author, f.created_at, toFixedString(a.target, 32) FROM asked AS a \
             INNER JOIN found AS f ON f.id8 = a.id8 WHERE f.pk4 = toFixedString(substring(a.author, 1, 4), 4)) \

@@ -146,6 +146,9 @@ async fn authors_exclude_one_time_keys() {
         format!("{group} 445 1 {T} {T} {D}"),
     ];
     assert_eq!(rig.read(AUTHOR_KIND).await, kinds);
+    let parts =
+        "SELECT DISTINCT _partition_id, kind IN (4, 78, 1059, 30078) FROM author_kind ORDER BY ALL";
+    assert_eq!(rig.read(parts).await, ["0 false", "1 true"]);
     let one_time = "SELECT count() AS one_time_keys FROM (SELECT pubkey FROM author_kind \
                     GROUP BY pubkey HAVING countIf(kind NOT IN one_time_kinds) = 0)";
     assert_eq!(rig.read(one_time).await, ["2"]);

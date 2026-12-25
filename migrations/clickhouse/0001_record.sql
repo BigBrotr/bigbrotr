@@ -169,8 +169,10 @@ CREATE TABLE IF NOT EXISTS id_index (
   id8        FixedString(8) CODEC(ZSTD(3)),
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
-  pk4        FixedString(4) CODEC(ZSTD(3))
+  pk4        FixedString(4) CODEC(ZSTD(3)),
+  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})   -- 1: hidden from a reader without a token
 ) ENGINE = ReplacingMergeTree
+PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
 SETTINGS index_granularity = 256, storage_policy = 'derived';
 
@@ -181,7 +183,7 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
   id4        FixedString(4) CODEC(ZSTD(3)),
-  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})   -- 1: hidden from a reader without a token
+  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
@@ -734,8 +736,9 @@ CREATE TABLE IF NOT EXISTS author_kind (
   n         SimpleAggregateFunction(sum, UInt64) COMMENT 'Events.',
   first_ca  SimpleAggregateFunction(min, UInt64) COMMENT 'Smallest created_at.',
   last_ca   SimpleAggregateFunction(max, UInt64) COMMENT 'Largest created_at.',
-  first_ins SimpleAggregateFunction(min, UInt16) COMMENT 'Insert day on which this installation first stored such an event.'
-) ENGINE = AggregatingMergeTree ORDER BY (pubkey, kind)
+  first_ins SimpleAggregateFunction(min, UInt16) COMMENT 'Insert day on which this installation first stored such an event.',
+  restricted UInt8 MATERIALIZED kind IN ({restricted_kinds}) COMMENT '1: a restricted kind, which a reader without a token does not get.'
+) ENGINE = AggregatingMergeTree PARTITION BY restricted ORDER BY (pubkey, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -1677,15 +1680,15 @@ GRANT dictGet ON bigbrotr.canon TO reader_public;
 -- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A table
 -- with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
 CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.samples,
-    bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions, bigbrotr.list_span, bigbrotr.day_bodies,
-    bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new, bigbrotr.day_tags, bigbrotr.month_bodies,
-    bigbrotr.month_events, bigbrotr.absence_pairs, bigbrotr.author_month_work, bigbrotr.selective_absence_author,
-    bigbrotr.prune_keys
+    bigbrotr.events, bigbrotr.sightings, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.samples, bigbrotr.current,
+    bigbrotr.list_versions, bigbrotr.list_span, bigbrotr.day_bodies, bigbrotr.day_pairs, bigbrotr.day_events,
+    bigbrotr.day_new, bigbrotr.day_tags, bigbrotr.month_bodies, bigbrotr.month_events, bigbrotr.absence_pairs,
+    bigbrotr.author_month_work, bigbrotr.selective_absence_author, bigbrotr.prune_keys
   USING kind NOT IN ({restricted_kinds}) TO reader_public;
--- The tables whose key starts with a person: the hidden rows are a partition, so that the rows of a read do not tell how
--- many this person has (docs/spec/api.md#restricted-cost).
-CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay
+-- The tables whose key starts with an id or a person: the hidden rows are a partition, so that the rows of a read do not
+-- tell that the id is there, or how many this person has (docs/spec/api.md#restricted-cost).
+CREATE ROW POLICY OR REPLACE restricted ON
+    bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay, bigbrotr.author_kind
   USING restricted = 0 TO reader_public;
 -- Ids and authors of every kind with no column that tells the kind. No answer to a visitor reads them.
 CREATE ROW POLICY OR REPLACE closed ON

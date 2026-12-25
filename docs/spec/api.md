@@ -1901,15 +1901,15 @@ GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every 
 
 -- the restricted kinds, not for a reader without a token (#without-a-token); a user with no policy reads every row
 CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.samples,
-    bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions, bigbrotr.list_span, bigbrotr.day_bodies,
-    bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new, bigbrotr.day_tags, bigbrotr.month_bodies,
-    bigbrotr.month_events, bigbrotr.absence_pairs, bigbrotr.author_month_work, bigbrotr.selective_absence_author,
-    bigbrotr.prune_keys
+    bigbrotr.events, bigbrotr.sightings, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.samples, bigbrotr.current,
+    bigbrotr.list_versions, bigbrotr.list_span, bigbrotr.day_bodies, bigbrotr.day_pairs, bigbrotr.day_events,
+    bigbrotr.day_new, bigbrotr.day_tags, bigbrotr.month_bodies, bigbrotr.month_events, bigbrotr.absence_pairs,
+    bigbrotr.author_month_work, bigbrotr.selective_absence_author, bigbrotr.prune_keys
   USING kind NOT IN (4, 78, 1059, 30078) TO reader_public;
--- The tables whose key starts with a person: the hidden rows are a partition, so that the rows of a read do not tell how
--- many this person has (#restricted-cost).
-CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay
+-- The tables whose key starts with an id or a person: the hidden rows are a partition, so that the rows of a read do not
+-- tell that the id is there, or how many this person has (#restricted-cost).
+CREATE ROW POLICY OR REPLACE restricted ON
+    bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay, bigbrotr.author_kind
   USING restricted = 0 TO reader_public;
 -- Ids and authors of every kind with no column that tells the kind. No answer to a visitor reads them.
 CREATE ROW POLICY OR REPLACE closed ON
