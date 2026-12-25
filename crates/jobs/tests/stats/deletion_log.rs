@@ -246,6 +246,25 @@ async fn a_day_waits_for_the_index() {
     assert!(!day::due(rig.job(), after(D)).await.unwrap());
 }
 
+// Property: the checkpoint of the log, from its first row on, has the version of the relay map that is loaded, as a table
+// that is built with it: the `cut` of an answer gives the oldest version of its tables, and 0 is the map before the
+// first alias. Source of truth: the version written here; docs/spec/statistics.md#checkpoint.
+#[tokio::test]
+async fn the_first_row_names_the_relay_map() {
+    let rig = Rig::new().await;
+    // the version of the other tables of the rig
+    rig.pg(
+        "INSERT INTO job (name, state, checkpoint) VALUES ('canon', 'done', '{\"version\": 7}')",
+    )
+    .await;
+    rig.pg("DELETE FROM derived WHERE tbl = 'deletion_log'")
+        .await;
+    write(&rig, &[Ev::new(1, &author(1), T, &hex32(1, 1), D)]).await;
+    rig.run(D).await;
+    let of = "SELECT tbl, canon FROM derived_state FINAL WHERE tbl IN ('deletion_log', 'kind_day') ORDER BY tbl";
+    assert_eq!(rig.read(of).await, ["deletion_log 7", "kind_day 7"]);
+}
+
 // Property: the count of 200,000 requests fits the least memory that a statement of a job has, 256 MiB, and at a limit at
 // which it does not fit its parts give the same numbers. Source of truth: the numbers of the rows written here, and
 // `system.query_log`.

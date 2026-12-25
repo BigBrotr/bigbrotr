@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::Error;
 use crate::stats::day::Failure;
+use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
     self, Cut, Job, Keys, Params, Session, Statement, in_parts, is_over_memory,
@@ -86,6 +87,8 @@ async fn count(job: Job<'_>, session: &Session, mut row: Derived, day: Day) -> R
         ("marked_by_vanish", by_vanish.into()),
     ];
     run::statement(job, session, sql::load(TABLE)?, &params, TABLE).await?;
+    // The row names no relay, but an answer gives the oldest map version of its tables.
+    row.canon = loaded(session).await?;
     (row.done_ins, row.updated) = (day, SystemTime::now());
     session.checkpoint(job, &row).await
 }

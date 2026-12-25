@@ -649,7 +649,7 @@ fn pruned_of(table: &str) -> String {
 
 /// The version of the relay map that the dictionary holds: the reload writes it in the job row `canon` after it
 /// (docs/spec/data.md#canonical). No row: the map is the identity, version 0.
-async fn loaded(session: &Session) -> Result<i32, Error> {
+pub(super) async fn loaded(session: &Session) -> Result<i32, Error> {
     let position = session.position("canon").await?;
     let version = position.and_then(|p| i32::try_from(p.get("version")?.as_i64()?).ok());
     Ok(version.unwrap_or(0))
