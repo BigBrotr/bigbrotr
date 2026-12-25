@@ -24,6 +24,8 @@ hex.workspace = true
 # The upgrade of a request that axum serves, and the socket that it becomes.
 hyper.workspace = true
 hyper-util.workspace = true
+# The metrics of the live tail (docs/spec/code.md#metrics).
+prometheus-client.workspace = true
 # The random half of a request id.
 rand.workspace = true
 serde.workspace = true

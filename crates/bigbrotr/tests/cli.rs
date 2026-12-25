@@ -578,7 +578,7 @@ async fn migrate_sets_each_user_from_its_file() {
         );
     }
 
-    let probe = format!("{}_probe", db.name());
+    let probe = db.own("probe");
     let create_user = format!("CREATE USER `{probe}`");
     let checks =
         "INSERT INTO checks (type, host, relay, at, status) VALUES ('open', 1, 1, now64(3), 'ok')";
