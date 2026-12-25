@@ -415,7 +415,7 @@ async fn rebuild_v010_tables() {
 // second record.
 #[tokio::test]
 async fn late_rebuild_after_7_days() {
-    let rows = "SELECT * FROM deletion FINAL ORDER BY ALL";
+    let rows = "SELECT * EXCEPT hit FROM deletion FINAL ORDER BY ALL";
     let request = |level: &'static str| {
         let e = Ev::new(5, &hex32(1, 1), T, &hex32(2, 2), D).level(level);
         let targets = [hex32(3, 3), hex32(3, 4)];

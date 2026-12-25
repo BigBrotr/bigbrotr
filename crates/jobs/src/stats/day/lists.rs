@@ -12,7 +12,9 @@ use serde_json::Value;
 use super::step::insert;
 use crate::Error;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{self, Cut, Job, Session, Statement, halves, in_parts, is_over_memory};
+use crate::stats::run::{
+    self, Cut, Job, Keys, Session, Statement, halves, in_parts, is_over_memory,
+};
 use crate::stats::sql;
 
 /// The versions of the lists of a step, in both states.
@@ -22,36 +24,17 @@ const VERSIONS: &str = "list_versions";
 /// engine: its rows come to the process, for the URL rules.
 const TO_THE_PROCESS: u64 = 16;
 
-/// The authors `p` to `q`, both in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Part {
-    p: [u8; 32],
-    q: [u8; 32],
-}
-
-impl Part {
-    fn bounds(self) -> Vec<(&'static str, Value)> {
-        vec![
-            ("p", hex::encode(self.p).into()),
-            ("q", hex::encode(self.q).into()),
-        ]
-    }
-}
-
 /// The authors in parts of at most `k` rows, from the rows by the first byte of their keys, in the order of the bytes.
 /// A byte above `k` is a part of its own. The parts hold every author.
-fn parts(weights: &[(u8, u64)], k: u64) -> Vec<Part> {
+fn parts(weights: &[(u8, u64)], k: u64) -> Vec<Keys> {
     let mut parts = Vec::new();
-    let mut open = Part {
-        p: [0; 32],
-        q: [0xff; 32],
-    };
+    let mut open = Keys::ALL;
     let mut sum = 0_u64;
     for &(byte, n) in weights {
         if sum > 0 && sum.saturating_add(n) > k {
             let mut last = [0xff; 32];
             last[0] = byte - 1;
-            parts.push(Part { q: last, ..open });
+            parts.push(Keys { q: last, ..open });
             open.p[0] = byte;
             sum = 0;
         }
@@ -85,7 +68,7 @@ impl<'a> Lists<'a> {
     }
 
     /// The parts of at most `k` rows, a row for each version and each tag.
-    async fn parts(&self, k: u64) -> Result<Vec<Part>, Error> {
+    async fn parts(&self, k: u64) -> Result<Vec<Keys>, Error> {
         const FILE: &str = "list_weights";
         let weights: Vec<(u8, u64)> =
             run::rows(self.job, sql::load(FILE)?, &self.params, FILE).await?;
@@ -97,32 +80,32 @@ impl<'a> Lists<'a> {
     }
 
     /// `part` in two, between the lowest and the highest of its authors; none: it is one author.
-    async fn cut(&self, part: Part) -> Result<Vec<Part>, Error> {
+    async fn cut(&self, part: Keys) -> Result<Vec<Keys>, Error> {
         const FILE: &str = "list_ends";
         let params = [&self.params[..], &part.bounds()].concat();
         let halves = halves(self.job, FILE, &params).await?;
         Ok(halves.map_or_else(Vec::new, |(q, p)| {
-            vec![Part { q, ..part }, Part { p, ..part }]
+            vec![Keys { q, ..part }, Keys { p, ..part }]
         }))
     }
 
     /// Sends the file `file`, which fills `<table>_slice` of `target`, for each of `parts`, and for the halves of one
     /// that does not fit.
-    async fn send(&self, file: &str, target: Target, parts: &[Part]) -> Result<(), Error> {
+    async fn send(&self, file: &str, target: Target, parts: &[Keys]) -> Result<(), Error> {
         let statement = Statement {
             target,
             sql: sql::load(file)?,
             params: &self.params,
         };
         for &part in parts {
-            let cut = |part| -> Cut<'_, Part> { Box::pin(self.cut(part)) };
-            in_parts(self.job, self.session, statement, part, Part::bounds, cut).await?;
+            let cut = |part| -> Cut<'_, Keys> { Box::pin(self.cut(part)) };
+            in_parts(self.job, self.session, statement, part, Keys::bounds, cut).await?;
         }
         Ok(())
     }
 
     /// Makes `list_versions` new, with the versions of `parts`.
-    async fn versions(&self, parts: &[Part]) -> Result<(), Error> {
+    async fn versions(&self, parts: &[Keys]) -> Result<(), Error> {
         self.session.prove().await?;
         place::renew(self.job.store, VERSIONS).await?;
         self.send(VERSIONS, Target::Working(VERSIONS), parts).await
@@ -227,7 +210,7 @@ fn canonical_rows(rows: Vec<Written>) -> Vec<Written> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Part, parts};
+    use super::{Keys, parts};
 
     // Property: the parts follow each other over every author, each with at most K rows, but a byte above K, which is
     // alone. Source of truth: the counts written here.
@@ -236,7 +219,7 @@ mod tests {
         let part = |first: u8, last: u8| {
             let (mut p, mut q) = ([0; 32], [0xff; 32]);
             (p[0], q[0]) = (first, last);
-            Part { p, q }
+            Keys { p, q }
         };
         assert_eq!(parts(&[(7, 3)], 5), [part(0, 255)]);
         assert_eq!(parts(&[(0, 3), (9, 2)], 5), [part(0, 255)]);

@@ -331,25 +331,32 @@ impl Reads {
 
     /// The reads so far, in their order.
     pub(crate) async fn so_far(&self, db: &TempDb) -> Vec<Read> {
-        self.timed(db).await.into_iter().map(|(_, r)| r).collect()
+        let reads = self.timed(db, "endsWith(log_comment, ' read')").await;
+        reads.into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// The statements of any kind so far, in their order.
+    pub(crate) async fn all_so_far(&self, db: &TempDb) -> Vec<Read> {
+        let sent = self.timed(db, "startsWith(log_comment, 'query ')").await;
+        sent.into_iter().map(|(_, r)| r).collect()
     }
 
     /// The reads so far that started after each value of `starts`, up to the next one.
     pub(crate) async fn of_each(&self, db: &TempDb, starts: &[Reads]) -> Vec<Vec<Read>> {
         let mut each = vec![Vec::new(); starts.len()];
-        for (at, read) in self.timed(db).await {
+        for (at, read) in self.timed(db, "endsWith(log_comment, ' read')").await {
             let after = starts.iter().filter(|s| s.0 <= at).count();
             each[after - 1].push(read);
         }
         each
     }
 
-    /// The reads so far, each after its start. The engine logs the start of a statement before it answers, so every
+    /// The statements `named` so far, each after its start. The engine logs the start of a statement before it answers, so every
     /// start is there after a flush, and the ends are read until there is one for each.
-    async fn timed(&self, db: &TempDb) -> Vec<(String, Read)> {
+    async fn timed(&self, db: &TempDb, named: &str) -> Vec<(String, Read)> {
         let of = |kind: &str| {
             format!(
-                "current_database = ? AND endsWith(log_comment, ' read') AND type = '{kind}' \
+                "current_database = ? AND {named} AND type = '{kind}' \
                  AND query_start_time_microseconds >= '{}'",
                 self.0
             )

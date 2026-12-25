@@ -11,7 +11,7 @@ const D2: u16 = 20_761;
 const D3: u16 = 20_762;
 
 /// The views of this file, each with an order that no two of its rows share.
-const VIEWS: [(&str, &str); 15] = [
+const VIEWS: [(&str, &str); 16] = [
     ("author_cohort", "class, month, key"),
     ("author_dist", "metric, value_min, insert_month"),
     ("author_relay", "pubkey_prefix, relay"),
@@ -20,6 +20,7 @@ const VIEWS: [(&str, &str); 15] = [
         "month, scope, kind, nip, family, events_min NULLS FIRST",
     ),
     ("cited_day", "insert_day, reference, authors DESC, id"),
+    ("deletion_log", "insert_day"),
     ("facet_day", "facet, day, value"),
     ("facet_month", "facet, month, kind, value"),
     ("headline_log", "name, start, insert_day"),
@@ -33,12 +34,13 @@ const VIEWS: [(&str, &str); 15] = [
 ];
 
 /// The tables that these views read, whose parts no merge of the test may join.
-const TABLES: [&str; 12] = [
+const TABLES: [&str; 13] = [
     "author_cohort",
     "author_dist",
     "author_relay",
     "author_volume_month",
     "cited_day",
+    "deletion_log",
     "facet_day",
     "facet_month",
     "headline_log",
@@ -335,6 +337,20 @@ async fn v04_question_views_exact() {
             r"2026-11-03 events_total \N 12 \N \N \N 2026-11-04 00:20:01.000",
         ]
     );
+
+    insert(
+        &db,
+        "deletion_log",
+        &[
+            "('2026-11-03', 1, 2, 3, 4, 5, 6, 7, '2026-11-04 00:20:00.000')".to_owned(),
+            "('2026-11-03', 8, 2, 3, 4, 5, 6, 7, '2026-11-04 00:20:01.000')".to_owned(),
+        ],
+    )
+    .await;
+    assert_eq!(
+        read(&db, "deletion_log").await,
+        ["2026-11-03 8 2 3 4 5 6 7 2026-11-04 00:20:01.000"]
+    );
 }
 
 // Property: bb.replication_summary gives of each histogram its events, their mean, the nearest-rank median and 90th
@@ -463,11 +479,13 @@ async fn overlap_says_the_coverage_of_both() {
         &db,
         "coverage_month",
         &[
-            format!("(1, 202611, 'anon', 'req', 10, 100, [], map(), {D1})"),
+            format!("(1, 202611, 'anon', 'req', [], 10, 100, [], map(), {D1})"),
             format!(
-                "(1, 202611, 'anon', 'req', 25, 100, [], map(), {D2}), (1, 202611, 'auth', 'neg', 75, 100, [], map(), {D2}), \
-                 (1, 202610, 'anon', 'req', 100, 100, [], map(), {D2}), (3, 202611, 'anon', 'req', 0, 0, [], map(), {D2}), \
-                 (2, 202611, 'anon', 'req', 0, 100, [], map(), {D2})"
+                "(1, 202611, 'anon', 'req', [], 25, 100, [], map(), {D2}), \
+                 (1, 202611, 'auth', 'neg', [], 75, 100, [], map(), {D2}), \
+                 (1, 202610, 'anon', 'req', [], 100, 100, [], map(), {D2}), \
+                 (3, 202611, 'anon', 'req', [], 0, 0, [], map(), {D2}), \
+                 (2, 202611, 'anon', 'req', [], 0, 100, [], map(), {D2})"
             ),
         ],
     )

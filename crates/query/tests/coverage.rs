@@ -195,7 +195,7 @@ async fn document_words() {
     run(
         &db,
         &format!(
-            "INSERT INTO retention VALUES (5, {}, 1, 'anon', 0, {}, 1)",
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES (5, {}, 1, 'anon', 0, {}, 1)",
             start(1),
             (NOVEMBER + 10) * DAY
         ),

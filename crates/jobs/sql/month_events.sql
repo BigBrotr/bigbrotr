@@ -4,7 +4,6 @@
 -- insert day {d}. A pseudo relay of an import holds nothing. The bodies come from month_bodies.
 INSERT INTO month_events_slice
 WITH
-  toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC') AS cut,
   toDateTime64(0, 3, 'UTC') AS never,
   -- a pair has a removal in force at the end of {d} when its newest gone row, or the horizon above created_at, has no
   -- back row after it and no sighting, by any method, at or after it (docs/spec/data.md#presence)
@@ -12,13 +11,13 @@ WITH
     SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
            maxIf(at, state = 'gone') AS gone_at, maxIf(at, state = 'back') AS back_at
     FROM transitions
-    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND at < cut
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND ins <= {d:UInt16}
     GROUP BY created_at, id, r),
   -- per relay the newest horizon above created_at, as steps: it holds from t_from up to the next step
   steps AS (
     SELECT r, p.1 AS t_from, p.2 AS below_at
     FROM (SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, groupArray((t_from, t_min, at)) AS rows
-          FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND at < cut GROUP BY r)
+          FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND ins <= {d:UInt16} GROUP BY r)
     ARRAY JOIN arrayMap(t -> (t, arrayMax(arrayMap(x -> if(x.1 <= t AND t < x.2, x.3, never), rows))),
                         arraySort(arrayDistinct(arrayConcat(rows.1, rows.2)))) AS p),
   audits AS (
@@ -72,7 +71,7 @@ SELECT c.created_at, c.id, c.kind, e.pubkey, e.content_len, e.d, c.restricted,
                               e.deleted OR hasAny(e.vanished, [0, x.1]), 'deleted',
                               e.expires > 0 AND e.expires <= toUnixTimestamp(x.8), 'expired', 'unexplained')), c.copies)
 FROM seen AS c
-LEFT JOIN event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String}, since = never, until = never,
+LEFT JOIN event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String}, d1 = 1, d2 = 0,
                        gone = 0, source = '^month_bodies$') AS e ON e.created_at = c.created_at AND e.id = c.id
 ASOF LEFT JOIN lists AS l ON l.pubkey = e.pubkey AND l.t_from <= c.created_at
 SETTINGS join_use_nulls = 0

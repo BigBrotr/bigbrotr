@@ -568,7 +568,7 @@ async fn retention_horizon_latest() {
     let db = database().await;
     run(
         &db,
-        "INSERT INTO retention VALUES (1, '2026-11-03 10:00:00.000', 1, 'anon', 1000, 1790000000, 9), \
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES (1, '2026-11-03 10:00:00.000', 1, 'anon', 1000, 1790000000, 9), \
          (1, '2026-11-04 10:00:00.900', 2, 'anon', 1000, 1780000000, 3), \
          (1, '2026-11-04 09:00:00.000', 3, 'anon', 2000, 1785000000, 3), \
          (1, '2026-11-02 09:00:00.000', 4, 'auth', 0, 5, 0), \

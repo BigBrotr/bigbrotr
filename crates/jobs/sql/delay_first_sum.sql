@@ -1,11 +1,10 @@
 -- The rows of delay_first of the insert day {d} (docs/spec/statistics.md#delay-first), from delay_first_part. A late
 -- arrival is of a burst with 20 of one relay in one minute; else it is backdated when a history session of another relay
--- covered its second for its kind and ended before {d}, but not for the kinds {restricted}, whose absence no session
+-- covered its second for its kind on an insert day before {d}, but not for the kinds {restricted}, whose absence no session
 -- proves. The sessions are not compared with the arrivals one by one: a running sum over the ends of their windows
 -- counts, per set of skipped kinds, those that hold a second, of every relay and of the relay of the arrival.
 INSERT INTO delay_first_next
 WITH
-  toDateTime64(toDate({d:UInt16}), 3, 'UTC') AS day_from,
   burst AS (
     SELECT relay, minute FROM delay_first_part WHERE ins = {d:UInt16} AND minute != 0
     GROUP BY relay, minute HAVING sum(n) >= 20),
@@ -25,7 +24,7 @@ WITH
                                      JSONExtract(filter, 'saturated',
                                                  'Array(Tuple(second UInt64, kinds Array(UInt16)))').second)) AS full
     FROM sessions FINAL
-    WHERE method IN ('req', 'neg') AND status != 'open' AND ended < day_from AND t_from < t_to),
+    WHERE method IN ('req', 'neg') AND status != 'open' AND ins < {d:UInt16} AND t_from < t_to),
   covered AS (
     SELECT DISTINCT second, kind, r AS relay
     FROM (

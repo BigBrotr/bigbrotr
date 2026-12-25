@@ -1918,7 +1918,7 @@ async fn v05_scan_views_canonical() {
         run(
             &db,
             &format!(
-                "INSERT INTO transitions VALUES (1600000000, unhex('{id}'), 2, '2026-12-02 00:00:00.500', 'gone', 7), \
+                "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES (1600000000, unhex('{id}'), 2, '2026-12-02 00:00:00.500', 'gone', 7), \
                  (1600000000, unhex('{id}'), 3, '2026-12-02 00:00:00.500', 'back', 9)"
             ),
         )
@@ -2062,6 +2062,7 @@ async fn views_declare_their_columns() {
             "delay_summary",
             "deletion",
             "deletion_compliance",
+            "deletion_log",
             "derived_state",
             "event",
             "event_by_id",

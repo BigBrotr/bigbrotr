@@ -2,9 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_store::coverage::{Count, Denominators, denominators};
 
-use crate::rig::{D, DAY, Ev, Rig, Seen, T, hex32};
+use crate::rig::{D, DAY, Ev, Numbers, Rig, Seen, T, after, hex32};
+use crate::run::{Sent, limited, memory, sent};
 
 const HOUR: u64 = 3_600;
 /// 2025-03-01 00:00 UTC.
@@ -580,6 +582,153 @@ async fn failed_windows_with_status() {
         rig.read(spans).await,
         [format!("[{APRIL}] [{}]", APRIL + DAY)]
     );
+}
+
+// Property: the days one after the other leave the rows that a rebuild makes from every session, in one range of days and in
+// ranges of a few sessions: with windows that overlap, touch and repeat over the days, other skipped kinds, sessions that
+// covered less than they asked, and a month that a prune removed between two days and a session covered again. A session that
+// ended before midnight, and whose row came after it, is of the insert day of its row: the day before does not have it, and it
+// is not lost. A day whose rows stand, done again, counts no session twice. Source of truth: the same sessions, read
+// whole, which `coverage_tables_equal_sessions` compares with the walks; the late one by hand.
+#[tokio::test]
+async fn days_equal_a_rebuild() {
+    const ROWS: &str = "SELECT (SELECT groupArray(tuple(* EXCEPT as_of)) FROM (SELECT * FROM coverage_span FINAL ORDER BY ALL)), \
+         (SELECT groupArray(tuple(*)) FROM (SELECT * FROM coverage_month FINAL ORDER BY ALL))";
+    const LATE: &str = "SELECT month, as_of, windows.1, covered_s FROM coverage_month FINAL WHERE relay = 6 ORDER BY month";
+    let rig = Rig::new().await;
+    let notes = [
+        EPHEMERAL,
+        r#""skipped":[[0,1],[7,7]]"#,
+        r#""kept":[[1,1],[7,7]]"#,
+    ];
+    let mut numbers = Numbers(2_795);
+    let mut all = Vec::new();
+    for day in D..D + 4 {
+        an_event(&rig, day).await;
+        for _ in 0..40 {
+            let mut pick = |n: u64| numbers.below(n);
+            let from = MARCH - 28 * DAY + pick(80 * 24) * HOUR;
+            let asked = (from, from + (1 + pick(5 * 24)) * HOUR);
+            let status = ["ok", "ok", "interrupted", "refused"][usize::try_from(pick(4)).unwrap()];
+            let written = match status {
+                "ok" => asked,
+                "refused" => (asked.1, asked.1),
+                _ => (asked.0 + pick((asked.1 - asked.0) / HOUR) * HOUR, asked.1),
+            };
+            all.push(Walk {
+                relay: [1, 2, 3, 5][usize::try_from(pick(4)).unwrap()],
+                access: ["anon", "auth"][usize::from(pick(5) == 4)],
+                method: ["req", "neg"][usize::from(pick(3) == 2)],
+                asked,
+                written,
+                note: notes[usize::try_from(pick(3)).unwrap()],
+                status,
+                day,
+            });
+        }
+    }
+    walks(&rig, 1, &all).await;
+    let next = T + DAY;
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, ins, status) VALUES \
+         (900, 6, 'anon', 'req', '{{\"since\":{MARCH},\"until\":{}}}', {MARCH}, {}, {}, {}, {}, 'ok')",
+        MARCH + HOUR - 1,
+        MARCH + HOUR,
+        next - 60,
+        next - 1,
+        D + 1
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) VALUES \
+         (1, {at}, 'months', '[202503]', ['events'], 'done', 3, 0, {at})",
+        at = next + DAY + HOUR
+    ))
+    .await;
+
+    rig.run(D).await;
+    assert!(rig.read(LATE).await.is_empty());
+    for day in D + 1..D + 4 {
+        rig.run(day).await;
+        assert_eq!(
+            rig.read(LATE).await,
+            [format!("202503 {} [{MARCH}] 3600", D + 1)]
+        );
+    }
+    let rows = rig.read(ROWS).await;
+    for table in ["coverage_span", "coverage_month"] {
+        rig.checkpoint(table, D + 2, "ok").await;
+    }
+    rig.run(D + 3).await;
+    assert_eq!(rig.read(ROWS).await, rows, "the last day done again");
+
+    for k in [1_000, 25] {
+        let tables = ["coverage_span", "coverage_month"];
+        let run = rebuild::run(rig.job(), &tables, Removed::Keep, after(D + 3), k);
+        assert!(run.await.unwrap().unwrap().failed.is_empty());
+        assert_eq!(
+            rig.read(ROWS).await,
+            rows,
+            "a rebuild, {k} sessions a statement"
+        );
+    }
+}
+
+// Property: the coverage fits the least memory that a statement of a job has, 256 MiB: that of a relay with 20,000 windows
+// that touch no other, beside 60 more relays, takes one statement a table. At a limit at which it does not fit, its parts,
+// by relay and then by insert day, give the same rows. Source of truth: the number and the length of the windows as written
+// here, the rows with the higher limit, `system.query_log`; docs/spec/flow.md#jobs-limits.
+#[tokio::test]
+async fn coverage_fits_the_least_memory() {
+    const TABLES: [&str; 2] = ["coverage_span", "coverage_month"];
+    const ROWS: &str = "SELECT (SELECT (count(), sum(cityHash64(* EXCEPT as_of))) FROM coverage_span FINAL), \
+         (SELECT (count(), sum(cityHash64(*))) FROM coverage_month FINAL)";
+    const PIECES: &str = "SELECT (SELECT length(spans) FROM coverage_span FINAL WHERE relay = 1), \
+         (SELECT sum(covered_s) FROM coverage_month FINAL WHERE relay = 1)";
+    let rig = Rig::new().await;
+    for day in D..D + 4 {
+        an_event(&rig, day).await;
+    }
+    // an hour of every two of relay 1, and an hour of every day of the others, asked in no order on four days
+    for (id, relay, n, every) in [
+        (1, "1", 20_000, 7_200),
+        (20_001, "5 + number % 60", 60_000, 1_440),
+    ] {
+        rig.ch(&format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, ins, status) \
+             SELECT {id} + number, {relay}, 'anon', 'req', \
+                    concat('{{\"since\":', toString(t_from), ',\"until\":', toString(t_to - 1), \
+                           ',\"skipped\":[[', toString(number % 7), ',', toString(number % 7), ']]}}'), \
+                    1580000000 + number * {every} AS t_from, t_from + 3600 AS t_to, ended, \
+                    toDateTime64({T} + number % 4 * {DAY} + 60, 3, 'UTC') AS ended, {D} + number % 4, 'ok' \
+             FROM numbers({n})"
+        ))
+        .await;
+    }
+    let mut rows = Vec::new();
+    let mut before = [0, 0];
+    for (bytes, is_cut) in [(256 << 20, false), (40_000_000, true)] {
+        let store = limited(&rig, &memory(bytes)).await;
+        let run = rebuild::run(
+            rig.job_on(&store),
+            &TABLES,
+            Removed::Keep,
+            after(D + 3),
+            1_000_000,
+        );
+        let failed = Box::pin(run).await.unwrap().unwrap().failed;
+        assert!(failed.is_empty(), "{bytes} bytes: {failed:?}");
+        for (table, before) in TABLES.into_iter().zip(&mut before) {
+            let all = sent(&rig, table, *before + 1).await;
+            let now = &all[*before..];
+            assert!(now.iter().all(Sent::whole_or_cut), "{now:?}");
+            assert_eq!(now.len() > 1, is_cut, "{table} at {bytes} bytes");
+            *before = all.len();
+        }
+        assert_eq!(rig.read(PIECES).await, ["20000 72000000"]);
+        rows.push(rig.read(ROWS).await);
+    }
+    assert_eq!(rows[0], rows[1]);
 }
 
 // Property: to the second, the spans join two windows that overlap or touch with the same kinds, keep apart two with

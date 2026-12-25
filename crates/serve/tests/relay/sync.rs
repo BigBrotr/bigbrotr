@@ -93,7 +93,7 @@ async fn neg_sync() {
         newest.created_at, newest.id
     );
     let deleted = format!(
-        "INSERT INTO deletion SELECT 'e', unhex('{0}'), unhex('{1}'), '', 1900000000, (0, '')",
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) SELECT 'e', unhex('{0}'), unhex('{1}'), '', 1900000000",
         id_of(5),
         bodies()[5].pubkey
     );

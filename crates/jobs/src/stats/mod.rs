@@ -2,6 +2,7 @@
 //! of its own.
 
 pub mod day;
+mod deletion_log;
 mod headline;
 pub mod health;
 pub mod level_raise;

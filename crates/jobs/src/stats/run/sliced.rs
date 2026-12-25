@@ -174,9 +174,37 @@ pub(in crate::stats) async fn halves(
         .and_then(|&Ends { least, most }| between(least, most)))
 }
 
+/// A part of the keys, `p` to `q`, both in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Keys {
+    pub(crate) p: [u8; 32],
+    pub(crate) q: [u8; 32],
+}
+
+impl Keys {
+    pub(crate) const ALL: Keys = Keys {
+        p: [0; 32],
+        q: [0xff; 32],
+    };
+
+    pub(crate) fn bounds(self) -> Vec<(&'static str, Value)> {
+        vec![
+            ("p", hex::encode(self.p).into()),
+            ("q", hex::encode(self.q).into()),
+        ]
+    }
+
+    /// The part in two halves of its range; none: it is one key.
+    pub(crate) fn halves(self) -> Vec<Keys> {
+        between(self.p, self.q).map_or_else(Vec::new, |(q, p)| {
+            vec![Keys { q, ..self }, Keys { p, ..self }]
+        })
+    }
+}
+
 /// Two keys next to each other about halfway between `least` and `most`: the first is not below `least`, the second not
 /// above `most`, so there is a key on both sides. None when the two are equal.
-pub(crate) fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
+fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
     let at = (0..32).find(|&n| least[n] != most[n])?;
     let half = least[at].midpoint(most[at]);
     let (mut low, mut high) = (least, most);

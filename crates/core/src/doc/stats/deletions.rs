@@ -1,5 +1,5 @@
 //! `bigbrotr.stats.deletions/1`: the deletion (NIP-09) and vanish (NIP-62) requests per month (`kind_day`), their
-//! targets of the same author (`deletion`) and the current events they mark (`current` with `deletion`).
+//! targets of the same author and the current events that they mark, as counted at the end of the day (`deletion_log`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -19,10 +19,10 @@ pub struct DeletionsDoc {
     /// `{}` without `compare`.
     pub params: CompareParams,
     // docs/spec/api.md#cut.
-    /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut: `deletion` keeps only
-    /// its last state.
+    /// Null with `not_kept_per_insert_day` for a day that has no count of its own, because the job closed it together
+    /// with a later one, or one from before a raise of the requests; with `not_yet` until the first count after the raise.
     pub targets: Option<Targets>,
-    /// Null when `targets` is, with the same word: `current` keeps only its last state.
+    /// Null when `targets` is, with the same word.
     pub marked: Option<Marked>,
     // docs/spec/api.md#res-stats, "An empty answer".
     /// Null, with its word, when an empty list would read as "none exist" and it is not known.

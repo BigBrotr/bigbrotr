@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::Error;
 use crate::nip85::Publishing;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{self, Cut, Job, Session, Statement, between, in_parts, may_start};
+use crate::stats::run::{self, Cut, Job, Keys, Session, Statement, in_parts, may_start};
 use crate::stats::sql;
 
 /// The job lock of a run, and the name of its position (`Position`).
@@ -265,29 +265,6 @@ pub async fn run(
         session.unlock(lock).await?;
     }
     ran
-}
-
-/// A part of the keys, `p` to `q`, both in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Keys {
-    p: [u8; 32],
-    q: [u8; 32],
-}
-
-impl Keys {
-    fn bounds(self) -> Vec<(&'static str, Value)> {
-        vec![
-            ("p", hex::encode(self.p).into()),
-            ("q", hex::encode(self.q).into()),
-        ]
-    }
-
-    /// The part in two halves of its range; none: it is one key.
-    fn halves(self) -> Vec<Keys> {
-        between(self.p, self.q).map_or_else(Vec::new, |(q, p)| {
-            vec![Keys { q, ..self }, Keys { p, ..self }]
-        })
-    }
 }
 
 /// Every key in parts of the same range, one for each `2 × k` of `rows`: keys look random, so the

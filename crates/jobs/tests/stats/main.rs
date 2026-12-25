@@ -18,6 +18,7 @@ mod current;
 mod day;
 mod day_job;
 mod delays;
+mod deletion_log;
 mod deletions;
 mod facets;
 mod first;

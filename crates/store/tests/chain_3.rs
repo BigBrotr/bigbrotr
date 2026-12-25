@@ -560,9 +560,10 @@ mod chain {
         }
     }
 
-    // Property: `session_span` has the window of each closed `req` and `neg` session on the UTC day of its end, with the
-    // kinds that it did not ask for, said as such or as the kinds that it kept, and whether it found an event; one that covered
-    // nothing and found nothing says nothing, nor does an open or a live one. A row that comes twice changes nothing.
+    // Property: `session_span` has the window of each closed `req` and `neg` session on the insert day of its row, also of
+    // one that ended the day before, with the kinds that it did not ask for, said as such or as the kinds that it kept, and
+    // whether it found an event; one that covered nothing and found nothing says nothing, nor does an open or a live one. A
+    // row that comes twice changes nothing.
     // Source of truth: docs/spec/data.md#session-span, and the sessions written here.
     #[tokio::test]
     async fn session_span_is_the_windows_of_the_rows() {
@@ -578,10 +579,19 @@ mod chain {
             filter: filter.to_owned(),
             ..session(id, relay, t_from, t_to, Status::Ok)
         };
-        let mut e = testkit::epoch(1);
+        let mut before = testkit::epoch(1);
+        before.push_session(of(
+            1,
+            r[0],
+            (10, 20),
+            T - 2,
+            0,
+            r#"{"since":10,"until":19}"#,
+        ));
+        testkit::seal(&mut before, T - 1, W_MS);
+        let mut e = testkit::epoch(2);
         for row in [
-            of(1, r[0], (10, 20), T - 1, 0, r#"{"since":10,"until":19}"#),
-            of(2, r[0], (10, 20), T, 7, r#"{"skipped":[[1,4],[7,7]]}"#),
+            of(2, r[0], (10, 20), T - 1, 7, r#"{"skipped":[[1,4],[7,7]]}"#),
             of(
                 3,
                 r[0],
@@ -604,8 +614,10 @@ mod chain {
         ] {
             e.push_session(row);
         }
-        testkit::seal(&mut e, SEAL_MS, W_MS);
-        db.writer().await.commit(&e).await.unwrap();
+        testkit::seal(&mut e, T + 10, W_MS);
+        let mut writer = db.writer().await;
+        writer.commit(&before).await.unwrap();
+        writer.commit(&e).await.unwrap();
         let want = [
             (DAY - 1, r[0].0, "req", "[(10,20,[],0)]"),
             (

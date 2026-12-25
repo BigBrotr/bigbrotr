@@ -1,4 +1,4 @@
--- The transitions that a filter selects, of the audits that ended up to a cut: the columns of `bb.transition`
+-- The transitions that a filter selects, of the insert days up to a cut: the columns of `bb.transition`
 -- (docs/spec/data.md#views). The table has no kind, so a filter on kinds reads the events of its ids.
 WITH
   (SELECT (groupArray(id), groupArray(url)) FROM (
@@ -16,7 +16,7 @@ SELECT
   t.session AS session
 FROM transitions AS t FINAL
 WHERE t.created_at BETWEEN {from:UInt64} AND {to:UInt64}
-  AND toUInt16(toDate(t.at, 'UTC')) BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
+  AND t.ins BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
   AND (empty({kinds:Array(UInt16)})
        OR (t.created_at, t.id) IN (
          SELECT created_at, id FROM events
