@@ -330,6 +330,22 @@ async fn the_growth_is_from_day_to_day() {
     assert_eq!(c.growth_per_day(now).await.unwrap(), None);
 }
 
+// Property: a row that maintain wrote while the clock of the host was 40 days ahead hides no growth: the days before now
+// stay, and the growth of now is known. Source of truth: 3 GB a day added here.
+#[tokio::test]
+async fn a_row_of_a_clock_ahead_hides_no_growth() {
+    let db = TempDb::new().await;
+    let c = coordination(&db).await;
+    for n in 0..=9 {
+        let row = sized(DAY_START + n * DAY, (10 + 3 * n) * GB);
+        assert!(c.put_hour(&row).await.unwrap());
+    }
+    let ahead = sized(DAY_START + 49 * DAY, 38 * GB);
+    assert!(c.put_hour(&ahead).await.unwrap());
+    let now = t(DAY_START + 9 * DAY + HOUR);
+    assert_eq!(c.growth_per_day(now).await.unwrap(), Some(3 * GB));
+}
+
 /// Readings at (seconds after `DAY_START`, bytes).
 fn readings(rows: &[(u64, u64)]) -> Vec<Reading> {
     rows.iter()

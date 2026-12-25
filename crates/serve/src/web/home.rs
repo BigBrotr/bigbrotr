@@ -376,7 +376,7 @@ impl HomePage {
             so_far,
             days: by_day.map(|chart| chart.figure),
             families,
-            changes: changes.take(CHANGES).filter_map(told).collect(),
+            changes: sentences(changes),
             notice: notice(known, now_ms),
             page: Page {
                 as_of_ms: Some(as_of_ms),
@@ -571,6 +571,11 @@ fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> 
         compared: Compared::Nothing,
     };
     Some(chart::ranked(&frame, &ranking, &rows).figure)
+}
+
+/// The first changes that the page has a sentence for: those of a number that it does not show take no place.
+fn sentences<'a>(changes: impl Iterator<Item = &'a Change>) -> Vec<String> {
+    changes.filter_map(told).take(CHANGES).collect()
 }
 
 /// A change behind the newest numbers in one sentence.
@@ -818,8 +823,6 @@ mod tests {
         );
     }
 
-    // Property: the overview is expected at the first half hour after a midnight that is still to come. Source of truth:
-    // by hand (2027-01-02 is day 20,820 since 1970).
     // Property: each kind of change is one sentence with both values, and one of a number that the page does not show is
     // none. Source of truth: the sentences written here from docs/spec/web.md#home.
     #[test]
@@ -867,6 +870,44 @@ mod tests {
         );
     }
 
+    // Property: the changes of numbers that the page does not show take no place of the six: the coverage that fell, which
+    // the summary lists behind them, is told. Source of truth: the order of `changes` for a month whose every headline moved
+    // (docs/spec/api.md#res-stats-summary), and docs/spec/web.md#home.
+    #[test]
+    fn a_change_that_is_not_told_takes_no_place() {
+        let shown = |value: f64| json!({ "value": value, "as_of": "2027-06-08" });
+        let change = |what: &str, name: Option<&str>, start: &str| -> Change {
+            serde_json::from_value(json!({
+                "what": what, "name": name, "start": start, "before": shown(0.9), "last": shown(0.7),
+            }))
+            .unwrap()
+        };
+        let may = [
+            "events_month",
+            "authors_month",
+            "authors_new_month",
+            "authors_two_days_month",
+            "authors_note_month",
+            "relays_month",
+            "relays_half",
+            "relays_90",
+        ];
+        let mut changes: Vec<Change> = may
+            .iter()
+            .map(|name| change("revised", Some(name), "2027-05-01"))
+            .collect();
+        changes.push(change("coverage_fell", None, "2027-05-01"));
+        changes.push(change("revised", Some("events_month"), "2027-04-01"));
+        let told = sentences(changes.iter());
+        assert_eq!(told.len(), 4, "{told:?}");
+        assert!(told[2].starts_with("Fewer relays gave their events of May 2027"));
+        assert!(told[3].starts_with("The events of April 2027"));
+        let many = std::iter::repeat_n(&changes[0], 9);
+        assert_eq!(sentences(many).len(), 6);
+    }
+
+    // Property: the overview is expected at the first half hour after a midnight that is still to come. Source of truth:
+    // by hand (2027-01-02 is day 20,820 since 1970).
     #[test]
     fn the_first_day_ends_at_midnight() {
         let midnight = 20_820 * DAY_MS;

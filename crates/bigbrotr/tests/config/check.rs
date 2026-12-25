@@ -4000,7 +4000,13 @@ async fn exposed_limits_are_those_of_serve() {
         .map(|m| m.0)
         .collect();
     assert_eq!(block.needs_ops, marked);
-    let named = ["/status", "/config", "/v1/status", "/v1/config"];
+    let named = [
+        "/status",
+        "/config",
+        "/v1/status",
+        "/v1/status/hours",
+        "/v1/config",
+    ];
     assert!(
         marked.iter().all(|path| named.contains(&path.as_str())),
         "{marked:?}"

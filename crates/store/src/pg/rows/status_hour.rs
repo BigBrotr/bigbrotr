@@ -107,15 +107,17 @@ pub async fn list(c: &impl GenericClient, from: i32) -> Result<Vec<Hour>, Error>
         .collect()
 }
 
-/// The first reading of each UTC day, the oldest first, of the days that the growth reads. A merge moves the size within
-/// an hour by more than comes in, so the hours of a day say nothing of its growth.
-pub async fn readings(c: &impl GenericClient) -> Result<Vec<Reading>, Error> {
+/// The first reading of each UTC day, the oldest first, of the days that the growth at `now` reads. A merge moves the
+/// size within an hour by more than comes in, so the hours of a day say nothing of its growth. The days are counted back
+/// from the newest row up to `now`: one that a clock ahead of the time wrote stays for up to 400 days.
+pub async fn readings(c: &impl GenericClient, now: SystemTime) -> Result<Vec<Reading>, Error> {
     let at = "read the sizes of the tables by day";
     let rows = c
         .query(
             "SELECT DISTINCT ON (hour / 24) at, tables FROM status_hour \
-             WHERE hour >= (SELECT max(hour) FROM status_hour) - $1::integer ORDER BY hour / 24, hour",
-            &[&GROWTH_HOURS],
+             WHERE at <= $2 AND hour >= (SELECT max(hour) FROM status_hour WHERE at <= $2) - $1::integer \
+             ORDER BY hour / 24, hour",
+            &[&GROWTH_HOURS, &now],
         )
         .await
         .map_err(pg_error(at))?;
@@ -181,7 +183,7 @@ impl Coordination {
     pub async fn growth_per_day(&self, now: SystemTime) -> Result<Option<u64>, Error> {
         let readings = self
             .run(Again::Always, |c| async move {
-                let readings = readings(&c).await;
+                let readings = readings(&c, now).await;
                 (c, readings)
             })
             .await?;

@@ -14,7 +14,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 4_096, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
-    fn window_is_narrow_open_range(t_from in point(), t_to in point(), created_at in point()) {
+    fn window_is_half_open_range(t_from in point(), t_to in point(), created_at in point()) {
         let w = Window { t_from, t_to };
         let range = t_from..t_to;
         prop_assert_eq!(w.contains(created_at), range.contains(&created_at));

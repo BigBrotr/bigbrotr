@@ -116,9 +116,11 @@ async fn one_count_everywhere() {
         assert_eq!(found, want, "{surface}");
     }
     record::pg(&db, beat).await;
-    let text = home();
-    let others = "not checked yet, or not sure: <span class=\"d\">3</span>";
-    assert!(text.contains(others), "{text}");
+    let text = super::doors::words_of(&home());
+    let tile = text.split("Relays up, now").nth(1).unwrap();
+    let words = "of 6, 1 down, 3 not checked yet or not sure";
+    let up = tile.split(words).next().unwrap().trim();
+    assert_eq!(up, "2", "{tile}");
 
     record::pg(
         &db,

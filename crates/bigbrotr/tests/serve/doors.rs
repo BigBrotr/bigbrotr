@@ -84,7 +84,7 @@ fn unescaped(html: &str) -> String {
 }
 
 /// The words of a page as a person reads them.
-fn words_of(html: &str) -> String {
+pub(super) fn words_of(html: &str) -> String {
     let mut out = String::new();
     for part in html.split('<') {
         out.push_str(part.split_once('>').map_or(part, |(_, text)| text));
@@ -469,7 +469,8 @@ async fn every_printed_line_runs() {
                 links.entry(link.to_owned()).or_insert(path.clone());
             }
         }
-        for sql in between(&body, "<summary>SQL</summary><pre>", "</pre>") {
+        // a statement is the one text that a page prints in a `pre` of no class ("Cite, download, query")
+        for sql in between(&body, "<pre>", "</pre>") {
             statements.insert(unescaped(sql));
         }
         for (open, close) in [("<code", "</code>"), ("<pre", "</pre>")] {
@@ -483,7 +484,8 @@ async fn every_printed_line_runs() {
             }
         }
     }
-    assert!(links.len() > 20 && statements.len() > 3 && commands.len() > 5);
+    let found = (links.len(), statements.len(), commands.len());
+    assert!(found.0 > 20 && found.1 > 3 && found.2 > 5, "{found:?}");
 
     for (link, from) in &links {
         let (status, _, body) = page(addr, link, &[&bearer, "Accept: text/html"]);

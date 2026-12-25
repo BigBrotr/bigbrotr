@@ -10,6 +10,8 @@ use super::html::Html;
 /// A period with a row, and no live event in it to measure.
 const NO_EVENT: &str = "no live event";
 const SO_FAR: &str = "so far";
+/// The only period there is, before its second row: with no mark at all the chart would say nothing of it.
+const NOT_COUNTED: &str = "not counted yet";
 
 pub(super) struct Movement {
     pub choices: Html,
@@ -75,6 +77,7 @@ fn events(doc: &StatusHoursDoc) -> Moved {
         match item.events.map(fmt::float) {
             Some(events) if is_now => Some(Value::Part(events, SO_FAR.to_owned())),
             Some(events) => Some(Value::Whole(events)),
+            None if periods == 1 => Some(Value::None(NOT_COUNTED)),
             // the count of the period of now comes with its second row
             None if is_now => None,
             None => Some(Value::None(MissingWord::NotRecorded.label())),
@@ -109,17 +112,17 @@ fn line(
     chart::series(frame, &plot(doc, unit), &[line])
 }
 
-/// A line of sizes: in GB with one decimal, and in TB with two from 1 TB on.
+/// A line of sizes: in GB with one decimal, in TB with two from 1 TB on, and in whole MB under 1 GB.
 fn sizes(
     doc: &StatusHoursDoc,
     frame: &Frame<'_>,
     of: impl Fn(&StatusHour) -> Option<u64>,
 ) -> Chart {
     let most = doc.items.iter().filter_map(&of).max();
-    let (unit, step, steps) = if most.is_some_and(|most| most >= 1_000_000_000_000) {
-        ("TB", 1e10, 100.0)
-    } else {
-        ("GB", 1e8, 10.0)
+    let (unit, step, steps) = match most {
+        Some(1_000_000_000_000..) => ("TB", 1e10, 100.0),
+        Some(1_000_000_000..) | None => ("GB", 1e8, 10.0),
+        Some(_) => ("MB", 1e6, 1.0),
     };
     line(doc, frame, unit, |item| match of(item) {
         Some(bytes) => Value::Whole((fmt::float(bytes) / step).round() / steps),
@@ -137,7 +140,8 @@ fn delay(doc: &StatusHoursDoc) -> Moved {
         id: "delay",
         of: frame.what.to_owned(),
         text: "The time from the receipt of a live event to its row in the database, which every page reads: 95 of \
-               100 events were faster. History that is read later is not in it."
+               100 events were faster. It is measured over the last minute before the reading of each hour; a day and \
+               two weeks show the highest one. History that is read later is not in it."
             .to_owned(),
     };
     Moved {
@@ -243,6 +247,17 @@ mod tests {
         let figures = moved.charts.iter().map(|m| m.chart.figure.as_str());
         let gaps: Vec<bool> = figures.map(|f| f.contains("not recorded")).collect();
         assert_eq!(gaps, [false, false, true, false]);
+        // a collect that uses 45 MB does not use 0 GB
+        let small = StatusHour {
+            memory_bytes: Some(45_300_000),
+            ..row(None)
+        };
+        let moved = movement(&doc(Last::Day, vec![small, row(None)]), |_| String::new());
+        let gb = moved.charts[3].chart.figure.as_str();
+        assert!(gb.contains("> GB<") && gb.contains(">1.3<"), "{gb}");
+        let moved = movement(&doc(Last::Day, vec![small, small]), |_| String::new());
+        let mb = moved.charts[3].chart.figure.as_str();
+        assert!(mb.contains("> MB<") && mb.contains(">45<"), "{mb}");
         // two weeks each from 2026-12-08 on: a tick has its month and its year
         let long = movement(&doc(Last::All, vec![row(Some(7)); 28]), |_| String::new());
         let long = long.charts[2].chart.figure.as_str();
@@ -263,5 +278,20 @@ mod tests {
         let line = disk.split("class=\"line").next().unwrap();
         let path = line.rsplit(" d=\"").next().unwrap();
         assert_eq!(path.matches('M').count(), 2, "{path}");
+    }
+
+    // Property: in the first hour of an installation, and before the first row of maintain, the chart of the events says
+    // that they are not counted yet: no sentence about a question, and no zero. Source of truth: docs/spec/web.md#status.
+    #[test]
+    fn the_first_hour_is_not_counted_yet() {
+        for only in [row(None), StatusHour::default()] {
+            for last in [Last::Day, Last::Month, Last::All] {
+                let moved = movement(&doc(last, vec![only]), |_| String::new());
+                let events = moved.charts[0].chart.figure.as_str();
+                assert!(events.contains("not counted yet"), "{events}");
+                assert!(!events.contains("the question names"), "{events}");
+                assert!(!events.contains("class=\"bar\""), "{events}");
+            }
+        }
     }
 }
