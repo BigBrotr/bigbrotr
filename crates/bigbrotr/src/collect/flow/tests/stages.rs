@@ -167,6 +167,7 @@ async fn relay_counts_from_rows() {
             live: of("connected"),
             beyond_live_budget: of("revisit"),
             connecting: of("probe"),
+            spent: of("spent"),
             backoff: of("backoff"),
             paused: of("refused"),
             refusing: of("refusing"),

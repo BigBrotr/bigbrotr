@@ -523,6 +523,10 @@ pub struct CollectRelays {
     pub beyond_live_budget: u32,
     /// The relays that collect connects to now.
     pub connecting: u32,
+    // docs/spec/collect.md#limits.
+    /// The relays with no new connection left in the budget that the roles share: collect connects when the next one is
+    /// back.
+    pub spent: u32,
     /// The relays that collect asks again later, after a failed connection.
     pub backoff: u32,
     /// The host is paused after a refusal, in a run of refused rounds shorter than 7 days.

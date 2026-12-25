@@ -336,6 +336,7 @@ pub(crate) enum Socket {
     Connected,
     Backoff,
     Refused,
+    Spent,
     Revisit,
 }
 

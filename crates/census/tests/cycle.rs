@@ -308,7 +308,7 @@ impl Resolve for Fixed {
 /// The dialer of a run on `clock` with `hosts`, paced at the census gap of the default key (200 ms,
 /// docs/spec/census.md#pace, rule 6). Each of its waits ends at once and moves its own time only, never `clock`.
 async fn dialer(db: &TempDb, clock: &Manual, hosts: Fixed) -> Net<Fixed> {
-    let clock: Arc<dyn Clock> = Arc::new(Virtual::new(clock).no_hour());
+    let clock: Arc<dyn Clock> = Arc::new(Virtual::new(clock).a_minute_at_most());
     Net::new(
         Guard::default(),
         hosts,

@@ -42,7 +42,7 @@
 //!
 //! The sessions, the probes and the body requests share the history pool. `Runner::ways` says, before each choice of
 //! one of them, which relays can get work and how many places are free: a relay whose work would wait for a new
-//! connection of the hour gets none, and a relay with bodies to serve keeps its socket for one visit
+//! connection gets none, and a relay with bodies to serve keeps its socket for one visit
 //! (docs/spec/collect.md#limits, "History sockets").
 //!
 //! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) comes from its
@@ -712,7 +712,7 @@ impl Runner {
         }
     }
 
-    /// A body request is late when its relay answers it for `Setup::slow`, and when its dial waits for the next hour:
+    /// A body request is late when its relay answers it for `Setup::slow`, and when its dial waits for a connection:
     /// the ids that did not come are free for other relays, with no attempt counted, and the turn of its relay in the
     /// sweep ends. Its relay gets nothing more until it ends, and a body that still comes on it counts as any other
     /// (docs/spec/collect.md#slow-request).
@@ -1289,7 +1289,7 @@ impl Runner {
 
     /// Probes the relays that wait for it, as many as the history pool has free places. A relay that cannot be probed now
     /// leaves its turn to the next one, until the next read of the probes; so does one whose probe would wait for a new
-    /// connection of the hour.
+    /// connection.
     fn probe_next(&mut self, now: SystemTime) {
         // At credit 0 no step of a probe goes out.
         if self.parts.credit.get() == 0 {

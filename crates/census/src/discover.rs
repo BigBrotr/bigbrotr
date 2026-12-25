@@ -829,7 +829,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             MESSAGE_MAX,
         ));
         let mut socket = match dialed.await {
-            None => return "its connection would wait for the next hour",
+            None => return "its connection would wait for the budget",
             Some(Ok(dialed)) => dialed.socket,
             Some(Err(failed)) => {
                 if let DialError::Http(status) = failed.reason {

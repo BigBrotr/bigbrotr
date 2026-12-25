@@ -241,7 +241,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
     })
 }
 
-/// The `active` relays of the host `host`: the relays whose census connections its hourly ceiling holds.
+/// The `active` relays of the host `host`: the relays whose census connections its budget holds.
 pub(super) async fn active_on(store: &Store, host: u32) -> Result<u64, Error> {
     let at = "count the active relays of a host";
     let host = i32::try_from(host).unwrap_or(i32::MAX);

@@ -1,5 +1,5 @@
 //! `bigbrotr status relays` (docs/spec/cli.md#status, "Parts"): the relays that collect does not read live now, in
-//! three groups, each with its reason. A terminal shows the first of a long group, a pipe every record.
+//! four groups, each with its reason. A terminal shows the first of a long group, a pipe every record.
 
 use bigbrotr_core::doc::RoleState;
 
@@ -8,7 +8,10 @@ use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
 use super::{LABEL, NO_COLLECT, last_tick, reads_nothing, relays as relay_count, runs, start};
 use crate::cli::Style;
-use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit};
+use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit, Spent};
+
+/// What a relay of socket state `spent` waits for (docs/spec/collect.md#limits).
+pub(crate) const SPENT: &str = "the shared budget of new connections is spent";
 
 /// The items of a group on a terminal.
 const SHOWN: usize = 10;
@@ -16,7 +19,7 @@ const SHOWN: usize = 10;
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     answer(&mut s, doc, style);
-    // The pause of a host holds for the census too; the other two groups are of the sockets of collect.
+    // The pause of a host holds for the census too; the other groups are of the sockets of collect.
     if doc.collects {
         group(
             &mut s,
@@ -42,6 +45,16 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
         doc.paused.iter().map(|p| paused(style, p, doc.as_of_ms)),
     );
     if doc.collects {
+        group(
+            &mut s,
+            style,
+            "spent",
+            &format!(
+                "{} with no new connection left",
+                relay_count(style, n(doc.spent.len()))
+            ),
+            doc.spent.iter().map(|r| spent(r, doc.as_of_ms)),
+        );
         group(
             &mut s,
             style,
@@ -103,6 +116,11 @@ fn answer(s: &mut Screen<'_>, doc: &RelaysDoc, style: &Style) {
         ),
         (hosts(PauseState::Paused), "waits", "wait"),
         (hosts(PauseState::Refusing), "refuses", "refuse"),
+        (
+            n(doc.spent.len()),
+            "has no new connection left",
+            "have no new connection left",
+        ),
         (n(doc.backoff.len()), "is down", "are down"),
     ];
     let all: u64 = parts.iter().map(|(n, ..)| n).sum();
@@ -186,6 +204,20 @@ fn paused(style: &Style, p: &PausedHost, now_ms: i64) -> Item {
     (inert(&p.host), facts)
 }
 
+fn next(at_ms: i64, now_ms: i64) -> String {
+    if at_ms <= now_ms {
+        "next attempt due now".to_owned()
+    } else {
+        format!("next attempt in {}", age_between(now_ms, at_ms))
+    }
+}
+
+fn spent(r: &Spent, now_ms: i64) -> Item {
+    let facts = [SPENT.to_owned()].into_iter();
+    let facts = facts.chain(r.next_attempt_ms.map(|at| next(at, now_ms)));
+    (inert(&r.url), facts.collect())
+}
+
 fn backoff(style: &Style, b: &Backoff, now_ms: i64) -> Item {
     let mut facts: Vec<String> = b.reason.iter().map(|r| inert_field(style, r)).collect();
     let attempts = u64::try_from(b.attempts).unwrap_or(0);
@@ -195,12 +227,6 @@ fn backoff(style: &Style, b: &Backoff, now_ms: i64) -> Item {
         "attempt failed",
         "attempts failed",
     ));
-    facts.extend(b.next_attempt_ms.map(|at| {
-        if at <= now_ms {
-            "next attempt due now".to_owned()
-        } else {
-            format!("next attempt in {}", age_between(now_ms, at))
-        }
-    }));
+    facts.extend(b.next_attempt_ms.map(|at| next(at, now_ms)));
     (inert(&b.url), facts)
 }

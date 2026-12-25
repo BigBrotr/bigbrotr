@@ -11,8 +11,8 @@
 //!   a lost family no failure over it.
 //!
 //! A probe dials in the turn of the host (`Net::turn`), inside the budget of the relay and of its host, and obeys its
-//! pause (`allowed`). It never waits for the next hour, as the loop of rounds would wait with it: a relay that has no
-//! connection left in the hour is not asked. A relay that the user blocked is never dialled. A probe holds one
+//! pause (`allowed`). It never waits for a new connection, as the loop of rounds would wait with it: a relay that has
+//! none left is not asked. A relay that the user blocked is never dialled. A probe holds one
 //! connection to a host at a time, so with a validation pass beside it the census holds at most 2 (`draw`). The log
 //! lines hold counts, never a relay URL.
 
@@ -40,7 +40,7 @@ use futures_util::future::join_all;
 use crate::Error;
 use crate::checks::{Checks, Net, Turn, system_time};
 use crate::cycle::SLICE_MS;
-use crate::installation::{Installation, PROBE_DELAY_MAX_MS};
+use crate::installation::Installation;
 use crate::monitor::{self, Check, Open, Read, Subject};
 use crate::part::Share;
 use crate::validate::{self, Budget};
@@ -61,7 +61,6 @@ pub const GUARD_MIN: usize = 10;
 /// The lines of the seed list among which an installation chooses its first pool (start value).
 pub const FIRST_SEEDS: usize = 50;
 const DAY_MS: i64 = 86_400_000;
-const HOUR_MS: i64 = 3_600_000;
 /// How far back a round proves that `WINDOW_MS` of rounds exist: the census may have been stopped for weeks.
 const ROUNDS_BACK_MS: i64 = 30 * DAY_MS;
 /// The checks of one relay in `WINDOW_MS` at its longest interval on a host of its own. The share of a relay with fewer
@@ -250,17 +249,11 @@ pub fn first(pool: usize) -> usize {
     (pool / TURN).clamp(1, PROBE)
 }
 
-/// The connections of a relay of a pool of `pool` that its `nip11` check at `at_ms` leaves for the probes still to come
-/// in the UTC hour: with no room at the end of the hour the pool has no relay to ask, and the round is `unknown`. In a
-/// pool below `TWICE` each probe can ask the relay, once; in a larger one its turns count, each over both families.
-pub(crate) fn kept(pool: usize, at_ms: i64) -> usize {
-    // The checks of a round end before the probe at its end, which comes up to `PROBE_DELAY_MAX_MS` after the boundary.
-    let next = at_ms.rem_euclid(HOUR_MS) + SLICE_MS - PROBE_DELAY_MAX_MS;
-    let probes = usize::try_from(HOUR_MS / SLICE_MS - next / SLICE_MS).unwrap_or(0);
-    match pool < TWICE {
-        true => probes,
-        false => probes.div_ceil(TURN) * 2,
-    }
+/// The connections of a relay of a pool of `pool` that its `nip11` check leaves for its next probe: with no room the
+/// pool has no relay to ask, and the round is `unknown`. In a pool below `TWICE` that is one in each slice of 5 min, in
+/// a larger one two every 15 min, one per family; as many come back in that time (`pace::RELAY_CONNS`).
+pub(crate) const fn kept(pool: usize) -> usize {
+    if pool < TWICE { 1 } else { 2 }
 }
 
 /// How the relays that were `up` before a round did in it: those that had a round, and those whose last round failed.
@@ -364,7 +357,7 @@ impl Probe {
     pub fn says(&self) -> String {
         let Asked { asked, answered } = self.relays;
         if asked == 0 {
-            "asked no relay: each one is blocked, paused or at its hourly ceiling".to_owned()
+            "asked no relay: each one is blocked, paused or has no new connection left".to_owned()
         } else if self.passed() {
             format!("{answered}/{asked} ok")
         } else {
@@ -776,7 +769,7 @@ fn other(family: Family) -> Family {
 
 /// The `open` and the `read` of the checks on `of`, a URL and its relay in the registry, on the addresses of `found`;
 /// with `over`, on those of that family alone. `None`: not asked, with no connection, as `allowed` does not let it, or
-/// as its dial would wait for the next hour (`Turn::open`). `when`: as in `allowed`.
+/// as its dial would wait for a new connection (`Turn::open`). `when`: as in `allowed`.
 async fn ask<R: Resolve + Sync>(
     checks: &Checks<'_, R>,
     of: (&RelayUrl, Option<&CensusRelay>),
@@ -848,6 +841,7 @@ async fn ask<R: Resolve + Sync>(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::pace::RELAY_CONNS;
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::time::UNIX_EPOCH;
 
@@ -1107,30 +1101,29 @@ mod tests {
         }
     }
 
-    // Property: the connections that a `GET` leaves for the probes of the hour: for a pool of 1 or 2 one for each
-    // boundary still to come, the one whose probe can still wait included; for a larger pool two for each third one. So
-    // the one relay of a pool, with 12 probes an hour, has no room at any time. Source of truth:
-    // docs/spec/census.md#canary ("Canary relays", "When": the probe starts 0 to 20 s after the boundary), the counts
-    // worked out here.
+    // Property: a probe of the canary always finds room at a relay of its pool, however often the `nip11` check asks: it
+    // takes a connection only while it leaves those of the next probe. Source of truth: docs/spec/census.md#canary, by
+    // hand: in a pool of 1 or 2 each relay is asked once in each slice of 5 min, in a larger one twice every 15 min.
     #[test]
-    fn room_for_probes() {
+    fn a_get_leaves_room_for_the_next_probe() {
         const MIN: i64 = 60_000;
-        for (at, small, large) in [
-            (0, 12, 8),
-            (20_000, 11, 8),
-            (12 * MIN, 9, 6),
-            (30 * MIN + 19_999, 6, 4),
-            (30 * MIN + 20_000, 5, 4),
-            (42 * MIN, 3, 2),
-            (55 * MIN + 20_000, 0, 0),
-            (60 * MIN - 1, 0, 0),
-        ] {
-            let at_ms = 494_123 * HOUR_MS + at;
-            assert_eq!(
-                [1, 2, 3, 9].map(|p| kept(p, at_ms)),
-                [small, small, large, large],
-                "{at}"
-            );
+        for (pool, asks, every) in [(1, 1, 5), (2, 1, 5), (3, 2, 15), (9, 2, 15)] {
+            let (mut full_ms, mut gets) = (0, 0);
+            for minute in 0..48 * 60 {
+                let now = 1_800_000_000_000 + minute * MIN;
+                if minute % every == 0 {
+                    for _ in 0..asks {
+                        let room = RELAY_CONNS.room(full_ms, now, 0);
+                        assert!(room.is_ok(), "pool {pool}, minute {minute}: {room:?}");
+                        full_ms = RELAY_CONNS.taken(full_ms, now);
+                    }
+                }
+                if RELAY_CONNS.room(full_ms, now, kept(pool)).is_ok() {
+                    full_ms = RELAY_CONNS.taken(full_ms, now);
+                    gets += 1;
+                }
+            }
+            assert!(gets > 0, "pool {pool}: no check had room");
         }
     }
 

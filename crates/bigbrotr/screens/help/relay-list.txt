@@ -11,7 +11,7 @@ Options:
       --health <HEALTH>      Health words, comma-separated [up, down, unknown]
       --socket <SOCKET>      Socket states of collect, comma-separated; shows
                              the socket columns [probe, connected, backoff,
-                             refused, revisit]
+                             refused, spent, revisit]
       --network <NETWORK>    Networks, comma-separated [clearnet, tor, i2p,
                              loki]
       --nip <N>              A NIP: the tested value where a test exists, else

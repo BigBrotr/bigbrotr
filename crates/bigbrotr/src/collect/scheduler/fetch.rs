@@ -1780,7 +1780,7 @@ mod tests {
         assert!(fetch.ids.is_empty() && fetch.open.is_empty());
     }
 
-    // Property: a relay that cannot be asked before the next hour is asked nothing: an id queued there goes to another
+    // Property: a relay that history has no connection for is asked nothing: an id queued there goes to another
     // holder, and its session ends `interrupted`, so it holds no month; an id that nobody else announced leaves the
     // fetch. A relay that only finds no free place keeps its ids, and is asked at the next step with one. Source of
     // truth: docs/spec/collect.md#nip77 ("Wanted rows and the body fetch") and #history-reach. Race: the last connection

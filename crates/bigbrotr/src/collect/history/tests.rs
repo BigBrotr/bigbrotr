@@ -209,27 +209,6 @@ impl NetClock for PlanNet {
     }
 }
 
-/// The clock of the host table of a test that spends the new connections of an hour (`Wiring::one_hour`): tokio's, but
-/// its Unix time stands at `START_S`, the start of an hour, so no next hour gives them back while the test runs.
-struct OneHour(TokioClock);
-
-impl NetClock for OneHour {
-    fn now(&self) -> Duration {
-        self.0.now()
-    }
-
-    fn unix_ms(&self) -> i64 {
-        i64::try_from(START_S * 1_000).unwrap()
-    }
-
-    fn sleep(
-        &self,
-        wait: Duration,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        self.0.sleep(wait)
-    }
-}
-
 /// What a test changes in the wiring of `Role::start`.
 struct Wiring {
     /// Each step moves the plan's clock on by this.
@@ -249,8 +228,6 @@ struct Wiring {
     /// The actors and the host table run on `PlanNet`, so a refusal pause ends on the plan's clock; else on tokio's
     /// and the wall clock, as in the role, and the rows of the actors have wall-clock times.
     plan_net: bool,
-    /// The host table alone runs on `OneHour`.
-    one_hour: bool,
     /// The steps of the plan before this role: a role that starts after another goes on from its clock.
     first_step: u64,
     /// `Tapped::fail_first` from before the runner starts.
@@ -346,7 +323,6 @@ impl Default for Wiring {
             hold_fetched: None,
             hold_from: Vec::new(),
             plan_net: false,
-            one_hour: false,
             first_step: 0,
             fail_first: Vec::new(),
             fail_walk: Vec::new(),
@@ -900,10 +876,6 @@ impl Role {
             };
             shared.table = Table::new(clock(true), &NetMetrics::default());
             shared.clock = clock(false);
-        }
-        if wiring.one_hour {
-            let clock = Arc::new(OneHour(TokioClock::default()));
-            shared.table = Table::new(clock, &NetMetrics::default());
         }
         for url in &wiring.paused {
             let pause = Pause {

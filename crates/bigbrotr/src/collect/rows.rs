@@ -937,6 +937,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
         Socket::Connected => relay_status::Socket::Connected,
         Socket::Backoff => relay_status::Socket::Backoff,
         Socket::Refused => relay_status::Socket::Refused,
+        Socket::Spent => relay_status::Socket::Spent,
         Socket::Revisit => relay_status::Socket::Revisit,
     };
     (t.outcome, t.outcome_reason) = match s.outcome {
@@ -1495,6 +1496,7 @@ pub(super) mod tests {
         let mut tick = Tick::new(relay);
         tick.invalid = invalid;
         Listed {
+            host_conns_full: None,
             url: format!("wss://r{relay}.example"),
             row: relay_status::RelayStatus {
                 at: at(at_ms),
@@ -1503,8 +1505,7 @@ pub(super) mod tests {
                 refused_wait: None,
                 refused_daily: false,
                 refused_since: None,
-                hour_start: None,
-                conns_hour: 0,
+                conns_full: None,
                 day: None,
                 conns_day: 0,
                 requests_day: 0,

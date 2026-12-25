@@ -1,6 +1,6 @@
 //! `relay add <url>… [--file F|-]` (docs/spec/cli.md#relay, docs/spec/census.md#validation): each URL becomes a
 //! candidate with source `operator` (`Coordination::relay_add`), then its first attempt runs in this process with the
-//! one validation of the census (`bigbrotr_census::validate::attempt`: the shared hourly budget, then steps 1 to 3), and
+//! one validation of the census (`bigbrotr_census::validate::attempt`: the shared budget, then steps 1 to 3), and
 //! its result is written as the census writes it (`Coordination::relay_added`). The census makes every later attempt.
 //!
 //! Pace: a list of more than one URL opens its connections one every census gap of `[resources]
@@ -90,7 +90,7 @@ pub(crate) enum AddResult {
     Added,
     /// A relay of the registry: nothing was written.
     Known,
-    /// A candidate whose attempt did not count (a refused answer, a pause, the hourly budget of its host spent, a
+    /// A candidate whose attempt did not count (a refused answer, a pause, the budget of its host spent, a
     /// network that the file does not hold): the census tries it later.
     Waiting,
     /// A candidate whose attempt failed: the census tries it again on the ladder.
@@ -307,6 +307,7 @@ pub(crate) async fn run<R: Resolve + Send + Sync + 'static>(
             items[i] = Some(item);
         }
     }
+    net.write_asks().await;
     Ok(items.into_iter().flatten().collect())
 }
 
@@ -402,7 +403,7 @@ async fn one<R: Resolve + Sync>(
             ..base(AddResult::Waiting)
         },
         (Outcome::Late, _) => AddItem {
-            reason: Some("no dial: the hourly connection budget of its host is spent, or it was not read".into()),
+            reason: Some("no dial: the budget of new connections of its host is spent, or it was not read".into()),
             next_attempt_ms: Some(at_ms.saturating_add(i64::try_from(ADD_HOLD.as_millis()).unwrap_or(0))),
             ..base(AddResult::Waiting)
         },

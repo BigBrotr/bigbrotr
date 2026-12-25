@@ -193,8 +193,8 @@ problem_types! {
         "The host of the relay is paused after a refusal.",
         "Wait for the end of the pause.";
     ProbeLimit = "probe-limit", 429,
-        "The connections that all checks of this hour share are used.",
-        "Wait for the next hour.";
+        "The new connections that all roles share are used.",
+        "Wait until the next one is there.";
     Interrupted = "interrupted", 499,
         "The command was stopped from the keyboard.",
         "Run it again.";

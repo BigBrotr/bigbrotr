@@ -1,5 +1,6 @@
 //! The document of `bigbrotr status relays` (docs/spec/cli.md#status, "Parts"): the relays without a live socket, the
-//! hosts paused for a refusal and the relays in backoff, each with its reason, from the rows of `relay_status`.
+//! hosts paused for a refusal, the relays with no new connection left and the relays in backoff, each with its reason,
+//! from the rows of `relay_status`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
@@ -21,7 +22,7 @@ pub(crate) struct RelaysDoc {
     pub(crate) format: RelaysFormat,
     pub(crate) ok: bool,
     pub(crate) as_of_ms: i64,
-    /// `collects` of `bigbrotr.status/1`; `false`: no collect has a socket, so `revisit` and `backoff` are empty.
+    /// `collects` of `bigbrotr.status/1`; `false`: no collect has a socket, so `revisit`, `spent` and `backoff` are empty.
     pub(crate) collects: bool,
     /// The state of collect: the lists are those of its last tick. Null before the first one.
     pub(crate) collect: Option<RoleState>,
@@ -33,6 +34,9 @@ pub(crate) struct RelaysDoc {
     pub(crate) revisit: Vec<Revisit>,
     /// The hosts whose pause has not ended, the first to end first. Their relays are in no other list.
     pub(crate) paused: Vec<PausedHost>,
+    /// The relays whose live socket waits for a new connection, as theirs or those of their host are spent, the first to
+    /// have one first.
+    pub(crate) spent: Vec<Spent>,
     /// The relays that wait after a failed connection, the next attempt first.
     pub(crate) backoff: Vec<Backoff>,
 }
@@ -47,6 +51,19 @@ pub(crate) struct Revisit {
     // docs/spec/collect.md#relays, rule 3.
     /// `live_budget` or `address_cap`; null in a row that does not say it.
     pub(crate) reason: Option<String>,
+}
+
+// docs/spec/collect.md#limits.
+/// A relay with no new connection left.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct Spent {
+    /// The canonical URL (URL rules v1).
+    pub(crate) url: String,
+    /// Its number in the registry.
+    pub(crate) relay_id: i32,
+    /// When the next connection can go, in Unix milliseconds; null in a row that does not say it.
+    pub(crate) next_attempt_ms: Option<i64>,
 }
 
 // docs/spec/collect.md#backoff.
@@ -121,6 +138,14 @@ pub(crate) fn document(
         })
         .collect();
     backoff.sort_by_key(|b| (b.next_attempt_ms, b.relay_id));
+    let mut spent: Vec<Spent> = of(Socket::Spent)
+        .map(|l| Spent {
+            url: l.url.clone(),
+            relay_id: l.row.tick.relay,
+            next_attempt_ms: l.row.tick.next_attempt.map(unix_ms),
+        })
+        .collect();
+    spent.sort_by_key(|s| (s.next_attempt_ms, s.relay_id));
     RelaysDoc {
         format: RelaysFormat::V1,
         ok: true,
@@ -137,6 +162,7 @@ pub(crate) fn document(
             })
             .collect(),
         paused: paused_hosts(&paused, &pauses, now_ms),
+        spent,
         backoff,
     }
 }

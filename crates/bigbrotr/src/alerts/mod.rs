@@ -808,6 +808,7 @@ pub(crate) fn inputs(
         let others = [
             r.beyond_live_budget,
             r.connecting,
+            r.spent,
             r.backoff,
             r.paused,
             r.refusing,

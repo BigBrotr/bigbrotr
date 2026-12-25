@@ -2973,7 +2973,7 @@ async fn asked_by_session(
 }
 
 // neg::closed_socket_keeps_the_window (docs/spec/collect.md#nip77, "What the relay can serve"). Property: a relay that
-// closes each connection after 300 bodies, so its connections of one hour give fewer bodies than the window has, comes to
+// closes each connection after 300 bodies, so the connections of its budget give fewer bodies than the window has, comes to
 // the end of the window all the same. A session whose relay has no connection left covers nothing, and the next one wants
 // at most half of what came for it, 500 in any case; each session that this room cut and that got its bodies doubles it.
 // The relay sends no body twice, but the samples of a check. Source of truth: the 4,000 ids of the corpus, the served log

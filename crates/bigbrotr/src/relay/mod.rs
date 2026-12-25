@@ -200,6 +200,7 @@ fn socket(s: Socket) -> relay_status::Socket {
         Socket::Connected => relay_status::Socket::Connected,
         Socket::Backoff => relay_status::Socket::Backoff,
         Socket::Refused => relay_status::Socket::Refused,
+        Socket::Spent => relay_status::Socket::Spent,
         Socket::Revisit => relay_status::Socket::Revisit,
     }
 }
