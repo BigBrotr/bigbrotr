@@ -1360,13 +1360,14 @@ async fn a_limit_of_the_engine_does_not_stop_the_tail() {
         .await;
     };
     let tail = async |mut at, max: u64| {
-        let mut ids = Vec::new();
+        let (mut ids, mut sizes) = (Vec::new(), Vec::new());
         loop {
             let page = q.arrived(Lane::Live, || None, at, 1 << 20, budget(max));
             let page = page.await.unwrap();
             if page.at == at {
-                return (at, ids);
+                return (at, ids, sizes);
             }
+            sizes.push(u64::try_from(page.events.len()).unwrap());
             ids.extend(page.events.iter().map(|e| hex::encode(e.id().0)));
             at = page.at;
         }
@@ -1380,7 +1381,7 @@ async fn a_limit_of_the_engine_does_not_stop_the_tail() {
         run(&db, &sql).await;
     };
     limit(50_000_000).await;
-    let (at, ids) = tail(start, 1_000_000).await;
+    let (at, ids, large) = tail(start, 1_000_000).await;
     let of = stored(&db, "1").await;
     assert_eq!(ids, of.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
     assert_eq!(ids.len(), 200);
@@ -1389,10 +1390,20 @@ async fn a_limit_of_the_engine_does_not_stop_the_tail() {
     write("many", "SHA256(toString(number))", "'x'", 20 * 1_024).await;
     let few = "id IN (SELECT SHA256(concat('many', toString(number * 500))) FROM numbers(40))";
     arrive(&db, &(E0 + STEP).to_string(), few).await;
-    let (_, ids) = tail(at, 12 * 1_024).await;
+    let (_, ids, sizes) = tail(at, 12 * 1_024).await;
     let of = stored(&db, &format!("a.epoch = {}", E0 + STEP)).await;
     assert_eq!(ids, of.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
     assert_eq!(ids.len(), 40);
+    // the page after a halved one asks for as many rows as that one had, not for twice as many
+    let asked: Vec<u64> = db
+        .query_log(
+            "SELECT toUInt64(extract(query, 'LIMIT ([0-9]+) WITH TIES')) FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryFinish' AND log_comment = 'query arrival read' \
+             AND query LIKE '%by_arrival%' ORDER BY event_time_microseconds",
+            large.len() + sizes.len(),
+        )
+        .await;
+    assert_eq!(asked[large.len()..][..2], [500, sizes[0]]);
 }
 
 // Property: a page of large events asks for the bodies that have room, not for 500 at each step: after a page that its
@@ -1567,41 +1578,70 @@ async fn the_tail_gives_what_a_merge_keeps() {
     }
 }
 
+/// `n` events of 40 authors, whose ids are the hashes of `ids` and a number, created at the SQL `time`.
+async fn write_of_40(db: &TempDb, ids: &str, time: &str, n: u64) {
+    let sql = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, SHA256(toString(number % 40)), {time}, SHA256(concat('{ids} ', toString(number))), \
+         unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS} FROM numbers({n})"
+    );
+    run(db, &sql).await;
+}
+
+/// Four parts of one month, in which each of 40 authors fills a granule of 1,024 rows with times from `age` seconds before
+/// `E0` back to 10,000 before that, and 40 events of the minute after `E0`. The epoch `E0` has these and the event `one` of
+/// the first part.
+async fn new_events_beside_large_parts(db: &TempDb, age: u64, one: u64) {
+    let now = E0 / 1_000;
+    run(db, "SYSTEM STOP MERGES events").await;
+    for part in 0..4 {
+        // one event of each part is dated in the future, as in an archive
+        let time = format!("if(number = 7, {now} + 3600, {now} - {age} - number % 10000)");
+        write_of_40(db, &format!("old {part}"), &time, 40 * 1_024).await;
+    }
+    write_of_40(db, "new", &format!("{now} + 60 + number"), 40).await;
+    let of_page = format!(
+        "id IN (SELECT SHA256(concat('new ', toString(number))) FROM numbers(40)) OR id = SHA256('old 0 {one}')"
+    );
+    arrive(db, &E0.to_string(), &of_page).await;
+}
+
 // Property: a page of new events and one old one reads few granules, not one for each author in each older part for the
 // new ones, and not each one that has the time of the old one. Source of truth: docs/spec/data.md#events ("The index of the
-// times"), and the rows of this table: four older parts of one month, in which each of 40 authors fills a granule of
-// 1,024 rows with the times of three hours and one event is dated in the future. By the authors alone, and by the times
-// alone, the page reads 160,000 rows.
+// times"), and the rows of `new_events_beside_large_parts`: by the authors alone, and by the times alone, the page reads
+// 160,000 of them.
 #[tokio::test]
 async fn new_events_open_no_older_part() {
-    let now = E0 / 1_000;
     let db = database().await;
     let q = query(&db).await;
-    let mut at = q.arrivals_end(Lane::Live).await.unwrap();
-    run(&db, "SYSTEM STOP MERGES events").await;
-    let write = async |ids: &str, time: &str, n: u64| {
-        let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             SELECT 1, SHA256(toString(number % 40)), {time}, SHA256(concat('{ids}', toString(number))), \
-             unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS} FROM numbers({n})"
-        );
-        run(&db, &sql).await;
-    };
-    for part in 0..4 {
-        let time = format!("if(number = 7, {now} + 3600, {now} - 3600 - number % 10000)");
-        write(&format!("old {part} "), &time, 40 * 1_024).await;
-    }
-    write("new ", &format!("{now} + 60 + number"), 40).await;
-    let of_page = "id IN (SELECT SHA256(concat('new ', toString(number))) FROM numbers(40)) OR id = SHA256('old 0 5000')";
-    arrive(&db, &E0.to_string(), of_page).await;
+    let at = q.arrivals_end(Lane::Live).await.unwrap();
+    new_events_beside_large_parts(&db, 3_600, 5_000).await;
     let reads = Reads::from_now(&db).await;
     let page = q.arrived(Lane::Live, || None, at, 1 << 20, ANSWER).await;
     let page = page.unwrap();
     assert_eq!(page.events.len(), 41);
     let read = rows(&reads.so_far(&db).await);
     assert!(read < 20 * 1_024, "{read} rows");
-    at = page.at;
-    assert_eq!(at, q.arrivals_end(Lane::Live).await.unwrap());
+    assert_eq!(page.at, q.arrivals_end(Lane::Live).await.unwrap());
+}
+
+// Property: when an event of the last hour is in a large part, the page is refused once and then read whole, that event by
+// its author. Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and the rows of
+// `new_events_beside_large_parts` with one 11 minutes old: with it among the new ones, and by the authors alone, the page
+// reads 160,000, over the 60,000 of this budget.
+#[tokio::test]
+async fn a_refused_page_asks_only_the_newest_by_their_times() {
+    let db = database().await;
+    let q = query(&db).await;
+    let at = q.arrivals_end(Lane::Live).await.unwrap();
+    new_events_beside_large_parts(&db, 600, 60).await;
+    let reads = Reads::from_now(&db).await;
+    let page = q.arrived(Lane::Live, || None, at, 1 << 20, budget(60_000));
+    let page = page.await.unwrap();
+    assert_eq!(page.events.len(), 41);
+    // the rows of the epoch, the refused read of the bodies and the second one
+    assert_eq!(reads.statements(&db).await, 3);
+    assert_eq!(page.at, q.arrivals_end(Lane::Live).await.unwrap());
 }
 
 // Property: a page of the tail asks from when on it takes events once it knows its epochs: one that is acknowledged in
