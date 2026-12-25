@@ -39,7 +39,7 @@ printf '%s\n' COMPOSE_PROJECT_NAME=bigbrotr-staging-restore BIGBROTR_HTTP_PORT=0
 cp -p "$from/secrets/identity_key" secrets/
 ./bigbrotr config env > /dev/null
 docker compose up -d --wait clickhouse postgres
-id=$(./bigbrotr backup list --json | jq -er '[.items[] | select(.tag == null)] | max_by(.id) | .id') || fail "no backup at $target"
+id=$(./bigbrotr backup list --json | jq -er '[.items[] | select(.tag == null)] | max_by(.number) | .id') || fail "no backup at $target"
 ./bigbrotr restore "$id" --dry-run
 ./bigbrotr restore "$id" --confirm="$id"
 mv bigbrotr.toml.restored bigbrotr.toml

@@ -914,11 +914,14 @@ async fn expire(
     let kept = manifest::kept(&found.all, cutoff, &verify::passed(lock.pg()).await?);
     let (stay, go): (Vec<&Manifest>, Vec<&Manifest>) =
         found.all.iter().partition(|m| kept.contains(&m.id));
-    // Of a backup that does not read only the time is known, by its id.
+    // Of a backup that does not read only the time is known, by its id. With none that reads, the last of them stays at any
+    // age, as the newest complete one does (`manifest::kept`): the run in hand has no manifest yet, and can fail.
+    let last = found.unreadable.keys().last();
+    let last = last.filter(|_| found.all.is_empty());
     let (held, old): (Vec<&String>, Vec<&String>) = found
         .unreadable
         .keys()
-        .partition(|id| id.as_str() >= cutoff);
+        .partition(|id| id.as_str() >= cutoff || Some(*id) == last);
     let go: Vec<&String> = go.iter().map(|m| &m.id).chain(old).collect();
     let mut done = Expired::default();
     if !go.is_empty() {

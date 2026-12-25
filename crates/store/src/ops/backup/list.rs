@@ -96,6 +96,8 @@ pub enum ListFormat {
 pub struct Item {
     /// The id of the backup: its start in UTC, to the minute.
     pub id: String,
+    /// The number of its manifest: the backup made last has the highest, also when a clock was wrong.
+    pub number: u64,
     /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// `bytes_written` of its manifest: its own pieces, PostgreSQL files and config files.
@@ -194,6 +196,7 @@ fn item(m: &Manifest, what: &What, take: Option<&str>) -> Item {
     let known = what.of(m);
     Item {
         id: m.id.clone(),
+        number: m.number,
         tag: m.tag.clone(),
         bytes_written: m.bytes_written,
         pieces: count(named.len()),

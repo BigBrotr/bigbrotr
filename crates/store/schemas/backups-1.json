@@ -118,6 +118,13 @@
           "description": "The id of the backup: its start in UTC, to the minute.",
           "type": "string"
         },
+        "number": {
+          "title": "Number",
+          "description": "The number of its manifest: the backup made last has the highest, also when a clock was wrong.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "parts": {
           "title": "Parts",
           "description": "The partitions and the PostgreSQL files that its manifest names.",
@@ -167,6 +174,7 @@
       },
       "required": [
         "id",
+        "number",
         "tag",
         "bytes_written",
         "pieces",

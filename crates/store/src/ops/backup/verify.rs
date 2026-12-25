@@ -613,8 +613,19 @@ fn proven_lately(p: &LastProof, (all, m): (&[Manifest], &Manifest), now_ms: i64)
     p.ok && (passed == Some(m.id.as_str())
         || passed_on_newer(p, (all, m))
         || passed
-            .and_then(started_ms)
+            .and_then(|id| made_ms(all, id, now_ms))
             .is_some_and(|at| now_ms.saturating_sub(at) < cycle_ms))
+}
+
+/// When the backup `id` was made. A time later than now is of a wrong clock: it was made before the next one of `all`,
+/// the complete ones, newest last, whose time has been, so that time stands for its own, and now when there is none.
+/// `None` for one that is not there and has such a time.
+fn made_ms(all: &[Manifest], id: &str, now_ms: i64) -> Option<i64> {
+    let been = |id: &str| started_ms(id).filter(|at| *at <= now_ms);
+    match all.iter().position(|m| m.id == id) {
+        Some(at) => all[at..].iter().find_map(|m| been(&m.id)).or(Some(now_ms)),
+        None => been(id),
+    }
 }
 
 /// The newest backup on which a proof of the partition passed is newer than `m`. `all`: the complete ones, newest last; one
@@ -733,12 +744,11 @@ pub(crate) async fn cycle_of(
 /// earlier time than each one of `all` counts for none: it can be of another target.
 fn standing(all: &[Manifest], proofs: &LastProofs, now_ms: i64) -> Option<Cycle> {
     let (m, oldest) = (all.last()?, all.iter().map(|m| m.id.as_str()).min()?);
-    // The earliest of the times: the first backup can be of a clock that was ahead.
     let mut named_since = BTreeMap::new();
     for m in all {
+        let made = made_ms(all, &m.id, now_ms);
         for (name, _) in m.pieces() {
-            let since = named_since.entry(name).or_insert(m.started_ms());
-            *since = (*since).min(m.started_ms());
+            named_since.entry(name).or_insert(made);
         }
     }
     let current = proofs.values().map(|p| p.cycle).max().unwrap_or(0);
@@ -749,7 +759,7 @@ fn standing(all: &[Manifest], proofs: &LastProofs, now_ms: i64) -> Option<Cycle>
         let passed = proof
             .and_then(|p| p.passed.as_deref())
             .filter(|id| *id >= oldest)
-            .and_then(started_ms);
+            .and_then(|id| made_ms(all, id, now_ms));
         let failed = proof.filter(|p| !p.ok).map(|p| unix_ms(p.at));
         let since = passed.or(named_since[&name].max(failed)).unwrap_or(now_ms);
         oldest_ms = oldest_ms.min(since);
@@ -1202,8 +1212,8 @@ mod tests {
     use super::super::manifest::started_ms;
     use super::super::manifest::tests::manifest;
     use super::{
-        CYCLE_DAYS, LastProof, PG_SCRATCH, Scope, TableEntry, Wait, fits, late, queues, room_on,
-        scratch_schema, standing,
+        CYCLE_DAYS, LastProof, PG_SCRATCH, Scope, TableEntry, Wait, fits, late, proven_lately,
+        queues, room_on, scratch_schema, standing,
     };
     use crate::disk::{DiskFreeMin, PartitionSize, Volume};
     use crate::pg::rows::job::Cycle;
@@ -1320,7 +1330,8 @@ mod tests {
     // proof. A partition proven on a backup counts from it, also when its last proof failed; one with no passed proof
     // counts from the first backup that names it, or from its failed proof when that is later, and then the backup is
     // not proven. A proof on a backup before all those at the target, which can be of another target, counts for none.
-    // Hostile: with no backup there is nothing to say, and a proof of a partition that left the record says nothing.
+    // Hostile: with no backup there is nothing to say, a proof of a partition that left the record says nothing, and a time
+    // of a clock that was ahead makes no proof recent.
     // Source of truth: that section, and the days written here.
     #[test]
     fn as_old_as_the_oldest_proof() {
@@ -1382,13 +1393,36 @@ mod tests {
         let (gone, new) = (proof(6, false, None), || proof(20, true, Some(20)));
         let rows = vec![("a", new()), ("b", new()), ("gone", gone)];
         assert_eq!(of(rows), (2, 0, at(20), Some(at(20))));
-        // The first backup of a clock that was ahead: the others count as they did, by their own times.
-        let mut first = manifest("2028-04-01T0300Z", None, vec![entry("a"), entry("b")]);
-        first.tables[1].piece = "pieces/events/b/ahead".to_owned();
+        // The first backup is of a clock that was a year ahead: it was made before the one of the 5th. So a partition that
+        // it names, and one that was proven on it alone, count from the 5th, and are late with it.
+        let ahead = "2028-03-01T0300Z";
+        let first = manifest(ahead, None, vec![entry("a"), entry("b")]);
         let with = [&[first], &all[..]].concat();
-        let rows = BTreeMap::from([(("events".to_owned(), "a".to_owned()), new())]);
-        let now = standing(&with, &rows, at(5) + 40 * 86_400_000).unwrap();
-        assert_eq!((now.done, now.unproven, now.oldest_ms), (1, 1, at(8)));
+        let with = with.as_slice();
+        let on_ahead = || LastProof {
+            passed: Some(ahead.to_owned()),
+            ..new()
+        };
+        let later = at(5) + 40 * 86_400_000;
+        for (b, unproven) in [(None, 1), (Some(on_ahead()), 0)] {
+            let key = |p: &str| ("events".to_owned(), p.to_owned());
+            let mut rows = BTreeMap::from([(key("a"), new())]);
+            rows.extend(b.map(|b| (key("b"), b)));
+            let now = standing(with, &rows, later).unwrap();
+            assert_eq!(
+                (now.unproven, now.oldest_ms, now.late),
+                (unproven, at(5), 1)
+            );
+        }
+        let newest = &with[3];
+        assert!(!proven_lately(&on_ahead(), (with, newest), later));
+        assert!(proven_lately(&on_ahead(), (with, newest), at(20)));
+        // On a host whose clock is behind all of them, each was made just now.
+        let behind = standing(with, &BTreeMap::new(), at(1)).unwrap();
+        assert_eq!(
+            (behind.unproven, behind.oldest_ms, behind.late),
+            (2, at(1), 0)
+        );
         assert_eq!(standing(&[], &BTreeMap::new(), 0), None);
     }
 
