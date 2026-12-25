@@ -1366,19 +1366,21 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
     let Some(report) = Box::pin(run).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
-    let mut no_room = None;
-    for f in &report.failed {
-        if let Error::NoRoom(n) = f.error {
-            no_room = Some(n);
-        }
-        tracing::warn!(table = f.table, error = %f.error, "the rebuild of a statistics table failed");
-    }
     for t in &report.ended {
         tracing::info!(
             table = t.table,
             day = t.day,
             "a statistics table is rebuilt"
         );
+    }
+    let mut no_room = None;
+    for f in &report.failed {
+        match f.error {
+            Error::HistoryGuard => return Err(Error::HistoryGuard),
+            Error::NoRoom(n) => no_room = Some(n),
+            _ => {}
+        }
+        tracing::warn!(table = f.table, error = %f.error, "the rebuild of a statistics table failed");
     }
     Ok(match no_room {
         Some(no_room) => End::NoRoom(no_room),
@@ -1408,6 +1410,10 @@ async fn months(with: &With) -> Result<End, Error> {
                 busy |= !ran.busy.is_empty();
                 let is_done = !ran.done.is_empty();
                 for (table, e) in ran.failed {
+                    // The next month would only ask again.
+                    if matches!(e, Error::HistoryGuard) {
+                        return Err(e);
+                    }
                     fail(table, e);
                 }
                 if is_done {
@@ -1415,6 +1421,7 @@ async fn months(with: &With) -> Result<End, Error> {
                     break;
                 }
             }
+            Err(e @ Error::HistoryGuard) => return Err(e),
             Err(e) => fail("month_events", e),
         }
     }
@@ -1435,6 +1442,7 @@ async fn months(with: &With) -> Result<End, Error> {
                 tracing::warn!("{}", Error::NoRoom(n));
                 no_room = Some(n);
             }
+            Err(e @ Error::HistoryGuard) => return Err(e),
             Err(e) => fail(table.name, e),
         }
     }

@@ -859,7 +859,8 @@ mod addr {
         table.pace(gap);
         assert_eq!(table.try_open(ip(0)), Ok(()));
         {
-            let mut cancelled = pin!(table.open(&relay(0, 0), ip(1)));
+            let of = relay(0, 0);
+            let mut cancelled = pin!(table.open(&of, ip(1)));
             let waits = poll_fn(|cx| Poll::Ready(cancelled.as_mut().poll(cx).is_pending())).await;
             assert!(waits, "an open that did not wait for its turn");
         }
