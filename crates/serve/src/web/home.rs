@@ -107,6 +107,7 @@ async fn authors(visit: &Visit, period: Period, start: &str) -> Result<AuthorsDo
             until: when,
         },
         period: Some(period),
+        compare: None,
         as_of: None,
     };
     let page = Paging {

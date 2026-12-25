@@ -67,6 +67,12 @@ async fn every_read_without_a_token() {
         "/v1/stats/deletions",
         "/v1/stats/overlap",
         "/v1/stats/relays/wss/r1.example",
+        "/v1/stats/arrival-spread",
+        "/v1/stats/deletion-compliance",
+        "/v1/stats/no-holder-left",
+        "/v1/stats/relay-reach",
+        "/v1/stats/selective-absence",
+        "/v1/stats/spot-checks",
     ]
     .map(str::to_owned)
     .to_vec();

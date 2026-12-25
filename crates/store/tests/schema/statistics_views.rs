@@ -87,8 +87,9 @@ pub(crate) async fn done(db: &TempDb, table: &str, day: u16) {
     .await;
 }
 
-/// The rows of `bb.<view>`, one line each, the columns with a space between; NULL is `\N`. `reader` and
-/// `reader_public` read the same.
+/// The rows of `bb.<view>`, one line each, the columns with a space between; NULL is `\N`. `reader`
+/// reads the same as the `reader_public` of this test, which gets a grant on every view here: its session ignores the
+/// SETTINGS of a view.
 pub(crate) async fn read(db: &TempDb, view: &str) -> Vec<String> {
     columns(db, view, "*").await
 }
@@ -111,8 +112,11 @@ async fn sorted(db: &TempDb, view: &str, columns: &str, order: &str) -> Vec<Stri
          FROM (SELECT {columns} FROM bb.{view} ORDER BY {order})"
     );
     let rows = fixture::rows(db, &sql).await;
+    let public = db.reader_public().await;
+    let grant = format!("GRANT SELECT ON {}.* TO {public}", db.name());
+    db.clickhouse().query(&grant).execute().await.unwrap();
     let public: Vec<String> = db
-        .clickhouse_as(&db.reader_public().await)
+        .clickhouse_as(&public)
         .query_raw(&fixture::views(db, &sql))
         .fetch_all()
         .await
