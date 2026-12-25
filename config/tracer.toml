@@ -26,6 +26,6 @@ relays = [
 ]
 
 [resources]
-# "3GB" holds these 20 relays (docs/spec/config.md#shares). The part of collect at "7GB" is the mem_limit of collect in
+# "3GB" holds these 20 relays (docs/spec/config.md#shares). The part of collect at "4GB" is the mem_limit of collect in
 # compose.yaml.
-memory = "7GB"
+memory = "4GB"

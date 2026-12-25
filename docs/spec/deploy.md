@@ -1359,8 +1359,8 @@ The project runs a staging instance on the development VM, under `/data/staging`
 
 | Stage | Relay set | Computed need | Staging `memory` |
 |---|---|---|---|
-| v0.1 | the 20 tracer relays, live only | 6.34 GB (measured: `config check --json`; each listed relay counts at the upper bound of [config.md#shares](config.md#shares)) | `"8GB"` |
-| v0.2 | 200 relays with history | 7.10 GB on the v0.1 binary (measured the same way); computed again when its staging starts | about `"9GB"` |
+| v0.1 | the 20 tracer relays, live only | 2.87 GB (`config check --json`, the computed need of [config.md#shares](config.md#shares)): what the services need holds the 40 sockets too | `"4GB"` |
+| v0.2 | 200 relays with history | 3.42 GB (the same way, 400 sockets) | `"5GB"` |
 | v0.3 and later | every relay of the registry: the default installation, not a smaller one | about 6.2 GB ([Sizing](#sizing)) | about `"8GB"` |
 
 Who computes the size, and when: at v0.1 and v0.2 the relay set was a list, and its size was committed with it. From v0.3 the relay set is the registry, which changes, so `deploy/staging/install` computes `⌈1.25 × .collect.need_bytes / 10⁹⌉` GB with `config check --json` at each install, on the file that `init --yes` wrote, and writes it in place of the value of `init`.
