@@ -106,6 +106,13 @@ fn missing(doc: &EventDoc) -> Vec<(&str, MissingWord)> {
     of.map(|(field, word)| (field.as_str(), *word)).collect()
 }
 
+/// The parts of an event that a scan does not read, in every answer of it.
+const NOT_READ: [(&str, MissingWord); 3] = [
+    ("sightings", MissingWord::NotRead),
+    ("presence", MissingWord::NotRead),
+    ("write_relays", MissingWord::NotRead),
+];
+
 async fn get(q: &Query, n: u8) -> EventDoc {
     q.event(&input(n), None, ANSWER).await.unwrap()
 }
@@ -202,7 +209,7 @@ async fn marks_and_references() {
         assert!(scan.sightings.is_none() && scan.presence.is_none());
         assert_eq!(
             (scan.marks, scan.references, missing(&scan)),
-            (want, doc.references, vec![]),
+            (want, doc.references, NOT_READ.to_vec()),
             "scan of event {n}"
         );
     }
@@ -375,9 +382,9 @@ async fn not_known_is_null() {
         [deletion, vanish, by_deletion, by_vanish, "references"].map(|field| (field, not_measured));
     assert_eq!(missing(&doc), unknown[1..]);
     let scan = q.event_scan(&EventId(bytes(&id(2))), AT).await.unwrap();
-    for doc in [get(&q, 2).await, scan] {
+    for (doc, parts) in [(get(&q, 2).await, &[][..]), (scan, &NOT_READ)] {
         assert_eq!((doc.references, doc.marks), (None, unmarked(None, None)));
-        assert_eq!(missing(&doc), unknown);
+        assert_eq!(missing(&doc), [parts, &unknown].concat());
     }
 }
 
@@ -874,7 +881,12 @@ mod lookup {
         let (q, visitor) = (query(&db).await, anonymous(&db).await);
         let check = async |n: u8, deletion: Option<EventRequest>, vanish: Option<EventRequest>| {
             let scan = q.event_scan(&EventId(bytes(&id(n))), AT).await.unwrap();
-            for doc in [get(&q, n).await, get(&visitor, n).await, scan] {
+            let docs = [
+                (get(&q, n).await, &[][..]),
+                (get(&visitor, n).await, &[]),
+                (scan, &NOT_READ),
+            ];
+            for (doc, parts) in docs {
                 let marks = (doc.marks.deletion_requested, doc.marks.vanish_requested);
                 assert_eq!(
                     marks,
@@ -886,7 +898,7 @@ mod lookup {
                     (&deletion, &vanish),
                     "event {n}"
                 );
-                assert_eq!(missing(&doc), [], "event {n}");
+                assert_eq!(missing(&doc), parts, "event {n}");
             }
         };
         check(1, request(22, AT + 5), None).await;
