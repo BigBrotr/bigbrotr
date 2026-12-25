@@ -246,7 +246,7 @@ fn of_months(items: &[MonthRelays], address: &Address) -> Option<Chart> {
     let frame = Frame {
         id: "months",
         what: "The collected relays by how they covered each month",
-        is_half: false,
+        is_narrow: false,
     };
     Some(Chart {
         numbers: Html::of(&Months {
@@ -329,7 +329,7 @@ fn relays(
     let frame = Frame {
         id: "bands",
         what: "History asked for",
-        is_half: false,
+        is_narrow: false,
     };
     let drawn = chart::band_lines(&frame, axis, &bands);
     let rows = items.iter().zip(drawn.lines).map(|(item, band)| {

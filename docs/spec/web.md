@@ -842,6 +842,8 @@ The budget of one page, as start values:
 | Core reads of one anonymous page view | at most 4; the kind page 5; the comparison 5 for two relays and 14 for four, run at most 4 at a time. A page is one request against the limit of 4 requests at once per address, which counts HTTP requests ([api.md#access](api.md#access)); the rows of its reads count against the quota of the address. The home reads its documents from the answers that `serve` keeps in memory, one copy for each class of caller (anonymous, `read`, `ops`), refreshed every 60 s ([#states](#states), the row "ClickHouse down") |
 | A block whose read fails or is refused | its notice in its place; the rest of the page answers |
 
+A chart has a wide and a narrow form, and the stylesheet shows the one that fits. A chart beside another one and the health of one relay have the narrow form alone, because every mark of a form has its words with it.
+
 The stylesheet of the design system gives the two faces fallback faces with matched metrics (`size-adjust`, `ascent-override`), so that a line keeps its width and height when the font arrives.
 
 | Response | Headers |

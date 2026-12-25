@@ -88,7 +88,7 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
         &Frame {
             id: "days",
             what: &name,
-            is_half: false,
+            is_narrow: false,
         },
         &Plot {
             x: Axis::Days { first: 20_785 },

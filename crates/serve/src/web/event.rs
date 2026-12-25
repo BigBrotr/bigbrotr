@@ -779,7 +779,7 @@ impl<'a> EventPage<'a> {
         let frame = Frame {
             id: "timeline",
             what: "When each relay first gave the event live, after its date",
-            is_half: false,
+            is_narrow: false,
         };
         // its axis is the time after the date: a time before it has no place there
         let has_ahead = arrivals.iter().any(|a| a.delay_ms.is_some_and(is_ahead));

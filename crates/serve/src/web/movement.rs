@@ -84,7 +84,7 @@ fn events(doc: &StatusHoursDoc) -> Moved {
     let frame = Frame {
         id: "events",
         what: "New events",
-        is_half: true,
+        is_narrow: true,
     };
     Moved {
         id: "new-events",
@@ -131,7 +131,7 @@ fn delay(doc: &StatusHoursDoc) -> Moved {
     let frame = Frame {
         id: "delay",
         what: "From the relay to this page",
-        is_half: true,
+        is_narrow: true,
     };
     let info = Info {
         id: "delay",
@@ -158,7 +158,7 @@ fn disk(doc: &StatusHoursDoc) -> Moved {
     let frame = Frame {
         id: "free",
         what: "Free disk",
-        is_half: true,
+        is_narrow: true,
     };
     Moved {
         id: "free-disk",
@@ -172,7 +172,7 @@ fn memory(doc: &StatusHoursDoc) -> Moved {
     let frame = Frame {
         id: "used-memory",
         what: "Memory of collect",
-        is_half: true,
+        is_narrow: true,
     };
     Moved {
         id: "collect-memory",

@@ -66,7 +66,7 @@ fn frame(id: &str) -> Frame<'_> {
     Frame {
         id,
         what: "Events per insert day",
-        is_half: false,
+        is_narrow: false,
     }
 }
 
@@ -2683,13 +2683,16 @@ fn health_strips_fit_a_page() {
                 relay: ONION,
                 days: days.clone(),
             };
-            let html = health_strip(&frame("h"), first, 30, &vec![relay; count]);
+            // the page of one relay has one form of it, with its values under a pointer
+            let of = Frame {
+                is_narrow: count == 1,
+                ..frame("h")
+            };
+            let html = health_strip(&of, first, 30, &vec![relay; count]);
             let html = html.as_str();
             let drawings = html.find("<div class=\"chart-nums\"").unwrap();
             let size = format!("{what}, {count}: {} bytes, {drawings} drawn", html.len());
-            // one relay has its values under a pointer and under a finger
-            let drawn = if count == 1 { 65_000 } else { 35_000 };
-            assert!(html.len() < most && drawings < drawn, "{size}");
+            assert!(html.len() < most && drawings < 35_000, "{size}");
             assert_eq!(table(&tags(html)).len(), 30 * count);
         }
     }

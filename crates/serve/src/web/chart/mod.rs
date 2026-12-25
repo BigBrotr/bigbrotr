@@ -134,8 +134,8 @@ pub struct Frame<'a> {
     pub id: &'a str,
     /// What the chart shows, in words: the name of the drawing for a reader who does not see it.
     pub what: &'a str,
-    /// The chart stands beside another one, so it has the narrow form alone, in every box.
-    pub is_half: bool,
+    /// The narrow form alone, in every box: the chart stands beside another one, or its page has no bytes for two forms.
+    pub is_narrow: bool,
 }
 
 /// The two axes of a chart.
@@ -347,7 +347,7 @@ fn both(frame: &Frame<'_>, [wide, narrow]: [Vec<Panel>; 2], below: &Html) -> Htm
         });
         (class, drawings.collect())
     };
-    let forms = if frame.is_half {
+    let forms = if frame.is_narrow {
         vec![form("", "n", narrow)]
     } else {
         vec![form("chart-w", "w", wide), form("chart-n", "n", narrow)]
