@@ -712,7 +712,7 @@ The places of the two reader users follow the memory ([flow.md#reader-limits](fl
 
 **A refusal is a wait.** With the sum as its limit, ClickHouse refuses a statement only when another program takes places. A refused statement never ran. It keeps its place in its part and goes out again after 0.1 s, then after twice as long each time, at most 2 s (start values), until ClickHouse takes it or the role stops; so it does at the start of a role too, and a stop never waits for it. Two callers do not wait that long: a request of serve gets `503 busy` at the end of its time budget ([api.md#budget](api.md#budget)), and a statement inside a transaction of PostgreSQL, whose rows hold up other roles, gives up after 5 s (start value), with nothing written, and its role makes the work again. `bb_store_statements_refused_total` counts each refusal ([flow.md#metrics](flow.md#metrics)), and the log says it after 5 s, then once a minute. After 60 s the alert `ClickHouseBusy` names the roles that wait and the users whose statements run ([flow.md#alerts](flow.md#alerts)).
 
-Tests: `places::the_table_is_the_program`, `places::a_full_part_waits_alone`, `places::a_refused_statement_goes_out_again`, `places::a_transaction_waits_five_seconds`.
+Tests: `places::the_table_is_the_program`, `places::a_full_part_waits_alone`, `places::a_refused_statement_goes_out_again`, `places::a_transaction_waits_five_seconds`, `stop::a_busy_engine_ends_no_collect` (at its start, in its work and at its stop), `maintain::a_busy_engine_is_named`.
 
 Release: v0.3 (`init` and `config check` print the same arithmetic)
 
