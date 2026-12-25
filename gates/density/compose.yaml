@@ -14,7 +14,7 @@ services:
   clickhouse:
     ports: !override ["127.0.0.1:18223:8123"]
     cpuset: "16-23"
-    mem_limit: 24g
+    mem_limit: "24000000000"  # 24 GB as the product reads it; Docker reads 24g as 24 GiB
     environment: {CLICKHOUSE_DO_NOT_CHOWN: "1"}
     tmpfs: !override []
     volumes:

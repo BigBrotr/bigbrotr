@@ -22,7 +22,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_net::neg::{Caps, ServerSet};
+use bigbrotr_net::neg::{Caps, RECORD, ServerSet};
 use bigbrotr_query::{Budget, Filter, Party, Query, ReadError};
 use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
@@ -60,6 +60,19 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// `START` with `bytes` of memory for the records of the NIP-77 sessions.
+    pub fn with_sessions_in(bytes: u64) -> Limits {
+        let records = usize::try_from(bytes).unwrap_or(usize::MAX) / RECORD;
+        let sessions = Caps {
+            in_memory: records,
+            ..Caps::START
+        };
+        Limits {
+            sessions,
+            ..Limits::START
+        }
+    }
+
     pub const START: Limits = Limits {
         per_address: 8,
         connections: 256,

@@ -715,6 +715,7 @@ rest() {
     echo "python3 .claude/hooks/protect-tests.py --self-test"
     echo "python3 tests/acceptance/oracle/oracle.py self-test"  # the oracle's id and signature vectors
     echo "sh gates/wait-healthy self-test"  # a harness waits through the pause of a gate (#1307)
+    echo "sh gates/engine-data.sh self-test"  # a long measurement starts only with room for its data (#2796)
   } | at_once
 }
 

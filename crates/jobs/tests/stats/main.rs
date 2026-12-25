@@ -47,6 +47,7 @@ mod rig;
 mod run;
 mod seen_only;
 mod spread;
+mod visitor;
 mod whole;
 mod writes;
 mod zaps;

@@ -20,7 +20,7 @@ use super::common::role::{DEADLINE, count, epochs, get, replay, urls};
 
 /// The share of collect at `memory` GB of the config: the `mem_limit` of its container (docs/spec/config.md#shares).
 const fn share_of(gb: u64) -> u64 {
-    (gb * 1_000_000_000 - 2 * (1 << 30)) * 28 / 100
+    786_114_304 + (gb * 1_000_000_000 - 2_866_489_088) * 31 / 100
 }
 
 /// `docker` with `args`: its output, trimmed.

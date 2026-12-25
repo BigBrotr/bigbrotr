@@ -23,6 +23,7 @@ mod chain {
     use bigbrotr_store::chain::{self, Inputs, Item, Rows};
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::metrics::StoreMetrics;
+    use bigbrotr_store::pg::rows::epoch_journal::{AT_ONCE, PART};
     use bigbrotr_store::pg::rows::marked_day::Locator;
     use bigbrotr_store::pg::rows::open_epoch;
     use bigbrotr_store::writer::{Acked, Hot, Writer};
@@ -619,6 +620,146 @@ mod chain {
             rows.room(lane).await;
             assert!(rows.send(of(lane)).is_err());
         }
+    }
+
+    // Property: an epoch above `PART` journal entries is journaled in rows of at most `PART`, in both lanes, all rows or
+    // none: while the session of the writer ends between two of them no row is there, and once it does not, the epoch
+    // is acknowledged with every copy and no row stays. After a kill before the sightings, a start with one of the rows
+    // gone writes nothing and names the epoch; with all of them it writes each sighting of a stored body, counts each
+    // body that is not stored once, though ten relays gave it to several rows, and gives no body a second arrival.
+    // Source of truth: the copies sent here, and the tables read with SQL.
+    #[tokio::test]
+    async fn epoch_of_many_journal_rows() {
+        const RELAYS: usize = 10;
+        // One row more than the start reads at once.
+        const EVENTS: usize = AT_ONCE * PART / RELAYS + 100;
+        const LOST: usize = 50;
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, RELAYS).await;
+        let base = synthetic(1).remove(0);
+        let events: Vec<Event> = (0..3 * EVENTS)
+            .map(|n| month_event(&base, base.created_at, n, 0))
+            .collect();
+        let serve = |both: &Both, lane, events: &[Event]| {
+            for e in events {
+                for (k, &relay) in relays.iter().enumerate() {
+                    let seen = if k == 0 {
+                        Seen::New
+                    } else {
+                        Seen::Known { sig8: None }
+                    };
+                    let copy = known_copy(e, relay, SEAL_MS);
+                    both.send(Item::Copy(copy, seen, permit_of(lane)));
+                }
+            }
+        };
+        let rows = async || -> Vec<(i64, i64, i64)> {
+            db.postgres()
+                .query(
+                    "SELECT count(*), max(n)::bigint, sum(n)::bigint FROM epoch_journal GROUP BY epoch ORDER BY epoch",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| (r.get(0), r.get(1), r.get(2)))
+                .collect()
+        };
+        let sightings = "SELECT uniqExact(id, relay) FROM sightings";
+        let of = |n: usize| u64::try_from(n).unwrap();
+
+        db.postgres()
+            .batch_execute(
+                "CREATE FUNCTION cut_session() RETURNS trigger LANGUAGE plpgsql AS \
+                 'BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); PERFORM pg_sleep(60); RETURN NEW; END'; \
+                 CREATE TRIGGER cut_session BEFORE INSERT ON epoch_journal FOR EACH ROW WHEN (NEW.part = 1) \
+                 EXECUTE FUNCTION cut_session()",
+            )
+            .await
+            .unwrap();
+        let both = Both::start(db.writers().await, SEAL_MS);
+        // The step of each lane that writes the rows.
+        let lanes = [
+            (Lane::Live, "open_epoch", &events[..EVENTS]),
+            (Lane::Bulk, "journal", &events[EVENTS..2 * EVENTS]),
+        ];
+        for (lane, step, events) in lanes {
+            serve(&both, lane, events);
+            both.fails(lane, step).await;
+        }
+        assert_eq!(rows().await, []);
+        let acks = Lanes::each(|lane| both.acks.of(lane).clone());
+        db.postgres()
+            .batch_execute("DROP TRIGGER cut_session ON epoch_journal")
+            .await
+            .unwrap();
+        for lane in Lane::ALL {
+            let mut acks = acks.of(lane).clone();
+            acks.wait_for(Option::is_some).await.unwrap();
+        }
+        assert_eq!(rows().await, []);
+        assert_eq!(ch_count(&db, sightings).await, of(2 * EVENTS * RELAYS));
+
+        refuse(&db, "sightings").await;
+        let events = &events[2 * EVENTS..];
+        serve(&both, Lane::Live, events);
+        both.fails(Lane::Live, "sightings").await;
+        both.kill().await;
+        allow(&db, "sightings").await;
+        let (part, all) = (
+            i64::try_from(PART).unwrap(),
+            i64::try_from(EVENTS * RELAYS).unwrap(),
+        );
+        let count = i64::try_from(AT_ONCE + 1).unwrap();
+        assert_eq!(rows().await, [(count, part, all)]);
+
+        db.postgres()
+            .batch_execute(
+                "CREATE TABLE aside AS SELECT * FROM epoch_journal WHERE part = 1; \
+                 DELETE FROM epoch_journal WHERE part = 1",
+            )
+            .await
+            .unwrap();
+        let epoch = pg_count(&db, "SELECT max(epoch) FROM epoch_journal").await;
+        let e = db.writers().await.live.complete_journal().await;
+        let e = e.unwrap_err().to_string();
+        assert!(e.contains(&format!("epoch {epoch}")), "{e}");
+        assert_eq!(ch_count(&db, sightings).await, of(2 * EVENTS * RELAYS));
+        db.postgres()
+            .batch_execute("INSERT INTO epoch_journal SELECT * FROM aside")
+            .await
+            .unwrap();
+
+        let lost: Vec<String> = events[..LOST]
+            .iter()
+            .map(|e| format!("unhex('{}')", hex::encode(e.id.0)))
+            .collect();
+        db.clickhouse()
+            .query(&format!(
+                "ALTER TABLE events DELETE WHERE id IN ({}) SETTINGS mutations_sync = 2",
+                lost.join(", ")
+            ))
+            .execute()
+            .await
+            .unwrap();
+        let done = db.writers().await.live.complete_journal().await.unwrap();
+        let written = (EVENTS - LOST) * RELAYS;
+        assert_eq!(
+            done.iter()
+                .map(|d| (d.sightings, d.not_found))
+                .collect::<Vec<_>>(),
+            [(of(written), of(LOST))]
+        );
+        assert_eq!(
+            ch_count(&db, sightings).await,
+            of(2 * EVENTS * RELAYS + written)
+        );
+        assert_eq!(sightings_without_event(&db).await, 0);
+        assert_eq!(events_without_sighting(&db).await, 0);
+        let twice = "SELECT count() FROM (SELECT id8 FROM by_arrival GROUP BY id8 HAVING uniqExact(epoch) > 1)";
+        assert_eq!(ch_count(&db, twice).await, 0);
+        assert_eq!(rows().await, []);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
     }
 
     // Property: the start stops an insert that a killed run left on the server in either lane before it reads a key:

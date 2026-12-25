@@ -485,6 +485,16 @@ impl Store {
         answers(&self.ch).await
     }
 
+    /// When the ClickHouse server started, Unix ms, to the second: it counts its time in whole seconds, so two readings
+    /// of one start can differ by one.
+    pub async fn clickhouse_started_ms(&self) -> Result<i64, Error> {
+        self.ch
+            .query("SELECT (toInt64(toUnixTimestamp(now())) - toInt64(uptime())) * 1000")
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the start of ClickHouse"))
+    }
+
     /// The store on `client`, the client of the URL `ch`, whose ClickHouse this asks nothing.
     #[cfg(feature = "testkit")]
     async fn unasked(
