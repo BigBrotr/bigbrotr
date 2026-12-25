@@ -223,6 +223,13 @@ async fn late_events_of_history() {
                 json!({ "limit": 0, "kinds": [7], "since": now - 2 * HOUR }),
             ],
         ),
+        (
+            "one of two",
+            vec![
+                json!({ "limit": 0, "kinds": [1] }),
+                json!({ "limit": 0, "kinds": [7], "since": 0 }),
+            ],
+        ),
     ];
     for (sub, filters) in &subs {
         let req = [&[json!("REQ"), json!(sub)], filters.as_slice()].concat();
@@ -260,6 +267,7 @@ async fn late_events_of_history() {
         ("since", &[11, 71, 99]),
         ("zero", &[11, 13, 16, 71, 73, 99]),
         ("two", &[11, 13, 71, 99]),
+        ("one of two", &[71, 73, 99]),
     ] {
         assert_eq!(got[sub], want(ids), "{sub}");
     }
