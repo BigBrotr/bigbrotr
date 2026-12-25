@@ -15,8 +15,8 @@ use bigbrotr_query::{
 };
 use common::fixture::{A2, A3, Ev, insert_events, tag};
 use common::{
-    A1, ALL, ANSWER, INS, T0, anonymous, bodies, budget, database, done, filter, merge, query,
-    rebuild, run, with_limit,
+    A1, ALL, ANSWER, INS, T0, anonymous, arrive, bodies, budget, database, done, filter, merge,
+    query, rebuild, run, with_limit,
 };
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -372,8 +372,12 @@ async fn pays_the_same(others: &[(&str, u64)]) {
     assert_eq!(all.count, Some(20_150));
 }
 
-/// The reads that take ids: the first five of the last of them alone, the last three of a relay.
-const READS: [&str; 10] = [
+/// The epochs of the arrivals: four, one second after the other. 2026-12-01T04:40:00Z.
+const E0: u64 = 1_796_100_000_000;
+
+/// The reads that take ids: the first five and `arrived one` of the last of them alone, `arrived then` too, in the epoch
+/// of its arrival, and the last three of a relay.
+const READS: [&str; 13] = [
     "event",
     "relays",
     "short",
@@ -381,12 +385,39 @@ const READS: [&str; 10] = [
     "one",
     "list",
     "count",
+    "arrived",
+    "arrived one",
+    "arrived then",
     "served",
     "set",
     "served count",
 ];
 /// Those of which the test looks for the edge of the budget, which takes some reads.
-const EDGES: [&str; 3] = ["list", "count", "served count"];
+const EDGES: [&str; 6] = [
+    "list",
+    "count",
+    "arrived",
+    "arrived one",
+    "arrived then",
+    "served count",
+];
+
+/// The position of a cursor, JSON in base64url, without the hash of its filter.
+fn position(cursor: &str) -> Value {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let (mut held, mut n, mut wire) = (0_usize, 0, Vec::new());
+    for c in cursor.bytes() {
+        held = (held << 6) | CHARS.iter().position(|of| *of == c).unwrap();
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            wire.push(u8::try_from(held >> n).unwrap());
+            held &= (1 << n) - 1;
+        }
+    }
+    let wire: Value = serde_json::from_slice(&wire).unwrap();
+    wire["k"].clone()
+}
 
 /// What `read` says of `ids` inside `budget`, with its `n`th id as `ID`: whether it is answered, the words of the answer
 /// or of the refusal, and the rows that it took.
@@ -399,12 +430,20 @@ async fn of_ids(
 ) -> (bool, String, u64) {
     let last = ids.last().unwrap();
     let id = EventId(key(last).0);
-    let ids = if read == "one" {
+    let ids = if ["one", "arrived one", "arrived then"].contains(&read) {
         &ids[ids.len() - 1..]
     } else {
         ids
     };
-    let f = filter(&json!({ "ids": ids }).to_string());
+    let mut f = json!({ "ids": ids });
+    if read.starts_with("arrived") {
+        f["sort"] = json!("arrived_ms");
+    }
+    if read == "arrived then" {
+        let at = json!(format!("2026-12-01T04:40:0{}Z", id.0[0] % 4));
+        (f["arrived_since"], f["arrived_until"]) = (at.clone(), at);
+    }
+    let f = filter(&f.to_string());
     let rows = RowCount::new(u64::MAX);
     let doc = async {
         let doc = match read {
@@ -418,7 +457,7 @@ async fn of_ids(
                 serde_json::to_value(hex::encode(q.event_of(&short, budget).await?.0))
             }
             "resolve" => serde_json::to_value(format!("{:?}", q.resolve(last, budget).await?)),
-            "one" | "list" => {
+            "one" | "list" | "arrived" | "arrived one" | "arrived then" => {
                 serde_json::to_value(q.events(&f, Newest::OfAnyDate, None, budget).await?)
             }
             "count" => serde_json::to_value(q.count(&f, None, budget).await?),
@@ -441,6 +480,9 @@ async fn of_ids(
     if let Some(doc) = doc.as_object_mut() {
         doc.remove("as_of_ms");
         doc.remove("cost");
+        if let Some(next) = doc.get_mut("next").filter(|next| next.is_string()) {
+            *next = position(next.as_str().unwrap());
+        }
     }
     (
         is_answered,
@@ -449,14 +491,14 @@ async fn of_ids(
     )
 }
 
-// Property: to a reader that is no party of it, the id of a restricted event is an id that nothing has: each read by
-// `id_index` gives both the same words and takes the same rows, also for an id that would start a block of an index
-// with every id, or every hidden one, in one order; and so where the budget ends. The smallest budget that answers the
-// list with the unknown id answers the one with the hidden id, and one row less refuses both with the same estimate. So
-// for a visitor, for one of the archive relay that has proven a key of its own, and for the operator's user there. The
-// walk of `by_arrival` (`sort=arrived_ms`) is the known exception (docs/spec/api.md#arrival-cost). Source of truth:
-// docs/spec/api.md#restricted-cost, the rows of this test in the order of the index, the rows that ClickHouse says it
-// read, and the two answers beside each other.
+// Property: to a reader that is no party of it, the id of a restricted event is an id that nothing has: each read that
+// takes an id or a list of ids, the walk by arrival too, gives both the same words and takes the same rows, also for an
+// id that would start a block of an index with every id, or every hidden one, in one order; and so where the budget
+// ends. The smallest budget that answers the list with the unknown id answers the one with the hidden id, and one row
+// less refuses both with the same estimate. So for a visitor, for one of the archive relay that has proven a key of its
+// own, and for the operator's user there. A cursor written by hand is the known exception
+// (docs/spec/api.md#arrival-cost). Source of truth: docs/spec/api.md#restricted-cost, the rows of this test in the
+// order of the index, the rows that ClickHouse says it read, and the two answers beside each other.
 #[tokio::test]
 async fn an_id_tells_no_cost() {
     let db = database().await;
@@ -468,7 +510,17 @@ async fn an_id_tells_no_cost() {
         bodies(&db, kind, 1_000, [kind, author, &at, &others]).await;
     }
     rebuild(&db, &ALL).await;
-    merge(&db, &["events", "by_time", "by_author", "tags", "id_index"]).await;
+    let epoch = |id: &str| format!("{E0} + reinterpretAsUInt8(substring({id}, 1, 1)) % 4 * 1000");
+    arrive(&db, &epoch("id"), "1").await;
+    let tables = [
+        "events",
+        "by_time",
+        "by_author",
+        "tags",
+        "id_index",
+        "by_arrival",
+    ];
+    merge(&db, &tables).await;
     // the engine remembers the granules with no match, so the same read a second time counts fewer rows
     let reader = db.reader().await;
     run(
@@ -485,8 +537,17 @@ async fn an_id_tells_no_cost() {
                           row_number() OVER (PARTITION BY kind = 1 ORDER BY id) AS m FROM events) \
                  WHERE kind != 1 AND (n > 256 AND n % 256 = 1 OR m > 256 AND m % 256 = 1) \
                  ORDER BY m % 256 = 1, id LIMIT 2 BY m % 256 = 1";
-    let starts: Vec<String> = db.clickhouse().query(start).fetch_all().await.unwrap();
+    let mut starts: Vec<String> = db.clickhouse().query(start).fetch_all().await.unwrap();
     assert_eq!(starts.len(), 4);
+    // and two that start a block of 1,024 rows of `by_arrival`, which has every id in one order
+    let start = format!(
+        "SELECT lower(hex(id)) FROM (SELECT id, kind, row_number() OVER (ORDER BY {}, id) AS n FROM events) \
+         WHERE kind != 1 AND n > 1024 AND n % 1024 = 1 ORDER BY n LIMIT 2",
+        epoch("id")
+    );
+    let of_arrival: Vec<String> = db.clickhouse().query(&start).fetch_all().await.unwrap();
+    assert_eq!(of_arrival.len(), 2);
+    starts.extend(of_arrival);
     let open = common::direct(&db, "kind = 1 AND created_at % 700 = 1").await;
     let with = |id: &String| -> Vec<String> { open.iter().chain([id]).cloned().collect() };
 
@@ -494,9 +555,9 @@ async fn an_id_tells_no_cost() {
     let (nobody, stranger) = (Party::default(), Party::default().with(key(A1)));
     let readers = [
         ("a visitor", &visitor, &nobody, &READS[..]),
-        ("a visitor with a key", &visitor, &stranger, &READS[7..]),
-        ("the operator's user", &operator, &nobody, &READS[7..]),
-        ("the same with a key", &operator, &stranger, &READS[7..]),
+        ("a visitor with a key", &visitor, &stranger, &READS[10..]),
+        ("the operator's user", &operator, &nobody, &READS[10..]),
+        ("the same with a key", &operator, &stranger, &READS[10..]),
     ];
     let (starts, with) = (&starts, &with);
     let each = readers
@@ -516,6 +577,9 @@ async fn an_id_tells_no_cost() {
                 assert_eq!(of_hidden, of_unknown, "{who}, {read}");
                 if read == "event" {
                     assert!(of_hidden.1.contains(NOT_SHOWN), "{}", of_hidden.1);
+                }
+                if read.starts_with("arrived ") {
+                    assert!(of_hidden.1.contains(r#""items":[]"#), "{}", of_hidden.1);
                 }
                 if !EDGES.contains(&read) || n % 2 == 1 {
                     continue;
@@ -545,8 +609,11 @@ async fn an_id_tells_no_cost() {
     let all = filter(&json!({ "ids": starts }).to_string());
     assert_eq!(
         operator.count(&all, None, ANSWER).await.unwrap().count,
-        Some(4)
+        Some(6)
     );
+    let all = filter(&json!({ "ids": starts, "sort": "arrived_ms" }).to_string());
+    let all = operator.events(&all, Newest::OfAnyDate, None, ANSWER).await;
+    assert_eq!(all.unwrap().items.unwrap().len(), 6);
 }
 
 // Property: the restricted events of others cost a reader no read: 40,000 more of them beside 20,000, newer than

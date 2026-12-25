@@ -21,8 +21,9 @@ use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Lane;
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, acknowledge, acknowledge_of, arrive, bodies, budget, database,
-    direct, filter, ids_of, merge, next_of, query, rebuild, relay_month, rows, run, too_broad,
+    A1, ALL, ANSWER, INS, Reads, T0, acknowledge, acknowledge_of, anonymous, arrive, bodies,
+    budget, database, direct, filter, ids_of, merge, next_of, query, rebuild, relay_month, rows,
+    run, too_broad,
 };
 use serde_json::{Value, json};
 
@@ -924,6 +925,85 @@ fn admitted(e: &Event, relay: RelayId) -> bigbrotr_core::verify::Admitted {
         Some(OF_ZEROS)
     })
     .unwrap()
+}
+
+// Property (race): a client without a token that follows an id gets its event once, also when the event is stored while
+// a page is read. Stored while the walk waits for its end, it is on that page; stored after the end was read, while the
+// walk waits for its look at `id_index`, it is on the next one: no position passes an event that the page left out.
+// Source of truth: the epochs written here, and docs/spec/api.md#arrival ("Many ids or coordinates"). A lock of
+// PostgreSQL holds each of the two reads: of the table of the open numbers, and one that a view in place of `derived`
+// asks for at the row of `id_index`.
+#[tokio::test]
+async fn an_id_stored_while_a_page_is_read() {
+    let db = database().await;
+    epoch_of(&db, "live", E0, 3).await;
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO derived (tbl, done_ins, epoch, state, updated) VALUES ('id_index', 0, 1, 'ok', now()); \
+             ALTER TABLE derived RENAME TO derived_row; \
+             CREATE VIEW derived AS SELECT * FROM derived_row \
+             WHERE CASE WHEN tbl = 'id_index' THEN pg_advisory_xact_lock_shared(1) IS NOT NULL ELSE true END",
+        )
+        .await
+        .unwrap();
+    let q = anonymous(&db).await;
+    let holds = [
+        (
+            "BEGIN; LOCK TABLE open_epoch IN ACCESS EXCLUSIVE MODE",
+            "COMMIT",
+            1,
+        ),
+        (
+            "SELECT pg_advisory_lock(1)",
+            "SELECT pg_advisory_unlock(1)",
+            2,
+        ),
+    ];
+    for (hold, release, of_page) in holds {
+        let number = E0 + of_page * STEP;
+        let salt = format!("held {of_page} ");
+        let id = format!("SELECT lower(hex(SHA256('{salt}0')))");
+        let id: String = db.clickhouse().query(&id).fetch_one().await.unwrap();
+        let f = by_arrival(&format!(r#""ids": ["{id}"]"#), 10);
+        let store = async {
+            // each test has a database of its own
+            let waits = "SELECT count(*) FROM pg_locks AS l INNER JOIN pg_stat_activity AS a USING (pid) \
+                         WHERE NOT l.granted AND a.datname = current_database()";
+            while db
+                .postgres()
+                .query_one(waits, &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+                == 0
+            {}
+            let author = format!("unhex('{A1}')");
+            bodies(&db, &salt, 1, ["1", &author, &T0.to_string(), "[]"]).await;
+            let cond = format!("id = unhex('{id}')");
+            run(
+                &db,
+                &format!(
+                    "INSERT INTO id_index (id8, created_at, kind, pk4) \
+                     SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events WHERE {cond}"
+                ),
+            )
+            .await;
+            arrive(&db, &number.to_string(), &cond).await;
+            db.postgres().batch_execute(release).await.unwrap();
+        };
+        db.postgres().batch_execute(hold).await.unwrap();
+        let ((first, next), ()) = tokio::join!(page(&q, &f, None), store);
+        let (second, next) = page(&q, &f, next.as_ref()).await;
+        let (third, _) = page(&q, &f, next.as_ref()).await;
+        let stored = vec![(number, id)];
+        let want = if of_page == 1 {
+            (stored, Vec::new())
+        } else {
+            (Vec::new(), stored)
+        };
+        assert_eq!((first, second), want, "{hold}");
+        assert_eq!(third, [], "{hold}");
+    }
 }
 
 /// `n` events that arrive in the epoch `number`, acknowledged by `writer`.
