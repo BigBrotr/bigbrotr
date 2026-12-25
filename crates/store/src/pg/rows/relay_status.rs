@@ -558,6 +558,21 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
     rows.iter().map(|r| decode(r, at)).collect()
 }
 
+/// The rows of `list` that an alert rule reads at `at`: those of the `active` relays, for their shares, and those that
+/// counted something on that UTC day, for the refusals of the hosts. The rest is most of the registry: relays that no
+/// one asks.
+pub async fn of_rules(c: &impl GenericClient, at: SystemTime) -> Result<Vec<Listed>, Error> {
+    let step = "read the relay status rows of the alert rules";
+    let filter = "WHERE s.relay IS NOT NULL \
+                    AND (r.state = 'active' OR s.day = ($1::timestamptz AT TIME ZONE 'UTC')::date)";
+    c.query(select_sql(filter).as_str(), &[&at])
+        .await
+        .map_err(pg_error(step))?
+        .iter()
+        .map(|r| decode(r, step))
+        .collect()
+}
+
 /// The rows of the relays in the state `active` whose socket is in `backoff` or `revisit`, or whose host is paused at
 /// `at`: an actor that ended leaves the last socket state in the row of a relay that collect no longer asks.
 pub async fn out_of_live(c: &impl GenericClient, at: SystemTime) -> Result<Vec<Listed>, Error> {

@@ -9,8 +9,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{RelayState, VerdictState};
+use bigbrotr_core::doc::VerdictState;
 use bigbrotr_jobs::io::keep;
 use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::applied::{ENGINES, LOADED};
@@ -568,20 +567,18 @@ impl Maintain<'_> {
             .map_err(|e| e.to_string())?;
         let relays = self
             .coordination
-            .relay_statuses()
+            .relay_statuses_of_rules(now)
             .await
             .map_err(|e| e.to_string())?;
-        let mut registry = self
-            .store
-            .census_relays()
-            .await
-            .map_err(|e| e.to_string())?
-            .relays;
+        let urls: Option<Vec<&str>> = self
+            .listed
+            .as_ref()
+            .map(|urls| urls.iter().map(String::as_str).collect());
+        let asked = self.coordination.active_relays(urls.as_deref()).await;
+        let asked = asked.map_err(|e| e.to_string())?;
         let mut listed = Vec::new();
-        if let Some(urls) = &self.listed {
-            registry.retain(|r| urls.contains(r.url.as_str()));
-            let ids: Vec<RelayId> = registry.iter().map(|r| r.id).collect();
-            let silent = lookup::silent(self.store, &ids).await;
+        if urls.is_some() {
+            let silent = lookup::silent(self.store, &asked).await;
             let silent = silent.map_err(|e| e.to_string())?.into_iter();
             let word = lookup::silent_word;
             listed = silent
@@ -591,10 +588,9 @@ impl Maintain<'_> {
                 })
                 .collect();
         }
-        let collected = registry
+        let collected = asked
             .iter()
-            .filter(|r| r.state == RelayState::Active)
-            .filter_map(|r| i32::try_from(r.id.0).ok())
+            .filter_map(|r| i32::try_from(r.0).ok())
             .collect();
         let waits = self.coordination.statement_waits(now).await;
         let waits = waits.map_err(|e| e.to_string())?;

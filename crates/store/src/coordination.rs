@@ -168,6 +168,27 @@ impl Coordination {
         .await
     }
 
+    /// The rows of `relay_statuses` that an alert rule reads at `at` (`relay_status::of_rules`).
+    pub async fn relay_statuses_of_rules(&self, at: SystemTime) -> Result<Vec<Listed>, Error> {
+        self.run(Again::Always, |c| async move {
+            let rows = relay_status::of_rules(&c, at).await;
+            (c, rows)
+        })
+        .await
+    }
+
+    /// The ids of the `active` relays, with `urls` only of these (`registry::active`).
+    pub async fn active_relays(&self, urls: Option<&[&str]>) -> Result<Vec<RelayId>, Error> {
+        let ids = self
+            .run(Again::Always, |c| async move {
+                let ids = registry::active(&c, urls).await;
+                (c, ids)
+            })
+            .await?;
+        let ids = ids.into_iter().filter_map(|id| u32::try_from(id).ok());
+        Ok(ids.map(RelayId).collect())
+    }
+
     /// The relays that the census measures, by their word at `at` (`health::words`); `None` when no census runs.
     pub async fn relay_words(
         &self,
