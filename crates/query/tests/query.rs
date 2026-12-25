@@ -652,7 +652,7 @@ async fn doors_have_the_budget() {
         too_broad(&e);
         assert_eq!(
             e.to_string(),
-            "the time of the request ended; the budget is 200000000 rows or 0 s"
+            "the time of the request ended; a request has 0 s"
         );
     }
     assert_eq!(statements(&db, &reader, 0).await.len(), before);

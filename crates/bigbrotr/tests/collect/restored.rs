@@ -9,6 +9,7 @@ use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::{ConfigFile, Run, run};
 use bigbrotr_store::ops::restore::{self, Restore};
+use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::TempDb;
 
 use super::common::role::{Collect, count, env, replay, urls, wait_until};
@@ -46,7 +47,8 @@ async fn stored(db: &TempDb) -> BTreeSet<(String, u32)> {
 // the month before this one loses a file, and no older backup has that month. The restored record holds none of its events
 // and names none of them in any table, so no id is taken as known without its body. collect, started on it with the same
 // file, asks both relays for the month again, although their history was at its end: each event of it is there
-// once more with its sighting at each relay, the other month did not change, and every invariant of `doctor` is 0.
+// once more with its sighting at each relay, the other month did not change, the number of `status` is that of the
+// record at each step, and every invariant of `doctor` is 0.
 // Source of truth: the events that the replay relays hold, and the SQL of this file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn damaged_month_is_asked_again() {
@@ -151,6 +153,7 @@ async fn damaged_month_is_asked_again() {
     assert_eq!(stored(&b).await, left);
     let events = "SELECT uniqExact(id) FROM events";
     assert_eq!(count(&b, events).await, 20);
+    assert_eq!(seen::stored(b.postgres()).await.unwrap(), Some(20));
 
     let c = Collect::spawn(&history(&b, &urls, &day), &[], std::process::Stdio::null());
     wait_until("the month is in the record again", &c, || async {
@@ -161,5 +164,6 @@ async fn damaged_month_is_asked_again() {
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert_eq!(stored(&b).await, copies(&corpus, &ids));
     assert_eq!(count(&b, events).await, 50);
+    assert_eq!(seen::stored(b.postgres()).await.unwrap(), Some(50));
     assert_doctor_zero(&b);
 }

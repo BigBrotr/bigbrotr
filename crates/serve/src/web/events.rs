@@ -1350,8 +1350,8 @@ mod tests {
     }
 
     // Property: each change that the refusal names is a link that makes it: to the input of its field, which the page
-    // has, or to the same filter with a shorter range; the page says what the document of the refusal says. Source of
-    // truth: the `fix` of the core.
+    // has, or to the same filter with a shorter range; the page says what the document of the refusal says: the time of
+    // a request, or the rows of the budget when these did not suffice. Source of truth: the `fix` of the core.
     #[test]
     fn a_refusal_leads_to_each_change() {
         let address = address("kinds=1&%23x=a&%23x=b&since=5&limit=500");
@@ -1362,10 +1362,10 @@ mod tests {
             "narrow since/until",
             "use SQL for scans",
         ];
-        let refusal = |fits: Option<u64>| {
+        let refusal = |cause: bigbrotr_query::TooBroad, fits: Option<u64>| {
             let e = ReadError::QueryTooBroad {
                 budget: Some(bigbrotr_query::Budget::ANONYMOUS),
-                cause: bigbrotr_query::TooBroad::Time(None),
+                cause,
                 fix: fix.map(str::to_owned).to_vec(),
                 fits,
             };
@@ -1373,13 +1373,14 @@ mod tests {
             refused(Page::default(), &address, &filter, form, e.problem(), true).to_string()
         };
         // 2026-11-28 14:03:11 UTC, the time from which the core found that the filter fits
-        let page = refusal(Some(1_795_874_591));
+        let time = bigbrotr_query::TooBroad::Time(None);
+        let page = refusal(time, Some(1_795_874_591));
         assert!(
             page.contains("since=1795874591\">narrow since/until</a>"),
             "{page}"
         );
         assert!(page.contains("created from 2026-11-28 on"), "{page}");
-        let page = refusal(None);
+        let page = refusal(time, None);
         assert!(
             page.contains(r##"<a href="#f-authors">add authors</a>"##),
             "{page}"
@@ -1400,8 +1401,11 @@ mod tests {
             "{narrow}"
         );
         assert!(page.contains("<li>use SQL for scans</li>"), "{page}");
-        assert!(page.contains("the budget is"), "{page}");
+        let said = r#"the time of the request ended; a request has <span class="d">5</span> s."#;
+        assert!(page.contains(said), "{page}");
         assert!(page.contains("<details class=\"filters\" open>"), "{page}");
+        let page = refusal(bigbrotr_query::TooBroad::RowLimit(None), None);
+        assert!(page.contains("the budget is"), "{page}");
     }
 
     // Property: a text of a filter stays one literal of the statement, and a filter with no view has no statement.

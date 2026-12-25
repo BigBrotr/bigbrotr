@@ -372,26 +372,23 @@ async fn whole_run(
             there: &there,
             m,
         };
-        restore(store, target, &of, r, &lock, begin).await
+        let doc = restore(store, target, &of, r, &lock, begin).await?;
+        let more = uncounted(store, lock.pg()).await?;
+        Ok::<_, Error>((doc, more))
     };
     let Some(result) = interrupt::until(stop, work).await else {
         // The session of the lock first: its open transaction would hold the reads of the check.
         drop(lock);
         return Err(interrupted(store, m, r.from).await);
     };
-    let doc = result?;
-    ended(store, lock.pg(), &doc).await?;
+    let (doc, more) = result?;
+    ended(lock.pg(), &doc, more).await?;
     Ok(doc)
 }
 
-/// The end of a restore in one transaction, so no reader sees a restore that is done and marked, or neither: the `job`
-/// row that `migrate` takes for the backup before a migration (docs/spec/deploy.md#upgrade), the daily backup of maintain,
-/// which is due at once (`job::backup_is_due`), what the counts of the writers lack or have too many (`job::RECOUNT`: they
-/// came with the backup, and have the events of a lost month and none that came while it ran), and the drop of the mark.
-/// A damaged month does not hold the row back: the
-/// record says what it lost, and the backup is the one before the migration all the same. A wrong id or signature does.
-async fn ended(store: &Store, pg: &tokio_postgres::Client, doc: &RestoreDoc) -> Result<(), Error> {
-    let at = || pg_error("write the end of the restore");
+/// The events of the restored record less those that the counts of the writers say. These came with the backup: they
+/// have the events of a lost month and those removed before it, and none that came while it ran.
+async fn uncounted(store: &Store, pg: &tokio_postgres::Client) -> Result<i64, Error> {
     let events: i64 = bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT toInt64(count()) FROM events FINAL {PER_PARTITION}"
@@ -399,8 +396,16 @@ async fn ended(store: &Store, pg: &tokio_postgres::Client, doc: &RestoreDoc) -> 
         .fetch_one()
         .await
         .map_err(ch_error("count the restored events"))?;
-    let counted = seen::stored(pg).await?;
-    let more = counted.map_or(0, |n| events - i64::try_from(n).unwrap_or(i64::MAX));
+    Ok(events.saturating_sub(seen::counted(pg).await?.unwrap_or(0)))
+}
+
+/// The end of a restore in one transaction, so no reader sees a restore that is done and marked, or neither: the `job`
+/// row that `migrate` takes for the backup before a migration (docs/spec/deploy.md#upgrade), the daily backup of maintain,
+/// which is due at once (`job::backup_is_due`), `more`, the events that `uncounted` found, and the drop of the mark. A
+/// damaged month does not hold the row back: the record says what it lost, and the backup is the one before the migration
+/// all the same. A wrong id or signature does.
+async fn ended(pg: &tokio_postgres::Client, doc: &RestoreDoc, more: i64) -> Result<(), Error> {
+    let at = || pg_error("write the end of the restore");
     pg.batch_execute("BEGIN").await.map_err(at())?;
     if doc.scrub.ok {
         let args = serde_json::json!({ "id": doc.id });

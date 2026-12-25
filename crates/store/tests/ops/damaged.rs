@@ -338,6 +338,66 @@ async fn one_bad_partition() {
     clean(&target).await;
 }
 
+/// The number of `status`, the events of the record, each once, and `args.events` of each row `recount`, oldest first.
+async fn counts(db: &TempDb) -> (Option<u64>, u64, Vec<i64>) {
+    let sql = "SELECT uniqExact(id) FROM events";
+    let events = db.clickhouse().query(sql).fetch_one().await.unwrap();
+    let sql = "SELECT (args ->> 'events')::bigint FROM job WHERE name = 'recount' ORDER BY id";
+    let rows = db.postgres().query(sql, &[]).await.unwrap();
+    (
+        seen::stored(db.postgres()).await.unwrap(),
+        events,
+        rows.iter().map(|r| r.get(0)).collect(),
+    )
+}
+
+// Property (docs/spec/data.md#recount): after each of three restores in a row the number of `status` is that of the
+// record, with one row `recount` for each restore that found a difference and the rows of the earlier ones in the
+// backup: a backup whose copy of PostgreSQL is of a time before the first event, one that lost a month, and one with
+// nothing to correct. Between them the number grows by the new events, those of the lost month too. Source of truth: the
+// ids of `events`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_restore_counts_once() {
+    let a = two_months().await;
+    assert_eq!(counts(&a).await, (Some(40), 40, vec![]));
+    let sql = "DELETE FROM seen";
+    a.postgres().execute(sql, &[]).await.unwrap();
+    assert_eq!(counts(&a).await, (None, 40, vec![]));
+    let of_a = target(&a).await;
+    let id = run(a.store(), &of_a, plan(start())).await.unwrap().id;
+    let b = TempDb::unmigrated().await;
+    onto(&b, &of_a, &id).await.unwrap();
+    assert_eq!(counts(&b).await, (Some(40), 40, vec![40]));
+
+    let more = synthetic_at(10, NOV + 500_000);
+    commit(&b, 2, &more, NEXT_DAY).await;
+    assert_eq!(counts(&b).await, (Some(50), 50, vec![40]));
+    super::clean_stop(&b).await;
+    let of_b = target(&b).await;
+    let id = run(b.store(), &of_b, plan(start())).await.unwrap().id;
+    let m = manifest(&of_b, &id).await;
+    let piece = &entry(&m, "events", "202411").piece;
+    of_b.remove(piece).await.unwrap();
+    let c = TempDb::unmigrated().await;
+    let doc = onto(&c, &of_b, &id).await.unwrap();
+    assert_eq!(said(&doc), [("events", "202411", "November 2024", None)]);
+    assert_eq!(counts(&c).await, (Some(20), 20, vec![40, -30]));
+
+    let mut lost = synthetic_at(20, NOV + 1_000);
+    lost.extend(more);
+    commit(&c, 3, &lost, NEXT_DAY).await;
+    assert_eq!(counts(&c).await, (Some(50), 50, vec![40, -30]));
+    super::clean_stop(&c).await;
+    let of_c = target(&c).await;
+    let id = run(c.store(), &of_c, plan(start())).await.unwrap().id;
+    let d = TempDb::unmigrated().await;
+    assert!(onto(&d, &of_c, &id).await.unwrap().ok);
+    assert_eq!(counts(&d).await, (Some(50), 50, vec![40, -30]));
+    for target in [of_a, of_b, of_c] {
+        clean(&target).await;
+    }
+}
+
 // Property (docs/spec/deploy.md#restore, "A damaged backup"): a table with no month, or a PostgreSQL file, that is
 // damaged ends the restore with exit 2 and no row of the backup in either engine: the text names the backup, the table
 // and the newest older backup that may be good, and that one restores into the same engines at once. The plan refuses
