@@ -161,7 +161,7 @@ fn key(w: &Window) -> (u64, u64) {
 }
 
 /// Adds `w` to `covered`, which is sorted with no two windows that touch, and keeps it so.
-pub(super) fn cover(covered: &mut Vec<Window>, mut w: Window) {
+fn cover(covered: &mut Vec<Window>, mut w: Window) {
     if w.is_empty() {
         return;
     }
