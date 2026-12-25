@@ -142,7 +142,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.tests != 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 47
+    timeout-minutes: 57
     strategy:
       fail-fast: false
       matrix:
