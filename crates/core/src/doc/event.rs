@@ -311,6 +311,13 @@ pub enum PresenceWord {
 }
 
 impl PresenceWord {
+    pub const ALL: [PresenceWord; 4] = [
+        PresenceWord::Served,
+        PresenceWord::Announced,
+        PresenceWord::Absent,
+        PresenceWord::Unknown,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             PresenceWord::Served => "served",

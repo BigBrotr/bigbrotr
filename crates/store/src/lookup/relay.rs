@@ -25,6 +25,7 @@ use super::others;
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
 use crate::census::StoredRound;
+use crate::migrations::view;
 use crate::pg::Again;
 use crate::pg::rows::relay_status::{self, Socket};
 use crate::writer::{COLLECT_METHOD, Families};
@@ -524,12 +525,11 @@ async fn health_days(
 ) -> Result<Vec<HealthDay>, LookupError> {
     let today = day_of(now_ms);
     let rows: Vec<DayRow> = reads
-        .query(
+        .query(&format!(
             "SELECT toString(h.day) AS day, rounds, answered, limited, failed, refused, unknown, open_p50_ms, read_p50_ms \
-             FROM bb.relay_health_day(relay = ?) AS h \
-             WHERE h.day >= toDate(?) AND h.day < toDate(?) ORDER BY h.day",
-        )
-        .bind(url)
+             FROM {} AS h WHERE h.day >= toDate(?) AND h.day < toDate(?) ORDER BY h.day",
+            view("bb.relay_health_day", &[("relay", &format!("unhex('{}')", hex::encode(url)))])
+        ))
         .bind(today.days_ago(HEALTH_DAYS).to_string())
         .bind(today.to_string())
         .fetch_all()

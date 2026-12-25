@@ -817,6 +817,122 @@ async fn presence_reads_large_prune_lists() {
     }
 }
 
+// Property: the rows that a presence read takes do not grow with the checks: after 500,000 more connection rows of
+// collect on the relays of the record, the answer is the same and the read takes less than a tenth of them. Source of
+// truth: `read_rows` of ClickHouse's own `system.query_log`, and the answer before the rows.
+#[tokio::test]
+async fn presence_reads_no_check_rows() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    let before = presence_of(&db, E1, AT).await;
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+             SELECT 'open', 11, 11, fromUnixTimestamp64Milli({S0} + number), 0, 1, 128, 'fail' FROM numbers(500000)"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(presence_of(&db, E1, AT).await, before);
+    let read: Vec<u64> = db
+        .query_log(
+            "SELECT read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query LIKE 'SELECT relay, presence, reason, %presence_of(%' ORDER BY event_time_microseconds",
+            2,
+        )
+        .await;
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert!(read[1] < 50_000, "{read:?}");
+}
+
+// Property: the cause of a removal is read by the whole `d` tag of the event, an empty one and one that is longer than
+// what a statement holds of it: the version and the request of the same signer whose tag starts with the same 200 bytes
+// count for nothing, the ones of its own tag do. The read takes a small part of the 300,000 other addresses of the
+// signer, as of a key that signs NIP-85 assertions. Source of truth: docs/spec/data.md#current-state, the rows written
+// here, and `read_rows` of ClickHouse's own `system.query_log`.
+#[tokio::test]
+async fn an_address_is_found_by_its_tag() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    let run = async |sql: String| {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    };
+    let (created_at, kind) = (C1 + 40, 30_382);
+    let others = "lower(hex(SHA256(toString(number))))";
+    run(format!(
+        "INSERT INTO current SELECT {kind}, unhex('{P1}'), {others}, ({created_at}, unhex(repeat('00', 32))), 1 \
+         FROM numbers(300000)"
+    ))
+    .await;
+    run(format!(
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+         SELECT 'a', concat('{kind}:{P1}:', {others}), unhex('{P1}'), '', {created_at} FROM numbers(300000)"
+    ))
+    .await;
+    let long = "k".repeat(200);
+    let mut asked = 0;
+    for (id, own, other) in [
+        ("d7".repeat(32), format!("{long}1"), format!("{long}2")),
+        ("d8".repeat(32), String::new(), "1".to_owned()),
+    ] {
+        for sql in [
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+                 ({kind}, unhex('{P1}'), {created_at}, unhex('{id}'), unhex(repeat('{id}', 2)), [['d', '{own}']], '', 1, 'full', {INS})"
+            ),
+            format!(
+                "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
+                 WHERE id = unhex('{id}')"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
+                 ({created_at}, unhex('{id}'), 1, 'live', 0, fromUnixTimestamp64Milli({F1}), {INS}, {kind})"
+            ),
+            format!(
+                "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES \
+                 ({created_at}, unhex('{id}'), 1, fromUnixTimestamp64Milli({S0} + {HOUR}), 'gone', 9)"
+            ),
+        ] {
+            run(sql).await;
+        }
+        let version = |d: &str| {
+            format!(
+                "INSERT INTO current VALUES ({kind}, unhex('{P1}'), '{d}', ({created_at} + 5, unhex(repeat('00', 32))), 2)"
+            )
+        };
+        let request = |d: &str| {
+            format!(
+                "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES \
+                 ('a', '{kind}:{P1}:{d}', unhex('{P1}'), '', {created_at} + 5)"
+            )
+        };
+        for (row, cause) in [
+            (version(&other), "unexplained"),
+            (request(&other), "unexplained"),
+            (request(&own), "deleted"),
+            (version(&own), "superseded"),
+        ] {
+            run(row).await;
+            let said = presence(&db, "wss://a.example", &id, AT).await;
+            assert_eq!((said.len(), said[0].1.as_str()), (1, "absent"), "{said:?}");
+            assert!(
+                said[0].4.contains(&format!("\"cause\":\"{cause}\"")),
+                "{cause}: {said:?}"
+            );
+            asked += 1;
+        }
+    }
+    let read: Vec<u64> = db
+        .query_log(
+            "SELECT read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query LIKE 'SELECT relay, presence, reason, %presence(%' ORDER BY event_time_microseconds",
+            asked,
+        )
+        .await;
+    assert_eq!(read.len(), asked, "{read:?}");
+    assert!(read.iter().all(|rows| *rows < 150_000), "{read:?}");
+}
+
 // Property (hostile): an id that the record does not hold gives no row, also when its first 8 bytes are those of a
 // stored event: the id cut by one byte, one byte longer, with another last byte, and the 8 bytes alone. The whole id
 // keeps its answer. An event with the same 8 bytes whose body was removed is still found by its own locator row beside
