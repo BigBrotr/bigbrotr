@@ -1,11 +1,13 @@
 # The engine of gates/density/run, joined to the root compose.yaml, so the image, the users and the storage policies
 # are the ones of the development engine:
 #   docker compose -p bigbrotr-density -f compose.yaml -f gates/density/compose.yaml up -d --wait clickhouse
-# Its own project, so its data is the volume bigbrotr-density_clickhouse, never the one that the gates share. The
-# cores and the memory are the ones of the tools/longrun job density (CPUS and STACK_KB of tools/longrun): the
-# containers of a job are children of dockerd, so taskset does not reach them. The test corpus is mounted read only
-# and is the folder of file(); CLICKHOUSE_DO_NOT_CHOWN keeps the start of the image from changing its owner.
+# Its own project, and its data is the folder ENGINE_DATA of the run on /work (gates/engine-data.sh), never a volume of
+# Docker: those are on the disk of staging. The cores and the memory are the ones of the tools/longrun job density
+# (CPUS and STACK_KB of tools/longrun): the containers of a job are children of dockerd, so taskset does not reach
+# them. The test corpus is mounted read only and is the folder of file(); CLICKHOUSE_DO_NOT_CHOWN keeps the start of the
+# image from changing its owner.
 # The data is on the disk, not in memory as in the root file: it is larger than the memory of the containers.
+# The text log of the server (up to 11 GB at its default level) is in that folder too, not in the container.
 # The measurement keeps the server defaults of the system logs and a durable PostgreSQL, not the test-server settings of
 # the root file: its reads of system.query_log span days, and its PostgreSQL step is part of what it measures.
 services:
@@ -16,19 +18,17 @@ services:
     environment: {CLICKHOUSE_DO_NOT_CHOWN: "1"}
     tmpfs: !override []
     volumes:
-      - clickhouse:/var/lib/clickhouse
+      - {type: bind, source: "${ENGINE_DATA:?}/clickhouse", target: /var/lib/clickhouse, bind: {create_host_path: false}}
       - ${DENSITY_CORPUS:-/work/archive/bigbrotr-python-2026}/events:/corpus:ro
     configs:
       - {source: density-files, target: /etc/clickhouse-server/config.d/density-files.xml}
       - {source: density-logs, target: /etc/clickhouse-server/config.d/logs.xml}
 
-volumes:
-  clickhouse:
-
 configs:
   density-logs:
     content: |
-      <clickhouse></clickhouse>
+      <clickhouse><logger><log>/var/lib/clickhouse/server.log</log>
+        <errorlog>/var/lib/clickhouse/server.err.log</errorlog></logger></clickhouse>
   density-files:
     content: |
       <clickhouse><user_files_path>/corpus/</user_files_path></clickhouse>

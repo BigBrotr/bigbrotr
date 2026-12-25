@@ -98,7 +98,7 @@ pub(crate) fn changes(
     let limits = resized(&before.split, &derived.split);
     let mut changes = levels(&now.kinds, &was.kinds, origin, count);
     // Every kind at `skip`, or no longer: collect stops or starts, and its part moves.
-    let [keeps, kept] = [now, was].map(|config| config.kinds.kept().next().is_some());
+    let [keeps, kept] = [now, was].map(|config| config.kinds.policy().kept().next().is_some());
     if let Some(first) = changes.first_mut()
         && keeps != kept
         && derived.collects != before.collects
