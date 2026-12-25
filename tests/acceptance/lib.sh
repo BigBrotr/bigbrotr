@@ -411,3 +411,7 @@ no_insert_rejected() {
                OR since >= to_timestamp($t / 1000.0) OR resolved_at >= to_timestamp($t / 1000.0))") || acc_fail "alert_state cannot be read"
   [ "$a" = 0 ] || acc_fail "InsertRejected fired since RUN_START (alert_state)"
 }
+
+# The tables of the record: every one but the working tables of the jobs (docs/spec/statistics.md#working-new) with their
+# _slice, _next and _part, which hold the rows of the last run. A condition on system.parts for the bytes per event.
+RECORD_TABLES="NOT match(table, '^(day_bodies|day_known|day_pairs|day_events|day_new|day_tags|day_faults|list_versions|month_bodies|month_events|author_month_work|holder_groups|absence_pairs|rank_seeds|rank_targets|rank_follows|rank_nodes|rank_scores)\$|_(slice|next|part)\$')"

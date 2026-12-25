@@ -595,14 +595,19 @@ fn passing_self_test() -> Result<(), String> {
     for (address, want) in [
         ("wss://one-two-three.trycloudflare.com", true),
         ("wss://a.ngrok-free.app/relay", true),
+        ("wss://203-0-113-7.sslip.io", true),
+        ("ws://1.1.1.1:4848", true),
+        ("wss://a.example/lantern", true),
         ("wss://a.example/yankee-ivory-whiskey", true),
         ("wss://a.example/chat/alpha-prism", true),
         ("wss://trycloudflare.com", false),
         ("wss://nottrycloudflare.com", false),
-        ("wss://two-words.example", false),
+        ("wss://lantern.example", false),
+        ("wss://a.example", false),
         ("wss://a.example/inbox", false),
-        ("wss://a.example/nip78-relay", false),
-        ("wss://a.example/r/relais-public-1", false),
+        ("wss://a.example/nostr-relay", false),
+        ("wss://a.example/r/infinity-appels", false),
+        ("wss://a.example/lantern/inbox", false),
     ] {
         let url =
             bigbrotr_core::url::canonical(address).map_err(|e| format!("{address}: {e:?}"))?;
@@ -633,7 +638,7 @@ pub async fn run() -> Result<String, String> {
         .with_setting("max_partition_size_to_drop", "1");
     let (text, summary) = build::build(&small, &hold, window, staging, &exclude, now).await?;
     check_list(&text, &record, now, staging)?;
-    if !summary.contains(", quick tunnel or path of a bot 2,") {
+    if !summary.contains(", name that does not last or path of a bot 2,") {
         return Err(format!(
             "build self-test: want 2 URLs that do not last: {summary}"
         ));
@@ -643,7 +648,7 @@ pub async fn run() -> Result<String, String> {
     // The two relays that asked to leave are on the list of a file that does not name them: only the file keeps them out.
     // A job is in the middle of its run: 1 MB in a working table is no part of the bytes per event.
     ch.query(
-        "CREATE TABLE day_pairs_slice ENGINE = MergeTree ORDER BY n \
+        "CREATE TABLE author_relay_part ENGINE = MergeTree ORDER BY n \
          AS SELECT number AS n, randomString(100) AS t FROM numbers(10000)",
     )
     .execute()
@@ -1080,9 +1085,9 @@ fn check_list(text: &str, record: &Record, now: u64, staging: &str) -> Result<()
         covered.extend(ids);
         let want_share = covered.len() as f64 / total;
         let want_mean = copies as f64 / covered.len() as f64;
-        if (share - want_share).abs() > 0.0005 || (mean - want_mean).abs() > 0.005 {
+        if (share - want_share).abs() > 0.000_001 || (mean - want_mean).abs() > 0.000_001 {
             return fail(format!(
-                "line {}: {share} {mean}, want {want_share:.3} {want_mean:.2}",
+                "line {}: {share} {mean}, want {want_share:.6} {want_mean:.6}",
                 n + 1
             ));
         }

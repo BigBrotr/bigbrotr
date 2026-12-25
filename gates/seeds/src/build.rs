@@ -22,7 +22,7 @@
 //!   `read` row of the window with reason `auth-required` or `payment-required`.
 //! - not an alias: the newest `relay_state_log` row is not `alias`; a `blocked` relay, which nothing contacts, is
 //!   left out too. A URL with a secret path (URL rule R11) is never published, so it is never listed.
-//! - a URL that lasts: no quick tunnel, and no path that a bot made up (list.rs, `passing`).
+//! - a URL that lasts: no address and no name that does not last, and no path that a bot made up (list.rs, `passing`).
 //! - one URL per host: the order takes the first relay of each host (greedy.rs).
 //! - left out on request: its host is in `config/seeds-exclude.txt` (census.md#seeds-exclude). With no such file nothing
 //!   is built.
@@ -580,12 +580,12 @@ pub(crate) async fn build(
     let all = bytes.text_all;
     line("text_all", format!("{:.0} {:.0}", all.0, all.1));
     for (&i, (share, mean)) in list.iter().zip(&numbers) {
-        text.push_str(&format!("{}  # {share:.3} {mean:.2}\n", input[i].url));
+        text.push_str(&format!("{}  # {share:.6} {mean:.6}\n", input[i].url));
     }
 
     let summary = format!(
         "build: {} lines; {} relays, {} pass every criterion; not passed: answered {}, history {}, event {}, \
-         AUTH or payment {}, alias or blocked {}, secret path {}, quick tunnel or path of a bot {}, left out on request {}; {} left out as a \
+         AUTH or payment {}, alias or blocked {}, secret path {}, name that does not last or path of a bot {}, left out on request {}; {} left out as a \
          second URL of a listed host; {} distinct events in the window; {rounds_ok} of {rounds} rounds of the window are ok",
         list.len(),
         relays.len(),
@@ -630,7 +630,7 @@ fn ratio(a: u64, b: u64) -> f64 {
     if b == 0 { 0.0 } else { a as f64 / b as f64 }
 }
 
-/// The working tables of the jobs (docs/spec/statistics.md#working-new), with their `_slice` and `_next`: they hold the
+/// The working tables of the jobs (docs/spec/statistics.md#working-new), with their `_slice`, `_next` and `_part`: they hold the
 /// rows of the last run, not of the record, so they are no part of its bytes per event.
 const WORKING: [&str; 18] = [
     "day_bodies",
@@ -809,7 +809,7 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
         )
         .param(
             "working",
-            format!("^({})$|_(slice|next)$", WORKING.join("|")),
+            format!("^({})$|_(slice|next|part)$", WORKING.join("|")),
         )
         .fetch_one()
         .await
