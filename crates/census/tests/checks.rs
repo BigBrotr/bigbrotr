@@ -560,6 +560,60 @@ mod counters {
             assert_eq!(day(&db, *id).await, (*requests, refused), "{mode:?}");
         }
     }
+
+    // Property: a check whose dial never reached the relay costs nothing of the budgets of the relay and its host, and
+    // stays in the count of the day: the name has no address, the dial guard refuses the address, nobody listens at the
+    // port. One that the relay answers with HTTP 502 costs its connections. Source of truth: docs/spec/collect.md#limits
+    // ("A connection whose dial never reached the relay"); the rows read with SQL, and the time of the clock.
+    #[tokio::test]
+    async fn a_dial_that_reaches_nothing_costs_nothing() {
+        let db = TempDb::new().await;
+        let bad = Hostile::Refuse(Refusal::Upgrade {
+            status: 502,
+            retry_after_s: None,
+            headers: Vec::new(),
+        });
+        let net = Server::spawn(config(0, vec![bad.clone(), bad]))
+            .await
+            .unwrap();
+        net.kill(1).await;
+        let mut hosts = Fixed::default();
+        let ip = |i: usize| net.addr(i).ip();
+        let private = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let mut ids = Vec::new();
+        for (name, ip, i) in [
+            ("answers", Some(ip(0)), 0),
+            ("closed", Some(ip(1)), 1),
+            ("private", Some(private), 0),
+            ("nowhere", None, 0),
+        ] {
+            let host = format!("{name}.test");
+            let url = format!("ws://{host}:{}", net.addr(i).port());
+            hosts.0.extend(ip.map(|ip| (host, vec![ip])));
+            ids.push(relay(&db, &url, "active", "up").await);
+        }
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let store = db.store_as("census").await;
+        Checks::new(&dialer, STILL, None)
+            .round(&store, &Going(&clock), T0, T0 + PERIOD)
+            .await
+            .unwrap();
+        dialer.write_asks().await;
+        for (id, takes) in ids.iter().zip([true, false, false, false]) {
+            let row = db
+                .postgres()
+                .query_one(
+                    "SELECT s.conns_day, s.conns_full > $2, h.conns_full > $2 FROM relay_status s \
+                     JOIN relay r ON r.id = s.relay JOIN host h ON h.id = r.host WHERE r.id = $1",
+                    &[&i32::try_from(id.0).unwrap(), &at(clock.now())],
+                )
+                .await
+                .unwrap();
+            assert!(row.get::<_, i32>(0) >= 1, "{id:?}");
+            assert_eq!((row.get(1), row.get(2)), (takes, takes), "{id:?}");
+        }
+    }
 }
 
 /// When a relay is due (docs/spec/census.md#cadence).
@@ -717,18 +771,19 @@ mod cadence {
     // Property: an `active` `down` relay that collect does not read follows the stages of the failure ladder from the
     // change that made it `down`, at its fixed offset in each stage: 4 checks in the first hour (15 min, the largest
     // wait of the first hour), one an hour from 2 h to 24 h, one in 6 h from 26 h to 50 h; a `down` relay that collect
-    // reads (socket state `backoff`) gets no census check. Source of truth: docs/spec/census.md#cadence ("An `active` ·
+    // reads (socket state `backoff`, or `spent` while its next connection attempt waits for the budget) gets no census
+    // check. Source of truth: docs/spec/census.md#cadence ("An `active` ·
     // `down` relay": "the largest wait of the stage of the retry ladder at its age: 15 min in the first hour, 1 h up to
     // 24 h, then 6 h", the age from the newest row of its state log; only for relays that collect does not read) and the
     // failure ladder of docs/spec/collect.md#backoff; the rows of the rounds, counted per stage.
     #[tokio::test]
     async fn down_ladder() {
         let db = TempDb::new().await;
-        let net = Server::spawn(config(2, Vec::new())).await.unwrap();
+        let net = Server::spawn(config(3, Vec::new())).await.unwrap();
         net.kill(0).await;
         let mut hosts = Fixed::default();
         let mut ids = Vec::new();
-        for i in 0..2 {
+        for i in 0..3 {
             let name = format!("d{i}.test");
             hosts
                 .0
@@ -736,9 +791,9 @@ mod cadence {
             let url = format!("ws://{name}:{}", net.addr(i).port());
             ids.push(relay(&db, &url, "active", "down").await);
         }
-        let (down, read) = (ids[0], ids[1]);
+        let down = ids[0];
         let pg = db.postgres();
-        for id in [down, read] {
+        for id in &ids {
             pg.execute(
                 "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round)                  VALUES ($1, $2, 'active', 'active', 'down', 'failed', 'round', 3)",
                 &[&i32::try_from(id.0).unwrap(), &at(T0)],
@@ -746,12 +801,14 @@ mod cadence {
             .await
             .unwrap();
         }
-        pg.execute(
-            "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ($1, now(), 'backoff', 1)",
-            &[&i32::try_from(read.0).unwrap()],
-        )
-        .await
-        .unwrap();
+        for (read, socket) in [(ids[1], "backoff"), (ids[2], "spent")] {
+            pg.execute(
+                "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ($1, now(), $2, 1)",
+                &[&i32::try_from(read.0).unwrap(), &socket],
+            )
+            .await
+            .unwrap();
+        }
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
         let mut census = Checks::new(&dialer, STILL, None);
@@ -787,7 +844,7 @@ mod cadence {
             (4, 22, 4),
             "{checked:?}"
         );
-        assert_eq!(net.counters(1).upgrades.len(), 0);
+        assert_eq!([1, 2].map(|i| net.counters(i).upgrades.len()), [0, 0]);
     }
 }
 

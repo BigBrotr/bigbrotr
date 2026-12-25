@@ -14,11 +14,12 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::{EventId, Kind, PubKey};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
+use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -55,6 +56,11 @@ const REPAIR: &str =
 /// How many tables `TempDb::without_fsync` changes at once: each change waits for the disk, not for a core. The server
 /// takes 1,000 queries at once from all tests, so not all the tables of a pair together.
 const ALTERS_AT_ONCE: usize = 8;
+
+/// The table that an insert names, for a read of `system.query_log`. No entry of its column `tables` tells it: that is a
+/// sorted list, which also has the tables that the statement reads and those that the views of its table write, so an
+/// insert into `sessions` has `collect_span` first. The views write inside the insert, and have no row of their own.
+pub const INSERT_INTO: &str = "extract(query, '^INSERT INTO [^a-z]*([a-z0-9_]+)')";
 
 /// The roles whose ClickHouse user a migrated pair has for itself (`TempDb::user`).
 const OWN: [&str; 2] = ["collect", "census"];
@@ -816,9 +822,10 @@ pub async fn one_lane_to(
     writer.mark_clean().await
 }
 
-/// The wall clock of a chain of history whose epochs have the length of those of live: a test that waits for the rows
-/// of history does not wait 10 s for each epoch.
-pub struct Short;
+/// The wall clock of the chain of a lane, on which its epochs end after 500 ms: a test that takes each step after the
+/// rows of the one before waits for tens of them. 500 ms is the pace of W in collect (`admit::WATERMARK_EVERY`), so
+/// there is still about one W an epoch.
+pub struct Short(pub Lane);
 
 impl Clock for Short {
     fn now_ms(&self) -> i64 {
@@ -826,18 +833,23 @@ impl Clock for Short {
     }
 
     fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        let less = Lane::Bulk.epoch() - Lane::Live.epoch();
+        let less = self.0.epoch() - Duration::from_millis(500);
         chain::Wall.until(at_ms - i64::try_from(less.as_millis()).unwrap_or(0))
     }
 }
 
-/// `writers`, of which that of history has the clock `Short`.
-pub fn short(mut writers: Lanes<Writer>) -> Lanes<Writer> {
-    writers.bulk = writers.bulk.with_inputs(chain::Inputs {
-        clock: Arc::new(Short),
-        ..chain::Inputs::default()
-    });
-    writers
+/// `writers`, each with the clock `Short` of its lane.
+pub fn short(writers: Lanes<Writer>) -> Lanes<Writer> {
+    let of = |lane, writer: Writer| {
+        writer.with_inputs(chain::Inputs {
+            clock: Arc::new(Short(lane)),
+            ..chain::Inputs::default()
+        })
+    };
+    Lanes {
+        live: of(Lane::Live, writers.live),
+        bulk: of(Lane::Bulk, writers.bulk),
+    }
 }
 
 /// Both chains of collect, running.
@@ -1297,6 +1309,15 @@ fn pair<'a>(name: &'a str, suffixes: &[&str]) -> Option<&'a str> {
     };
     let mut without = suffixes.iter().filter_map(|s| name.strip_suffix(s));
     without.find(whole)
+}
+
+/// The document `doc` without `cost`, to compare it with another answer to the same question: no two of them take the
+/// same time, and a merge of the parts between the two changes the rows that they read.
+pub fn without_cost(mut doc: Value) -> Value {
+    let cost = doc.as_object_mut().and_then(|doc| doc.remove("cost"));
+    let is_whole = cost.is_some_and(|cost| cost.get("rows").is_some() && cost["ms"].is_u64());
+    assert!(is_whole, "a document with rows and ms in its cost: {doc}");
+    doc
 }
 
 /// `t_<unix seconds>_<16 hex digits>`, the name of a test database or of a container of a test's own

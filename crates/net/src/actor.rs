@@ -32,7 +32,7 @@ use std::time::Duration;
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::policy::{KindClass, KindList, Kinds, LiveLists};
+use bigbrotr_core::policy::{EPHEMERAL, KindClass, KindList, Kinds, LiveLists};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
@@ -40,8 +40,8 @@ use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{
-    Access, Class, Event, EventId, Kind as EventKind, KindPolicy, Level, Method, Received, RelayId,
-    SessionId, Window, parse,
+    Access, Class, Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId, Window,
+    parse,
 };
 use futures_util::SinkExt;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -989,9 +989,10 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (checks, answers) = mpsc::unbounded_channel();
     let kinds = Arc::new(Kinds::of(&shared.policy));
     let history_kinds = Arc::new(Kinds::history(&shared.policy));
-    let skips_stored = (0..=u16::MAX)
-        .map(EventKind)
-        .any(|k| shared.policy.level(k) == Level::Skip && k.class() != Some(KindClass::Ephemeral));
+    let skips_stored = shared
+        .policy
+        .runs()
+        .any(|(run, level)| level == Level::Skip && !EPHEMERAL.contains(run.start()));
     let mut first = status::Status::new(shared.clock.unix_ms());
     let broad = live.is_some() && stored.broad_filters_refused;
     if broad {

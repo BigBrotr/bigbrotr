@@ -13,6 +13,9 @@ const SECONDS_A_DAY: u64 = 86_400;
 /// The first second of the year 3001. On the clock of this installation a later integer is a value in milliseconds.
 const YEAR_3001: u64 = 32_535_216_000;
 
+/// The time of the request, as a time value.
+const NOW: &str = "now";
+
 /// `t` in Unix milliseconds. A time before 1970 is negative, never 0: the store and the documents take a negative time,
 /// and two times keep their order and their distance, so a row written by a clock set back reads as old.
 pub fn unix_ms(t: SystemTime) -> i64 {
@@ -20,6 +23,14 @@ pub fn unix_ms(t: SystemTime) -> i64 {
         Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
         Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
     }
+}
+
+/// `2026-12-09 10:42:17 UTC`: the second of an instant in Unix milliseconds.
+pub fn at_second(ms: i64) -> String {
+    let second = ms.div_euclid(1_000);
+    let (day, of_day) = (second.div_euclid(86_400), second.rem_euclid(86_400));
+    let (h, m, s) = (of_day / 3_600, of_day / 60 % 60, of_day % 60);
+    format!("{} {h:02}:{m:02}:{s:02} UTC", Date::from_days(day))
 }
 
 /// An age or a wait in whole minutes from 1 min on, never rounded up: `41 s`, `31 min`, `2 h 10 min`, `31 h`,
@@ -89,7 +100,7 @@ pub enum Time {
     Back(Span),
 }
 
-/// A span back from now as it was written: `24h`, `30d`.
+/// A span back from now as it was written: `24h`, `30d`; `now` is one of 0 hours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Span {
     Hours(u32),
@@ -135,6 +146,7 @@ impl Span {
 impl fmt::Display for Span {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Span::Hours(0) => f.write_str(NOW),
             Span::Hours(n) => write!(f, "{n}h"),
             Span::Days(n) => write!(f, "{n}d"),
         }
@@ -148,7 +160,8 @@ pub fn quantity(text: &str) -> Option<(u32, &str)> {
     Some((digits.parse().ok()?, unit.trim_start_matches(' ')))
 }
 
-/// Reads one time value of a read: Unix seconds, a day, a month, an RFC 3339 instant with `Z`, or a span back from now.
+/// Reads one time value of a read: Unix seconds, a day, a month, an RFC 3339 instant with `Z`, `now`, or a span back
+/// from it.
 /// The reason of a refusal never repeats the text.
 pub fn parse(text: &str, axis: Axis, end: End) -> Result<Time, String> {
     if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
@@ -176,6 +189,9 @@ pub fn parse(text: &str, axis: Axis, end: End) -> Result<Time, String> {
         };
         return Ok(Time::At(second(s, axis, end)));
     }
+    if text == NOW {
+        return Ok(Time::Back(Span::Hours(0)));
+    }
     if let Some(span) = Span::parse(text) {
         return Ok(Time::Back(span));
     }
@@ -194,7 +210,7 @@ fn second(s: u64, axis: Axis, end: End) -> u64 {
 /// `YYYY-MM-DDTHH:MM:SS[.fraction]Z`.
 fn instant(text: &str, axis: Axis, end: End) -> Result<Time, String> {
     let unknown = || {
-        "not Unix seconds, a day 2026-11-28, a month 2026-11, a UTC time 2026-11-28T14:03:11Z or a span 24h or \"7 days\""
+        "not Unix seconds, a day 2026-11-28, a month 2026-11, a UTC time 2026-11-28T14:03:11Z, a span 24h or \"7 days\", or now"
             .to_owned()
     };
     let (day, clock) = text.split_once('T').ok_or_else(unknown)?;
@@ -424,6 +440,15 @@ impl Partition {
         self.0
     }
 
+    /// Its place among the partitions that `of` gives, in the order of time: 0 before 2020, 1 for 2020-01.
+    pub(crate) fn ordinal(self) -> u32 {
+        match self {
+            Partition::BEFORE_2020 => 0,
+            Partition::FROM_2040 => 20 * 12 + 1,
+            Partition(value) => (value / 100).saturating_sub(2020) * 12 + value % 100,
+        }
+    }
+
     /// The first second of `created_at` in it.
     pub fn start(self) -> u64 {
         *self.seconds().start()
@@ -629,6 +654,7 @@ mod tests {
             ("30d", "30d", 720),
             ("30days", "30d", 720),
             ("30 days", "30d", 720),
+            ("now", "now", 0),
         ] {
             let span = parse(text, Axis::Clock, End::Last).unwrap();
             assert_eq!(
@@ -657,7 +683,7 @@ mod tests {
         for bad in [
             "",
             " ",
-            "now",
+            "Now",
             "all",
             "none",
             "-1",

@@ -198,16 +198,6 @@ impl Board {
             .cloned()
     }
 
-    /// The URL of each relay that had an actor in this run.
-    pub(super) fn all(&self) -> Vec<RelayUrl> {
-        self.urls
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect()
-    }
-
     /// The registry host id of `relay`, when its row has one.
     pub(super) fn host(&self, relay: RelayId) -> Option<u32> {
         self.hosts

@@ -26,6 +26,7 @@ use crate::{Error, Store, pg_error};
 pub const BACKUP: &str = "backup";
 /// `args.by` of the row of a backup run. `backup verify` writes a row `backup` too, and its end is no backup.
 pub const BACKUP_RUN: &str = "backup run";
+pub const BACKUP_VERIFY: &str = "backup verify";
 
 /// The job of the compaction (`ops::compact`), which keeps one row.
 pub(crate) const COMPACT: &str = "compact";
@@ -576,6 +577,9 @@ pub struct TargetRoom {
     /// About the bytes in 30 days, when each day writes as much as the days since the oldest backup; null before the
     /// backups span a day.
     pub in_30_days_bytes: Option<u64>,
+    /// The days that a backup is kept, `[resources] backups` of the run; null when it did not read the configuration, and
+    /// then it removed no backup for its age.
+    pub kept_days: Option<u32>,
 }
 
 /// How a `backup run` or a `backup verify` ended, for its row.
@@ -646,10 +650,11 @@ pub async fn end_backup(
 pub(crate) const OF_NO_RECORD: &str =
     "(state = 'done' AND starts_with(name, 'migrate:') OR state = 'refused')";
 
-/// A `backup run` refused at `at` before it took the job lock, for `error` with the ways on `fix`: a row that names no
+/// The command `by` refused at `at` before it took the job lock, for `error` with the ways on `fix`: a row that names no
 /// backup.
 pub async fn backup_refused(
     c: &impl GenericClient,
+    by: &str,
     at: SystemTime,
     error: &str,
     fix: &[String],
@@ -665,13 +670,7 @@ pub async fn backup_refused(
     c.execute(
         "INSERT INTO job (name, args, state, started, ended, checkpoint) \
          VALUES ($1, jsonb_build_object('by', $2::text), $3, $4, $4, $5::text::jsonb)",
-        &[
-            &BACKUP,
-            &BACKUP_RUN,
-            &end.state().as_str(),
-            &at,
-            &end.checkpoint(),
-        ],
+        &[&BACKUP, &by, &end.state().as_str(), &at, &end.checkpoint()],
     )
     .await
     .map_err(pg_error("write the refusal of a backup"))?;
@@ -715,6 +714,8 @@ pub struct BackupFacts {
     pub target_at: Option<SystemTime>,
     /// The partitions and PostgreSQL files that a failed verify marked bad, until the next backup.
     pub bad_chains: u64,
+    /// The partitions of the record that a verify found damaged on the data disk of this host.
+    pub record_bad: u64,
     /// What the proofs say of the newest backup, as the last run that knew it left it; `None` before one.
     pub cycle: Option<Cycle>,
 }
@@ -745,17 +746,20 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
                     max(started) FILTER (WHERE state = 'queued'), \
                     (SELECT count(*) FROM backup_proof WHERE chain_bad), \
                     (SELECT checkpoint -> 'cycle' FROM job WHERE name = $1 \
-                       AND jsonb_typeof(checkpoint -> 'cycle') = 'object' ORDER BY id DESC LIMIT 1) \
+                       AND jsonb_typeof(checkpoint -> 'cycle') = 'object' ORDER BY id DESC LIMIT 1), \
+                    (SELECT count(*) FROM backup_proof WHERE record_bad) \
              FROM job WHERE name = $1",
             &[&BACKUP, &BACKUP_RUN, &now],
         )
         .await
         .map_err(pg_error(at))?;
+    // A count is never below 0.
+    let count = |i| get::<i64>(&row, i, at).map(|n| u64::try_from(n).unwrap_or(0));
     Ok(BackupFacts {
         done_at: get(&row, 0, at)?,
         target_at: get(&row, 1, at)?,
-        // A count is never below 0.
-        bad_chains: u64::try_from(get::<i64>(&row, 2, at)?).unwrap_or(0),
+        bad_chains: count(2)?,
+        record_bad: count(4)?,
         cycle: json(&row, 3, at)?.and_then(|v| serde_json::from_value(v).ok()),
     })
 }
@@ -860,6 +864,10 @@ pub struct JobsDone {
     /// The start of the newest backup run that is `done`, of those that ended by the time of the read, as for
     /// `BackupFacts::done_at`.
     pub backup: Option<SystemTime>,
+    /// The derived tables that are not whole, statistics and read indexes, each since when, the oldest first.
+    pub incomplete: Vec<(String, SystemTime)>,
+    /// The oldest mark of an insert day whose rows a read index can lack.
+    pub marked_since: Option<SystemTime>,
 }
 
 /// The facts of `Coordination::jobs_done`, in one statement.
@@ -874,7 +882,11 @@ async fn jobs_done(
             "SELECT (SELECT min(done_ins) FROM derived WHERE tbl = ANY($1) AND done_ins > 0), \
                     (SELECT checkpoint -> $3 FROM job WHERE name = $2 ORDER BY id DESC LIMIT 1), \
                     (SELECT max(started) FROM job \
-                     WHERE name = $4 AND state = 'done' AND args ->> 'by' = $5 AND ended <= $6)",
+                     WHERE name = $4 AND state = 'done' AND args ->> 'by' = $5 AND ended <= $6), \
+                    ARRAY(SELECT tbl FROM derived WHERE state <> 'ok' ORDER BY coalesce(since, updated), tbl), \
+                    ARRAY(SELECT coalesce(since, updated) FROM derived WHERE state <> 'ok' \
+                          ORDER BY coalesce(since, updated), tbl), \
+                    (SELECT min(since) FROM marked_day)",
             &[&tables, &COMPACT, &WAITS_SINCE, &BACKUP, &BACKUP_RUN, &now],
         )
         .await
@@ -883,6 +895,11 @@ async fn jobs_done(
         day: get(&row, 0, at)?,
         waits_since: json(&row, 1, at)?.and_then(|v| v.as_i64()),
         backup: get(&row, 2, at)?,
+        incomplete: get::<Vec<String>>(&row, 3, at)?
+            .into_iter()
+            .zip(get::<Vec<SystemTime>>(&row, 4, at)?)
+            .collect(),
+        marked_since: get(&row, 5, at)?,
     })
 }
 
@@ -915,7 +932,7 @@ pub struct Refusal {
 }
 
 /// A partition or a PostgreSQL file whose last proof failed, until the next backup starts it again (`chain_bad`): its
-/// new piece is not proven, and not damaged.
+/// new piece is not proven, and not damaged. One that is damaged in the record (`record_bad`) stays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailedProof {
     /// A ClickHouse table, or `pg:<table>`.
@@ -1028,7 +1045,7 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
     let failed = c
         .query(
             "SELECT tbl, partition, backup, proven_at, detail, count(*) OVER () FROM backup_proof \
-             WHERE result = 'fail' AND chain_bad ORDER BY proven_at DESC, tbl, partition LIMIT $1",
+             WHERE result = 'fail' AND (chain_bad OR record_bad) ORDER BY proven_at DESC, tbl, partition LIMIT $1",
             &[&FAILED_SHOWN],
         )
         .await

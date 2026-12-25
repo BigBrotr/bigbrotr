@@ -372,8 +372,9 @@ async fn import_at_meta_pruned() {
 }
 
 // Property: a request at `meta` that a second import brought in full marks nothing in `deletion` until its next rebuild:
-// after the prune of the first import the marks stay `null`, and are true once the rebuild that the prune queued is done.
-// Source of truth: the bodies, by direct SQL, and docs/spec/data.md#import-meta-kinds.
+// after the prune of the first import the marks of a page stay `null`, and are true once the rebuild that the prune
+// queued is done. The document of the event finds the request in the record, so its marks are true all the time. Source
+// of truth: the bodies, by direct SQL, docs/spec/data.md#import-meta-kinds and docs/spec/api.md#res-event.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_raised_request_after_the_prune() {
     let note = note(NOV);
@@ -399,14 +400,12 @@ async fn a_raised_request_after_the_prune() {
     let q = core(&here).await;
     let known = counted(&here, &note).await;
     assert_eq!(known.1, [Some(true); 2]);
-    let missing = MARKS.map(str::to_owned).to_vec();
     for state in ["queued", "running", "failed"] {
         pg(&format!(
             "UPDATE job SET state = '{state}' WHERE name = 'rebuild:deletion'"
         ))
         .await;
-        let now = said(&doc_of(&q, &note).await);
-        assert_eq!(now, (known.0, [None; 2], missing.clone()), "{state}");
+        assert_eq!(said(&doc_of(&q, &note).await), known, "{state}");
         assert_eq!(in_a_page(&q, &note).await.0, [None; 2], "{state}");
     }
     requests_read(&here).await;

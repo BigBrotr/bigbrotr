@@ -28,7 +28,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 /// The one SHA-256 of the workspace, for a crate that hashes what it stores: the NIP-11 documents of the census.
 pub use sha2::{Digest, Sha256};
-pub use shell::shell_word;
+pub use shell::{is_hidden, shell_word, visible_json};
 pub use time::unix_ms;
 
 /// SHA-256 of the NIP-01 serialization of an event.
@@ -191,6 +191,15 @@ impl Window {
             top = month.start().checked_sub(1).filter(|t| *t >= self.t_from);
             Some(month)
         })
+    }
+
+    /// How many months `months` gives, without a walk over them.
+    pub fn month_count(self) -> u32 {
+        if self.is_empty() {
+            return 0;
+        }
+        let last = time::Partition::of(self.t_to - 1).ordinal();
+        last - time::Partition::of(self.t_from).ordinal() + 1
     }
 
     /// The window touches more than one month of the record.

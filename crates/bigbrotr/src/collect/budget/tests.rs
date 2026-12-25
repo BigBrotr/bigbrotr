@@ -197,18 +197,15 @@ async fn one_host(db: &TempDb, n: usize) -> (Handle, Vec<RelayUrl>) {
     (net, urls)
 }
 
-async fn budget(db: &TempDb, time: &Manual, urls: &[RelayUrl]) -> Budget {
+/// The budget of a role that starts: it knows no relay yet but by the rows.
+async fn budget(db: &TempDb, time: &Manual) -> Budget {
     let clock = Arc::new(OfCollect {
         time: time.clone(),
         waited_ms: AtomicI64::new(0),
     });
     let table = Table::with_cdn(clock.clone(), &NetMetrics::default(), CdnRanges::default());
-    let board = Board::default();
-    for (i, url) in (1..).zip(urls) {
-        board.add(bigbrotr_core::RelayId(i), url.clone(), 0);
-    }
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    Budget::start(coordination, table, clock, board).await
+    Budget::start(coordination, table, clock).await
 }
 
 async fn rows(db: &TempDb) -> Map<String, RelayStatus> {
@@ -243,7 +240,7 @@ mod host {
         let db = TempDb::new().await;
         let (net, urls) = one_host(&db, 40).await;
         let time = Manual::new(T0);
-        let budget = budget(&db, &time, &urls).await;
+        let budget = budget(&db, &time).await;
         budget.table.history_pool(8);
         let (steps, asked) = mpsc::unbounded_channel();
         let urls_of = urls.clone();
@@ -326,7 +323,7 @@ mod host {
         let (net, urls) = one_host(&db, 40).await;
         let time = Manual::new(T0);
         let census = Coordination::connect(&db.postgres_url()).await.unwrap();
-        let budget = budget(&db, &time, &urls).await;
+        let budget = budget(&db, &time).await;
         budget.table.history_pool(8);
         let mut collect = Collect {
             budget,
@@ -368,7 +365,7 @@ mod host {
         for (minute, left) in [(0, 25), (1, 1), (3, 2), (3, 0), (10, 7)] {
             time.set(start + minute * MIN);
             let mut collect = Collect {
-                budget: budget(&db, &time, &urls).await,
+                budget: budget(&db, &time).await,
                 urls: urls.clone(),
             };
             let got = collect.opens(Kind::Other).await;
@@ -396,7 +393,7 @@ mod host {
         let mut at_once = Vec::new();
         for start in 0..7 {
             time.set(T0 + start * 100_000);
-            let mut budget = budget(&db, &time, &urls).await;
+            let mut budget = budget(&db, &time).await;
             budget.table.history_pool(8);
             at_once.push(opened(&budget.table, url, Kind::Live).await);
             while opened(&budget.table, url, Kind::Other).await {}
@@ -407,7 +404,7 @@ mod host {
         }
         assert_eq!(at_once, [true, true, true, true, true, false, true]);
         assert_eq!(net.counters(0).upgrades.len(), 6 + 5);
-        let budget = budget(&db, &time, &urls).await;
+        let budget = budget(&db, &time).await;
         while opened(&budget.table, url, Kind::Live).await {}
         let table = &budget.table;
         let at_port = [net.addr(0)];
@@ -478,11 +475,7 @@ mod host {
                 others.count_url(url, at(time.now())).await.unwrap();
             }
         }
-        let mut budget = budget(&db, &time, &urls[..2]).await;
-        // A relay that comes after the start, as the runner and its `Spawn` add it.
-        budget
-            .board
-            .add(bigbrotr_core::RelayId(3), urls[2].clone(), 0);
+        let mut budget = budget(&db, &time).await;
         let got = || [0, 1, 2].map(|i| net.counters(i).upgrades.len());
         let rename = async |from: &str, to: &str| {
             let sql = format!("ALTER TABLE relay_status RENAME COLUMN {from} TO {to}");
@@ -524,7 +517,7 @@ mod host {
         let db = TempDb::new().await;
         let (net, urls) = one_host(&db, 1).await;
         let time = Manual::new(T0);
-        let mut budget = budget(&db, &time, &urls).await;
+        let mut budget = budget(&db, &time).await;
         budget.table.history_pool(8);
         let url = &urls[0];
         net.kill(0).await;

@@ -83,6 +83,7 @@ pub(crate) struct ProbeDoc {
     /// A class was found: always true; a probe with no class prints a problem document.
     pub(crate) ok: bool,
     /// The canonical URL (URL rules v1).
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// The relay number; null for a URL that is no relay of the registry.
     pub(crate) relay_id: Option<u32>,
@@ -272,14 +273,11 @@ pub(crate) enum NoClass {
 
 /// The command: exit 0 with a class; 2 for a URL that a retry cannot probe; 1 when the relay gave no class now, or the
 /// shared budget lets no connection go now; 130 after Ctrl-C (docs/spec/cli.md#exit-codes).
-pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u8 {
+pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
     let url = match crate::cli::relay_reference(input, out) {
         Ok(url) => url,
         Err(code) => return code,
     };
-    if store {
-        return Failure::unbuilt("relay check --store").print(out);
-    }
     let identity = match crate::config::alone(&global.config) {
         Ok(config) => config.identity,
         Err(errors) => {
@@ -551,7 +549,8 @@ impl Sent {
             for _ in 1..self.dials {
                 budget.count_connection(relay, at).await?;
             }
-            for _ in 0..self.back {
+            // With no dial, that of `admitted`: the lookup of the actor failed.
+            for _ in 0..self.back + u64::from(self.dials == 0) {
                 budget.give_back(url).await?;
             }
             let asks = Asks::default();
@@ -1696,6 +1695,11 @@ pub(crate) mod tests {
             ..Sent::default()
         };
         sent(4, 1).count(&c, (three, &url(name)), until).await;
+        assert_eq!(used(name, until).await, (3, 3));
+        // One whose name had no address any more: it dialled nothing.
+        let got = admitted(&c, &url(name), until).await.unwrap();
+        assert_eq!(got, Ok(Some(three)));
+        sent(0, 0).count(&c, (three, &url(name)), until).await;
         assert_eq!(used(name, until).await, (3, 3));
 
         // Two relays of one host: the dials of the one with the higher id count in its own row, so its 13th waits

@@ -73,5 +73,6 @@ proptest! {
         days.dedup();
         prop_assert!(w.months().eq(days.iter().rev().copied()));
         prop_assert_eq!(w.spans_months(), days.len() > 1);
+        prop_assert_eq!(usize::try_from(w.month_count()).unwrap(), days.len());
     }
 }

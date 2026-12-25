@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::OverlapMeaning;
 use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
 
+use crate::doc::page::costed;
 format_word!(OverlapFormat, "bigbrotr.stats.overlap/1");
+costed!(OverlapDoc: page.cost);
 
 /// A page of the pairs of relays that hold the same events, with the content groups of each month.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.relay/1",
-  "url": "wss://relay.example.com",
+  "relay": "wss://relay.example.com",
   "relay_id": 204,
   "network": "clearnet",
   "state": "active",
@@ -25,6 +25,13 @@
   "refused": {
     "last": "7d",
     "count": 0,
+    "by": {
+      "login": 0,
+      "rate": 0,
+      "payment": 0,
+      "blocked": 0
+    },
+    "login_ms": null,
     "last_ms": null,
     "paused_until_ms": null,
     "since_ms": null,
@@ -61,7 +68,8 @@
     "announced": {
       "last_24h": 0,
       "total": 9104331
-    }
+    },
+    "open_sessions": 1
   },
   "alerts": [],
   "latest": {

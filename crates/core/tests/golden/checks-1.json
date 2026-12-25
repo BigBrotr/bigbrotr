@@ -83,5 +83,9 @@
   ],
   "next": "eyJrIjpbMTc5NjgxMjQwMzAwMF0sImYiOiI3ZDNlMmE5MGM0YjFmNjU4In0",
   "plan": "checks",
+  "cost": {
+    "rows": 24125,
+    "ms": 37
+  },
   "as_of_ms": 1796812937104
 }

@@ -433,7 +433,7 @@ mod tests {
                 relays: Vec::new(),
                 busy: HashSet::new(),
                 credit: 1 << 30,
-                ways: Ways::free(slots),
+                ways: Ways::open(slots, state.iter().map(|r| r.id)),
                 nip77: true,
             };
             if let Some(l) = ladder.as_deref_mut() {
@@ -593,7 +593,7 @@ mod tests {
                 relays: Vec::new(),
                 busy: HashSet::new(),
                 credit: 1,
-                ways: Ways::free(1),
+                ways: Ways::open(1, [RelayId(1)]),
                 nip77: true,
             };
             plan::left(r, &input)
@@ -692,7 +692,7 @@ mod tests {
                 relays: Vec::new(),
                 busy: HashSet::new(),
                 credit: 1,
-                ways: Ways::free(1),
+                ways: Ways::open(1, [RelayId(1)]),
                 nip77: true,
             };
             let mut relay = month_relay(1, 0, JUL, NOV);
@@ -811,7 +811,7 @@ mod tests {
             relays: planned,
             busy: HashSet::new(),
             credit: 1,
-            ways: Ways::free(1),
+            ways: Ways::open(1, [RelayId(1)]),
             nip77: true,
         };
         assert!(plan::next(&input).iter().any(|s| s.relay == a));

@@ -5,6 +5,7 @@
 //! What history still asks a relay is `left` alone (docs/spec/collect.md#history-asks): `next` takes each range from
 //! it, and a relay that it gives nothing is done. How many months of it a session asks is `Range`.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use bigbrotr_core::session::Status;
@@ -103,7 +104,8 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
         })
         .collect();
     queue.sort_by_key(|r| (!inputs.ways.visits(r.id), r.served, r.id));
-    let mut ways = inputs.ways.clone();
+    // Most steps give nothing out, so the ways of the thousands of relays are copied only by the first `take`.
+    let mut ways = Cow::Borrowed(&inputs.ways);
     let mut busy = inputs.busy.clone();
     let mut starts = Vec::new();
     for relay in queue {
@@ -132,7 +134,7 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
             window,
             class,
         });
-        ways.take(relay.id);
+        ways.to_mut().take(relay.id);
     }
     starts
 }
@@ -147,8 +149,8 @@ pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
 /// own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Months {
-    pub(crate) all: usize,
-    pub(crate) done: usize,
+    pub(crate) all: u32,
+    pub(crate) done: u32,
 }
 
 impl std::ops::AddAssign for Months {
@@ -163,9 +165,15 @@ pub(crate) fn months(relay: &Relay, inputs: &Inputs) -> Months {
     let asks = asks(relay, inputs);
     // Two windows, sorted and apart, can have one month in common: the last of the one, the first of the other.
     let count = |windows: &[Window]| {
-        let mut last = None;
-        let months = windows.iter().rev().flat_map(|w| w.months());
-        months.filter(|m| last.replace(*m) != Some(*m)).count()
+        let all: u32 = windows.iter().map(|w| w.month_count()).sum();
+        let shared = windows.windows(2).filter(|pair| {
+            let gap = Window {
+                t_from: pair[0].t_to - 1,
+                t_to: pair[1].t_from + 1,
+            };
+            !gap.spans_months()
+        });
+        all - shared.map(|_| 1).sum::<u32>()
     };
     let (all, open) = (count(&asks), count(&gaps(&asks, &relay.covered)));
     Months {
@@ -389,10 +397,10 @@ mod tests {
         Inputs {
             clock: NOW,
             since: 0,
+            ways: Ways::open(100, relays.iter().map(|r| r.id)),
             relays,
             busy: HashSet::new(),
             credit: 1 << 30,
-            ways: Ways::free(100),
             nip77: true,
         }
     }
@@ -586,7 +594,10 @@ mod tests {
                     relays: state.clone(),
                     busy: running.iter().map(|(r, _)| *r).collect(),
                     credit: if draw(&mut rng).is_multiple_of(8) { 0 } else { 1 << 30 },
-                    ways: Ways::free(usize::try_from(draw(&mut rng) % 6).unwrap()),
+                    ways: Ways::open(
+                        usize::try_from(draw(&mut rng) % 6).unwrap(),
+                        state.iter().map(|r| r.id),
+                    ),
                     nip77: !draw(&mut rng).is_multiple_of(4),
                 };
                 let starts = next(&input);
@@ -787,7 +798,7 @@ mod tests {
                 .collect();
             let input = Inputs {
                 credit: case.credit,
-                ways: Ways::free(case.slots),
+                ways: Ways::open(case.slots, relays.iter().map(|r| r.id)),
                 ..inputs(relays)
             };
             let steps = next(&input);
@@ -1620,7 +1631,7 @@ mod tests {
         let relays = vec![size, neg, paged];
         let held = Inputs {
             nip77: false,
-            ways: Ways::free(2),
+            ways: Ways::open(2, relays.iter().map(|r| r.id)),
             ..inputs(relays.clone())
         };
         assert_eq!(

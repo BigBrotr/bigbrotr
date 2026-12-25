@@ -652,8 +652,8 @@ impl Tally {
             history: History {
                 memory_hold: reading.memory_hold,
                 since: t.since.clone(),
-                months: count(t.run.months.all),
-                months_done: count(t.run.months.done),
+                months: t.run.months.all,
+                months_done: t.run.months.done,
             },
             stages: Stages {
                 sockets: Sockets {

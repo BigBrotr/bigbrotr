@@ -8,9 +8,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AnalyticsError, RelayReachMeaning, same_share, share, sum};
+use crate::doc::page::costed;
 use crate::doc::{Citation, Complete, Missing, Network, StatsPage};
 
 format_word!(RelayReachFormat, "bigbrotr.stats.relay_reach/1");
+costed!(RelayReachDoc: 0.page.cost);
 
 /// A page of the reach of the relays, as given; `RelayReachDoc::try_from` checks each `reachable_share` against its
 /// seconds and `params.min_checks`.

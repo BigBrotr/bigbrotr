@@ -107,13 +107,14 @@ async fn overflow_window_covers() {
                 walks_history: true,
             });
         }
+        let ways = Ways::open(2, state.iter().map(|r| r.id));
         let starts = plan::next(&Inputs {
             clock,
             since: 0,
             relays: state,
             busy: HashSet::new(),
             credit: 1,
-            ways: Ways::free(2),
+            ways,
             nip77: true,
         });
         if starts.is_empty() {

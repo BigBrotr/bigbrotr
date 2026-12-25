@@ -428,13 +428,13 @@ pub(in crate::render) fn relay_now() -> RelayNow {
 
 pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let min = 60_000;
-    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
+    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "relay": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
         "revisit": [
-            { "url": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
-            { "url": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
+            { "relay": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
+            { "relay": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
         ],
         "paused": [
             {
@@ -511,6 +511,7 @@ fn refused_backup() -> BackupDoc {
         used_bytes: 1_204_000_000_000,
         free_bytes: Some(12_000_000_000),
         in_30_days_bytes: Some(1_310_000_000_000),
+        kept_days: Some(35),
     });
     doc.refused = Some(RefusedRun {
         command: "backup run".to_owned(),
@@ -573,7 +574,8 @@ pub(in crate::render) fn failed_backup() -> BackupDoc {
             "waits": "events/202704 needs 26.0 GB above the history guard (100.0 GB free, history stops at 86.0 GB)"
         },
         "refused": null,
-        "room": { "used_bytes": 1_204_000_000_000_u64, "free_bytes": null, "in_30_days_bytes": 1_310_000_000_000_u64 },
+        "room": { "used_bytes": 1_204_000_000_000_u64, "free_bytes": null, "in_30_days_bytes": 1_310_000_000_000_u64,
+                  "kept_days": 90 },
         "cycle": { "cycle": 3, "done": 41, "total": 112, "unproven": 0 }, "last_failure_ms": null, "failures": 0, "failed": [],
         "fix": ["bigbrotr backup run", "bigbrotr status disk"]
     }))

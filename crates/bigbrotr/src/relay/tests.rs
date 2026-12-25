@@ -418,7 +418,9 @@ async fn text_renders_from_document() {
         .await
         .unwrap();
 
-    let input = crate::event_reference(&e.id).unwrap();
+    let event::Named::Whole(input) = crate::event_reference(&e.id).unwrap() else {
+        panic!("a whole id")
+    };
     let mut args = EventArgs {
         reference: e.id.clone(),
         // The default is the time of the newest epoch of collect, which this record has none of.
@@ -470,7 +472,7 @@ async fn text_renders_from_document() {
         file: AsFile::default(),
         page: Page::default(),
         candidates: false,
-        aliases: false,
+        q: None,
     };
     let budget = bigbrotr_query::Budget::OPERATOR;
     let filter = super::filter(&list_args);
@@ -646,7 +648,7 @@ async fn later_page_keeps_the_range() {
 #[tokio::test]
 async fn add_own_relay() {
     let db = TempDb::new().await;
-    let own = bigbrotr_core::url::typed("wss://own.add.test/relay").unwrap();
+    let own = bigbrotr_core::url::reference("wss://own.add.test/relay").unwrap();
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let writes = Coordination::connect(&db.postgres_url()).await.unwrap();
     let turns = Arc::new(Turns::new(0));
@@ -667,11 +669,10 @@ async fn add_own_relay() {
     assert_eq!(rows.len(), 0);
 }
 
-// Property: `relay add` of a URL whose host has no new connection left (another relay of the
-// host counted `CONNECTIONS_PER_HOST` in this clock hour) does not dial: the URL is `waiting`, the replay relay counts
-// no upgrade, and the candidate keeps 0 attempts, due at the hold of `relay add`. Source of truth:
-// docs/spec/cli.md#relay (the CLI counts in the budget of the roles), docs/spec/collect.md#limits (60 new connections a
-// host an hour), docs/spec/census.md#validation; the rows read here and the replay counters.
+// Property: `relay add` of a URL whose host has no new connection left does not dial: the URL is `waiting`, the replay
+// relay counts no upgrade, and the candidate keeps 0 attempts, due at the hold of `relay add`. Source of truth:
+// docs/spec/cli.md#relay (the CLI counts in the budget of the roles), docs/spec/collect.md#limits (60 new connections to
+// a host, one back each minute), docs/spec/census.md#validation; the rows read here and the replay counters.
 #[tokio::test]
 async fn add_cap_reached() {
     let db = record::database().await;

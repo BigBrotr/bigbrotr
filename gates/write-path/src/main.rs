@@ -46,7 +46,7 @@ use bigbrotr_core::{
 };
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::testkit::{self, INSERT_INTO, TempDb};
 use bigbrotr_store::writer::{Ack, Lane, SessionMethod, SessionRow, Writer};
 use secp256k1::{Keypair, schnorr};
 use tokio::sync::mpsc;
@@ -295,12 +295,14 @@ async fn measure(
     let ch = db.clickhouse();
     drop_stale_users(db).await?;
     // A user of its own, not `collect`: users are global, and the settings of one run must not reach the tests or
-    // the other runs that share the engine. The grants are those of `collect` (migrations/clickhouse/0001_record.sql).
+    // the other runs that share the engine. The grants are those of `collect` (migrations/clickhouse/0001_record.sql)
+    // that the writer uses.
     let password = format!("wp{}", db.name().rsplit('_').next().unwrap_or("0"));
     let name = db.name();
     let mut setup = vec![
         format!("CREATE USER {user} IDENTIFIED WITH sha256_password BY '{password}'"),
         format!("GRANT SELECT, INSERT ON {name}.* TO {user}"),
+        format!("GRANT SELECT ON system.parts TO {user}"),
     ];
     let list: Vec<String> = settings
         .iter()
@@ -612,16 +614,16 @@ async fn measure(
     // of one INSERT (files and part directories) and their time. Every INSERT counts, also one of an epoch that is
     // not measured.
     let inserts: Vec<(String, u64, u64, u64, u64, u64)> = ch
-        .query(
-            "SELECT arrayElement(splitByChar('.', toString(tables[1])), 2) AS t, count(), \
+        .query(&format!(
+            "SELECT {INSERT_INTO} AS t, count(), \
              toUInt64(quantileExact(0.5)(query_duration_ms)), toUInt64(quantileExact(0.95)(query_duration_ms)), \
              toUInt64(round(avg(ProfileEvents['FileSync'] + ProfileEvents['DirectorySync']))), \
              toUInt64(round(avg(ProfileEvents['FileSyncElapsedMicroseconds'] \
                  + ProfileEvents['DirectorySyncElapsedMicroseconds']) / 1000)) \
              FROM system.query_log WHERE event_date >= yesterday() AND type = 'QueryFinish' \
              AND query_kind = 'Insert' AND user = ? AND current_database = ? AND event_time >= fromUnixTimestamp(?) \
-             GROUP BY t ORDER BY t",
-        )
+             GROUP BY t ORDER BY t"
+        ))
         .bind(user)
         .bind(name)
         .bind(t0_ms / 1_000 + i64::try_from(WARMUP_S).unwrap_or(0))

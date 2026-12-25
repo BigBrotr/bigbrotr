@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 
+use crate::rebuild::prune_before;
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 
 const ROWS: &str = "SELECT relay, month, w_month, ins, retention, superseded, deleted, expired, unexplained, back, \
@@ -261,15 +262,7 @@ async fn removal_causes_equal_direct() {
     rig.ch("TRUNCATE TABLE relay_removal_month").await;
     rebuild(&rig, D + 1).await;
     assert_eq!(rig.read(ROWS).await, expected);
-    for table in ["events", "sightings", "transitions"] {
-        rig.ch(&format!("ALTER TABLE {table} DROP PARTITION 202611"))
-            .await;
-    }
-    rig.ch(
-        "INSERT INTO prune_log VALUES (77, now64(3), 'keep', '[202611]', ['events', 'sightings'], 'done', 3, 1, \
-         now64(3))",
-    )
-    .await;
+    prune_before(&rig, "2026-12").await;
     rebuild(&rig, D + 1).await;
     assert_eq!(rig.read(ROWS).await, expected);
 }
