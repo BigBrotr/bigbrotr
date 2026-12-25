@@ -5,7 +5,6 @@ use bigbrotr_store::ops::APPLY;
 
 use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
 use super::super::inert::inert;
-use super::super::mark::Mark;
 use super::super::screen::Screen;
 use super::{LABEL, NO_COLLECT, history_done, late, runs, start};
 use crate::cli::Style;

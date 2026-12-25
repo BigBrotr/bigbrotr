@@ -27,7 +27,7 @@ mod chain {
     use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
     use bigbrotr_store::pg::rows::wanted;
     use bigbrotr_store::testkit::Manual;
-    use bigbrotr_store::writer::{Cold, Hot, Lane, Writer};
+    use bigbrotr_store::writer::{Cold, Lane, Writer};
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
     use proptest::test_runner::{Config, RngSeed, TestRunner};

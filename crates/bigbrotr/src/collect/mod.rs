@@ -31,7 +31,7 @@ mod spot;
 mod stages;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -1353,6 +1353,7 @@ pub(crate) use rows::tests::Collecting;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use std::task::Poll;

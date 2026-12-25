@@ -31,7 +31,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::testkit::{self, Chains, TempDb};
-use bigbrotr_store::writer::{Ack, ColdBytes, Hot, Lanes, SessionMethod, SessionRow};
+use bigbrotr_store::writer::{Ack, ColdBytes, Lanes, SessionMethod, SessionRow};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::registry::Registry;

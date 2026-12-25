@@ -1120,9 +1120,8 @@ impl Role {
         wiring: Wiring,
     ) -> Role {
         let store = Arc::new(db.store_on("collect", pg).await);
-        let hot = watch::channel(wiring.hot).1;
         let inputs = |lane| store_chain::Inputs {
-            hot: hot.clone(),
+            hot: wiring.hot,
             cold_quota: wiring.cold_quota,
             clock: Arc::clone(wiring.clock.of(lane)),
         };

@@ -281,7 +281,7 @@ async fn ok_revisit_ends_no_wait() {
         let charge = Charge::default();
         assert!(
             runner
-                .launch(r, window, class, local, charge, revisit)
+                .launch(r, (window, window), class, local, charge, revisit)
                 .await
         );
         let mut end = loop {

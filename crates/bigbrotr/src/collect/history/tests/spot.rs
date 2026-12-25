@@ -7,6 +7,8 @@ use bigbrotr_core::{Access, Kind};
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_store::lookup;
 
+use bigbrotr_net::actor::Fit;
+
 use super::super::super::elsewhere::Elsewhere;
 use super::super::super::scheduler::samples::Known;
 use super::super::super::spot::{AskedKinds, Named, Stretch};

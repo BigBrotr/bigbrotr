@@ -17,17 +17,19 @@ const AUG_2024: u64 = 1_722_470_400;
 /// Each closed session of history of `relay` that is no revisit, in order: its status, the window that it asked and the
 /// one that it covers.
 async fn sessions(db: &TempDb, relay: RelayId) -> Vec<(String, (u64, u64), (u64, u64))> {
-    db.clickhouse()
+    let rows: Vec<(String, u64, u64, u64, u64)> = db
+        .clickhouse()
         .query(
-            "SELECT toString(status), (JSONExtractUInt(filter, 'since'), JSONExtractUInt(filter, 'until') + 1), \
-               (t_from, t_to) \
+            "SELECT toString(status), JSONExtractUInt(filter, 'since'), JSONExtractUInt(filter, 'until') + 1, t_from, t_to \
              FROM sessions FINAL WHERE relay = ? AND method IN ('req', 'neg') AND status != 'open' \
                AND NOT JSONExtractBool(filter, 'revisit') ORDER BY id",
         )
         .bind(relay.0)
         .fetch_all()
         .await
-        .unwrap()
+        .unwrap();
+    let row = |(status, since, until, from, to)| (status, (since, until), (from, to));
+    rows.into_iter().map(row).collect()
 }
 
 /// Waits until the `ok` sessions of history of each of `relays` reach down to `bottom`, and returns the windows that each

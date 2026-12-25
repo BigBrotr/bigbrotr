@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{
