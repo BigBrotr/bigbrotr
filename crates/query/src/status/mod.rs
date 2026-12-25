@@ -22,7 +22,7 @@ use bigbrotr_core::unix_ms;
 use bigbrotr_store::Error;
 pub use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::applied::{Applied, File};
-use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::coordination::{Coordination, Ledger};
 use bigbrotr_store::disk::{self, Guards, Volume};
 use bigbrotr_store::governor::WANTED_MAX;
 use bigbrotr_store::lookup::Relays;
@@ -76,8 +76,8 @@ pub struct Rows {
     /// The newest batch rows of collect, the highest epoch first.
     pub epochs: Vec<Batch>,
     pub marked_days: usize,
-    /// The highest version of the PostgreSQL ledger; `None` with no row, or when the user may not read the ledger.
-    pub postgres_schema: Option<i32>,
+    /// What the PostgreSQL ledger says; nothing when the user may not read it.
+    pub ledger: Ledger,
     /// The `role_status` row of each role but collect that ever ran.
     pub roles: Vec<RoleStatus>,
     /// The roles whose process lives.
@@ -101,7 +101,7 @@ const NO_GRANT: &str = "42501";
 /// a later one comes from a clock that was ahead.
 pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> {
     let s = c.snapshot(CHAIN_EPOCHS).await?;
-    let postgres_schema = match c.postgres_schema().await {
+    let ledger = match c.postgres_ledger().await {
         Ok(v) => v,
         // A user without the grant on the ledger reads the rows of the roles: the version is not read, never 0.
         Err(Error::Postgres { source, .. })
@@ -109,7 +109,7 @@ pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> 
                 .as_db_error()
                 .is_some_and(|d| d.code().code() == NO_GRANT) =>
         {
-            None
+            Ledger::default()
         }
         Err(e) => return Err(e),
     };
@@ -117,7 +117,7 @@ pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> 
         governor: s.governor,
         epochs: s.epochs,
         marked_days: s.marked_days.len(),
-        postgres_schema,
+        ledger,
         roles: s.roles,
         sessions: s.sessions,
         open_epoch: s.open_epoch,
@@ -984,7 +984,7 @@ fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRo
 pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> {
     let g = rows.governor.as_ref();
     let comes = g.is_none().then(|| limits.writer());
-    if comes.is_some_and(|writer| !roles::first_row_comes(&rows.sessions, writer, now_ms)) {
+    if comes.is_some_and(|writer| !roles::first_row_comes(rows, writer, now_ms)) {
         return Err(Unread::NoRow);
     }
     // Where collect does not run, a part in the row is of a collect that an earlier file ran.
@@ -1132,7 +1132,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         generated_current: None,
         config_fix: None,
         schema: SchemaVersions {
-            postgres: rows.postgres_schema.and_then(|v| u32::try_from(v).ok()),
+            postgres: rows.ledger.version.and_then(|v| u32::try_from(v).ok()),
         },
         collects: limits.collects,
         roles,

@@ -213,7 +213,8 @@ fn starts(sessions: &Sessions, role: &str, at_ms: Option<i64>, now_ms: i64) -> b
 
 /// The first `governor` row is on its way: the process of its `writer` lives, and started in the last `FIRST_TICK_MS`. A
 /// collect that waits for a prune has a new session at each look, so its session is no start.
-pub(super) fn first_row_comes(sessions: &Sessions, writer: Service, now_ms: i64) -> bool {
+pub(super) fn first_row_comes(rows: &Rows, writer: Service, now_ms: i64) -> bool {
+    let sessions = &rows.sessions;
     let started = sessions.live.get(writer.name()).copied().flatten();
     let waits = writer == Service::Collect && sessions.live.contains_key(PRUNE_PAUSE);
     // A start further ahead is of a clock that was set back since.
