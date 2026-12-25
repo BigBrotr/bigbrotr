@@ -3042,7 +3042,7 @@ async fn large_pages_share_the_pool() {
     let page = u64::try_from(limits.page_max * EVENT_BYTES_START).unwrap();
     let pool = Pool::new(POOL_BYTES, 16 * page, POOL_BYTES);
     pool.credit().set(16 * page);
-    let net = replay(config(fixtures::synthetic(3_000), 1, Vec::new())).await;
+    let net = replay(config_replay(fixtures::synthetic(3_000), Vec::new())).await;
     let play = Play {
         up: Box::new(|text| match text.contains(r#""limit":800"#) {
             true => Up::Later(Vec::new()),
@@ -3109,7 +3109,7 @@ async fn large_pages_share_the_pool() {
 /// the relay, and docs/spec/collect.md#limits, "The pace of a host".
 #[tokio::test(start_paused = true)]
 async fn slow_relay_slows_us() {
-    let net = replay(config(Vec::new(), 1, Vec::new())).await;
+    let net = replay(config_replay(Vec::new(), Vec::new())).await;
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let play = {
         let asked = Arc::clone(&asked);
