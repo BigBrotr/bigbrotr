@@ -449,7 +449,7 @@ async fn of_ids(
 
 // Property: to a reader that is no party of it, the id of a restricted event is an id that nothing has: each read that
 // takes an id or a list of ids gives both the same words and takes the same rows, also for an id that would start a block
-// of an index with every id in one order; and so where the budget ends. The smallest budget that answers the list with the
+// of an index with every id, or every hidden one, in one order; and so where the budget ends. The smallest budget that answers the list with the
 // unknown id answers the one with the hidden id, and one row less refuses both with the same estimate. So for a visitor,
 // for one of the archive relay that has proven a key of its own, and for the operator's user there. Source of truth:
 // docs/spec/api.md#restricted-cost, the rows of this test in the order of the index, the rows that ClickHouse says it
@@ -466,11 +466,24 @@ async fn an_id_tells_no_cost() {
     }
     rebuild(&db, &ALL).await;
     merge(&db, &["events", "by_time", "by_author", "tags", "id_index"]).await;
-    // `id_index` has a block for each 256 rows, and the first one starts below every id
-    let start = "SELECT lower(hex(id)) FROM (SELECT id, kind, row_number() OVER (ORDER BY id) AS n FROM events) \
-                 WHERE kind != 1 AND n > 256 AND n % 256 = 1 ORDER BY id LIMIT 3";
+    // the engine remembers the granules with no match, so the same read a second time counts fewer rows
+    let reader = db.reader().await;
+    run(
+        &db,
+        &format!(
+            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', use_query_condition_cache = 0"
+        ),
+    )
+    .await;
+    // `id_index` has a block for each 256 rows, and the first one starts below every id: two hidden ids that would start
+    // one among all ids, then two that would among the hidden ones
+    let start = "SELECT lower(hex(id)) FROM (\
+                   SELECT id, kind, row_number() OVER (ORDER BY id) AS n, \
+                          row_number() OVER (PARTITION BY kind = 1 ORDER BY id) AS m FROM events) \
+                 WHERE kind != 1 AND (n > 256 AND n % 256 = 1 OR m > 256 AND m % 256 = 1) \
+                 ORDER BY m % 256 = 1, id LIMIT 2 BY m % 256 = 1";
     let starts: Vec<String> = db.clickhouse().query(start).fetch_all().await.unwrap();
-    assert_eq!(starts.len(), 3);
+    assert_eq!(starts.len(), 4);
     let open = common::direct(&db, "kind = 1 AND created_at % 700 = 1").await;
     let with = |id: &String| -> Vec<String> { open.iter().chain([id]).cloned().collect() };
 
@@ -489,7 +502,7 @@ async fn an_id_tells_no_cost() {
     // a few side by side: the time of this test is that of its reads
     let checks = each.map(|(who, q, party, read)| {
         Box::pin(async move {
-            for hidden in starts {
+            for (n, hidden) in starts.iter().enumerate() {
                 // the next key of the index
                 let next = u64::from_str_radix(&hidden[..16], 16).unwrap() + 1;
                 let unknown = with(&format!("{next:016x}{}", &hidden[16..]));
@@ -502,7 +515,7 @@ async fn an_id_tells_no_cost() {
                     assert!(of_hidden.1.contains(NOT_SHOWN), "{}", of_hidden.1);
                 }
                 // the search of the edge takes some reads
-                if !READS[5..].contains(&read) || hidden.last() != starts.first() {
+                if !READS[5..].contains(&read) || n % 2 == 1 {
                     continue;
                 }
                 let (mut refused, mut answered) = (0, 2 * of_unknown.2);
@@ -530,7 +543,7 @@ async fn an_id_tells_no_cost() {
     let all = filter(&json!({ "ids": starts }).to_string());
     assert_eq!(
         operator.count(&all, None, ANSWER).await.unwrap().count,
-        Some(3)
+        Some(4)
     );
 }
 
