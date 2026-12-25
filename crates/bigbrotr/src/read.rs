@@ -7,7 +7,7 @@ use bigbrotr_core::doc::{
     AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question,
     RankEstimateDoc, Software, Sought,
 };
-use bigbrotr_core::nip19::{Bad, Input, decode, encode};
+use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::stats::{
@@ -30,7 +30,7 @@ use crate::cli::read::{
     self as args, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, RankArgs, StatsArgs,
     StatsCmd,
 };
-use crate::cli::{self, Class, Failure, Global, Out, relay_url};
+use crate::cli::{self, Class, Failure, Global, Out, relay_named};
 use crate::config::Config;
 use crate::date::{Date, now_ms};
 use crate::login::User;
@@ -178,7 +178,7 @@ pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
 
 fn covered(args: &CoverageArgs) -> Result<(By, CoverageFilter), Failure> {
     range_in_order(&args.range)?;
-    let relay = args.relay.as_deref().map(relay_url).transpose()?;
+    let relay = args.relay.as_deref().map(relay_named).transpose()?;
     let (since, until) = ends(&args.range);
     let second = |ms: i64| u64::try_from(ms / 1_000).unwrap_or(0);
     let filter = CoverageFilter {
@@ -248,6 +248,13 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
             let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
             let doc = doc.await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
+            let style = out.style();
+            // a pipe has the number alone
+            if !(out.json() || style.tty || style.quiet) {
+                for line in render::query::beside_count(&doc) {
+                    out.line(&line);
+                }
+            }
             return Ok(out.document(&doc, |style| render::query::count(&doc, style)));
         }
         out.pages(
@@ -282,15 +289,21 @@ pub(crate) fn with_core(
     out: &Out,
     work: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
 ) -> u8 {
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
-    };
-    let answered = runtime.block_on(async {
+    from_core(config, out, work).unwrap_or_else(|code| code)
+}
+
+/// `with_core` for a command that goes on with what `work` read: `Err` is the exit code after the problem.
+pub(crate) fn from_core<T>(
+    config: &Config,
+    out: &Out,
+    work: impl AsyncFnOnce(Query) -> Result<T, Failure>,
+) -> Result<T, u8> {
+    let ((ch, pg), runtime) = crate::engines_and_runtime(User::Reader, out)?;
+    let read = runtime.block_on(async {
         let core = open(&ch, &pg, config).await;
         work(core.map_err(|e| Failure::read(&e))?).await
     });
-    answered.unwrap_or_else(|failure| failure.print(out))
+    read.map_err(|failure| failure.print(out))
 }
 
 /// The query core on the engines `ch` and `pg`, as the user of the URL.
@@ -376,7 +389,16 @@ async fn events(
 fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
     let mut filter = match &args.filter {
         Some(json) => Filter::parse(json.as_bytes(), now_ms),
-        None => Filter::of_parameters(&args.fields.parameters(), now_ms),
+        None => {
+            let mut fields = args.fields.parameters();
+            // its number is a name that the core does not read
+            for (_, relay) in fields.iter_mut().filter(|(name, _)| name == "relay") {
+                if cli::is_relay_number(relay) {
+                    *relay = relay_named(relay)?.as_str().to_owned();
+                }
+            }
+            Filter::of_parameters(&fields, now_ms)
+        }
     }
     .and_then(|filter| match &args.with {
         Some(names) => filter.with(names),
@@ -623,7 +645,7 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
     let as_of = as_of
         .map(|day| stats::day_number(day).map_err(|e| out_of_range(e, day, "as_of")))
         .transpose()?;
-    let url = |url: &Option<String>| url.as_deref().map(relay_url).transpose();
+    let url = |url: &Option<String>| url.as_deref().map(relay_named).transpose();
     Ok(match cmd {
         StatsCmd::Cited {
             reference, page, ..
@@ -824,7 +846,7 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
             Ask::RelayReach(ask, page)
         }
         StatsCmd::Relay { url, .. } => {
-            let url = relay_url(url)?;
+            let url = relay_named(url)?;
             Ask::Relay(RelayAsk { url, range, as_of })
         }
     })
@@ -893,40 +915,13 @@ fn author_reference(text: &str) -> Result<PubKey, Failure> {
         Ok(Input::Event(_) | Input::Address(_)) => {
             "the reference names an event: bigbrotr event takes it".to_owned()
         }
-        Err(bad) => refused_reference(text.trim(), bad, ["a pubkey", "npub1… or nprofile1…"]),
+        Err(bad) => bad.words(text.trim(), AUTHOR_FORMS),
     };
     Err(Failure::usage(
         "the author reference is not valid".into(),
         reason,
         vec!["write the author as hex, npub1… or nprofile1…".into()],
     ))
-}
-
-/// Why `text` names nothing: what the object, `what` (`an id`, `a pubkey`), has as hex and as one of its `forms`, and
-/// how long `text` is, never `text` itself.
-pub(crate) fn refused_reference(text: &str, bad: Bad, [what, forms]: [&str; 2]) -> String {
-    let long = text.chars().count();
-    match bad {
-        Bad::Hex if text.contains(':') => {
-            "the pubkey of kind:pubkey:d has 64 lowercase hex characters".to_owned()
-        }
-        Bad::Hex if long == 64 => {
-            format!("{what} has lowercase hex characters, and this has uppercase ones")
-        }
-        Bad::Hex => format!("{what} has 64 hex characters, and this has {long}"),
-        Bad::MixedCase => "this mixes uppercase and lowercase letters".to_owned(),
-        Bad::Coordinate => {
-            "kind:pubkey:d has the kind of a replaceable event, with no d, or of an addressable one"
-                .to_owned()
-        }
-        Bad::SecretKey => {
-            "this is a secret key, which names nothing: never give it to a command as an argument"
-                .to_owned()
-        }
-        Bad::TooLong | Bad::Checksum | Bad::Prefix | Bad::Tlv | Bad::KeyRange => format!(
-            "{what} has 64 hex characters, or is a whole {forms}; this has {long} characters and is neither"
-        ),
-    }
 }
 
 fn range_in_order(range: &Range) -> Result<(), Failure> {

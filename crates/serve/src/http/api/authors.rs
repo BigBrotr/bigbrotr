@@ -3,7 +3,7 @@
 use axum::extract::Path;
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::AuthorDoc;
-use bigbrotr_core::nip19::{Input, decode};
+use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode};
 
 use super::Answer;
 use super::given::Author;
@@ -30,6 +30,6 @@ pub(crate) fn key(text: &str) -> Result<PubKey, String> {
         // 64 hex characters are an event or an author: the route says which.
         Ok(Input::Hex(id)) => Ok(PubKey(id.0)),
         Ok(Input::Event(_) | Input::Address(_)) => Err("an event, not an author".to_owned()),
-        Err(bad) => Err(bad.to_string()),
+        Err(bad) => Err(bad.words(text, AUTHOR_FORMS)),
     }
 }

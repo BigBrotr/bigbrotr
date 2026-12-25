@@ -210,6 +210,7 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
   rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up); of by_arrival, up to which they are gone (data.md#arrival-window)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
+  since    timestamptz,                  -- since when state is not 'ok', over every try; NULL while it is
   updated  timestamptz NOT NULL
 );
 
@@ -257,8 +258,13 @@ CREATE TABLE backup_proof (              -- the last proof of each backed-up tab
   result    text NOT NULL CHECK (result IN ('ok', 'fail')),
   detail    text,                        -- the failed step: file, restore, count, checksum, id, signature
   chain_bad boolean NOT NULL DEFAULT false,  -- set by a failed proof: the next backup starts a new base here
+  record_bad boolean NOT NULL DEFAULT false, -- set in its place when the partition of the record is damaged too: a new
+                                         -- copy would be damaged as this one
   ok_backup text,                        -- the newest backup on which a proof passed; null before one, and once the
                                          -- piece that passed fails
+  restored    text,                      -- which files were restored by which engine (deploy.md#proof-ways); null before
+                                         -- a proof that passed by a restore, and after a failed one
+  restored_at timestamptz,               -- when
   PRIMARY KEY (tbl, partition)
 );
 

@@ -54,6 +54,7 @@ const fn may(name: &'static str, holds: Holds, lacking: &'static str) -> Column 
 }
 
 const NO_TEXT: &str = "CAST(NULL AS Nullable(String))";
+const NO_NUMBER: &str = "CAST(NULL AS Nullable(UInt32))";
 
 pub(super) const RELAYS: Table = Table {
     name: "relays",
@@ -85,7 +86,8 @@ pub(super) const CHECKS: Table = Table {
     of_lines: None,
 };
 
-/// `wrong`: the reason why the row is no event, before its signature is read.
+/// `wrong`: the reason why the row is no event, before its signature is read. A row below `full` has no content to measure,
+/// so it states the size.
 pub(super) const EVENTS: Table = Table {
     name: "events",
     parquet: &[
@@ -97,17 +99,18 @@ pub(super) const EVENTS: Table = Table {
         must("content", Holds::Text),
         must("sig", Holds::Text),
         may("level", Holds::Text, "'full'"),
-        may("content_bytes", Holds::Whole, "0"),
+        may("received_bytes", Holds::Whole, NO_NUMBER),
     ],
     columns: "wrong String, id String, pubkey String, created_at UInt64, kind UInt16, numbers String, \
-              tags Array(Array(String)), content String, has_content Bool, sig String, level String, content_bytes UInt32",
+              tags Array(Array(String)), content String, has_content Bool, sig String, level String, received_bytes UInt32",
     of_parquet: "multiIf(NOT (isValidUTF8(ifNull(toString(id), '')) AND isValidUTF8(ifNull(toString(pubkey), '')) \
                               AND isValidUTF8(ifNull(toString(content), '')) AND isValidUTF8(ifNull(toString(sig), '')) \
                               AND isValidUTF8(ifNull(toString(level), '')) \
                               AND arrayAll(t -> arrayAll(x -> isValidUTF8(ifNull(toString(x), '')), t), tags)), 'bad_json', \
-                         id IS NULL OR pubkey IS NULL OR kind IS NULL OR created_at IS NULL OR level IS NULL, 'missing_field', \
+                         id IS NULL OR pubkey IS NULL OR kind IS NULL OR created_at IS NULL OR level IS NULL \
+                           OR received_bytes IS NULL AND toString(level) IN ('lean', 'meta'), 'missing_field', \
                          accurateCastOrNull(kind, 'UInt16') IS NULL OR accurateCastOrNull(created_at, 'UInt64') IS NULL \
-                           OR accurateCastOrNull(content_bytes, 'UInt32') IS NULL \
+                           OR received_bytes IS NOT NULL AND accurateCastOrNull(received_bytes, 'UInt32') IS NULL \
                            OR arrayExists(t -> arrayExists(x -> x IS NULL, t), tags), 'bad_field', \
                          '') AS bad, \
                  if(bad = 'bad_json', '', ifNull(toString(id), '')), if(bad = 'bad_json', '', ifNull(toString(pubkey), '')), \
@@ -116,7 +119,7 @@ pub(super) const EVENTS: Table = Table {
                  if(bad = 'bad_json', [], arrayMap(t -> arrayMap(x -> ifNull(toString(x), ''), t), tags)), \
                  if(bad = 'bad_json', '', ifNull(toString(content), '')), content IS NOT NULL, \
                  if(bad = 'bad_json', '', ifNull(toString(sig), '')), if(bad = 'bad_json', '', ifNull(toString(level), '')), \
-                 ifNull(accurateCastOrNull(content_bytes, 'UInt32'), 0)",
+                 ifNull(accurateCastOrNull(received_bytes, 'UInt32'), 0)",
     of_lines: None,
 };
 

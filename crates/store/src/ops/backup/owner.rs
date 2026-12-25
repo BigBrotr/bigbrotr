@@ -9,7 +9,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::readable;
+use super::Backups;
 use super::target::{Target, failed};
 use crate::Error;
 use crate::pg::rows::installation;
@@ -82,8 +82,8 @@ impl Own {
             let this = doc.id == self.id;
             return Ok(if this { Owner::This } else { Owner::Another });
         }
-        let (all, _) = readable(target).await?;
-        if all.last().is_some_and(|m| m.installation == self.id) {
+        let found = Backups::read(target).await?;
+        if found.all.last().is_some_and(|m| m.installation == self.id) {
             return Ok(Owner::Lost);
         }
         if file.is_some() {

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    Delay, DelayMeaning, Denominator, Late, Missing, NoParams, Question, StatsDelayDoc,
+    Cost, Delay, DelayMeaning, Denominator, Late, Missing, NoParams, Question, StatsDelayDoc,
     StatsDelayFormat, StatsPage,
 };
 
@@ -12,6 +12,7 @@ use super::ask::{Filter, Paging, Range, first_day, kinds};
 use super::events::{PerGroup, Which, of_kinds, per_group};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad};
 use super::groups::Sort;
+use crate::cost::costed;
 use crate::denominator::{month_name, month_of};
 use crate::{Budget, Query, ReadError};
 
@@ -42,57 +43,61 @@ pub async fn delay(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<StatsDelayDoc, ReadError> {
-    ask.range.check()?;
-    let kinds = kinds(&ask.kinds)?;
-    if kinds.contains(&GIFT_WRAP) {
-        let reason = "1059 has no delay: a gift wrap is dated in the past on purpose (NIP-59)";
-        return Err(bad("kinds", reason));
-    }
-    let mut filter = Filter::default();
-    filter.range(&ask.range);
-    filter.kinds(&kinds);
+    costed(q, budget, async {
+        ask.range.check()?;
+        let kinds = kinds(&ask.kinds)?;
+        if kinds.contains(&GIFT_WRAP) {
+            let reason = "1059 has no delay: a gift wrap is dated in the past on purpose (NIP-59)";
+            return Err(bad("kinds", reason));
+        }
+        let mut filter = Filter::default();
+        filter.range(&ask.range);
+        filter.kinds(&kinds);
 
-    let r = Reads::new(q, budget);
-    let start = Start::Page(ask.as_of, page);
-    let asked = (filter, &ask.range);
-    let frame: Frame<2> = Frame::open(r, Question::Delay, asked, &TABLES, start).await?;
-    let which = Which::Page(frame.key, frame.limit + 1);
-    let start = "toStartOfMonth(day)";
-    let days = (first_day(frame.months.0), first_day(frame.months.1));
-    let of = format!(
-        "{} AND kind != {GIFT_WRAP}{}",
-        of_kinds(&kinds),
-        frame.recorded("toYYYYMM(day)")
-    );
-    let (rows, of) = ((which, Sort::Start), ("kind", &*of));
-    let mut found = per_group(r, (start, days), of, frame.day, rows).await?;
-    let has_next = found.len() > frame.limit;
-    found.truncate(frame.limit);
-    let next = found.last().filter(|_| has_next);
-    let next = next.map(|e| frame.next([e.start.into(), e.group.into()]));
-    let mut histograms = histograms(r, &found, frame.day).await?;
+        let r = Reads::new(q, budget);
+        let start = Start::Page(ask.as_of, page);
+        let asked = (filter, &ask.range);
+        let frame: Frame<2> = Frame::open(r, Question::Delay, asked, &TABLES, start).await?;
+        let which = Which::Page(frame.key, frame.limit + 1);
+        let start = "toStartOfMonth(day)";
+        let days = (first_day(frame.months.0), first_day(frame.months.1));
+        let of = format!(
+            "{} AND kind != {GIFT_WRAP}{}",
+            of_kinds(&kinds),
+            frame.recorded("toYYYYMM(day)")
+        );
+        let (rows, of) = ((which, Sort::Start), ("kind", &*of));
+        let mut found = per_group(r, (start, days), of, frame.day, rows).await?;
+        let has_next = found.len() > frame.limit;
+        found.truncate(frame.limit);
+        let next = found.last().filter(|_| has_next);
+        let next = next.map(|e| frame.next([e.start.into(), e.group.into()]));
+        let mut histograms = histograms(r, &found, frame.day).await?;
 
-    let items = found.iter().filter_map(|e| {
-        let month = month_of(e.start);
-        let histogram = histograms.remove(&(month, e.group)).unwrap_or_default();
-        Delay::of(month_name(month), e.group, e.events, &histogram)
-    });
-    let items = items.collect();
-    let mut missing = Missing::default();
-    Ok(StatsDelayDoc {
-        format: StatsDelayFormat::V1,
-        meaning: DelayMeaning::Sentence,
-        params: NoParams {},
-        not_recorded: frame.months_not_recorded(),
-        items: frame.known(q, items, ("items", &kinds), &mut missing),
-        missing,
-        complete: frame.complete(),
-        citation: frame.citation(Denominator::None),
-        page: StatsPage {
-            next,
-            plan: "stats.delay".to_owned(),
-        },
+        let items = found.iter().filter_map(|e| {
+            let month = month_of(e.start);
+            let histogram = histograms.remove(&(month, e.group)).unwrap_or_default();
+            Delay::of(month_name(month), e.group, e.events, &histogram)
+        });
+        let items = items.collect();
+        let mut missing = Missing::default();
+        Ok(StatsDelayDoc {
+            format: StatsDelayFormat::V1,
+            meaning: DelayMeaning::Sentence,
+            params: NoParams {},
+            not_recorded: frame.months_not_recorded(),
+            items: frame.known(q, items, ("items", &kinds), &mut missing),
+            missing,
+            complete: frame.complete(),
+            citation: frame.citation(Denominator::None),
+            page: StatsPage {
+                next,
+                plan: "stats.delay".to_owned(),
+                cost: Cost::default(),
+            },
+        })
     })
+    .await
 }
 
 /// The events by bucket and class.

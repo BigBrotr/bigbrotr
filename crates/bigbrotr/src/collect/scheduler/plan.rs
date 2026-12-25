@@ -10,6 +10,7 @@
 //! What history still asks a relay is `left` alone (docs/spec/collect.md#history-asks): `next` takes each window from
 //! it, and a relay that it gives no window is done.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 
 use bigbrotr_core::session::Status;
@@ -157,7 +158,8 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
         })
         .collect();
     queue.sort_by_key(|r| (!inputs.ways.visits(r.id), r.served, r.id));
-    let mut ways = inputs.ways.clone();
+    // Most steps give nothing out, so the ways of the thousands of relays are copied only by the first `take`.
+    let mut ways = Cow::Borrowed(&inputs.ways);
     for relay in queue {
         if taken.contains(&relay.id) || !ways.fits(relay.id) {
             continue;
@@ -210,7 +212,7 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
             class: if by_req { Class::Paged } else { relay.class },
         });
         taken.insert(relay.id);
-        ways.take(relay.id);
+        ways.to_mut().take(relay.id);
     }
     steps
 }
@@ -801,7 +803,10 @@ mod tests {
                     relays: state.clone(),
                     open: open.clone(),
                     credit: if draw(&mut rng).is_multiple_of(8) { 0 } else { 1 << 30 },
-                    ways: Ways::free(usize::try_from(draw(&mut rng) % 6).unwrap()),
+                    ways: Ways::open(
+                        usize::try_from(draw(&mut rng) % 6).unwrap(),
+                        state.iter().map(|r| r.id),
+                    ),
                     nip77: !draw(&mut rng).is_multiple_of(4),
                 };
                 let steps = next(&input);

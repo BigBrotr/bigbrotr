@@ -418,7 +418,9 @@ async fn text_renders_from_document() {
         .await
         .unwrap();
 
-    let input = crate::event_reference(&e.id).unwrap();
+    let event::Named::Whole(input) = crate::event_reference(&e.id).unwrap() else {
+        panic!("a whole id")
+    };
     let mut args = EventArgs {
         reference: e.id.clone(),
         // The default is the time of the newest epoch of collect, which this record has none of.
@@ -470,7 +472,7 @@ async fn text_renders_from_document() {
         file: AsFile::default(),
         page: Page::default(),
         candidates: false,
-        aliases: false,
+        q: None,
     };
     let budget = bigbrotr_query::Budget::OPERATOR;
     let filter = super::filter(&list_args);
@@ -646,7 +648,7 @@ async fn later_page_keeps_the_range() {
 #[tokio::test]
 async fn add_own_relay() {
     let db = TempDb::new().await;
-    let own = bigbrotr_core::url::typed("wss://own.add.test/relay").unwrap();
+    let own = bigbrotr_core::url::reference("wss://own.add.test/relay").unwrap();
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let writes = Coordination::connect(&db.postgres_url()).await.unwrap();
     let turns = Arc::new(Turns::new(0));

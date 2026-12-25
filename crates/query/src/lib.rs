@@ -3,7 +3,9 @@
 //! answer: a page with a cursor bound to the filter, the plan and the time of the data. The adapters hold no query.
 
 mod author;
+mod complete;
 pub mod config;
+mod cost;
 mod coverage;
 pub mod cursor;
 pub mod denominator;
@@ -14,6 +16,7 @@ mod hidden;
 mod installation;
 mod kinds;
 pub mod live;
+mod marks;
 pub mod meta;
 pub mod missing;
 mod party;
@@ -23,6 +26,7 @@ mod provenance;
 mod rank;
 pub mod resolve;
 pub mod search;
+mod short;
 mod slice;
 mod so_far;
 pub mod stats;
@@ -33,11 +37,13 @@ mod windows;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::cost::costed;
 use bigbrotr_core::doc::{
-    CountBasis, CountDoc, CountFormat, EventsDoc, EventsFormat, GroupBy, Missing, MissingWord,
-    NamesRelays, Page, ProblemField, Sought, Source,
+    Cost, CountBasis, CountDoc, CountFormat, Denominator, EventsDoc, EventsFormat, GroupBy,
+    Missing, MissingWord, NamesRelays, Page, ProblemField, Sought, Source,
 };
 use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::time::at_second;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
 use bigbrotr_store::Store;
@@ -49,11 +55,13 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
+use crate::error::date;
+
 pub use bigbrotr_store::lookup::{
     CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Requires, Scope,
     SessionFilter, Sort,
 };
-pub use bigbrotr_store::reading::RowCount;
+pub use bigbrotr_store::reading::{RowCount, in_a_slot};
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::{Rest, country_code};
@@ -268,48 +276,65 @@ impl Query {
             Some(after) if after.is_of(f) => f.clone(),
             _ => f.ending(newest),
         };
-        let (fixed, page, f) = &self.admit(f, after)?;
-        let question = self.question(f).await?;
-        let mut doc = EventsDoc {
-            format: EventsFormat::V1,
-            items: None,
-            matching_at_most: None,
-            skipped_kinds: self.skipped(f),
-            restricted_kinds: self.left_out(&f.kinds),
-            not_found: None,
-            restricted: None,
-            missing: Missing::default(),
-            until: f.until,
-            read_to: None,
-            page: Page {
-                next: None,
-                plan: first_plan(*fixed, f).as_str().to_owned(),
-                as_of_ms: self.as_of().await?,
-            },
-        };
-        if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
-            doc.missing = Missing(vec![("items".to_owned(), word)]);
-            return Ok(doc);
-        }
-        let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
-        let page = match fixed {
-            Some(Plan::Arrival) => reads.by_arrival(f, *page).await?,
-            _ => reads.by_created_at(f, *page, path).await?,
-        };
-        // a page by arrival has no `created_at` down to which it is whole
-        if page.plan != Plan::Arrival {
-            doc.read_to = page.next.map(|key| key.at);
-        }
-        doc.page.plan = page.plan.as_str().to_owned();
-        doc.matching_at_most = page.matching_at_most;
-        if let Some(not_found) = page.not_found {
-            let (not_found, restricted) = self.split_hidden(not_found);
-            (doc.not_found, doc.restricted) = (Some(not_found), Some(restricted));
-        }
-        doc.missing = self.unknown_of(&page.items);
-        doc.items = Some(page.items);
-        doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
-        Ok(self.give(doc))
+        costed(self, budget, async {
+            let (fixed, page, f) = &self.admit(f, after)?;
+            let question = self.question(f).await?;
+            let mut doc = EventsDoc {
+                format: EventsFormat::V1,
+                items: None,
+                matching_at_most: None,
+                skipped_kinds: self.skipped(f),
+                restricted_kinds: self.left_out(&f.kinds),
+                not_found: None,
+                restricted: None,
+                missing: Missing::default(),
+                marks_to: None,
+                until: f.until,
+                read_to: None,
+                behind_ms: None,
+                page: Page {
+                    next: None,
+                    plan: first_plan(*fixed, f).as_str().to_owned(),
+                    cost: Cost::default(),
+                    as_of_ms: self.as_of().await?,
+                },
+            };
+            if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
+                doc.missing = Missing(vec![("items".to_owned(), word)]);
+                return Ok(doc);
+            }
+            let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
+            let page = match fixed {
+                Some(Plan::Arrival) => reads.by_arrival(f, *page).await?,
+                _ => reads.by_created_at(f, *page, path).await?,
+            };
+            // a page by arrival has no `created_at` down to which it is whole
+            if page.plan != Plan::Arrival {
+                doc.read_to = page.next.map(|key| key.at);
+            } else {
+                // not `as_of_ms`: it stands with the chain that holds the walk, while the other lane stores more
+                let newest = self.store.newest_epoch().await?.unwrap_or(0);
+                // the last epoch can hold more than the page
+                let has_more = |key| page.end.is_some_and(|end| key < end);
+                doc.behind_ms = page
+                    .next
+                    .map(|key| newest.saturating_sub(key.at).max(has_more(key).into()));
+            }
+            doc.page.plan = page.plan.as_str().to_owned();
+            doc.matching_at_most = page.matching_at_most;
+            if let Some(not_found) = page.not_found {
+                let (not_found, restricted) = self.split_hidden(not_found);
+                (doc.not_found, doc.restricted) = (Some(not_found), Some(restricted));
+            }
+            if let Some(marked) = page.marked {
+                doc.marks_to = (marked.to > 0).then(|| date(i32::from(marked.to)));
+                doc.missing = self.unknown_of(&page.items, marked);
+            }
+            doc.items = Some(page.items);
+            doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
+            Ok(self.give(doc))
+        })
+        .await
     }
 
     /// The exact count of the distinct events of `f`, and of each group of `by` (docs/spec/api.md#counts); refused with
@@ -325,8 +350,8 @@ impl Query {
     }
 
     /// The events of `f`, up to `most`: an answer of `most` says that there are at least so many. A page of a list shows it
-    /// beside its rows, where the exact number (`count`) would read every row of the filter. `None`: this caller
-    /// gets no kind of `f`.
+    /// beside its rows, with what stands behind it (`behind`), where the exact number (`count`) would read every row of
+    /// the filter. `None`: this caller gets no kind of `f`.
     pub async fn count_to(
         &self,
         f: &Filter,
@@ -354,43 +379,73 @@ impl Query {
         path: Option<Path>,
         budget: Budget,
     ) -> Result<CountDoc, ReadError> {
-        if f.with_relays {
-            let reason = "a count has no items".to_owned();
-            return Err(invalid(vec![ProblemField::new("with", reason)]));
-        }
-        let f = &Filter {
-            sort: EventSort::CreatedAt,
-            ..f.clone()
-        };
-        let (fixed, _, _) = self.admit(f, None)?;
-        let question = self.question(f).await?;
-        let plan = first_plan(fixed, f);
-        let mut doc = CountDoc {
-            format: CountFormat::V1,
-            count: None,
-            basis: CountBasis::DistinctIds,
-            by,
-            items: None,
-            complete_to: None,
-            cut: None,
-            skipped_kinds: self.skipped(f),
-            restricted_kinds: self.left_out(&f.kinds),
-            missing: Missing::default(),
-            plan: plan.as_str().to_owned(),
-            as_of_ms: self.as_of().await?,
-        };
-        if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
-            doc.missing = Missing(vec![("count".to_owned(), word)]);
-        } else {
-            let reads = walk::Reads::new(self, plan, budget, question);
-            let counted = reads.count(&self.open_part(f), by, path).await?;
-            doc.count = Some(counted.count);
-            doc.basis = counted.basis;
-            doc.items = counted.items;
-            doc.plan = counted.plan.as_str().to_owned();
-            (doc.complete_to, doc.cut) = counted.cut.unzip();
-        }
-        Ok(doc)
+        costed(self, budget, async {
+            if f.with_relays {
+                let reason = "a count has no items".to_owned();
+                return Err(invalid(vec![ProblemField::new("with", reason)]));
+            }
+            let f = &Filter {
+                sort: EventSort::CreatedAt,
+                ..f.clone()
+            };
+            let (fixed, _, _) = self.admit(f, None)?;
+            let question = self.question(f).await?;
+            let plan = first_plan(fixed, f);
+            let mut doc = CountDoc {
+                format: CountFormat::V1,
+                count: None,
+                basis: CountBasis::DistinctIds,
+                by,
+                items: None,
+                coverage: None,
+                complete_to: None,
+                cut: None,
+                cite: None,
+                skipped_kinds: self.skipped(f),
+                restricted_kinds: self.left_out(&f.kinds),
+                missing: Missing::default(),
+                plan: plan.as_str().to_owned(),
+                cost: Cost::default(),
+                as_of_ms: self.as_of().await?,
+            };
+            if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
+                doc.missing = Missing(vec![("count".to_owned(), word)]);
+            } else {
+                // the number and all that is said of it are of the kinds that this caller gets
+                let f = &self.open_part(f);
+                let reads = walk::Reads::new(self, plan, budget, question);
+                let rest = Rest::of(budget);
+                // In turn, as a request has one slot. The cut costs a few milliseconds, and how complete the count is has
+                // the time that the count leaves, so no number is refused for what stands beside it.
+                let now = self.cut_of_now(doc.as_of_ms, rest).await?;
+                let counted = reads.count(f, by, path).await?;
+                let behind = self.behind_in(f, rest).await?;
+                doc.count = Some(counted.count);
+                doc.basis = counted.basis;
+                doc.items = counted.items;
+                doc.plan = counted.plan.as_str().to_owned();
+                doc.coverage = behind.0.ok();
+                if let Err(Some(word)) = behind.0 {
+                    doc.missing.0.push(("coverage".to_owned(), word));
+                }
+                let denominator =
+                    doc.coverage
+                        .map_or(Denominator::None, |c| Denominator::Covered {
+                            covered: c.relays_covered,
+                            collected: c.relays_collected,
+                        });
+                let (at, cut) = match &counted.cut {
+                    Some((day, cut)) => (format!("insert day {day}"), cut),
+                    // no epoch is acknowledged
+                    None if doc.as_of_ms == 0 => ("the start of this record".to_owned(), &now),
+                    None => (at_second(doc.as_of_ms), &now),
+                };
+                doc.cite = Some(cut.cite_count(&f.words(), &at, denominator, &f.command(by)));
+                (doc.complete_to, doc.cut) = counted.cut.unzip();
+            }
+            Ok(doc)
+        })
+        .await
     }
 
     /// The events of `f` that a relay serves to `party`, after the cursor `after`, newest first: those stored `full` that no
@@ -408,7 +463,8 @@ impl Query {
         let (_, page, f) = &self.admit(f, after)?;
         let parts = self.parts(f, party).await?;
         let reads = self.reads_served(f, budget).await?;
-        let (events, next) = reads.served(&parts, f.limit, *page, bytes).await?;
+        // the future of a whole read is large, as in `costed`
+        let (events, next) = Box::pin(reads.served(&parts, f.limit, *page, bytes)).await?;
         Ok(Served {
             events,
             next: next.map(|key| Cursor::after(f, key)),
@@ -425,10 +481,8 @@ impl Query {
     ) -> Result<u64, ReadError> {
         let (_, _, f) = &self.admit(f, None)?;
         let parts = self.parts(f, party).await?;
-        self.reads_served(f, budget)
-            .await?
-            .served_count(&parts)
-            .await
+        let reads = self.reads_served(f, budget).await?;
+        Box::pin(reads.served_count(&parts)).await
     }
 
     /// The `created_at` and the id of the same events, in no order; more than `most` when there are more.
@@ -442,7 +496,7 @@ impl Query {
         let (_, _, f) = &self.admit(f, None)?;
         let parts = self.parts(f, party).await?;
         let reads = self.reads_served(f, budget).await?;
-        reads.served_ids(&parts, most).await
+        Box::pin(reads.served_ids(&parts, most)).await
     }
 
     /// The parts of `f` for `party`. A search finds the kinds of the text index, also where it is read by another field.
@@ -522,15 +576,15 @@ impl Query {
         f.kinds.iter().copied().filter(is_skipped).collect()
     }
 
-    /// The time of the data for a page whose document is of a cut and has no `as_of_ms`: W of collect, 0 before its
-    /// first epoch.
+    /// The time of the data for a page whose document is of a cut and has no `as_of_ms`: up to when the record is whole,
+    /// 0 before the first epoch of collect.
     pub async fn data_time(&self) -> Result<i64, ReadError> {
         self.as_of().await
     }
 
-    /// W of collect, 0 before its first epoch.
+    /// Up to when the record is whole, 0 before the first epoch of collect.
     async fn as_of(&self) -> Result<i64, ReadError> {
-        Ok(self.store.w_ms().await?.unwrap_or(0))
+        Ok(self.store.as_of_ms().await?.unwrap_or(0))
     }
 
     /// The last epoch that a walk by arrival reads now; `None` before the first acknowledged one.

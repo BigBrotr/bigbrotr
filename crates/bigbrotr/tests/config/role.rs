@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 43] = [
+pub(super) const SET: [(&str, &str); 44] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -60,6 +60,7 @@ pub(super) const SET: [(&str, &str); 43] = [
     ("resources.new_connections_per_second", "7"),
     ("resources.quiet_hour", "\"04:30-03:30\""),
     ("resources.arrivals", "\"60 days\""),
+    ("resources.backups", "\"90 days\""),
     ("census.canary", "[\"wss://c.example.com\"]"),
     (
         "census.directories",
@@ -153,6 +154,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         cores,
         quiet_hour,
         arrivals,
+        backups,
     } = config;
     // The line of a rule is where it stands, not what it says.
     let mut rules: Vec<String> = levels.rules.iter().map(kinds::text).collect();
@@ -168,6 +170,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("kinds", rules.join(", ")),
         ("content_max", format!("{:?}", levels.content_max)),
         ("arrivals", format!("{arrivals:?}")),
+        ("backups", format!("{backups:?}")),
         ("max_event_size", format!("{max_event_size:?}")),
         ("name", format!("{name:?}")),
         ("auth", format!("{auth:?}")),
@@ -240,12 +243,13 @@ fn whole(name: &str, text: &str) -> Config {
 /// The one key with no default.
 const MEMORY: (&str, &str) = ("resources.memory", "\"13GB\"");
 
-/// The configuration of a file whose one key is `path`; a whole file needs `memory` too, which is then taken away.
-fn alone(path: &str, value: &str) -> Config {
+/// The configuration of the file `name` whose one key is `path`; a whole file needs `memory` too, which is then taken
+/// away.
+fn alone(name: &str, path: &str, value: &str) -> Config {
     if path == MEMORY.0 {
-        return whole("alone", &toml(&[(path, value)]));
+        return whole(name, &toml(&[(path, value)]));
     }
-    let config = whole("alone", &toml(&[(path, value), MEMORY]));
+    let config = whole(name, &toml(&[(path, value), MEMORY]));
     Config {
         memory: None,
         ..config
@@ -332,7 +336,7 @@ fn table_of_the_spec() -> Vec<(String, BTreeSet<String>)> {
 fn role_files_follow_the_table() {
     let mut set_by_a_key = BTreeSet::new();
     for (path, value) in SET {
-        let fields = changed(&alone(path, value));
+        let fields = changed(&alone("follow-table", path, value));
         assert_eq!(fields.len(), 1, "{path} sets {fields:?}");
         set_by_a_key.extend(fields);
     }
@@ -366,7 +370,7 @@ fn role_files_follow_the_table() {
     let default = files(&Config::default());
     assert_eq!(default, ["", "", "", "", ""], "no key at its default");
     for (path, value) in SET {
-        let config = alone(path, value);
+        let config = alone("follow-table", path, value);
         let key = KEYS.iter().find(|k| k.path() == path).unwrap();
         for ((service, name), (file, before)) in
             SERVICES.iter().zip(files(&config).iter().zip(&default))
@@ -406,7 +410,12 @@ fn role_starts_from_its_keys() {
     };
     let key_of: BTreeMap<&str, &str> = SET
         .iter()
-        .map(|(path, value)| (*changed(&alone(path, value)).first().unwrap(), *path))
+        .map(|(path, value)| {
+            (
+                *changed(&alone("starts-from", path, value)).first().unwrap(),
+                *path,
+            )
+        })
         .collect();
     for (service, name) in SERVICES {
         let own = role_file(&whole, service);

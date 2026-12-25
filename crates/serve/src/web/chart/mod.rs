@@ -56,7 +56,7 @@ pub enum Value {
     /// Counted with low coverage: a hatched column with its height, and no point of a line, because the step to it is
     /// mostly the collector.
     Low(f64),
-    /// No value, and the words that say why (`missing::label`): a hatched band with no height, never a zero.
+    /// No value, and the words that say why (`MissingWord::label`): a hatched band with no height, never a zero.
     None(&'static str),
 }
 

@@ -13,7 +13,7 @@
 
 // In `mod nip19`, so that the names are `nip19::<name>`, the names of the issue.
 mod nip19 {
-    use bigbrotr_core::nip19::{Bad, Coordinate, Input, decode, encode, nsec};
+    use bigbrotr_core::nip19::{Bad, Coordinate, Input, ShortId, decode, encode, nsec, short};
     use bigbrotr_core::sign::SecretKey;
     use bigbrotr_core::{EventId, Kind, PubKey};
     use nostr::nips::nip01::Coordinate as NostrCoordinate;
@@ -105,6 +105,35 @@ mod nip19 {
             .map(|g| char::from(CHARSET[usize::try_from(*g).unwrap()]))
             .collect();
         format!("{hrp}1{data}")
+    }
+
+    // Property: the short form of an id reads back as its parts, with `…` or `...` and with no end too; a whole id, fewer
+    // than 8 characters and a text with another letter are none. Source of truth: docs/spec/cli.md#grammar, written by
+    // hand.
+    #[test]
+    fn short_ids() {
+        let parts = |text: &str| ShortId::read(text).map(|s| (s.head, s.tail));
+        let of = |head: &str, tail: &str| Some((head.to_owned(), tail.to_owned()));
+        assert_eq!(short(ID_HEX), "5d1e40aa…a77c");
+        assert_eq!(parts(&short(ID_HEX)), of("5d1e40aa", "a77c"));
+        assert_eq!(parts("5d1e40aa...a77c"), of("5d1e40aa", "a77c"));
+        assert_eq!(parts("5d1e40aaf2"), of("5d1e40aaf2", ""));
+        assert_eq!(parts(&ID_HEX[..63]), of(&ID_HEX[..63], ""));
+        for none in [
+            "",
+            "…",
+            "5d1e40a",
+            "5d1e40a…a77c",
+            "5D1E40AA…A77C",
+            "5d1e40aa…a77g",
+            "npub10el…zptg",
+            ID_HEX,
+            &format!("{ID_HEX}…a77c"),
+        ] {
+            assert_eq!(parts(none), None, "{none}");
+        }
+        assert_eq!(short("abc"), "abc");
+        assert_eq!(short("abcdefgh…ijkl"), "abcdefgh…ijkl");
     }
 
     #[test]

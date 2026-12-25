@@ -213,7 +213,10 @@ impl File {
             .filter(|&k| kinds.level(k) != Level::Full)
             .collect();
         low.sort_by_key(|&k| kinds::rank(kinds.level(k)));
-        if let Some(&lowest) = low.first().filter(|_| kinds.kept().next().is_some()) {
+        if let Some(&lowest) = low
+            .first()
+            .filter(|_| kinds.policy().kept().next().is_some())
+        {
             let decides = kinds.decide(lowest);
             let why = if kinds.level(lowest) == Level::Lean {
                 "a request without its content proves nothing in another installation"
@@ -454,6 +457,10 @@ impl File {
             plain(
                 "resources.arrivals",
                 json!(format!("{} days", config.arrivals)),
+            ),
+            plain(
+                "resources.backups",
+                json!(format!("{} days", config.backups)),
             ),
         ]);
         // The defaults of `[serve]` open nothing without a token, so a file that leaves them has no row of it.
