@@ -15,11 +15,12 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Server};
 use bigbrotr_store::chain;
-use bigbrotr_store::testkit::{self, Manual, TempDb};
+use bigbrotr_store::testkit::{self, Chains, Manual, TempDb};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use super::super::Resolver;
+use super::super::flow::changed;
 use super::super::metrics::Verdict;
 use super::super::scheduler::samples::Known;
 use super::*;
@@ -92,6 +93,7 @@ fn end(id: u64, started: i64, ended: i64) -> Report {
 fn copy(e: &Event, relay: RelayId, session: u64, method: Method, recv_ms: i64) -> Report {
     let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
     pool.credit().set(1);
+    // The pool of a copy is that of its socket: a recovery `req` of the live one is not made here.
     let kind = match method {
         Method::Live => PoolKind::Live,
         _ => PoolKind::History,
@@ -144,7 +146,7 @@ struct Run {
     stopping: oneshot::Sender<()>,
     stage: JoinHandle<()>,
     chain: JoinHandle<Result<(), bigbrotr_store::Error>>,
-    acks: watch::Receiver<Option<Ack>>,
+    acks: Lanes<watch::Receiver<Option<Ack>>>,
     metrics: AdmitMetrics,
     map: SharedMap,
     tally: stages::Tally,
@@ -197,16 +199,13 @@ impl Run {
         for r in first {
             actor.send(r).await.unwrap();
         }
-        let (items, items_rx) = mpsc::channel(64);
-        let (acks_tx, acks) = watch::channel(None);
-        let writer = db.writer().await;
-        let cold = writer.cold();
-        let chain = tokio::spawn(chain::run(
-            items_rx,
-            writer,
-            acks_tx,
-            tokio::sync::mpsc::unbounded_channel().0,
-        ));
+        let Chains {
+            rows: items,
+            acks,
+            cold,
+            run: chain,
+            ..
+        } = testkit::chains(testkit::short(db.writers().await));
         let metrics = AdmitMetrics::default();
         let tally = stages::Tally::new(clock.now_ms(), "all", 0, String::new());
         let board = Board::default();
@@ -262,7 +261,7 @@ impl Run {
     {
         let waited = tokio::time::timeout(DEADLINE, async {
             while !probe().await {
-                self.acks.changed().await.unwrap();
+                changed(&mut self.acks).await;
             }
         })
         .await;
@@ -282,12 +281,17 @@ impl Run {
     }
 }
 
+/// A value of each lane that never changes.
+pub(super) fn both_lanes<T: Default>() -> Lanes<watch::Receiver<T>> {
+    Lanes::each(|_| watch::channel(T::default()).1)
+}
+
 /// W of the last acknowledged epoch, in Unix milliseconds; 0 before any.
 async fn w_ms(db: &TempDb) -> i64 {
     db.postgres()
         .query_one(
             "SELECT coalesce((SELECT (extract(epoch FROM w) * 1000)::bigint FROM batch \
-             WHERE writer = 'collect' ORDER BY epoch DESC LIMIT 1), 0)",
+             WHERE writer = 'live' ORDER BY epoch DESC LIMIT 1), 0)",
             &[],
         )
         .await
@@ -380,8 +384,7 @@ async fn rows_go_with_their_request() {
 
 async fn runner_rows_with(provenance: bool) {
     let (actor, reports) = mpsc::channel(8);
-    let (items, mut chain) = mpsc::channel(64);
-    let (_acks, acks_rx) = watch::channel(None);
+    let (items, mut chain) = testkit::rows();
     let (stopping, stopping_rx) = oneshot::channel();
     let map: SharedMap = Arc::default();
     let events = synthetic(2);
@@ -410,7 +413,7 @@ async fn runner_rows_with(provenance: bool) {
     let stage = tokio::spawn(stage(
         Inbox::one(reports, actor.clone()),
         items,
-        acks_rx,
+        both_lanes(),
         Admission {
             read: Arc::new(|_, _| Box::pin(async { Default::default() })),
             listed: none_listed(),
@@ -428,7 +431,7 @@ async fn runner_rows_with(provenance: bool) {
             evidence: None,
             provenance,
             clock: Arc::new(chain::Wall),
-            cold: watch::channel(ColdBytes::default()).1,
+            cold: both_lanes(),
         },
         stopping_rx,
     ));
@@ -531,12 +534,7 @@ async fn runner_rows_with(provenance: bool) {
 fn hub_stage(
     map: &SharedMap,
     relays: Vec<RelayId>,
-) -> (
-    Stage,
-    mpsc::Receiver<Item>,
-    Hub,
-    mpsc::UnboundedReceiver<Toward>,
-) {
+) -> (Stage, testkit::Sent, Hub, mpsc::UnboundedReceiver<Toward>) {
     hub_stage_read(map, relays, |_| {})
 }
 
@@ -546,12 +544,7 @@ fn hub_stage_read(
     map: &SharedMap,
     relays: Vec<RelayId>,
     at_read: impl Fn(&Hub) + Send + Sync + 'static,
-) -> (
-    Stage,
-    mpsc::Receiver<Item>,
-    Hub,
-    mpsc::UnboundedReceiver<Toward>,
-) {
+) -> (Stage, testkit::Sent, Hub, mpsc::UnboundedReceiver<Toward>) {
     let (hub, toward, _) = Hub::new();
     let of_runner = hub.clone();
     let announcers: Announcers = Arc::new(move |ids: Vec<EventId>, _| {
@@ -562,7 +555,7 @@ fn hub_stage_read(
         at_read(&of_runner);
         Box::pin(async move { (pairs, Vec::new()) })
     });
-    let (items, chain) = mpsc::channel(64);
+    let (items, chain) = testkit::rows();
     let s = Stage::new(
         items,
         Admission {
@@ -582,7 +575,7 @@ fn hub_stage_read(
             evidence: None,
             provenance: true,
             clock: Arc::new(chain::Wall),
-            cold: watch::channel(ColdBytes::default()).1,
+            cold: both_lanes(),
         },
     );
     (s, chain, hub, toward)
@@ -663,10 +656,10 @@ async fn come(s: &mut Stage, bodies: Vec<Body>) {
 
 /// The sightings and deletes that went to the chain, with each id as its place in `events`: `neg R n` and
 /// `move R [n, ..]`.
-fn seen(chain: &mut mpsc::Receiver<Item>, events: &[Event]) -> Vec<String> {
+fn seen(chain: &mut testkit::Sent, events: &[Event]) -> Vec<String> {
     let name = |id: &EventId| events.iter().position(|e| e.id == *id).unwrap();
     let mut out = Vec::new();
-    while let Ok(item) = chain.try_recv() {
+    while let Some(item) = chain.try_recv() {
         out.push(item);
     }
     out.iter()
@@ -938,7 +931,7 @@ async fn failed_end_after_the_runner_is_interrupted() {
         assert!(s.report(neg_end(8, d, status)).await.is_ok());
         assert_eq!(hub.void_rows(SessionId(8)), None);
         let mut rows = Vec::new();
-        while let Ok(item) = chain.try_recv() {
+        while let Some(item) = chain.try_recv() {
             if let Item::Session(row, ..) = item
                 && row.status != Status::Open
             {
@@ -1062,13 +1055,12 @@ async fn held_arrival_with_provenance_off() {
 #[tokio::test]
 async fn final_rows_wait_for_w() {
     let (actor, reports) = mpsc::channel(8);
-    let (items, mut chain) = mpsc::channel(64);
-    let (_acks, acks_rx) = watch::channel(None);
+    let (items, mut chain) = testkit::rows();
     let (stopping, stopping_rx) = oneshot::channel();
     let stage = tokio::spawn(stage(
         Inbox::one(reports, actor.clone()),
         items,
-        acks_rx,
+        both_lanes(),
         bare(),
         stopping_rx,
     ));
@@ -1128,7 +1120,7 @@ fn bare() -> Admission {
         evidence: None,
         provenance: true,
         clock: Arc::new(chain::Wall),
-        cold: watch::channel(ColdBytes::default()).1,
+        cold: both_lanes(),
     }
 }
 
@@ -1149,9 +1141,9 @@ fn gap_end(id: u64, relay: RelayId, recovery: bool, ended: i64, gap: Option<i64>
 
 /// The final rows on the chain channel so far, as (session, change of the live `pos`), and the highest W sent
 /// before each one is at or after its end.
-fn sent(chain: &mut mpsc::Receiver<Item>, w: &mut i64) -> Vec<(u64, Change)> {
+fn sent(chain: &mut testkit::Sent, w: &mut i64) -> Vec<(u64, Change)> {
     let mut out = Vec::new();
-    while let Ok(item) = chain.try_recv() {
+    while let Some(item) = chain.try_recv() {
         match item {
             Item::Watermark(ms) => *w = (*w).max(ms),
             Item::Session(row, _, pos) if row.status != Status::Open => {
@@ -1222,7 +1214,7 @@ async fn samples_before_final() {
     s.report(end(7, 1_000, 5_000)).await.ok().unwrap();
     let mut rows = || {
         let mut rows = Vec::new();
-        while let Ok(item) = chain.try_recv() {
+        while let Some(item) = chain.try_recv() {
             match item {
                 Item::Sample(s) => {
                     assert_eq!((s.relay, s.session), (relay, session));
@@ -1269,7 +1261,7 @@ async fn samples_before_final() {
 #[tokio::test]
 async fn final_rows_keep_order() {
     let (a, b) = (RelayId(1), RelayId(2));
-    let (items, mut chain) = mpsc::channel(64);
+    let (items, mut chain) = testkit::rows();
     let mut s = Stage::new(items, bare());
     let mut w = 0;
 
@@ -1328,13 +1320,12 @@ async fn final_rows_keep_order() {
 
     // At the drain of a stop, through the stage of the role: the first row ends after every W of the run.
     let (actor, reports) = mpsc::channel(8);
-    let (items, mut chain) = mpsc::channel(64);
-    let (_acks, acks_rx) = watch::channel(None);
+    let (items, mut chain) = testkit::rows();
     let (stopping, stopping_rx) = oneshot::channel();
     let stage = tokio::spawn(stage(
         Inbox::one(reports, actor.clone()),
         items,
-        acks_rx,
+        both_lanes(),
         bare(),
         stopping_rx,
     ));
@@ -1588,7 +1579,7 @@ async fn tally_by_path() {
     stage.await.unwrap();
     chain.await.unwrap().unwrap();
 
-    tally.ack(now, &acks.borrow().unwrap());
+    tally.ack(now, Lane::Live, &acks.live.borrow().unwrap());
     let c = tally.collect(now, &stages::Reading::default());
     let (known, new) = (verdicts(&metrics, "known"), verdicts(&metrics, "new"));
     assert_eq!((known, new), (3, 3));
@@ -1630,7 +1621,7 @@ fn answer(s: &Stage, stored: &[&Event]) -> HashSet<EventId> {
 // keys of the reads and the copies that this test sends.
 #[tokio::test]
 async fn later_copies_need_no_read() {
-    let (items, mut chain) = mpsc::channel(64);
+    let (items, mut chain) = testkit::rows();
     let (tally, metrics) = (stages::Tally::default(), AdmitMetrics::default());
     let admission = Admission {
         tally: tally.clone(),
@@ -1683,7 +1674,7 @@ async fn later_copies_need_no_read() {
         (3, 1)
     );
     let mut copies = 0;
-    while let Ok(item) = chain.try_recv() {
+    while let Some(item) = chain.try_recv() {
         copies += usize::from(matches!(item, Item::Copy(..)));
     }
     assert_eq!(copies, 4);
@@ -1699,7 +1690,7 @@ async fn later_copies_need_no_read() {
 // other relay gave a copy", by any method), a sample of every id with a floor of 1 and the copies that this test sends.
 #[tokio::test]
 async fn no_other_counts_dropped_and_needed_copies() {
-    let (items, _chain) = mpsc::channel(64);
+    let (items, _chain) = testkit::rows();
     let every = super::super::flow::Sample { every: 1, floor: 1 };
     let shares = Shares::new(every, every);
     let (a, b, c, d) = (RelayId(1), RelayId(2), RelayId(3), RelayId(4));
@@ -1782,7 +1773,7 @@ async fn no_other_counts_dropped_and_needed_copies() {
 // acknowledged), the bytes that this test takes.
 #[tokio::test]
 async fn permit_goes_whole_to_the_chain() {
-    let (items, mut chain) = mpsc::channel(64);
+    let (items, mut chain) = testkit::rows();
     let admission = bare();
     let map = Arc::clone(&admission.map);
     let mut s = Stage::new(items, admission);
@@ -1803,7 +1794,7 @@ async fn permit_goes_whole_to_the_chain() {
         );
     }
     // The next item of the chain that holds a copy, with the bytes of its permit.
-    let next_copy = |chain: &mut mpsc::Receiver<Item>| loop {
+    let next_copy = |chain: &mut testkit::Sent| loop {
         if let Item::Copy(c, _, permit) = chain.try_recv().unwrap() {
             return (c.event().id, permit);
         }
@@ -2543,7 +2534,7 @@ async fn need_split() {
     let store = Arc::new(db.store_as("collect").await);
     // No chain takes the rows: the epoch of `fresh` is never acknowledged. Its live copy waits for no read, so the map
     // knows it before the next report.
-    let (items, mut rows) = mpsc::channel(64);
+    let (items, mut rows) = testkit::rows();
     let written = Arc::new(AtomicU64::new(0));
     let (write, announcers) = wanted_of(db.store_as("collect").await);
     let ended = Arc::clone(&written);
@@ -2575,7 +2566,7 @@ async fn need_split() {
             evidence: None,
             provenance: true,
             clock: Arc::new(chain::Wall),
-            cold: watch::channel(ColdBytes::default()).1,
+            cold: both_lanes(),
         },
     );
     let skipped = as_kind(&events[2], 20_001);
@@ -2619,7 +2610,7 @@ async fn need_split() {
     held.sort_unstable();
     assert_eq!(need, held);
     let mut sent = Vec::new();
-    while let Ok(item) = rows.try_recv() {
+    while let Some(item) = rows.try_recv() {
         sent.push(item);
     }
     assert!(
@@ -2697,7 +2688,7 @@ async fn an_unsure_copy_beside_a_raise() {
         .await
         .unwrap();
 
-    let (items, mut rows) = mpsc::channel(64);
+    let (items, mut rows) = testkit::rows();
     let (hub, _toward, _) = Hub::new();
     let (want, announcers) = wanted_of(db.store_as("collect").await);
     let (read, listed) = reads_at_start(db.store_as("collect").await);
@@ -2720,7 +2711,7 @@ async fn an_unsure_copy_beside_a_raise() {
             evidence: None,
             provenance: true,
             clock: Arc::new(chain::Wall),
-            cold: watch::channel(ColdBytes::default()).1,
+            cold: both_lanes(),
         },
     );
     hub.refetch(SessionId(3));

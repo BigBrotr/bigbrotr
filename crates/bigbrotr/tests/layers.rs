@@ -498,10 +498,13 @@ fn one_prometheus_client_in_the_tree() {
 const FUZZED: &[(&str, &str)] = &[
     ("parse", "event_parse"),
     ("decode", "nip19"),
+    ("read", "nip19"),
+    ("quoted", "nip19"),
     ("from_closed", "refusal_text"),
     ("from_notice", "refusal_text"),
     ("canonical", "url_canonical"),
-    ("typed", "url_canonical"),
+    ("reference", "url_canonical"),
+    ("of_relay_path", "url_canonical"),
     ("parse", "time_value"),
     ("month", "time_value"),
     ("parse_day", "time_value"),
@@ -510,6 +513,8 @@ const FUZZED: &[(&str, &str)] = &[
     ("named", "folder_text"),
     ("sign_manifest", "folder_text"),
 ];
+/// The one function of `store::lookup` that the binary calls itself: it gives a number for a notification and no document.
+const LOOKUPS: &[&str] = &["silent"];
 /// Rule 5: the only files that may insert into `events` or `sightings`.
 const WRITER_FILES: &[&str] = &["crates/store/src/writer.rs", "crates/store/src/writer/"];
 const RECORD_TABLES: &[&str] = &["events", "sightings"];
@@ -671,6 +676,35 @@ fn record_insert_findings(root: &Path) -> Vec<String> {
     found
 }
 
+/// The lookups that a source of the binary calls beside the query core, as `lookup::relay(…)`.
+fn lookup_findings(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files(root, "crates/bigbrotr/src", &["rs"]) {
+        if path.contains("/tests/") || path.ends_with("tests.rs") {
+            continue;
+        }
+        for (n, line) in code_lines(&text) {
+            for rest in line.split("lookup::").skip(1) {
+                let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+                let (name, after) = rest.split_at(end.unwrap_or(rest.len()));
+                if (after.starts_with('(') || after.starts_with("::<")) && !LOOKUPS.contains(&name)
+                {
+                    found.push(format!("{path}:{n}: lookup::{name}"));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Each document that the binary prints comes from `query::Query`, so a command, the API and a page give one answer
+/// (docs/spec/code.md, rule 4). Source of truth: the calls in the sources.
+#[test]
+fn doors_through_query() {
+    let found = lookup_findings(&workspace_root());
+    assert!(found.is_empty(), "a read past the query core: {found:?}");
+}
+
 #[test]
 fn core_does_no_io() {
     for pkg in &packages() {
@@ -707,7 +741,7 @@ fn only_the_writer_inserts_events_and_sightings() {
     );
 }
 
-/// The two scanners find a planted violation and pass on clean code (fixtures in a temporary tree).
+/// The scanners find a planted violation and pass on clean code (fixtures in a temporary tree).
 #[test]
 fn scanners_find_planted_violations() {
     let root = std::env::temp_dir().join(format!("layers-{}", std::process::id()));
@@ -736,7 +770,12 @@ fn scanners_find_planted_violations() {
         "crates/core/fuzz/fuzz_targets/event_parse.rs",
         "fuzz_target!(|data: &[u8]| { let _ = parse(data); });\n",
     );
+    write(
+        "crates/bigbrotr/src/relay/mod.rs",
+        "use bigbrotr_store::lookup::{self, RelayFilter};\nlet n = lookup::silent(store, &ids).await;\n",
+    );
     let fuzzed: &[(&str, &str)] = &[("parse", "event_parse")];
+    assert!(lookup_findings(&root).is_empty());
     assert!(core_io_findings(&root).is_empty());
     assert!(record_insert_findings(&root).is_empty());
     assert!(fuzz_findings(&root, fuzzed).is_empty());
@@ -757,6 +796,11 @@ fn scanners_find_planted_violations() {
         "crates/core/fuzz/fuzz_targets/event_parse.rs",
         "// parse(data) is named only in a comment.\nfuzz_target!(|data: &[u8]| {});\n",
     );
+    write(
+        "crates/bigbrotr/src/event.rs",
+        "let doc = lookup::event(store, &id).await;\n",
+    );
+    let lookups = lookup_findings(&root);
     let io = core_io_findings(&root);
     let ins = record_insert_findings(&root);
     let fuzz = fuzz_findings(&root, fuzzed);
@@ -768,6 +812,7 @@ fn scanners_find_planted_violations() {
             "crates/core/fuzz/fuzz_targets/event_parse.rs does not call parse".to_owned(),
         ]
     );
+    assert_eq!(lookups, ["crates/bigbrotr/src/event.rs:1: lookup::event"]);
     assert_eq!(io, vec!["crates/core/src/load.rs:1: std::fs".to_owned()]);
     assert_eq!(
         ins,

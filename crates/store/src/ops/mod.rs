@@ -4,6 +4,7 @@
 
 pub mod backup;
 pub mod bulk;
+mod collect_span;
 pub mod compact;
 pub mod doctor;
 pub mod large;

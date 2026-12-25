@@ -6,11 +6,15 @@ use std::num::NonZeroU64;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Missing, Presence, Provenance, WriteRelays};
+use super::{Cost, Missing, Presence, Provenance, WriteRelays, thousands};
+use crate::nip19::short;
+use crate::time::at_second;
 use crate::{Access, Method};
 
+use super::page::costed;
 format_word!(EventFormat, "bigbrotr.event/1");
 format_word!(EventRelaysFormat, "bigbrotr.event_relays/1");
+costed!(EventRelaysDoc: cost);
 
 /// One event, its storage level, its presence summary and the author's write relays at its `created_at`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -30,6 +34,10 @@ pub struct EventDoc {
     /// `meta`, and with provenance `off`.
     pub write_relays: Option<WriteRelays>,
     pub marks: Marks,
+    /// The requests that arrived up to here are in `marks`: a `false` says nothing of a later one. Null before the first
+    /// epoch of collect.
+    #[schemars(title = "Marks as of")]
+    pub marks_as_of_ms: Option<i64>,
     /// The newest valid request of the author that sets `marks.deletion_requested`, by `created_at`, then the lowest
     /// id; null when there is none.
     pub deletion_request: Option<EventRequest>,
@@ -43,6 +51,81 @@ pub struct EventDoc {
     pub references: Option<References>,
     pub missing: Missing,
     pub links: EventLinks,
+}
+
+impl EventDoc {
+    /// What the marks say, the same by every door, one sentence each: `its author asked for its deletion 2026-12-24
+    /// 06:36:53 UTC, request 867a18da…fefc; 6 relays served it, and no removal is known`. With no mark, up to when that
+    /// holds.
+    pub fn asked(&self) -> Vec<String> {
+        let mut said = Vec::new();
+        let marks = &self.marks;
+        let mut unknown = Vec::new();
+        for (what, mark, request, field) in [
+            (
+                "for its deletion",
+                marks.deletion_requested,
+                &self.deletion_request,
+                "marks.deletion_requested",
+            ),
+            (
+                "every relay to delete all events of this key",
+                marks.vanish_requested,
+                &self.vanish_request,
+                "marks.vanish_requested",
+            ),
+        ] {
+            let by = match request {
+                Some(EventRequest { id, created_at }) => {
+                    format!(" {}, request {}", at(*created_at), short(id))
+                }
+                None => String::new(),
+            };
+            let word = self.missing.0.iter().find(|(path, _)| path == field);
+            match (mark, word) {
+                (Some(true), _) => said.push(format!("its author asked {what}{by}")),
+                (None, Some((_, word))) => {
+                    unknown.push(format!("whether its author asked {what}: {}", word.label()));
+                }
+                _ => {}
+            }
+        }
+        // `served` counts a relay from its first copy on: it is no answer that came after the request, and the presence
+        // of an instant before the request says nothing of what followed
+        let request = self.deletion_request.as_ref();
+        let request = request.or(self.vanish_request.as_ref());
+        let follows = |at_ms: i64| {
+            request.is_none_or(|r| u64::try_from(at_ms / 1_000).is_ok_and(|at| at >= r.created_at))
+        };
+        let presence = self.presence.as_ref().filter(|p| follows(p.at_ms));
+        if let (Some(first), Some(p)) = (said.first_mut(), presence) {
+            let served = match p.counts.served {
+                0 => "no relay is known to have it".to_owned(),
+                1 => "1 relay served it, and no removal is known".to_owned(),
+                n => format!("{} relays served it, and no removal is known", thousands(n)),
+            };
+            *first = format!("{first}; {served}");
+        }
+        if marks.expired == Some(true) {
+            said.push("its own expiration time has passed".to_owned());
+        }
+        if said.is_empty() && unknown.is_empty() {
+            let to = self.marks_as_of_ms.map(at_second);
+            let to = to.map_or(String::new(), |to| format!(" up to {to}"));
+            said.push(format!("no request of its author to delete it{to}"));
+        }
+        said.append(&mut unknown);
+        said
+    }
+}
+
+fn at(created_at: u64) -> String {
+    // a later one has no year of four digits
+    let ms = i64::try_from(created_at)
+        .ok()
+        .filter(|s| *s < 253_402_300_800);
+    let ms = ms.map(|s| s * 1_000);
+    ms.map_or_else(|| created_at.to_string(), at_second)
 }
 
 /// An event by which the author asked for something: a kind 5 (NIP-09) or a kind 62 (NIP-62).
@@ -190,6 +273,7 @@ pub struct EventRelaysDoc {
     pub missing: Missing,
     pub next: Option<String>,
     pub plan: String,
+    pub cost: Cost,
     pub as_of_ms: i64,
 }
 

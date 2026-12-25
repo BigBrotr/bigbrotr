@@ -318,12 +318,20 @@ enum Host {
     V6(Ipv6Addr),
 }
 
-/// The URL that a person names, in a command, in the file or as an answer: a host with a dot and no scheme is read as
-/// `wss://`, so a word that is no host stays an error. A text with a scheme goes through the URL rules as it is, so
-/// `https://host` is refused by its rule. A URL that an event or a relay gives goes through `canonical`.
-pub fn typed(input: &str) -> Result<RelayUrl, UrlError> {
+/// The relay that a person or a client names, in a command, the file, an answer, a parameter or a path: its URL; its host
+/// with a dot, read as `wss://`, so a word that is no host stays an error; its URL percent-encoded; or the path form of
+/// `relay_path`, `wss/nos.lol`. A text with another scheme goes through the URL rules as it is, so `https://host` is
+/// refused by its rule. A URL that an event or a relay gives goes through `canonical`.
+pub fn reference(input: &str) -> Result<RelayUrl, UrlError> {
     // The spaces that rule R1 removes.
     let text = input.trim_matches(|c: char| c <= ' ');
+    if is_encoded(text) {
+        let url = String::from_utf8(percent_decode(text)).map_err(|_| UrlError::Scheme)?;
+        return canonical(&url);
+    }
+    if is_path(text) {
+        return canonical(&of_relay_path(text).ok_or(UrlError::Scheme)?);
+    }
     // RFC 3986 section 3.1. `://` further on is a part of a path or a query.
     let has_scheme = text.split_once("://").is_some_and(|(scheme, _)| {
         scheme.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -337,6 +345,38 @@ pub fn typed(input: &str) -> Result<RelayUrl, UrlError> {
     } else {
         canonical(&format!("wss://{text}"))
     }
+}
+
+/// Whether `text` says itself that it is a relay: with the scheme `ws` or `wss`, plain, percent-encoded or as the first
+/// part of a path. `reference` reads it.
+pub fn names_relay(text: &str) -> bool {
+    let starts = |scheme: &str| {
+        text.get(..scheme.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+    };
+    starts("ws://") || starts("wss://") || is_encoded(text) || is_path(text)
+}
+
+/// `wss%3A%2F%2Fnos.lol`, with the `:` encoded or not.
+fn is_encoded(text: &str) -> bool {
+    let after = |scheme: &str| {
+        let rest = text
+            .get(scheme.len()..)
+            .filter(|_| text[..scheme.len()].eq_ignore_ascii_case(scheme))?;
+        let rest = rest.strip_prefix(':').or_else(|| {
+            rest.get(3..)
+                .filter(|_| rest[..3].eq_ignore_ascii_case("%3a"))
+        })?;
+        rest.get(..6)
+            .map(|slashes| slashes.eq_ignore_ascii_case("%2f%2f"))
+    };
+    [after("wss"), after("ws")].contains(&Some(true))
+}
+
+/// `wss/nos.lol`.
+fn is_path(text: &str) -> bool {
+    text.split_once('/')
+        .is_some_and(|(scheme, _)| ["ws", "wss"].iter().any(|s| scheme.eq_ignore_ascii_case(s)))
 }
 
 /// Applies URL rules R1 to R11 and returns the canonical form, or the first rule that rejects the URL.
@@ -609,6 +649,23 @@ pub fn relay_path(url: &str) -> String {
         out.push_str(if segment == "-" { "%2D" } else { segment });
     }
     out
+}
+
+/// The URL that `relay_path` wrote as `path`, for `canonical` to read; `None` when a segment is the separator `-`.
+pub fn of_relay_path(path: &str) -> Option<String> {
+    let (scheme, rest) = path.split_once('/')?;
+    let undone = |segment: &str| match segment {
+        "-" => None,
+        "%2D" => Some("-".to_owned()),
+        other => Some(
+            other
+                .replace("%5B", "[")
+                .replace("%5D", "]")
+                .replace("%25", "%"),
+        ),
+    };
+    let segments: Option<Vec<String>> = rest.split('/').map(undone).collect();
+    Some(format!("{scheme}://{}", segments?.join("/")))
 }
 
 /// `text` as one segment of a path or one value of a query string: every byte but a letter, a digit and `-._~:,` is

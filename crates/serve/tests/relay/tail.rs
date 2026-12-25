@@ -31,9 +31,9 @@ fn event(n: u8, kind: u16, created_at: u64, level: &'static str) -> Ev {
     }
 }
 
-/// Writes `events` of collect under the epoch number `epoch`, which stays open: a writer takes its number first.
+/// Writes `events` of live under the epoch number `epoch`, which stays open: a writer takes its number first.
 async fn write(db: &TempDb, epoch: u64, events: &[Ev]) {
-    write_of(db, "collect", epoch, events).await;
+    write_of(db, "live", epoch, events).await;
 }
 
 async fn write_of(db: &TempDb, writer: &str, epoch: u64, events: &[Ev]) {
@@ -69,10 +69,10 @@ async fn next_of(client: &mut Client, sub: &str, n: usize) -> Vec<String> {
 
 // Property (`relay::live_tail_by_arrival`): after its `EOSE` a subscription gets each event of a later epoch that its
 // filter holds, once, also one that is a year old and whatever its `limit`; one that history gave does not come again
-// when its epoch is acknowledged; an epoch that an import holds open delays nothing, and its events are not sent; the
-// words of a search count for the kinds of the text index; an event without its content and one of another filter are
-// not sent; a closed subscription gets nothing. Source of truth: docs/spec/api.md#archive-relay, and the order in which
-// this test acknowledges the epochs.
+// when its epoch is acknowledged; an epoch that an import or history holds open delays nothing, and its events are not
+// sent; the words of a search count for the kinds of the text index; an event without its content and one of another
+// filter are not sent; a closed subscription gets nothing. Source of truth: docs/spec/api.md#archive-relay, and the
+// order in which this test acknowledges the epochs.
 #[tokio::test(flavor = "multi_thread")]
 async fn live_tail_by_arrival() {
     let db = database().await;
@@ -105,11 +105,13 @@ async fn live_tail_by_arrival() {
     )
     .await;
     write_of(&db, "import:7", base + 30, &[of(6)]).await;
+    write_of(&db, "bulk", base + 35, &[of(12)]).await;
     write(&db, base + 40, &[of(7)]).await;
     acknowledge(&db, &[base + 10, base + 20, base + 40]).await;
-    // the epoch of the import is still open below the last one
+    // the epochs of the import and of history are still open below the last one
     assert_eq!(next_of(&mut client, "s", 2).await, [old.id, of(7).id]);
     acknowledge_of(&db, "import:7", &[base + 30]).await;
+    acknowledge_of(&db, "bulk", &[base + 35]).await;
     write(&db, base + 45, &[of(11)]).await;
     acknowledge(&db, &[base + 45]).await;
     assert_eq!(next_of(&mut client, "s", 1).await, [of(11).id]);

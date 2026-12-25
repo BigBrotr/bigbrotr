@@ -341,6 +341,7 @@ pub(crate) struct PublishPlan {
 /// One relay of `[census.publish] relays`, with the limits of its stored NIP-11 document.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct PublishRelay {
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// `null`: it states none, or none was read.
     pub(crate) max_event_tags: Option<u64>,

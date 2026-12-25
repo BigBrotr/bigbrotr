@@ -6,9 +6,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::doc::{
-    EventBody, EventRelay, EventRelaysDoc, EventRelaysFormat, Missing, MissingWord, NamesRelays,
-    Presence, PresenceCounts, PresenceWord, Proof, ProofSession, Provenance, RelaySighting,
-    RetentionProof, Transition, UnknownByReason, UnknownReason,
+    Cost, EventBody, EventRelay, EventRelaysDoc, EventRelaysFormat, Missing, MissingWord,
+    NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, ProofSession, Provenance,
+    RelaySighting, RetentionProof, Transition, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -359,6 +359,7 @@ pub(super) async fn relays(
         missing: Missing::default(),
         next: None,
         plan: super::Plan::IdIndex.as_str().to_owned(),
+        cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
     };
     let answers = answers(reads, &body.id, at_ms).await?;

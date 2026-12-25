@@ -66,14 +66,14 @@ async fn seen_day_equals_direct() {
     let direct = rig.read(&direct).await;
     assert!(direct.len() > 10, "{direct:?}");
     rig.run(D + 2).await;
-    let rows = "SELECT ins, month, events, content_bytes, events_on_relays FROM seen_day FINAL ORDER BY ins, month";
+    let rows = "SELECT ins, month, events, received_bytes, events_on_relays FROM seen_day FINAL ORDER BY ins, month";
     assert_eq!(rig.read(rows).await, direct);
     assert!(direct.contains(&format!("{} 2026-05-01 0 0 1", D + 2)));
     for month in ["1970-01-01", "2020-01-01", "2039-12-01", "2040-01-01"] {
         let row = |row: &String| row.contains(&format!(" {month} "));
         assert!(direct.iter().any(row), "{month}: {direct:?}");
     }
-    let sums = "SELECT sum(events), sum(content_bytes), sum(events_on_relays) FROM seen_day FINAL";
+    let sums = "SELECT sum(events), sum(received_bytes), sum(events_on_relays) FROM seen_day FINAL";
     let of_tables = "SELECT (SELECT sum(n) FROM kind_day FINAL), (SELECT sum(bytes) FROM kind_day FINAL), \
                      (SELECT sum(n) FROM relay_day FINAL)";
     assert_eq!(rig.read(sums).await, rig.read(of_tables).await);

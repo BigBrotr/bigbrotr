@@ -20,13 +20,13 @@ CHARTS = {
                                           "that the operator gave. The addresses are distinct: two relays on one server count once."}},
 }
 API = {  # the country and the CDN group come from the geo check: no bb view has them, so the chart has no SQL twin
-    "map-countries": ("/v1/relays/counts?by=country&scope=collected", None),
+    "map-countries": ("/v1/relays/count?by=country&scope=collected", None),
 }
 
 
 def head(sub, by="country"):
     """The page is the second tab of Relays: the title of the place, its tabs, then what this tab shows."""
-    return (W.title("Relays", json=f"/v1/relays/counts?by={by}&scope=collected") + RS.relays_tabs("map")
+    return (W.title("Relays", json=f"/v1/relays/count?by={by}&scope=collected") + RS.relays_tabs("map")
             + W.inline(sub, "sub"))
 
 
@@ -46,7 +46,7 @@ def network_block(span=6):
                            "An overlay relay (Tor, I2P, Lokinet) counts its host name as its address. Overlay relays have "
                            "no country: the geo check runs on clearnet addresses only."),
                    span=span,
-                   source=W.src(["bb.relay"], json="/v1/relays/counts?by=network&scope=collected",
+                   source=W.src(["bb.relay"], json="/v1/relays/count?by=network&scope=collected",
                                 sql="SELECT network, count() AS relays\nFROM bb.relay\nWHERE state = 'active'\nGROUP BY network;"))
 
 
@@ -56,7 +56,7 @@ def cdn_block(span=6):
                    + W.say("An address in the shipped CDN ranges is the edge of the CDN, not the relay: its country would be "
                            "the country of the edge. These relays are one group outside the countries."),
                    span=span,
-                   source=W.src([], json="/v1/relays/counts?by=country&scope=collected", words="the registry, <code>relay_latest</code> and <code>ip_info</code>: no view", pg=True))
+                   source=W.src([], json="/v1/relays/count?by=country&scope=collected", words="the registry, <code>relay_latest</code> and <code>ip_info</code>: no view", pg=True))
 
 
 def normal():
@@ -67,7 +67,7 @@ def normal():
                 W.block("countries", "By country", W.chart("map-countries"),
                         aside=f"{n(S.NETWORKS[0][1] - S.CDN[0])} clearnet relays in a country or with no place{SEP}{n(S.CDN[0])} behind a CDN, apart", span=12),
                 network_block(), cdn_block()))
-    return W.Page("map.html", "/map", "Relays by country and network", body, place="Relays", json="/v1/relays/counts?by=country&scope=collected",
+    return W.Page("map.html", "/map", "Relays by country and network", body, place="Relays", json="/v1/relays/count?by=country&scope=collected",
                   operator=False, public=True,
                   description=f"{S.COLLECTED:,} collected relays by the country of their address and by network. As of {S.AS_OF:%Y-%m-%d}.",
                   state="an anonymous reader: the second tab of Relays, a geo database given")
@@ -82,7 +82,7 @@ def no_geo():
                        "and the CDN group do not need it.",
                        ways=['[census] geo_database = "/path/to/country.mmdb"', "bigbrotr config check", "bigbrotr config env && docker compose up -d"])
             + W.grid(network_block(), cdn_block()))
-    return W.Page("map-no-geo.html", "/map", "Relays by country and network", body, place="Relays", json="/v1/relays/counts?by=network&scope=collected",
+    return W.Page("map-no-geo.html", "/map", "Relays by country and network", body, place="Relays", json="/v1/relays/count?by=network&scope=collected",
                   state="no geo database: location not measured")
 
 

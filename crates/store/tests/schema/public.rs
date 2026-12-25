@@ -356,7 +356,7 @@ const OF_THE_OPERATOR: [(&str, &str); 2] = [
     ),
 ];
 
-/// The code of the Rust files under `at`, with no comment and no unit test.
+/// The code of the Rust files under `at`, with no comment and no unit test, and the statements that they take from files.
 fn code_under(at: &Path) -> String {
     if at.is_dir() {
         let files = std::fs::read_dir(at).unwrap();
@@ -368,14 +368,22 @@ fn code_under(at: &Path) -> String {
     let text = std::fs::read_to_string(at).unwrap();
     let code = text.split("#[cfg(test)]").next().unwrap();
     let lines = code.lines().filter(|l| !l.trim_start().starts_with("//"));
-    lines.flat_map(|l| [l, "\n"]).collect()
+    let mut code: String = lines.flat_map(|l| [l, "\n"]).collect();
+    let file = Regex::new(r#"include_str!\("([^"]+\.sql)"\)"#).unwrap();
+    let files: Vec<_> = file.captures_iter(&code).map(|c| c[1].to_owned()).collect();
+    for file in files {
+        let sql = std::fs::read_to_string(at.parent().unwrap().join(file)).unwrap();
+        let lines = sql.lines().map(|l| l.split("--").next().unwrap());
+        code.extend(lines.flat_map(|l| [l, "\n"]));
+    }
+    code
 }
 
 // Property: the anonymous reader has a grant on each table and view that a statement of the query core reads, and on each
 // that such a view reads, and on nothing else: a table that a public read needs is red without its grant, and a grant that
 // no public read needs is red too. The core has the name of a table in a statement or as a constant that goes into one.
-// Source of truth: the text of the core (`crates/query/src`, `store::lookup`), the views of the schema file, and
-// `OF_THE_OPERATOR`.
+// Source of truth: the text of the core (`crates/query/src`, `store::lookup`, `store::coverage`) with its files of SQL,
+// the views of the schema file, and `OF_THE_OPERATOR`.
 #[test]
 fn the_grants_are_what_an_answer_reads() {
     let statements = statements(CLICKHOUSE[0].sql);
@@ -397,9 +405,14 @@ fn the_grants_are_what_an_answer_reads() {
     };
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let core = ["../query/src", "src/lookup", "src/lookup.rs"]
-        .map(|at| code_under(&root.join(at)))
-        .concat();
+    let core = [
+        "../query/src",
+        "src/lookup",
+        "src/lookup.rs",
+        "src/coverage",
+        "src/coverage.rs",
+    ];
+    let core = core.map(|at| code_under(&root.join(at))).concat();
     let mut needed = named(&core, &read);
     needed.append(&mut named(&core, &constant));
     for (table, why) in OF_THE_OPERATOR {

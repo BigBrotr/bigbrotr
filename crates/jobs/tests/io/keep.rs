@@ -827,7 +827,7 @@ async fn removed_id_comes_back() {
     let seen = map.enter(&back, 1);
     assert_eq!(seen, Seen::New);
     let lock = store.collect_lock().await.unwrap();
-    let mut writer = store.collect_writer(lock).await.unwrap();
+    let mut writer = store.collect_writers(lock).await.unwrap().live;
     let mut epoch = testkit::epoch(2);
     epoch.push(back, seen);
     testkit::seal(&mut epoch, SEAL_MS + 1_000, W_MS + 1_000);
@@ -1374,7 +1374,6 @@ async fn governor(pg: &tokio_postgres::Client, bulk: Bulk) {
         at: SystemTime::now(),
         credit: 0,
         cap: 1,
-        epoch_ms: 2_000,
         live: Live::Reading,
         bulk,
         guard: Disk::None,

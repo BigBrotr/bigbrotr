@@ -214,7 +214,7 @@ async fn connection(store: &Store) -> Result<Connection, Error> {
         user: USER,
         address: store.clickhouse_address().to_owned(),
         profile: PROFILE,
-        data_as_of_ms: store.w_ms().await?,
+        data_as_of_ms: store.as_of_ms().await?,
     })
 }
 

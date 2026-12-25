@@ -136,7 +136,7 @@ pub(crate) struct QueryArgs {
     pub(crate) sort: Option<EventSort>,
     #[command(flatten)]
     pub(crate) page: Page,
-    /// Print the exact count of the filter in place of the events
+    /// Print how many events of the filter are stored now, in place of them; `stats events` has the closed days
     #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor", "all"])]
     pub(crate) count: bool,
     /// With --count, the count of each UTC day, UTC month or kind too
@@ -185,7 +185,7 @@ pub(crate) struct Fields {
     /// A value of a single-letter tag, as t=nostr; repeat it for more
     #[arg(long, value_name = "LETTER=VALUE", value_parser = tag)]
     tag: Vec<(String, String)>,
-    /// The first created_at: Unix seconds, a day, a month, a UTC time or a span (24h, 30d)
+    /// The first created_at: Unix seconds, a day, a month, a UTC time, a span (24h, 30d) or now
     #[arg(long, value_name = "T")]
     since: Option<String>,
     /// The last created_at, included: the same forms
@@ -197,7 +197,7 @@ pub(crate) struct Fields {
     /// Only the events seen on this relay
     #[arg(long, value_name = "URL")]
     relay: Option<String>,
-    /// With --sort arrived_ms, the first arrival: the forms of --since, or now
+    /// With --sort arrived_ms, the first arrival: the forms of --since; now is the end of the data
     #[arg(long, value_name = "T")]
     arrived_since: Option<String>,
     /// With --sort arrived_ms, the last arrival, included: the forms of --since
@@ -270,7 +270,7 @@ pub(crate) struct StatsArgs {
 /// `stats <question>`.
 #[derive(Subcommand, Debug)]
 pub(crate) enum StatsCmd {
-    /// How many events, per day or month, by kind, NIP or family
+    /// How many events, per closed day or month, by kind, NIP or family; `query --count` counts any filter now
     Events {
         #[command(flatten)]
         asked: Asked,

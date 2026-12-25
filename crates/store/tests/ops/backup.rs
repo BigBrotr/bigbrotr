@@ -1295,7 +1295,7 @@ async fn damaged_target() {
         .clone();
     target.remove(&lost).await.unwrap();
     insert(&db, DEC, 2, 100).await;
-    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let second = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
     let events = second.tables.iter().find(|t| t.table == "events").unwrap();
     assert_eq!(events.bases, ["202412"], "{second:?}");
     let m2 = manifest(&target, &second.id).await;
@@ -1308,20 +1308,21 @@ async fn damaged_target() {
     let path = format!("backups/{}/BACKUP.json", second.id);
     let cut = b"{\"format\":\"bigbrotr.back".to_vec();
     target.put(&path, cut).await.unwrap();
-    // Two pieces that no manifest names: the backup that does not read can hold the older one.
+    // Two pieces that no manifest names: the backup that does not read can hold the older one. An id has the minute alone,
+    // so each time here is a whole minute from the next.
     let stray = async |at: i64| {
         let id = id_of(&db, at).await;
         let file = format!("pieces/events/202412/{id}/.backup");
         target.put(&file, b"x".to_vec()).await.unwrap();
         file
     };
-    let (older, newer) = (stray(t0 + 30).await, stray(t0 + 90).await);
+    let (older, newer) = (stray(t0 + 60).await, stray(t0 + 180).await);
     let there = async || -> BTreeSet<String> {
         let all = files(&target).await.into_iter();
         all.map(|(path, _)| path).collect()
     };
     let before = there().await;
-    let third = run(db.store(), &target, plan(t0 + 180)).await.unwrap();
+    let third = run(db.store(), &target, plan(t0 + 240)).await.unwrap();
     let unread = Unreadable {
         id: second.id.clone(),
         bigbrotr: None,

@@ -169,7 +169,7 @@ impl KindPolicy {
     }
 
     /// The runs of kinds at a level other than `skip`.
-    fn kept(&self) -> impl Iterator<Item = RangeInclusive<u16>> + '_ {
+    pub fn kept(&self) -> impl Iterator<Item = RangeInclusive<u16>> + '_ {
         let kept = self.runs().filter(|(_, level)| *level != Level::Skip);
         kept.map(|(run, _)| run)
     }

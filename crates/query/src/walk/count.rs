@@ -126,9 +126,7 @@ impl Reads<'_> {
             self.plan = plan;
             return self.of_bodies(f, None, groups).await;
         }
-        if f.relay.is_some() {
-            self.relay = self.relay_addresses(f).await?;
-        }
+        self.find_relay(f).await?;
         let paths = path.map_or_else(|| plan::paths(f), |path| vec![path]);
         let paths = paths.into_iter().map(|path| path.of_count(f)).collect();
         let (ways, looks) = self.ways(f, paths).await?;
@@ -252,9 +250,7 @@ impl Reads<'_> {
     /// them costs about as much as one with `most`: the statement ends when it has so many keys.
     pub(crate) async fn count_to(mut self, f: &Filter, most: u64) -> Result<u64, ReadError> {
         if plan::fixed(f).is_none() && f.search.is_none() {
-            if f.relay.is_some() {
-                self.relay = self.relay_addresses(f).await?;
-            }
+            self.find_relay(f).await?;
             let paths = plan::paths(f).into_iter().map(|path| path.of_count(f));
             let (ways, looks) = self.ways(f, paths.collect()).await?;
             let paths = ways.into_iter().map(|way| way.path).collect();

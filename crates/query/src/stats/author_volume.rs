@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeMeaning, By, ByParams, Missing,
-    Period, Question, StatsPage, VolumeBucket, top_shares,
+    AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeMeaning, By, ByParams, Cost,
+    Missing, Period, Question, StatsPage, VolumeBucket, top_shares,
 };
 use clickhouse::Row;
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use super::ask::{Filter, Paging, Range, first_day};
 use super::events::{Which, one_period};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months};
 use super::groups::{Groups, GroupsAsk, Sort, families, nips, place_of};
+use crate::cost::costed;
 use crate::denominator::month_name;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -57,82 +58,86 @@ pub async fn author_volume(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<AuthorVolumeDoc, ReadError> {
-    ask.range.check()?;
-    let groups = Groups::read(&ask.groups)?;
-    if groups.by != By::Kind && !groups.kinds.is_empty() {
-        let reason = "needs by=kind: the authors of a set of kinds are not counted together";
-        return Err(bad("kinds", reason));
-    }
-    if ask.sort == Sort::Events {
-        one_period(&ask.range, Period::Month)?;
-    }
-    let mut filter = Filter::default();
-    filter.range(&ask.range);
-    groups.cite(&mut filter, ask.sort);
+    costed(q, budget, async {
+        ask.range.check()?;
+        let groups = Groups::read(&ask.groups)?;
+        if groups.by != By::Kind && !groups.kinds.is_empty() {
+            let reason = "needs by=kind: the authors of a set of kinds are not counted together";
+            return Err(bad("kinds", reason));
+        }
+        if ask.sort == Sort::Events {
+            one_period(&ask.range, Period::Month)?;
+        }
+        let mut filter = Filter::default();
+        filter.range(&ask.range);
+        groups.cite(&mut filter, ask.sort);
 
-    let r = Reads::new(q, budget);
-    let start = Start::Page(ask.as_of, page);
-    let asked = (filter, &ask.range);
-    let frame: Frame<2> = Frame::open(r, Question::AuthorVolume, asked, &TABLES, start).await?;
-    let read = async |which| volumes(r, &frame, &groups, (which, ask.sort)).await;
-    let mut found = read(Which::Page(frame.key, frame.limit + 1)).await?;
-    let has_next = found.len() > frame.limit;
-    found.truncate(frame.limit);
-    let next = found.last().filter(|_| has_next);
-    let next = next.map(|v| {
-        let first = match ask.sort {
-            Sort::Start => v.month.into(),
-            Sort::Events => v.events,
+        let r = Reads::new(q, budget);
+        let start = Start::Page(ask.as_of, page);
+        let asked = (filter, &ask.range);
+        let frame: Frame<2> = Frame::open(r, Question::AuthorVolume, asked, &TABLES, start).await?;
+        let read = async |which| volumes(r, &frame, &groups, (which, ask.sort)).await;
+        let mut found = read(Which::Page(frame.key, frame.limit + 1)).await?;
+        let has_next = found.len() > frame.limit;
+        found.truncate(frame.limit);
+        let next = found.last().filter(|_| has_next);
+        let next = next.map(|v| {
+            let first = match ask.sort {
+                Sort::Start => v.month.into(),
+                Sort::Events => v.events,
+            };
+            frame.next([first, v.g.into()])
+        });
+        let last = if frame.is_part(has_next) {
+            read(Which::Last).await?.first().map(|v| v.month)
+        } else {
+            found.last().map(|v| v.month)
         };
-        frame.next([first, v.g.into()])
-    });
-    let last = if frame.is_part(has_next) {
-        read(Which::Last).await?.first().map(|v| v.month)
-    } else {
-        found.last().map(|v| v.month)
-    };
-    let months = found.iter().map(|v| v.month).collect();
-    let coverage = of_months(r, months, last, frame.day).await?;
+        let months = found.iter().map(|v| v.month).collect();
+        let coverage = of_months(r, months, last, frame.day).await?;
 
-    let runs: BTreeMap<u32, u16> = found
-        .iter()
-        .filter_map(|v| Some((v.month, *frame.runs.get(&v.month)?)))
-        .collect();
-    let items = found.into_iter().filter_map(|v| {
-        let [top10_share, top100_share, top1000_share] = top_shares(&v.top, v.events)?;
-        let buckets = v.buckets.into_iter();
-        let buckets = buckets.map(|(b, authors, events)| VolumeBucket::of(b, authors, events));
-        Some(AuthorVolume {
-            month: month_name(v.month),
-            as_of: date((*runs.get(&v.month)?).into()),
-            group: groups.group(v.g),
-            authors: v.authors,
-            events: v.events,
-            in_no_other: v.in_no_other,
-            top10_share,
-            top100_share,
-            top1000_share,
-            buckets: buckets.collect::<Option<_>>()?,
+        let runs: BTreeMap<u32, u16> = found
+            .iter()
+            .filter_map(|v| Some((v.month, *frame.runs.get(&v.month)?)))
+            .collect();
+        let items = found.into_iter().filter_map(|v| {
+            let [top10_share, top100_share, top1000_share] = top_shares(&v.top, v.events)?;
+            let buckets = v.buckets.into_iter();
+            let buckets = buckets.map(|(b, authors, events)| VolumeBucket::of(b, authors, events));
+            Some(AuthorVolume {
+                month: month_name(v.month),
+                as_of: date((*runs.get(&v.month)?).into()),
+                group: groups.group(v.g),
+                authors: v.authors,
+                events: v.events,
+                in_no_other: v.in_no_other,
+                top10_share,
+                top100_share,
+                top1000_share,
+                buckets: buckets.collect::<Option<_>>()?,
+            })
+        });
+        let items = items.collect();
+        let mut missing = Missing::default();
+        missing.0.extend(coverage.missing("coverage"));
+        Ok(AuthorVolumeDoc {
+            format: AuthorVolumeFormat::V1,
+            meaning: AuthorVolumeMeaning::Sentence,
+            params: ByParams { by: groups.by },
+            items: frame.known(q, items, ("items", &groups.asked()), &mut missing),
+            coverage: coverage.months,
+            missing,
+            complete: frame.complete(),
+            kept: kept_months(frame.kept("author_volume_month", &runs)),
+            citation: frame.citation(coverage.slot),
+            page: StatsPage {
+                next,
+                plan: "stats.author_volume".to_owned(),
+                cost: Cost::default(),
+            },
         })
-    });
-    let items = items.collect();
-    let mut missing = Missing::default();
-    missing.0.extend(coverage.missing("coverage"));
-    Ok(AuthorVolumeDoc {
-        format: AuthorVolumeFormat::V1,
-        meaning: AuthorVolumeMeaning::Sentence,
-        params: ByParams { by: groups.by },
-        items: frame.known(q, items, ("items", &groups.asked()), &mut missing),
-        coverage: coverage.months,
-        missing,
-        complete: frame.complete(),
-        kept: kept_months(frame.kept("author_volume_month", &runs)),
-        citation: frame.citation(coverage.slot),
-        page: StatsPage {
-            next,
-            plan: "stats.author_volume".to_owned(),
-        },
     })
+    .await
 }
 
 /// The authors of the months of `frame` and of `groups`. A group comes whole, so no page cuts its buckets in two.

@@ -341,7 +341,7 @@ def events_answer(then=None):
         dict(label=f"Kinds seen, {d(S.MONTH)}", num=n(len(KINDS) + OTHER_KINDS),
              lines=[f"kind {d(7)}: {W.pct(KINDS[0][2] / CM['events'])} of the events", f"kind {d(1)}: {W.pct(KINDS[1][2] / CM['events'])}"]),
     ], W.src(["bb.kind_day"], json="/v1/stats/events?period=month&since=2026-10&until=2026-12",
-             sql="SELECT toStartOfMonth(day) AS month, sum(events) AS events, sum(content_bytes) AS content_bytes\n"
+             sql="SELECT toStartOfMonth(day) AS month, sum(events) AS events, sum(received_bytes) AS received_bytes\n"
                  "FROM bb.kind_day\nWHERE day >= '2026-10-01'\nGROUP BY month\nORDER BY month;"))
 
 
@@ -358,7 +358,7 @@ def events_kinds(span=6):
                 "count to its events."),
         span=span,
         source=W.src(["bb.kind_day"], json="/v1/stats/events?period=month&month=2026-11",
-                     sql="SELECT kind, sum(events) AS events, sum(content_bytes) AS content_bytes\nFROM bb.kind_day\n"
+                     sql="SELECT kind, sum(events) AS events, sum(received_bytes) AS received_bytes\nFROM bb.kind_day\n"
                          "WHERE day >= '2026-11-01' AND day < '2026-12-01'\nGROUP BY kind\nORDER BY events DESC;"))
 
 

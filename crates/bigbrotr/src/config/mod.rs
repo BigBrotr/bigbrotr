@@ -208,7 +208,7 @@ impl Config {
     /// (docs/spec/config.md#questions); with `relays = []` no role asks a relay, and the installation holds what it
     /// imports (docs/spec/config.md#which-relays).
     pub(crate) fn collects(&self) -> bool {
-        self.names_relays() && self.kinds.kept().next().is_some()
+        self.names_relays() && self.kinds.policy().kept().next().is_some()
     }
 
     fn names_relays(&self) -> bool {
@@ -943,7 +943,7 @@ impl File {
             DeValue::Table(_) => return "{…}".to_owned(),
             _ => return self.written(item),
         };
-        let hidden: &[char] = match url::typed(text) {
+        let hidden: &[char] = match url::reference(text) {
             Ok(url) if url.secret_path() => return format!("\"{}\"", url.shown()),
             Ok(_) => &['?', '#'],
             Err(_) => &['/', '?', '#'],
@@ -1161,7 +1161,7 @@ impl File {
                 failed = true;
                 continue;
             };
-            match url::typed(text) {
+            match url::reference(text) {
                 Ok(u) if !matches!(u.network(), Network::Clearnet | Network::Tor) => {
                     let message = format!(
                         "{short}[{i}] = {written}: network {} comes with a later release; the networks are \
@@ -2048,17 +2048,23 @@ pub(crate) mod tests {
         assert_eq!(Since::Day(day).to_string(), "2025-01-01");
     }
 
-    /// Property (#1828): the cold quota of one relay is 1/8 of the cold total, so at a small memory one relay with old
-    /// months stops below the total, never fills it alone; it is at most 32 MB on a large machine and at least 2 MiB,
-    /// four events of the largest size, with a rest of nothing. Source of truth: the row "cold per relay" of
-    /// docs/spec/flow.md#permits and the per-relay quota of docs/spec/flow.md#cold-quota.
+    /// Property (#1828): the cold quota of one relay in a lane is 1/8 of the half of the cold total that the lane has,
+    /// so at a small memory one relay with old months stops below it, never fills it alone; it is at most 32 MB on a
+    /// large machine and at least 2 MiB, four events of the largest size, with a rest of nothing. Source of truth: the
+    /// row "cold per relay" of docs/spec/flow.md#permits and the per-relay quota of docs/spec/flow.md#cold-quota.
     #[test]
     fn cold_per_relay_is_a_part_of_the_total() {
         let of = |share: u64| Collect::of(share, 20, Some(BANDWIDTH), Connections::Auto);
         let at = |memory: u64| of(Split::of(memory, Helpers::default()).collect);
         for memory in [6, 8, 11] {
             let c = at(memory * GB);
-            assert_eq!(c.cold_per_relay, c.cold_total / 8, "{memory} GB");
+            let of_lane = c.cold_total / 2;
+            assert_eq!(
+                c.cold_per_relay,
+                (of_lane / 8).max(4 * 512 * KIB),
+                "{memory} GB"
+            );
+            assert!(c.cold_per_relay < of_lane / 4, "{memory} GB");
         }
         let large = at(64 * GB);
         assert_eq!(large.cold_total, large.rest / 8);

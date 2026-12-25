@@ -36,7 +36,7 @@ use bigbrotr_store::lookup::SEEN_ON_NO_OTHER_HIGH;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
 use bigbrotr_store::transfer::Received;
-use bigbrotr_store::writer::ColdBytes;
+use bigbrotr_store::writer::{ColdBytes, Lane, Lanes, Writer};
 use bigbrotr_store::{Error, Store};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::{oneshot, watch};
@@ -385,7 +385,8 @@ pub(super) struct Acting {
     handle: Handle,
     /// With no live part the relay is in socket state `revisit` (docs/spec/collect.md#relays, rule 3).
     live: bool,
-    held: AtomicBool,
+    /// The work of each lane that it does not do now (`Steer::cold`).
+    held: Lanes<AtomicBool>,
     closed: AtomicBool,
 }
 
@@ -394,7 +395,7 @@ impl Acting {
         Acting {
             handle,
             live,
-            held: AtomicBool::new(false),
+            held: Lanes::default(),
             closed: AtomicBool::new(false),
         }
     }
@@ -458,7 +459,7 @@ pub(super) struct Steer {
     pub(super) neg: watch::Sender<Neg>,
     pub(super) actors: Actors,
     pub(super) shares: Shares,
-    /// The cold bytes at which one relay stops its reads (`config::Collect::cold_per_relay`).
+    /// The cold bytes in a lane at which one relay stops the work of that lane (`config::Collect::cold_per_relay`).
     cold_per_relay: u64,
     live: Live,
 }
@@ -483,14 +484,12 @@ impl Steer {
         }
     }
 
-    /// The history pool takes the governor's credit, or 0 while the cold total holds; then the runner gets `neg`, when
-    /// a tick gives one. The runner is woken once both are set, and only when it may start what it could not before:
-    /// the credit rises from 0, or `neg` goes to `may_start` (docs/spec/flow.md#history-start).
-    pub(super) fn credit(&self, cold: &ColdBytes, neg: Option<Neg>) {
+    /// The history pool takes the governor's credit, or 0 while its cold total holds (`cold`); then the runner gets
+    /// `neg`, when a tick gives one. The runner is woken once both are set, and only when it may start what it could
+    /// not before: the credit rises from 0, or `neg` goes to `may_start` (docs/spec/flow.md#history-start).
+    pub(super) fn credit(&self, cold: bool, neg: Option<Neg>) {
         let before = self.credit.get();
-        let credit = self
-            .credit
-            .set(if cold.hold { 0 } else { self.wanted.get() });
+        let credit = self.credit.set(if cold { 0 } else { self.wanted.get() });
         self.neg.send_if_modified(|now| {
             let held = *now == Neg::Hold;
             *now = neg.unwrap_or(*now);
@@ -498,15 +497,18 @@ impl Steer {
         });
     }
 
-    /// Each relay at `cold_per_relay` cold bytes or more stops its reads; below, it reads again.
-    pub(super) fn cold(&self, cold: &ColdBytes) {
+    /// Each relay at `cold_per_relay` cold bytes of `lane` or more stops the work of that lane; below, it goes on.
+    pub(super) fn cold(&self, lane: Lane, cold: &ColdBytes) {
         for (relay, actor) in read_actors(&self.actors).iter() {
             let over = cold
                 .relays
                 .get(relay)
                 .is_some_and(|&b| b >= self.cold_per_relay);
-            if over != actor.held.swap(over, Ordering::Relaxed) {
-                actor.hold_reads(over);
+            if over != actor.held.of(lane).swap(over, Ordering::Relaxed) {
+                match lane {
+                    Lane::Live => actor.hold_reads(over),
+                    Lane::Bulk => actor.hold_history(over),
+                }
             }
         }
     }
@@ -538,15 +540,40 @@ impl Steer {
     }
 }
 
-/// What the writer gives the governor: its cold bytes with the part of them that one relay may hold, and the two values
-/// of the governor's L: the times of the last chains (`Writer::chain_times`) and the time at which the chain took the
-/// epoch in flight (`Writer::chain_running`).
+/// What the writers of the two lanes give the governor: their cold bytes with the part of them that one relay may hold,
+/// the times at which each chain took the epoch in flight (`Writer::chain_running`), and the times of the last chains
+/// of history (`Writer::chain_times`), of which the governor makes L.
 pub(super) struct ChainOut {
-    pub(super) cold: watch::Receiver<ColdBytes>,
+    pub(super) cold: Lanes<watch::Receiver<ColdBytes>>,
     pub(super) times: watch::Receiver<governor::ChainTimes>,
-    pub(super) running: watch::Receiver<Option<SystemTime>>,
-    /// The most of these cold bytes that one relay may hold and still be read.
+    pub(super) running: Lanes<watch::Receiver<Option<SystemTime>>>,
+    /// The most cold bytes that one relay may hold in a lane before the work of that lane stops for it.
     pub(super) cold_per_relay: u64,
+}
+
+impl ChainOut {
+    pub(super) fn of(writers: &Lanes<Writer>, cold_per_relay: u64) -> ChainOut {
+        ChainOut {
+            cold: Lanes::each(|lane| writers.of(lane).cold()),
+            times: writers.bulk.chain_times(),
+            running: Lanes::each(|lane| writers.of(lane).chain_running()),
+            cold_per_relay,
+        }
+    }
+}
+
+/// The next change of the value of a lane; none of a lane whose chain has ended.
+pub(super) async fn changed<T: Clone>(of: &mut Lanes<watch::Receiver<T>>) -> (Lane, T) {
+    async fn next<T: Clone>(of: &mut watch::Receiver<T>) -> T {
+        match of.changed().await {
+            Ok(()) => of.borrow_and_update().clone(),
+            Err(_) => std::future::pending().await,
+        }
+    }
+    tokio::select! {
+        v = next(&mut of.live) => (Lane::Live, v),
+        v = next(&mut of.bulk) => (Lane::Bulk, v),
+    }
 }
 
 /// What the tick reads for the stage summary beside the rows: the tally that the other parts of collect feed, the
@@ -609,9 +636,9 @@ impl Transfer {
 pub(super) struct Flow {
     pub(super) governor: Governor,
     pub(super) steer: Steer,
-    pub(super) cold: watch::Receiver<ColdBytes>,
-    /// The time at which the chain took the epoch in flight.
-    pub(super) running: watch::Receiver<Option<SystemTime>>,
+    pub(super) cold: Lanes<watch::Receiver<ColdBytes>>,
+    /// The time at which each chain took the epoch in flight.
+    pub(super) running: Lanes<watch::Receiver<Option<SystemTime>>>,
     pub(super) rows: Writing,
     /// The starts of maintain that the ticks saw, and what the last tick that read its row said of it.
     pub(super) starts: Starts,
@@ -905,10 +932,12 @@ impl Flow {
         mut clock: impl Clock,
     ) -> (Writing, Result<Schema, Cow<'static, str>>) {
         let store = Arc::new(store);
-        let mut cold_open = true;
         let mut look = tokio::time::interval(memory::EVERY);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        self.on_cold();
+        for lane in Lane::ALL {
+            let cold = self.cold.of_mut(lane).borrow_and_update().clone();
+            self.on_cold(lane, &cold);
+        }
         loop {
             tokio::select! {
                 _ = look.tick() => self.on_memory(),
@@ -921,18 +950,19 @@ impl Flow {
                     schema.read(&store).await;
                 }
                 () = schema.again(&store) => schema.read(&store).await,
-                changed = self.cold.changed(), if cold_open => match changed {
-                    Ok(()) => self.on_cold(),
-                    Err(_) => cold_open = false,
-                },
+                (lane, cold) = changed(&mut self.cold) => self.on_cold(lane, &cold),
             }
         }
     }
 
-    fn on_cold(&mut self) {
-        let cold = self.cold.borrow_and_update().clone();
-        self.steer.cold(&cold);
-        self.steer.credit(&cold, None);
+    fn on_cold(&self, lane: Lane, cold: &ColdBytes) {
+        self.steer.cold(lane, cold);
+        self.steer.credit(self.cold_holds(), None);
+    }
+
+    /// The cold total of history is at its quota (docs/spec/flow.md#cold-quota).
+    fn cold_holds(&self) -> bool {
+        self.cold.bulk.borrow().hold
     }
 
     /// The hold of the memory of history (docs/spec/flow.md#history-memory). The governor reads no memory, so its own
@@ -994,7 +1024,7 @@ impl Flow {
                 Neg::Hold
             }
         };
-        self.steer.credit(&self.cold.borrow(), Some(neg));
+        self.steer.credit(self.cold_holds(), Some(neg));
     }
 
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,
@@ -1002,16 +1032,21 @@ impl Flow {
     fn reading(&mut self, seen: Seen) -> Reading {
         let entries = super::admit::read_map(&self.summary.map).len();
         let entries = u64::try_from(entries).unwrap_or(u64::MAX);
-        let cold = self.cold.borrow();
         let net = &self.summary.net;
         let (received_live, received_other) = Transfer::of(net);
         Reading {
             seen,
             live_bytes: self.summary.pool.in_use(PoolKind::Live),
             history_bytes: self.summary.pool.in_use(PoolKind::History),
-            cold_bytes: cold.total,
-            pinned_ms: cold.pinned.values().min().copied(),
-            chain_ms: self.running.borrow().map(unix_ms),
+            cold_bytes: self.cold.both().iter().map(|c| c.borrow().total).sum(),
+            cold_holds: self.cold_holds(),
+            pinned_ms: self.cold.live.borrow().pinned.values().min().copied(),
+            chain_ms: self
+                .running
+                .both()
+                .iter()
+                .filter_map(|r| r.borrow().map(unix_ms))
+                .min(),
             received_live,
             received_other,
             read_pause_s: net.read_pause_seconds.get(),

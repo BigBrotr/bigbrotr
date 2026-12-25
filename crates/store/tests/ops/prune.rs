@@ -1686,7 +1686,7 @@ async fn sightings_of(db: &TempDb, relay: RelayId) -> u64 {
 /// The `batch` rows of collect.
 async fn batches(db: &TempDb) -> i64 {
     db.postgres()
-        .query_one("SELECT count(*) FROM batch WHERE writer = 'collect'", &[])
+        .query_one("SELECT count(*) FROM batch WHERE writer = 'live'", &[])
         .await
         .unwrap()
         .get(0)
@@ -1707,7 +1707,7 @@ async fn pauses_collect() {
     let token = fence_token(&db).await;
     let collect = another_store(&db).await;
     let lock = collect.collect_lock().await.unwrap();
-    let mut writer = collect.collect_writer(lock).await.unwrap();
+    let mut writer = collect.collect_writers(lock).await.unwrap().live;
     let token = {
         // The take of the writer wrote a token of its own.
         let taken = fence_token(&db).await;
@@ -1845,7 +1845,7 @@ async fn fences_a_writer_without_its_session() {
         let third = super::relays(&db, 3).await[2];
         let collect = another_store(&db).await;
         let lock = collect.collect_lock().await.unwrap();
-        let mut writer = collect.collect_writer(lock).await.unwrap();
+        let mut writer = collect.collect_writers(lock).await.unwrap().live;
         commit(&mut writer, 2, &[]).await;
         let token = fence_token(&db).await;
         let acked = batches(&db).await;
@@ -3105,9 +3105,10 @@ async fn pause_session_lost() {
         Hooks::awaiting(2, async {
             end_pause_holder(&db).await;
             let mut w = collect
-                .collect_writer(collect.collect_lock().await.unwrap())
+                .collect_writers(collect.collect_lock().await.unwrap())
                 .await
-                .unwrap();
+                .unwrap()
+                .live;
             let (a, seen) = judge(&collect, &mut map, e, third).await;
             assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
             commit_judged(&mut w, 2, a, seen).await;
@@ -3137,9 +3138,10 @@ async fn pause_session_lost() {
     assert_eq!(log(&db).await[0].3, "done");
     assert_eq!(rows_of(&db, e).await, (0, 0));
     let mut writer = collect
-        .collect_writer(collect.collect_lock().await.unwrap())
+        .collect_writers(collect.collect_lock().await.unwrap())
         .await
-        .unwrap();
+        .unwrap()
+        .live;
     let (a, seen) = judge(&collect, &mut Recent::default(), e, second).await;
     assert_eq!(seen, Seen::New);
     commit_judged(&mut writer, 4, a, seen).await;
@@ -4075,7 +4077,7 @@ async fn kind_beside_a_running_collect() {
     let third = super::relays(&db, 3).await[2];
     let collect = another_store(&db).await;
     let lock = collect.collect_lock().await.unwrap();
-    let mut writer = collect.collect_writer(lock).await.unwrap();
+    let mut writer = collect.collect_writers(lock).await.unwrap().live;
     let token = fence_token(&db).await;
     let store = another_store(&db).await;
     let mut run = tokio::spawn(async move {

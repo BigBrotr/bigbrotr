@@ -210,7 +210,7 @@ pub(crate) async fn arrive(db: &TempDb, epoch: &str, cond: &str) {
 
 /// Acknowledges the epochs of these numbers, as a writer does: the `batch` row in, the `open_epoch` row out.
 pub(crate) async fn acknowledge(db: &TempDb, numbers: &[u64]) {
-    acknowledge_of(db, "collect", numbers).await;
+    acknowledge_of(db, "live", numbers).await;
 }
 
 /// The same for the epochs of `writer`.

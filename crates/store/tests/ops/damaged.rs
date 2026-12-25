@@ -20,7 +20,7 @@ use bigbrotr_store::testkit::TempDb;
 use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
 use super::prune::{audited, canon_loader, presence_as};
 use super::rebuild::commit;
-use super::restore::{onto, rebuilt, seeded};
+use super::restore::{KEPT, OF_ROWS, onto, read_times, rebuilt, seeded};
 
 /// The insert day of the second batch of `two_backups`: the one after that of `seeded`.
 const NEXT_DAY: i32 = 20_798;
@@ -127,8 +127,9 @@ fn said(doc: &RestoreDoc) -> Vec<(&str, &str, &str, Option<&str>)> {
 // piece that passes stands in its place, else the month is empty; every other month of every table is equal to the
 // source. The answer for the month is "unknown, not asked" for each relay, never "absent" and never an event without
 // its body, while the month beside it answers as before; no invariant of `doctor` is broken, and every body that came
-// back stays, also one that lost its sightings. The plan names a lack and not a changed byte. Source of truth: the rows
-// of A, the bytes changed here, the events written here, `bb.presence_of`. Red: remove `files::damage` and the `CHECK TABLE`.
+// back stays, also one that lost its sightings. No relay is read at a time at which A did not read it. The plan names a
+// lack and not a changed byte. Source of truth: the rows of A, the bytes changed here, the events written here,
+// `bb.presence_of`. Red: remove `files::damage` and the `CHECK TABLE`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_bad_partition() {
     let a = two_months().await;
@@ -272,6 +273,12 @@ async fn one_bad_partition() {
             };
             assert_eq!(of.recovered, [lost], "{what}: {relay}");
         }
+        // The rows that ask the month again are no read of a relay.
+        assert_eq!(
+            read_times(&b, KEPT).await,
+            read_times(&a, OF_ROWS).await,
+            "{what}"
+        );
 
         let proof: (String, bool) = {
             let sql = "SELECT detail, chain_bad FROM backup_proof WHERE tbl = $1 AND partition = '202411'";

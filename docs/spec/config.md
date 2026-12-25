@@ -534,7 +534,7 @@ Release: v0.10
 <a id="resources"></a>
 ## [resources]
 
-The keys are limits, not targets, but `quiet_hour`. When one bites, the program gives up work always in the same order: history, audit, rebuilds, epoch length, live reads of the relays above the seen-on-no-other value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
+The keys are limits, not targets, but `quiet_hour`. When one bites, the program gives up work always in the same order: history, audit, rebuilds, live reads of the relays above the seen-on-no-other value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
@@ -892,7 +892,7 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 
 | Constant | Value (start value unless marked) | Why fixed |
 |---|---|---|
-| Write chain epoch | 2 s, or 128 MB of events, or 1 M rows; up to 10 s by the chain floor ([flow.md#chain-floor](flow.md#chain-floor)), or with credit 0 and more than 300 parts; open past its length while a chain runs | durability: at most one epoch in RAM is lost in a crash and fetched again |
+| Write chain epoch | live: 2 s, or 16 MB of events, or 125,000 rows; history: 10 s, or 112 MB, or 875,000 rows ([flow.md#epoch-length](flow.md#epoch-length)); open past its length while a chain of its lane runs | durability: at most two epochs of each lane in RAM are lost in a crash and fetched again |
 | Sockets per relay | 1 live, 1 history (one subscription, one page in flight) | respect for relays; at network scale bandwidth is the limit, and parallel requests only load one relay more |
 | Per resolved address | at most 4 opens per second, 32 live sockets and 16 other sockets (history, audit, body fetch, census checks: collect 12, census 4) per non-CDN address; CDN addresses (the ranges in `config/cdn-ranges.txt`) are exempt from the socket caps; one table for collect and census ([collect.md#limits](collect.md#limits)) | many relays share one machine: 52 hosts (1,522 URLs) sit on one address (measured on the test corpus) |
 | New connections | at most 12 an hour per relay and 60 an hour per host, from all roles together; census lengthens its interval for a crowded host; of these, history leaves live 6 to a relay and 30 to a host; a `refused` pause wins over the budget ([collect.md#limits](collect.md#limits)) | a polite crawler on hosts that carry many relays |

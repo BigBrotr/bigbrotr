@@ -13,7 +13,7 @@ async fn requests_match_replay() {
     let day = || unix_ms(SystemTime::now()) / 86_400_000;
     loop {
         let started = day();
-        let counts = counts().await;
+        let counts = Box::pin(counts()).await;
         if day() == started {
             for (class, asked, counted) in counts {
                 assert!(asked > 4, "{class}: {asked} requests");

@@ -11,7 +11,7 @@ use bigbrotr_core::{EventId, Kind, KindRuns, PubKey};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::ops::text_index::TextIndex;
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{TempDb, without_cost};
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
@@ -404,7 +404,7 @@ async fn no_restricted_event_without_a_token() {
 }
 
 // Property: without a token every route and page answers an id of a restricted event as an id that nothing has: the same
-// status, the same headers, and the same body but for the id itself. The answer says that a token may open it. With a
+// status, the same headers, and the same body but for the id itself and the time of the read. The answer says that a token may open it. With a
 // token the first is an event and the second is not. Source of truth: docs/spec/api.md#without-a-token, and the two
 // answers beside each other.
 #[tokio::test(flavor = "multi_thread")]
@@ -461,7 +461,15 @@ async fn an_id_tells_nothing() {
     let said = |id: &str, answer: &Answer| -> String {
         let mut headers = answer.headers.clone();
         headers.retain(|(name, _)| !OWN.contains(&name.as_str()));
-        let mut text = format!("{} {headers:?}\n{}", answer.status, answer.text());
+        // the time that a read took is the one that a client measures
+        let body = match serde_json::from_str::<Value>(answer.text()) {
+            Ok(mut doc) => {
+                strip(&mut doc, "ms");
+                doc.to_string()
+            }
+            Err(_) => answer.text().to_owned(),
+        };
+        let mut text = format!("{} {headers:?}\n{body}", answer.status);
         for form in forms(id) {
             text = text.replace(&form, "ID");
         }
@@ -633,8 +641,9 @@ async fn counts_do_not_tell() {
     let requests: Vec<Request> = of_people.iter().map(|t| get(t)).collect();
     let settled = |answer: &Answer| {
         let mut doc = answer.ok();
-        // the clock of the presence
+        // the clock of the presence, and the time of the read
         strip(&mut doc, "at_ms");
+        strip(&mut doc, "ms");
         doc
     };
     let same = [
@@ -655,9 +664,12 @@ async fn counts_do_not_tell() {
         }
     }
     let number = |answer: &Answer| answer.ok()["count"].as_u64();
+    let rows = |answer: &Answer| answer.ok()["cost"]["rows"].as_u64();
+    assert!(same[0].iter().all(|answer| rows(answer).is_none()));
     let anonymous: Vec<Option<u64>> = same[0].iter().map(number).collect();
     assert_eq!(anonymous[..4], [Some(2), Some(2), Some(2), Some(2)]);
     let with_token = answers(with, &requests, Some(READ)).await;
+    assert!(rows(&with_token[0]).is_some());
     let with_token: Vec<Option<u64>> = with_token.iter().map(number).collect();
     assert_eq!(with_token[..4], [Some(6), Some(6), Some(3), Some(6)]);
 
@@ -670,7 +682,7 @@ async fn counts_do_not_tell() {
         answers(with, &of_kinds, None).await,
         answers(with, &of_kinds, Some(READ)).await,
     ];
-    let whole = whole.map(|of| of.iter().map(settled).collect::<Vec<_>>());
+    let whole = whole.map(|of| of.iter().map(|a| without_cost(a.ok())).collect::<Vec<_>>());
     assert_eq!(whole[0], whole[1]);
     assert_eq!(whole[0][0]["items"].as_array().unwrap().len(), 1);
     let only = [get(&format!("{count}?kinds=4&authors={WRITER}"))];
@@ -730,11 +742,32 @@ async fn fill(db: &TempDb) {
     }
 }
 
+/// The rows of `sql`, a read of `system.query_log`, which then holds each statement of `users` that was answered. The
+/// engine ends the answer of a statement, adds its row to the log and then takes it out of `system.processes`, so a flush
+/// just after the last answer can come before that row.
+async fn logged<T: clickhouse::RowOwned + clickhouse::RowRead>(
+    db: &TempDb,
+    users: [&str; 2],
+    sql: &str,
+) -> Vec<T> {
+    let [a, b] = users;
+    let running = format!("SELECT count() FROM system.processes WHERE user IN ('{a}', '{b}')");
+    let left = async || -> u64 {
+        let left = db.clickhouse().query(&running);
+        left.fetch_one().await.unwrap()
+    };
+    while left().await > 0 {}
+    run(db, "SYSTEM FLUSH LOGS query_log").await;
+    db.clickhouse().query(sql).fetch_all().await.unwrap()
+}
+
 // Property: no statement of a visitor is refused for a row policy, and none selects more than some granules over the same
 // one of `reader`, whose user has no policy. The engine answers `min()` and `count()` of a table from its parts, and with
 // a policy it reads the table. One is known, the number of a search beside its page: the core asks for it only where it
-// costs less than the page. Source of truth: `SelectedMarks` of `system.query_log`, for each statement of the visitor's
-// user over the routes of this build, run again by the two users; and the `plan` of a page with a token.
+// costs less than the page. The id of a restricted event costs what an id beside it costs that nothing has, and one granule
+// more when it starts a granule. Source of truth: `SelectedMarks` of `system.query_log`, for each statement of the
+// visitor's user over the routes of this build, run again by the two users; the keys of the index of `id_index`; and the
+// `plan` of a page with a token.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_statement_costs_a_visitor_more() {
     const SOME: u64 = 12;
@@ -765,22 +798,17 @@ async fn no_statement_costs_a_visitor_more() {
     answers(addr, &requests(), None).await;
 
     let (reader, visitor) = (db.reader().await, db.reader_public().await);
-    let log = async |sql: &str| -> Vec<String> {
-        run(&db, "SYSTEM FLUSH LOGS query_log").await;
-        db.clickhouse().query(sql).fetch_all().await.unwrap()
-    };
+    let users = [reader.as_str(), visitor.as_str()];
     let of_visitor =
         format!("FROM system.query_log WHERE event_date >= today() - 1 AND user = '{visitor}'");
-    let refused = log(&format!(
-        "SELECT exception {of_visitor} AND exception_code = 497"
-    ))
-    .await;
+    let sql = format!("SELECT exception {of_visitor} AND exception_code = 497");
+    let refused: Vec<String> = logged(&db, users, &sql).await;
     assert_eq!(refused, [""; 0]);
-    let statements = log(&format!(
+    let sql = format!(
         "SELECT DISTINCT query {of_visitor} AND type = 'QueryFinish' AND query_kind = 'Select' \
          AND query NOT LIKE '%count() FROM %.events WHERE hasAllTokens%'"
-    ))
-    .await;
+    );
+    let statements: Vec<String> = logged(&db, users, &sql).await;
     assert!(statements.len() > 100, "{}", statements.len());
     let again = statements
         .iter()
@@ -796,14 +824,49 @@ async fn no_statement_costs_a_visitor_more() {
         .buffer_unordered(4)
         .collect::<()>()
         .await;
-    let dearer = log(&format!(
-        "SELECT concat(toString(maxIf(marks, user = '{visitor}') AS of_visitor), ' granules, not ', \
-                       toString(maxIf(marks, user = '{reader}') AS of_reader), ': ', any(query)) \
+    let sql = format!(
+        "SELECT sumIf(marks, user = '{visitor}'), sumIf(marks, user = '{reader}'), any(query) \
          FROM (SELECT user, query, ProfileEvents['SelectedMarks'] AS marks, extract(query_id, '-([0-9]+)$') AS n \
                FROM system.query_log WHERE event_date >= today() - 1 AND type = 'QueryFinish' \
                  AND user IN ('{visitor}', '{reader}') AND query_id LIKE concat(user, '-%')) \
-         GROUP BY n HAVING of_visitor > of_reader + {SOME}"
-    ))
-    .await;
-    assert_eq!(dearer, [""; 0]);
+         GROUP BY n HAVING count() = 2"
+    );
+    let marks: Vec<(u64, u64, String)> = logged(&db, users, &sql).await;
+    assert_eq!(marks.len(), statements.len(), "the cost of each statement");
+    let dearer: Vec<_> = marks.iter().filter(|m| m.0 > m.1 + SOME).collect();
+    assert!(
+        dearer.is_empty(),
+        "granules of the visitor, of the reader: {dearer:?}"
+    );
+    let hides = marks.iter().any(|(visitor, reader, _)| visitor < reader);
+    assert!(hides, "the policy closes no granule to the visitor");
+
+    // an id costs a granule more where the read begins at the end of the granule before it, so not in the first one
+    let restricted = RESTRICTED.map(|k| k.0.to_string()).join(", ");
+    let granules =
+        "SELECT id8 FROM mergeTreeIndex(currentDatabase(), 'id_index') WHERE mark_number > 0";
+    let mut costs = Vec::new();
+    for is_start in ["", "NOT "] {
+        let hidden = format!(
+            "SELECT lower(hex(min(id))) FROM events WHERE kind IN ({restricted}) AND substring(id, 1, 8) {is_start}IN ({granules})"
+        );
+        let hidden: String = db.clickhouse().query(&hidden).fetch_one().await.unwrap();
+        // the next key of the index
+        let next = u64::from_str_radix(&hidden[..16], 16).unwrap() + 1;
+        for id in [format!("{next:016x}{}", &hidden[16..]), hidden] {
+            let of_id = [Request {
+                method: "GET",
+                target: format!("/v1/events/{id}"),
+                body: String::new(),
+            }];
+            assert_eq!(answers(addr, &of_id, None).await[0].status, 404, "{id}");
+            let sql = format!(
+                "SELECT sum(ProfileEvents['SelectedMarks']) {of_visitor} AND type = 'QueryFinish' AND position(query, '{id}') > 0"
+            );
+            costs.push(logged::<u64>(&db, users, &sql).await[0]);
+        }
+    }
+    let unknown = costs[0];
+    assert!(unknown > 0, "the read of an id");
+    assert_eq!(costs, [unknown, unknown + 1, unknown, unknown]);
 }

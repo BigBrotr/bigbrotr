@@ -163,7 +163,6 @@ impl Rig {
                     at: SystemTime::now(),
                     credit: 0,
                     cap: 1,
-                    epoch_ms: 2_000,
                     live: Live::Reading,
                     bulk: Bulk::MayStart,
                     guard: Disk::None,
@@ -192,10 +191,12 @@ impl Rig {
         out
     }
 
-    /// The `batch` row of an epoch of `rows` rows on the insert day `ins`: a pass is cut by these numbers.
+    /// The `batch` row of an epoch of `rows` rows of the live lane on the insert day `ins`: a pass is cut by these
+    /// numbers; and that of an empty epoch of the bulk lane, as each lane seals one on each day.
     pub(crate) async fn epoch(&self, ins: i32, rows: i64) {
         self.pg(&format!(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'collect', now(), {ins}, {rows}, 1)"
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'live', now(), {ins}, {rows}, 1), \
+             (1000000 + {ins}, 'bulk', now(), {ins}, 0, 1)"
         ))
         .await;
     }

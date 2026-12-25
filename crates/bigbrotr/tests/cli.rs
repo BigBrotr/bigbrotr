@@ -982,7 +982,8 @@ fn v03_tree() {
             "abc",
         ],
         &["relay", "list", "--candidates", "--limit", "500", "--all"],
-        &["relay", "list", "--aliases", "--sort", "events_30d"],
+        &["relay", "list", "--q", "nos.lol", "--sort", "events_30d"],
+        &["relay", "list", "--scope", "known", "--state", "alias"],
         &[
             "relay",
             "list",
@@ -993,7 +994,7 @@ fn v03_tree() {
             "--scope",
             "collected",
         ],
-        &["relay", "list", "--sort", "url", "--health", "up,unknown"],
+        &["relay", "list", "--sort", "relay", "--health", "up,unknown"],
         &[
             "relay",
             "show",
@@ -1050,7 +1051,8 @@ fn v03_tree() {
         &["relay", "list", "--limit", "0"],
         &["relay", "list", "--limit", "501"],
         &["relay", "list", "--cursor", ""],
-        &["relay", "list", "--candidates", "--aliases"],
+        &["relay", "list", "--candidates", "--q", "nos.lol"],
+        &["relay", "list", "--aliases"],
         &["relay", "show", url, "--type", "open"],
         &["relay", "show", url, "--checks", "--type", "write"],
         &["relay", "show", url, "--checks", "--until", "30d"],
@@ -1232,6 +1234,7 @@ fn v04_tree() {
         "--sort arrived_ms --arrived-since now",
         "--sort arrived_ms --arrived-since 1795874591 --arrived-until 2026-11-28T14:03:11.250Z",
         "--sort arrived_ms --arrived-since 30d --arrived-until 24h",
+        "--sort arrived_ms --arrived-since 30d --arrived-until now",
         "--sort arrived_ms --arrived-since 2026-11-28T14:03:11.900Z --arrived-until 2026-11-28T14:03:11Z",
         "--sort arrived_ms --arrived-since 2026-11-28 --arrived-until 2026-11",
     ] {
@@ -1310,7 +1313,6 @@ fn v04_tree() {
     for (flags, field) in [
         ("--arrived-since now", "arrived_since"),
         ("--sort created_at --arrived-until 2026-11", "arrived_until"),
-        ("--sort arrived_ms --arrived-until now", "arrived_until"),
         (
             "--sort arrived_ms --arrived-since 1795874591000",
             "arrived_since",
