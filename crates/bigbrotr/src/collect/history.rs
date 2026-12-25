@@ -51,14 +51,14 @@
 //! count from the moment that they go out (`Runner::sent`), so no window is asked twice while its epoch waits.
 //!
 //! The recent window of each relay is asked again (`scheduler::revisit`; docs/spec/collect.md#recent-walk): each step
-//! starts the revisits that are due before the sessions of history, as their relays get no other one meanwhile. A
-//! revisit goes first, on a task of its own: a NIP-77 revisit
-//! gets its local set, and a daily walk the `COUNT` of its relay; then its session starts (`Runner::prepared`).
+//! starts the revisits that are due before the sessions of history, as their relays get no other one meanwhile. On a task
+//! of its own a NIP-77 revisit first gets its local set, and a daily walk the `COUNT` of its relay; then its session starts
+//! (`Runner::prepared`).
 //!
 //! At each step the stage summary gets the relays of the history classes and those that `plan::left` gives a window,
-//! also a relay that this step gives no session (paused, in the wait of the ladder, probed); the months of history that
-//! are done and those that it asks; and of the body fetch, the bodies that came and since when the oldest session waits on its wanted ids
-//! (docs/spec/flow.md#status).
+//! also a relay that this step gives no session (paused, in the wait of the ladder, probed); the months that history asks
+//! them and those of them that are done; and of the body fetch, the bodies that came and since when the oldest session
+//! waits on its wanted ids (docs/spec/flow.md#status).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -1551,7 +1551,9 @@ impl Runner {
             clock,
             since,
             relays,
-            busy: self.runs.values().map(|r| r.relay).collect(),
+            busy: (self.runs.values().map(|r| r.relay))
+                .chain(self.coming.keys().copied())
+                .collect(),
             credit: self.parts.credit.get(),
             ways,
             nip77: *self.parts.neg.borrow() == Neg::MayStart,
