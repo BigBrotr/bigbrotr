@@ -788,7 +788,7 @@ mod tests {
             },
         ];
         for case in cases {
-            let relays = case
+            let relays: Vec<_> = case
                 .relays
                 .iter()
                 .map(|&(id, class, served, room)| Relay {
