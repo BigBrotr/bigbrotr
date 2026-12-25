@@ -2198,6 +2198,43 @@ async fn document_rule_of_a_retest() {
     assert_eq!(c.decided("wss://own.test/x").await, moved(own));
 }
 
+// Property: a pass of the re-tests reads the relays with separate paths once, however many hosts have a due test and
+// however many tests each host gets: here an endpoint test that says separate, then the own test of the alias, whose
+// host is one of them by then. The validation after it reads them no more. Source of truth: `system.query_log` as the
+// admin user, and the tests of each host in `alias_tests`.
+#[tokio::test]
+async fn a_pass_reads_the_separate_hosts_once() {
+    const HOSTS: usize = 12;
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    for n in 0..HOSTS {
+        let of = c.put(active(&format!("wss://h{n}.test"))).await;
+        c.put(alias_of(&format!("wss://h{n}.test/x"), of)).await;
+    }
+    let reads = async || -> Vec<u64> {
+        let sql = "SELECT count() FROM system.query_log WHERE current_database = ? AND type != 'QueryStart' \
+                   AND query LIKE 'SELECT DISTINCT reference FROM alias_tests%'";
+        c.db.query_log(sql, 1).await
+    };
+
+    c.retest(&tester, T0).await;
+    for n in 0..HOSTS {
+        let of = [format!("wss://h{n}.test/bb-"), format!("wss://h{n}.test/x")];
+        for url in of {
+            let tests = c.tests(&url).await;
+            let verdicts: Vec<&str> = tests.iter().map(|t| t.verdict.as_str()).collect();
+            assert_eq!(verdicts, ["separate"], "{url}");
+        }
+    }
+    assert_eq!(reads().await, [1]);
+
+    c.candidates(&["wss://h0.test/y", "wss://h1.test/y"]).await;
+    c.validate(&tester, T0 + 1_000).await;
+    assert!(c.state("wss://h0.test/y").await.is_some());
+    assert_eq!(reads().await, [1]);
+}
+
 // Property: on a host of the haven form with fewer than 10 events, `/x` and `/inbox/x`, which reach the relay of the
 // root, are aliases of the root by the document rule, each with one version of the relay map; `/inbox`, which gives
 // another document and the same events, is an `active` relay with an inconclusive test. Each `REQ` of a comparison to
