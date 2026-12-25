@@ -41,7 +41,7 @@ test-group = "server-global"
 # priority: the group starts first, beside the other tests; in the order of the names it would start late and
 # run on alone after the last other test.
 [test-groups.own-engines]
-max-threads = 2
+max-threads = 3
 
 [[profile.default.overrides]]
 filter = "binary_id(bigbrotr::deploy) | (binary_id(bigbrotr-jobs::io) & test(/^import::no_file_holds_a_core$/))"
