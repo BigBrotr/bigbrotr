@@ -663,6 +663,31 @@ fn reqs(net: &Handle, i: usize) -> usize {
     net.counters(i).reqs.len()
 }
 
+// Property: a comparison that finds room for its reference and none for the tested URL dials nothing and costs the
+// budget nothing: their host has one connection left. Source of truth: docs/spec/collect.md#limits (a connection that
+// never reached the relay is given back); the time by hand: 59 of the 60 of a host are back in 59 min.
+#[tokio::test]
+async fn a_comparison_with_no_room_costs_nothing() {
+    let c = Census::new().await;
+    let net = on_paths(1, vec![(At::Default, 0)]).await;
+    let root = format!("ws://room.test:{}", net.addr(0).port());
+    let dialer = c.net(&["room.test"]).await;
+    let of = c.put(active(&root)).await;
+    let full = at(T0 + 59 * MIN);
+    let (db, relay) = (c.db.postgres(), of.0.cast_signed());
+    let set = "UPDATE host SET conns_full = $2 WHERE id = (SELECT host FROM relay WHERE id = $1)";
+    assert_eq!(db.execute(set, &[&relay, &full]).await.unwrap(), 1);
+    let [url, reference] = [format!("{root}/x"), root].map(|u| canonical(&u).unwrap());
+    let sides = [(&url, None), (&reference, Some(of))].map(|(url, relay)| Side { url, relay });
+    let held = dialer.content(sides, T0 / 1_000).await;
+    assert!(matches!(held, Err(Held::Late)), "{held:?}");
+    dialer.write_asks().await;
+    assert_eq!(net.counters(0).upgrades.len(), 0);
+    let get = "SELECT h.conns_full FROM relay r JOIN host h ON h.id = r.host WHERE r.id = $1";
+    let left: SystemTime = db.query_one(get, &[&relay]).await.unwrap().get(0);
+    assert_eq!(left, full);
+}
+
 // Property: a path of a replay `CatchAll` relay that gives its document only at `/`, and one that gives it on every path,
 // each with a new `created_at_lower_limit` on each request, is an alias of the root at step 3: the candidate enters as
 // `alias` with one row of the test, one log row and the times of the next test, after 4 `REQ`s (its attempt, step 1,
@@ -2171,31 +2196,6 @@ async fn document_rule_of_a_retest() {
     );
     assert_eq!(step(c.tests("wss://own.test/x").await), by_document);
     assert_eq!(c.decided("wss://own.test/x").await, moved(own));
-}
-
-// Property: a comparison that finds room for its reference and none for the tested URL dials nothing and costs the
-// budget nothing: their host has one connection left. Source of truth: docs/spec/collect.md#limits (a connection that
-// never reached the relay is given back); the time by hand: 59 of the 60 of a host are back in 59 min.
-#[tokio::test]
-async fn a_comparison_with_no_room_costs_nothing() {
-    let c = Census::new().await;
-    let net = on_paths(1, vec![(At::Default, 0)]).await;
-    let root = format!("ws://room.test:{}", net.addr(0).port());
-    let dialer = c.net(&["room.test"]).await;
-    let of = c.put(active(&root)).await;
-    let full = at(T0 + 59 * MIN);
-    let (db, relay) = (c.db.postgres(), of.0.cast_signed());
-    let set = "UPDATE host SET conns_full = $2 WHERE id = (SELECT host FROM relay WHERE id = $1)";
-    assert_eq!(db.execute(set, &[&relay, &full]).await.unwrap(), 1);
-    let [url, reference] = [format!("{root}/x"), root].map(|u| canonical(&u).unwrap());
-    let sides = [(&url, None), (&reference, Some(of))].map(|(url, relay)| Side { url, relay });
-    let held = dialer.content(sides, T0 / 1_000).await;
-    assert!(matches!(held, Err(Held::Late)), "{held:?}");
-    dialer.write_asks().await;
-    assert_eq!(net.counters(0).upgrades.len(), 0);
-    let get = "SELECT h.conns_full FROM relay r JOIN host h ON h.id = r.host WHERE r.id = $1";
-    let left: SystemTime = db.query_one(get, &[&relay]).await.unwrap().get(0);
-    assert_eq!(left, full);
 }
 
 // Property: a pass of the re-tests reads the relays with separate paths once, however many hosts have a due test and

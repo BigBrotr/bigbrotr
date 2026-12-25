@@ -985,6 +985,11 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
     let limit_zero_ignored = Arc::new(AtomicBool::new(false));
     let stated = Arc::new(watch::channel(stored.stated).0);
+    // The cut can be of a time with a larger `page_max` or more memory.
+    let page = stored
+        .page
+        .map_or(PAGE_START, |cut| usize::try_from(cut).unwrap_or(usize::MAX))
+        .min(shared.limits.page_max);
     let ctx = Ctx {
         relay,
         url: url.clone(),
@@ -994,11 +999,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         broad: Arc::new(watch::channel(broad).0),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         probed: Arc::new(AtomicBool::new(false)),
-        page: Arc::new(AtomicUsize::new(
-            stored
-                .page
-                .map_or(PAGE_START, |cut| usize::try_from(cut).unwrap_or(usize::MAX)),
-        )),
+        page: Arc::new(AtomicUsize::new(page)),
         stated: Arc::clone(&stated),
         kinds,
         history_kinds,

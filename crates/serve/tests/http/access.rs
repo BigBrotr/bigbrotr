@@ -32,6 +32,7 @@ use crate::common::{
     Answer, COOKIE_KEY, HOUR, OPS, READ, access, asked, get, installation, limited, query, send,
     send_from, start, visitor,
 };
+use crate::record::whole::Whole as _;
 use crate::record::{ALL, INS, database, done, rebuild, run};
 use crate::world::{self, Chk, NOW, R, Ses};
 
@@ -585,9 +586,7 @@ async fn document(
         "relays-by-check" => {
             serde_json::to_value(q.relays(&relays(Sort::LastCheckMs), 2, after, b).await?)
         }
-        "event-relays" => {
-            serde_json::to_value(q.event_relays(&note, None, &all, 2, after, b).await?)
-        }
+        "event-relays" => serde_json::to_value(q.relays_of(&note, None, &all, 2, after, b).await?),
         "coverage" => {
             let filter = CoverageFilter::default();
             serde_json::to_value(q.coverage(By::Relay, &filter, 2, after, b).await?)

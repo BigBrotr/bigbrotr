@@ -532,6 +532,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                     drop(reserve.take());
                     let need = filter.limit.saturating_mul(EVENT_BYTES_START);
+                    // A larger page does not wait: its room never comes under a low credit, and the walks beside it take
+                    // each part of the room that comes free.
+                    if !self.fits(need) && walk.on_no_room() {
+                        continue;
+                    }
                     match self.reserve(need).await {
                         Ok(permit) => reserve = Some(permit),
                         // The credit fell to 0 while the page waited for room: no reservation is left, so a check
@@ -574,10 +579,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             let _ = walk.on_page(&[], true);
                         }
                         Answer::Closed(text) => walk.on_closed(Closed::parse(&text)),
-                        Answer::Lost | Answer::Unsent => walk.on_silence(),
+                        Answer::Lost => walk.on_silence(),
+                        Answer::Unsent => walk.on_unsent(),
                         Answer::Violation => walk.on_violation(),
                         // The next request cannot go out: the walk ends `refused` at the point reached.
-                        Answer::Refused { .. } | Answer::Paused => walk.on_refused(),
+                        Answer::Refused { open: true } => walk.on_notice(),
+                        Answer::Refused { open: false } | Answer::Paused => walk.on_refused(),
                         // The reservation of the page is spent at credit 0, or did not come back after the dial: a
                         // check would hold none (rule 7).
                         Answer::Budget | Answer::NoPermit => walk.on_spent(),
@@ -605,8 +612,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         drop(reserve);
         self.credit(&None);
         self.unsubscribe(&sub).await;
-        // A walk that `stop` ended says nothing of the page that was out.
-        if !self.stopping() {
+        // A walk that `stop` ended says nothing of the page that was out. A cut that is kept stays until a probe: a walk
+        // finds a lower one again, and a relay that leaves events out of its answers would lower it with each walk.
+        let kept = self.ctx.status.borrow().page.is_some();
+        if !self.stopping() && !kept {
             self.ctx.page.store(outcome.page, Ordering::Relaxed);
             if let Some(cut) = outcome.cut {
                 let cut = u32::try_from(cut).unwrap_or(u32::MAX);
@@ -957,6 +966,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
+    /// Whether the history pool has room for `bytes` now, under its credit.
+    fn fits(&self, bytes: usize) -> bool {
+        let pool = &self.ctx.pool;
+        let used = pool.in_use(PoolKind::History);
+        let room = pool.credit().get().saturating_sub(used);
+        u64::try_from(bytes).is_ok_and(|bytes| bytes <= room)
+    }
+
     /// A history permit of `bytes`, at most the whole pool, waited for under the credit: for the answer of a request
     /// (a request larger than the pool reserves the pool, and its answer takes top-ups), or for the permits that a
     /// dial gave back (`open`). Waiting for room is not silence. The wait ends at credit 0, also when the credit falls
@@ -1289,8 +1306,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.credit(reserve);
         let silent = self.ctx.silent();
         let (text, at) = loop {
-            let asked = clock.now();
-            let wait = deadline.saturating_sub(asked);
+            let wait = deadline.saturating_sub(clock.now());
             let starved = socket.ws.get_ref().starved();
             let frame = tokio::select! {
                 biased;
@@ -1299,8 +1315,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 () = clock.sleep(wait) => None,
             };
             // A wait for the budget is not silence: the silence clock starts again after it.
-            let ours = starving(socket, starved);
-            if frame.is_none() && ours {
+            if frame.is_none() && starving(socket, starved) {
                 *deadline = clock.now() + silent;
                 continue;
             }

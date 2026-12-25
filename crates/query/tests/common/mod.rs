@@ -4,6 +4,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
 pub(crate) mod fixture;
+pub(crate) mod whole;
 
 use std::fmt::Display;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
