@@ -29,6 +29,9 @@ pub use pass::pass;
 
 /// The job lock of the working tables, which a rebuild takes too.
 pub(crate) const LOCK: &str = "day_pass";
+/// Taken before `LOCK`: a removal past the history guard sees by it which of the two has that lock, and holds this one
+/// beside a rebuild, so no day starts there (`prune::statistics::beside`).
+const JOB: &str = "day_job";
 
 /// The tables that the job fills by insert days: each but those that have the days of the census.
 pub fn tables_of_insert_days() -> Vec<&'static str> {
@@ -145,13 +148,14 @@ pub async fn run(
 ) -> Result<Option<Report>, Error> {
     let limits = limits.into();
     let session = Session::open(job).await?;
-    if !session.try_lock(LOCK).await? {
+    if !session.try_lock(JOB).await? || !session.try_lock(LOCK).await? {
         return Ok(None);
     }
     let report = days(job, &session, now, limits).await?;
     // The end of the session frees the lock too, but some moments after the return: a run right after this one would
     // still meet it.
     session.unlock(LOCK).await?;
+    session.unlock(JOB).await?;
     Ok(Some(report))
 }
 

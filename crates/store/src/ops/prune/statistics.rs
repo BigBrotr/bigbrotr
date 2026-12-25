@@ -10,6 +10,8 @@ use bigbrotr_core::unix_ms;
 use serde::Deserialize;
 
 use super::{Lock, room};
+use crate::disk::DiskFreeMin;
+use crate::governor::{self, Bulk, Disk};
 use crate::ops::bulk;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::derived::{self, Derived, State};
@@ -153,12 +155,12 @@ impl Months<'_> {
 }
 
 /// What a removal has from before the copy to after the drop: the lock of the day job, which a rebuild holds too, so no
-/// day counts rows that go and that the copy lacks. `None`: a disk guard holds, so the holder of the lock stands still,
-/// and only a removal ends the guard.
-pub(super) struct Alone(Option<JobLock>);
+/// day counts rows that go and that the copy lacks. Beside a rebuild it has the other lock of the day job, and with
+/// neither the day stands still (`beside`).
+pub struct Alone(Option<JobLock>);
 
 impl Alone {
-    pub(super) async fn release(self) -> Result<(), Error> {
+    pub async fn release(self) -> Result<(), Error> {
         match self.0 {
             Some(lock) => lock.release("free the lock of the day job").await,
             None => Ok(()),
@@ -172,11 +174,29 @@ pub(super) async fn alone_now(store: &Store) -> Result<Option<Alone>, Error> {
     if let Some(lock) = JobLock::try_take(store, Key::DAY_PASS).await? {
         return Ok(Some(Alone(Some(lock))));
     }
-    if room::guarded(store).await? {
-        return Ok(Some(Alone(None)));
+    if let Some(alone) = beside(store, room::floor(store).await?).await? {
+        return Ok(Some(alone));
     }
     let lock = JobLock::take_within(store, Key::DAY_PASS, GUARD_EVERY).await?;
     Ok(lock.map(|lock| Alone(Some(lock))))
+}
+
+/// The right to remove beside the one that has the lock of the day job, while that one waits for the free space that only a
+/// removal brings: under the collection guard anyone, past the history guard a rebuild alone. `None`: no disk guard holds,
+/// or the daily statistics go on past the history guard and end by themselves (docs/spec/flow.md#days).
+pub async fn beside(store: &Store, disk_free_min: DiskFreeMin) -> Result<Option<Alone>, Error> {
+    let guard = governor::disk_guard(store, disk_free_min).await?;
+    if guard == Disk::None {
+        return Ok(None);
+    }
+    // No day runs, so a rebuild has the lock. It can end at the guard: with this one no day starts beside the removal.
+    if let Some(lock) = JobLock::try_take(store, Key::DAY_JOB).await? {
+        return Ok(Some(Alone(Some(lock))));
+    }
+    // The governor leaves the collection guard some space above it: until then the day stands still too.
+    let still =
+        guard == Disk::Collection || governor::go_ahead(store, disk_free_min).await == Bulk::Stop;
+    Ok(still.then_some(Alone(None)))
 }
 
 /// It waits for the end of the day or of the rebuild. `keep` has the lock from its caller.

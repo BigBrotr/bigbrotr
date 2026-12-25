@@ -500,11 +500,16 @@ pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
 /// Whether a disk guard holds now: then no go-ahead comes until space is free. A job that needs no space, or that frees
 /// some, does not wait for it (docs/spec/flow.md#disk).
 pub async fn disk_guarded(store: &Store, disk_free_min: DiskFreeMin) -> Result<bool, Error> {
+    Ok(disk_guard(store, disk_free_min).await? != Disk::None)
+}
+
+/// The disk guard that holds now.
+pub(crate) async fn disk_guard(store: &Store, disk_free_min: DiskFreeMin) -> Result<Disk, Error> {
     let volume = disk::volume(store).await?;
     let partitions = disk::partitions(store).await?;
     let guards = disk::thresholds(disk_free_min.value(volume, &partitions));
     // With a guard as the last state, so that it ends where it ends for the governor.
-    Ok(guards.disk(volume.free, Disk::History) != Disk::None)
+    Ok(guards.disk(volume.free, Disk::History))
 }
 
 /// The turns of two jobs of one process (docs/spec/code.md#maintain-jobs): a long job takes one for each of its steps,

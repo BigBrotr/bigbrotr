@@ -44,6 +44,8 @@ impl Key {
     pub(crate) const PRUNE_WAITS: Key = Key::new("prune_waits", "hashtext('prune_waits')::bigint");
     /// The day job, or a rebuild of a statistics table: `day::LOCK` of `crates/jobs`.
     pub(crate) const DAY_PASS: Key = Key::new("day_pass", "hashtext('day_pass')::bigint");
+    /// The day job alone, from before it takes `DAY_PASS`: `day::JOB` of `crates/jobs`.
+    pub(crate) const DAY_JOB: Key = Key::new("day_job", "hashtext('day_job')::bigint");
     /// One writer at the backup target (docs/spec/deploy.md#backup).
     pub(crate) const BACKUP: Key = Key::new("backup", "hashtext('backup')::bigint");
 

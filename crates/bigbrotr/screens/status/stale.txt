@@ -18,9 +18,9 @@ serve     ○ stale     last tick 1 h 3 min ago, its last numbers:
           fix: docker compose up -d serve
 maintain  ○ stale     last tick 1 h 2 min ago, its last numbers:
                       next: backup in 12 min · verify in 42 min
-                      daily statistics wait for more than 41 GB of free space
+                      daily statistics wait for more than 43 GB of free space
                       monthly statistics, rebuilds and compaction wait for more
-                      than 52 GB of free space
+                      than 54 GB of free space
           fix: docker compose up -d maintain
 stored    about 857 M events · 8.30 billion sightings
           on 1,702 relays · today 401,220 · yesterday 1.1 M

@@ -87,11 +87,12 @@ async fn refusal_of(store: &Store, table: &str, total: u64) -> Result<u64, Error
         .map_err(ch_error("read the engine refusal"))
 }
 
-/// Whether a disk guard holds the jobs back now (`governor::disk_guarded`).
-pub(super) async fn guarded(store: &Store) -> Result<bool, Error> {
+/// The engine refusal of `events` as the floor of the disk guards.
+pub(super) async fn floor(store: &Store) -> Result<DiskFreeMin, Error> {
     let total = disk::volume(store).await?.total;
-    let refuse = refusal_of(store, "events", total).await?;
-    governor::disk_guarded(store, DiskFreeMin::Bytes(refuse)).await
+    Ok(DiskFreeMin::Bytes(
+        refusal_of(store, "events", total).await?,
+    ))
 }
 
 /// The bytes on disk of each active partition of `table`.
