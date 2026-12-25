@@ -278,7 +278,7 @@ mod tests {
 
     use super::super::manifest::tests::manifest;
     use super::super::manifest::{PostgresFile, TableEntry, piece_path};
-    use super::{PieceProof, Pieces, Proofs, Target, Trust, known, name, path};
+    use super::{PieceProof, Pieces, Proofs, Target, Trust, known, path};
 
     const NOW: i64 = 1_800_000_000_000;
 

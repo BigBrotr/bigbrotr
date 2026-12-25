@@ -337,9 +337,9 @@ async fn states() {
     )
     .await;
     let (status, _, problem) = refusal(&q, &all, None).await;
-    let run = &problem["last"];
+    let shown = &problem["last"];
     assert_eq!(
-        (status, &run["run"], &run["passes"]),
+        (status, &shown["run"], &shown["passes"]),
         (503, &json!(3), &json!(500)),
         "{problem}"
     );
