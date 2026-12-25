@@ -13,7 +13,7 @@ use super::day::{Day, Limits, ROWS, over};
 use super::{Cut, Key};
 use crate::ops::prune::kept;
 use crate::ops::sighted;
-use crate::pg::rows::epoch_journal::{self, Journal};
+use crate::pg::rows::epoch_journal;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// The epochs of a sample, and the bodies that it checks of each (start values).
@@ -107,8 +107,23 @@ pub(super) async fn sample(
         sample.counts[0] += crate::count(stored.bodiless());
         sample.counts[1] += crate::count(stored.unsighted());
     }
-    for row in cut_rows(store).await? {
-        let bodies = middle(row.entries.iter().map(journaled).collect());
+    // Per epoch of the journal, bodies of its first row and the sightings of all of them, one row in memory at a time:
+    // an epoch holds a sighting once.
+    let mut cut: Vec<(u64, Vec<Body>, u64)> = Vec::new();
+    if stopped_in_an_epoch(store).await? {
+        epoch_journal::each(store.postgres(), |row| {
+            let sightings = crate::count(super::sightings(&row, |_| true));
+            match cut.last_mut() {
+                Some((epoch, _, all)) if *epoch == row.epoch => *all += sightings,
+                _ => {
+                    let bodies = middle(row.entries.iter().map(journaled).collect());
+                    cut.push((row.epoch, bodies, sightings));
+                }
+            }
+        })
+        .await?;
+    }
+    for (epoch, bodies, sightings) in cut {
         let stored = match timeout_at(end, stored(store, &bodies, after, limits)).await {
             Err(_) => break,
             Ok(Err(e)) if over(&e) => continue,
@@ -116,8 +131,8 @@ pub(super) async fn sample(
         };
         if stored.unsighted() > 0 {
             sample.cuts.push(Cut {
-                epoch: row.epoch,
-                sightings: crate::count(super::sightings(&row, |_| true)),
+                epoch,
+                sightings,
                 whole: false,
             });
         }
@@ -239,17 +254,14 @@ async fn stored(
     })
 }
 
-/// The journal rows of a collect that has stopped (docs/spec/data.md#writer-stopped); none beside a live one, whose row
-/// is the epoch in flight.
-async fn cut_rows(store: &Store) -> Result<Vec<Journal>, Error> {
+/// Whether the journal has rows of a collect that has stopped (docs/spec/data.md#writer-stopped). Beside a live one they
+/// are the epochs in flight.
+async fn stopped_in_an_epoch(store: &Store) -> Result<bool, Error> {
     let pg = store.postgres();
     let any: bool = pg
         .query_one("SELECT EXISTS (SELECT 1 FROM epoch_journal)", &[])
         .await
         .map_err(pg_error("look for a row of the epoch journal"))?
         .get(0);
-    if !any || store.collect_locked().await? || store.chain_inserts_running().await? > 0 {
-        return Ok(Vec::new());
-    }
-    epoch_journal::read(pg).await
+    Ok(any && !store.collect_locked().await? && store.chain_inserts_running().await? == 0)
 }

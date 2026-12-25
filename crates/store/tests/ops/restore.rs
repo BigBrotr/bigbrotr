@@ -28,6 +28,7 @@ use bigbrotr_store::ops::{
     Facts, Halt, Hooks, LOCATORS, OpsCmd, OpsReport, Plan, REBUILT, doctor, rebuild, reconcile,
     repair,
 };
+use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, PART};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, TempDb};
@@ -35,6 +36,7 @@ use bigbrotr_store::writer::Lane;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::backup::{
     DEC, NOV, OwnCollection, SECRET, clean, credentials_file, manifest, plan, start, target,
@@ -273,6 +275,16 @@ pub(crate) async fn read_times(db: &TempDb, from: &str) -> Vec<(u32, i64, i64)> 
 
 /// The restore of the backup `id` at `target` into the pair of `b`, as `on_a_new_host` runs it.
 pub(crate) async fn onto(b: &TempDb, target: &Target, id: &str) -> Result<RestoreDoc, Error> {
+    through(b, b.store(), target, id).await
+}
+
+/// `onto` with the connections of `store`, a store of `b`.
+pub(crate) async fn through(
+    b: &TempDb,
+    store: &Store,
+    target: &Target,
+    id: &str,
+) -> Result<RestoreDoc, Error> {
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
         Folder::new(&format!("{}_out", b.name())),
@@ -280,7 +292,7 @@ pub(crate) async fn onto(b: &TempDb, target: &Target, id: &str) -> Result<Restor
     let user = User::new(b, &secrets);
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
-    restore::run(b.store(), target, &plan_of(id, &secrets, &users, &toml)).await
+    restore::run(store, target, &plan_of(id, &secrets, &users, &toml)).await
 }
 
 /// The rows of every table of the PostgreSQL schema of `db`, by name.
@@ -2210,7 +2222,7 @@ async fn arrival_walk_waits_for_its_rebuild() {
 // sighting of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and
 // keeps the journal rows. The next start of collect finds no body of either row, so it writes no sighting and no
 // `by_arrival` row, and leaves no open number and no journal row: no body without a sighting and no sighting without
-// its body, in either lane. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by
+// its body, in either lane. An epoch of three journal rows comes back whole. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by
 // SQL, docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_numbers_of_both_lanes() {
@@ -2240,13 +2252,35 @@ async fn open_numbers_of_both_lanes() {
         30,
         "the bodies of the cut epochs are stored"
     );
+    // An epoch of bodies that never arrived, as a third writer would leave it.
+    let long = Journal {
+        epoch: u64::try_from(W_MS + 30_000).unwrap(),
+        ins: 20_796,
+        entries: (0..u64::try_from(2 * PART + 1).unwrap())
+            .map(|created_at| Entry {
+                kind: 1,
+                pubkey: [7; 32],
+                created_at,
+                id: Sha256::digest(created_at.to_le_bytes()).into(),
+                relay: relays[0].0,
+                method: 1,
+                first_seen: W_MS,
+                level: 30,
+            })
+            .collect(),
+        samples: Vec::new(),
+    };
+    let written = epoch_journal::write(&mut super::doctor::pg_session(&a).await, &long).await;
+    let written = written.unwrap().unwrap();
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
 
     let b = TempDb::unmigrated().await;
     onto(&b, &target, &backup.id).await.unwrap();
+    let restored = epoch_journal::each(b.postgres(), |_| ()).await.unwrap();
+    assert_eq!(restored.last(), Some(&written));
     let count = async |sql: &str| -> i64 { b.postgres().query_one(sql, &[]).await.unwrap().get(0) };
-    let journals = "SELECT count(*) FROM epoch_journal";
+    let journals = "SELECT count(DISTINCT epoch) FROM epoch_journal";
     let end = async || {
         open_epoch::end_of_walk(b.postgres())
             .await
@@ -2254,7 +2288,7 @@ async fn open_numbers_of_both_lanes() {
             .unwrap()
     };
     assert_eq!(count("SELECT count(*) FROM open_epoch").await, 2);
-    assert_eq!(count(journals).await, 2);
+    assert_eq!(count(journals).await, 3);
     assert_eq!(bodies(&b).await, 10, "the bodies with a restored sighting");
     assert_eq!(end().await, 1, "the epoch of `record` alone");
 
@@ -2266,7 +2300,7 @@ async fn open_numbers_of_both_lanes() {
         .collect();
     freed.sort();
     assert_eq!(freed, [("bulk".to_owned(), 1), ("live".to_owned(), 1)]);
-    assert_eq!(count(journals).await, 2);
+    assert_eq!(count(journals).await, 3);
     // An import goes on without collect, and a client follows it.
     b.postgres()
         .execute(
@@ -2280,7 +2314,8 @@ async fn open_numbers_of_both_lanes() {
 
     let done = b.writer().await.complete_journal().await.unwrap();
     let done: Vec<_> = done.iter().map(|d| (d.sightings, d.not_found)).collect();
-    assert_eq!(done, [(0, 10), (0, 10)]);
+    let long = u64::try_from(long.entries.len()).unwrap();
+    assert_eq!(done, [(0, 10), (0, 10), (0, long)]);
     assert_eq!(count("SELECT count(*) FROM open_epoch").await, 0);
     assert_eq!(count(journals).await, 0);
     assert_eq!(bodies(&b).await, 10);
@@ -2317,7 +2352,7 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
-    let doc = onto(&b, &target, &backup.id).await.unwrap();
+    let doc = Box::pin(onto(&b, &target, &backup.id)).await.unwrap();
     clean(&target).await;
     let rows = b
         .postgres()

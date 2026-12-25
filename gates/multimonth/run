@@ -223,7 +223,7 @@ report() {
       partial: ($partial | length > 0), partial_reasons: ($partial | split("\n") | map(select(length > 0))),
       setup: { months: ($months | split(" ")), sightings_per_month: $rows, sync_rows: $sync_rows,
                sync_sightings_per_s: $rate, epoch_s: 2, bucket: "00", files: $files, sightings_per_event: 9.69,
-               cpus: "16-23", memory: "24g", read_limit_ms: $read_limit },
+               cpus: "16-23", memory: "24GB", read_limit_ms: $read_limit },
       measures: $measures,
       series: { fill: $fill, epochs: $epochs, samples: $samples, reads: $reads, optimize: $optimize },
       oom_kill: { clickhouse: $oom_ch, postgres: $oom_pg },

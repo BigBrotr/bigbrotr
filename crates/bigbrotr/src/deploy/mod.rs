@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::cli::{Failure, Global, Out, Shell, Style};
 use crate::config::seeds::Seeds;
-use crate::config::{Checked, Finding, NO_FILE};
+use crate::config::{Checked, Config, Finding, NO_FILE};
 
 /// The command that starts what `config env` wrote.
 const START: &str = "docker compose up -d";
@@ -215,6 +215,13 @@ pub(crate) fn last_file(seeds: Option<Result<Seeds, String>>) -> Result<Checked,
         Some(error) if error.rule == NO_FILE => Err(format!("{path} is missing")),
         Some(_) => Err(format!("{path} has an error")),
     }
+}
+
+/// The keys of `last_file` when `file` is the `bigbrotr.toml` of the install folder that the working folder is.
+pub(crate) fn copy_of(file: &Checked) -> Option<Config> {
+    let of_folder = env::is_install_folder() && env::is_own_file(&file.text);
+    let mut last = of_folder.then(|| last_file(Seeds::load()).ok()).flatten()?;
+    last.readable()
 }
 
 /// The file of `-c` and its install folder, for `status` and `doctor`. `None`: the working folder is not its install

@@ -15,7 +15,7 @@ services:
   clickhouse:
     ports: !override ["127.0.0.1:18423:8123"]
     cpuset: "16-23"
-    mem_limit: 22g
+    mem_limit: "22000000000"  # with PostgreSQL 24 GB as the product reads it; Docker reads g as GiB
     environment: {CLICKHOUSE_DO_NOT_CHOWN: "1"}
     tmpfs: !override []
     volumes:
@@ -30,7 +30,7 @@ services:
     tmpfs: !override []
     volumes: [{type: bind, source: "${ENGINE_DATA:?}/postgres", target: /var/lib/postgresql, bind: {create_host_path: false}}]
     cpuset: "16-23"
-    mem_limit: 2g
+    mem_limit: "2000000000"
 
 configs:
   multimonth-logs:

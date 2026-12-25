@@ -1,20 +1,27 @@
 #!/bin/sh
 # v0.9 exit, row 5 of docs/EXIT.md#v0.9: the NIP-77 server memory of the archive relay (docs/spec/api.md#archive-relay),
 # on the stack bigbrotr-staging-2 (install folder /data/staging-2/current, docs/spec/deploy.md#staging) at
-# memory = "6GB", collect stopped, with a record of more than the cap (docs/EXIT.md, Runs: a row that stops collect or
+# memory = "3GB", collect stopped, with a record of more than the cap (docs/EXIT.md, Runs: a row that stops collect or
 # changes the memory runs on its own stack). Pass values, as the row gives them:
 # - the cap is read from the server: a NEG-OPEN over a bounded window of past created_at that holds more than the cap
 #   gets NEG-ERR with the text `blocked: <n> records, limit <cap>; narrow the filter` (docs/spec/api.md#archive-relay),
 #   and n is above the cap. The windows end an hour ago and start 1 h, 2 h, 4 h, ... before that; a window the server
 #   accepts (NEG-MSG) is closed and widened. So the server never has to count the whole record (which can be outside
 #   the request budget, docs/spec/api.md#budget);
-# - serve's mem_limit is its share (docs/spec/config.md#shares item 3), so the pass is: memory.max of the serve cgroup
-#   is a number of bytes at most the serve share of 6GB, 269,676,144 B; one session at the cap and 16 at once complete
-#   (each at the cap); and the oom_kill count of serve (memory.events) is 0 for both;
+# - serve's mem_limit is its part of memory (docs/spec/config.md#shares), so memory.max of the serve cgroup is a number
+#   of bytes at most that part, and the oom_kill count of serve (memory.events) is 0 in each measure;
+# - at memory = "3GB" and the default parts (serve 268,435,456 B): one session at the cap completes; two at the cap,
+#   open together, complete; of 16 that start at one moment each completes at the cap or gets `rate-limited`, at least
+#   one completes, and each refused one completes when it asks again after the others;
+# - at memory = "4GB" with `serve = "850MB"` in [resources.memory_parts] (docs/spec/api.md#sync-memory: it holds 16
+#   sessions at the cap; the least parts of the other services beside it need more than 3 GB): 16 at the cap, all open
+#   together for at least 1 s, complete;
 # - reported for the close, no pass value: the peak serve memory (`memory.peak` of the serve container's cgroup) of
-#   one session and of 16 at once, and the `max` and `high` counts of memory.events (the times serve reached its
-#   limit). When `max` is above 0 the peak is the limit, not a measure of the need, and the script says so.
-# serve restarts before each of the two measures, so its cgroup is new and memory.peak and memory.events count from
+#   each measure, and the `max` and `high` counts of memory.events (the times serve reached its limit). When `max` is
+#   above 0 the peak is the limit, not a measure of the need, and the script says so.
+# The script writes the two values of the second configuration into bigbrotr.toml of the stack, and puts the file back
+# at its end.
+# serve restarts before each measure, so its cgroup is new and memory.peak and memory.events count from
 # that start. The window of past created_at is chosen by COUNT (NIP-45), an aid only: its `until` is an hour ago, and
 # its `since` is the one with the largest count <= cap (a bisection to 1 s, so at most the records of one second are
 # below the cap). "At the cap" is N in [0.99 x cap, cap]: the session is judged by strfry's own count N: N <= cap and
@@ -27,8 +34,8 @@
 # token (docs/spec/api.md#access), which strfry cannot send; python3 sends NEG-OPEN and COUNT.
 # The 8 connections per client address of docs/spec/security.md#limits: each strfry container is on the default network
 # of bigbrotr-staging-2 with its own address and opens one connection, straight to serve (the client address is the TCP
-# peer, docs/spec/security.md#public-mode), so 16 sessions come from 16 addresses. All 16 start at one moment.
-# "All 16 open together for at least 1 s" is judged from session activity, not from process times: the websocat of
+# peer, docs/spec/security.md#public-mode), so 16 sessions come from 16 addresses. The sessions of a measure start at one moment.
+# "Open together" (for 16 at least 1 s) is judged from session activity, not from process times: the websocat of
 # each container logs every NEG-OPEN, NEG-MSG and NEG-ERR it passes (websocat's log: overlay) with the host uptime
 # (/proc/uptime, the same clock in every container); a session is open from the time its first NEG-MSG is received
 # from serve (serve has loaded its set and answers) to the time its last NEG-MSG or NEG-ERR is received from serve, and
@@ -49,7 +56,7 @@ ACC_NAME=v0.9-neg-memory
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need "docker compose" websocat curl jq python3 git gh
-SHARE=269676144
+SHARE=268435456
 STRFRY=dockurr/strfry@sha256:599ab3500dbfbe6cb78c668e1892cd9802c192d066df4660e8e3175034a8344d
 ROOT=/data/staging-2
 STACK=$ROOT/current
@@ -65,16 +72,24 @@ for r in "$ROOT"/*/RUN_START; do
   [ -z "$(find "$(dirname "$r")" -type f -mmin -10 | head -n 1)" ] \
     || acc_fail "a long run uses bigbrotr-staging-2 ($(dirname "$r") was written in the last 10 minutes): this row never runs on the stack of a long run"
 done
-sed -n '/^\[resources\]/,/^\[/p' "$STACK/bigbrotr.toml" | grep -Eq '^memory *= *"6GB"' \
-  || acc_fail "$STACK/bigbrotr.toml does not set [resources] memory = \"6GB\""
+sed -n '/^\[resources\]/,/^\[/p' "$STACK/bigbrotr.toml" | grep -Eq '^memory *= *"3GB"' \
+  || acc_fail "$STACK/bigbrotr.toml does not set [resources] memory = \"3GB\""
+! grep -Eq '^[^#]*memory_parts' "$STACK/bigbrotr.toml" \
+  || acc_fail "$STACK/bigbrotr.toml sets a part of memory by hand: this row starts at the default parts"
 TOKEN=$(awk '$1 == "ops" { print $2 }' "$STACK/secrets/serve_tokens" 2> /dev/null)
 [ -n "$TOKEN" ] || acc_fail "no ops token in $STACK/secrets/serve_tokens"
 export TOKEN
 
 dir=$(mktemp -d "${TMPDIR:-/tmp}/bb-$ACC_NAME.XXXXXX")
 restart=''
+changed=''
 cleanup() {
   docker ps -aq --filter "name=bbacc-neg-$$-" | xargs -r docker rm -f > /dev/null 2>&1 || true
+  if [ -n "$changed" ]; then
+    cat "$dir/bigbrotr.toml" > "$STACK/bigbrotr.toml"
+    (up "$STACK" serve) || { cp "$dir/bigbrotr.toml" "$ROOT/bigbrotr.toml.before-$ACC_NAME"
+      echo "$ACC_NAME: start serve of bigbrotr-staging-2 by hand; its configuration is back, a copy is in $ROOT" >&2; }
+  fi
   if [ -n "$restart" ]; then dc start collect > /dev/null 2>&1 || echo "$ACC_NAME: start collect of bigbrotr-staging-2 again by hand" >&2; fi
   rm -rf "$dir"
 }
@@ -211,7 +226,7 @@ EOF
 window=$(head -n 1 "$dir/window")
 wcount=$(sed -n 2p "$dir/window")
 
-# 17 strfry containers with empty databases, each with its own address on that network and a websocat in front of
+# 16 strfry containers with empty databases, each with its own address on that network and a websocat in front of
 # serve, started before the measure, so the 16 sessions start within a moment. The websocat logs each NEG-OPEN,
 # NEG-MSG and NEG-ERR it passes as "<uptime> READ|WRIT <type>" (READ from serve, WRIT to serve) to /tmp/neg.log.
 # With the log: overlay websocat needs --no-line, else it waits for a newline that a WebSocket message never has.
@@ -219,17 +234,17 @@ wcount=$(sed -n 2p "$dir/window")
 NEGLOG='{ h = substr($0, 1, 40) } h ~ /^(READ|WRITE) [0-9]+ .*NEG-(OPEN|MSG|ERR)/ { getline t < "/proc/uptime"
   close("/proc/uptime"); split(t, u, " "); match(h, /NEG-(OPEN|MSG|ERR)/)
   print u[1], substr(h, 1, 4), substr(h, RSTART, RLENGTH); fflush() }'
-for i in $(seq 0 16); do
+for i in $(seq 1 16); do
   c="bbacc-neg-$$-$i"
   docker run -d --network "$net" --name "$c" -v "$WEBSOCAT:/usr/local/bin/websocat:ro" --entrypoint sh "$STRFRY" \
     -c 'cp /etc/strfry.conf.default /etc/strfry.conf && mkdir -p strfry-db && exec sleep infinity' > /dev/null \
     || acc_fail "cannot start the strfry container $i ($STRFRY)"
   docker exec -d -e TOKEN -e NEGLOG="$NEGLOG" "$c" sh -c \
     'websocat -E -t --no-line -B 4194304 ws-l:127.0.0.1:7777 log:ws://serve:7070/relay -H "Authorization: Bearer $TOKEN" 2>&1 > /dev/null \
-       | awk "$NEGLOG" > /tmp/neg.log' \
+       | awk "$NEGLOG" >> /tmp/neg.log' \
     || acc_fail "cannot start websocat in the strfry container $i"
 done
-for i in $(seq 0 16); do
+for i in $(seq 1 16); do
   j=0
   until docker exec "bbacc-neg-$$-$i" sh -c 'netstat -ltn | grep -q "127.0.0.1:7777 "'; do
     j=$((j + 1)); [ $j -le 30 ] || acc_fail "websocat does not listen in the strfry container $i"; sleep 1
@@ -239,18 +254,21 @@ addrs=$(for i in $(seq 1 16); do docker inspect -f "{{(index .NetworkSettings.Ne
 check "$addrs" == 16 "client addresses of the 16 sessions"
 # session N [T0]: one NIP-77 session from the empty strfry N, started when the host uptime reaches T0; prints
 # "<records> <uptime of its first NEG-MSG from serve> <uptime of its last NEG-MSG or NEG-ERR from serve>" ("none" for
-# a missing value).
+# a missing value; "rate-limited" in place of the records when serve refused it so). A container serves one session
+# after the other.
 session() {
   docker exec -e WINDOW="$window" -e T0="${2:-0}" "bbacc-neg-$$-$1" sh -c '
+    : > /tmp/neg.log
     while awk -v t="$T0" "{ exit !(\$1 < t) }" /proc/uptime; do sleep 0.05; done
-    n=$(./strfry sync ws://127.0.0.1:7777 --filter "$WINDOW" --dir none 2>&1 \
-          | grep -o "Set reconcile complete. Have [0-9]* need [0-9]*" | sed "s/.* need //")
+    ./strfry sync ws://127.0.0.1:7777 --filter "$WINDOW" --dir none > /tmp/sync.log 2>&1
+    n=$(grep -o "Set reconcile complete. Have [0-9]* need [0-9]*" /tmp/sync.log | sed "s/.* need //")
+    [ -n "$n" ] || ! grep -q "NEG-ERR.*\"rate-limited: the sessions of this relay leave room for" /tmp/sync.log || n=rate-limited
     sleep 1
     a=$(awk "\$2 == \"READ\" && \$3 == \"NEG-MSG\" { print \$1; exit }" /tmp/neg.log)
     b=$(awk "\$2 == \"READ\" && \$3 != \"NEG-OPEN\" { b = \$1 } END { print b }" /tmp/neg.log)
     echo "${n:-none} ${a:-none} ${b:-none}"'
 }
-at_cap() { [ -n "$1" ] && [ "$1" != none ] && [ "$1" -le "$CAP" ] && [ $((100 * $1)) -ge $((99 * CAP)) ]; }
+at_cap() { case "$1" in '' | *[!0-9]*) return 1 ;; esac; [ "$1" -le "$CAP" ] && [ $((100 * $1)) -ge $((99 * CAP)) ]; }
 # fresh_serve: restart serve and wait for its relay; sets SID to the Id of the serve container, STARTED to the raw
 # StartedAt of its start and CG to the cgroup of that start. `docker restart` sets RestartCount to 0, so RestartCount 0
 # here says that STARTED is the start that this restart made: no OOM kill and restart by the policy came before the
@@ -266,7 +284,7 @@ fresh_serve() {
   CG=/sys/fs/cgroup/system.slice/docker-$SID.scope
   [ -r "$CG/memory.peak" ] || acc_fail "no memory.peak in $CG (cgroup v2 with the systemd driver)"
   MAX=$(cat "$CG/memory.max")
-  check "$MAX" "<=" "$SHARE" "memory.max of the serve cgroup (the limit of serve at 6GB), B"
+  check "$MAX" "<=" "$SHARE" "memory.max of the serve cgroup (the limit of serve), B"
 }
 # events: the max and high counts of serve's memory.events since fresh_serve, as "max <n> high <n>".
 events() { awk '$1 == "max" || $1 == "high" { printf "%s%s %s", (n++ ? " " : ""), $1, $2 }' "$CG/memory.events"; }
@@ -284,36 +302,66 @@ oom() {
   echo "$k"
 }
 
-fresh_serve
-s0=$(session 0) || s0=""
-n=${s0%% *}
-one=$(cat "$CG/memory.peak"); oom_one=$(oom) || exit 1; ev_one=$(events)
-at_cap "$n" || acc_fail "the single session gave ${n:-no} records, not in [0.99 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
-
-fresh_serve
-pids=
-t0=$(awk '{ printf "%.2f", $1 + 5 }' /proc/uptime)
-for i in $(seq 1 16); do session "$i" "$t0" > "$dir/n.$i" 2> /dev/null & pids="$pids $!"; done
-# shellcheck disable=SC2086 # one PID per word
-wait $pids || true
-sixteen=$(cat "$CG/memory.peak"); oom_sixteen=$(oom) || exit 1; ev_sixteen=$(events)
-for i in $(seq 1 16); do
-  read -r ni ai bi < "$dir/n.$i" || ni=""
-  at_cap "$ni" || acc_fail "session $i of 16 gave ${ni:-no} records, not in [0.99 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
-  check "${ai:-none}" ">" 0 "uptime of the first NEG-MSG from serve in session $i of 16, s"
-  check "${bi:-none}" ">=" "$ai" "uptime of the last NEG-MSG or NEG-ERR from serve in session $i of 16, s"
-done
-overlap=$(cat "$dir"/n.* | awk 'NR == 1 || $2 > s { s = $2 } NR == 1 || $3 < e { e = $3 } END { printf "%.2f", e - s }')
-echo "$ACC_NAME: all 16 sessions were open at once for $overlap s (latest first NEG-MSG from serve to earliest last NEG-MSG or NEG-ERR from serve)"
-check "$overlap" ">=" 1 "seconds when all 16 sessions were open at once"
-
 mb() { awk -v b="$1" 'BEGIN { printf "%.0f MB", b / 1e6 }'; }
 limited() { case " $1 " in *" max 0 "*) ;; *) echo " (serve reached its limit: this peak is memory.max, not a measure of the need)" ;; esac; }
-echo "$ACC_NAME: window $window: $n records per session by strfry, $wcount by COUNT (cap $CAP)"
-echo "$ACC_NAME: serve memory.peak, one session: $(mb "$one") ($one B), memory.events $ev_one$(limited "$ev_one")"
-echo "$ACC_NAME: serve memory.peak, 16 sessions at once: $(mb "$sixteen") ($sixteen B), memory.events $ev_sixteen$(limited "$ev_sixteen")"
-echo "$ACC_NAME: serve share of 6GB: $SHARE B; serve memory.max: $MAX B; oom_kill of serve: $oom_one with one session, $oom_sixteen with 16"
-check "$oom_one" == 0 "oom_kill of serve with one session"
-check "$oom_sixteen" == 0 "oom_kill of serve with 16 sessions"
-check "$sixteen" "<=" "$SHARE" "serve memory.peak with 16 sessions at once, B"
-echo "$ACC_NAME: 16 NIP-77 sessions at the cap $CAP complete within the serve share of the smallest memory"
+# measure K: K sessions that start at one moment on a serve just started; their lines go to $dir/n.1 to $dir/n.K, and
+# the peak and the counts of memory.events are printed. An OOM kill of serve fails.
+measure() {
+  fresh_serve
+  pids=
+  t0=$(awk '{ printf "%.2f", $1 + 5 }' /proc/uptime)
+  for i in $(seq 1 "$1"); do session "$i" "$t0" > "$dir/n.$i" 2> /dev/null & pids="$pids $!"; done
+  # shellcheck disable=SC2086 # one PID per word
+  wait $pids || true
+  peak=$(cat "$CG/memory.peak"); killed=$(oom) || exit 1; ev=$(events)
+  echo "$ACC_NAME: serve part $SHARE B, memory.max $MAX B, $1 session(s) at once: memory.peak $(mb "$peak") ($peak B), memory.events $ev$(limited "$ev"), oom_kill $killed"
+  check "$killed" == 0 "oom_kill of serve with $1 session(s) at once"
+  check "$peak" "<=" "$SHARE" "serve memory.peak with $1 session(s) at once, B"
+}
+# together K SECONDS: the K sessions of the measure completed at the cap, and were open at once for at least SECONDS.
+together() {
+  for i in $(seq 1 "$1"); do
+    read -r ni ai bi < "$dir/n.$i" || ni=""
+    at_cap "$ni" || acc_fail "session $i of $1 gave ${ni:-no} records, not in [0.99 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
+    check "${ai:-none}" ">" 0 "uptime of the first NEG-MSG from serve in session $i of $1, s"
+    check "${bi:-none}" ">=" "$ai" "uptime of the last NEG-MSG or NEG-ERR from serve in session $i of $1, s"
+  done
+  overlap=$(for i in $(seq 1 "$1"); do cat "$dir/n.$i"; done \
+    | awk 'NR == 1 || $2 > s { s = $2 } NR == 1 || $3 < e { e = $3 } END { printf "%.2f", e - s }')
+  echo "$ACC_NAME: the $1 session(s) were open at once for $overlap s (latest first NEG-MSG from serve to earliest last NEG-MSG or NEG-ERR from serve)"
+  check "$overlap" ">=" "$2" "seconds when all $1 session(s) were open at once"
+}
+
+echo "$ACC_NAME: window $window: $wcount records by COUNT (cap $CAP)"
+measure 1
+together 1 0
+measure 2
+together 2 0
+
+measure 16
+complete=0
+refused=
+for i in $(seq 1 16); do
+  read -r ni ai bi < "$dir/n.$i" || ni=""
+  if [ "$ni" = rate-limited ]; then refused="$refused $i"; continue; fi
+  at_cap "$ni" || acc_fail "session $i of 16 gave ${ni:-no} records: neither at the cap $CAP nor refused with rate-limited"
+  complete=$((complete + 1))
+done
+check "$complete" ">=" 1 "sessions of 16 at one moment that completed"
+for i in $refused; do
+  s=$(session "$i") || s=""
+  at_cap "${s%% *}" || acc_fail "session $i was refused beside the others and gave ${s%% *} records when it asked again alone"
+done
+k=$(oom) || exit 1
+check "$k" == 0 "oom_kill of serve with the refused sessions that asked again"
+echo "$ACC_NAME: of 16 sessions at one moment $complete completed; the others were refused with rate-limited and completed when they asked again"
+
+cp "$STACK/bigbrotr.toml" "$dir/bigbrotr.toml"
+changed=1
+sed -i '/^\[resources\]/,/^\[/s/^memory *= *"3GB"/memory = "4GB"/' "$STACK/bigbrotr.toml"
+printf '\n[resources.memory_parts]\nserve = "850MB"\n' >> "$STACK/bigbrotr.toml"
+up "$STACK" serve
+SHARE=850000000
+measure 16
+together 16 1
+echo "$ACC_NAME: NIP-77 sessions at the cap $CAP stay in the part of serve: 1, 2 and 16 at once at 3GB, 16 open together with serve = \"850MB\""
