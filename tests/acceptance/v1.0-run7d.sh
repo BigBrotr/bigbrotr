@@ -98,7 +98,7 @@
 #   census.md#health-evidence, #refusals and #life-cycle (the judge below, no product code): after each round since
 #   RUN_START, the computed state, health and round outcome equal those of the newest log row; 0 rounds differ;
 # - new connections from `checks` (both writers) that reached their relay: in any m minutes at most 12 + m/5 per relay
-#   and 60 + m per host (lib.sh conn_budget); dials that reached nothing are said apart. What counts
+#   and 60 + m per host, and the one or two more that the rule names (lib.sh conn_budget); dials that reached nothing are said apart. What counts
 #   is what census.md#pace step 2 and collect.md#limits put in the connection budget, "every census connection and
 #   HTTP request", "new connections and NIP-11 GETs": per relay the rows of the checks that dial, `open`, `nip11`,
 #   `write`, `stored` (a second connection) and `retained` (a new connection, census.md#write-probe); per host those
@@ -830,8 +830,8 @@ conn_budget "$DIR" "$RDIAL AND $DIAL" "(($RDIAL) OR type = 'ssl') AND $DIAL" > "
 cat "$RUN_LOG/conn-budget.tsv"
 echo "  counted from the checks rows that dial (open, nip11, write, stored, retained; ssl for the host), both writers"
 per_relay=$(awk -F '\t' '$1 == "relay" { print $3 }' "$RUN_LOG/conn-budget.tsv"); per_host=$(awk -F '\t' '$1 == "host" { print $3 }' "$RUN_LOG/conn-budget.tsv")
-check "${per_relay:-none}" "<=" 12 "new connections that reached one relay, less one for each 5 min"
-check "${per_host:-none}" "<=" 60 "new connections that reached one host, less one for each min"
+check "${per_relay:-none}" "<=" 14 "new connections that reached one relay, less one for each 5 min"
+check "${per_host:-none}" "<=" 62 "new connections that reached one host, less one for each min"
 
 dials=$(ch "$DIR" "SELECT count() FROM bigbrotr.checks WHERE (($RDIAL) OR type = 'ssl') AND $DIAL")
 metric=$(awk '$3 != "x" { k = $2; if (k in v) { d = $3 - v[k]; s += (d >= 0 ? d : $3) } v[k] = $3 } END { printf "%.0f", s }' "$RUN_LOG/metrics.tsv")

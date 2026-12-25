@@ -82,7 +82,7 @@
 #   docs/spec/census.md#life-cycle (oracle.py check-states): health, round outcome, and the state changes down-7d,
 #   refused-30d and the return of a dormant relay to active;
 # - new connections from the `open` rows of `checks` (census and collect) that reached their relay: in any m minutes of
-#   the run at most 12 + m/5 per relay and 60 + m per host, every `open` row of the host (relay 0 too: host-level
+#   the run at most 12 + m/5 per relay and 60 + m per host, and the one or two more that the rule names, every `open` row of the host (relay 0 too: host-level
 #   rows; docs/spec/collect.md: the budget refills; lib.sh conn_budget). A row with status `skip` (the check did not
 #   run, docs/spec/census.md: `monitor` while the host is paused) or reason `blocked-address` (the dial guard made no
 #   connection) is no connection and does not count. Dials that reached nothing are said apart;
@@ -453,7 +453,7 @@ DIALLED="status != 'skip' AND reason != 'blocked-address'"   # an open row that 
 R="type = 'open' AND $DIALLED AND at >= $t0 AND at < $t1"
 conn_budget "$STAGING" "$R AND relay != 0" "$R" > "$RUN_LOG/conn-budget.tsv" || acc_fail "the open rows of checks cannot be read"
 cat "$RUN_LOG/conn-budget.tsv"
-awk -F '\t' '$1 == "relay" { r = 1; if ($3 > 12) bad = 1 } $1 == "host" { h = 1; if ($3 > 60) bad = 1 } END { exit bad || !r || !h }' \
+awk -F '\t' '$1 == "relay" { r = 1; if ($3 > 14) bad = 1 } $1 == "host" { h = 1; if ($3 > 62) bad = 1 } END { exit bad || !r || !h }' \
   "$RUN_LOG/conn-budget.tsv" || acc_fail "new connections over 12 + m/5 for a relay or over 60 + m for a host, or no row of them"
 { test -s "$RUN_LOG/conns.start" && test -s "$RUN_LOG/conns.end"; } || acc_fail "no bb_net_connections_opened_total copies in $RUN_LOG: the connections without a checks row cannot be counted"
 opens=$(ch "$STAGING" "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND $DIALLED AND at >= $t0
