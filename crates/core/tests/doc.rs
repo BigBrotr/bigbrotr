@@ -1722,7 +1722,7 @@ const V02: &[(&str, &str)] = &[
     ("lag.chain_s", "null|number"),
     ("lag.derived_s", "null|number"),
     ("lag.live_p95_s", "null|number"),
-    ("disk", "object"),
+    ("disk", "null|object"),
     ("disk.used_bytes", "integer"),
     ("disk.free_bytes", "integer"),
     ("disk.refuse_bytes", "integer"),
