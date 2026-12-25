@@ -198,6 +198,8 @@ impl Release {
         .arg("-v")
         .arg(format!("{}:/run/bigbrotr", release.dir.display()));
         run.args(["-e", &format!("BIGBROTR_SEEDS={SEEDS}")]);
+        // As the services: the settings of ClickHouse follow the cores, and `doctor` compares them.
+        run.args(["--cpuset-cpus", &cores()]);
         let (image, mut mounts) = release.image();
         if !released() {
             let file = at.join("release.yaml");
