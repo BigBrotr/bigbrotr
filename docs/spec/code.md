@@ -43,6 +43,7 @@ Rules:
 | `job`, `derived` | CLI, `maintain`, `census` (discovery positions) | `maintain`; `serve`; of a locator, the readers of `marked_day` | work to do and the checkpoint of each derived table; a locator whose state is not `ok` makes a miss answer "index incomplete" |
 | `own_events`, `own_event_send` | `census` (NIP-66), `maintain` (NIP-85, v0.10) | `census` (delivery), `serve` (the relay interface, v0.9) | the events this installation signs, exact bytes, and their delivery; they survive a restart |
 | `relay_status` | `collect`, at the 10 s tick for the relays whose values changed; `collect` and `census` for the pause after a refusal ([collect.md#backoff](collect.md#backoff)) | `serve`, CLI `status`, `collect`, `census` | the per-relay status and the shared refusal pause, also with ClickHouse down ([flow.md#status](flow.md#status)) |
+| `statement_wait` | each role, every 10 s of a wait | `maintain`, every tick | the alert `ClickHouseBusy` ([flow.md#alerts](flow.md#alerts)) |
 | `alert_state` | `maintain`, every tick | `serve`, CLI `status` | firing and resolved alerts with their severity, the last delivery to `notify_url` and `heartbeat_url` ([flow.md#alerts](flow.md#alerts)) |
 | `disk_day` | `maintain`, once a UTC day | `maintain`; `serve`, CLI `status` | the growth of the last 7 days ([flow.md#growth](flow.md#growth)) |
 | `session_id` sequence | blocks of 1,000 per process | `collect`, `census` | session ids never reused, also after a restore |

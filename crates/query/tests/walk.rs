@@ -6,8 +6,11 @@
 
 mod common;
 
-use bigbrotr_core::doc::{GroupBy, Stored};
-use bigbrotr_query::{Filter, Newest, Path, Query, plan};
+use std::time::Duration;
+
+use bigbrotr_core::doc::{GroupBy, ProblemType, Stored};
+use bigbrotr_query::{Budget, Filter, Newest, Path, Query, RelayFilter, plan};
+use bigbrotr_store::testkit::TempDb;
 use common::fixture::{self, A2, A3, A4, TWIN1, TWIN2, fixture, insert_events};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, anonymous, arrive, bodies, budget, by, counted, database,
@@ -540,4 +543,52 @@ async fn newest_page_without_a_token() {
     assert!(!reads.is_empty());
     let read: u64 = reads.iter().map(|(_, rows)| rows).sum();
     assert!(read <= 40_000, "{read} rows: {reads:?}");
+}
+
+// Property: a read that ClickHouse refuses, because it runs as many statements of the user as it takes, to the end of the
+// time of its request is `busy`, which a caller asks again, and never too broad, which tells him to ask for less: for the
+// operator and for a caller without a token, for a page of events, a count and a list of relays. Source of truth:
+// docs/spec/api.md#public-slots; the user of each core has one place, and a statement of the test holds it.
+#[tokio::test]
+async fn a_refused_read_is_busy() {
+    let db = TempDb::new().await;
+    let short = Budget {
+        max_time: Duration::from_secs(2),
+        ..ANSWER
+    };
+    let f = filter(r#"{"kinds": [1], "limit": 10}"#);
+    for (q, user) in [
+        (query(&db).await, db.reader().await),
+        (anonymous(&db).await, db.reader_public().await),
+    ] {
+        let sql = format!(
+            "ALTER USER {user} MODIFY SETTINGS max_concurrent_queries_for_user = 1, max_block_size = 1, \
+             max_execution_time = 3600"
+        );
+        run(&db, &sql).await;
+        let beside = db.clickhouse_as(&user);
+        let held = tokio::spawn(async move {
+            let long = beside.query("SELECT sleepEachRow(1) FROM numbers(3000)");
+            long.fetch_all::<u8>().await
+        });
+        let runs = format!("SELECT count() FROM system.processes WHERE user = '{user}'");
+        while db
+            .clickhouse()
+            .query(&runs)
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+            == 0
+        {}
+
+        let page = q.events(&f, Newest::OfAnyDate, None, short).await;
+        let count = q.count(&f, None, short).await;
+        let relays = q.relays(&RelayFilter::default(), 10, None, short).await;
+        let refusals = [page.map(drop), count.map(drop), relays.map(drop)];
+        for refused in refusals {
+            let problem = refused.unwrap_err().problem();
+            assert!(problem.is(ProblemType::Busy), "{user}: {problem:?}");
+        }
+        held.abort();
+    }
 }

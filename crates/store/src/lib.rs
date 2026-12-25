@@ -497,12 +497,6 @@ impl Store {
         self
     }
 
-    /// This store in the places of `other`, of the same login: together they send no more than one part does.
-    pub fn in_the_places_of(mut self, other: &Store) -> Store {
-        self.ch = other.ch.clone();
-        self
-    }
-
     /// This store with its refusals counted by `metrics`, which the role serves and says (`Refusals`).
     pub fn with_metrics(mut self, metrics: &metrics::StoreMetrics) -> Store {
         self.ch = self.ch.with_refusals(metrics.refusals.clone());

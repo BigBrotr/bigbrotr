@@ -39,10 +39,14 @@ pub struct Places {
 }
 
 impl Places {
-    /// The inserts that an epoch of live sends at one time.
+    /// The inserts that an epoch sends at one time: a locator insert has 2 s, a wait for a place of its lane included.
+    /// Those of live are the sightings and the four locators; history writes the rows of every other table too.
     pub const LIVE: Places = Places::new("collect: the chain of live", 6);
-    pub const HISTORY: Places = Places::new("collect: the chain of history", 4);
+    pub const HISTORY: Places = Places::new("collect: the chain of history", 8);
     pub const HISTORY_READS: Places = Places::new("collect: the reads of history", 4);
+    /// The known read and the read of a need list, one of each at one time (docs/spec/collect.md#known-read): the reads
+    /// of history can take minutes.
+    pub const KNOWN_READS: Places = Places::new("collect: the known reads", 2);
     pub const COLLECT_TICKS: Places = Places::new("collect: its ticks", 2);
     pub const CENSUS: Places = Places::new("census", 4);
     pub const MAINTAIN_TICKS: Places = Places::new("maintain: its ticks", 2);
@@ -52,10 +56,11 @@ impl Places {
     pub const COMMANDS: Places = Places::new("commands", 8);
 
     /// Every part with a number of its own.
-    pub const FIXED: [Places; 8] = [
+    pub const FIXED: [Places; 9] = [
         Places::LIVE,
         Places::HISTORY,
         Places::HISTORY_READS,
+        Places::KNOWN_READS,
         Places::COLLECT_TICKS,
         Places::CENSUS,
         Places::MAINTAIN_TICKS,

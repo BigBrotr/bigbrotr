@@ -153,18 +153,25 @@ impl From<Client> for Reading {
 }
 
 impl Reading {
+    /// The client for a statement of a request with the time `left`, and no setting: one that ClickHouse refuses waits as
+    /// long as the request may, then the request ends as busy.
+    #[must_use]
+    pub fn within(self, left: Duration) -> Reading {
+        Reading(self.0.with_patience(left))
+    }
+
     /// The client for a statement of `reader` with the limits of its request (docs/spec/api.md#budget): the time `left`,
     /// and the `rows` that it may read, none for an estimate, which reads none. It takes at most 4 threads, where the SQL
     /// of the owner may take half of the cores: many requests run side by side. It ends with its client, so a request whose
     /// reader went away frees its slot. A statement that ClickHouse refuses waits as long as the request may, then the
-    /// request ends as busy. `reader_public` has the limits in its profile, which takes no setting.
+    /// request ends as busy. `reader_public` has the limits in its profile, which takes no setting (`within`).
     #[must_use]
     pub fn limited(self, left: Duration, rows: Option<u64>) -> Reading {
         // whole seconds, at least 1: 0 is no limit, and the profile of `reader` refuses it
         let seconds = left.as_secs_f64().ceil().max(1.0);
         let client = self
+            .within(left)
             .0
-            .with_patience(left)
             .with_setting("max_execution_time", format!("{seconds}"))
             .with_setting("timeout_overflow_mode", "throw")
             .with_setting("max_threads", "4")

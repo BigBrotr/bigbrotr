@@ -682,7 +682,7 @@ So NIP-77 is the first history method on every relay that serves it, and paged R
 | `cpus` of ClickHouse and of collect | 3/4 and 1/4 of the cores | 2.25 and 0.75 | 20.25 and 6.75 |
 | ClickHouse, merge threads (`background_pool_size`) | the cores, from 2 to 16; at most 4 with a part below 10 GB | 3 | 16 |
 | ClickHouse, with a part below 10 GB | a mark cache of an eighth of the part, at most 256 MiB, no uncompressed cache | these, 179 MB of marks | the defaults of ClickHouse |
-| ClickHouse, statements at one time (`max_concurrent_queries`) | the places of every part of the program together ([below](#places)) | 40 | 58 |
+| ClickHouse, statements at one time (`max_concurrent_queries`) | the places of every part of the program together ([below](#places)) | 46 | 64 |
 | PostgreSQL `shared_buffers` | an eighth of its part ([config.md#shares](config.md#shares)): shared memory counts in the limit of the container, beside the connections | 32 MB of 256 MiB | the same |
 | PostgreSQL `work_mem`, `hash_mem_multiplier` | a 256th of its part, 1: a large sort or hash in every session at once fits the part, and what does not fit in one goes to disk | 1 MB | the same |
 | PostgreSQL `maintenance_work_mem` | a 16th of its part, for each of 2 autovacuum workers | 16 MB | the same |
@@ -696,8 +696,9 @@ The merge tree of ClickHouse counts the free slots of the pool, two for each mer
 | Part | At `"3GB"`, 4 cores | At `"24GB"`, 28 cores |
 |---|---|---|
 | collect: the chain of live | 6 | 6 |
-| collect: the chain of history | 4 | 4 |
+| collect: the chain of history | 8 | 8 |
 | collect: the reads of history | 4 | 4 |
+| collect: the known reads | 2 | 2 |
 | collect: its ticks | 2 | 2 |
 | census | 4 | 4 |
 | maintain: its ticks | 2 | 2 |
@@ -706,13 +707,13 @@ The merge tree of ClickHouse counts the free slots of the pool, two for each mer
 | serve: the requests without a token | 2 | 8 |
 | people who read as `reader` beside serve | 1 | 4 |
 | commands | 8 | 8 |
-| the sum: `max_concurrent_queries` | 40 | 58 |
+| the sum: `max_concurrent_queries` | 46 | 64 |
 
 The places of the two reader users follow the memory ([flow.md#reader-limits](flow.md#reader-limits)): serve takes three quarters of those of `reader`, and all of `reader_public`, which it alone has. The places of the commands are for a command, for the start of a role and its look at the engines, and for a statement that ClickHouse has not ended yet when its role has died.
 
-**A refusal is a wait.** With the sum as its limit, ClickHouse refuses a statement only when another program takes places. A refused statement never ran. It keeps its place in its part and goes out again after 0.1 s, then after twice as long each time, at most 2 s (start values), until ClickHouse takes it or the role stops; so it does at the start of a role too, and a stop never waits for it. Two callers do not wait that long: a request of serve gets `503 busy` at the end of its time budget ([api.md#budget](api.md#budget)), and a statement inside a transaction of PostgreSQL, whose rows hold up other roles, gives up after 5 s (start value), with nothing written, and its role makes the work again. `bb_store_statements_refused_total` counts each refusal ([flow.md#metrics](flow.md#metrics)), and the log says it after 5 s, then once a minute. After 60 s the alert `ClickHouseBusy` names the roles that wait and the users whose statements run ([flow.md#alerts](flow.md#alerts)).
+**A refusal is a wait.** With the sum as its limit, ClickHouse refuses a statement only when another program takes places. A refused statement never ran. It keeps its place in its part and goes out again after 0.1 s, then after twice as long each time, at most 2 s (start values), until ClickHouse takes it or the role stops; so it does at the start of a role too, and a stop never waits for it. Three callers do not wait that long: a request of serve, with a token or without, gets `503 busy` at the end of its time budget ([api.md#budget](api.md#budget)); a locator insert is skipped after its 2 s and its day marked ([flow.md#epoch](flow.md#epoch)); and a statement inside a transaction of PostgreSQL, whose rows hold up other roles, gives up after 5 s (start value), with nothing written, and its role makes the work again. `bb_store_statements_refused_total` counts each refusal ([flow.md#metrics](flow.md#metrics)), and the log says it after 5 s, then once a minute. After 60 s the alert `ClickHouseBusy` names the roles that wait and the users whose statements run ([flow.md#alerts](flow.md#alerts)).
 
-Tests: `places::the_table_is_the_program`, `places::a_full_part_waits_alone`, `places::a_refused_statement_goes_out_again`, `places::a_transaction_waits_five_seconds`, `stop::a_busy_engine_ends_no_collect` (at its start, in its work and at its stop), `maintain::a_busy_engine_is_named`.
+Tests: `chain::a_locator_waits_for_no_place_of_its_lane`, `walk::a_refused_read_is_busy`, `places::the_table_is_the_program`, `places::a_full_part_waits_alone`, `places::a_refused_statement_goes_out_again`, `places::a_transaction_waits_five_seconds`, `stop::a_busy_engine_ends_no_collect` (at its start, in its work and at its stop), `maintain::a_busy_engine_is_named`.
 
 Release: v0.3 (`init` and `config check` print the same arithmetic)
 

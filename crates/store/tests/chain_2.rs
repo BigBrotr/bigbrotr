@@ -1743,6 +1743,43 @@ mod chain {
         );
     }
 
+    // Property: the 2 s of a locator insert are the time of ClickHouse, never a wait for the places of its own lane: with
+    // each insert at 1.2 s, an epoch with a row for every table that its lane writes skips no locator. Source of truth: the
+    // table settings of ClickHouse that delay an insert, and `marked_day`.
+    #[tokio::test]
+    async fn a_locator_waits_for_no_place_of_its_lane() {
+        use bigbrotr_store::pg::rows::marked_day;
+        let db = TempDb::without_fsync().await;
+        let ch = db.clickhouse();
+        let relay = relays(&db, 1).await;
+        let writers = db.writers().await;
+        let slow = ["sightings", "id_index", "tags", "by_time", "by_author"];
+        for table in slow {
+            let sql = format!("SYSTEM STOP MERGES {table}");
+            ch.query(&sql).execute().await.unwrap();
+        }
+        let (mut live, mut bulk) = (writers.live, writers.bulk);
+        for n in 1..=2 {
+            let epoch = walk(n, &synthetic(30), &relay, 1_000 * n);
+            live.commit(&epoch).await.unwrap();
+        }
+        for table in slow {
+            let sql = format!(
+                "ALTER TABLE {table} MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
+                 max_delay_to_insert = 2, min_delay_to_insert_ms = 1200"
+            );
+            ch.query(&sql).execute().await.unwrap();
+        }
+        let events = synthetic(30);
+        live.commit(&walk(3, &events, &relay, 3_000)).await.unwrap();
+        assert!(marked_day::list(db.postgres()).await.unwrap().is_empty());
+
+        let epoch = walk(4, &events, &relay, 4_000);
+        bulk.commit(&epoch).await.unwrap();
+        let marks = marked_day::list(db.postgres()).await.unwrap();
+        assert!(marks.is_empty(), "{marks:?}");
+    }
+
     // Property: the limit of 300 parts, as the threshold of the governor, is of a partition: with 160 parts of open and
     // 160 of restricted events in `tags` the next epoch writes its tags and marks no day, and the governor reads 160.
     // Source of truth: docs/spec/data.md#restricted-partition, and the parts that the test made.
