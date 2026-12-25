@@ -17,7 +17,7 @@ use crate::doc::{ConfigCheckDoc, Source};
 use crate::render::screens::Reference;
 
 #[path = "../common/seed_list.rs"]
-pub(super) mod seed_list;
+pub(crate) mod seed_list;
 
 #[path = "outward.rs"]
 mod outward;
@@ -198,10 +198,10 @@ fn shares_match_spec() {
         .lines()
         .filter(|l| l.starts_with("| `\""))
         .map(|l| l.split('|').map(|c| c.trim().to_owned()).collect())
-        .take_while(|cells: &Vec<String>| cells.len() == 8)
+        .take_while(|cells: &Vec<String>| cells.len() == 9)
         .collect();
     let memories: Vec<&str> = rows.iter().map(|r| r[1].as_str()).collect();
-    for wanted in ["`\"6GB\"`", "`\"9GB\"`", "`\"16GB\"`", "`\"32GB\"`"] {
+    for wanted in ["`\"3GB\"`", "`\"7GB\"`", "`\"16GB\"`", "`\"32GB\"`"] {
         assert!(memories.contains(&wanted), "{wanted} not in {memories:?}");
     }
     for row in &rows {
@@ -214,35 +214,174 @@ fn shares_match_spec() {
         );
         let (code, doc) = check(&path, &[]);
         assert_eq!(code, 0, "{memory}: {doc}");
-        let m = &doc["memory"];
-        for (cell, key) in [
-            (2, "fixed_bytes"),
-            (3, "clickhouse_bytes"),
-            (4, "collect_bytes"),
-            (5, "serve_bytes"),
-            (6, "postgres_bytes"),
-        ] {
-            let spec_gb: f64 = row[cell].trim_end_matches(" GB").parse().unwrap();
+        let parts = doc["memory"]["parts"].as_array().unwrap();
+        let services = [
+            "clickhouse",
+            "collect",
+            "postgres",
+            "serve",
+            "census",
+            "maintain",
+        ];
+        let names: Vec<&str> = parts
+            .iter()
+            .map(|p| p["service"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, services, "{memory}");
+        for (part, cell) in parts.iter().zip(&row[2..]) {
+            let spec_gb: f64 = cell.trim_end_matches(" GB").parse().unwrap();
             #[allow(clippy::as_conversions)]
-            let got_gb = m[key].as_u64().unwrap() as f64 / 1e9;
+            let got_gb = part["bytes"].as_u64().unwrap() as f64 / 1e9;
             assert!(
                 (got_gb - spec_gb).abs() <= 0.005 + 1e-9,
-                "{memory} {key}: {got_gb} GB, the table says {spec_gb} GB"
+                "{memory} {part}: the table says {spec_gb} GB"
             );
+            assert!(!part["why"].as_str().unwrap().is_empty(), "{part}");
         }
-        // The shares split the rest whole.
-        let parts: u64 = [
-            "clickhouse_bytes",
-            "collect_bytes",
-            "serve_bytes",
-            "postgres_bytes",
-        ]
-        .iter()
-        .map(|k| m[k].as_u64().unwrap())
-        .sum();
-        let rest = m["memory_bytes"].as_u64().unwrap() - m["fixed_bytes"].as_u64().unwrap();
-        assert!(rest - parts < 4, "{memory}: {parts} of {rest}");
+        // The parts are the whole of `memory`.
+        let sum: u64 = parts.iter().map(|p| p["bytes"].as_u64().unwrap()).sum();
+        let whole = doc["memory"]["memory_bytes"].as_u64().unwrap();
+        assert!(whole - sum < 4, "{memory}: {sum} of {whole}");
     }
+}
+
+/// The parts of `memory` in a document: the service, its bytes and its reason.
+fn parts(doc: &Value) -> Vec<(String, u64, String)> {
+    let parts = doc["memory"]["parts"].as_array().unwrap();
+    let text = |part: &Value, key: &str| part[key].as_str().unwrap().to_owned();
+    let of = |p: &Value| {
+        (
+            text(p, "service"),
+            p["bytes"].as_u64().unwrap(),
+            text(p, "why"),
+        )
+    };
+    parts.iter().map(of).collect()
+}
+
+/// Property (#2774): a part of `[resources.memory_parts]` is kept to the byte and says that the file sets it, the other
+/// services keep what they need, and what is left goes to ClickHouse and collect; in the text each part stands on a line
+/// with its reason. The key prints with its line, and `"auto"` is the default. Source of truth:
+/// docs/spec/config.md#shares, by hand: 8 GB less the needs without PostgreSQL and less its 1 GB.
+#[test]
+fn part_by_hand_is_kept() {
+    let file = |parts: &str| {
+        let head =
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"8GB\"\n";
+        file("parts-by-hand", &format!("{head}{parts}"))
+    };
+    let auto = check(
+        &file("memory_parts = { postgres = \"auto\" }\n"),
+        &["--strict"],
+    );
+    let plain = check(&file(""), &["--strict"]);
+    assert_eq!((auto.0, parts(&auto.1)), (0, parts(&plain.1)));
+
+    let path = file("[resources.memory_parts]\npostgres = \"1GB\"\n");
+    let (code, doc) = check(&path, &["--strict"]);
+    assert_eq!(code, 0, "{doc}");
+    let of = |service: &str| parts(&doc).into_iter().find(|p| p.0 == service).unwrap();
+    let left = 8_000_000_000 - (2_866_489_088 - 268_435_456) - 1_000_000_000;
+    assert_eq!(
+        of("postgres"),
+        (
+            "postgres".into(),
+            1_000_000_000,
+            "set in [resources.memory_parts]".into()
+        )
+    );
+    assert_eq!(of("clickhouse").1, 1_342_177_280 + left * 69 / 100);
+    assert_eq!(of("collect").1, 786_114_304 + left * 31 / 100);
+    assert_eq!(
+        (of("serve").1, of("census").1, of("maintain").1),
+        (256 << 20, 128 << 20, 64 << 20)
+    );
+    let value = doc["values"].as_array().unwrap().iter();
+    let mut value = value.filter(|v| v["key"] == "resources.memory_parts.postgres");
+    let value = value.next().unwrap();
+    let origin = "parts-by-hand.toml:6";
+    assert_eq!(
+        (&value["value"], &value["origin"]),
+        (&1_000_000_000.into(), &origin.into())
+    );
+    let (_, text) = on_terminal(&path, &[]);
+    let set = |l: &str| l.contains("postgres ") && l.contains(" 1GB ") && l.ends_with(origin);
+    assert!(text.lines().any(set), "{text}");
+    for (service, _, why) in parts(&doc) {
+        let on_a_line = |l: &str| l.contains(&format!(" {service} ")) && l.ends_with(&why);
+        assert!(text.lines().any(on_a_line), "{service}: {text}");
+    }
+
+    // A part of maintain by hand has the ranking inside it: 200 MB less the 64 MiB of its jobs.
+    let seeds =
+        "[rank]\nseeds = [\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]\n";
+    let small = format!("[resources.memory_parts]\nmaintain = \"200MB\"\n{seeds}");
+    let (_, doc) = check(&file(&small), &[]);
+    assert_eq!(doc["memory"]["rank_bytes"], 200_000_000 - (64 << 20));
+    let of = |service: &str| parts(&doc).into_iter().find(|p| p.0 == service).unwrap();
+    assert_eq!(
+        of("maintain").2,
+        "set in [resources.memory_parts], 0.13 GB of it for the ranking"
+    );
+
+    // ClickHouse by hand: all of the rest is for collect.
+    let (_, doc) = check(&file("memory_parts = { clickhouse = \"2GB\" }\n"), &[]);
+    let of = |service: &str| parts(&doc).into_iter().find(|p| p.0 == service).unwrap();
+    let left = 8_000_000_000 - (2_866_489_088 - 1_342_177_280) - 2_000_000_000;
+    assert_eq!(
+        (of("clickhouse").1, of("collect").1),
+        (2_000_000_000, 786_114_304 + left)
+    );
+}
+
+/// Property (#2774): the parts of the file and the needs of the other services together above `memory` are one error; it
+/// names the memory that holds them, and the keys that the file sets where these are the cause. A part below the least of
+/// its service, a number with no unit and an unknown service are errors on their keys. Source of truth:
+/// docs/spec/config.md#shares, by hand.
+#[test]
+fn parts_above_the_memory_are_refused() {
+    let of = |memory: &str, parts: &str| {
+        let head = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\n";
+        let text = format!("{head}memory = \"{memory}\"\n[resources.memory_parts]\n{parts}\n");
+        let (code, doc) = check(&file("parts-refused", &text), &[]);
+        assert_eq!(code, 2, "{parts}: {doc}");
+        let errors = doc["errors"].as_array().unwrap().clone();
+        assert_eq!(errors.len(), 1, "{parts}: {errors:?}");
+        let text = |key: &str| errors[0][key].as_str().unwrap().to_owned();
+        (text("rule"), text("key"), text("message"))
+    };
+    let (rule, key, message) = of("6GB", "clickhouse = \"4GB\"\npostgres = \"1GB\"");
+    assert_eq!(
+        (rule.as_str(), key.as_str()),
+        ("memory-parts", "resources.memory_parts.clickhouse")
+    );
+    // 4 + 1 GB and the needs of the four others, 1.26 GB
+    for word in ["clickhouse", "postgres", "6GB", "\"7GB\""] {
+        assert!(message.contains(word), "{word}: {message}");
+    }
+    let (rule, key, message) = of("2GB", "");
+    assert_eq!(
+        (rule.as_str(), key.as_str()),
+        ("smallest-memory", "resources.memory")
+    );
+    assert!(message.contains("\"3GB\""), "{message}");
+    for (parts, rule, name) in [
+        ("postgres = \"100MB\"", "memory-part", "postgres"),
+        ("postgres = 300", "unit", "postgres"),
+        ("collect = \"500MB\"", "memory-part", "collect"),
+    ] {
+        let (got, key, message) = of("8GB", parts);
+        assert_eq!(
+            (got.as_str(), key),
+            (rule, format!("resources.memory_parts.{name}")),
+            "{message}"
+        );
+    }
+    let (_, _, message) = of("8GB", "reader = \"300MB\"");
+    assert!(
+        message.contains("`reader` in [resources.memory_parts]"),
+        "{message}"
+    );
 }
 
 // Property (#1828): `[resources] new_connections_per_second` is 20 by default, a whole number from 1 to 1,000 from the
@@ -682,7 +821,7 @@ fn refusals_exit_2() {
         ),
         (
             "small-memory",
-            format!("{head}[resources]\nmemory = \"5999MB\"\n"),
+            format!("{head}[resources]\nmemory = \"2866MB\"\n"),
             "smallest-memory",
             4,
         ),
@@ -700,7 +839,7 @@ fn refusals_exit_2() {
         ),
         (
             "too-many-connections",
-            format!("{head}[resources]\nmemory = \"6GB\"\nconnections = 700\n"),
+            format!("{head}[resources]\nmemory = \"6GB\"\nconnections = 3000\n"),
             "collect-share",
             5,
         ),
@@ -869,7 +1008,7 @@ fn relays_file(name: &str, n: usize, memory: &str, connections: Option<usize>) -
 
 /// Property: a file is refused for its collect share only when `connections` is above the socket room, whatever the
 /// relays and the memory; each fix that the error names passes once applied, and one socket more than the largest it
-/// names does not. Source of truth: the socket room of docs/spec/config.md#shares, by hand for 6 GB (655), and its rule
+/// names does not. Source of truth: the socket room of docs/spec/config.md#shares, by hand for 6 GB (2,084), and its rule
 /// for a `connections` number.
 #[test]
 fn connections_above_the_room_are_refused() {
@@ -897,9 +1036,9 @@ fn connections_above_the_room_are_refused() {
             .parse()
             .unwrap()
     };
-    pass("room", 1, "6GB", Some(655));
-    assert_eq!(room(&refused(1, "6GB", 656)), 655);
-    for memory in ["6GB", "9GB", "16GB"] {
+    pass("room", 1, "6GB", Some(2_084));
+    assert_eq!(room(&refused(1, "6GB", 2_085)), 2_084);
+    for memory in ["3GB", "9GB", "16GB"] {
         for relays in [1, 528, 4_000] {
             pass("auto", relays, memory, None);
             pass("few", relays, memory, Some(64));
@@ -1354,7 +1493,7 @@ fn shares_worked_cases() {
         if let Some(written) = need.split("→ `\"").nth(1) {
             let whole: u64 = written.split("GB").next().unwrap().parse().unwrap();
             let need_bytes = c["need_bytes"].as_u64().unwrap();
-            assert_eq!(whole, need_bytes.div_ceil(1_000_000_000).max(6), "{case}");
+            assert_eq!(whole, need_bytes.div_ceil(1_000_000_000), "{case}");
         }
     }
 }
@@ -1366,17 +1505,17 @@ fn shares_worked_cases() {
 fn live_first_under_memory() {
     let path = named(
         "smallest-discovered",
-        "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"6GB\"\n",
+        "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"3GB\"\n",
     );
     let (code, doc) = check(&path, &[]);
     assert_eq!(code, 0, "{doc}");
     let c = &doc["collect"];
-    assert_eq!((&c["live"], &c["history_pool"]), (&635.into(), &20.into()));
+    assert_eq!((&c["live"], &c["history_pool"]), (&107.into(), &20.into()));
     let (_, text) = shown(&path, &[]);
     for part in [
-        "holds 655 sockets: 635 live and the history floor of 20",
-        "1,177 of 1,812 active relays get no live socket",
-        "write memory = \"9GB\" for every relay live",
+        "holds 127 sockets: 107 live and the history floor of 20",
+        "1,705 of 1,812 active relays get no live socket",
+        "write memory = \"7GB\" for every relay live",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
@@ -1689,7 +1828,7 @@ fn search_cost() {
         assert_eq!(search["disk_bytes"], history, "{name}");
         assert_eq!(search["largest_text_bytes"], month * plain);
         assert_eq!(search["index_memory_bytes"], 650_000_000);
-        assert_eq!(search["memory_bytes"], 6_000_000_000_u64);
+        assert_eq!(search["memory_bytes"], 3_000_000_000_u64);
         assert_eq!(
             (&search["at_least"], &search["at_most"]),
             (&json!(false), &json!(at_most))
@@ -1700,28 +1839,28 @@ fn search_cost() {
     }
 
     let all = |memory: &str| kinds("\"all\"", memory);
-    let (code, search, warned, _) = at(6_000_000, "search-below", &all("9GB"), &[]);
+    let (code, search, warned, _) = at(6_000_000, "search-below", &all("7GB"), &[]);
     assert_eq!(search["largest_text_bytes"], 2 * month * 311);
     assert_eq!(search["index_memory_bytes"], 2_140_000_000_u64);
-    assert_eq!(search["memory_bytes"], 10_000_000_000_u64);
+    assert_eq!(search["memory_bytes"], 8_000_000_000_u64);
     let message = warned.unwrap()["message"].as_str().unwrap().to_owned();
     assert_eq!(code, 0, "{message}");
     for part in [
         "2.14 GB of memory",
-        "memory = \"10GB\"",
+        "memory = \"8GB\"",
         "enabled = false",
         "collection goes on",
     ] {
         assert!(message.contains(part), "{part}: {message}");
     }
-    let strict = at(6_000_000, "search-strict", &all("9GB"), &["--strict"]);
+    let strict = at(6_000_000, "search-strict", &all("7GB"), &["--strict"]);
     assert_eq!(strict.0, 3);
 
-    let few = "[collect]\nrelays = [\"wss://seed1.example.net\"]\n[resources]\nmemory = \"6GB\"\n";
+    let few = "[collect]\nrelays = [\"wss://seed1.example.net\"]\n[resources]\nmemory = \"3GB\"\n";
     let (code, search, warned, _) = of("search-few", few, &["--strict"]);
     assert_eq!((code, warned), (0, None));
     assert_eq!(search["index_memory_bytes"], 650_000_000);
-    assert_eq!(search["memory_bytes"], 6_000_000_000_u64);
+    assert_eq!(search["memory_bytes"], 3_000_000_000_u64);
 
     let unknown =
         "[collect]\nrelays = [\"wss://relay.example.org\"]\n[resources]\nmemory = \"6GB\"\n";
@@ -2020,6 +2159,75 @@ fn estimate_line() {
     assert!(text(&doc, false).contains("\nestimate\tnot read: "));
 }
 
+/// Property: with `"discovered"` and more active relays in the registry than on the seed list the check names the
+/// `memory` for the registry, once, and not the one for the list; at that size, and with `connections` by hand, it does
+/// not. Source of truth: the row of 1,000 relays of docs/guide/requirements.md.
+#[test]
+fn memory_follows_the_registry() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = bigbrotr_store::testkit::TempDb::postgres_only().await;
+        let sql = "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+                   SELECT 'wss://r' || g || '.example.com', 1, 'clearnet', 'active', now(), now(), 'event' \
+                   FROM generate_series(1, 1000) g";
+        db.postgres().execute(sql, &[]).await.unwrap();
+        db
+    });
+    let list = seed_list::text(3_000_000);
+    let of = |relays: usize| {
+        let lines = list.lines().filter(|l| l.starts_with('#')).chain(
+            list.lines()
+                .filter(|l| !l.starts_with('#') && !l.is_empty())
+                .take(relays),
+        );
+        crate::config::seeds::parse(&lines.collect::<Vec<_>>().join("\n")).unwrap()
+    };
+    let rules = |resources: &str, relays: usize, url: Option<String>| -> Vec<(String, String)> {
+        let text = format!(
+            "[collect]\nrelays = \"discovered\"\n[resources]\n{resources}\n[search]\nenabled = false\n"
+        );
+        let path = file("above-the-list", &text);
+        let env = |name: &str| url.clone().filter(|_| name == "BIGBROTR_POSTGRES_URL");
+        let doc = crate::config_check(
+            &path,
+            Some(Ok(of(relays))),
+            env,
+            &large_machine(),
+            true,
+            &[],
+        );
+        let sizes = doc.warnings.into_iter();
+        let sizes = sizes.filter(|w| w.key.starts_with("resources."));
+        sizes.map(|w| (w.rule, w.message)).collect()
+    };
+    let url = Some(db.postgres_url());
+    assert_eq!(rules("memory = \"3GB\"", 20, None), []);
+    // 300 relays need more than 3 GB too, so the list has a warning of its own.
+    let of_the_list = rules("memory = \"3GB\"", 300, None);
+    assert!(matches!(&of_the_list[..], [(rule, _)] if rule != "registry-relays"));
+    let guide = spec("../guide/requirements.md");
+    assert!(guide.contains("\n| 1,000 | 5 GB |"));
+    for relays in [20, 300] {
+        let named = rules("memory = \"3GB\"", relays, url.clone());
+        let [(rule, message)] = &named[..] else {
+            panic!("{named:?}");
+        };
+        assert_eq!(rule, "registry-relays");
+        let start = format!("the registry has 1,000 active relays and the seed list {relays}: ");
+        assert!(message.starts_with(&start), "{message}");
+        assert!(
+            message.contains(" Write memory = \"5GB\" for every relay live"),
+            "{message}"
+        );
+    }
+    assert_eq!(rules("memory = \"5GB\"", 20, url.clone()), []);
+    let by_hand = rules("memory = \"3GB\"\nconnections = 100", 20, url);
+    assert!(
+        by_hand.iter().all(|(rule, _)| rule != "registry-relays"),
+        "{by_hand:?}"
+    );
+}
+
 /// Property: with the registry readable the count is that of the active relays in the networks of the file, and a list
 /// warns for its blocked, its dormant and its alias relay, never with a secret path; a listed relay that the registry
 /// does not have is no warning; with PostgreSQL stopped the count is that of the seed list, a note says so and no line
@@ -2293,7 +2501,7 @@ fn search_cost_of_the_archive() {
     let urls = engines(&db);
     let of = |kinds: &str| {
         let head =
-            "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"9GB\"\n[search]\nkinds = ";
+            "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"7GB\"\n[search]\nkinds = ";
         file("search-archive", &format!("{head}{kinds}\n"))
     };
     let all = of("\"all\"");
@@ -2340,7 +2548,7 @@ fn search_cost_of_the_archive() {
     assert_eq!(search.month_bytes, None);
     let largest = search.largest_text_bytes.unwrap();
     assert!(largest >= plain / 6 && largest < plain, "{largest} {plain}");
-    assert_eq!(search.memory_bytes, Some(6_000_000_000));
+    assert_eq!(search.memory_bytes, Some(3_000_000_000));
     let text = text(&doc, true);
     assert!(text.contains("in the largest part"), "{text}");
     assert!(text.contains("(archive)"), "{text}");
@@ -2765,13 +2973,13 @@ fn refused_file_prints_only_errors() {
     // An error of the checks across keys: phase two ran, so the count does not say that it did not.
     let small = named(
         "refused-share",
-        "[resources]\nmemory = \"6GB\"\nconnections = 700\n",
+        "[resources]\nmemory = \"6GB\"\nconnections = 3000\n",
     );
     let (_, tty) = on_terminal(&small, &[]);
     assert!(
         tty.starts_with(
             "1 error, 0 warnings in bigbrotr.toml. Nothing was started.\n\
-             error: bigbrotr.toml:3:15: connections = 700 needs"
+             error: bigbrotr.toml:3:15: connections = 3000 needs"
         ),
         "{tty}"
     );
@@ -2938,18 +3146,19 @@ fn setup_line_names_the_page() {
     // Seeds, a backup target and notify_url set: only the heartbeat is named; all four set: no setup line.
     let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
     let seeds = file_text.replace("# seeds = []", &format!("seeds = [\"{seed}\"]"));
+    let seeds = seeds.replace("memory = \"7GB\"", "memory = \"6GB\"");
     // The ranking takes 2/16 of `memory`, so the file with a seed gets the memory that the check names for it.
     let (code, doc) = check(&named("setup-short", &seeds), &["--strict"]);
     let warning = doc["warnings"][0]["message"].as_str().unwrap();
-    // 9 GB × 2 / 16
+    // 6 GB × 2 / 16
     for part in [
-        "memory 9.00 GB (1.13 GB of it for the ranking) holds",
-        "write memory = \"10GB\" for every relay live, or list fewer relays, or set no [rank] seeds",
+        "memory 6.00 GB (0.75 GB of it for the ranking) holds",
+        "write memory = \"8GB\" for every relay live, or list fewer relays, or set no [rank] seeds",
     ] {
         assert!(warning.contains(part), "{part}: {warning}");
     }
     assert_eq!((code, &doc["warnings"][1]), (3, &Value::Null));
-    let seeds = seeds.replace("\"9GB\"", "\"10GB\"");
+    let seeds = seeds.replace("\"6GB\"", "\"8GB\"");
     let path = named("setup-seeds", &seeds);
     let secret = dir().join("config-named/notify_url");
     std::fs::write(&secret, "https://hooks.example.com/secret-path\n").unwrap();
@@ -3121,14 +3330,14 @@ fn errors_v03() {
         ),
         (
             "below the smallest memory",
-            format!("[collect]\n{relays}[resources]\nmemory = \"5GB\"\n"),
+            format!("[collect]\n{relays}[resources]\nmemory = \"2GB\"\n"),
             "smallest-memory",
             4,
             "resources.memory",
         ),
         (
             "connections",
-            format!("[collect]\n{relays}{res}connections = 700\n"),
+            format!("[collect]\n{relays}{res}connections = 3000\n"),
             "collect-share",
             5,
             "resources.connections",

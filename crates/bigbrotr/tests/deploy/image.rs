@@ -11,7 +11,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::testkit::fresh_name;
 
 use super::release::{BINARY, IMAGE, var};
-use super::{read, root, shares};
+use super::{collect_part, read, root};
 
 fn run(cmd: &mut Command) -> Output {
     let out = cmd.output().unwrap();
@@ -340,8 +340,10 @@ fn static_binary_is_the_cli() {
     let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
     assert_eq!(doc["ok"], true, "{doc}");
     let example: toml::Table = read("config/example.toml").parse().unwrap();
-    let (_, collect, _) = shares(example["resources"]["memory"].as_str().unwrap());
-    assert_eq!(doc["memory"]["collect_bytes"], collect, "{doc}");
+    let collect = collect_part(example["resources"]["memory"].as_str().unwrap());
+    let parts = doc["memory"]["parts"].as_array().unwrap();
+    let part = parts.iter().find(|p| p["service"] == "collect").unwrap();
+    assert_eq!(part["bytes"], collect, "{doc}");
 }
 
 /// What the build step of the Dockerfile gives cargo as `BIGBROTR_BUILD_COMMIT` with the build arguments `given`, or

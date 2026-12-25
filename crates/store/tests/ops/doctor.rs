@@ -18,7 +18,7 @@ use bigbrotr_store::ops::doctor::{
 use bigbrotr_store::ops::prune::{self, History};
 use bigbrotr_store::ops::{Hooks, OpsCmd, OpsReport, compact};
 use bigbrotr_store::pg::SessionIds;
-use bigbrotr_store::pg::rows::epoch_journal::{self, Entry};
+use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, PART};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::testkit::{Manual, TempDb};
@@ -28,7 +28,7 @@ use bigbrotr_store::writer::{
 use serde_json::Value;
 
 use super::{
-    SHARE_6GB, SHARE_9GB, SHARE_32GB, W_MS, another_store, copy, json, record, schema_errors,
+    SHARE_6GB, SHARE_8GB, SHARE_32GB, W_MS, another_store, copy, json, record, schema_errors,
     session,
 };
 
@@ -2105,8 +2105,8 @@ const READ_KIND: &str = "if(startsWith(query, 'SELECT toUInt16'), 'parts', 'doct
 
 // Property: each read of the two record checks by doctor on the open days, the count of the rows of its parts included,
 // carries the memory limit min(8 GB, ClickHouse share / 2) in its own settings: half the share at `memory = "6GB"`
-// (1.19 GB), 8 GB at `"32GB"`, and 8 GB for a doctor with no checked configuration file. Source of truth: ClickHouse's
-// own `system.query_log` (`Settings`), the shares of docs/spec/config.md#shares (2.39 GB and 18.51 GB in its table) and
+// (1.75 GB), 8 GB at `"32GB"`, and 8 GB for a doctor with no checked configuration file. Source of truth: ClickHouse's
+// own `system.query_log` (`Settings`), the shares of docs/spec/config.md#shares (3.50 GB and 21.44 GB) and
 // the rule of docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn check_memory_follows_the_share() {
@@ -2115,7 +2115,7 @@ async fn check_memory_follows_the_share() {
             (SHARE_6GB + 5_000_000) / 10_000_000,
             (SHARE_32GB + 5_000_000) / 10_000_000
         ),
-        (239, 1851)
+        (350, 2144)
     );
     let db = TempDb::new().await;
     // A fault of each check on D, so doctor makes both reads of each check.
@@ -2239,19 +2239,18 @@ async fn check_memory(db: &TempDb, n: usize) -> Vec<(String, u64, String)> {
 // installation where no role stores a day: doctor answers `doctor/1` with both record invariants, and each read of the
 // checks stays under its limit min(8 GB, share / 2): the checks read the keys in parts, at least 5 of
 // `sightings_without_event` and 3 of `events_without_sighting`. One read of all the keys needs more, so the old one
-// read failed here. The case is 10 M sightings of 5 M keys at the share of `"9GB"` (a limit of 2.12 GB, 2.12 M rows a
+// read failed here. The case is 10 M sightings of 5 M keys at the share of `"8GB"` (a limit of 2.44 GB, 2.44 M rows a
 // part), rows and share divided by `SCALE`. Source of truth: ClickHouse's own `system.query_log` (`memory_usage`,
 // `Settings`), the one fault of each check seeded here with SQL, the rule of docs/spec/data.md#write-chain and the
 // share of docs/spec/config.md#shares.
 #[tokio::test]
 async fn open_days_read_in_parts() {
-    /// A power of two: the hash tables of the engine double at powers of two of the keys, so a part of 2.12 M / 16 rows
-    /// is as far above one as a part of 2.12 M rows, and takes the same share of its limit (measured: 55 % and 53 %;
-    /// 38 % at a tenth).
+    /// A power of two: the hash tables of the engine double at powers of two of the keys, so a part of 2.44 M / 16 rows
+    /// is as far above one as a part of 2.44 M rows, and takes the same share of its limit.
     const SCALE: u64 = 16;
     let db = TempDb::new().await;
     let (relays, _) = record(&db, &synthetic(1)).await;
-    let share = SHARE_9GB / SCALE;
+    let share = SHARE_8GB / SCALE;
     keyed(&db, 5_000_000 / SCALE, &relays, (100, ""), "open").await;
     let doc = doctor_at_share(db.store(), share).await.unwrap();
     let text = json(&OpsReport::Doctor(Box::new(doc.clone())));
@@ -2261,7 +2260,7 @@ async fn open_days_read_in_parts() {
     );
     assert_eq!(record_checks(&doc), (1, 1));
 
-    assert_eq!(SHARE_9GB / 2, 2_124_280_069);
+    assert_eq!(SHARE_8GB / 2, 2_442_149_904);
     let limit = share / 2;
     // The counts of each check (3,125 s of keys: one bucket down to the seconds), its parts, and the second read of the
     // part of each fault.
@@ -2629,15 +2628,7 @@ async fn a_sample_keeps_the_rule_of_the_checks() {
         .execute()
         .await
         .unwrap();
-    epoch_journal::write(
-        db.postgres(),
-        u64::try_from(epoch_at(1_000)).unwrap(),
-        u16::try_from(D).unwrap(),
-        &entries,
-        &[],
-    )
-    .await
-    .unwrap();
+    put_journal(&db, epoch_at(1_000), u16::try_from(D).unwrap(), &entries).await;
     let doc = bounded(&db, 20_000, false).await;
     assert_eq!((doc.ok, record_checks(&doc)), (true, (0, 0)));
     assert_eq!(
@@ -2882,6 +2873,19 @@ async fn journaled_cut_epoch_is_no_fault() {
 }
 
 /// A journal entry of the body of `id` at `created_at`, served by `relay`.
+/// The journal of `epoch` with `entries`, as its writer writes it.
+async fn put_journal(db: &TempDb, epoch: i64, ins: u16, entries: &[Entry]) {
+    let mut client = pg_session(db).await;
+    let journal = Journal {
+        epoch: u64::try_from(epoch).unwrap(),
+        ins,
+        entries: entries.to_vec(),
+        samples: Vec::new(),
+    };
+    let held = epoch_journal::write(&mut client, &journal).await.unwrap();
+    assert!(held.is_some());
+}
+
 fn entry(created_at: u64, id: [u8; 32], relay: RelayId, first_seen: i64) -> Entry {
     Entry {
         kind: 1,
@@ -2931,17 +2935,7 @@ async fn journal_row_hides_only_its_cut_bodies() {
         .await
         .unwrap()
         .get(0);
-    assert!(
-        epoch_journal::write(
-            db.postgres(),
-            u64::try_from(acknowledged).unwrap(),
-            20_797,
-            &entries,
-            &[]
-        )
-        .await
-        .unwrap()
-    );
+    put_journal(&db, acknowledged, 20_797, &entries).await;
 
     let (report, _) = doctor(&db).await;
     assert_eq!(truth(&db).await, (1, vec![cut_text(acknowledged, 5)]));
@@ -2968,6 +2962,41 @@ async fn journal_row_hides_only_its_cut_bodies() {
             .contains(&format!("read the journal row of epoch {acknowledged}")),
         "{e}"
     );
+}
+
+// Property: doctor reads a cut epoch of several journal rows as one: `--full` gives it one warning, with the sightings
+// of the bodies that have none, in whichever row they are, and no fault; the bounded read gives one warning too, with
+// the entries of every row as the most that the start writes. Source of truth: the 5 bodies whose sightings were
+// refused, 3 of them in the first row and 2 in the second, and the number of entries written here.
+#[tokio::test]
+async fn cut_epoch_of_many_rows() {
+    let events = synthetic(25);
+    let db = TempDb::new().await;
+    let (relays, _) = record(&db, &events[..20]).await;
+    let mut writer = db.writer().await;
+    half_written(&db, &mut writer, &events[20..], relays[0]).await;
+    release(&db).await;
+    let mut entries: Vec<Entry> = events[20..]
+        .iter()
+        .map(|e| entry(e.created_at, e.id.0, relays[0], W_MS))
+        .collect();
+    let not_stored = (0..PART).map(|i| {
+        let mut id = [0xe5; 32];
+        id[..8].copy_from_slice(&i.to_be_bytes());
+        entry(1_700_000_000, id, relays[0], W_MS)
+    });
+    entries.splice(3..3, not_stored);
+    db.postgres()
+        .execute("DELETE FROM epoch_journal", &[])
+        .await
+        .unwrap();
+    put_journal(&db, 2, 20_797, &entries).await;
+    assert_eq!(journal_rows(&db).await.len(), 2);
+
+    let (report, _) = doctor(&db).await;
+    assert_eq!(counts(&report), Invariants::default().list().to_vec());
+    assert_eq!(cut_warnings(&report), [cut_text(2, 5)]);
+    assert_eq!(report.exit_code(), 0);
 }
 
 // Property: a start of collect that completes a journal row while doctor reads makes doctor count no body twice and
@@ -3020,8 +3049,10 @@ async fn start_between_the_reads_is_no_fault() {
     assert!(!run.is_finished());
 
     // As the start completes the row: its sightings, then the delete of the row (docs/spec/data.md#write-chain).
-    let rows = epoch_journal::read(&start).await.unwrap();
-    assert_eq!(rows.len(), 1);
+    let mut rows = Vec::new();
+    let held = epoch_journal::each(&start, |row| rows.push(row)).await;
+    let held = held.unwrap();
+    assert_eq!((held.len(), rows.len()), (1, 1));
     let row = &rows[0];
     for e in &row.entries {
         db.clickhouse()
@@ -3040,11 +3071,7 @@ async fn start_between_the_reads_is_no_fault() {
             .await
             .unwrap();
     }
-    assert!(
-        epoch_journal::delete(&start, row.epoch, row.ins, &row.entries, &row.samples)
-            .await
-            .unwrap()
-    );
+    assert!(epoch_journal::delete(&start, &held[0]).await.unwrap());
     start.batch_execute("COMMIT").await.unwrap();
 
     let report = within("doctor ends beside the start", run)
