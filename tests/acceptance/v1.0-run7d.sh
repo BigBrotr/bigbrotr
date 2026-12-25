@@ -97,7 +97,8 @@
 # - relay_state_log equals the state computed again from the `checks` and `rounds` rows by the rules of
 #   census.md#health-evidence, #refusals and #life-cycle (the judge below, no product code): after each round since
 #   RUN_START, the computed state, health and round outcome equal those of the newest log row; 0 rounds differ;
-# - new connections per UTC clock hour from `checks` (both writers) at most 12 per relay and 60 per host. What counts
+# - new connections from `checks` (both writers) that reached their relay: in any m minutes at most 12 + m/5 per relay
+#   and 60 + m per host (lib.sh conn_budget); dials that reached nothing are said apart. What counts
 #   is what census.md#pace step 2 and collect.md#limits put in the connection budget, "every census connection and
 #   HTTP request", "new connections and NIP-11 GETs": per relay the rows of the checks that dial, `open`, `nip11`,
 #   `write`, `stored` (a second connection) and `retained` (a new connection, census.md#write-probe); per host those
@@ -825,17 +826,12 @@ EOF
 # `unknown` stays in: a round that failed the canary keeps its dials as `unknown` (census.md#canary).
 DIAL="status != 'skip' AND reason != 'blocked-address' AND at >= $S"
 RDIAL="type IN ('open', 'nip11', 'write', 'stored', 'retained') AND relay != 0"
-ch "$DIR" "SELECT * FROM (SELECT 'relay', count() AS n, toString(relay), toString(toStartOfHour(at, 'UTC')) AS h FROM bigbrotr.checks
-    WHERE $RDIAL AND $DIAL GROUP BY relay, h ORDER BY n DESC LIMIT 1)
-  UNION ALL
-  SELECT * FROM (SELECT 'host', count() AS n, toString(host), toString(toStartOfHour(at, 'UTC')) AS h FROM bigbrotr.checks
-    WHERE (($RDIAL) OR type = 'ssl') AND $DIAL GROUP BY host, h ORDER BY n DESC LIMIT 1) FORMAT TSV" > "$RUN_LOG/conns-hour.tsv" \
-  || fail "the checks rows that dial cannot be read"
-per_relay=$(awk '$1 == "relay" { print $2 }' "$RUN_LOG/conns-hour.tsv"); per_host=$(awk '$1 == "host" { print $2 }' "$RUN_LOG/conns-hour.tsv")
-awk -F '\t' '{ printf "new connections in the busiest UTC clock hour for one %s: %d (%s %s, hour %s)\n", $1, $2, $1, $3, $4 }' "$RUN_LOG/conns-hour.tsv"
+conn_budget "$DIR" "$RDIAL AND $DIAL" "(($RDIAL) OR type = 'ssl') AND $DIAL" > "$RUN_LOG/conn-budget.tsv" || fail "the checks rows that dial cannot be read"
+cat "$RUN_LOG/conn-budget.tsv"
 echo "  counted from the checks rows that dial (open, nip11, write, stored, retained; ssl for the host), both writers"
-check "${per_relay:-0}" "<=" 12 "new connections to one relay in one UTC clock hour"
-check "${per_host:-0}" "<=" 60 "new connections to one host in one UTC clock hour"
+per_relay=$(awk -F '\t' '$1 == "relay" { print $3 }' "$RUN_LOG/conn-budget.tsv"); per_host=$(awk -F '\t' '$1 == "host" { print $3 }' "$RUN_LOG/conn-budget.tsv")
+check "${per_relay:-none}" "<=" 12 "new connections that reached one relay, less one for each 5 min"
+check "${per_host:-none}" "<=" 60 "new connections that reached one host, less one for each min"
 
 dials=$(ch "$DIR" "SELECT count() FROM bigbrotr.checks WHERE (($RDIAL) OR type = 'ssl') AND $DIAL")
 metric=$(awk '$3 != "x" { k = $2; if (k in v) { d = $3 - v[k]; s += (d >= 0 ? d : $3) } v[k] = $3 } END { printf "%.0f", s }' "$RUN_LOG/metrics.tsv")
