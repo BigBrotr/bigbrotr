@@ -1580,6 +1580,7 @@ mod tests {
     // clippy.toml allows unwrap in #[test] functions only; the clock below is test code too.
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::path::Tried;
     use bigbrotr_core::refusal::RateWord;
 
     use super::*;
