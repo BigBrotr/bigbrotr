@@ -313,7 +313,7 @@ async fn pages(
         loop {
             let of = (instant(t), NOW_MS);
             let page =
-                lookup::event_relays(store, id, of.0, of.1, &filter, limit, after.as_deref())
+                fixture::event_relays(store, id, of.0, of.1, &filter, limit, after.as_deref())
                     .await
                     .unwrap();
             for item in &page.items {
@@ -630,7 +630,7 @@ async fn removal_is_its_proof() {
         (item.absent_as_of_ms.unwrap(), text, item.first_seen_ms)
     };
     let at = Some(S0 + DAY);
-    let page = lookup::event_relays(
+    let page = fixture::event_relays(
         &store,
         &id,
         fixture::instant(S0 + DAY),

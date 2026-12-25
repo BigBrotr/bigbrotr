@@ -290,8 +290,10 @@ pub(super) fn and_relay(relay: Option<u32>) -> String {
 /// Whether collect reads the relay now.
 pub(super) async fn is_collected(r: Reads<'_>, relay: u32) -> Result<bool, ReadError> {
     let sql = format!(
-        "SELECT url, toBool(ifNull(state = 'active', false)) FROM bb.relay \
-         WHERE relay_id = {relay} AND url = relay AND network != 'import'"
+        "SELECT argMax(url, discovered_at), \
+                ifNull((SELECT argMax(to_state, at) FROM bigbrotr.relay_state_log WHERE relay = {relay}) = 'active', false) \
+         FROM bigbrotr.relays WHERE id = {relay} AND network != 'import' \
+           AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) = id GROUP BY id"
     );
     let known: Vec<(String, bool)> = r.rows("relay of the registry", &sql, &[]).await?;
     let is_collected = |(url, is_active): &(String, bool)| r.q.collect.collects(url, *is_active);

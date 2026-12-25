@@ -1735,9 +1735,10 @@ CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY {pass
 ALTER USER reader_public SETTINGS PROFILE 'bb_public';
 
 -- What an answer to an anonymous request reads, by name: the tables and views of the statements of the core, and what
--- stands behind such a view (docs/spec/security.md#public-mode). Every other table is closed: those that a job makes
--- beside a table (`<table>_next`, `<table>_slice`, `<table>_part`) too, where no policy holds, because a policy goes by
--- the name of its table. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
+-- stands behind such a view (docs/spec/security.md#public-mode). A view with parameters goes into a statement as its
+-- text, so only what stands behind it is here. Every other table is closed: those that a job makes beside a table
+-- (`<table>_next`, `<table>_slice`, `<table>_part`) too, where no policy holds, because a policy goes by the name of its
+-- table. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
 GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrotr.sessions,
     SELECT ON bigbrotr.retention, SELECT ON bigbrotr.transitions, SELECT ON bigbrotr.relays,
     SELECT ON bigbrotr.collect_span, SELECT ON bigbrotr.config_log, SELECT ON bigbrotr.id_index,
@@ -1759,9 +1760,8 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.selective_absence, SELECT ON bigbrotr.selective_absence_author,
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
-    SELECT ON bigbrotr.nip11_facts, SELECT ON bb.relay, SELECT ON bb.session, SELECT ON bb.relay_health_day,
-    SELECT ON bigbrotr.event_found, SELECT ON bb.sightings_of, SELECT ON bigbrotr.lists_at,
-    SELECT ON bigbrotr.stored_facts, SELECT ON bigbrotr.event_presence, SELECT ON bigbrotr.session_span
+    SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
+    SELECT ON bigbrotr.session_span
   TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
 

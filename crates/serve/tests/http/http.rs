@@ -24,6 +24,7 @@ use tokio::net::TcpStream;
 
 use crate::api::{answer, in_time};
 use crate::common::{ANSWER, Answer, HOUR, OPS, READ, app, bare, get, limited, send, start};
+use crate::record::whole::Whole as _;
 
 /// The insert day of the fixture: 2026-11-28.
 const INS: i32 = 20_785;

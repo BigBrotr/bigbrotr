@@ -16,6 +16,7 @@ use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, A4, Ev, TWIN1, fixture, id_of, insert_events, tag};
+use common::whole::Whole as _;
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, bodies, by, counted, database, direct, filter, ids_of,
     next_of, now, query, rebuild, rows, run, too_broad, with_limit,

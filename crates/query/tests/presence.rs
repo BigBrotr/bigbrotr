@@ -24,6 +24,7 @@ use bigbrotr_query::{Budget, EventRelayFilter, Query};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
+use common::whole::Whole as _;
 use common::{ANSWER, done, query, run, too_broad};
 use fixture::{Ev, HOUR, Rec, Sg, Ss, database, hex_of, instant};
 
@@ -349,7 +350,7 @@ async fn walked(
 ) -> Vec<Vec<EventRelay>> {
     let (mut out, mut after) = (Vec::new(), None::<String>);
     loop {
-        let page = q.event_relays(id, instant(t), filter, limit, after.as_deref(), ANSWER);
+        let page = q.relays_of(id, instant(t), filter, limit, after.as_deref(), ANSWER);
         let page = page.await.unwrap();
         assert_eq!(page.at_ms, t);
         out.push(page.items);
@@ -559,7 +560,7 @@ async fn counts_add_up() {
         let doc = q.event(&Input::Event(id), None, ANSWER).await.unwrap();
         let summary = doc.presence.unwrap();
         let absent = words(&[PresenceWord::Absent]);
-        let page = q.event_relays(&id, instant(summary.at_ms), &absent, 1, None, ANSWER);
+        let page = q.relays_of(&id, instant(summary.at_ms), &absent, 1, None, ANSWER);
         assert_eq!(page.await.unwrap().presence, Some(summary.counts.clone()));
         let answers = pages(&q, &id, summary.at_ms, 500).await;
         for relay in ["wss://r13.example", "wss://r19.example"] {
@@ -838,8 +839,10 @@ mod event_relays {
             let id = event_id(&e.id);
             let input = Input::Hex(id);
             let found = q.event_found(&input, Some(t), ANSWER).await.unwrap();
-            let (seen, marked) =
-                tokio::join!(q.event_seen(&found, &WORDS, 3), q.event_marked(&found));
+            let (seen, marked) = tokio::join!(
+                q.event_seen(&found, Some((&WORDS, 3))),
+                q.event_marked(&found)
+            );
             let (doc, relays) = seen.unwrap().complete(marked.unwrap());
             assert_eq!(
                 doc,
@@ -856,7 +859,7 @@ mod event_relays {
             );
             // with two of the words, the relays of these words, and the same declared ones
             let two = [PresenceWord::Announced, PresenceWord::Absent];
-            let some = q.event_seen(&found, &two, 3).await.unwrap().relays;
+            let some = q.event_seen(&found, Some((&two, 3))).await.unwrap().relays;
             let listed: Vec<_> = all.iter().filter(|i| two.contains(&i.presence)).collect();
             assert_eq!(
                 some.items.iter().collect::<Vec<_>>(),
@@ -891,14 +894,18 @@ mod event_relays {
             let (mut two, mut after) = (Vec::new(), None::<String>);
             for _ in 0..2 {
                 let every = words(&WORDS);
-                let page = q.event_relays(&id, instant(t), &every, 3, after.as_deref(), ANSWER);
+                let page = q.relays_of(&id, instant(t), &every, 3, after.as_deref(), ANSWER);
                 let page = page.await.unwrap();
                 two.extend(page.items);
                 after = page.next;
             }
             assert_eq!(two, all[..6], "{}", e.id);
             let found = reader.event_found(&input, Some(t), ANSWER).await.unwrap();
-            let shown = reader.event_seen(&found, &WORDS, 500).await.unwrap().relays;
+            let shown = reader
+                .event_seen(&found, Some((&WORDS, 500)))
+                .await
+                .unwrap()
+                .relays;
             let pages = walked(&reader, &id, t, &words(&WORDS), 500).await;
             assert_eq!(shown.items, pages[0], "{}", e.id);
             assert!(!format!("{:?}", shown.items).contains("k7v2q9"), "{}", e.id);
@@ -954,7 +961,7 @@ mod event_relays {
             ("wss://r1.example", at(0) - 1),
         ] {
             let page = q
-                .event_relays(&id, instant(t), &of(url), 1, None, ANSWER)
+                .relays_of(&id, instant(t), &of(url), 1, None, ANSWER)
                 .await;
             let problem = page.unwrap_err().problem();
             assert_eq!(
@@ -981,7 +988,7 @@ async fn wrong_parameters() {
     let (id, other) = (event_id(&rec.events[4].id), event_id(&rec.events[5].id));
     let now = instant(at(42));
     let get = async |id: &EventId, at, word: PresenceWord, limit: u16, after: Option<&str>| {
-        q.event_relays(id, at, &words(&[word]), limit, after, ANSWER)
+        q.relays_of(id, at, &words(&[word]), limit, after, ANSWER)
             .await
     };
     for limit in [0, 501, u16::MAX] {
@@ -1034,7 +1041,7 @@ async fn wrong_parameters() {
         ..ANSWER
     };
     let page = q
-        .event_relays(&id, now, &words(&WORDS), 1, None, no_time)
+        .relays_of(&id, now, &words(&WORDS), 1, None, no_time)
         .await;
     too_broad(&page.unwrap_err());
 }
