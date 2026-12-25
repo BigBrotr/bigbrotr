@@ -33,8 +33,7 @@ impl Query {
         f
     }
 
-    /// Whether an answer tells this caller how many rows it took. The rows are counted before the policy hides some of them:
-    /// the id of a hidden event that starts a granule takes one more than the ids beside it that nothing has.
+    /// Whether an answer tells this caller how many rows it took: in a walk by time or by arrival they count hidden ones.
     pub(crate) fn is_told_rows(&self) -> bool {
         self.whole.is_none()
     }
