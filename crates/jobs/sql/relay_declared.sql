@@ -1,14 +1,44 @@
--- For each relay, how many of the (event, relay) pairs of author_relay come from authors whose current kind 10002 lists
--- the relay, with any marker, and how many authors (docs/spec/statistics.md#relay-declared).
-INSERT INTO relay_declared_next
-SELECT ar.relay, sum(ar.n), sumIf(ar.n, d.relay IS NOT NULL), count(), countIf(d.relay IS NOT NULL)
-FROM (
-  SELECT pk8, relay, sum(n) AS n FROM author_relay FINAL GROUP BY pk8, relay HAVING n > 0
-) AS ar
-LEFT JOIN (
-  SELECT DISTINCT toFixedString(substring(l.pubkey, 1, 8), 8) AS pk8,
-                  dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay
-  FROM relay_list AS l INNER JOIN relays AS r ON r.url = l.url
-) AS d ON d.pk8 = ar.pk8 AND d.relay = ar.relay
-GROUP BY ar.relay
-SETTINGS join_use_nulls = 1
+-- What the authors {p} to {q} change in relay_declared from the insert day {d0} to {d2} (docs/spec/statistics.md
+-- #relay-declared): what they give now less what they gave then. {d0} = 0: all that they give now. An author changes
+-- something with a new pair of author_relay or a new list of kind 10002 on these days; the list of a day is the newest of
+-- the insert days up to it. A relay that entered the registry after {d0} had no pair then.
+INSERT INTO relay_declared_part
+WITH
+  authors AS (
+    SELECT DISTINCT pk8 FROM author_relay
+    WHERE ins > {d0:UInt16} AND ins <= {d2:UInt16}
+      AND pk8 BETWEEN substring(unhex({p:String}), 1, 8) AND substring(unhex({q:String}), 1, 8)
+    UNION DISTINCT
+    SELECT toFixedString(substring(pubkey, 1, 8), 8) FROM write_relay_span
+    WHERE url = '' AND ins > {d0:UInt16} AND ins <= {d2:UInt16} AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})),
+  versions AS (
+    SELECT pubkey, argMaxIf(list, (t_from, bitNot(list)), ins <= {d0:UInt16}) AS list_then,
+           argMax(list, (t_from, bitNot(list))) AS list_now
+    FROM write_relay_span
+    WHERE url = '' AND ins <= {d2:UInt16} AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
+      AND ({d0:UInt16} = 0 OR toFixedString(substring(pubkey, 1, 8), 8) IN (SELECT pk8 FROM authors))
+    GROUP BY pubkey),
+  lists AS (
+    SELECT toFixedString(substring(l.pubkey, 1, 8), 8) AS pk8,
+           dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay,
+           max(l.list = v.list_then) AS named_then, max(l.list = v.list_now) AS named_now
+    FROM (SELECT pubkey, url, list FROM write_relay_span
+          WHERE url != '' AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
+            AND (pubkey, list) IN (SELECT pubkey, arrayJoin([list_then, list_now]) FROM versions)) AS l
+    INNER JOIN versions AS v ON v.pubkey = l.pubkey
+    INNER JOIN relays AS r ON r.url = l.url
+    GROUP BY pk8, relay),
+  pairs AS (
+    SELECT pk8, relay, toInt64(sumIf(n, ins <= {d0:UInt16})) AS n_then, toInt64(sum(n)) AS n_now
+    FROM author_relay FINAL
+    WHERE ins <= {d2:UInt16} AND pk8 BETWEEN substring(unhex({p:String}), 1, 8) AND substring(unhex({q:String}), 1, 8)
+      AND ({d0:UInt16} = 0 OR pk8 IN (SELECT pk8 FROM authors))
+    GROUP BY pk8, relay
+    HAVING n_now > 0)
+SELECT p.relay AS relay, sum(p.n_now - p.n_then) AS events,
+       sum(p.n_now * l.named_now - p.n_then * l.named_then) AS declared,
+       sum(toInt64(1) - (p.n_then > 0)) AS authors_seen,
+       sum(toInt64(l.named_now) - (p.n_then > 0) * l.named_then) AS declared_authors
+FROM pairs AS p LEFT JOIN lists AS l ON l.pk8 = p.pk8 AND l.relay = p.relay
+GROUP BY relay
+SETTINGS join_use_nulls = 0
