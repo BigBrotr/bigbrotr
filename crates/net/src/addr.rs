@@ -1166,21 +1166,6 @@ impl Table {
         self.requests_room_as(relay, 1, true).await;
     }
 
-    /// The rest of `relay` between two history requests, until `end` on the monotonic clock: it waits for the relay, so
-    /// the relay counts in `holding`.
-    pub(crate) async fn history_rest(&self, relay: &RelayUrl, end: Duration) {
-        let mut held = None;
-        self.wait(|| {
-            let left = end.saturating_sub(self.inner.clock.now());
-            self.hold_while(!left.is_zero(), &mut held, relay, |s| &mut s.holding);
-            match left.is_zero() {
-                true => Ok(()),
-                false => Err(Some(left)),
-            }
-        })
-        .await;
-    }
-
     async fn requests_room_as(&self, relay: &RelayUrl, n: usize, history: bool) {
         let mut held = None;
         self.wait(|| {

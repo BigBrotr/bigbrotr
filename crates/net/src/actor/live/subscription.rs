@@ -384,6 +384,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let asked = unix_s(now_ms);
         // At most the first page of a walk: the answer comes on the socket of live, and history asks the window again.
         let page = self.ctx.page.load(Ordering::Relaxed).min(PAGE_START);
+        let page = self.ctx.at_most(page);
         let filter = Filter {
             kinds: self.kinds(c.live.listed.as_ref()),
             since: Some(unix_s(from_ms).saturating_sub(RECOVERY_MARGIN_S)),

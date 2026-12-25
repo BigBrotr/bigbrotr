@@ -134,7 +134,7 @@ mod addr {
         let refusal_row = "| after a refusal | the pace halves (down to 1 a minute) and stays below the refused one for \
                            24 h | — | the host pause ([#backoff](#backoff)) | nothing new goes out |";
         let part_of_live = "| of these, the part of live | 6 to a relay, 30 to a host | — | — |";
-        let rows: [(&str, usize, usize); 14] = [
+        let rows: [(&str, usize, usize); 13] = [
             (
                 "| connection opens | 4 a second, shared |",
                 4,

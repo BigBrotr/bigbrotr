@@ -377,7 +377,9 @@ impl Parts {
                 };
                 actor::spawn(relay, url, stored, shared, pool, sinks)
             }
-            Self::Probe => actor::spawn_probe(relay, url, None, shared, pool, sink),
+            Self::Probe => {
+                actor::spawn_probe(relay, url, actor::Stored::default(), shared, pool, sink)
+            }
         }
     }
 }

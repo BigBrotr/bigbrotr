@@ -13,11 +13,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, EventId, Kind, Method, SessionId, Window};
-use bigbrotr_net::actor::{IdOutcome, Limits, Report};
+use bigbrotr_net::actor::{IdOutcome, Limits, LocalSet, Report};
 use bigbrotr_net::addr::Part;
 use bigbrotr_net::walk::{
     CHECK_EVERY, CheckResult, EVENT_BYTES_START, Fate, Filter, Gap, PAGE_START, Step, Walk,
@@ -25,7 +26,7 @@ use bigbrotr_net::walk::{
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
 use common::actor::{
-    Counter, POOL_BYTES, Run, limits, most_in_a_minute, replay, spawn, spawn_at, spawn_in,
+    Counter, POOL_BYTES, Run, limits, most_in_a_minute, replay, roomy, spawn, spawn_at, spawn_in,
     spawn_with, turn,
 };
 use common::tap::{Frame, Play, Tap, Up, lower_limit};
@@ -3104,55 +3105,159 @@ async fn large_pages_share_the_pool() {
     );
 }
 
-/// A relay whose answers take 5 s is busy with us for at most half of the time: each request goes out at least 5 s after
-/// the end of the answer before it. The relay answers at once again: the rests go too. Source of truth: the times of the
-/// frames at the relay, and docs/spec/collect.md#pace.
+/// A relay whose answers take twice as long gets half the requests, never two at a time, and the relay beside it, on the
+/// same pool, loses nothing. Source of truth: the times of the requests and of their answers at the two relays, and
+/// docs/spec/collect.md#pace. No pace of the host is the limit here.
 #[tokio::test(start_paused = true)]
 async fn slow_relay_slows_us() {
-    let net = replay(config_replay(Vec::new(), Vec::new())).await;
-    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let play = {
-        let asked = Arc::clone(&asked);
+    const HALF: Duration = Duration::from_secs(120);
+    /// Each request of history, by the time since `start` at which it came and at which its answer went out, after the
+    /// seconds of `takes`.
+    fn answers(
+        start: tokio::time::Instant,
+        takes: fn(Duration) -> u64,
+    ) -> (Play, Arc<std::sync::Mutex<Vec<[Duration; 2]>>>) {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
         let up = move |text: &str| {
             if !text.starts_with(r#"["REQ","h"#) {
                 return Up::Pass(text.to_owned());
             }
-            let mut asked = asked.lock().unwrap();
-            asked.push(tokio::time::Instant::now());
-            let after = Duration::from_secs(if asked.len() <= 6 { 5 } else { 0 });
+            let at = start.elapsed();
+            let after = Duration::from_secs(takes(at));
+            seen.lock().unwrap().push([at, at + after]);
             let sub = text.split('"').nth(3).unwrap();
             Up::Later(vec![(after, format!(r#"["EOSE","{sub}"]"#))])
         };
-        Play {
+        let play = Play {
             up: Box::new(up),
             ..Play::pass()
-        }
-    };
-    let tap = Tap::play(net.addr(0), play).await;
-    let mut run = spawn_at(Some(tap.addr), None);
-    assert_eq!(run.open().await.method, Method::Live);
-    for n in 0..12 {
+        };
+        (play, asked)
+    }
+
+    let net = replay(config_replay(Vec::new(), Vec::new())).await;
+    let start = tokio::time::Instant::now();
+    let (play, slow) = answers(start, |at| if at < HALF { 4 } else { 8 });
+    let at_slow = Tap::play(net.addr(0), play).await;
+    let (play, quick) = answers(start, |_| 1);
+    let at_quick = Tap::play(net.addr(0), play).await;
+    let mut a = spawn_in(at_slow.addr, roomy().0, limits());
+    let mut b = a.beside_in(at_quick.addr, bigbrotr_core::RelayId(8), limits());
+    a.table.part(Part {
+        requests_per_minute: 1_000,
+        requests_per_minute_max: 1_000,
+        learns: false,
+        ..Part::default()
+    });
+    for n in 0..300 {
         let from = SYNTHETIC_BASE + 100 * n;
         let w = Window {
             t_from: from,
             t_to: from + 100,
         };
-        run.actor.history(w, Class::Paged, SessionId(101 + n), None);
-        let (_, _, end) = walk_to_end(&mut run, SessionId(101 + n), &[]).await;
-        assert_eq!((end.status, end.window), (Status::Ok, w));
+        for run in [&a, &b] {
+            run.actor.history(w, Class::Paged, SessionId(101 + n), None);
+        }
     }
-    let asked = asked.lock().unwrap().clone();
-    let between: Vec<Duration> = asked.windows(2).map(|p| p[1] - p[0]).collect();
-    let (slow, quick) = between.split_at(6);
-    let ten = Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            biased;
+            _ = a.next() => {}
+            _ = b.next() => {}
+            () = tokio::time::sleep_until(start + 2 * HALF) => break,
+        }
+    }
+    let halves = |asked: &std::sync::Mutex<Vec<[Duration; 2]>>| {
+        let asked = asked.lock().unwrap();
+        assert!(
+            asked.windows(2).all(|p| p[1][0] >= p[0][1]),
+            "two at a time: {asked:?}"
+        );
+        let first = asked.iter().filter(|[at, _]| *at < HALF).count();
+        (first, asked.len() - first)
+    };
+    let (first, second) = halves(&slow);
     assert!(
-        slow.iter().all(|d| (ten..ten * 11 / 10).contains(d)),
-        "{slow:?}"
+        (28..=30).contains(&first) && (14..=15).contains(&second),
+        "{first} and {second}"
     );
+    let (first, second) = halves(&quick);
     assert!(
-        quick.iter().all(|d| *d < Duration::from_secs(1)),
-        "{quick:?}"
+        (115..=121).contains(&first) && first.abs_diff(second) <= 3,
+        "{first} and {second}"
     );
+}
+
+/// The limits that the document of a relay states are held by every message of history: `max_limit` by the `limit` of
+/// each request, `max_message_length` by its bytes, in a walk whose pages come full, a fetch of 1,000 bodies and a
+/// reconciliation where each side lacks half of the set of the other. A walk after a lower statement asks no more than
+/// that. Nothing was cut, so the status holds no page. Source of truth: the messages on the wire, and
+/// docs/spec/collect.md#stated-limits.
+#[tokio::test(start_paused = true)]
+async fn stated_limits_are_held() {
+    const LENGTH: usize = 16_384;
+    let corpus = fixtures::synthetic(3_000);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), None).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    let stated = |max_limit| Limitation {
+        max_limit: Some(max_limit),
+        max_message_length: Some(u64::try_from(LENGTH).unwrap()),
+        ..Limitation::default()
+    };
+    run.actor.stated(stated(700));
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 3_000,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let (_, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+    assert_eq!(run.actor.status().page, None);
+    let walked = tap.history().len();
+
+    let ids = corpus[..1_000].iter().map(|e| e.id).collect();
+    run.actor.fetch(ids, SessionId(102));
+    let ours = corpus.iter().step_by(2).map(|e| (e.created_at, e.id));
+    let foreign = ours.map(|(at, mut id)| {
+        id.0[0] ^= 0xff;
+        (at, id)
+    });
+    let local = LocalSet::from(foreign.collect::<Vec<_>>());
+    run.actor
+        .history(w, Class::Nip77, SessionId(103), Some(local));
+    let end = loop {
+        if let Report::SessionEnd(e) = run.next().await
+            && e.session == SessionId(103)
+        {
+            break e;
+        }
+    };
+    assert_eq!((end.status, end.remote_ids), (Status::Ok, 3_000));
+    let reconciled = tap.history().len();
+
+    run.actor.stated(stated(200));
+    run.actor.history(w, Class::Paged, SessionId(104), None);
+    let (_, _, end) = walk_to_end(&mut run, SessionId(104), &[]).await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+
+    let frames = tap.history();
+    let longest = frames.iter().filter(|f| f.out).map(|f| f.text.len()).max();
+    assert!(longest.is_some_and(|n| n <= LENGTH), "{longest:?}");
+    let asked = |frames: &[Frame]| -> Vec<u64> {
+        let out = frames.iter().filter(|f| f.out && f.head().0 == "REQ");
+        out.filter_map(|f| f.text.split(r#""limit":"#).nth(1))
+            .map(|rest| rest.split('}').next().unwrap().parse().unwrap())
+            .collect()
+    };
+    let (walk, rest) = frames.split_at(walked);
+    let (reads, after) = rest.split_at(reconciled - walked);
+    assert_eq!(asked(walk)[..3], [500, 700, 700]);
+    assert_eq!(asked(walk).into_iter().max(), Some(700));
+    assert_eq!(asked(reads)[..5], [229, 229, 229, 229, 84]);
+    assert_eq!(asked(after).into_iter().max(), Some(200));
 }
 
 /// A replay network of one relay with `corpus`: a normal relay, or the hostile one of `hostile`.

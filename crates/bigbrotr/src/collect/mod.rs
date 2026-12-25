@@ -562,7 +562,7 @@ impl Inputs<'_> {
                             false => flow::Acting::without_live(actor::spawn_probe(
                                 id,
                                 url,
-                                stored.page,
+                                stored,
                                 shared,
                                 pool,
                                 sinks.history,

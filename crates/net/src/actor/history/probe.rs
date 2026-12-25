@@ -20,7 +20,7 @@ use bigbrotr_core::{Access, EventId, KindPolicy, Level, Method, SessionId, Windo
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
-use super::{Answer, History, IDS_PER_FILTER};
+use super::{Answer, History};
 use crate::actor::live::EOSE_WAIT;
 use crate::actor::{Running, created_at, unix_s};
 use crate::dial::Resolve;
@@ -140,7 +140,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             ms,
         });
 
-        let ids = &ids[..ids.len().min(IDS_PER_FILTER)];
+        let ids = &ids[..ids.len().min(self.ctx.ids_per_request())];
         if Answers::of(&steps).history != probe::History::Empty(None) || ids.is_empty() {
             return Ok((steps, stored));
         }

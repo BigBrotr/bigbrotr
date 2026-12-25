@@ -293,14 +293,7 @@ fn acting(
             pool,
             one_sink(sink),
         )),
-        false => Acting::without_live(actor::spawn_probe(
-            relay,
-            url,
-            stored.page,
-            shared,
-            pool,
-            sink,
-        )),
+        false => Acting::without_live(actor::spawn_probe(relay, url, stored, shared, pool, sink)),
     }
 }
 
@@ -903,7 +896,7 @@ impl Role {
                     let stored = actor::Stored {
                         gap_from_ms: None,
                         broad_filters_refused: flagged.contains(id),
-                        page: None,
+                        ..actor::Stored::default()
                     };
                     let a = actor::spawn(
                         *id,

@@ -71,7 +71,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::doc::{Limitation, RelayState};
 use bigbrotr_core::permit::Credit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
@@ -160,6 +160,8 @@ const POOL_NAMED: usize = 20_000;
 /// The addresses of a relay with no live place on any of them are looked up again after this long (start value): a
 /// relay can move to another address.
 const LOOK_AGAIN: Duration = Duration::from_secs(3_600);
+/// The limits that the relays state are read again so often (docs/spec/collect.md#stated-limits).
+const STATED_EVERY: Duration = Duration::from_secs(3_600);
 /// The session of no actor: `Runner::end_actor` asks its samples for the echo alone.
 const NO_SESSION: SessionId = SessionId(u64::MAX);
 
@@ -528,6 +530,8 @@ pub(super) struct Runner {
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
     sweep: Sweep,
+    /// The time of the last read of the limits that the relays state, for every actor; `None` before the first.
+    stated_at: Option<SystemTime>,
     /// The clock at the last step.
     now: SystemTime,
     spread: RandomState,
@@ -583,6 +587,7 @@ impl Runner {
             cut_walks: 0,
             ready: Vec::new(),
             sweep: Sweep::default(),
+            stated_at: None,
             now: UNIX_EPOCH,
             spread: RandomState::new(),
         }
@@ -888,6 +893,7 @@ impl Runner {
         self.placed = placed;
         self.parts.table.history_pool(self.history_pool());
         self.start_actors(start).await?;
+        self.state_again().await;
         self.started = true;
         let placed = &self.placed;
         for ladder in [&mut self.ladder, &mut self.unreached] {
@@ -1031,6 +1037,7 @@ impl Runner {
         let ids: Vec<RelayId> = new.iter().map(|(relay, ..)| *relay).collect();
         let probes = self.parts.store.probes(&ids).await?;
         let probes: HashMap<RelayId, _> = probes.into_iter().map(|p| (p.relay, p)).collect();
+        let stated = self.stated(&ids).await;
         for (relay, url, live) in new {
             let probed = probes.get(&relay);
             let mut stored = Stored {
@@ -1038,6 +1045,7 @@ impl Runner {
                 broad_filters_refused: probed
                     .is_some_and(|p| p.probe.broad_filters_refused == Some(true)),
                 page: probed.and_then(|p| p.page),
+                stated: stated.get(&relay).copied().unwrap_or_default(),
             };
             if live {
                 stored.gap_from_ms = match self.parts.board.gap_of(relay) {
@@ -1057,6 +1065,40 @@ impl Runner {
                 .insert(relay, actor);
         }
         Ok(())
+    }
+
+    /// The limits that the newest NIP-11 document of each of `relays` states; none for a relay with no document, and for
+    /// each when the record does not answer: the actors start without them, and the next step reads again.
+    async fn stated(&mut self, relays: &[RelayId]) -> HashMap<RelayId, Limitation> {
+        let host = |r: &RelayId| Some((*r, self.parts.board.host(*r)?));
+        let keys: Vec<(RelayId, u32)> = relays.iter().filter_map(host).collect();
+        match self.parts.store.nip11_facts(&keys).await {
+            Ok(facts) => facts.iter().map(|(r, f)| (*r, stated_in(f))).collect(),
+            Err(e) => {
+                tracing::warn!(error = %e, "the limits that the relays state are not read; read again at the next step");
+                self.stated_at = None;
+                HashMap::new()
+            }
+        }
+    }
+
+    /// Tells every actor what its relay states now, each `STATED_EVERY`.
+    async fn state_again(&mut self) {
+        if self
+            .stated_at
+            .is_some_and(|at| self.now < at + STATED_EVERY)
+        {
+            return;
+        }
+        self.stated_at = Some(self.now);
+        let relays: Vec<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
+        let stated = self.stated(&relays).await;
+        let actors = read_actors(&self.parts.actors);
+        for (relay, limits) in stated {
+            if let Some(actor) = actors.get(&relay) {
+                actor.stated(limits);
+            }
+        }
     }
 
     /// The stopped actor of `relay` has ended, and the stage has taken its reports: the actor that the last read of the
@@ -3273,6 +3315,17 @@ fn broad_result(p: &Probed) -> Option<SpotResult> {
 fn apply(after: After, p: &mut pg::Probed) {
     p.probe.class = Some(after.class);
     p.depth_limit = after.depth_limit.and_then(|d| i64::try_from(d).ok());
+}
+
+/// The limits in `facts`, the JSON object of `docs.facts`.
+fn stated_in(facts: &str) -> Limitation {
+    #[derive(Default, serde::Deserialize)]
+    struct Facts {
+        #[serde(default)]
+        limitation: Limitation,
+    }
+    let facts: Facts = serde_json::from_str(facts).unwrap_or_default();
+    facts.limitation
 }
 
 /// The window of one second.

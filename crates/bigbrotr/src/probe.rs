@@ -29,7 +29,7 @@ use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId, shell_word};
-use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
+use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, Stored};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -607,7 +607,14 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
     pool.credit().set(HISTORY_BYTES);
     let (sink, mut reports) = mpsc::channel(QUEUE);
     // The handle lives until the stop below: a dropped handle stops the history part, and the probe with it.
-    let handle = actor::spawn_probe(RelayId(0), url.clone(), None, shared, pool, sink);
+    let handle = actor::spawn_probe(
+        RelayId(0),
+        url.clone(),
+        Stored::default(),
+        shared,
+        pool,
+        sink,
+    );
 
     let mut result = handle.probe(ids);
     let mut refused = Vec::new();
