@@ -702,6 +702,7 @@ Metrics per stage:
 | | `bb_census_clock_offset_seconds` (v0.5; no series while it is not known, [census.md#clock](census.md#clock)) | gauge | seconds | |
 | | `bb_census_discover_capped_total` (v0.5) | counter | count | |
 | | `bb_census_discover_host_capped_total` (v0.5) | counter | count | |
+| serve | `bb_serve_tail_lag_seconds{lane}` (lane: `live`, `bulk`; the age of the last epoch that the live tail of the archive relay has read while a later one waits, the time since the last good read while the reads fail, 0 when none waits or no subscription is open; [api.md#archive-relay](api.md#archive-relay); v0.9) | gauge | seconds | do the clients of the relay get new events in time? |
 | installation | `bb_build_info{version,commit}` (always 1; the build of the role that is scraped) | info | state | which build runs, and is all well? |
 | | `bb_verdict{state}` (state: `ok`, `warn`, `fail`, `starting`, `unknown`; 1 for the verdict of `status` at the last tick of maintain, 0 for the others) | gauge | state | |
 | alerts | `bb_jobs_alerts_firing{alert}` (1 while the alert fires) | gauge | state | what fires, and does the notification reach its target? |

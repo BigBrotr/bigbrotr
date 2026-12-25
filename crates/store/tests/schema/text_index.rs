@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface};
 use bigbrotr_core::{Kind, KindRuns};
+use bigbrotr_store::migrations::{Mode, migrate};
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
 
@@ -121,6 +122,32 @@ async fn search_index_states() {
     assert_eq!(state().await, SearchSurface::Building);
     index.end().await.unwrap();
     assert_eq!(state().await, SearchSurface::Ready);
+}
+
+// Property: in an installation the index goes by the setting of `collect`, also beside a user of the operator whose name
+// ends in `_collect` and who may read the record: that one excludes the index from its inserts. Source of truth: the
+// setting of `collect`, as the engine lists it.
+#[tokio::test]
+async fn a_user_of_the_operator_is_not_collect() {
+    const SETTING: &str = "exclude_materialize_skip_indexes_on_insert";
+    let db = TempDb::unmigrated().await;
+    migrate(db.store(), Mode::Apply).await.unwrap();
+    let user = db.own("data_collect");
+    let made = format!("CREATE USER {user} HOST NONE SETTINGS {SETTING} = 'search_text'");
+    run(&db, &made).await;
+    run(&db, &format!("GRANT SELECT ON {}.* TO {user}", db.name())).await;
+    let excludes: bool = db
+        .clickhouse()
+        .query(
+            "SELECT count() > 0 FROM system.settings_profile_elements \
+             WHERE user_name = 'collect' AND setting_name = ? AND value = 'search_text'",
+        )
+        .bind(SETTING)
+        .fetch_one()
+        .await
+        .unwrap();
+    let index = TextIndex::of(db.store()).await.unwrap();
+    assert_eq!(index.read().await.unwrap().is_off(), excludes);
 }
 
 // Property: with the key off, inserts of collect and a merge leave no byte of the index, also what an insert built

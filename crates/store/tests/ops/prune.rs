@@ -1493,7 +1493,7 @@ async fn restricted_users_cannot_drop() {
 #[tokio::test]
 async fn drops_pass_engine_limits() {
     let (db, _, _) = setup().await;
-    let name = format!("{}_limits", db.name());
+    let name = db.own("limits");
     let ch = db.clickhouse();
     for sql in [
         format!(

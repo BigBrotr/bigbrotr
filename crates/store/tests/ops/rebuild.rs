@@ -827,7 +827,7 @@ async fn rebuild_survives_a_stop_of_the_engine() {
     assert_eq!(states(&db, tbl).await, ok("rebuilding"));
     assert_eq!(jobs(&db, tbl).await, ["running"]);
 
-    let user = format!("{}_limits", db.name());
+    let user = db.own("limits");
     let ch = db.clickhouse();
     for sql in [
         format!(
