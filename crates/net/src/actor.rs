@@ -48,7 +48,7 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::Span;
 
-use crate::addr::{Clock, Kind, RequestSlot, Table};
+use crate::addr::{Clock, Kind, REQUESTS_PER_MINUTE_MAX, RequestSlot, Table};
 use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
 use crate::msg::{Filter, RelayMsg};
@@ -56,7 +56,7 @@ use crate::neg::{self, ListPermit, ListRoom};
 use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
-use crate::walk::{Gap, PAGE_START};
+use crate::walk::{Gap, PAGE_MAX, PAGE_START};
 use history::{Check, History, Work};
 use live::Actor;
 use status::Outcome;
@@ -92,6 +92,8 @@ pub struct Limits {
     pub neg_message_max: usize,
     /// The most events that a page of a walk asks for (docs/spec/collect.md#req-walk, rule 4).
     pub page_max: usize,
+    /// The most that the pace of a host grows to (`addr::Part::requests_per_minute_max`).
+    pub requests_per_minute: u32,
     /// The largest relay set of one NIP-77 window: a larger window is cut (docs/spec/collect.md#nip77, "Windows").
     pub neg_set_max: usize,
     /// The need and have ids that a reconciliation keeps at most before its window is cut
@@ -117,7 +119,8 @@ impl Limits {
                 .unwrap_or(usize::MAX)
                 .saturating_add(MESSAGE_SLACK),
             neg_message_max: 2 << 20,
-            page_max: 5_000,
+            page_max: PAGE_MAX,
+            requests_per_minute: REQUESTS_PER_MINUTE_MAX,
             neg_set_max: neg::SET_MAX,
             neg_kept_max: neg::KEPT_MAX,
             silent_s: 30,

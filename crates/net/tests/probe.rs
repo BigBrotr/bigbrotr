@@ -494,9 +494,9 @@ async fn walk_to_end(run: &mut Run, session: SessionId) -> bigbrotr_net::actor::
     }
 }
 
-/// A replay relay behind a tap that cuts its pages at 300: the first walk asks 500 and measures the cut; the next
-/// walk asks 300 from its first page; the probe after them names page 500, and the walk after it asks 500 again
-/// (docs/spec/collect.md#class). Source of truth: the `REQ`s on the wire.
+/// A replay relay behind a tap that cuts its pages at 300: the first walk asks 500 and measures the cut, which its status
+/// holds; the next walk asks 300 and no more; the probe after them forgets the cut, and the walk after it asks more than
+/// 300 again and finds it (docs/spec/collect.md#req-walk, rule 4). Source of truth: the `REQ`s on the wire.
 #[tokio::test(start_paused = true)]
 async fn page_from_short_page() {
     let corpus = fixtures::synthetic(3_000);
@@ -507,7 +507,8 @@ async fn page_from_short_page() {
 
     for n in 0..3 {
         if n == 2 {
-            assert_eq!(probe(&run, Vec::new()).await.unwrap().page, PAGE_START);
+            probe(&run, Vec::new()).await.unwrap();
+            assert_eq!(run.actor.status().page, None);
         }
         let from = SYNTHETIC_BASE + 1_000 * n;
         let w = Window {
@@ -517,28 +518,23 @@ async fn page_from_short_page() {
         run.actor.history(w, Class::Paged, SessionId(101 + n), None);
         let end = walk_to_end(&mut run, SessionId(101 + n)).await;
         assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(run.actor.status().page, Some(300));
     }
 
-    // The first page of each walk asks the top of its window.
-    let first_limit = |from: u64| {
-        let top = format!(r#""until":{},"#, from + 999);
-        let req = tap
-            .history()
-            .into_iter()
-            .find(|f| f.out && f.head().0 == "REQ" && f.text.contains(&top))
-            .unwrap();
-        req.text
-            .split(r#""limit":"#)
-            .nth(1)
-            .unwrap()
-            .split('}')
-            .next()
-            .unwrap()
-            .to_owned()
+    // The limits of the pages of a walk, by the bottom of its window.
+    let limits = |from: u64| -> Vec<u32> {
+        let since = format!(r#""since":{from},"#);
+        let asked = tap.history().into_iter();
+        asked
+            .filter(|f| f.out && f.head().0 == "REQ" && f.text.contains(&since))
+            .map(|f| f.text.split(r#""limit":"#).nth(1).unwrap().to_owned())
+            .map(|rest| rest.split('}').next().unwrap().parse().unwrap())
+            .collect()
     };
-    assert_eq!(first_limit(SYNTHETIC_BASE), PAGE_START.to_string());
-    assert_eq!(first_limit(SYNTHETIC_BASE + 1_000), "300");
-    assert_eq!(first_limit(SYNTHETIC_BASE + 2_000), PAGE_START.to_string());
+    assert_eq!(limits(SYNTHETIC_BASE)[..3], [500, 500, 300]);
+    let second = limits(SYNTHETIC_BASE + 1_000);
+    assert!(second.iter().all(|l| *l == 300), "{second:?}");
+    assert_eq!(limits(SYNTHETIC_BASE + 2_000)[..4], [300, 600, 600, 300]);
 }
 
 /// Which probe step a text of the actor is: 1 to 4, or `None` for any other frame (the live `REQ`, a `CLOSE`).

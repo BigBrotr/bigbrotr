@@ -41,7 +41,7 @@ use crate::dial::{DialError, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
-use crate::walk::{CheckResult, Fate, Step, Walk};
+use crate::walk::{CheckResult, EVENT_BYTES_START, Fate, Step, Walk};
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
@@ -49,9 +49,6 @@ const IDLE: Duration = Duration::from_secs(600);
 const IDS_PER_FILTER: usize = 500;
 /// The frame limit of a relay until the probe measures it (#583): the strfry frame, the largest the spec allows.
 const FRAME_START: usize = 500_000;
-/// The p95 event size of a relay that has no measurement: a request reserves this many bytes per event it can get
-/// (docs/spec/flow.md#permits, item 3).
-const EVENT_BYTES_START: usize = 2_500;
 
 /// One item of the queue.
 pub(super) enum Work {

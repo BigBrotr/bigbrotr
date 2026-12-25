@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use bigbrotr_net::walk::{EVENT_BYTES_START, PAGE_START};
 use bigbrotr_store::governor::WANTED_MAX;
 
 use super::estimate::index_need;
@@ -240,6 +241,13 @@ pub(crate) struct Collect {
 }
 
 impl Collect {
+    /// The largest page of a walk, with `most` as the key `page_max`: the room that a page reserves is at most 1/16 of the
+    /// history cap, so 16 relays with the largest page read beside each other at every memory.
+    pub(crate) fn page_max(&self, most: usize) -> usize {
+        let part = usize::try_from(self.history_cap / 16).unwrap_or(usize::MAX);
+        (part / EVENT_BYTES_START).clamp(PAGE_START, most.max(PAGE_START))
+    }
+
     pub(crate) fn sockets(&self) -> u64 {
         self.live + self.history_pool
     }

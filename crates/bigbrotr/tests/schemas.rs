@@ -445,6 +445,8 @@ mod schema {
             ("bandwidth", "bytes per second"),
             ("transfer_per_month", "bytes per month"),
             ("new_connections_per_second", "connections per second"),
+            ("requests_per_minute", "requests per minute"),
+            ("page_max", "events"),
             ("arrivals", "days"),
         ]);
         let defaults = defaults_of_the_spec();

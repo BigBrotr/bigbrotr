@@ -18,12 +18,13 @@ mod addr {
     use std::task::Poll;
     use std::time::Duration;
 
+    use bigbrotr_core::pace::Pace;
     use bigbrotr_core::refusal::{Pause, RateWord, Refusal};
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
         LIVE_PER_HOST, LIVE_PER_RELAY, LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND,
-        OTHER_SOCKETS, Part, REQUESTS_FLOOR, REQUESTS_PER_MINUTE, RISE_EVERY, Reach, SocketSlot,
+        OTHER_SOCKETS, Part, REQUESTS_PER_MINUTE, REQUESTS_PER_MINUTE_MAX, Reach, SocketSlot,
         Table, TokioClock, VISIT,
     };
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
@@ -130,11 +131,10 @@ mod addr {
             (collect.other_sockets, collect.requests_per_minute),
             (OTHER_SOCKETS, REQUESTS_PER_MINUTE)
         );
-        let refusal_row = "| after a refusal | collect's request rate halves (down to 1 a minute), then rises by 1 \
-                                   every 10 min without a refusal | — | the host pause ([#backoff](#backoff)) | nothing \
-                                   new goes out |";
+        let refusal_row = "| after a refusal | the pace halves (down to 1 a minute) and stays below the refused one for \
+                           24 h | — | the host pause ([#backoff](#backoff)) | nothing new goes out |";
         let part_of_live = "| of these, the part of live | 6 to a relay, 30 to a host | — | — |";
-        let rows: [(&str, usize, usize); 15] = [
+        let rows: [(&str, usize, usize); 14] = [
             (
                 "| connection opens | 4 a second, shared |",
                 4,
@@ -164,29 +164,23 @@ mod addr {
             (part_of_live, 6, LIVE_PER_RELAY),
             (part_of_live, 30, LIVE_PER_HOST),
             (
-                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute |",
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute at the start, up to 60 |",
                 18,
                 n(REQUESTS_PER_MINUTE),
             ),
             (
-                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute | 2 a minute | 20 a minute |",
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute at the start, up to 60 | 2 a minute | up to 62 a minute |",
                 2,
                 n(Part::CENSUS.requests_per_minute),
             ),
             (
-                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute | 2 a minute | 20 a minute |",
-                20,
-                n(REQUESTS_PER_MINUTE + Part::CENSUS.requests_per_minute),
-            ),
-            (refusal_row, 1, n(REQUESTS_FLOOR)),
-            (
-                refusal_row,
-                600,
-                usize::try_from(RISE_EVERY.as_secs()).unwrap(),
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute at the start, up to 60 | 2 a minute | up to 62 a minute |",
+                62,
+                n(REQUESTS_PER_MINUTE_MAX + Part::CENSUS.requests_per_minute),
             ),
             // The collect cell halves; the census cell is "—": a refusal gives the census only the host pause.
-            (refusal_row, 1, usize::from(collect.halves)),
-            (refusal_row, 0, usize::from(Part::CENSUS.halves)),
+            (refusal_row, 1, usize::from(collect.learns)),
+            (refusal_row, 0, usize::from(Part::CENSUS.learns)),
         ];
         let section = limits_section();
         for (row, written, code) in rows {
@@ -195,49 +189,115 @@ mod addr {
         }
     }
 
+    /// The steps of the pace of a host by hand: (answers in a row, a refusal after them, the pace after both). 18 at the
+    /// start; an eighth more after each run of as many complete answers as the pace has requests, up to 60; half at a
+    /// refusal, down to 1, and then below the refused pace for 24 h. Source of truth: docs/spec/collect.md#limits, "The pace
+    /// of a host".
     #[test]
-    fn ceiling_after_refusal() {
-        // (wait before the step, refusal at the step, the ceiling after it): 18 a minute, halved at each refusal
-        // down to 1, then +1 every 10 min without a refusal, up to 18.
-        let cases: [(Duration, bool, u32); 16] = [
-            (Duration::ZERO, false, 18),
-            (Duration::ZERO, true, 9),
-            (Duration::ZERO, true, 4),
-            (Duration::ZERO, true, 2),
-            (Duration::ZERO, true, 1),
-            (Duration::ZERO, true, 1),
-            (Duration::from_secs(599), false, 1),
-            (SECOND, false, 2),
-            (Duration::from_secs(600), false, 3),
-            (Duration::from_secs(5 * 60), true, 1),
-            (Duration::from_secs(10 * 60), false, 2),
-            (Duration::from_secs(160 * 60), false, 18),
-            (Duration::from_secs(100 * 60), false, 18),
-            (Duration::ZERO, true, 9),
-            (Duration::from_secs(10 * 60), false, 10),
-            (Duration::from_secs(1), true, 5),
-        ];
+    fn pace_follows_the_answers() {
         let clock = FakeClock::new();
         let (table, _) = table(&clock);
-        // The ceiling is of the host: a refusal of one relay lowers it for the other relay of the host too.
         let (refuser, other, elsewhere) = (relay(0, 0), relay(1, 0), relay(0, 1));
-        for (n, (wait, refused, want)) in cases.into_iter().enumerate() {
-            clock.advance(wait);
-            if refused {
-                table.on_refused(&refuser);
+        let full = |answers: u32| {
+            for n in 0..answers {
+                // Two relays of one host share its pace.
+                let relay = if n % 2 == 0 { &refuser } else { &other };
+                while let Err(wait) = table.try_request(relay) {
+                    clock.advance(wait);
+                }
+                table.on_success(relay);
             }
-            assert_eq!(table.pace_of(&refuser), want, "step {n}");
-            assert_eq!(table.pace_of(&other), want, "step {n}: same host");
-            assert_eq!(table.pace_of(&elsewhere), 18, "step {n}: another host");
+        };
+        let grows = [20, 22, 24, 27, 30, 33, 37, 41, 46, 51, 57, 60];
+        let mut pace = 18;
+        for next in grows {
+            full(pace - 1);
+            assert_eq!(table.pace_of(&refuser), pace, "one answer before {next}");
+            full(1);
+            assert_eq!(table.pace_of(&refuser), next);
+            pace = next;
         }
-        // The ceiling bounds the requests of the minute: at 5, five go out and the sixth waits a whole minute.
-        clock.advance(MINUTE);
-        assert_eq!(table.pace_of(&refuser), 5);
-        for relay in [&refuser, &other, &refuser, &other, &refuser] {
-            let _slot = table.try_request(relay).unwrap();
+        full(200);
+        assert_eq!(table.pace_of(&refuser), 60);
+        assert_eq!(table.pace_of(&other), 60);
+        assert_eq!(table.pace_of(&elsewhere), 18, "another host");
+
+        for half in [30, 15, 7, 3, 1, 1] {
+            table.on_refused(&refuser);
+            assert_eq!(table.pace_of(&refuser), half);
         }
-        assert_eq!(table.try_request(&refuser).unwrap_err(), MINUTE);
-        assert_eq!(table.try_request(&other).unwrap_err(), MINUTE);
+        // Refused at 1 a minute, it stays there for 24 h.
+        full(30);
+        assert_eq!(table.pace_of(&refuser), 1);
+        clock.advance(Duration::from_secs(86_400));
+        full(3);
+        assert_eq!(table.pace_of(&refuser), 3);
+        assert_eq!(table.pace_of(&elsewhere), 18);
+    }
+
+    /// The day after a refusal: the pace comes back up to one below the refused one and stays there for 24 h, then it
+    /// tries more. A run of answers that the requests of a minute do not fill moves nothing, and a refusal ends the run.
+    /// Source of truth: as `pace_follows_the_answers`.
+    #[test]
+    fn refused_pace_holds_a_day() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        let r = relay(0, 0);
+        let answer = || {
+            while let Err(wait) = table.try_request(&r) {
+                clock.advance(wait);
+            }
+            table.on_success(&r);
+        };
+        table.on_refused(&r);
+        assert_eq!(table.pace_of(&r), 9);
+        let refused = clock.now();
+        while clock.now() - refused < Duration::from_secs(86_400 - 120) {
+            answer();
+            assert!(table.pace_of(&r) < 18);
+        }
+        assert_eq!(table.pace_of(&r), 17);
+        clock.advance(Duration::from_secs(120));
+        (0..17).for_each(|_| answer());
+        assert_eq!(table.pace_of(&r), 19);
+
+        // One request each 10 s: 6 a minute say nothing of 19.
+        for _ in 0..100 {
+            clock.advance(Duration::from_secs(10));
+            answer();
+        }
+        assert_eq!(table.pace_of(&r), 19);
+        (0..10).for_each(|_| answer());
+        table.on_refused(&r);
+        assert_eq!(table.pace_of(&r), 9);
+        (0..8).for_each(|_| answer());
+        assert_eq!(table.pace_of(&r), 9, "the run began after the refusal");
+    }
+
+    /// What a restart takes over (`paces`, `told_pace`): each change once, and the pace of the earlier process, which one
+    /// that this process found replaces.
+    #[test]
+    fn paces_go_out_and_come_back() {
+        let clock = FakeClock::new();
+        let (first, _) = table(&clock);
+        let r = relay(0, 0);
+        assert_eq!(first.paces(), []);
+        first.on_refused(&r);
+        first.on_refused(&r);
+        let until_ms = clock.unix_ms() + 86_400_000;
+        let pace = Pace {
+            per_minute: 4,
+            refused: Some((9, until_ms)),
+        };
+        assert_eq!(first.paces(), [(r.host().to_owned(), pace)]);
+        assert_eq!(first.paces(), []);
+
+        let (second, _) = table(&clock);
+        second.told_pace(&r, pace);
+        assert_eq!((second.pace_of(&r), second.paces()), (4, Vec::new()));
+        second.on_refused(&r);
+        second.told_pace(&r, pace);
+        assert_eq!(second.pace_of(&r), 2);
     }
 
     #[test]

@@ -87,7 +87,13 @@ pub(super) const ADVANCED: &[(&str, &[&str])] = &[
     ("census", &["canary", "directories"]),
     (
         "resources",
-        &["connections", "new_connections_per_second", "arrivals"],
+        &[
+            "connections",
+            "new_connections_per_second",
+            "requests_per_minute",
+            "page_max",
+            "arrivals",
+        ],
     ),
 ];
 
@@ -428,6 +434,12 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             "the whole host: collect opens one every {} ms, the census every {} ms",
             derived.collect_gap.as_millis(),
             derived.census_gap.as_millis()
+        ),
+        "resources.requests_per_minute" => {
+            of_default("the most to one relay host; collect finds what each host takes, from 18 up")
+        }
+        "resources.page_max" => of_default(
+            "the most events that one request asks; less when a relay or the memory gives less",
         ),
         "resources.quiet_hour" if host.quiet_hour == QuietHour::default() => {
             of_default("the daily backup and checks start here; UTC, or \"03:00+09:00\"")

@@ -13,6 +13,11 @@ use bigbrotr_core::{EventId, Kind, Window};
 
 /// The first page of a relay that has cut no answer yet (docs/spec/collect.md#req-walk, rule 4).
 pub const PAGE_START: usize = 500;
+/// The most that a page grows to (docs/spec/config.md#resources, `page_max`).
+pub const PAGE_MAX: usize = 5_000;
+/// The p95 event size of a relay that has no measurement: a request reserves this many bytes per event it can get
+/// (docs/spec/flow.md#permits, item 3).
+pub const EVENT_BYTES_START: usize = 2_500;
 /// A spot check of the walked stretch goes out after so many pages, or so many events, whichever comes first
 /// (docs/spec/collect.md#spot-checks, start values).
 pub const CHECK_EVERY: u32 = 100;

@@ -28,7 +28,7 @@ use bigbrotr_core::{Access, EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER, Outcomes, Read, Request, Sub};
+use super::{Answer, History, IDS_PER_FILTER, Outcomes, Read, Request, Sub};
 use crate::actor::{
     IdOutcome, Judged, LocalSet, Report, Room, Running, SAMPLE_MAX, Took, stop_signal, write,
 };
@@ -37,6 +37,7 @@ use crate::dial::{Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::neg::{self, Client, ListPermit, Local, NegError, Step};
 use crate::refused;
+use crate::walk::EVENT_BYTES_START;
 
 /// A piece of at most this many seconds that the relay still refuses for its size ends the session `refused_size`;
 /// a cut by count makes no piece shorter.

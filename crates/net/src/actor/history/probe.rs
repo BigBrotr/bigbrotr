@@ -20,7 +20,7 @@ use bigbrotr_core::{Access, EventId, KindPolicy, Level, Method, SessionId, Windo
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
-use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER};
+use super::{Answer, History, IDS_PER_FILTER};
 use crate::actor::live::EOSE_WAIT;
 use crate::actor::{Running, created_at, unix_s};
 use crate::dial::Resolve;
@@ -28,7 +28,7 @@ use crate::live::Stored;
 use crate::msg::{ClientMsg, Filter};
 use crate::neg::Local;
 use crate::probe::{self, Answers, End, Probed, Reconciliation, Step};
-use crate::walk::Fate;
+use crate::walk::{EVENT_BYTES_START, Fate};
 
 /// Step 2 reconciles the last hour, and step 3 asks below `now` − 1 h.
 const HOUR: u64 = 3_600;

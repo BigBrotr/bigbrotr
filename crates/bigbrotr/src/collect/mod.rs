@@ -45,7 +45,7 @@ use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{KindPolicy, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, status as net_status};
-use bigbrotr_net::addr::{Clock, Table, TokioClock};
+use bigbrotr_net::addr::{Clock, Part, Table, TokioClock};
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
@@ -179,7 +179,11 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             .collect(),
     };
     // `config check` keeps it at 512 KiB at most.
-    let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
+    let limits = Limits {
+        page_max: derived.collect.page_max(config.page_max),
+        requests_per_minute: config.requests_per_minute,
+        ..Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX))
+    };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Collect, out) {
         Ok(ready) => ready,
         Err(code) => return code,
@@ -890,6 +894,12 @@ pub(super) fn shared<R>(
 ) -> Shared<R> {
     let table = Table::new(Arc::clone(&clock), net);
     table.pace(gap);
+    let part = Part::default();
+    table.part(Part {
+        requests_per_minute: part.requests_per_minute.min(limits.requests_per_minute),
+        requests_per_minute_max: limits.requests_per_minute,
+        ..part
+    });
     Shared {
         guard,
         resolver,
