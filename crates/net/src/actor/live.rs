@@ -413,6 +413,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             // A relay flagged `broad filters refused` gets no live subscription, so no live socket, until a probe
             // clears the flag (docs/spec/collect.md#class).
             let mut broad = self.ctx.broad.subscribe();
+            // A probe can set the flag while the live part waits on a ladder: that wait is over now.
+            if *broad.borrow() {
+                self.socket(SocketState::Probe, None);
+            }
             tokio::select! {
                 _ = broad.wait_for(|flagged| !*flagged) => {}
                 () = stop_signal(&mut self.stopped) => return,

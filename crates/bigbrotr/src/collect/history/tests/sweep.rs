@@ -279,10 +279,12 @@ async fn open_rows_go_to_another_relay() {
 }
 
 // Property: the rows of a relay that is down go to the other relay that announced the same ids, with a live socket and
-// with none (`revisit`), and history dials the dead one by the failure ladder alone: a dial that reached nothing is
-// given back, so the budget never ends such dials. Source of truth: docs/spec/collect.md#history-reach; the waits of
-// #backoff by hand: 2, 4, 8, 16 and 32 s are over at the next step, and 64, 128, 256, 512 and 900 s sum to 31 min, so
-// at most 11 dials in 20 steps of 1 min, each a fifth shorter at most.
+// with none (`revisit`), and the sweep dials the dead one by the failure ladder alone: a dial that reached nothing is
+// given back, so the budget never ends such dials. The run of failures ends when the relay answers a session, not only a
+// request of bodies: the next failure is the first of a run. Source of truth: docs/spec/collect.md#history-reach; the
+// waits of #backoff by hand, with a step of 601 s: in the first hour, steps 1 to 6, each is over at the next step, then
+// each takes 1 h less a fifth or more, 5 steps, so of 20 steps at most 1 to 7, 12 and 17 have a dial; the failures that
+// the runner logged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rows_leave_a_relay_that_is_down() {
     let events = synthetic(600);
@@ -311,6 +313,44 @@ async fn rows_leave_a_relay_that_is_down() {
         for relay in [first, second] {
             assert_eq!(sighted(&db, relay).await, hex_ids(&events));
         }
+        let tapped = Arc::clone(&role.tapped);
+        let failures = || -> Vec<(u64, u64)> {
+            let t = tapped.lock().unwrap();
+            let lines = t
+                .log
+                .iter()
+                .filter(|(_, what, _)| what == "relay not reached");
+            lines.map(|(step, _, f)| (*step, f["failures"])).collect()
+        };
+        let dead = failures();
+        let dials = dead.iter().filter(|(step, _)| *step <= 20).count();
+        assert!((1..=9).contains(&dials), "{live} live places: {dead:?}");
+        assert!(
+            dead.iter()
+                .map(|(_, n)| *n)
+                .eq(1..=u64::try_from(dead.len()).unwrap()),
+            "{live} live places: {dead:?}"
+        );
+
+        own.nets[0].restart(0).await.unwrap();
+        asks::write_class(&db, first, Class::Paged).await;
+        let actors = Arc::clone(&role.actors);
+        role.until("an answer of the relay that is back", || async {
+            read_actors(&actors)[&first].status().failed_run == 0
+        })
+        .await;
+        let from = role.steps();
+        role.until("two steps more", || async {
+            steps.load(Ordering::SeqCst) >= from + 2
+        })
+        .await;
+        own.nets[0].kill(0).await;
+        want_made_up(&db, first, 1).await;
+        role.until("the relay down again", || async {
+            failures().len() > dead.len()
+        })
+        .await;
+        assert_eq!(failures()[dead.len()].1, 1, "{live} live places");
         role.stop().await;
     }
 }

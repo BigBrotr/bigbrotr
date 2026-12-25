@@ -890,9 +890,12 @@ impl Runner {
         self.start_actors(start).await?;
         self.started = true;
         let placed = &self.placed;
-        for ladder in [&mut self.ladder, &mut self.unreached] {
-            ladder.retain(|r| placed.live.contains(&r) || placed.revisit.contains_key(&r));
-        }
+        let placed = |r| placed.live.contains(&r) || placed.revisit.contains_key(&r);
+        self.ladder.retain(placed);
+        // An answer to its live part or to a session ends the run of a relay too (docs/spec/collect.md#backoff).
+        let actors = read_actors(&self.parts.actors);
+        let up = |r| actors.get(&r).map(|a| a.status().outcome) == Some(Some(Outcome::Answered));
+        self.unreached.retain(|r| placed(r) && !up(r));
         Ok(())
     }
 
@@ -1163,13 +1166,12 @@ impl Runner {
         Some((reach, url.host().to_owned()))
     }
 
-    /// Whether the last new connection of `relay` failed and a wait for it runs: that of its live part, or of its failed
-    /// probes and body requests (docs/spec/collect.md#history-reach). A relay that answered since is up, whatever
-    /// waits.
+    /// Whether the last new connection of `relay` failed and the wait of its failed probes and body requests runs
+    /// (docs/spec/collect.md#history-reach). A relay that answered since is up, whatever waits. The wait of its live part
+    /// says nothing here: it has other causes too, and history can find a relay that is back before it ends.
     fn down(&self, relay: RelayId) -> bool {
         let now_ms = u64::try_from(unix_ms(self.now)).unwrap_or(0);
-        self.failed_dial(relay)
-            .is_some_and(|socket| socket == Socket::Backoff || self.unreached.waits(relay, now_ms))
+        self.failed_dial(relay).is_some() && self.unreached.waits(relay, now_ms)
     }
 
     /// The state of the live socket of `relay`, when its last new connection failed.
@@ -1196,6 +1198,13 @@ impl Runner {
             spread: self.spread(relay, at_ms),
         };
         self.unreached.end(relay, end);
+        if end.own_close && !answered {
+            tracing::debug!(
+                relay_id = relay.0,
+                failures = self.unreached.failures(relay),
+                "relay not reached"
+            );
+        }
     }
 
     /// The ways to `relays` now. The places in use are those of the relays with a session, a body request, a probe or a
@@ -1341,7 +1350,8 @@ impl Runner {
         {
             let url = self.parts.board.url(relay);
             let paused = url.is_some_and(|u| self.parts.table.paused(&u).is_some());
-            if !paused && ways.take(relay) {
+            let waits = self.failed_dial(relay) == Some(Socket::Backoff);
+            if !paused && !waits && ways.take(relay) {
                 self.probe(relay, now);
             }
         }
