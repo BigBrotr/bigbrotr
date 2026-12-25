@@ -2281,8 +2281,8 @@ async fn status_rows_tick() {
     let row = row_of(&status_rows(&db).await, first);
     assert_eq!(row.at, later);
     assert_eq!(
-        (row.tick.class, row.tick.page),
-        (Some(relay_status::Class::Paged), Some(500)),
+        (row.tick.class, row.tick.auth_required),
+        (Some(relay_status::Class::Paged), Some(false)),
         "the tick wrote back a probe field"
     );
 

@@ -831,6 +831,8 @@ fn example_file_passes_with_origins() {
         ("resources.bandwidth", "default".to_owned()),
         ("resources.transfer_per_month", "default".to_owned()),
         ("resources.new_connections_per_second", "default".to_owned()),
+        ("resources.requests_per_minute", "default".to_owned()),
+        ("resources.page_max", "default".to_owned()),
         ("resources.quiet_hour", "default".to_owned()),
         ("resources.arrivals", "default".to_owned()),
         ("resources.backups", "default".to_owned()),
