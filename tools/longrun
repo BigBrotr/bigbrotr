@@ -293,12 +293,12 @@ PATHS = {"crash": ["crates", "migrations"],
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15 (0-23 in the phase build), the staging stack 24-27
 MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
 STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "loadtest-v03": 24000000, "readload": 24000000, "multimonth": 24000000,
-            "scale": 11000000, "machine-ssd": 8000000, "machine-hdd": 8000000, "write-path": 15500000, "mutants": 13631488}
+            "scale": 11000000, "machine-ssd": 8000000, "machine-hdd": 8000000, "write-path": 17700000, "mutants": 13631488}
                        # the compose limits of the containers a job starts: memory = "24GB" of the load test
                        # (docs/spec/flow.md), the same bound for loadtest-v03, readload, density, crash and multimonth; the machine
                        # jobs: memory = "8GB" of the small machine (MEMORY of the harness, loadtest/machine.rs); scale runs at the
                        # computed memory of the whole network, "11GB" (docs/spec/config.md); write-path: the ClickHouse share
-                       # of the load test machine, 13.5 GB, plus the 2 GB of PostgreSQL (gates/write-path/compose.yaml);
+                       # of the load test machine, 15.92 GB, plus the 2 GiB of PostgreSQL (gates/write-path/compose.yaml);
                        # mutants: the test engines of compose.yaml, 10g + 2g + 1g as 1024^2 KB each (MUTANTS_ENGINES).
                        # A value rises with the limits of the job's own check (its check SQL, the engines of a study);
                        # the product limits of a path that the job measures never rise (docs/spec/config.md#shares).

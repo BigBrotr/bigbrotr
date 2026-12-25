@@ -140,13 +140,15 @@ fn no_secret(text: &str) -> String {
 }
 
 /// The suggestions that clap does not make. A word that is no argument where it stands and is a command of its own
-/// (`maintain` before `rebuild id_index`): that command. A word that is no command of a group (`schema nope`): all the
-/// commands of the group; clap names only one that is near to the word.
+/// (`maintain` before `rebuild id_index`): that command. `--compare` where no number stands for it: the questions that
+/// have one. A word that is no command of a group (`schema nope`): all the commands of the group; clap names only one
+/// that is near to the word.
 fn suggest_command(e: &mut clap::Error) {
     let tip = match e.get(ContextKind::InvalidArg) {
         Some(ContextValue::String(word)) => cli::help::command()
             .find_subcommand(word)
-            .map(|_| format!("a command of this name exists: 'bigbrotr {word}'")),
+            .map(|_| format!("a command of this name exists: 'bigbrotr {word}'"))
+            .or_else(|| read::no_question(e).map(|refused| refused.problem.detail)),
         _ if e.kind() == ErrorKind::InvalidSubcommand => commands_of_group(e),
         _ => None,
     };
@@ -458,7 +460,7 @@ fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>
         .map_err(|errors| config::refused(file, &errors).print(out))?
         .config;
     Ok(config.memory.map(|memory| Machine {
-        clickhouse_share: config::Split::of(memory, config.helpers()).clickhouse,
+        clickhouse_share: config::Split::of(memory, &config.layout()).clickhouse,
         cores: config::Cpus::of(config.cores.of(machine::cores())).of_clickhouse(),
     }))
 }
@@ -678,6 +680,32 @@ fn estimated_file(
     let checked = config::check(&global.config, date::today(), config::seeds::Seeds::load());
     let file = checked.valid;
     file.ok_or_else(|| file_error(global, &checked.errors, without).print(out))
+}
+
+// docs/spec/cli.md#file-with-an-error.
+/// The file of a command that only reads the databases, which no error in it stops: the command goes by the keys of the
+/// file when each could be read, else by the copy that the last `config env` wrote, on which the installation runs,
+/// else by the defaults, and one line of the log names the error.
+fn file_to_read(global: &Global) -> (config::Config, config::Derived) {
+    let seeds = config::seeds::Seeds::load();
+    let mut checked = config::check(&global.config, date::today(), seeds.clone());
+    let of_file = checked.readable();
+    let (config, by) = match of_file {
+        Some(config) => (config, "its other keys"),
+        None => match deploy::copy_of(&checked) {
+            Some(config) => (config, "the copy that the installation runs on"),
+            None => (config::defaults().clone(), "the defaults"),
+        },
+    };
+    if let Some(error) = checked.error() {
+        let (file, error) = (global.config.display(), &error.message);
+        tracing::warn!(%file, %error, "the file has an error: this answer goes by {by}");
+    }
+    let memory = config.memory.unwrap_or_else(|| config.layout().smallest());
+    let seeds = seeds.and_then(Result::ok);
+    let seeds = seeds.unwrap_or_else(config::seeds::Seeds::none);
+    let derived = config::Derived::of(&config, memory, date::today(), &seeds);
+    (config, derived)
 }
 
 /// The failure of a command that a file with `errors` stops; `without`: what it cannot do.
@@ -1067,7 +1095,7 @@ mod tests {
     // same argument): "200GB" gives 200 × 10^9 bytes, and "141 days" 141; no file and a file with a malformed value give
     // none, and `Facts::disk_free_min` then refuses with exit 2 and names the key. The `-c` of each parse wins over a
     // `BIGBROTR_CONFIG` of the test process. Source of truth: the files written here, docs/spec/config.md#resources
-    // ("`GB` = 10^9 bytes", "A bare number is an error"), its row `"6GB"` of the shares (ClickHouse 2.39 GB), and the
+    // ("`GB` = 10^9 bytes", "A bare number is an error"), its row `"7GB"` of the shares (ClickHouse 4.19 GB), and the
     // exit 2 of a refusal in docs/spec/cli.md#exit-codes.
     #[test]
     fn the_backups_take_the_keys_of_the_file() {
@@ -1082,11 +1110,11 @@ mod tests {
         };
         let write = |case: &str, value: &str| {
             let text = example.replacen(
-                "memory = \"6GB\"",
-                &format!("memory = \"6GB\"\nbackups = \"141 days\"\ndisk_free_min = {value}"),
+                "memory = \"7GB\"",
+                &format!("memory = \"7GB\"\nbackups = \"141 days\"\ndisk_free_min = {value}"),
                 1,
             );
-            assert_ne!(text, example, "the example has no memory = \"6GB\" line");
+            assert_ne!(text, example, "the example has no memory = \"7GB\" line");
             std::fs::write(path(case), text).unwrap();
             path(case)
         };
@@ -1104,7 +1132,7 @@ mod tests {
                 "{file:?}"
             );
             if let Some(checked) = &facts.config {
-                assert_eq!((checked.clickhouse_share + 5_000_000) / 10_000_000, 239);
+                assert_eq!((checked.clickhouse_share + 5_000_000) / 10_000_000, 419);
                 assert_eq!(checked.backup_days, 141);
             }
             if want.is_none() {
@@ -1175,9 +1203,10 @@ mod tests {
     // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores
     // that `config env` gives ClickHouse. With no file, or one that has an error for it, as no `memory`, it does not
     // start: exit 2, as every role. A key of another service is not its business, so a wrong one changes nothing.
-    // `--dry-run` writes nothing and reads no file. Source of truth: the shares of docs/spec/config.md#shares, 62 % of
-    // memory less 2 GiB: (6 × 10^9 − 2,147,483,648) × 0.62 = 2,388,560,138, and 13,548,560,138 for 24 GB, by hand; the
-    // cores of docs/spec/config.md#cores; the files written here.
+    // `--dry-run` writes nothing and reads no file. Source of truth: docs/spec/config.md#shares, 1.25 GiB and 69 % of
+    // what `memory` has above the needs of all, 2,866,489,088: 1,342,177,280 + (6 × 10^9 − 2,866,489,088) × 0.69 =
+    // 3,504,299,809, and 15,924,299,809 for 24 GB, by hand; the cores of docs/spec/config.md#cores; the files written
+    // here.
     #[test]
     fn migrate_takes_the_clickhouse_share_of_the_file() {
         let file = |case: &str, text: &str| {
@@ -1203,21 +1232,21 @@ mod tests {
             (
                 "6gb",
                 format!("{relays}[resources]\nmemory = \"6GB\"\n"),
-                Ok(2_388_560_138),
+                Ok(3_504_299_809),
             ),
             (
                 "24gb",
                 format!("{relays}[resources]\nmemory = \"24GB\"\n"),
-                Ok(13_548_560_138),
+                Ok(15_924_299_809),
             ),
             (
                 "own",
                 "[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Ok(2_388_560_138),
+                Ok(3_504_299_809),
             ),
             (
                 "small",
-                "[resources]\nmemory = \"5GB\"\n".to_owned(),
+                "[resources]\nmemory = \"2GB\"\n".to_owned(),
                 Err(2),
             ),
             ("none", relays.to_owned(), Err(2)),
@@ -1234,7 +1263,7 @@ mod tests {
             (
                 "since",
                 "[collect]\nsince = 5\n[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Ok(2_388_560_138),
+                Ok(3_504_299_809),
             ),
         ] {
             let path = file(case, &text);

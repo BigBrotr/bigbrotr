@@ -56,6 +56,7 @@ fuzz_target!(|data: &[u8]| {
         .collect();
     let server = ServerSet::new(Caps {
         records: FILLING.len(),
+        in_memory: 2 * FILLING.len(),
         per_connection: 1,
         per_instance: 1,
     });

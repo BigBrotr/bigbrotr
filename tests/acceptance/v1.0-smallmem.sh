@@ -1,6 +1,6 @@
 #!/bin/sh
 # v1.0 exit, row 17 of docs/EXIT.md#v1.0: the smallest memory over 72 h, a run on the stack bigbrotr-staging-2
-# (/data/staging-2, docs/EXIT.md "Runs") installed at `memory = "6GB"` with `--relays seeds:20`
+# (/data/staging-2, docs/EXIT.md "Runs") installed at `memory = "3GB"` with `--relays seeds:20`
 # (docs/spec/flow.md#load-test). Its bigbrotr.toml is found in the folder of the Compose project (the label
 # com.docker.compose.project.working_dir of its collect container). Two modes:
 #   sh tests/acceptance/v1.0-smallmem.sh start   when the run starts, under tmux or systemd-run; it writes RUN_COMMIT
@@ -16,8 +16,8 @@
 # lib.sh reads the engines through the install folder of the stack (ch, pg: its secrets/ch_admin). The check prints the
 # commit of the run (docs/EXIT.md#early-proofs). Pass values (the words of docs/EXIT.md "Runs"):
 # - the run: RUN_COMMIT is an ancestor of the commit under test and the record path is the same (run_commit);
-# - the stack is the smallest memory: its bigbrotr.toml has `[resources] memory = "6GB"` and a `[collect] relays`
-#   list that is seeds:20: the first 20 URL lines of config/seeds.txt of RUN_COMMIT (the build that ran, whose init
+# - the stack is the smallest memory: its bigbrotr.toml has `[resources] memory = "3GB"` and a `[collect] relays`
+#   list that is seeds:20: the first 20 URL lines on clearnet of config/seeds.txt of RUN_COMMIT (the build that ran, whose init
 #   wrote the list; docs/spec/config.md#which-relays), in their order, compared lower case with no trailing slash;
 # - oom_kill 0 for every service that ran at RUN_START (no_oom: oom_kill 0 in the cgroup memory.events, then the same
 #   container Id and raw StartedAt as at RUN_START, and running);
@@ -86,9 +86,9 @@ run_commit "$RUN_LOG"
 TOML="$DIR/bigbrotr.toml"
 test -s "$TOML" || fail "no bigbrotr.toml at $TOML"
 mem=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^[[:space:]]*memory[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/".*/, ""); print; exit }' "$TOML")
-[ "$mem" = 6GB ] || fail "$TOML sets [resources] memory = \"$mem\", not \"6GB\""
+[ "$mem" = 3GB ] || fail "$TOML sets [resources] memory = \"$mem\", not \"3GB\""
 rc=$(cat "$RUN_LOG/RUN_COMMIT")
-want=$(git show "$rc:config/seeds.txt" 2> /dev/null | grep -oE '^wss?://[^[:space:]#]+' | head -n 20 | tr '[:upper:]' '[:lower:]' | sed 's:/*$::') || true
+want=$(git show "$rc:config/seeds.txt" 2> /dev/null | grep -oE '^wss?://[^[:space:]#]+' | grep -v '\.onion' | head -n 20 | tr '[:upper:]' '[:lower:]' | sed 's:/*$::') || true
 [ "$(echo "$want" | grep -c . || true)" = 20 ] || fail "config/seeds.txt of RUN_COMMIT $rc has no 20 URL lines"
 got=$(python3 -c 'import sys, tomllib
 r = tomllib.load(open(sys.argv[1], "rb")).get("collect", {}).get("relays", "discovered")
@@ -98,7 +98,7 @@ if [ "$got" != "$want" ]; then
   d=$(printf '%s\n' "$got" | grep -nvxF -e "$want" | head -n 1)
   fail "the [collect] relays of $TOML ($(echo "$got" | grep -c . || true) URLs) is not seeds:20, the first 20 URL lines of config/seeds.txt of $rc in order${d:+; first other URL: $d}"
 fi
-echo "setup: memory \"6GB\", [collect] relays = the first 20 URLs of config/seeds.txt of $rc (seeds:20)"
+echo "setup: memory \"3GB\", [collect] relays = the first 20 URLs of config/seeds.txt of $rc (seeds:20)"
 
 no_oom "$RUN_LOG" "$DIR"
 echo "oom_kill 0 for: $(cut -d' ' -f1 "$RUN_LOG/restarts" | tr '\n' ' ')"
@@ -112,4 +112,4 @@ awk '$2 ~ /^[0-9]+$/ { n++; t[n] = $1; m[n] = $2; if (n == 1) t0 = $1 } END {
 
 bb "$DIR" doctor --full --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
 no_insert_rejected "$RUN_LOG" "$DIR"
-echo "v1.0-smallmem: 72 h at 6 GB: oom_kill 0, memory flat, invariants 0, no InsertRejected"
+echo "v1.0-smallmem: 72 h at 3 GB: oom_kill 0, memory flat, invariants 0, no InsertRejected"

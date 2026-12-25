@@ -4,18 +4,20 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    Cost, CountBy, Missing, NoParams, Question, Replication, ReplicationDoc, ReplicationFormat,
-    ReplicationMeaning, StatsPage,
+    Compare, CompareParams, Cost, CountBy, Missing, Period, Question, Replication, ReplicationDoc,
+    ReplicationFormat, ReplicationMeaning, ReplicationNumbers, ReplicationThen, ShownCoverage,
+    StatsPage,
 };
 
 use clickhouse::Row;
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, Range, kinds};
+use super::ask::{Filter, Paging, Range, first_day, kinds};
+use super::compare::{Comparison, Value, ends, is_one_of};
 use super::events::{Which, of_kinds};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months_and_kinds};
 use crate::cost::costed;
-use crate::denominator::month_name;
+use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
@@ -40,6 +42,7 @@ pub struct ReplicationAsk {
     /// Empty: every kind.
     pub kinds: Vec<u16>,
     pub count_by: CountBy,
+    pub compare: Option<Compare>,
     /// An insert day, days since 1970-01-01; only with `SeenAtAnyTime`.
     pub as_of: Option<u16>,
 }
@@ -50,6 +53,7 @@ impl Default for ReplicationAsk {
             range: Range::default(),
             kinds: Vec::new(),
             count_by: CountBy::SeenAtAnyTime,
+            compare: None,
             as_of: None,
         }
     }
@@ -63,6 +67,16 @@ struct Histogram {
     buckets: Vec<(u32, u64)>,
     /// The last insert day in the rows.
     as_of: u16,
+}
+
+impl Histogram {
+    /// The numbers, and the share that stands for the question.
+    fn numbers(&self) -> Option<(ReplicationNumbers, Value)> {
+        let numbers = ReplicationNumbers::of(&self.buckets.iter().copied().collect())?;
+        let of = numbers.one_relay_share;
+        let as_of = self.as_of;
+        Some((numbers, Value { of, as_of }))
+    }
 }
 
 /// The events of each month and kind by the number of relays that held them, the oldest month first.
@@ -89,6 +103,7 @@ pub async fn replication(
                 ("replication_month", &GROUPS)
             }
         };
+        filter.compare(ask.compare);
 
         let r = Reads::new(q, budget);
         let question = Question::Replication(ask.count_by);
@@ -110,24 +125,59 @@ pub async fn replication(
             let first = found.iter().find(|h| Some(h.month) == month);
             first.map(|h| (h.month, h.kind))
         };
-        let page = found.iter().map(|h| (h.month, h.kind)).collect();
-        let coverage = of_months_and_kinds(r, page, last, frame.day).await?;
+        let comparison = Comparison::of(ask.compare, Period::Month);
+        let page = found.iter().map(|h| (first_day(h.month), h.kind));
+        let keys = comparison.map_or(Vec::new(), |c| c.others(page));
+        let others = if keys.is_empty() {
+            Vec::new()
+        } else {
+            read(Which::Of(&keys)).await?
+        };
+        let page = found.iter().map(|h| (h.month, h.kind));
+        let page = page.chain(keys.iter().map(|(start, kind)| (month_of(*start), *kind)));
+        let coverage = of_months_and_kinds(r, page.collect(), last, frame.day).await?;
 
-        let runs: BTreeMap<u32, u16> = found.iter().map(|h| (h.month, h.as_of)).collect();
-        let items = found.into_iter().filter_map(|h| {
-            Replication::of(
-                month_name(h.month),
-                date(h.as_of.into()),
-                h.kind,
-                &h.buckets.into_iter().collect(),
-            )
+        let runs = found.iter().chain(&others).map(|h| (h.month, h.as_of));
+        let runs: BTreeMap<u32, u16> = runs.collect();
+        let then = others.iter().filter_map(|h| {
+            let (numbers, value) = h.numbers()?;
+            let then = ReplicationThen {
+                month: month_name(h.month),
+                as_of: date(h.as_of.into()),
+                numbers,
+            };
+            Some(((first_day(h.month), h.kind), (value, then)))
+        });
+        let then = then.collect();
+        let items = found.iter().filter_map(|h| {
+            let (numbers, value) = h.numbers()?;
+            let covered = |start| {
+                let month = month_name(month_of(start));
+                let mut months = coverage.months.iter();
+                let of = months.find(|c| c.kind == h.kind && c.month == month)?;
+                Some(ShownCoverage {
+                    relays_covered: of.relays_covered,
+                    relays_collected: of.relays_collected,
+                    low_coverage: of.low_coverage,
+                })
+            };
+            Some(Replication {
+                month: month_name(h.month),
+                as_of: date(h.as_of.into()),
+                kind: h.kind,
+                numbers,
+                against: comparison
+                    .map(|c| c.against(((first_day(h.month), h.kind), value), &then, covered)),
+            })
         });
         let mut missing = Missing::default();
         missing.0.extend(coverage.missing("coverage"));
         Ok(ReplicationDoc {
             format: ReplicationFormat::V1,
             meaning: ReplicationMeaning::Sentence,
-            params: NoParams {},
+            params: CompareParams {
+                compare: ask.compare,
+            },
             count_by: ask.count_by,
             not_recorded: frame.months_not_recorded(),
             items: frame.known(q, items.collect(), ("items", &kinds), &mut missing),
@@ -146,16 +196,22 @@ pub async fn replication(
     .await
 }
 
-/// The histograms of the months of `frame` and of `kinds`, by month and kind. A histogram comes whole, so no page cuts
+/// The histograms of `which` in the months of `frame` and of `kinds`, by month and kind. A histogram comes whole, so no page cuts
 /// one in two.
 async fn histograms(
     r: Reads<'_>,
     count_by: CountBy,
     frame: &Frame<2>,
     kinds: &[u16],
-    which: Which<2>,
+    which: Which<'_, 2>,
 ) -> Result<Vec<Histogram>, ReadError> {
-    let (from, to) = frame.months;
+    let (from, to) = match which {
+        Which::Of(keys) => {
+            let (from, to) = ends(keys);
+            (month_of(from), month_of(to))
+        }
+        _ => frame.months,
+    };
     let cut = frame.day;
     // the rows of `replication` are changes of a bucket, those of `replication_month` the slices of its month
     let (events, day, table, rows) = if count_by == CountBy::SeenAtAnyTime {
@@ -180,6 +236,10 @@ async fn histograms(
         }
         Which::Page(None, limit) => (String::new(), "month", limit),
         Which::Last => (String::new(), "month DESC", 1),
+        Which::Of(keys) => {
+            let is_asked = is_one_of("(month, kind)", keys, month_of);
+            (is_asked, "month", keys.len())
+        }
     };
     let sql = format!(
         "SELECT month, kind, groupArray((k, events)) AS buckets, max(day) AS as_of FROM (\

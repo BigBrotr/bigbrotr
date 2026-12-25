@@ -103,8 +103,12 @@ impl From<NegError> for Ended {
 /// of them, so they count as rows of the quota: a short message that comes again and again is not free.
 pub(super) async fn answer(message: Message, reader: &Reader) -> Result<Answered, Ended> {
     let (records, work): (u64, Box<dyn FnOnce() -> Worked + Send>) = match message {
-        Message::Open { seat, filter, text } => {
-            let ids = records(&filter, reader).await?;
+        Message::Open {
+            mut seat,
+            filter,
+            text,
+        } => {
+            let ids = records(&filter, reader, &mut seat).await?;
             let n = u64::try_from(ids.len()).unwrap_or(u64::MAX);
             let work = move || {
                 let mut session = seat.open(ids)?;
@@ -133,20 +137,28 @@ pub(super) async fn answer(message: Message, reader: &Reader) -> Result<Answered
 
 type Worked = Result<(Vec<u8>, Session), Ended>;
 
-/// The records of `filter`, or the refusal with their number.
+/// The records of `filter`, as many as `seat` has room for, or the refusal: with their number when they are more than a
+/// session takes. The room is taken when the read has its slot: a session that waits for one holds nothing.
 async fn records(
     filter: &Filter,
     reader: &Reader,
+    seat: &mut Seat,
 ) -> Result<Vec<(u64, bigbrotr_core::EventId)>, Ended> {
     reader.admit(std::iter::once(filter)).await?;
-    let cap = reader.app.relay().limits.sessions.records;
-    let read =
-        reader.ask(async |core, budget| core.served_ids(filter, &reader.party, cap, budget).await);
+    let cap = reader.app.relay().limits.sessions.of_one();
+    let mut room = 0;
+    let read = reader.ask(async |core, budget| {
+        room = seat.room();
+        core.served_ids(filter, &reader.party, room, budget).await
+    });
     let (ids, open) = read.await.map_err(|e| reason(&e))?;
-    if ids.len() <= cap {
+    if ids.len() <= room {
         return Ok(ids);
     }
     drop((ids, open));
+    if room < cap {
+        return Err(Refused::Memory { room }.into());
+    }
     let count = reader.ask(async |core, budget| {
         match core.served_count(filter, &reader.party, budget).await {
             Err(ReadError::QueryTooBroad { .. }) => Ok(None),

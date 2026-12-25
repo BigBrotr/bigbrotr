@@ -312,25 +312,25 @@ mod tests {
         assert_eq!(AddressCap.as_str(), "address cap");
     }
 
-    // Property: at "6GB", 5 MB/s and 1,812 active relays, the first 635 of the seed list hold a live socket beside a
+    // Property: at "3GB", 5 MB/s and 1,812 active relays, the first 107 of the seed list hold a live socket beside a
     // history pool of 20, and each other relay is in `revisit` for the live budget. Source of truth: the worked case
     // "the smallest memory, discovered" and the test sentence of docs/spec/config.md#shares, by hand. Restricted: a
     // machine that holds less than half of the relays live.
     #[test]
     fn live_first_under_memory() {
-        let share = config::Split::of(6_000_000_000, config::Helpers::default()).collect;
+        let share = config::Split::of(3_000_000_000, &config::Layout::default()).collect;
         let auto = config::Connections::Auto;
         let share = config::Collect::of(share, 1_812, Some(5_000_000), auto);
         let sockets = Sockets::of(&share).split(1_812);
-        assert_eq!((sockets.live, sockets.history), (635, 20));
+        assert_eq!((sockets.live, sockets.history), (107, 20));
         // The registry ids go against the order of the seed list.
         let relays: Vec<Candidate> = (1..=1_812)
             .map(|line| free(2_000 - u32::try_from(line).unwrap(), 0.0, Some(line)))
             .collect();
         let placed = place(&relays, sockets.live, 32);
-        let first: BTreeSet<RelayId> = relays[..635].iter().map(|c| c.relay).collect();
+        let first: BTreeSet<RelayId> = relays[..107].iter().map(|c| c.relay).collect();
         assert_eq!(placed.live, first);
-        assert_eq!(placed.revisit.len(), 1_177);
+        assert_eq!(placed.revisit.len(), 1_705);
         assert!(placed.revisit.values().all(|r| *r == Reason::LiveBudget));
     }
 

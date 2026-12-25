@@ -145,6 +145,13 @@ pub(crate) struct Inputs {
     /// The history credit of collect, bytes; `None` without a fresh part of collect: the tick of a job writes credit 0
     /// into a fresh row (docs/spec/flow.md#governor).
     pub(crate) credit: Option<u64>,
+    /// When each engine last started, as maintain read it at this tick; `None` while it was not read.
+    pub(crate) postgres_started_ms: Option<i64>,
+    pub(crate) clickhouse_started_ms: Option<i64>,
+    /// The starts of each engine in the last 10 min that the evaluation saw (`Previous::count`); `None` as above, and for
+    /// a count that fires nothing while the process is younger than that.
+    pub(crate) postgres_restarts: Option<usize>,
+    pub(crate) clickhouse_restarts: Option<usize>,
     /// The column `rejected` of the `governor` row: `RejectedInserts` of the engine since its start.
     pub(crate) rejected_total: Option<u64>,
     /// The inserts that the engine rejected since the evaluation read `rejected_total` before (`Previous::count`), with
@@ -207,6 +214,8 @@ impl Inputs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Beside {
     pub(crate) engine_silent_ms: i64,
+    pub(crate) postgres_started_ms: Option<i64>,
+    pub(crate) clickhouse_started_ms: Option<i64>,
     /// `None`: no backup target.
     pub(crate) backup: Option<Backup>,
     /// With an explicit `[collect] relays` list: its relays with no answer since a failed round.
@@ -253,12 +262,22 @@ fn with_target(i: &Inputs) -> bool {
     i.backup.is_some()
 }
 
+/// The value of an engine that started again more than once in 10 min (start value). One restart is that of an upgrade or
+/// of a new limit. The value names the key, because `status` shows of a fix only its commands.
+fn restarted(service: &str, restarts: Option<usize>) -> Option<String> {
+    let n = restarts.filter(|n| *n > 1)?;
+    Some(format!(
+        "{service} started again {n} times in 10 min, most often for lack of memory: raise {service} in \
+         [resources.memory_parts]"
+    ))
+}
+
 /// How many addresses `RelayMapCycle` names.
 const NAMED: usize = 20;
 /// How many tables `DerivedLag` names: after a restore each of them waits.
 const TABLES_NAMED: usize = 3;
 
-/// The rules, those of a dead engine and of no live relay first: they are the cause of others. The conditions are start
+/// The rules, those of an engine and of no live relay first: they are the cause of others. The conditions are start
 /// values.
 pub(crate) const RULES: &[Rule] = &[
     Rule {
@@ -278,6 +297,34 @@ pub(crate) const RULES: &[Rule] = &[
         read: in_rows,
         says: "ClickHouse does not answer: nothing is archived until it does",
         fix: "`docker compose ps clickhouse`; `docker compose logs clickhouse --tail 50`",
+    },
+    Rule {
+        name: "PostgresRestarts",
+        severity: Severity::Critical,
+        when: "PostgreSQL started again more than once in 10 min",
+        condition: |i| restarted("postgres", i.postgres_restarts),
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        read: |i, _| i.postgres_restarts.is_some(),
+        says: "PostgreSQL ended the connections of every role and started again, more than once; the usual cause is its \
+               part of the memory",
+        fix: "`docker compose logs postgres --tail 50` (signal 9: the kernel ended a process for its memory); a larger postgres in [resources.memory_parts] of \
+              bigbrotr.toml, then `bigbrotr config env && docker compose up -d`",
+    },
+    Rule {
+        name: "ClickHouseRestarts",
+        severity: Severity::Critical,
+        when: "ClickHouse started again more than once in 10 min",
+        condition: |i| restarted("clickhouse", i.clickhouse_restarts),
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        read: |i, _| i.clickhouse_restarts.is_some(),
+        says: "ClickHouse ended the connections of every role and started again, more than once; the usual cause is its \
+               part of the memory",
+        fix: "`docker compose logs clickhouse --tail 50`; a larger clickhouse in [resources.memory_parts] of \
+              bigbrotr.toml, then `bigbrotr config env && docker compose up -d`",
     },
     Rule {
         name: NOTHING_LIVE,
@@ -882,6 +929,10 @@ pub(crate) fn inputs(
         collects: keys.collects,
         fresh: g.is_some(),
         engine_silent_ms: beside.engine_silent_ms,
+        postgres_started_ms: beside.postgres_started_ms,
+        clickhouse_started_ms: beside.clickhouse_started_ms,
+        postgres_restarts: None,
+        clickhouse_restarts: None,
         live,
         paused,
         live_lag_p95_s: collect.map(|c| c.lag.live_p95_s),

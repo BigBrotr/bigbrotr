@@ -78,10 +78,7 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     if args.sort == Some(Sort::UnexplainedShare) {
         return Failure::unbuilt("relay list --sort unexplained_share").print(out);
     }
-    let (config, _) = match file(global, out, "relay list") {
-        Ok(file) => file,
-        Err(code) => return code,
-    };
+    let (config, _) = crate::file_to_read(global);
     let filter = filter(args);
     if let Some(by) = args.count_by {
         return counts(&filter, by, &config, out);
@@ -240,19 +237,15 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
     let (config, of_file) = if args.sessions || args.checks || args.nip11 {
         (config::Config::default(), None)
     } else {
-        let file = crate::estimated_file(global, out, "relay show does not run");
-        let read = file.and_then(|(config, derived)| {
-            let postgres_url = crate::postgres_url().map_err(|failure| failure.print(out))?;
-            let of_file = OfFile {
-                cold_per_relay: derived.collect.cold_per_relay,
-                postgres_url,
-            };
-            Ok((config, Some(of_file)))
-        });
-        match read {
-            Ok(read) => read,
-            Err(code) => return code,
-        }
+        let (config, derived) = crate::file_to_read(global);
+        let of_file = OfFile {
+            cold_per_relay: derived.collect.cold_per_relay,
+            postgres_url: match crate::postgres_url() {
+                Ok(url) => url,
+                Err(failure) => return failure.print(out),
+            },
+        };
+        (config, Some(of_file))
     };
     with_core(&config, out, async |core| {
         // The relay document is a list of one page: clap takes the page flags with the flag of a page only.
