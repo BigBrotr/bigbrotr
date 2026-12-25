@@ -11,6 +11,7 @@ use super::bulk::{self, Ids};
 use super::rebuild::{self, Left, Rows};
 use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
 use crate::calendar::day;
+use crate::client::IN_TRANSACTION;
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::pg::Connection;
@@ -278,6 +279,7 @@ async fn rebuild_day(
     }
     // With no row, another process rebuilt the day and deleted the mark since the list was read.
     if deleted > 0 {
+        let ch = ch.with_patience(IN_TRANSACTION);
         ids.tag(
             ch.query(&rows.insert_of_parts("ins = ? AND NOT has(?, _part)")),
             "repair",

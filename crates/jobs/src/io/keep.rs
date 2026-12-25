@@ -20,7 +20,6 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::{Store, disk};
 
 use crate::Error;
-use crate::stats::day::LOCK;
 use crate::stats::run::{self, FROM_EVENTS, Job, Session, pg_failed};
 
 /// The job row of the announcement, and the job lock of a round.
@@ -137,13 +136,12 @@ pub async fn round(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Option<
     let (mut removed, mut not_counted_by, mut waits) = (None, Vec::new(), None);
     if let Some(month) = plan.due(now) {
         // With the lock no day of the day job and no rebuild changes the rows that the removal copies.
-        let alone = session.try_lock(LOCK).await?;
+        let alone = statistics::try_alone(job.store).await?;
         let not_built = statistics::not_whole(job.store).await?;
         // A disk guard holds a rebuild back, and only a removal ends it.
-        let (goes, beside) = if alone {
-            let built = not_built.is_empty();
+        let (goes, alone) = if alone.is_some() {
             let guarded = governor::disk_guarded(job.store, job.disk_free_min);
-            (built || guarded.await?, None)
+            (not_built.is_empty() || guarded.await?, alone)
         } else {
             let beside = statistics::beside(job.store, job.disk_free_min).await?;
             (beside.is_some(), beside)
@@ -156,11 +154,8 @@ pub async fn round(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Option<
         } else {
             waits = Some(not_built);
         }
-        if let Some(beside) = beside {
-            beside.release().await?;
-        }
-        if alone {
-            session.unlock(LOCK).await?;
+        if let Some(alone) = alone {
+            alone.release().await?;
         }
     }
     announce(&session, keep, &plan).await?;

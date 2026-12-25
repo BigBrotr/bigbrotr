@@ -656,6 +656,10 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
     if let Some(class) = &doc.class {
         facts.push(format!("class {}", word(class)));
     }
+    facts.extend(
+        doc.page
+            .map(|n| format!("at most {} events an answer", thousands(u64::from(n)))),
+    );
     s.row("relay", &[vec![inert(&doc.url)], facts]);
     let refusing = doc.refused.words.is_some_and(Words::refuses);
     let said = refusal::said(&doc.refused);

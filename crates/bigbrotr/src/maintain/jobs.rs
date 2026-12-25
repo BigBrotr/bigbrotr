@@ -1374,6 +1374,9 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
     let Some(report) = Box::pin(run).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
+    for error in &report.beside {
+        tracing::warn!(%error, "a day of the other statistics tables failed during the rebuild");
+    }
     for t in &report.ended {
         tracing::info!(
             table = t.table,

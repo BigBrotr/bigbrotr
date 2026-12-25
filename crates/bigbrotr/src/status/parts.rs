@@ -2,6 +2,7 @@
 //! docs/spec/flow.md#status), each from the same `View` as the first screen. A value that the rows do not hold is null.
 
 use bigbrotr_core::doc::{CollectStatus, Lag, Memory, Verdict, every_key_required};
+use bigbrotr_query::ReadError;
 use bigbrotr_query::status::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above};
 use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
@@ -260,31 +261,33 @@ impl Months {
     }
 }
 
-/// The documents of the parts, from the view of the first screen.
+/// The documents of the parts, from the view of the first screen. `Err`: the part draws the row of the governor, and
+/// the first one is on its way.
 pub(crate) trait Parts {
-    fn collect_part(&self) -> CollectDoc;
-    fn history_part(&self) -> HistoryDoc;
-    fn disk_part(&self, min: DiskFreeMin) -> DiskDoc;
+    fn collect_part(&self) -> Result<CollectDoc, ReadError>;
+    fn history_part(&self) -> Result<HistoryDoc, ReadError>;
+    fn disk_part(&self, min: DiskFreeMin) -> Result<DiskDoc, ReadError>;
     fn backup_part(&self) -> BackupDoc;
 }
 
 impl Parts for View {
-    fn collect_part(&self) -> CollectDoc {
-        CollectDoc {
+    fn collect_part(&self) -> Result<CollectDoc, ReadError> {
+        let g = self.row()?;
+        Ok(CollectDoc {
             format: CollectFormat::V1,
             ok: true,
             as_of_ms: self.doc.as_of_ms,
             verdict: self.doc.verdict.clone(),
-            governor_tick_ms: self.governor.at_ms,
+            governor_tick_ms: g.at_ms,
             collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             stages: self.collect.as_ref().map(|c| c.stages.clone()),
             epoch: self.epoch,
             lag: self.doc.lag,
-            history_chain_share: self.governor.chain,
+            history_chain_share: g.chain,
             history_epoch_s: Lane::Bulk.epoch().as_secs_f64(),
             memory: self.doc.memory,
-            credit_bytes: self.governor.credit,
+            credit_bytes: g.credit,
             marked_days: self.marked_days,
             limits: StageLimits {
                 bandwidth_bytes_per_s: self.limits.bandwidth,
@@ -292,13 +295,13 @@ impl Parts for View {
                 cold_quota_bytes: self.limits.cold_quota,
                 new_connections_per_s: u64::try_from(self.limits.new_connections_per_second)
                     .unwrap_or(u64::MAX),
-                wanted_max: self.governor.wanted_max,
+                wanted_max: g.wanted_max,
             },
-        }
+        })
     }
 
-    fn history_part(&self) -> HistoryDoc {
-        let g = &self.governor;
+    fn history_part(&self) -> Result<HistoryDoc, ReadError> {
+        let g = self.row()?;
         let c = self.collect.as_ref();
         let transfer = self
             .transfer
@@ -327,7 +330,7 @@ impl Parts for View {
                 transfer.is_some_and(|t| t.today_bytes >= t.quota_bytes),
             ),
         ];
-        HistoryDoc {
+        Ok(HistoryDoc {
             format: HistoryFormat::V1,
             ok: true,
             as_of_ms: self.doc.as_of_ms,
@@ -361,15 +364,15 @@ impl Parts for View {
             cold_bytes: c.map(|c| c.stages.writer.cold_bytes),
             cold_quota_bytes: self.limits.cold_quota,
             transfer,
-        }
+        })
     }
 
     /// `min`: `disk_free_min` of the file, which the row does not hold.
-    fn disk_part(&self, min: DiskFreeMin) -> DiskDoc {
-        let g = &self.governor;
+    fn disk_part(&self, min: DiskFreeMin) -> Result<DiskDoc, ReadError> {
+        let g = self.row()?;
         let guards = g.guards();
-        let disk = &self.doc.disk;
-        DiskDoc {
+        let disk = guards.status(g.tables_bytes, g.disk, self.growth_per_day);
+        Ok(DiskDoc {
             format: DiskFormat::V1,
             ok: true,
             bigbrotr: self.doc.bigbrotr.clone(),
@@ -403,7 +406,7 @@ impl Parts for View {
             refuse_bytes: guards.refuse,
             guard: g.guard.clone(),
             months: g.months.as_ref().map(Months::of),
-        }
+        })
     }
 
     fn backup_part(&self) -> BackupDoc {

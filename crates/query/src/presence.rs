@@ -3,18 +3,22 @@
 //! document has beside them from v0.4: the marks of the event with the requests that set them, and the counts of the
 //! stored events that cite it.
 
+use std::collections::HashMap;
+
 use bigbrotr_core::doc::{
-    EventDoc, EventItem, EventRelaysDoc, Missing, MissingWord, PresenceWord, References, Sought,
+    Cost, Costed, EventDoc, EventItem, EventRelaysDoc, Missing, MissingWord, PresenceWord,
+    References, Sought,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
-use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
+use bigbrotr_core::{EventId, Kind, Level};
 use bigbrotr_store::Error;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::config_log::policy;
 use bigbrotr_store::lookup::{self, EventRelayFilter, FirstRelays, Head, LookupError, Seen};
 use bigbrotr_store::pg::rows::job::Raises;
 use bigbrotr_store::pg::rows::marked_day::Locator;
+use serde::Deserialize;
 
 use crate::cost::costed;
 use crate::doors::{Rest, USE_SQL, refused, rows};
@@ -25,25 +29,24 @@ use crate::{Budget, Query, ReadError};
 pub(crate) const DELETION: u16 = 5;
 /// The kind of a request to vanish (NIP-62).
 pub(crate) const VANISH: u16 = 62;
-/// The end of a writer that has not ended, in the rows of `Periods::sql`.
-const NEVER: u64 = u64::MAX;
 /// The kinds that `references` counts: notes, reposts, reactions, reposts of other kinds and zaps.
 const CITING: [u16; 5] = [1, 6, 7, 16, 9735];
 /// The kinds whose tags a count of a document reads: those of `CITING`, and the follow lists, the reports and the mute
 /// lists of an author.
 const TAGGED: [u16; 8] = [1, 3, 6, 7, 16, 1984, 9735, 10_000];
 
-/// What wrote rows into the record, each with the levels that it wrote them at: a period of `config_log`, from one
-/// start of collect to the next, an import, and a prune. A raise from `meta` leaves the stored rows of the kind with no
-/// tags (docs/spec/config.md#change-level), so the level of today does not say that the record has them.
+/// What wrote rows into the record and left kinds of `TAGGED`, or the two of a request, at `meta`: a period of
+/// `config_log`, from one start of collect to the next, an import, and a prune. A raise from `meta` leaves the stored rows
+/// of the kind with no tags (docs/spec/config.md#change-level), so the level of today does not say that the record has
+/// them.
 pub(crate) struct Periods {
     writers: Vec<Writer>,
     raises: Raises,
 }
 
 struct Writer {
-    /// `None`: they are not known.
-    levels: Option<KindPolicy>,
+    /// The kinds that it left at `meta`: every one where that is not known.
+    meta: Vec<u16>,
     end: End,
 }
 
@@ -55,43 +58,104 @@ enum End {
     Rebuild,
 }
 
-/// A row of `Periods::sql`: `until` and a time in Unix milliseconds, `import` and the number of a run, or `unread` and 0,
-/// about the levels between them.
-pub(crate) type PeriodRow = (String, String, u64);
+/// A list of kinds as `imports` and `prune_log` name them: a null says that they are not known.
+type Named = Vec<Option<u16>>;
+
+/// The `arg` of a prune (docs/spec/data.md#small-record).
+#[derive(Default, Deserialize)]
+struct Pruned {
+    meta: Option<Named>,
+    unread: Option<Named>,
+    kinds: Option<Named>,
+    to: Option<String>,
+    marked: Option<bool>,
+}
+
+/// A row of `Periods::SQL`: what it is, its text, its number and a time in Unix milliseconds.
+pub(crate) type PeriodRow = (String, String, u64, u64);
+
+/// The kinds whose tags an answer can ask for.
+fn asked() -> impl Iterator<Item = u16> {
+    TAGGED.into_iter().chain([DELETION, VANISH])
+}
+
+/// Those of `named`; every one with a null in it.
+fn at_meta(named: &Named) -> Vec<u16> {
+    let is_named = |kind: &u16| named.iter().any(|n| n.is_none_or(|n| n == *kind));
+    asked().filter(is_named).collect()
+}
+
+impl Writer {
+    /// The writers of `rows`, those of `Periods::SQL`. The kinds at `meta` of an import are in its `imports` row
+    /// (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune left are in the last `prune_log`
+    /// row that names them, and a prune to `meta` names its kinds. The prune of the marked events is none of them: it took
+    /// the tags of events that their authors deleted or let expire, and the counts are those of the others.
+    fn of(rows: Vec<PeriodRow>) -> Vec<Writer> {
+        let millis = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
+        let (mut starts, mut writers) = (Vec::new(), Vec::new());
+        let mut left: Option<(u64, Writer)> = None;
+        for (source, text, n, ms) in rows {
+            let is_done = source.ends_with(" done");
+            match source.split(' ').next().unwrap_or_default() {
+                "config" => starts.push((ms, text)),
+                "run" => writers.push(Writer {
+                    meta: at_meta(&serde_json::from_str(&text).unwrap_or(vec![None])),
+                    end: End::Import(u16::try_from(n).unwrap_or(0)),
+                }),
+                "import" => {
+                    let arg: Pruned = serde_json::from_str(&text).unwrap_or_default();
+                    writers.push(Writer {
+                        meta: at_meta(&arg.unread.unwrap_or_default()),
+                        end: End::Rebuild,
+                    });
+                    let is_last = left.as_ref().is_none_or(|(id, _)| *id < n);
+                    if is_last && (is_done || arg.meta.is_some()) {
+                        let meta = at_meta(&arg.meta.unwrap_or(vec![None]));
+                        let end = End::At(millis(ms));
+                        left = Some((n, Writer { meta, end }));
+                    }
+                }
+                _ => {
+                    let arg: Pruned = serde_json::from_str(&text).unwrap_or_default();
+                    if arg.to.as_deref() == Some("meta") && arg.marked.is_none() {
+                        writers.push(Writer {
+                            meta: at_meta(&arg.kinds.unwrap_or(vec![None])),
+                            end: End::At(if is_done { millis(ms) } else { i64::MAX }),
+                        });
+                    }
+                }
+            }
+        }
+        starts.sort();
+        let ends = starts.iter().skip(1).map(|(ms, _)| millis(*ms));
+        let ends = ends.chain([i64::MAX]).collect::<Vec<_>>();
+        // the levels of a hundred starts are mostly the same, so each is read once, with its last end
+        let levels: HashMap<String, i64> = starts.into_iter().map(|(_, l)| l).zip(ends).collect();
+        writers.extend(levels.into_iter().map(|(levels, end)| {
+            let levels = policy(&levels);
+            let is_meta = |kind: &u16| {
+                let levels = levels.as_ref();
+                levels.is_none_or(|levels| levels.level(Kind(*kind)) == Level::Meta)
+            };
+            Writer {
+                meta: asked().filter(is_meta).collect(),
+                end: End::At(end),
+            }
+        }));
+        writers.extend(left.map(|(_, writer)| writer));
+        writers.retain(|writer| !writer.meta.is_empty());
+        writers
+    }
+}
 
 impl Periods {
-    /// The rows of the writers, the levels in the form of `config_log.levels`. The kinds at `meta` of an import are in
-    /// its `imports` row (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune left are in
-    /// the last `prune_log` row that names them, and a prune to `meta` names its kinds. The prune of the marked events is
-    /// none of them: it took the tags of events that their authors deleted or let expire, and the counts are those of
-    /// the others. A list that is not known gives an empty text, which has no level.
-    pub(crate) fn sql() -> String {
-        let tagged = tagged();
-        format!(
-            "SELECT source, levels, max(n) FROM (\
-               SELECT 'until' AS source, levels, leadInFrame(toUInt64(toUnixTimestamp64Milli(at)), 1, {NEVER}) \
-                 OVER (ORDER BY at ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS n \
-               FROM bigbrotr.config_log \
-               UNION ALL SELECT source, if(has(meta, NULL), '', concat('{{', arrayStringConcat(arrayMap( \
-                 k -> concat('\"', toString(k), '\":\"meta\",'), meta)), '\"default\":\"full\"}}')) AS levels, n \
-               FROM (SELECT source, n, \
-                 arrayFilter(k -> k IS NULL OR k IN ({tagged}, {DELETION}, {VANISH}), kinds) AS meta FROM (\
-                 SELECT 'import' AS source, meta_kinds AS kinds, toUInt64(id) AS n FROM bigbrotr.imports FINAL \
-                 UNION ALL SELECT 'until', {left}, until FROM (\
-                   SELECT arg, toUInt64(toUnixTimestamp64Milli(updated)) AS until FROM bigbrotr.prune_log FINAL \
-                   WHERE what = 'import' AND (state = 'done' OR JSONHas(arg, 'meta')) ORDER BY id DESC LIMIT 1) \
-                 UNION ALL SELECT 'unread', JSONExtract(arg, 'unread', 'Array(Nullable(UInt16))'), 0 \
-                 FROM bigbrotr.prune_log FINAL WHERE what = 'import' \
-                 UNION ALL SELECT 'until', {lowered}, \
-                   if(state = 'done', toUInt64(toUnixTimestamp64Milli(updated)), {NEVER}) \
-                 FROM bigbrotr.prune_log FINAL \
-                 WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta' AND NOT JSONHas(arg, 'marked'))) \
-               WHERE notEmpty(meta)) \
-             GROUP BY source, levels, if(source = 'import', n, 0)",
-            left = kinds_of("meta"),
-            lowered = kinds_of("kinds"),
-        )
-    }
+    /// The rows of the writers as they stand: three plain reads, because a rule in SQL costs its plan at each request
+    /// (`Writer::of`).
+    pub(crate) const SQL: &str = "\
+        SELECT 'config', levels, 0, toUInt64(toUnixTimestamp64Milli(at)) FROM bigbrotr.config_log \
+        UNION ALL SELECT 'run', toJSONString(meta_kinds), toUInt64(id), 0 FROM bigbrotr.imports FINAL \
+        UNION ALL SELECT concat(toString(what), ' ', toString(state)), arg, id, toUInt64(toUnixTimestamp64Milli(updated)) \
+        FROM bigbrotr.prune_log FINAL WHERE what IN ('import', 'level')";
 
     /// Whether the record can lack the tags of a row of `kind`, as at levels that this build does not read: no raise that
     /// is served started after the end of each writer of such rows.
@@ -105,6 +169,15 @@ impl Periods {
         self.lacks(kind, true)
     }
 
+    /// The time, in Unix milliseconds, before which a count of the requests can lack tags that `deletion` has now: the start
+    /// of its last rebuild where a writer left a request with none, else 0.
+    pub(crate) fn requests_from(&self) -> i64 {
+        let is_request = |kind: &u16| matches!(*kind, DELETION | VANISH);
+        let mut writers = self.writers.iter();
+        let was_left_out = writers.any(|writer| writer.meta.iter().any(is_request));
+        self.raises.rebuilt.filter(|_| was_left_out).unwrap_or(0)
+    }
+
     fn lacks(&self, kind: u16, in_deletion: bool) -> bool {
         let is_read = !in_deletion || self.raises.in_deletion.contains(&kind);
         let served = self.raises.served.get(&kind).filter(|_| is_read);
@@ -115,8 +188,7 @@ impl Periods {
                 End::Import(run) => self.raises.ended.get(run).is_some_and(is_after),
                 End::Rebuild => !in_deletion || self.raises.is_rebuilt,
             };
-            let levels = writer.levels.as_ref();
-            levels.is_none_or(|levels| levels.level(Kind(kind)) == Level::Meta) && !is_over
+            writer.meta.contains(&kind) && !is_over
         })
     }
 }
@@ -126,23 +198,20 @@ fn citing() -> String {
     CITING.map(|kind| kind.to_string()).join(", ")
 }
 
-/// `TAGGED` in the same form.
-fn tagged() -> String {
-    TAGGED.map(|kind| kind.to_string()).join(", ")
-}
-
-/// The kinds under `key` of the `arg` of a `prune_log` row; `[NULL]` where it does not name them.
-fn kinds_of(key: &str) -> String {
-    format!(
-        "if(JSONHas(arg, '{key}'), JSONExtract(arg, '{key}', 'Array(Nullable(UInt16))'), [NULL])"
-    )
-}
-
-/// An event that `Query::event_found` found. Its parts are two reads for a caller that puts them side by side, both in the
-/// time of its one request: `Query::event_seen` and `Query::event_marked`.
+/// An event that `Query::event_found` found. The other parts of its document are two reads for a caller that puts them
+/// side by side, both in the time of its one request: `Query::event_seen` and `Query::event_marked`. Its relays are the
+/// pages of `Query::event_relays`.
 pub struct FoundEvent {
     head: Head,
     rest: Rest,
+    /// What it took to find it.
+    cost: Cost,
+}
+
+impl Costed for FoundEvent {
+    fn cost_mut(&mut self) -> &mut Cost {
+        &mut self.cost
+    }
 }
 
 /// What `input` names, for the problem of an event that is not found.
@@ -154,7 +223,12 @@ fn sought(input: &Input) -> Sought {
 }
 
 impl FoundEvent {
-    /// The document without its marks, its references and the parts of `Query::event_seen`.
+    /// The document without the parts of `Query::event_marked` and of `Query::event_seen`.
+    pub fn doc(&self) -> &EventDoc {
+        self.head.doc()
+    }
+
+    /// The same, for a caller that keeps it.
     pub fn into_doc(self) -> EventDoc {
         self.head.into_doc()
     }
@@ -162,11 +236,6 @@ impl FoundEvent {
     fn refused(&self, e: LookupError) -> ReadError {
         let fix = vec![USE_SQL.to_owned()];
         refused(e, Sought::Event, Some(self.rest.budget), fix)
-    }
-
-    /// The key of the author, in hex.
-    pub fn pubkey(&self) -> &str {
-        &self.head.doc().event.pubkey
     }
 }
 
@@ -177,7 +246,7 @@ pub struct SeenEvent {
 }
 
 impl SeenEvent {
-    /// The document of `Query::event`, from `doc`, that of `Query::event_marked`, and the first relays.
+    /// The whole document, from `doc`, that of `Query::event_marked`, and the first relays.
     pub fn complete(self, mut doc: EventDoc) -> (EventDoc, FirstRelays) {
         self.parts.fill(&mut doc);
         (doc, self.relays)
@@ -185,7 +254,10 @@ impl SeenEvent {
 }
 
 impl Query {
-    /// The event of `event` before its parts are read (`FoundEvent`).
+    /// The event that `input` names, by its id or its address (`bigbrotr event`, `GET /v1/events/{id}`), before its parts
+    /// are read. `at_ms` is the instant of its presence, by default `as_of`. An id that is not found is `404` with
+    /// `id_index` complete, else `503 index-incomplete`; an unknown address is always `404`, as its body comes from the
+    /// key of `events`.
     pub async fn event_found(
         &self,
         input: &Input,
@@ -193,22 +265,27 @@ impl Query {
         budget: Budget,
     ) -> Result<FoundEvent, ReadError> {
         self.is_open(input)?;
-        let rest = Rest::of(budget);
-        let head = lookup::event_head(self.door(rest), input, at_ms, Wall.now_ms()).await;
-        let refused = |e| refused(e, sought(input), Some(budget), vec![USE_SQL.to_owned()]);
-        let head = head.map_err(|e| self.of_id(refused(e)))?;
-        Ok(FoundEvent { head, rest })
+        costed(self, budget, async {
+            let rest = Rest::of(budget);
+            let head = lookup::event_head(self.door(rest), input, at_ms, Wall.now_ms()).await;
+            let refused = |e| refused(e, sought(input), Some(budget), vec![USE_SQL.to_owned()]);
+            let head = head.map_err(|e| self.of_id(refused(e)))?;
+            let cost = Cost::default();
+            Ok(FoundEvent { head, rest, cost })
+        })
+        .await
     }
 
-    /// Where the event was seen, with its first `limit` relays that have one of `words`, as `event_relays` gives them.
+    /// Where the event was seen, and with `first` its first relays too: those that have one of these words, that many, as
+    /// `event_relays` gives them.
     pub async fn event_seen(
         &self,
         found: &FoundEvent,
-        words: &[PresenceWord],
-        limit: u16,
+        first: Option<(&[PresenceWord], u16)>,
     ) -> Result<SeenEvent, ReadError> {
-        let FoundEvent { head, rest } = found;
-        let seen = lookup::event_seen(self.door(*rest), head, words, rows(limit)?).await;
+        let first = first.map(|(words, limit)| rows(limit).map(|limit| (words, limit)));
+        let seen = lookup::event_seen(self.door(found.rest), &found.head, first.transpose()?);
+        let seen = seen.await;
         let (parts, relays) = seen.map_err(|e| self.of_id(found.refused(e)))?;
         Ok(SeenEvent {
             parts,
@@ -216,41 +293,14 @@ impl Query {
         })
     }
 
-    /// The document of the event with its marks and its references, without the parts of `event_seen`.
+    /// The document of the event with its versions, its marks and its references, without the parts of `event_seen`.
+    /// `references` is `null`, and `missing` says `over_budget`, when its count does not fit the budget.
     pub async fn event_marked(&self, found: &FoundEvent) -> Result<EventDoc, ReadError> {
-        let mut doc = found.head.doc().clone();
+        let mut doc = found.doc().clone();
+        let versions = lookup::event_versions(self.door(found.rest), &found.head).await;
+        (doc.versions, doc.marks.replaced) = versions.map_err(|e| self.of_id(found.refused(e)))?;
         let whole = Box::pin(self.complete(&mut doc, found.rest)).await;
         whole.map_err(|e| self.of_id(found.refused(e)))?;
-        Ok(doc)
-    }
-
-    /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`), with its presence at `at_ms`, by default
-    /// `as_of`. An id that is not found is `404` with `id_index` complete, else `503 index-incomplete`; an unknown
-    /// address is always `404`, as its body comes from the key of `events`. `references` is `null`, and
-    /// `missing` says `over_budget`, when its count does not fit `budget`, whose time the whole document shares.
-    pub async fn event(
-        &self,
-        input: &Input,
-        at_ms: Option<i64>,
-        budget: Budget,
-    ) -> Result<EventDoc, ReadError> {
-        let rest = Rest::of(budget);
-        self.is_open(input)?;
-        let refused = |e| {
-            self.of_id(refused(
-                e,
-                sought(input),
-                Some(budget),
-                vec![USE_SQL.to_owned()],
-            ))
-        };
-        let mut doc = lookup::event(self.door(rest), input, at_ms, Wall.now_ms())
-            .await
-            .map_err(refused)?
-            .doc;
-        Box::pin(self.complete(&mut doc, rest))
-            .await
-            .map_err(refused)?;
         Ok(doc)
     }
 
@@ -296,28 +346,20 @@ impl Query {
     }
 
     pub(crate) async fn periods(&self, rest: Rest) -> Result<Periods, LookupError> {
-        let sql = Periods::sql();
-        let rows = self.read(&sql, "levels of the periods", rest).await?;
+        let rows = self
+            .read(Periods::SQL, "levels of the periods", rest)
+            .await?;
         self.periods_of(rows).await.map_err(LookupError::Store)
     }
 
-    /// The writers of `rows`, those of `Periods::sql`. Where one can have left rows with no tags of a kind that the
+    /// The periods of `rows`, those of `Periods::SQL`. Where a writer can have left rows with no tags of a kind that the
     /// installation stores with them today, with the raises that brought them back since.
     pub(crate) async fn periods_of(&self, rows: Vec<PeriodRow>) -> Result<Periods, Error> {
-        let writer = |(source, levels, n): PeriodRow| Writer {
-            levels: policy(&levels),
-            end: match &*source {
-                "import" => End::Import(u16::try_from(n).unwrap_or(0)),
-                "unread" => End::Rebuild,
-                _ => End::At(i64::try_from(n).unwrap_or(i64::MAX)),
-            },
-        };
         let mut periods = Periods {
-            writers: rows.into_iter().map(writer).collect(),
+            writers: Writer::of(rows),
             raises: Raises::default(),
         };
-        let kinds = TAGGED.iter().chain(&[DELETION, VANISH]).copied();
-        let kinds: Vec<u16> = kinds
+        let kinds: Vec<u16> = asked()
             .filter(|kind| self.keeps_tags(*kind) && periods.left_out_requests(*kind))
             .collect();
         if !kinds.is_empty() {
@@ -340,31 +382,37 @@ impl Query {
         unknown.map_or(Ok(()), |kind| Err(self.not_known(*kind)))
     }
 
-    /// The page of the collected relays of the event `id` at `at` that `filter` names, with the summary of all of them,
-    /// after the cursor `after`, a `next` of this event, filter and `at`.
+    /// The page of the collected relays of the event at `at` that `filter` names, with the summary of all of them, after the
+    /// cursor `after`, a `next` of this event, filter and `at`. Its cost is also that of `event_found`.
     pub async fn event_relays(
         &self,
-        id: &EventId,
+        found: &FoundEvent,
         at: Option<Time>,
         filter: &EventRelayFilter,
         limit: u16,
         after: Option<&str>,
-        budget: Budget,
     ) -> Result<EventRelaysDoc, ReadError> {
-        costed(self, budget, async {
+        let FoundEvent { head, rest, cost } = found;
+        let page = costed(self, rest.budget, async {
             let limit = rows(limit)?;
-            let (door, now_ms) = (self.door(Rest::of(budget)), Wall.now_ms());
-            let read = lookup::event_relays(door, id, at, now_ms, filter, limit, after).await;
+            let (door, now_ms) = (self.door(*rest), Wall.now_ms());
+            let read = lookup::event_relays(door, head, at, now_ms, filter, limit, after).await;
             if let (Err(LookupError::NoRelay), EventRelayFilter::Relay(url)) = (&read, filter)
                 && self.waits(url).await?
             {
                 return Err(ReadError::RelayWaits { url: url.clone() });
             }
-            let refused = |e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]);
             read.map(|doc| self.give(doc))
-                .map_err(|e| self.of_id(refused(e)))
-        })
-        .await
+                .map_err(|e| self.of_id(found.refused(e)))
+        });
+        let mut page = page.await?;
+        page.cost.rows = page
+            .cost
+            .rows
+            .zip(cost.rows)
+            .map(|(rows, found)| rows + found);
+        page.cost.ms += cost.ms;
+        Ok(page)
     }
 
     /// A mark by a request of the kind `kind`, from what the statistics job has: `None` before its first closed day. No

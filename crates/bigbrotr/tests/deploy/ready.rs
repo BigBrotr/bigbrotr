@@ -21,9 +21,13 @@ fn is_up_in_one_command(relays: &[String]) -> Release {
         let health = release.inspect(role)["State"]["Health"]["Status"].take();
         assert_eq!(health, "healthy", "{role}");
     }
-    let status = doc(&["status", "--json"]);
-    assert_ne!(status["verdict"]["state"], "fail", "{status}");
-    assert_eq!(status["roles"]["census"]["state"], "running", "{status}");
+    // Each one, also before the first row of collect and of the census.
+    super::until("collect and the census say their state", || {
+        let status = doc(&["status", "--json"]);
+        assert_ne!(status["verdict"]["state"], "fail", "{status}");
+        let runs = |role: &str| status["roles"][role]["state"] == "running";
+        runs("collect") && runs("census")
+    });
     let said = release.bigbrotr(&["status"]);
     let doctor = doc(&["doctor", "--json"]);
     assert_eq!(doctor["findings"], json!([]), "{doctor}");

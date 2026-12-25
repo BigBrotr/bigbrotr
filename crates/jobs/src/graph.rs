@@ -16,13 +16,14 @@ use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::{part_snapshot, rank_run};
 use bigbrotr_store::rank::Edges;
 use clickhouse::Row;
+use clickhouse::insert_formatted::InsertFormatted;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Error;
 use crate::nip85::Publishing;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{self, Cut, Job, Session, Statement, between, in_parts, may_start};
+use crate::stats::run::{self, Cut, Job, Keys, Session, Statement, in_parts, may_start};
 use crate::stats::sql;
 
 /// The job lock of a run, and the name of its position (`Position`).
@@ -266,29 +267,6 @@ pub async fn run(
     ran
 }
 
-/// A part of the keys, `p` to `q`, both in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Keys {
-    p: [u8; 32],
-    q: [u8; 32],
-}
-
-impl Keys {
-    fn bounds(self) -> Vec<(&'static str, Value)> {
-        vec![
-            ("p", hex::encode(self.p).into()),
-            ("q", hex::encode(self.q).into()),
-        ]
-    }
-
-    /// The part in two halves of its range; none: it is one key.
-    fn halves(self) -> Vec<Keys> {
-        between(self.p, self.q).map_or_else(Vec::new, |(q, p)| {
-            vec![Keys { q, ..self }, Keys { p, ..self }]
-        })
-    }
-}
-
 /// Every key in parts of the same range, one for each `2 × k` of `rows`: keys look random, so the
 /// parts hold about the same rows, and one that does not fit is cut (docs/spec/statistics.md#slice-cut).
 fn parts(rows: u64, k: u64) -> Vec<Keys> {
@@ -453,17 +431,19 @@ impl Run<'_> {
         &self,
         table: &'static str,
         columns: &str,
-        parts: impl Iterator<Item = Vec<u8>>,
+        parts: impl Iterator<Item = Vec<u8>> + Clone,
     ) -> Result<(), Error> {
         let _turn = may_start(self.job).await?;
         self.session.prove().await?;
         let sql = format!("INSERT INTO {table} {columns} FORMAT RowBinary");
-        let mut insert =
-            (self.job.store.job_insert(&sql, table)?).with_setting("async_insert", "0");
-        for part in parts {
-            insert.send(part.into()).await.map_err(run::failed(table))?;
-        }
-        insert.end().await.map_err(run::failed(table))
+        let body = |insert: InsertFormatted| async {
+            let mut insert = insert.with_setting("async_insert", "0");
+            for part in parts.clone() {
+                insert.send(part.into()).await?;
+            }
+            insert.end().await
+        };
+        Ok(self.job.store.job_insert(&sql, table, body).await?)
     }
 
     /// The computation over the edges of the run `run`, on a thread of its own, which takes the edges as they come: the
@@ -560,7 +540,7 @@ impl Run<'_> {
 }
 
 /// The rows of `rank_scores` as `RowBinary`, by position.
-fn rows_of(scores: &Scores, order: &[u32]) -> impl Iterator<Item = Vec<u8>> {
+fn rows_of(scores: &Scores, order: &[u32]) -> impl Iterator<Item = Vec<u8>> + Clone {
     let score = |node: u32| usize::try_from(node).map_or(0.0, |node| scores.scores[node]);
     let max = order.first().map_or(0.0, |&node| score(node));
     let nodes = u32::try_from(order.len()).unwrap_or(u32::MAX);

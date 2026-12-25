@@ -631,19 +631,18 @@ pub(crate) async fn record() -> TempDb {
     let id = events[0].id();
     for sql in [
         // sessions: a live one, a walk of November, a refusal, a NIP-77 round with what it did not serve; one that is
-        // open, and one that ended after the cut
+        // open, and one that ended on the day of the cut, whose row came the day after it
         format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, \
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, ins, found, missing, \
              remote_ids, bytes, messages, pages, rejected, unserved, tls, status, missing_known, compared) VALUES \
-             (1, 1, 'anon', 'live', '{{}}', 0, 0, {d}, {e}, 9, 0, 0, 1000, 12, 0, map('duplicate', 2), [], 'verified', 'ok', 0, 0), \
-             (2, 2, 'anon', 'req', '{{\"since\":{NOV},\"until\":{until}}}', {NOV}, {until}, {d}, {e}, 5, 0, 0, 500, 7, 2, map(), [], 'none', 'ok', 1, 0), \
-             (3, 3, 'auth', 'req', '{{}}', {OCT}, {OCT}, {d}, {e}, 0, 0, 0, 50, 2, 1, map(), [], 'verified', 'refused_auth', 0, 0), \
-             (4, 1, 'anon', 'neg', '{{}}', {OCT}, {NOV}, {d}, {e}, 3, 1, 4, 700, 9, 3, map('invalid', 1, 'too_large:1', 2), [unhex('{id}')], 'verified', 'inconsistent', 0, 5), \
-             (5, 1, 'anon', 'req', '{{}}', {OCT}, {OCT}, {d}, fromUnixTimestamp64Milli(0), 0, 0, 0, 0, 0, 0, map(), [], 'verified', 'open', 0, 0), \
-             (6, 1, 'anon', 'req', '{{}}', {OCT}, {NOV}, {d}, {l}, 1, 0, 0, 10, 1, 1, map(), [], 'verified', 'ok', 0, 0)",
+             (1, 1, 'anon', 'live', '{{}}', 0, 0, {d}, {e}, {CUT}, 9, 0, 0, 1000, 12, 0, map('duplicate', 2), [], 'verified', 'ok', 0, 0), \
+             (2, 2, 'anon', 'req', '{{\"since\":{NOV},\"until\":{until}}}', {NOV}, {until}, {d}, {e}, {CUT}, 5, 0, 0, 500, 7, 2, map(), [], 'none', 'ok', 1, 0), \
+             (3, 3, 'auth', 'req', '{{}}', {OCT}, {OCT}, {d}, {e}, {CUT}, 0, 0, 0, 50, 2, 1, map(), [], 'verified', 'refused_auth', 0, 0), \
+             (4, 1, 'anon', 'neg', '{{}}', {OCT}, {NOV}, {d}, {e}, {CUT}, 3, 1, 4, 700, 9, 3, map('invalid', 1, 'too_large:1', 2), [unhex('{id}')], 'verified', 'inconsistent', 0, 5), \
+             (5, 1, 'anon', 'req', '{{}}', {OCT}, {OCT}, {d}, fromUnixTimestamp64Milli(0), 0, 0, 0, 0, 0, 0, 0, map(), [], 'verified', 'open', 0, 0), \
+             (6, 1, 'anon', 'req', '{{}}', {OCT}, {NOV}, {d}, {e}, {TODAY}, 1, 0, 0, 10, 1, 1, map(), [], 'verified', 'ok', 0, 0)",
             d = at(CUT, 0),
             e = at(CUT, 3_600_123),
-            l = at(TODAY, 1),
             until = NOV + 86_400,
         ),
         format!(

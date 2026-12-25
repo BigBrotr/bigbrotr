@@ -20,7 +20,7 @@ use bigbrotr_core::{Access, EventId, KindPolicy, Level, Method, SessionId, Windo
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
-use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER};
+use super::{Answer, History};
 use crate::actor::live::EOSE_WAIT;
 use crate::actor::{Running, created_at, unix_s};
 use crate::dial::Resolve;
@@ -28,7 +28,7 @@ use crate::live::Stored;
 use crate::msg::{ClientMsg, Filter};
 use crate::neg::Local;
 use crate::probe::{self, Answers, End, Probed, Reconciliation, Step};
-use crate::walk::Fate;
+use crate::walk::{EVENT_BYTES_START, Fate};
 
 /// Step 2 reconciles the last hour, and step 3 asks below `now` − 1 h.
 const HOUR: u64 = 3_600;
@@ -43,8 +43,9 @@ static EVERY_KIND: LazyLock<Arc<KindPolicy>> =
 struct NoResult;
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
-    /// Steps 1 to 5. With a result, the actor takes its page, its frame limit and its flags before it answers; without
-    /// one, `reply` drops and the actor keeps what it had.
+    /// Steps 1 to 5. With a result, the actor takes its frame limit and its flags before it answers, and forgets the
+    /// cut of the pages, so the next walk asks for more again; without one, `reply` drops and the actor keeps what it
+    /// had.
     pub(super) async fn probe(&mut self, ids: &[EventId], reply: oneshot::Sender<Probed>) {
         let Ok((steps, stored)) = self.steps(ids).await else {
             return;
@@ -54,11 +55,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         self.ctx.probed.store(true, Ordering::Relaxed);
         let probe = probe::classify(&Answers::of(&steps));
-        self.ctx.page.store(probe.page, Ordering::Relaxed);
         self.frame_limit = usize::try_from(probe.frame_limit).unwrap_or(usize::MAX);
         self.ctx.broad.send_replace(probe.broad_filters_refused);
         let broad = probe.broad_filters_refused;
-        self.ctx.note(|s| s.broad_filters_refused = Some(broad));
+        self.ctx.note(|s| {
+            s.broad_filters_refused = Some(broad);
+            s.page = None;
+        });
         let _ = reply.send(Probed { probe, steps });
     }
 
@@ -137,7 +140,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             ms,
         });
 
-        let ids = &ids[..ids.len().min(IDS_PER_FILTER)];
+        let ids = &ids[..ids.len().min(self.ctx.ids_per_request())];
         if Answers::of(&steps).history != probe::History::Empty(None) || ids.is_empty() {
             return Ok((steps, stored));
         }

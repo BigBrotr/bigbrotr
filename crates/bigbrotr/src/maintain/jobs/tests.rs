@@ -713,8 +713,9 @@ async fn backup_between_months() {
     ];
     let filled_index = "SELECT count() > 0 FROM id_index";
     // The rows of a step are in `<table>_next`, then in the table: before the rebuild no table of the statistics has one.
+    // `day_…` is a working table, not one of them.
     let filled_next = "SELECT count() > 0 FROM system.parts WHERE database = currentDatabase() AND active AND rows > 0 \
-                       AND match(table, '_(next|day|month)$')";
+                       AND match(table, '_(next|day|month)$') AND NOT startsWith(table, 'day_')";
     let of_index = "startsWith(query, 'INSERT INTO id_index ')";
     let of_next = "match(query, '^INSERT INTO [a-z_]+_next ')";
     for (table, filled, fills) in [
@@ -2048,7 +2049,8 @@ async fn ranking_alone(db: &TempDb, now: i64) -> Maintain<'_> {
     m
 }
 
-/// Makes the tables that a run of the ranking reads whole up to the last insert day that is closed at `now`.
+/// Makes the tables that a run of the ranking reads whole up to the last insert day that is closed at `now`. The rebuild
+/// also counts that day for what it does not write, here its checks alone, so the day job has nothing left to do for it.
 async fn graph_tables(with: &With, now: i64) {
     let reads = ["list_span", "author_kind", "author_counts"];
     let made = rebuild::run(
@@ -2059,7 +2061,14 @@ async fn graph_tables(with: &With, now: i64) {
         with.k(),
     );
     let made = Box::pin(made).await.unwrap().unwrap();
-    assert!(made.failed.is_empty(), "{:?}", made.failed);
+    assert!(made.failed.is_empty() && made.beside.is_empty(), "{made:?}");
+    assert!(
+        day::closed_days(&with.store, at(now))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!day::due(with.job(&with.store), at(now)).await.unwrap());
 }
 
 // maintain::backup_between_steps_of_the_ranking. Property: a backup that becomes due while the ranking runs starts beside
@@ -2179,8 +2188,7 @@ async fn rank_daily_after_follow_span() {
         let rows: Vec<(i64, u64, u64)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
         rows
     };
-    let first = [(15, "statistics"), (15, "rank")];
-    assert_eq!(watch(&mut m, day(0)).await, first);
+    assert_eq!(watch(&mut m, day(0)).await, [(15, "rank")]);
     let one = (day(-1) / DAY_MS, 3, 2);
     assert_eq!(runs().await, [one]);
 
@@ -2259,12 +2267,13 @@ async fn rank_daily_after_follow_span() {
     assert_eq!(runs().await.len(), 3);
 }
 
-// maintain::statistics_after_a_restore (#2744). Property: a restore on a later day than its backup leaves each statistics
-// table empty, with no day and in the state `rebuilding`. The day job comes first and writes into none of them, nothing
-// into `headline_log`, and the ranking does not start; the rebuilds then make each table of the whole record, and only
-// then the ranking runs. The day after the backup never gets a row in the log, and the day after that one does. The
-// marked events are not known before `deletion` is built: `prune --marked` is refused, and after it finds the one that is
-// written here. Source of truth: docs/spec/statistics.md#rebuild (the row "a restore") and #headline-log,
+// maintain::statistics_after_a_restore (#2744). Property: a restore on a later day than its backup leaves each
+// statistics table empty, with no day and in the state `rebuilding`. The day job comes first and writes into none of
+// them, nothing into `headline_log`, and the ranking does not start; the rebuilds then make each table of the whole
+// record, and only then the ranking runs. The day after the backup never gets a row in the log, and the day after that
+// one does. The job tries the row of `deletion_log` at each check: it waits for `id_index`, which no job here builds.
+// The marked events are not known before `deletion` is built: `prune --marked` is refused, and after it finds the one
+// that is written here. Source of truth: docs/spec/statistics.md#rebuild (the row "a restore") and #headline-log,
 // docs/spec/data.md#marked-level, the number of events and the list written here, a second rebuild of each table.
 #[tokio::test]
 async fn statistics_after_a_restore() {
@@ -2350,7 +2359,7 @@ async fn statistics_after_a_restore() {
         let from = now + minutes * MINUTE_MS + TICK_MS;
         started.extend(until_idle(&mut m, from).await.0);
     }
-    assert_eq!(started, ["rebuilds", "rank"]);
+    assert_eq!(started, ["rebuilds", "statistics", "rank", "statistics"]);
     assert_eq!(held("rebuilding").await, Vec::<String>::new());
     assert_eq!(runs().await, [(first + 1, 3)]);
     assert_eq!(logged_days().await, Vec::<i64>::new());
@@ -2571,7 +2580,7 @@ async fn nip85_after_converged_run_only() {
 
     let now = day(0) + 15 * MINUTE_MS;
     clock(now, -61).await;
-    assert_eq!(until_idle(&mut m, now).await.0, ["statistics", "rank"]);
+    assert_eq!(until_idle(&mut m, now).await.0, ["rank"]);
     assert_eq!(signed().await, (0, 0));
     let now = now + 6 * MINUTE_MS;
     clock(now, 60).await;

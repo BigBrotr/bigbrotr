@@ -8,9 +8,12 @@ use bigbrotr_jobs::stats::day::{self, Report};
 use bigbrotr_jobs::stats::monthly::{self, Run, Table};
 use bigbrotr_jobs::stats::run::{InTurns, Job, Limits, Session};
 use bigbrotr_store::Store;
+use bigbrotr_store::canon::{self, Change};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk, Live, Turns};
+use bigbrotr_store::ops::rebuild;
 use bigbrotr_store::pg::rows::governor::{self, Governor};
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
 /// The first insert day of the tests: 2026-12-09.
@@ -117,7 +120,7 @@ impl Rig {
             .await;
         rig.ch(&format!("SYSTEM RELOAD DICTIONARY {}.canon", rig.db.name()))
             .await;
-        for table in TABLES {
+        for table in TABLES.iter().chain(&["deletion_log"]) {
             rig.checkpoint(table, D - 1, "ok").await;
         }
         rig.pg("UPDATE collect_stop SET clean = true").await;
@@ -249,6 +252,20 @@ impl Rig {
         text.lines().map(|l| l.replace('\t', " ")).collect()
     }
 
+    /// Loads the map of the rig as version 7, the one that the rows of `checkpoint` name, as an installation has it. A
+    /// test of a rebuild counts the versions from 0 and leaves this out.
+    pub(crate) async fn load_map(&self) {
+        self.ch("INSERT INTO relay_canon VALUES (3, 1, 6, now64(3), 'alias-test')")
+            .await;
+        let change = Change {
+            relay: 3,
+            canonical: 1,
+            since_ms: 0,
+        };
+        let version = canon::reload(self.db.store(), &[change], "operator", 1).await;
+        assert_eq!(version.unwrap(), 7);
+    }
+
     /// Writes the `derived` row of `table`, with a map version and months that no step may change.
     pub(crate) async fn checkpoint(&self, table: &str, done: i32, state: &str) {
         self.pg(&format!(
@@ -259,13 +276,14 @@ impl Rig {
         .await;
     }
 
-    /// Each table of the job with its `done_ins` and its `state`, in the order of `TABLES`.
+    /// Each table with its `done_ins` and its `state`, in the order of `TABLES`; not the log that the end of a day writes.
     pub(crate) async fn checkpoints(&self) -> Vec<(String, i32, String)> {
         let rows = self
             .db
             .postgres()
             .query(
-                "SELECT tbl, done_ins, state FROM derived ORDER BY array_position($1::text[], tbl)",
+                "SELECT tbl, done_ins, state FROM derived WHERE tbl != 'deletion_log' \
+                 ORDER BY array_position($1::text[], tbl)",
                 &[&TABLES.as_slice()],
             )
             .await
@@ -276,16 +294,23 @@ impl Rig {
     }
 
     /// Runs the job at 00:15 UTC after the insert day `day`, within `limits`, until no day waits or a step fails;
-    /// returns what all the runs did. A run works on a day exactly when `day::due` says so.
+    /// returns what all the runs did. A run works on a day, or writes a row of `deletion_log`, exactly when `day::due`
+    /// says so.
     pub(crate) async fn run_k(&self, day: i32, limits: impl Into<Limits>) -> Report {
         let limits = limits.into();
         let mut all = Report::default();
+        let logged = async || -> i32 {
+            let sql = "SELECT coalesce(max(done_ins), 0) FROM derived WHERE tbl = 'deletion_log'";
+            self.db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+        };
         loop {
+            let before = logged().await;
             let due = day::due(self.job(), after(day)).await.unwrap();
             let run = Box::pin(day::run(self.job(), after(day), limits));
             let report = self.beside_collect(run).await.unwrap();
             let report = report.unwrap_or_else(|| panic!("another run holds the working tables"));
-            assert_eq!(due, !report.days.is_empty() || !report.failed.is_empty());
+            let worked = !report.days.is_empty() || !report.failed.is_empty();
+            assert_eq!(due, worked || logged().await > before);
             all.closed = report.closed;
             all.days.extend(report.days);
             all.failed.extend(report.failed);
@@ -300,6 +325,14 @@ impl Rig {
         let report = self.run_k(day, ONE).await;
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         report
+    }
+
+    /// The rebuild of `id_index` that a prune asks for: `deletion_log` waits for it.
+    pub(crate) async fn locate(&self) {
+        let free = DiskFreeMin::Bytes(0);
+        rebuild::run(self.db.store(), Locator::IdIndex, free, &mut |_| {})
+            .await
+            .unwrap();
     }
 
     /// Writes `events` with their sightings, as one epoch: one insert per table.

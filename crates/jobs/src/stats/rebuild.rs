@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::canon;
+use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::statistics::{self, Copied};
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
@@ -16,10 +17,12 @@ use bigbrotr_store::pg::rows::job;
 
 use crate::Error;
 use crate::stats::day::step::{self, Place, Rows, STEPS, Step, ZAPS, census_days};
-use crate::stats::day::{Failure, LOCK, last_closed, pass};
+use crate::stats::day::{self, Failure, LOCK, last_closed, pass};
 use crate::stats::monthly::{self, whole};
 use crate::stats::run::place::{self, Next};
-use crate::stats::run::{self, FROM_EVENTS, FROM_SIGHTINGS, Job, Limits, Session, removed};
+use crate::stats::run::{
+    self, FROM_EVENTS, FROM_SIGHTINGS, InTurns, Job, Limits, Session, removed,
+};
 use crate::stats::{health, level_raise, sql};
 
 /// What a rebuild does with the rows of a month that a prune action removed whole: the record cannot give them again.
@@ -51,6 +54,8 @@ pub struct Report {
     pub ended: Vec<Ended>,
     /// The tables that failed. Each one stays `rebuilding`, so the next `trigger` starts it again.
     pub failed: Vec<Failure>,
+    /// What failed in the days that the run counted for the other tables. The next run of their jobs tries it again.
+    pub beside: Vec<Error>,
 }
 
 /// A table after its rebuild.
@@ -466,10 +471,16 @@ async fn told(
         let taken = job::take(&session.pg, &lock_of(table.name()), SystemTime::now()).await?;
         rows.push((table.name(), taken));
     }
+    let held = (wanted.iter())
+        .flat_map(|table| table.after().iter().copied().chain([table.name()]))
+        .collect();
     let report = Rebuild {
         job,
         session: &session,
         removed,
+        held,
+        now,
+        start: Instant::now(),
         last: insert_day(day.unwrap_or(0))?,
         census: census.unwrap_or(0),
         canon: loaded(&session).await?,
@@ -641,7 +652,7 @@ fn pruned_of(table: &str) -> String {
 
 /// The version of the relay map that the dictionary holds: the reload writes it in the job row `canon` after it
 /// (docs/spec/data.md#canonical). No row: the map is the identity, version 0.
-async fn loaded(session: &Session) -> Result<i32, Error> {
+pub(super) async fn loaded(session: &Session) -> Result<i32, Error> {
     let position = session.position("canon").await?;
     let version = position.and_then(|p| i32::try_from(p.get("version")?.as_i64()?).ok());
     Ok(version.unwrap_or(0))
@@ -705,6 +716,12 @@ struct Rebuild<'a> {
     job: Job<'a>,
     session: &'a Session,
     removed: Removed<'a>,
+    /// The tables that the run writes, and those that it reads: a part of its rows would have a day of a source that the
+    /// other parts lack.
+    held: Vec<&'static str>,
+    /// The time at the `start` of the run.
+    now: SystemTime,
+    start: Instant,
     /// The last closed insert day; 0 when no table of the run needs one.
     last: u16,
     /// The last day that has ended for the census (`census_days`); 0 when no table of the run is of these days.
@@ -723,6 +740,7 @@ impl Rebuild<'_> {
             months: Vec::new(),
             ended: Vec::new(),
             failed: Vec::new(),
+            beside: Vec::new(),
         };
         let mut old = BTreeMap::new();
         for table in wanted {
@@ -792,12 +810,18 @@ impl Rebuild<'_> {
                     continue;
                 }
                 (_, Some(failed)) => Err(not_built(failed)),
-                (Table::Day(step), None) => self.by_step(step, step.after, &old[name]).await,
+                (Table::Day(step), None) => {
+                    self.days_beside(&mut report).await;
+                    self.by_step(step, step.after, &old[name]).await
+                }
                 (Table::Month(table), None) => {
                     self.monthly(&[table], &old, &mut report).await?;
                     continue;
                 }
-                (Table::Whole(table), None) => self.whole(table, &old[name]).await,
+                (Table::Whole(table), None) => {
+                    self.days_beside(&mut report).await;
+                    self.whole(table, &old[name]).await
+                }
             };
             match ran {
                 Ok(ended) => report.ended.push(ended),
@@ -807,21 +831,41 @@ impl Rebuild<'_> {
         Ok(report)
     }
 
+    /// Counts the days that have closed meanwhile for the tables that the run neither writes nor reads: it holds the lock
+    /// of the day job to its end. Not while a removal goes on beside the run, which has the other lock of the day job. A
+    /// failure there ends no rebuild, nor does the history guard: the day ends there, also in the rebuild of a person,
+    /// for the removal that frees the space waits for its lock.
+    async fn days_beside(&self, report: &mut Report) {
+        match self.session.try_lock(day::JOB).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => return report.beside.push(error),
+        }
+        let alone = Turns::default();
+        let of = self.job.turns.map_or(&alone, |turns| turns.of);
+        let job = Job {
+            turns: Some(InTurns { of, days: false }),
+            ..self.job
+        };
+        let now = self.now + self.start.elapsed();
+        let health = Box::pin(health::run(job, now)).await;
+        let days = day::days(job, self.session, now, self.limits, &self.held);
+        let days = match Box::pin(days).await {
+            Ok(days) => days.failed.into_iter().map(|f| f.error).collect(),
+            Err(error) => vec![error],
+        };
+        let freed = self.session.unlock(day::JOB).await;
+        let failed = (health.err().into_iter()).chain(days).chain(freed.err());
+        report
+            .beside
+            .extend(failed.filter(|e| !matches!(e, Error::HistoryGuard)));
+    }
+
     /// Step 1: the table is `rebuilding`. Returns its checkpoint before that; a table with none holds no row.
     async fn begin(&self, table: &str) -> Result<Derived, Error> {
         let updated = SystemTime::now();
         let old = derived::get(&self.session.pg, table).await?;
-        let old = old.unwrap_or_else(|| Derived {
-            tbl: table.to_owned(),
-            done_ins: 0,
-            epoch: 0,
-            canon: 0,
-            canon_removed: None,
-            kept_months: Vec::new(),
-            rolled: 0,
-            state: State::Rebuilding,
-            updated,
-        });
+        let old = old.unwrap_or_else(|| Derived::first(table, State::Rebuilding, updated));
         let row = Derived {
             epoch: old.epoch + 1,
             state: State::Rebuilding,
@@ -913,6 +957,7 @@ impl Rebuild<'_> {
             }
         }
         for month in self.months(steps).await? {
+            self.days_beside(report).await;
             run::may_start(self.job).await?;
             let start = Instant::now();
             // A copy holds every insert day up to its last one: only the days after it are read.
@@ -1194,6 +1239,7 @@ impl Rebuild<'_> {
         let count = months.iter().filter(|month| !gone.contains(month)).count();
         self.begins(&old[first.name], read.done, Some(count));
         for month in months {
+            self.days_beside(report).await;
             run::may_start(self.job).await?;
             let start = Instant::now();
             let of_month: Vec<_> = (tables.iter().copied())

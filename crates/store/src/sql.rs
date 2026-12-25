@@ -28,6 +28,7 @@ use serde_json::Value;
 pub use self::cell::Cell;
 use self::cell::{Shape, json_string};
 pub use self::estimate::{Estimate, Limits, TableEstimate};
+use crate::client::{Bytes, Client, Query};
 use crate::migrations::secret::read_secret;
 use crate::{Error, Store, interrupt};
 
@@ -190,19 +191,15 @@ pub async fn dry_run(store: &Store, password: &str, statement: &str) -> Result<S
     })
 }
 
-fn reader(store: &Store, password: &str) -> clickhouse::Client {
-    store
-        .clickhouse()
-        .clone()
-        .with_user(USER)
-        .with_password(password)
+fn reader(store: &Store, password: &str) -> Client {
+    store.clickhouse().with_login(USER, password)
 }
 
 /// The two settings of docs/spec/api.md#budget, neither a limit. The server answers once the query has ended (its
 /// answer waits in a temporary file of the server), so a query that fails gives its error and no row, never rows and
 /// then an error (docs/spec/api.md#overflow), and the summary header holds the whole read. A client that goes away
 /// (Ctrl-C, a closed pipe) ends its query, which frees one of the slots of reader.
-fn whole_answers(reader: &clickhouse::Client) -> clickhouse::Client {
+fn whole_answers(reader: &Client) -> Client {
     reader
         .clone()
         .with_setting("wait_end_of_query", "1")
@@ -240,8 +237,11 @@ async fn until_interrupted(
 }
 
 /// ClickHouse's own Parquet of the statement, written to `path` as it comes.
-async fn write_parquet(query: clickhouse::query::Query, path: &Path) -> Result<Written, Error> {
-    let mut cursor = query.fetch_bytes("Parquet").map_err(statement_error)?;
+async fn write_parquet(query: Query, path: &Path) -> Result<Written, Error> {
+    let mut cursor = query
+        .fetch_bytes("Parquet")
+        .await
+        .map_err(statement_error)?;
     let mut part = Part::create(path)?;
     while let Some(chunk) = cursor.next().await.map_err(statement_error)? {
         part.file()
@@ -262,7 +262,7 @@ async fn write_parquet(query: clickhouse::query::Query, path: &Path) -> Result<W
 /// The canonical text of `statement` from the parser of ClickHouse, by its function `function`: a statement that does
 /// not parse has no byte of it from `formatQueryOrNull`, and is an error of `formatQuery`.
 async fn canonical(
-    client: &clickhouse::Client,
+    client: &Client,
     function: &str,
     statement: &str,
 ) -> Result<Vec<u8>, clickhouse::error::Error> {
@@ -274,10 +274,11 @@ async fn canonical(
         .query(&format!("SELECT {function}(?)"))
         .bind(statement)
         .with_setting("max_query_size", room.to_string())
-        .fetch_bytes("RawBLOB")?
+        .fetch_bytes("RawBLOB")
+        .await?
         .collect()
         .await?;
-    Ok(text.into())
+    Ok(text)
 }
 
 /// Refuses a statement that chooses the form of its own answer (docs/spec/cli.md#sql), before it runs: ClickHouse
@@ -733,7 +734,7 @@ impl Column {
 /// The rows of a statement, read from the answer as they come: the memory holds the line being read and the rest of
 /// the last chunk, whatever the number of rows.
 pub struct Rows {
-    cursor: clickhouse::query::BytesCursor,
+    cursor: Bytes,
     /// Bytes of the answer not yet given as lines: the end of the last chunk.
     buf: Vec<u8>,
     /// The start of the next line in `buf`, and how far it was searched for its line end.
@@ -758,9 +759,12 @@ impl std::fmt::Debug for Rows {
 impl Rows {
     /// The answer of `query`: its names and types lines read. No byte is a statement with no result set (`SET`): no
     /// column and no row.
-    async fn open(query: clickhouse::query::Query) -> Result<Rows, Error> {
+    async fn open(query: Query) -> Result<Rows, Error> {
         let mut rows = Rows {
-            cursor: query.fetch_bytes(ROWS_FORMAT).map_err(statement_error)?,
+            cursor: query
+                .fetch_bytes(ROWS_FORMAT)
+                .await
+                .map_err(statement_error)?,
             buf: Vec::new(),
             start: 0,
             searched: 0,

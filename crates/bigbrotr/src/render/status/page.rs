@@ -112,6 +112,10 @@ fn the_page_says_the_lines() {
         if calm {
             assert_eq!(title.text, "ok · Status", "{name}");
             assert_eq!(place("firing"), None, "{name}");
+        } else if firing.is_empty() {
+            let state = &lines(&doc)[0].groups[0][0];
+            assert_eq!(title.text, format!("{state} · Status"), "{name}");
+            assert_eq!(place("firing"), None, "{name}");
         } else {
             let state = said(within(&page, "verdict"));
             let state = state.split_whitespace().next().unwrap();

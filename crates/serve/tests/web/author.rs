@@ -55,7 +55,7 @@ pub(crate) async fn listed(db: &TempDb) {
         ),
         "INSERT INTO relay_declared VALUES (1, 100, 60, 10, 5), (4, 100, 10, 10, 5)".to_owned(),
         format!(
-            "INSERT INTO retention VALUES (2, now64(3), 2, 'anon', 0, {}, 1)",
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES (2, now64(3), 2, 'anon', 0, {}, 1)",
             u64::from(D) * 86_400
         ),
         format!(

@@ -235,6 +235,7 @@ async fn not_rebuilt() {
     prune::apply(rig.db.store(), action, Some("2026-11"), false)
         .await
         .unwrap();
+    rig.locate().await;
     rebuild(&["kind_day"], D + 1).await;
     assert_eq!(rig.read(STORED).await, stored);
 

@@ -87,7 +87,10 @@ async fn reruns_on_one_percent() {
                 "relay_day VALUES (1, toDate({}), {ins}, {n}, 0)",
                 months[i].1
             ),
-            1 => format!("transitions SELECT {from}, {id}, 1, {at}, 'gone', 1 FROM numbers({n})"),
+            1 => format!(
+                "transitions (created_at, id, relay, at, state, session) \
+                 SELECT {from}, {id}, 1, {at}, 'gone', 1 FROM numbers({n})"
+            ),
             2 => format!(
                 "samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
                  SELECT 1, 1, {id}, {from}, 1, 'deleted_target', 'served', {at}, {ins} FROM numbers({n})"

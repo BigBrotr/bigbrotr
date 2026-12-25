@@ -27,12 +27,12 @@ use crate::config::FromKeys;
 use crate::render::form::{age, few, size};
 use crate::site::here;
 use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, PARTS_HOT};
-use crate::status::{self, PRUNE, Rows, STALE_MS, Unread};
+use crate::status::{self, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
 use bigbrotr_query::status::roles::{
-    CAUSES, CLICKHOUSE_RESTARTS, COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN, POSTGRES_RESTARTS,
-    role_name,
+    CAUSES, CLICKHOUSE_BUSY, CLICKHOUSE_RESTARTS, COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN,
+    POSTGRES_RESTARTS, role_name,
 };
 pub(crate) use bigbrotr_query::status::roles::{
     LATE_MS, ROLE_DOWN, ROLE_LATE, RoleRow, held, roles, roles_down, roles_late,
@@ -44,6 +44,9 @@ pub(crate) use reference::{AlertRule, AlertRulesDoc};
 const DAY_MS: i64 = 86_400_000;
 /// `EngineDown`: ClickHouse has not answered for this long (start value); a normal restart ends before it.
 const ENGINE_MS: i64 = 60_000;
+/// `ClickHouseBusy`: a role waits this long for ClickHouse to take a statement (start value), before its late tick is an
+/// alert of its own.
+const BUSY_MS: i64 = 60_000;
 /// The rule of the inserts that the engine refused, and how long after the last one it ends (start value): the refusals
 /// of one fault come in bursts, a tick with none between them.
 const INSERT_REJECTED: &str = "InsertRejected";
@@ -133,6 +136,36 @@ pub(crate) struct Behind {
     pub(crate) marked_ms: i64,
 }
 
+/// A ClickHouse that refuses statements of a role, because it runs as many as it takes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Busy {
+    /// The roles that wait, each for how long, ms, the longest first.
+    pub(crate) waits: Vec<(String, i64)>,
+    /// The most statements that it runs at one time, and those that run now, by user; `None` when it did not say so.
+    pub(crate) runs: Option<(u64, Vec<(String, u64)>)>,
+}
+
+impl Busy {
+    /// `collect waits 6 min, census waits 2 min: clickhouse runs 40 of 40 statements (default 35, census 5)`, once the
+    /// longest wait is over `BUSY_MS`.
+    fn value(&self) -> Option<String> {
+        self.waits.first().filter(|(_, ms)| *ms > BUSY_MS)?;
+        let for_ms = |ms: i64| age(u64::try_from(ms).unwrap_or(0));
+        let waits: Vec<String> = self
+            .waits
+            .iter()
+            .map(|(role, ms)| format!("{role} waits {}", for_ms(*ms)))
+            .collect();
+        let runs = self.runs.as_ref().map(|(most, users)| {
+            let now: u64 = users.iter().map(|(_, n)| n).sum();
+            let named = users.iter().map(|(user, n)| format!("{user} {n}"));
+            let named = few(named, USERS_NAMED);
+            format!(": clickhouse runs {now} of {most} statements ({named})")
+        });
+        Some(waits.join(", ") + &runs.unwrap_or_default())
+    }
+}
+
 /// The values that the conditions read, from the status rows: `None` where the rows hold no value, and no condition
 /// holds on a missing value. A rule fed by a status row holds only on a row that is not stale (at most 3 ticks old):
 /// the values of a role that stopped writing are old, and `RoleDown` judges that role.
@@ -165,6 +198,8 @@ pub(crate) struct Inputs {
     /// a count that fires nothing while the process is younger than that.
     pub(crate) postgres_restarts: Option<usize>,
     pub(crate) clickhouse_restarts: Option<usize>,
+    /// The roles that ClickHouse refuses statements of; none waits in the default.
+    pub(crate) busy: Busy,
     /// The column `rejected` of the `governor` row: `RejectedInserts` of the engine since its start.
     pub(crate) rejected_total: Option<u64>,
     /// The inserts that the engine rejected with less than `REFUSED_MS` between them, from the evaluations before
@@ -235,6 +270,7 @@ pub(crate) struct Beside {
     pub(crate) engine_silent_ms: i64,
     pub(crate) postgres_started_ms: Option<i64>,
     pub(crate) clickhouse_started_ms: Option<i64>,
+    pub(crate) busy: Busy,
     /// `None`: no backup target.
     pub(crate) backup: Option<Backup>,
     /// With an explicit `[collect] relays` list: its relays with no answer since a failed round.
@@ -293,6 +329,8 @@ fn restarted(service: &str, restarts: Option<usize>) -> Option<String> {
 
 /// How many addresses `RelayMapCycle` names.
 const NAMED: usize = 20;
+/// How many users `ClickHouseBusy` names.
+const USERS_NAMED: usize = 5;
 /// How many tables `DerivedLag` names: after a restore each of them waits.
 const TABLES_NAMED: usize = 3;
 
@@ -367,6 +405,21 @@ pub(crate) const RULES: &[Rule] = &[
                part of the memory",
         fix: "`docker compose logs clickhouse --tail 50`; a larger clickhouse in [resources.memory_parts] of \
               bigbrotr.toml, then `bigbrotr config env && docker compose up -d`",
+    },
+    Rule {
+        name: CLICKHOUSE_BUSY,
+        severity: Severity::Critical,
+        when: "ClickHouse has refused a statement of a role for 60 s, because it runs as many as it takes",
+        condition: |i| i.busy.value(),
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        because: &[COLLECTION_PAUSED, ENGINE_DOWN],
+        read: in_rows,
+        says: "ClickHouse runs as many statements as it takes, and those of a role wait: nothing is lost, and nothing new \
+               is stored until it takes them",
+        fix: "stop the program whose user the value names; `docker compose restart clickhouse` ends every statement, and \
+              no stored row is lost",
     },
     Rule {
         name: NOTHING_LIVE,
@@ -850,7 +903,7 @@ fn refused_hosts(relays: &[Listed], now_ms: i64) -> (u32, u32) {
 
 /// The inputs of the rules at `now_ms`: the rows that `status` reads, through the same `status::build`, so a rule
 /// and `status` read one value the same way, the `relay_status` rows, and what maintain reads `beside` them. No
-/// write. Before the first `governor` row its rules have no value, and `RoleDown` judges the roles. `Err` is the
+/// write. Before the first `governor` row the rules on it have no value, and `RoleDown` judges the roles. `Err` is the
 /// answer of `status` on the same rows (a part that no collect writes): no inputs, which a caller takes as a failure,
 /// never as "no rule holds".
 pub(crate) fn inputs(
@@ -869,13 +922,11 @@ pub(crate) fn inputs(
     // A stale part or row holds no rule but `RoleDown`, which judges it.
     let is_fresh = |at_ms: i64| now_ms.saturating_sub(at_ms) <= STALE_MS;
     let collect = part.filter(|c| is_fresh(c.at_ms));
-    let g = view
-        .as_ref()
-        .map(|v| &v.governor)
-        .filter(|g| is_fresh(g.at_ms));
+    let row = view.as_ref().and_then(|v| v.governor.as_ref());
+    let g = row.filter(|g| is_fresh(g.at_ms));
     // The limits move with the largest partition, not in a minute: those of an old row hold on a disk that takes no new
     // one.
-    let guards = view.as_ref().map(|v| v.governor.guards());
+    let guards = row.map(GovernorRow::guards);
     let roles = roles(rows, keys.limits().runs(), part, now_ms);
     // The rows hold the shares of now only while the part says so: a collect that is down leaves its last ones, also
     // for a relay that is blocked and unblocked meanwhile, and the first tick of a new one writes the rows before its
@@ -943,6 +994,7 @@ pub(crate) fn inputs(
         clickhouse_started_ms: beside.clickhouse_started_ms,
         postgres_restarts: None,
         clickhouse_restarts: None,
+        busy: beside.busy.clone(),
         live,
         paused,
         // With a live relay 0 says that no copy waits; with none it says nothing.
@@ -957,7 +1009,7 @@ pub(crate) fn inputs(
             .filter(|_| g.is_some())
             .and_then(|r| u64::try_from(r.rejected).ok()),
         refused: None,
-        disk_free: view.as_ref().and_then(|v| v.governor.free_now(now_ms)),
+        disk_free: row.and_then(|row| row.free_now(now_ms)),
         guards,
         growth_per_day: beside.growth_per_day,
         clock_offset_s: rows

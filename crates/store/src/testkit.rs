@@ -25,6 +25,7 @@ use tokio::task::JoinHandle;
 
 use crate::chain::queue::{self, Items};
 use crate::chain::{self, Clock, Item, Rows};
+use crate::client::{Client, Places};
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
@@ -277,7 +278,7 @@ impl TempDb {
         let mut store = Store::open(&ch_db, &pg_db)
             .await
             .expect("connect to the test pair");
-        store.ch = without_text_index(store.ch);
+        store.ch = store.ch.with_setting(ON_INSERT, "search_text");
         TempDb {
             name,
             number: Some(number),
@@ -303,7 +304,7 @@ impl TempDb {
 
     /// The client of the store: the admin user, in this database.
     pub fn clickhouse(&self) -> &clickhouse::Client {
-        self.store.clickhouse()
+        self.store.clickhouse().unplaced()
     }
 
     /// The rows of `sql`, a read of `system.query_log` with the name of this database bound to its one `?`, once
@@ -495,10 +496,10 @@ impl TempDb {
     }
 
     /// A store of this pair whose jobs run under `settings` and not under those of `bb_jobs`: the profile
-    /// `TempDb::own("jobs")`, for a limit that a test can reach (docs/spec/flow.md#jobs-limits).
+    /// `TempDb::own("jobs")`, for a limit that a test can reach (docs/spec/flow.md#jobs-limits). Another call changes them.
     pub async fn store_limited(&self, settings: &str) -> Store {
         let profile = self.own("jobs");
-        let sql = format!("CREATE SETTINGS PROFILE {profile} SETTINGS {settings}");
+        let sql = format!("CREATE SETTINGS PROFILE OR REPLACE {profile} SETTINGS {settings}");
         self.clickhouse()
             .query(&sql)
             .execute()
@@ -545,7 +546,7 @@ impl TempDb {
     async fn make_user(&self, role: &str) -> String {
         let user = self.own(role);
         let ch = self.clickhouse();
-        let target = Target::of(ch)
+        let target = Target::of(self.store.clickhouse())
             .await
             .expect("the database and the cores of ClickHouse");
         let to = format!(" TO {user}");
@@ -600,11 +601,14 @@ impl TempDb {
     /// PostgreSQL connection: with the store's connection, the 2 of a test.
     pub async fn writer(&self) -> Writer {
         let pg = Connection::new(self.store.pg_config.clone(), None);
-        let ch = without_text_index(self.clickhouse_as("collect"));
-        match Writer::open(ch, pg).await {
+        match Writer::open(self.collect_client(Places::LIVE), pg).await {
             Ok(w) => w,
             Err(e) => panic!("writer of {}: {e}", self.name),
         }
+    }
+
+    fn collect_client(&self, places: Places) -> Client {
+        Client::new(without_text_index(self.clickhouse_as("collect")), places)
     }
 
     /// The writers of the two lanes of collect, as `writer` gives that of the live lane: without the collect lock.
@@ -614,9 +618,12 @@ impl TempDb {
 
     /// `writers`, whose PostgreSQL connections are those of `store`: one of this pair, which can go through a proxy.
     pub async fn writers_on(&self, store: &Store) -> Lanes<Writer> {
-        let ch = without_text_index(self.clickhouse_as("collect"));
         let pg = Lanes::each(|_| Connection::new(store.pg_config.clone(), None));
-        match Writer::lanes(ch, pg).await {
+        let clients = Lanes {
+            live: self.collect_client(Places::LIVE),
+            bulk: self.collect_client(Places::HISTORY),
+        };
+        match Writer::lanes(clients, pg).await {
             Ok(w) => w,
             Err(e) => panic!("writers of {}: {e}", self.name),
         }
@@ -676,7 +683,8 @@ impl TempDb {
     /// The writer as the user `census`, the user of the census role, with its own PostgreSQL connection.
     pub async fn census_writer(&self) -> Writer {
         let pg = Connection::new(self.store.pg_config.clone(), None);
-        match Writer::open(self.clickhouse_as("census"), pg).await {
+        let ch = Client::new(self.clickhouse_as("census"), Places::CENSUS);
+        match Writer::open(ch, pg).await {
             Ok(w) => w,
             Err(e) => panic!("census writer of {}: {e}", self.name),
         }

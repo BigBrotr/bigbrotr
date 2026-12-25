@@ -156,8 +156,8 @@ async fn collect_never_writes_relay_state() {
 #[tokio::test]
 async fn v04_grants() {
     const EPOCH_ROW: &str = "INSERT INTO by_arrival VALUES (12, unhex('0102030405060708'), 1, 1700000000, unhex('0a0b0c0d'))";
-    const HORIZON_ROW: &str =
-        "INSERT INTO retention VALUES (7, now64(3), 9, 'anon', 1700000000, 1710000000, 3)";
+    const HORIZON_ROW: &str = "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
+                               VALUES (7, now64(3), 9, 'anon', 1700000000, 1710000000, 3)";
     let db = TempDb::new().await;
     let rows = |table: &'static str| {
         db.clickhouse()
@@ -209,7 +209,7 @@ async fn v04_grants() {
 // relay_reach, and no row lands;
 // the reader reads every one, a row that the user of the engine URL wrote included. Source of truth:
 // docs/spec/security.md (least privilege: maintain, the user of the engine URL, is the one writer of the derived tables
-// and of headline_log) and docs/spec/code.md#roles, and the counts that the test makes itself.
+// and of the logs of the closed days) and docs/spec/code.md#roles, and the counts that the test makes itself.
 #[tokio::test]
 async fn v04_question_grants() {
     const SHOWN: &str = "INSERT INTO headline_log VALUES ('2026-12-21', 'events_total', '1970-01-01', 7, 0, 0, 0, now64(3))";

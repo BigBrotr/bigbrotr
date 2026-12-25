@@ -44,7 +44,7 @@ WITH
       FROM (SELECT relay, access, method, t_from, t_to, filter,
                    arrayJoin(arrayFilter(x -> t_from < x.4 AND t_to > x.3, months)) AS x
             FROM sessions FINAL
-            WHERE NOT stored AND method IN ('req', 'neg') AND status != 'open' AND ended < cut))
+            WHERE NOT stored AND method IN ('req', 'neg') AND status != 'open' AND ins <= {T:UInt16}))
     GROUP BY r, access, method, m),
   -- of each relay with an event before the end of the last month: the month of the oldest one, and the events of the 3
   -- months before each month. relay_day grows with the age of the record, so at the current cut only these months are

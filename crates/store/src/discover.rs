@@ -11,9 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, RelayId};
-use clickhouse::query::{Query, RowCursor};
 use serde::{Deserialize, Serialize};
 
+use crate::client::{Query, RowStream};
 use crate::locator::Look;
 use crate::ops::doctor::Day;
 use crate::pg::Again;
@@ -124,7 +124,7 @@ pub struct Mentions {
     pub urls: u64,
     /// The events with more than `EVENT_URLS` URLs, the first `CAPPED`.
     pub capped: Vec<EventId>,
-    rows: RowCursor<MentionRow>,
+    rows: RowStream<MentionRow>,
 }
 
 impl Mentions {
@@ -406,8 +406,7 @@ impl Store {
                 ),
             )
             .await?
-            .fetch::<MentionRow>()
-            .map_err(ch_error(MENTIONS))?;
+            .fetch::<MentionRow>();
         let counts = rows.next().await.map_err(ch_error(MENTIONS))?;
         let (events, urls, capped, found) = counts.map_or((0, 0, Vec::new(), 0), |c| {
             (c.events, c.urls, c.capped, c.found)

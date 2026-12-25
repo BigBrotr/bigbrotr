@@ -134,7 +134,8 @@ impl Reads<'_> {
         let path = self.cheapest(f, paths).await?;
         self.plan = path.main.plan();
         let source = Source::of(&path, f, &self.relay);
-        if !path.holds_all() || self.q.has_removed(&source.locators).await? {
+        let left = self.remaining(f)?;
+        if !path.holds_all() || self.q.has_removed(&source.locators, left).await? {
             return self.of_bodies(f, Some(path), groups).await;
         }
         // A search is counted month by month, and takes the granules of its matches twice: for their keys, then for the
@@ -262,7 +263,10 @@ impl Reads<'_> {
             let mut sets = rows.iter().skip(1);
             if sets.all(|rows| rows.is_some_and(|rows| rows <= SET))
                 && path.holds_all()
-                && !self.q.has_removed(&source.locators).await?
+                && !self
+                    .q
+                    .has_removed(&source.locators, self.remaining(f)?)
+                    .await?
             {
                 self.plan = path.main.plan();
                 let (key, from) = keyed(&path, &source, &whole);

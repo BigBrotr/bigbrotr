@@ -10,6 +10,7 @@ pub mod canon;
 pub mod census;
 pub mod census_reads;
 pub mod chain;
+pub mod client;
 pub mod config_log;
 pub mod coordination;
 pub mod coverage;
@@ -44,6 +45,7 @@ use std::future::Future;
 use std::num::NonZeroU16;
 
 use bigbrotr_core::doc::Document;
+use client::{Client, Places};
 use reach::{NoConnection, Tries, Unreachable};
 use url::ClickHouseUrl;
 
@@ -211,9 +213,7 @@ pub enum Error {
 impl Error {
     /// ClickHouse refused a query because its user runs as many as it may at once: the same query can pass later.
     pub fn is_busy(&self) -> bool {
-        // TOO_MANY_SIMULTANEOUS_QUERIES
-        matches!(self, Error::ClickHouse { source: clickhouse::error::Error::BadResponse(text), .. }
-            if text.starts_with("Code: 202."))
+        matches!(self, Error::ClickHouse { source, .. } if client::is_refused(source))
     }
 }
 impl fmt::Display for Error {
@@ -376,7 +376,7 @@ pub(crate) fn pg_error(at: impl Into<String>) -> impl FnOnce(tokio_postgres::Err
 
 /// One installation: the ClickHouse database of the record and the PostgreSQL database of coordination.
 pub struct Store {
-    ch: clickhouse::Client,
+    ch: Client,
     /// One connection that the requests of the store share, opened again after it ended: each read and write of the
     /// store runs on it through `pg::Shared::run`. `migrate` holds its advisory lock and its transactions on it.
     pg: pg::Shared,
@@ -391,14 +391,17 @@ pub struct Store {
     /// The ClickHouse URL without its password, which `ch_password` holds: `bigbrotr sql` names its address and opens
     /// the client on its host.
     ch_url: ClickHouseUrl,
+    /// The database of the record: that of the URL, else the one of the user, which the first lookup asks for.
+    database: tokio::sync::OnceCell<String>,
 }
 
+/// An error when ClickHouse does not take the login of `client`, or does not answer. A refusal for want of a place is
+/// an answer: the engine is up, and the statement that follows waits for its place.
 async fn answers(client: &clickhouse::Client) -> Result<(), Error> {
-    client
-        .query("SELECT 1")
-        .execute()
-        .await
-        .map_err(ch_error("connect"))
+    match client.query("SELECT 1").execute().await {
+        Err(e) if !client::is_refused(&e) => Err(ch_error("connect")(e)),
+        _ => Ok(()),
+    }
 }
 
 /// The error `e` of ClickHouse with what PostgreSQL does now: `status` works without ClickHouse, so a person can go on.
@@ -490,9 +493,57 @@ impl Store {
         self
     }
 
+    /// This store with the places `places` in ClickHouse, new ones: no statement of it waits for one of another store.
+    pub fn with_places(mut self, places: Places) -> Store {
+        self.ch = self.ch.with_places(places);
+        self
+    }
+
+    /// This store with its refusals counted by `metrics`, which the role serves and says (`Refusals`).
+    pub fn with_metrics(mut self, metrics: &metrics::StoreMetrics) -> Store {
+        self.ch = self.ch.with_refusals(metrics.refusals.clone());
+        self
+    }
+
+    /// Since when the oldest statement of the part of this store waits for ClickHouse to take it, Unix ms.
+    pub fn refused_since_ms(&self) -> Option<i64> {
+        self.ch.refused_since_ms()
+    }
+
     /// One statement that reads nothing: an error when ClickHouse does not answer now.
     pub async fn clickhouse_answers(&self) -> Result<(), Error> {
-        answers(&self.ch).await
+        answers(self.ch.unplaced()).await
+    }
+
+    /// The most statements of its login that ClickHouse takes at one time; `None` for a login with no such limit.
+    pub async fn login_most(&self) -> Result<Option<usize>, Error> {
+        let most: u64 = self
+            .ch
+            .query("SELECT toUInt64(getSetting('max_concurrent_queries_for_user'))")
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the limits of the login"))?;
+        Ok(usize::try_from(most).ok().filter(|n| *n > 0))
+    }
+
+    /// The most statements that ClickHouse takes at one time, and those that run now but this one, by user, the most
+    /// first. ClickHouse answers it also when every place is taken: a `SELECT` of `system.processes` alone waits for none.
+    pub async fn clickhouse_statements(&self) -> Result<(u64, Vec<(String, u64)>), Error> {
+        let rows: Vec<(String, u64, u64)> = self
+            .ch
+            .unplaced()
+            .query(
+                "SELECT user, countIf(query_id != queryID()) AS n, \
+                   assumeNotNull((SELECT toUInt64(value) FROM system.server_settings \
+                     WHERE name = 'max_concurrent_queries')) \
+                 FROM system.processes GROUP BY user ORDER BY n DESC, user",
+            )
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the statements that run"))?;
+        let most = rows.first().map_or(0, |(_, _, most)| *most);
+        let users = rows.into_iter().filter(|(_, n, _)| *n > 0);
+        Ok((most, users.map(|(user, n, _)| (user, n)).collect()))
     }
 
     /// When the ClickHouse server started, Unix ms, to the second: it counts its time in whole seconds, so two readings
@@ -523,7 +574,7 @@ impl Store {
         pg: &tokio_postgres::Config,
     ) -> Store {
         Store {
-            ch: client,
+            ch: Client::new(client, Places::COMMANDS),
             pg: shared,
             pg_config: pg.clone(),
             pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), None)),
@@ -532,6 +583,7 @@ impl Store {
                 password: String::new(),
                 ..ch.clone()
             },
+            database: tokio::sync::OnceCell::new_with(ch.database.clone()),
         }
     }
 
@@ -549,7 +601,11 @@ impl Store {
     ) -> Result<writer::Lanes<writer::Writer>, Error> {
         let bulk = lock.beside();
         let connections = writer::Lanes { live: lock.0, bulk };
-        writer::Writer::lanes(self.ch.clone(), connections).await
+        let clients = writer::Lanes {
+            live: self.ch.with_places(Places::LIVE),
+            bulk: self.ch.with_places(Places::HISTORY),
+        };
+        writer::Writer::lanes(clients, connections).await
     }
 
     /// The queries with a chain id of this installation that run now: the writer of collect has stopped only when this
@@ -567,13 +623,25 @@ impl Store {
 
     /// The client of this store, its user in its database: for the paths of the query core, which hold their own SQL.
     /// The crates that may use it are those that may depend on an engine client (docs/spec/code.md#interfaces).
-    pub fn clickhouse(&self) -> &clickhouse::Client {
+    pub fn clickhouse(&self) -> &Client {
         &self.ch
     }
 
     /// The client of this store for a read of the read path, which a request can count.
     pub fn reading(&self) -> reading::Reading {
         self.ch.clone().into()
+    }
+
+    /// The database of the record.
+    async fn database(&self) -> Result<&str, Error> {
+        let asked = || async {
+            let name = self.reading().query("SELECT currentDatabase()").fetch_one();
+            name.await.map_err(ch_error("read the database name"))
+        };
+        self.database
+            .get_or_try_init(asked)
+            .await
+            .map(String::as_str)
     }
 
     pub(crate) fn clickhouse_url(&self) -> &ClickHouseUrl {
@@ -717,7 +785,7 @@ async fn reached(
 pub async fn clickhouse_answers(url: &str) -> bool {
     match clickhouse_at(url) {
         Some(ch) => {
-            let answer = tokio::time::timeout(reach::NOW, answers(&ch)).await;
+            let answer = tokio::time::timeout(reach::NOW, answers(ch.unplaced())).await;
             matches!(answer, Ok(Ok(())))
         }
         None => false,
@@ -725,8 +793,9 @@ pub async fn clickhouse_answers(url: &str) -> bool {
 }
 
 /// The client of the user of `url`, which connects at its first request; `None` for a URL that is none.
-pub fn clickhouse_at(url: &str) -> Option<clickhouse::Client> {
-    Some(clickhouse_client(&ClickHouseUrl::parse(url).ok()?))
+pub fn clickhouse_at(url: &str) -> Option<Client> {
+    let ch = clickhouse_client(&ClickHouseUrl::parse(url).ok()?);
+    Some(Client::new(ch, Places::COMMANDS))
 }
 
 pub(crate) fn clickhouse_client(url: &ClickHouseUrl) -> clickhouse::Client {

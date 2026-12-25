@@ -134,7 +134,10 @@ fn author(key: PubKey) -> String {
 async fn both(visit: &Visit, id: &EventId, key: PubKey) -> Result<Answer, Problem> {
     let (q, budget) = (visit.query(), visit.budget());
     // One after the other: a request has one slot of its ClickHouse user.
-    let event = q.event(&Input::Event(*id), None, budget).await?;
+    let event = q
+        .event_found(&Input::Event(*id), None, budget)
+        .await?
+        .into_doc();
     let holder = q.author(&key, budget).await?;
     let writer = event::event_id(&event.event.pubkey).map(|id| PubKey(id.0));
     let writer = writer.ok_or_else(Problem::internal)?;

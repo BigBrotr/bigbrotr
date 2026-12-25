@@ -23,6 +23,7 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use serde_json::json;
 
+use common::whole::Whole as _;
 use common::{
     ANSWER, budget, database, done, maintain_says, query, query_storing, rebuild, run, too_broad,
 };
@@ -370,7 +371,7 @@ async fn outbox_record() -> TempDb {
         run(
             &db,
             &format!(
-                "INSERT INTO retention VALUES ({relay}, {}, {relay}, 'anon', 0, {t_min}, 1)",
+                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES ({relay}, {}, {relay}, 'anon', 0, {t_min}, 1)",
                 ago(1)
             ),
         )
@@ -954,7 +955,7 @@ async fn presences(q: &Query, n: u8) -> BTreeMap<String, String> {
         PresenceWord::Absent,
         PresenceWord::Unknown,
     ]);
-    let page = q.event_relays(&id, instant(at), &all, 100, None, ANSWER);
+    let page = q.relays_of(&id, instant(at), &all, 100, None, ANSWER);
     for item in page.await.unwrap().items {
         let word = match (item.presence, item.reason) {
             (PresenceWord::Served | PresenceWord::Announced, _) => "seen",

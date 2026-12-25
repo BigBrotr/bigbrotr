@@ -525,6 +525,14 @@ impl File {
                 }),
             ),
             plain(
+                "resources.requests_per_minute",
+                json!(config.requests_per_minute),
+            ),
+            plain(
+                "resources.page_max",
+                json!({"events": config.page_max, "at_this_memory": c.page_max(config.page_max)}),
+            ),
+            plain(
                 "resources.own_hosts",
                 json!(config.own_hosts.names().collect::<Vec<_>>()),
             ),

@@ -92,8 +92,15 @@
     },
     "disk": {
       "title": "Disk",
-      "description": "The data folder's file system and the thresholds of `disk_free_min`.",
-      "$ref": "#/$defs/Disk"
+      "description": "Null until collect, or maintain where no collect is to run, has written its first row.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Disk"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "format": {
       "title": "Format",
@@ -1269,6 +1276,14 @@
           "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
           "$ref": "#/$defs/RoleState"
         },
+        "statistics_held_by": {
+          "title": "Statistics held by",
+          "description": "`prune`: the daily statistics wait until a removal of whole months ends; null while nothing is known to hold them.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text_index": {
           "title": "Text index",
           "description": "The build of the text index; null while the search is off and was not stopped.",
@@ -1304,7 +1319,8 @@
         "text_index",
         "rank",
         "migration",
-        "waits_for_space"
+        "waits_for_space",
+        "statistics_held_by"
       ]
     },
     "Memory": {
@@ -1428,6 +1444,11 @@
           "description": "Every kind of the filter is one that a public installation shows only with a token.",
           "type": "string",
           "const": "restricted_kind"
+        },
+        {
+          "description": "A scan found the event: it reads the body only.",
+          "type": "string",
+          "const": "not_scanned"
         }
       ]
     },
@@ -2130,7 +2151,7 @@
         },
         "reason": {
           "title": "Reason",
-          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the verdict is `ok` or `unknown`.",
+          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the verdict is `ok`, `starting` or `unknown`.",
           "type": [
             "string",
             "null"
@@ -2138,7 +2159,7 @@
         },
         "state": {
           "title": "State",
-          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
+          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or collect started in the last 2 min and has written no row yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
           "$ref": "#/$defs/VerdictState"
         },
         "value": {
@@ -2158,7 +2179,7 @@
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or collect started in the last 2 min and has written no row yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
       "type": "string",
       "enum": [
         "ok",

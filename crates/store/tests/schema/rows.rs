@@ -462,6 +462,7 @@ async fn host_pause_reaches_every_relay() {
             refused_until: Some(until),
             refused_wait: Some(60),
             conns_full: Some(t(noon + 3 * 60)),
+            pace: None,
             conns_day: 3,
             requests_day: 1,
             refusals_day: 3,

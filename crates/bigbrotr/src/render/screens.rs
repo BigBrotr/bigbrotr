@@ -655,6 +655,11 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     ("bigbrotr.backups/1", "the list has one page", "/next"),
     (
+        "bigbrotr.backups/1",
+        "a person takes the marked one, which is the last one made",
+        "/items/*/number",
+    ),
+    (
         "bigbrotr.author/1",
         "the run of a rank is one that converged, and `rank` names its seeds",
         "/rank/run/converged /rank/run/seeds /rank/run/seeds_hash",
@@ -961,7 +966,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status/1",
         "of v0.4 and later",
-        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/text_index /roles/maintain/waits_for_space",
+        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/statistics_held_by \
+         /roles/maintain/text_index /roles/maintain/waits_for_space",
     ),
     (
         "bigbrotr.status/1",

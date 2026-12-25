@@ -42,9 +42,12 @@ impl Key {
     /// A collect that waits for a prune holds it in shared mode, and nothing waits for it: the session says that the
     /// process lives (`prune::Waiting`).
     pub(crate) const PRUNE_WAITS: Key = Key::new("prune_waits", "hashtext('prune_waits')::bigint");
-    /// The day job, or a rebuild of a statistics table: `day::LOCK` of `crates/jobs`.
+    /// The day job, a rebuild of a statistics table, or a removal of whole months: `day::LOCK` of `crates/jobs`. Of the
+    /// three only a removal has it, or `DAY_JOB`, as a `JobLock`. A rebuild and a removal wait for this one alone, and
+    /// take `DAY_JOB` only when it is free, so no two of the three wait for each other.
     pub(crate) const DAY_PASS: Key = Key::new("day_pass", "hashtext('day_pass')::bigint");
-    /// The day job alone, from before it takes `DAY_PASS`: `day::JOB` of `crates/jobs`.
+    /// The day job alone, from before it takes `DAY_PASS`; a rebuild while it counts closed days; and a removal beside a
+    /// rebuild: `day::JOB` of `crates/jobs`.
     pub(crate) const DAY_JOB: Key = Key::new("day_job", "hashtext('day_job')::bigint");
     /// One writer at the backup target (docs/spec/deploy.md#backup).
     pub(crate) const BACKUP: Key = Key::new("backup", "hashtext('backup')::bigint");
@@ -221,8 +224,15 @@ impl JobLock {
     }
 }
 
+/// The application name of the session of a job lock on `key`, by which `role_status::sessions` knows its holder.
+pub(crate) fn holder(key: &Key) -> String {
+    format!("bigbrotr lock {}", key.name)
+}
+
 /// A new PostgreSQL session for the job lock `key`.
 async fn session(config: &tokio_postgres::Config, key: &Key) -> Result<Client, Error> {
+    let mut config = config.clone();
+    config.application_name(holder(key));
     let (client, connection) = config
         .connect(tokio_postgres::NoTls)
         .await

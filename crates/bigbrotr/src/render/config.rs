@@ -266,6 +266,14 @@ fn value_text(v: &Setting, relays: &str, style: &Style) -> (String, Vec<String>)
             n("collect_gap_ms"),
             n("census_gap_ms")
         ),
+        ("resources.page_max", _) if v.value["events"] == v.value["at_this_memory"] => {
+            format!("{} events", n("events"))
+        }
+        ("resources.page_max", _) => format!(
+            "{} → {} events at this memory",
+            n("events"),
+            n("at_this_memory")
+        ),
         ("resources.disk_free_min", Value::Number(bytes)) if v.written == "auto" => {
             format!("{}GB", gb_short(bytes.as_u64().unwrap_or(0)))
         }

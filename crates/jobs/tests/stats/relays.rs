@@ -1,8 +1,7 @@
 //! The tables of the relays and of the kinds: `kind_day`, `relay_day`, `relay_kind_month`, `relay_span`.
 
-use bigbrotr_store::ops::prune::{self, History, Month};
-
 use crate::authors::three_days;
+use crate::rebuild::prune_before;
 use crate::rig::{D, DAY, Ev, Rig, T, hex32};
 
 const KIND_DAY: &str =
@@ -128,11 +127,7 @@ async fn readded_counts_apart() {
     let bytes = "SELECT sum(bytes) FROM kind_day FINAL WHERE toYYYYMM(day) = 202610";
     let before = rig.read(bytes).await;
 
-    let month = Month::parse("2026-11").unwrap();
-    let store = rig.db.store();
-    prune::before(store, month, History::LiveOnly, Some("2026-11"), false)
-        .await
-        .unwrap();
+    prune_before(&rig, "2026-11").await;
     rig.ch(
         "INSERT INTO prune_log VALUES (77, now64(3), 'provenance', '[202611]', ['sightings'], 'done', 3, 1, now64(3))",
     )

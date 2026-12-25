@@ -74,6 +74,10 @@ fn status(release: &Release) -> Value {
 /// has no file of the installation but its two passwords and the copy of `bigbrotr.toml`.
 fn reads_at_once(release: &Release) {
     let id = "0".repeat(64);
+    // `status disk` draws the first row of collect alone.
+    until("collect has written its first row", || {
+        !status(release)["disk"].is_null()
+    });
     for (args, codes) in [
         (&["status"][..], &[0][..]),
         (&["--json", "status", "disk"], &[0]),

@@ -17,6 +17,7 @@ use tokio_postgres::Transaction;
 
 use crate::canon::{self, RegistryRow};
 use crate::census::CensusLock;
+use crate::client::IN_TRANSACTION;
 use crate::pg::rows::candidate::Status;
 use crate::pg::rows::endpoint::Scheme;
 use crate::pg::rows::get;
@@ -238,51 +239,49 @@ impl Store {
         Ok(found.into_iter().map(RelayId).collect())
     }
 
-    /// Inserts one `alias_tests` row for each of `tests`: tests that change no relay.
+    /// Inserts one `alias_tests` row for each of `tests`: tests that change no relay. The tests that change one go out
+    /// here too, inside the transaction of the change.
     pub async fn alias_tests(&self, tests: &[AliasTest]) -> Result<(), Error> {
         if tests.is_empty() {
             return Ok(());
         }
-        let at = "insert the alias tests";
-        let mut insert = self
-            .clickhouse()
-            .insert::<Row<'_>>("alias_tests")
-            .await
-            .map_err(ch_error(at))?;
-        for t in tests {
+        fn row(t: &AliasTest) -> Row<'_> {
             let [relay, reference] = &t.access;
-            insert
-                .write(&Row {
-                    relay: t.relay.map_or(0, |r| r.0),
-                    url: t.url.as_str(),
-                    reference: t.reference.0,
-                    at: t.at_ms,
-                    method: METHOD,
-                    step: match t.step {
-                        Step::None => 0,
-                        Step::RandomPath => 1,
-                        Step::Document => 2,
-                        Step::Content => 3,
-                        Step::OneDocument => 4,
-                    },
-                    catch_all: t.catch_all.map(u8::from),
-                    doc_norm_relay: t.doc_norms[0],
-                    doc_norm_ref: t.doc_norms[1],
-                    n_relay: t.events[0],
-                    n_ref: t.events[1],
-                    overlap: t.overlap,
-                    access_relay: relay,
-                    access_ref: reference,
-                    verdict: match t.verdict {
-                        Verdict::Alias => 1,
-                        Verdict::Separate => 2,
-                        Verdict::Inconclusive => 3,
-                    },
-                })
-                .await
-                .map_err(ch_error(at))?;
+            Row {
+                relay: t.relay.map_or(0, |r| r.0),
+                url: t.url.as_str(),
+                reference: t.reference.0,
+                at: t.at_ms,
+                method: METHOD,
+                step: match t.step {
+                    Step::None => 0,
+                    Step::RandomPath => 1,
+                    Step::Document => 2,
+                    Step::Content => 3,
+                    Step::OneDocument => 4,
+                },
+                catch_all: t.catch_all.map(u8::from),
+                doc_norm_relay: t.doc_norms[0],
+                doc_norm_ref: t.doc_norms[1],
+                n_relay: t.events[0],
+                n_ref: t.events[1],
+                overlap: t.overlap,
+                access_relay: relay,
+                access_ref: reference,
+                verdict: match t.verdict {
+                    Verdict::Alias => 1,
+                    Verdict::Separate => 2,
+                    Verdict::Inconclusive => 3,
+                },
+            }
         }
-        insert.end().await.map_err(ch_error(at))
+        let rows: Vec<Row<'_>> = tests.iter().map(row).collect();
+        self.clickhouse()
+            .clone()
+            .with_patience(IN_TRANSACTION)
+            .insert::<Row<'_>>("alias_tests", &rows.iter().collect::<Vec<_>>(), &[])
+            .await
+            .map_err(ch_error("insert the alias tests"))
     }
 }
 

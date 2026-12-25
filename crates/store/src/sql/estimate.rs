@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::{Cell, Rows, Summary, canonical, refuse_own_form, statement_error, whole_answers};
 use crate::Error;
+use crate::client::Client;
 
 /// The tables of the record behind the scan views (docs/spec/data.md#views): too large to read whole.
 const SCANNED: [&str; 2] = ["events", "sightings"];
@@ -62,10 +63,7 @@ pub struct Limits {
 }
 
 /// The estimate of `statement` for `reader`.
-pub(super) async fn estimate(
-    reader: &clickhouse::Client,
-    statement: &str,
-) -> Result<Estimate, Error> {
+pub(super) async fn estimate(reader: &Client, statement: &str) -> Result<Estimate, Error> {
     let canonical = canonical(reader, "formatQuery", statement)
         .await
         .map_err(|e| syntax_error(statement_error(e)))?;
@@ -110,6 +108,7 @@ pub(super) async fn estimate(
         let mut cursor = client
             .query_raw(&explain)
             .fetch_bytes("RawBLOB")
+            .await
             .map_err(statement_error)?;
         while let Some(chunk) = cursor.next().await.map_err(statement_error)? {
             plan.extend_from_slice(&chunk);
@@ -130,7 +129,7 @@ pub(super) async fn estimate(
 }
 
 /// The limits as the engine has them for `reader`.
-async fn limits(reader: &clickhouse::Client) -> Result<Limits, Error> {
+async fn limits(reader: &Client) -> Result<Limits, Error> {
     let (seconds, max_memory_bytes, max_result_bytes): (u64, u64, u64) = reader
         .query(
             "SELECT toUInt64(getSetting('max_execution_time')), toUInt64(getSetting('max_memory_usage')), \

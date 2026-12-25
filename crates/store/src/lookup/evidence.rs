@@ -17,12 +17,12 @@ use bigbrotr_core::relay_state::{
     Writer,
 };
 use bigbrotr_core::{Class, RelayId};
-use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::Deserialize;
 
 use super::relay::system_time;
 use super::{LookupError, Reads};
 use crate::census_reads::{self, word};
+use crate::reading;
 use crate::writer::COLLECT_METHOD;
 use crate::{Error, Store, ch_error};
 
@@ -41,6 +41,7 @@ const LIVE_BUCKET_MS: i64 = 300_000;
 /// (docs/spec/census.md#check-result), the enums as their words.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
 pub(super) struct Line {
+    relay: u32,
     kind: String,
     at_ms: i64,
     method: u8,
@@ -57,7 +58,7 @@ pub(super) struct Line {
     last_at_ms: i64,
 }
 
-const AT: &str = "read the checks of a relay";
+pub(super) const AT: &str = "read the checks of a relay";
 
 impl Line {
     fn census(&self) -> bool {
@@ -98,33 +99,30 @@ impl Line {
     }
 }
 
-/// The `open`, `read` and `live` rows of both writers of the relay `relay` on `host` from `from_ms` to `to_ms`, in
-/// `at` order, the `open` of a connection before its `read`; a `live` row also when it starts in the bucket before.
-pub(super) async fn lines(
+/// The `open`, `read` and `live` rows of both writers of the relays `of`, each with its host, from `from_ms` to `to_ms`:
+/// the read of them, `Line` by `Line`, relay after relay, each in `at` order, the `open` of a connection before its `read`; a `live` row also when it starts
+/// in the bucket before.
+pub(super) fn lines(
     reads: &Reads<'_>,
-    (relay, host): (u32, u32),
+    of: &[(u32, u32)],
     from_ms: i64,
     to_ms: i64,
-) -> Result<Vec<Line>, Error> {
+) -> reading::Read {
     reads
         .query(
-            "SELECT toString(type) AS kind, toUnixTimestamp64Milli(at) AS at_ms, method, toString(status) AS status, \
+            "SELECT relay, toString(type) AS kind, toUnixTimestamp64Milli(at) AS at_ms, method, toString(status) AS status, \
                toString(reason) AS reason, http_status, host_sockets, \
                CAST(retry_after AS Nullable(String)) AS retry_after, CAST(server AS Nullable(String)) AS server, \
                CAST(cf_mitigated AS Nullable(String)) AS cf_mitigated, CAST(via AS Nullable(String)) AS via, \
                auth_challenge, toUnixTimestamp64Milli(coalesce(last_at, at)) AS last_at_ms \
              FROM checks \
-             WHERE type IN ('open', 'read', 'live') AND host = ? AND relay = ? \
+             WHERE type IN ('open', 'read', 'live') AND (relay, host) IN ? \
                AND at >= fromUnixTimestamp64Milli(?) AND at <= fromUnixTimestamp64Milli(?) \
-             ORDER BY at, type, method",
+             ORDER BY relay, at, type, method",
         )
-        .bind(host)
-        .bind(relay)
+        .bind(of)
         .bind(from_ms.saturating_sub(LIVE_BUCKET_MS))
         .bind(to_ms)
-        .fetch_all()
-        .await
-        .map_err(ch_error(AT))
 }
 
 /// Whether the socket of collect delivered in each of `rounds` since the last census check of `lines`, that of the check
@@ -325,8 +323,9 @@ pub struct LimitedCount {
     pub relays: u64,
 }
 
-/// The relays whose rounds `limited_rounds` judges at once.
-const JUDGED_AT_ONCE: usize = 8;
+/// The relays whose rows one read of `limited_rounds` sorts (start value): about 900 rows each, so that the read stays
+/// far below the least memory of a query.
+const JUDGED_IN_ONE_READ: usize = 500;
 
 /// The `limited` rounds in the 24 h before `now_ms` of the relays `of`: for each relay the count that its document has
 /// (`judge`). Only the relays with a failed connection in the 24 h, and with a socket that delivered in them or a 503
@@ -354,24 +353,31 @@ pub async fn limited_rounds(
     // From the last answered round that the 503 rule reads on.
     let from = day - LIMITED_503_MS;
     let rounds = store.rounds(system_time(from), system_time(now_ms)).await?;
-    let (reads, rounds) = (&reads, &rounds);
-    stream::iter(
-        relays
-            .into_iter()
-            .filter(|(relay, _)| of.contains(&RelayId(*relay))),
-    )
-    .map(|key| async move {
-        let lines = lines(reads, key, from, now_ms).await?;
-        Ok(judge(rounds, &lines, now_ms)?.limited.count)
-    })
-    .buffer_unordered(JUDGED_AT_ONCE)
-    .try_fold(LimitedCount::default(), |sum, n| async move {
-        Ok(LimitedCount {
-            rounds: sum.rounds + n,
-            relays: sum.relays + u64::from(n > 0),
-        })
-    })
-    .await
+    let keys: Vec<(u32, u32)> = relays
+        .into_iter()
+        .filter(|(relay, _)| of.contains(&RelayId(*relay)))
+        .collect();
+    let mut count = LimitedCount::default();
+    let mut add = |lines: &[Line]| {
+        let n = judge(&rounds, lines, now_ms)?.limited.count;
+        count.rounds += n;
+        count.relays += u64::from(n > 0);
+        Ok::<_, LookupError>(())
+    };
+    for keys in keys.chunks(JUDGED_IN_ONE_READ) {
+        let mut rows = lines(&reads, keys, from, now_ms).stream::<Line>();
+        // Those of one relay, which come one after the other.
+        let mut own: Vec<Line> = Vec::new();
+        while let Some(row) = rows.next().await.map_err(ch_error(AT))? {
+            if own.last().is_some_and(|last| last.relay != row.relay) {
+                add(&own)?;
+                own.clear();
+            }
+            own.push(row);
+        }
+        add(&own)?;
+    }
+    Ok(count)
 }
 
 /// One connection to the relay: its `open` row, the `read` row of its writer that follows it, and the attempt that

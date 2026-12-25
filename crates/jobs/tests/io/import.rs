@@ -2040,7 +2040,13 @@ async fn a_folder_from_a_stranger() {
     let row = "SELECT 'wss://known.example' AS url, 'clearnet' AS network, 'act\\0ive' AS state, \
                CAST(NULL, 'Nullable(String)') AS alias_of";
     let row = here.db.store().job_query(row, "test").unwrap();
-    let row = row.fetch_bytes("Parquet").unwrap().collect().await.unwrap();
+    let row = row
+        .fetch_bytes("Parquet")
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
     exchange(&folder, &mut manifest, relays, &row);
     manifest["files"][relays]["rows"] = json!(1);
     manifest["tables"]["relays"]["rows"] = json!(1);
@@ -2245,8 +2251,8 @@ fn rows_of_sightings(rows: &[Row<'_>]) -> String {
 /// The rows of `sql` as a Parquet file, written by ClickHouse.
 async fn parquet(here: &Here, sql: &str) -> Vec<u8> {
     let rows = here.db.store().job_query(sql, "test").unwrap();
-    let mut rows = rows.fetch_bytes("Parquet").unwrap();
-    rows.collect().await.unwrap().to_vec()
+    let rows = rows.fetch_bytes("Parquet").await.unwrap();
+    rows.collect().await.unwrap()
 }
 
 /// A folder that a person made: `files`, each with its rows and how many its manifest states, and a manifest with the
@@ -3491,6 +3497,7 @@ async fn the_number_of_a_rejected_row() {
         let query = here.db.store().job_query(&sql, "test").unwrap();
         let bytes = query
             .fetch_bytes("Parquet")
+            .await
             .unwrap()
             .collect()
             .await

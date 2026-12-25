@@ -107,7 +107,8 @@ pub(crate) struct RelayNow {
 pub(crate) struct HostDoc {
     /// The requests to the host on this UTC day, and the most in any minute.
     pub(crate) requests_today: i64,
-    /// The most requests to the host in a minute; null on a host of the user, where no limit of a host holds
+    /// The most requests to the host in a minute: those of collect, at the pace that it found from the answers of the host,
+    /// and those of the census. Null on a host of the user, where that limit holds only for the 24 h after a refusal
     /// (docs/spec/collect.md#own-hosts).
     pub(crate) requests_per_minute_max: Option<u32>,
     /// The new connections that the relay has left now, and the most it can have: one comes back each 5 min.
@@ -133,10 +134,15 @@ impl HostDoc {
         let room = |conns: Conns, full| conns.room_at(full, instant(now_ms), 0);
         let of_relay = room(RELAY_CONNS, relay);
         let of_host = (!own).then(|| room(HOST_CONNS, host.conns_full));
-        let per_minute = Budget::default().requests_per_minute + Budget::CENSUS.requests_per_minute;
         HostDoc {
             requests_today: host.requests_day,
-            requests_per_minute_max: (!own).then_some(per_minute),
+            requests_per_minute_max: (!own || host.pace.is_some_and(|p| p.is_held(now_ms))).then(
+                || {
+                    host.pace
+                        .map_or(Budget::default().requests_per_minute, |p| p.per_minute)
+                        + Budget::CENSUS.requests_per_minute
+                },
+            ),
             relay_connections_left: of_relay.unwrap_or(0),
             relay_connections_max: RELAY_CONNS.size,
             host_connections_left: of_host.map(|room| room.unwrap_or(0)),
@@ -409,10 +415,6 @@ async fn installation(
 /// The time between two screens of `--watch`.
 const WATCH: Duration = Duration::from_secs(2);
 
-/// How long `status` waits for the first row of a new installation: collect writes it in the seconds after its start,
-/// and `init` gives `docker compose up -d` and `status` as one block. Once it is there it stays.
-const FIRST_ROW: Duration = Duration::from_secs(10);
-
 /// What a run of `status` reads again at each screen of `--watch`.
 struct Source {
     part: Option<StatusPart>,
@@ -482,8 +484,12 @@ impl Source {
         let v = view.await?;
         Ok(match self.part {
             None | Some(StatusPart::Census) => Reading::First(Box::new(v.doc)),
-            Some(StatusPart::Collect) => Reading::Collect(Box::new(v.collect_part())),
-            Some(StatusPart::History) => Reading::History(Box::new(v.history_part())),
+            Some(StatusPart::Collect) => {
+                Reading::Collect(Box::new(v.collect_part().map_err(Failed::Read)?))
+            }
+            Some(StatusPart::History) => {
+                Reading::History(Box::new(v.history_part().map_err(Failed::Read)?))
+            }
             Some(StatusPart::Relays) => {
                 let only = match &config.relays {
                     Relays::Discovered => None,
@@ -494,7 +500,10 @@ impl Source {
                 let doc = out_of_live(&self.engines.postgres, &v, only.as_ref()).await?;
                 Reading::Relays(Box::new(doc))
             }
-            Some(StatusPart::Disk) => Reading::Disk(Box::new(v.disk_part(config.disk_free_min))),
+            Some(StatusPart::Disk) => {
+                let doc = v.disk_part(config.disk_free_min);
+                Reading::Disk(Box::new(doc.map_err(Failed::Read)?))
+            }
             Some(StatusPart::Backup) => Reading::Backup(Box::new(v.backup_part())),
         })
     }
@@ -546,15 +555,8 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
     };
     let screens = async {
         let mut printed = false;
-        let start = tokio::time::Instant::now();
         loop {
             match source.read().await {
-                Err(Failed::Read(ReadError::Status {
-                    why: Unread::NoRow, ..
-                })) if start.elapsed() < FIRST_ROW => {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    continue;
-                }
                 Ok(reading) => match reading.print(out, args.watch) {
                     Ok(0) if args.watch => printed = true,
                     Ok(code) | Err(code) => return code,

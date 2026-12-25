@@ -175,14 +175,25 @@ fn set_access(release: &Release, access: &str) {
 /// (docs/spec/config.md#reload) nobody; `/v1/config` gives for each role that runs the hash of its row. Sources of truth:
 /// the mount of `docker inspect`, the bytes of the file, the rows of PostgreSQL.
 fn serve_runs_its_own_file(release: &Release) {
-    let said = || -> Vec<String> {
+    let roles = || -> Value {
         let doc = release.bigbrotr(&["status", "--json"]);
         let doc: Value = serde_json::from_str(&doc).unwrap();
-        let roles = doc["roles"].as_object().unwrap().iter();
+        doc["roles"].clone()
+    };
+    // `null` until the first tick of a role: its row has no hash of this run yet.
+    let each_runs_its_file = || {
+        let roles = roles();
+        ["collect", "census", "serve", "maintain"]
+            .iter()
+            .all(|role| roles[role]["config_applied"] == true)
+    };
+    let said = || -> Vec<String> {
+        let roles = roles();
+        let roles = roles.as_object().unwrap().iter();
         let not = roles.filter(|(_, role)| role["config_applied"] == false);
         not.map(|(name, _)| name.clone()).collect()
     };
-    super::until("each role runs its file", || said().is_empty());
+    super::until("each role runs its file", each_runs_its_file);
     set_access(release, "private");
     assert_eq!(said(), ["serve"]);
     let path = release.dir.join("bigbrotr.toml");
@@ -195,7 +206,7 @@ fn serve_runs_its_own_file(release: &Release) {
 
     release.bigbrotr(&["config", "env"]);
     release.up();
-    super::until("each role runs its file", || said().is_empty());
+    super::until("each role runs its file", each_runs_its_file);
     let mounts = release.inspect("serve")["Mounts"].clone();
     let file = mounts.as_array().unwrap().iter();
     let mut file = file.filter(|m| m["Destination"] == "/etc/bigbrotr/bigbrotr.toml");

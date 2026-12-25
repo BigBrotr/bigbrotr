@@ -449,6 +449,8 @@ pub enum MissingWord {
     NotRead,
     /// Every kind of the filter is one that a public installation shows only with a token.
     RestrictedKind,
+    /// A scan found the event: it reads the body only.
+    NotScanned,
 }
 
 impl MissingWord {
@@ -464,6 +466,7 @@ impl MissingWord {
             MissingWord::OverBudget => "over budget",
             MissingWord::NotRead => "unknown: ClickHouse did not give it",
             MissingWord::RestrictedKind => "restricted kind",
+            MissingWord::NotScanned => "not read: a scan gives the event only",
         }
     }
 }

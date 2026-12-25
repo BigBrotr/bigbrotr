@@ -23,6 +23,8 @@ mod common;
 mod conformance;
 #[path = "serve/doors.rs"]
 mod doors;
+#[path = "serve/first_row.rs"]
+mod first_row;
 #[path = "serve/one_count.rs"]
 mod one_count;
 #[path = "common/record.rs"]

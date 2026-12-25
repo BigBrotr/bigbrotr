@@ -51,8 +51,9 @@ async fn req_rules() {
     let marked = kept(&|e| e.kind == 7).pop().unwrap();
     let author = bodies().iter().find(|e| e.id == marked).unwrap().pubkey;
     for (tk, target) in [("e", &marked), ("v", &author.to_owned())] {
-        run(&db, &format!("INSERT INTO deletion SELECT '{tk}', unhex('{target}'), unhex('{author}'), '', 1900000000, (0, '')"))
-            .await;
+        let row = format!("'{tk}', unhex('{target}'), unhex('{author}'), '', 1900000000");
+        let asked = "INSERT INTO deletion (tk, target, author, scope, del_ca)";
+        run(&db, &format!("{asked} SELECT {row}")).await;
     }
     let addr = start(common::app(&db).await).await;
     let mut client = Client::open(addr).await;

@@ -6,13 +6,12 @@
 use super::neg::lone;
 use super::*;
 
-/// The class of `relay`, probed at the plan's first instant with page 500 and no flag, so the role does not probe it.
+/// The class of `relay`, probed at the plan's first instant with no flag, so the role does not probe it.
 pub(super) async fn write_class(db: &TempDb, relay: RelayId, class: Class) {
     let start = UNIX_EPOCH + Duration::from_secs(START_S);
     let probe = bigbrotr_store::pg::Probe {
         class: Some(class),
         probed_at: Some(start),
-        page: Some(500),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
     };
@@ -819,14 +818,15 @@ pub(super) async fn runner_alone(
     let (sink, reports) = mpsc::channel(512);
     let spawn: Spawn = {
         let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
-        Box::new(move |id, url, stored| {
-            super::acting(id, url, stored, shared.clone(), pool.clone(), sink.clone())
+        Box::new(move |id, url, stored, live| {
+            let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
+            super::acting(id, url, stored, live, shared, pool, sink)
         })
     };
     let actors: Actors = Arc::new(RwLock::new(
         relays
             .iter()
-            .map(|(id, url)| (*id, spawn(*id, url.clone(), Some(actor::Stored::default()))))
+            .map(|(id, url)| (*id, spawn(*id, url.clone(), actor::Stored::default(), true)))
             .collect(),
     ));
     let board = Board::default();
@@ -880,6 +880,98 @@ pub(super) async fn runner_alone(
         reports,
         relays.into_iter().map(|(id, _)| id).collect(),
     )
+}
+
+/// A NIP-11 document of `relay` that the census stored at `at_ms`, which states `max_limit`.
+async fn states(db: &TempDb, relay: RelayId, at_ms: u64, max_limit: u64) {
+    let host = "SELECT host FROM relay WHERE id = $1";
+    let id = relay.0.cast_signed();
+    let row = db.postgres().query_one(host, &[&id]).await.unwrap();
+    let host: i32 = row.get(0);
+    let doc = format!("toFixedString('states {max_limit}', 32)");
+    for sql in [
+        format!(
+            "INSERT INTO docs (sha256, body, first_at, facts) \
+             VALUES ({doc}, '{{}}', now64(3), '{{\"limitation\":{{\"max_limit\":{max_limit}}}}}')"
+        ),
+        format!(
+            "INSERT INTO checks (type, host, relay, at, status, doc, doc_norm) \
+             SELECT 'nip11', {host}, {}, fromUnixTimestamp64Milli({at_ms}), 'ok', {doc}, {doc}",
+            relay.0
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+}
+
+// Property: a walk asks no more than the `max_limit` of the newest document of its relay that the census stored: the one
+// that is there at the first step, and one that comes later from the first read an hour after the last. Source of
+// truth: docs/spec/collect.md#stated-limits, the rows that this test writes, and the request log of the replay relay,
+// which gives 500 events to a request that asks them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stated_limits_reach_the_actor() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(500, OCT_15),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    // No window of the plan: the test asks the actor itself.
+    let (mut runner, mut reports, relays) = runner_alone(&db, &net, None).await;
+    let relay = relays[0];
+    write_class(&db, relay, Class::Paged).await;
+    runner.parts.credit.set(64 << 20);
+    let clock = Arc::new(AtomicU64::new(START_S));
+    runner.setup.clock = {
+        let clock = Arc::clone(&clock);
+        Arc::new(move || UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst)))
+    };
+    let mut asked = 0;
+    let steps = [
+        (0, Some(100), 100),
+        (3_599, Some(40), 100),
+        (3_600, None, 40),
+    ];
+    for (n, (at_s, doc, most)) in (0..).zip(steps) {
+        if let Some(max_limit) = doc {
+            states(&db, relay, (START_S + at_s) * 1_000, max_limit).await;
+        }
+        clock.store(START_S + at_s, Ordering::SeqCst);
+        runner.step().await;
+        let session = SessionId(1_000 + n);
+        let w = Window {
+            t_from: OCT_1,
+            t_to: NOV_1,
+        };
+        let actors = Arc::clone(&runner.parts.actors);
+        let act = |run: &dyn Fn(&flow::Acting)| run(&read_actors(&actors)[&relay]);
+        act(&|a| a.history(w, Class::Paged, session, None));
+        loop {
+            match next_report(&mut reports).await {
+                Report::Checkpoint { session: of, .. } if of == session => {
+                    act(&|a| a.check(session, Vec::new()));
+                }
+                Report::SessionEnd(e) if e.session == session => break,
+                _ => {}
+            }
+        }
+        let reqs = net.counters(0).reqs;
+        let pages = reqs.iter().filter(|q| q.sub.starts_with('h'));
+        let limits: Vec<usize> = pages
+            .flat_map(|q| &q.filters)
+            .filter_map(|f| f.limit)
+            .collect();
+        assert!(
+            limits.len() > asked + 4 && limits[asked..].iter().all(|l| *l == most),
+            "step {n}: {limits:?}"
+        );
+        asked = limits.len();
+    }
 }
 
 // Property (#606, review of PR #1920 at 7981a8aa): a body request that credit 0 stops ends its NEG session `no_credit`

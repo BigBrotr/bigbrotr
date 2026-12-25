@@ -612,18 +612,10 @@ async fn no_closed_day() {
     for (table, key, when) in [
         ("events", "id", "ins"),
         ("sightings", "(id, relay, method, src)", "ins"),
-        (
-            "transitions",
-            "(created_at, id, relay, at)",
-            "toUInt16(toDate(at, 'UTC'))",
-        ),
-        (
-            "retention",
-            "(relay, at, session)",
-            "toUInt16(toDate(at, 'UTC'))",
-        ),
+        ("transitions", "(created_at, id, relay, at)", "ins"),
+        ("retention", "(relay, at, session)", "ins"),
         ("samples", "(relay, session, id)", "ins"),
-        ("sessions", "id", "toUInt16(toDate(ended, 'UTC'))"),
+        ("sessions", "id", "ins"),
         ("checks", "(type, relay, at)", "toUInt16(toDate(at, 'UTC'))"),
     ] {
         let n: u64 = db
@@ -2015,7 +2007,7 @@ async fn manifest_is_a_dataset() {
     let closed = format!(
         "SELECT status = 'ok' AS ok, if(method = 'live', toUnixTimestamp(started), t_from) AS a, \
          if(method = 'live', toUnixTimestamp(ended), t_to) AS b \
-         FROM sessions FINAL WHERE status != 'open' AND toDate(ended, 'UTC') <= toDate({CUT})"
+         FROM sessions FINAL WHERE status != 'open' AND ins <= {CUT}"
     );
     let own: (u64, u64, String, String) = db
         .clickhouse()

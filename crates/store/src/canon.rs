@@ -331,23 +331,17 @@ pub async fn reload(
     }
     let ch = store.clickhouse();
     let at = "write a version of the relay map";
-    let mut insert = ch
-        .insert::<CanonRow>("relay_canon")
+    let row = |c: &Change| CanonRow {
+        relay: c.relay,
+        canonical: c.canonical,
+        version: v + 1,
+        at: at_ms,
+        reason: reason.to_owned(),
+    };
+    let rows: Vec<CanonRow> = changes.iter().map(row).collect();
+    ch.insert::<CanonRow>("relay_canon", &rows.iter().collect::<Vec<_>>(), &[])
         .await
         .map_err(ch_error(at))?;
-    for c in changes {
-        insert
-            .write(&CanonRow {
-                relay: c.relay,
-                canonical: c.canonical,
-                version: v + 1,
-                at: at_ms,
-                reason: reason.to_owned(),
-            })
-            .await
-            .map_err(ch_error(at))?;
-    }
-    insert.end().await.map_err(ch_error(at))?;
     // The database of the store: a dictionary name without one is looked up in the database of the session.
     let database: String = ch
         .query("SELECT currentDatabase()")

@@ -14,7 +14,7 @@ use super::{BoxError, Json, get, text_enum};
 use crate::coordination::Coordination;
 use crate::migrations::{LOCK, SCHEMA};
 use crate::pg::Again;
-use crate::pg::lock::{Key, holders_sql};
+use crate::pg::lock::{Key, holder, holders_sql};
 use crate::{Error, Store, pg_error};
 
 text_enum! {
@@ -159,11 +159,16 @@ impl Sessions {
 /// The roles whose process lives, by name: each holds the schema lock while it runs (`migrations::SchemaLock`), on a
 /// session that PostgreSQL ends with the process. The value is the start of the session; `None` when the user of the
 /// reader may not see it. A `migrate` that lives is one of them, by the lock that it holds from its start to its end; so
-/// are a collect that waits for a prune, by its lock `prune_waits`, and that prune itself, as [`PRUNE_PAUSE`].
+/// are a collect that waits for a prune, by its lock `prune_waits`, that prune itself, as [`PRUNE_PAUSE`], and a removal
+/// of whole months, as [`REMOVAL`].
 pub type Live = BTreeMap<String, Option<SystemTime>>;
 
 /// The name in [`Live`] of a prune that has collect wait (docs/spec/collect.md#prune-pause).
 pub const PRUNE_PAUSE: &str = "prune_pause";
+
+/// The name in [`Live`] of a `prune` or a `keep` that removes whole months: no day of the statistics is counted beside it
+/// (docs/spec/data.md#prune-stats).
+pub const REMOVAL: &str = "removal";
 
 pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> {
     let at = "read the sessions of the roles";
@@ -171,6 +176,13 @@ pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> 
     let waits = holders_sql(Key::PRUNE_WAITS.sql());
     let migrate = holders_sql(&LOCK.to_string());
     let prune = holders_sql(Key::PRUNE_PAUSE.sql());
+    let [pass, day] = [Key::DAY_PASS, Key::DAY_JOB].map(|key| {
+        let holders = holders_sql(key.sql());
+        let name = holder(&key);
+        format!(
+            "(a.application_name = '{name}' AND EXISTS (SELECT 1 FROM {holders} AND l.pid = a.pid))"
+        )
+    });
     let unclean = c
         .query("SELECT role, unclean FROM role_start", &[])
         .await
@@ -186,7 +198,10 @@ pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> 
              WHERE EXISTS (SELECT 1 FROM {migrate} AND l.pid = a.pid) HAVING count(*) > 0 \
              UNION ALL \
              SELECT '{PRUNE_PAUSE}', max(a.backend_start) FROM pg_stat_activity a \
-             WHERE EXISTS (SELECT 1 FROM {prune} AND l.pid = a.pid) HAVING count(*) > 0"
+             WHERE EXISTS (SELECT 1 FROM {prune} AND l.pid = a.pid) HAVING count(*) > 0 \
+             UNION ALL \
+             SELECT '{REMOVAL}', max(a.backend_start) FROM pg_stat_activity a WHERE {pass} OR {day} \
+             HAVING count(*) > 0"
         ),
         &[],
     )

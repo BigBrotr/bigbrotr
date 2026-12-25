@@ -6,7 +6,9 @@ use bigbrotr_store::lookup::{self, LookupError, RelayFilter, Scope};
 use serde_json::{Value, json};
 
 use crate::fixture;
-use crate::world::{DAY, HOUR, MIN, NOW, R, discovered, fetched, placed, registry, url};
+use crate::world::{
+    DAY, HOUR, MIN, NOW, R, Status, discovered, fetched, pg, placed, registry, status, url,
+};
 
 // Property (`lookup::relay_counts`): for each `by` and each scope the items hold the relays and the distinct addresses
 // of each value, the most relays first and `null` last; `total` and the addresses at the top are those of all the
@@ -200,4 +202,42 @@ async fn nip11() {
     let next = page.unwrap().next.unwrap();
     let other = lookup::nip11(&store, &url("wss://other.example"), 1, Some(&next), NOW).await;
     assert!(matches!(other, Err(LookupError::Cursor)), "{other:?}");
+}
+
+// Property: the relay document has the count at which the relay cut an answer, and `null` while none was cut, also for a
+// relay with no row of collect; the pace of its host, a value of this installation, changes no field. Source of truth:
+// docs/spec/collect.md#page and #pace, and the rows written here.
+#[tokio::test]
+async fn relay_shows_page() {
+    let db = fixture::database().await;
+    let relays = [
+        R::active(1, "wss://cuts.example", 1, "up"),
+        R::active(2, "wss://whole.example", 2, "up"),
+        R::active(3, "wss://new.example", 3, "up"),
+    ];
+    registry(&db, &relays).await;
+    for relay in [1, 2] {
+        let row = Status {
+            socket: "connected",
+            class: Some("paged"),
+            at: NOW - MIN,
+            ..Status::default()
+        };
+        status(&db, relay, &row).await;
+    }
+    pg(&db, "UPDATE relay_status SET page = 300 WHERE relay = 1").await;
+    let store = db.store_as(&db.reader().await).await;
+    let read = async || {
+        let mut docs = Vec::new();
+        for relay in &relays {
+            let doc = lookup::relay(&store, &url(&relay.url), &discovered(), NOW).await;
+            docs.push(serde_json::to_value(doc.unwrap()).unwrap());
+        }
+        docs
+    };
+    let docs = read().await;
+    let pages: Vec<&Value> = docs.iter().map(|d| &d["page"]).collect();
+    assert_eq!(pages, [&json!(300), &Value::Null, &Value::Null]);
+    pg(&db, "UPDATE host SET pace = 41, pace_refused = 46").await;
+    assert_eq!(read().await, docs);
 }

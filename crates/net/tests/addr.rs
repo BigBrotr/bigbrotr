@@ -18,13 +18,13 @@ mod addr {
     use std::task::Poll;
     use std::time::Duration;
 
-    use bigbrotr_core::pace::OwnHosts;
+    use bigbrotr_core::pace::{OwnHosts, Pace};
     use bigbrotr_core::refusal::{Pause, RateWord, Refusal};
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
         LIVE_PER_HOST, LIVE_PER_RELAY, LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND,
-        OTHER_SOCKETS, Part, REQUESTS_FLOOR, REQUESTS_PER_MINUTE, RISE_EVERY, Reach, SocketSlot,
+        OTHER_SOCKETS, Part, REQUESTS_PER_MINUTE, REQUESTS_PER_MINUTE_MAX, Reach, SocketSlot,
         Table, TokioClock, VISIT,
     };
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
@@ -106,15 +106,15 @@ mod addr {
         [SocketAddr::new(ip(n), 443)]
     }
 
-    /// The rows of the section `<a id="limits">` of docs/spec/collect.md.
+    /// The section `<a id="limits">` of docs/spec/collect.md.
     fn limits_section() -> String {
         let spec = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/collect.md"),
         )
         .unwrap();
-        let start = spec.find("<a id=\"limits\"></a>").unwrap();
-        let rest = &spec[start..];
-        let end = rest[1..].find("<a id=").map_or(rest.len(), |e| e + 1);
+        let head = "<a id=\"limits\"></a>\n## ";
+        let rest = &spec[spec.find(head).unwrap() + head.len()..];
+        let end = rest.find("\n## ").unwrap_or(rest.len());
         rest[..end].to_owned()
     }
 
@@ -131,11 +131,10 @@ mod addr {
             (collect.other_sockets, collect.requests_per_minute),
             (OTHER_SOCKETS, REQUESTS_PER_MINUTE)
         );
-        let refusal_row = "| after a refusal | collect's request rate halves (down to 1 a minute), then rises by 1 \
-                                   every 10 min without a refusal | — | the host pause ([#backoff](#backoff)) | nothing \
-                                   new goes out |";
+        let refusal_row = "| after a refusal | the pace halves (down to 1 a minute) and stays below the refused one for \
+                           24 h | — | the host pause ([#backoff](#backoff)) | nothing new goes out |";
         let part_of_live = "| of these, the part of live | 6 to a relay, 30 to a host | — | — |";
-        let rows: [(&str, usize, usize); 15] = [
+        let rows: [(&str, usize, usize); 13] = [
             (
                 "| connection opens | 4 a second, shared |",
                 4,
@@ -165,29 +164,23 @@ mod addr {
             (part_of_live, 6, LIVE_PER_RELAY),
             (part_of_live, 30, LIVE_PER_HOST),
             (
-                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute |",
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute at the start, up to 60 |",
                 18,
                 n(REQUESTS_PER_MINUTE),
             ),
             (
-                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute | 2 a minute | 20 a minute |",
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute at the start, up to 60 | 2 a minute | up to 62 a minute |",
                 2,
                 n(Part::CENSUS.requests_per_minute),
             ),
             (
-                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute | 2 a minute | 20 a minute |",
-                20,
-                n(REQUESTS_PER_MINUTE + Part::CENSUS.requests_per_minute),
-            ),
-            (refusal_row, 1, n(REQUESTS_FLOOR)),
-            (
-                refusal_row,
-                600,
-                usize::try_from(RISE_EVERY.as_secs()).unwrap(),
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute at the start, up to 60 | 2 a minute | up to 62 a minute |",
+                62,
+                n(REQUESTS_PER_MINUTE_MAX + Part::CENSUS.requests_per_minute),
             ),
             // The collect cell halves; the census cell is "—": a refusal gives the census only the host pause.
-            (refusal_row, 1, usize::from(collect.halves)),
-            (refusal_row, 0, usize::from(Part::CENSUS.halves)),
+            (refusal_row, 1, usize::from(collect.learns)),
+            (refusal_row, 0, usize::from(Part::CENSUS.learns)),
         ];
         let section = limits_section();
         for (row, written, code) in rows {
@@ -196,49 +189,128 @@ mod addr {
         }
     }
 
+    /// The steps of the pace of a host by hand: (complete answers, a refusal after them, the pace after both). 18 at the
+    /// start; an eighth more after each run of as many complete answers as the pace has requests, up to 60; half at a
+    /// refusal, down to 1, and then below the refused pace for 24 h. Source of truth: docs/spec/collect.md#pace.
     #[test]
-    fn ceiling_after_refusal() {
-        // (wait before the step, refusal at the step, the ceiling after it): 18 a minute, halved at each refusal
-        // down to 1, then +1 every 10 min without a refusal, up to 18.
-        let cases: [(Duration, bool, u32); 16] = [
-            (Duration::ZERO, false, 18),
-            (Duration::ZERO, true, 9),
-            (Duration::ZERO, true, 4),
-            (Duration::ZERO, true, 2),
-            (Duration::ZERO, true, 1),
-            (Duration::ZERO, true, 1),
-            (Duration::from_secs(599), false, 1),
-            (SECOND, false, 2),
-            (Duration::from_secs(600), false, 3),
-            (Duration::from_secs(5 * 60), true, 1),
-            (Duration::from_secs(10 * 60), false, 2),
-            (Duration::from_secs(160 * 60), false, 18),
-            (Duration::from_secs(100 * 60), false, 18),
-            (Duration::ZERO, true, 9),
-            (Duration::from_secs(10 * 60), false, 10),
-            (Duration::from_secs(1), true, 5),
-        ];
+    fn pace_follows_the_answers() {
         let clock = FakeClock::new();
         let (table, _) = table(&clock);
-        // The ceiling is of the host: a refusal of one relay lowers it for the other relay of the host too.
         let (refuser, other, elsewhere) = (relay(0, 0), relay(1, 0), relay(0, 1));
-        for (n, (wait, refused, want)) in cases.into_iter().enumerate() {
-            clock.advance(wait);
-            if refused {
-                table.on_refused(&refuser);
+        let full = |answers: u32| {
+            for n in 0..answers {
+                // Two relays of one host share its pace.
+                let relay = if n % 2 == 0 { &refuser } else { &other };
+                while let Err(wait) = table.try_request(relay) {
+                    clock.advance(wait);
+                }
+                table.on_success(relay);
             }
-            assert_eq!(table.ceiling(&refuser), want, "step {n}");
-            assert_eq!(table.ceiling(&other), want, "step {n}: same host");
-            assert_eq!(table.ceiling(&elsewhere), 18, "step {n}: another host");
+        };
+        let grows = [20, 22, 24, 27, 30, 33, 37, 41, 46, 51, 57, 60];
+        let (mut before, mut pace) = (18, 18);
+        for next in grows {
+            // The requests go out at once: first those that the last step added, then a full minute of them.
+            full(pace - before + pace - 1);
+            assert_eq!(table.pace_of(&refuser), pace, "one answer before {next}");
+            full(1);
+            assert_eq!(table.pace_of(&refuser), next);
+            (before, pace) = (pace, next);
         }
-        // The ceiling bounds the requests of the minute: at 5, five go out and the sixth waits a whole minute.
-        clock.advance(MINUTE);
-        assert_eq!(table.ceiling(&refuser), 5);
-        for relay in [&refuser, &other, &refuser, &other, &refuser] {
-            let _slot = table.try_request(relay).unwrap();
+        full(200);
+        assert_eq!(table.pace_of(&refuser), 60);
+        assert_eq!(table.pace_of(&other), 60);
+        assert_eq!(table.pace_of(&elsewhere), 18, "another host");
+
+        for half in [30, 15, 7, 3, 1, 1] {
+            table.on_refused(&refuser);
+            assert_eq!(table.pace_of(&refuser), half);
         }
-        assert_eq!(table.try_request(&refuser).unwrap_err(), MINUTE);
-        assert_eq!(table.try_request(&other).unwrap_err(), MINUTE);
+        // Refused at 1 a minute, it stays there for 24 h.
+        full(30);
+        assert_eq!(table.pace_of(&refuser), 1);
+        clock.advance(Duration::from_secs(86_400));
+        full(4);
+        assert_eq!(table.pace_of(&refuser), 3);
+        assert_eq!(table.pace_of(&elsewhere), 18);
+    }
+
+    /// The day after a refusal: the pace comes back up to one below the refused one and stays there for 24 h, then it
+    /// tries more. A run of answers that the requests of a minute do not fill moves nothing, and a refusal ends the run.
+    /// Source of truth: as `pace_follows_the_answers`.
+    #[test]
+    fn refused_pace_holds_a_day() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        let r = relay(0, 0);
+        let answer = || {
+            while let Err(wait) = table.try_request(&r) {
+                clock.advance(wait);
+            }
+            table.on_success(&r);
+        };
+        table.on_refused(&r);
+        assert_eq!(table.pace_of(&r), 9);
+        let refused = clock.now();
+        while clock.now() - refused < Duration::from_secs(86_400 - 120) {
+            answer();
+            assert!(table.pace_of(&r) < 18);
+        }
+        assert_eq!(table.pace_of(&r), 17);
+        clock.advance(Duration::from_secs(120));
+        (0..17).for_each(|_| answer());
+        assert_eq!(table.pace_of(&r), 19);
+
+        // One request each 10 s: 6 a minute say nothing of 19.
+        for _ in 0..100 {
+            clock.advance(Duration::from_secs(10));
+            answer();
+        }
+        assert_eq!(table.pace_of(&r), 19);
+        (0..10).for_each(|_| answer());
+        table.on_refused(&r);
+        assert_eq!(table.pace_of(&r), 9);
+        (0..8).for_each(|_| answer());
+        assert_eq!(table.pace_of(&r), 9, "the run began after the refusal");
+    }
+
+    /// What a restart takes over (`paces`, `told_pace`): each change once, and the pace of the earlier process, which one
+    /// that this process found replaces.
+    #[test]
+    fn paces_go_out_and_come_back() {
+        let clock = FakeClock::new();
+        let (first, _) = table(&clock);
+        let r = relay(0, 0);
+        assert_eq!(first.paces(), []);
+        first.on_refused(&r);
+        first.on_refused(&r);
+        let until_ms = clock.unix_ms() + 86_400_000;
+        let pace = Pace {
+            per_minute: 4,
+            refused: Some((9, until_ms)),
+        };
+        assert_eq!(first.paces(), [(r.host().to_owned(), pace)]);
+        assert_eq!(first.paces(), []);
+
+        let (second, _) = table(&clock);
+        second.told_pace(&r, pace);
+        assert_eq!((second.pace_of(&r), second.paces()), (4, Vec::new()));
+        second.on_refused(&r);
+        second.told_pace(&r, pace);
+        assert_eq!(second.pace_of(&r), 2);
+
+        // The key is lower than the pace that the process before found with another value of it.
+        let (third, _) = table(&clock);
+        third.part(Part {
+            requests_per_minute_max: 30,
+            ..Part::default()
+        });
+        let faster = Pace {
+            per_minute: 60,
+            refused: None,
+        };
+        third.told_pace(&r, faster);
+        assert_eq!(third.pace_of(&r), 30);
     }
 
     #[test]
@@ -306,7 +378,7 @@ mod addr {
             .collect();
         assert!(live[..LIVE_SOCKETS].iter().all(Result::is_ok));
         assert!(live[LIVE_SOCKETS].as_ref().unwrap().is_empty());
-        for _ in 0..table.ceiling(&relay(0, 1)) {
+        for _ in 0..table.pace_of(&relay(0, 1)) {
             drop(table.try_request(&relay(0, 1)).unwrap());
         }
         assert_eq!(table.try_request(&relay(0, 1)).unwrap_err(), MINUTE);
@@ -338,8 +410,9 @@ mod addr {
         }
     }
 
-    /// Property: a refusal of a host of the user pauses it, and halves its requests as those of any host, until the
-    /// ceiling is back at its start value. Source of truth: docs/spec/collect.md#own-hosts and #backoff.
+    /// Property: a refusal of a host of the user pauses it, and for 24 h its requests have the pace of any host that refused:
+    /// 9 a minute, half of the first pace. Then no limit holds again. Source of truth: docs/spec/collect.md#own-hosts and
+    /// #pace.
     #[test]
     fn own_host_that_refuses_waits() {
         let clock = FakeClock::new();
@@ -363,7 +436,13 @@ mod addr {
             drop(table.try_request(&r).unwrap());
         }
         assert_eq!(table.try_request(&r).unwrap_err(), MINUTE);
-        clock.advance(9 * RISE_EVERY);
+        let day = Duration::from_secs(86_400) - wait;
+        clock.advance(day - MINUTE);
+        for _ in 0..9 {
+            drop(table.try_request(&r).unwrap());
+        }
+        assert_eq!(table.try_request(&r).unwrap_err(), MINUTE);
+        clock.advance(MINUTE);
         for _ in 0..100 {
             drop(table.try_request(&r).unwrap());
         }
@@ -684,19 +763,6 @@ mod addr {
         }
     }
 
-    /// The ceiling of a host from the spec text: 18, halved at each refusal down to 1, then +1 each 10 min.
-    #[derive(Clone, Copy)]
-    struct Ceiling {
-        rate: u64,
-        since: Duration,
-    }
-
-    impl Ceiling {
-        fn at(self, now: Duration) -> u64 {
-            (self.rate + (now - self.since).as_secs() / 600).min(18)
-        }
-    }
-
     proptest! {
         #[test]
         fn caps_hold(ops in proptest::collection::vec(op(), 1..600)) {
@@ -706,7 +772,9 @@ mod addr {
             let mut opens: HashMap<u8, VecDeque<Duration>> = HashMap::new();
             let mut held: Vec<(u8, Kind, SocketSlot)> = Vec::new();
             let mut requests: HashMap<usize, VecDeque<Duration>> = HashMap::new();
-            let mut ceilings = [Ceiling { rate: 18, since: Duration::ZERO }; HOSTS];
+            // The pace of each host from the spec text: 18, halved at each refusal down to 1; no answer here makes it grow
+            // (`pace_follows_the_answers`).
+            let mut paces = [18; HOSTS];
             let mut by_relay: HashMap<usize, Returns> = HashMap::new();
             let mut by_host: HashMap<usize, Returns> = HashMap::new();
             let (mut sent, mut connected) = (0u64, 0u64);
@@ -737,8 +805,7 @@ mod addr {
                     }
                     Op::Request(h) => {
                         let stamps = requests.entry(h).or_default();
-                        let ceiling = ceilings[h].at(now);
-                        let room = u64::try_from(in_span(stamps, now, MINUTE)).unwrap() < ceiling;
+                        let room = in_span(stamps, now, MINUTE) < paces[h];
                         prop_assert_eq!(table.try_request(&relay(0, h)).is_ok(), room, "request {} at {:?}", h, now);
                         if room {
                             stamps.push_back(now);
@@ -776,9 +843,9 @@ mod addr {
                         }
                     }
                     Op::Refuse(h) => {
-                        // Another relay of the host than the one of the requests: the ceiling is of the host.
+                        // Another relay of the host than the one of the requests: the pace is of the host.
                         table.on_refused(&relay(1, h));
-                        ceilings[h] = Ceiling { rate: (ceilings[h].at(now) / 2).max(1), since: now };
+                        paces[h] = (paces[h] / 2).max(1);
                     }
                     Op::AdvanceMs(ms) => clock.advance(Duration::from_millis(ms)),
                     Op::Tell(r, n, on_host) => {
@@ -1566,7 +1633,7 @@ mod addr {
             }
         );
         assert_eq!(second, first);
-        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 2);
+        assert_eq!(table.pace_of(&r), REQUESTS_PER_MINUTE / 2);
         // A relay's own value during the pause lengthens it to that value, from now; the wait of the run stays.
         clock.advance(Duration::from_secs(30));
         let longer = table.refused(&other, Refusal::Http(503), Some(90), 0);
@@ -1582,7 +1649,7 @@ mod addr {
             longer
         );
         assert_eq!(table.paused(&other), Some(longer));
-        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 2);
+        assert_eq!(table.pace_of(&r), REQUESTS_PER_MINUTE / 2);
 
         // One millisecond before the end the pause still runs; at the end the next refusal doubles it.
         clock.advance(Duration::from_millis(89_999));
@@ -1597,7 +1664,7 @@ mod addr {
                 wait_s: 120
             }
         );
-        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 4);
+        assert_eq!(table.pace_of(&r), REQUESTS_PER_MINUTE / 4);
 
         // Every refused answer counts, by its answer; the host counts once in the paused hosts.
         let count = |answer: &str| {
@@ -1633,7 +1700,7 @@ mod addr {
         assert_eq!(table.paused(&r), pause);
         clock.advance(MINUTE);
         assert_eq!(refused(None), 120, "at the end of the pause");
-        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 4);
+        assert_eq!(table.pace_of(&r), REQUESTS_PER_MINUTE / 4);
 
         // The pause of 120 s, then its quiet time less 1 ms.
         clock.advance(2 * MINUTE);
@@ -1908,7 +1975,7 @@ mod addr {
         let refuser = relay(0, 3);
         let pause = table.refused(&refuser, Refusal::Http(429), None, 0);
         table.on_refused(&refuser);
-        assert_eq!(table.ceiling(&refuser), 2);
+        assert_eq!(table.pace_of(&refuser), 2);
         let left = u64::try_from(pause.until_ms - clock.unix_ms()).unwrap();
         clock.advance(Duration::from_millis(left) + SECOND);
         assert_eq!(table.paused(&refuser), None);
@@ -1916,7 +1983,7 @@ mod addr {
             let _slot = table.try_request(&refuser).unwrap();
         }
         assert_eq!(table.try_request(&refuser).unwrap_err(), MINUTE);
-        assert_eq!(table.ceiling(&refuser), 2);
+        assert_eq!(table.pace_of(&refuser), 2);
 
         // A collect table lowered to the part of the census while it holds 6 places of an address.
         let lowered = Table::new(clock.clone(), &NetMetrics::default());

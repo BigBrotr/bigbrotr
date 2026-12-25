@@ -11,7 +11,6 @@ use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
 
 use super::ask::{Filter, Range};
-use super::deletions::within_budget;
 use super::frame::{
     Frame, Origin, PageCoverage, Reads, Start, Tables, canonical, kept_months, of_months, runs,
 };
@@ -291,10 +290,27 @@ pub(super) fn and_relay(relay: Option<u32>) -> String {
 /// Whether collect reads the relay now.
 pub(super) async fn is_collected(r: Reads<'_>, relay: u32) -> Result<bool, ReadError> {
     let sql = format!(
-        "SELECT url, toBool(ifNull(state = 'active', false)) FROM bb.relay \
-         WHERE relay_id = {relay} AND url = relay AND network != 'import'"
+        "SELECT argMax(url, discovered_at), \
+                ifNull((SELECT argMax(to_state, at) FROM bigbrotr.relay_state_log WHERE relay = {relay}) = 'active', false) \
+         FROM bigbrotr.relays WHERE id = {relay} AND network != 'import' \
+           AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) = id GROUP BY id"
     );
     let known: Vec<(String, bool)> = r.rows("relay of the registry", &sql, &[]).await?;
     let is_collected = |(url, is_active): &(String, bool)| r.q.collect.collects(url, *is_active);
     Ok(known.iter().any(is_collected))
+}
+
+/// What `count` gives, or no value with its word: `word` when there is one, `over_budget` when the count does not fit
+/// what is left of the budget.
+async fn within_budget<T>(
+    word: Option<MissingWord>,
+    count: impl Future<Output = Result<T, ReadError>>,
+) -> Result<(Option<T>, Option<MissingWord>), ReadError> {
+    if word.is_some() {
+        return Ok((None, word));
+    }
+    match count.await {
+        Err(ReadError::QueryTooBroad { .. }) => Ok((None, Some(MissingWord::OverBudget))),
+        count => count.map(|n| (Some(n), None)),
+    }
 }

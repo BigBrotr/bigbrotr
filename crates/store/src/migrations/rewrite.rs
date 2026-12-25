@@ -13,6 +13,7 @@ use bigbrotr_core::doc::{HeavyMigration, HeavyState};
 use serde::{Deserialize, Serialize};
 
 use super::{Files, Kind, Migration, Target, statements};
+use crate::client::Query;
 use crate::disk::{self, DiskFreeMin};
 use crate::ops::bulk::{Ids, cancelled};
 use crate::ops::compact::{self, REPLACED_WAIT};
@@ -378,6 +379,7 @@ pub async fn end(store: &Store, files: Files<'_>) -> Result<(), Error> {
         while unfinished(store, &target, statement).await? > 0 {
             of_statement(store, &target, statement, "KILL MUTATION", " SYNC")
                 .fetch_bytes("TSV")
+                .await
                 .map_err(ch_error("end a rewrite"))?
                 .collect()
                 .await
@@ -404,13 +406,7 @@ async fn unfinished(store: &Store, target: &Target, statement: &str) -> Result<u
 
 /// `<head> WHERE … <tail>` over the mutations of `statement` that are not done. The command says which they are: a
 /// mutation of another statement, such as the `DELETE` of a prune, is never one of them.
-fn of_statement(
-    store: &Store,
-    target: &Target,
-    statement: &str,
-    head: &str,
-    tail: &str,
-) -> clickhouse::query::Query {
+fn of_statement(store: &Store, target: &Target, statement: &str, head: &str, tail: &str) -> Query {
     let ours = COMMAND.replace("command", "formatQuerySingleLine(?)");
     store
         .clickhouse()

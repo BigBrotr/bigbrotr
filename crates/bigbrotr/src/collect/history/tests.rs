@@ -299,13 +299,14 @@ const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 fn acting(
     relay: RelayId,
     url: RelayUrl,
-    stored: Option<actor::Stored>,
+    stored: actor::Stored,
+    live: bool,
     shared: actor::Shared<Loopback>,
     pool: Pool,
     sink: mpsc::Sender<Report>,
 ) -> Acting {
-    match stored {
-        Some(stored) => Acting::with_live(actor::spawn(
+    match live {
+        true => Acting::with_live(actor::spawn(
             relay,
             url,
             stored,
@@ -313,7 +314,7 @@ fn acting(
             pool,
             one_sink(sink),
         )),
-        None => Acting::without_live(actor::spawn_probe(relay, url, shared, pool, sink)),
+        false => Acting::without_live(actor::spawn_probe(relay, url, stored, shared, pool, sink)),
     }
 }
 
@@ -939,6 +940,7 @@ impl Role {
                     let stored = actor::Stored {
                         gap_from_ms: None,
                         broad_filters_refused: flagged.contains(id),
+                        ..actor::Stored::default()
                     };
                     let a = actor::spawn(
                         *id,
@@ -1085,8 +1087,9 @@ impl Role {
                 board: stage_board.clone(),
                 spawn: {
                     let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
-                    Box::new(move |id, url, stored| {
-                        acting(id, url, stored, shared.clone(), pool.clone(), sink.clone())
+                    Box::new(move |id, url, stored, live| {
+                        let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
+                        acting(id, url, stored, live, shared, pool, sink)
                     })
                 },
                 lookup: Arc::new(|_| Box::pin(async { vec![LOOPBACK] })),
@@ -1713,24 +1716,21 @@ async fn sightings_given(db: &TempDb, copies: &[(&Event, RelayId, i64)], method:
     writer.commit(&epoch).await.unwrap();
 }
 
-/// The probe fields of `relay`: class, `probed_at` in Unix seconds, page.
-async fn probe_row(
-    db: &TempDb,
-    relay: RelayId,
-) -> Option<(Option<String>, Option<i64>, Option<i32>)> {
+/// The probe fields of `relay`: class, and `probed_at` in Unix seconds.
+async fn probe_row(db: &TempDb, relay: RelayId) -> Option<(Option<String>, Option<i64>)> {
     db.postgres()
         .query_opt(
-            "SELECT class, extract(epoch FROM probed_at)::bigint, page FROM relay_status WHERE relay = $1",
+            "SELECT class, extract(epoch FROM probed_at)::bigint FROM relay_status WHERE relay = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
         .unwrap()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .map(|r| (r.get(0), r.get(1)))
 }
 
 // scheduler::probe_writes_class. Property: a relay with no class is probed at start, and a relay is probed again after
 // 3 NIP-77 errors in a row. Relay A, a replay relay with NIP-77 off (`Class::Paged`: `NEG-ERR` to every `NEG-OPEN`,
-// `CLOSED` to `COUNT`), has no row: it gets class `paged`, a `probed_at` and page 500. Relay B is the same relay type,
+// `CLOSED` to `COUNT`), has no row: it gets class `paged` and a `probed_at`. Relay B is the same relay type,
 // but its row says class `nip77`, probed at the plan's first instant, as a relay that turned NIP-77 off since its
 // probe: its history is never covered by NIP-77, so its NEG sessions end `interrupted` by the relay, and after the
 // third in a row it is probed again: class `paged` and a later `probed_at`. B's row is written before the start, so the
@@ -1770,7 +1770,6 @@ async fn probe_writes_class() {
     let nip77 = bigbrotr_store::pg::Probe {
         class: Some(bigbrotr_core::Class::Nip77),
         probed_at: Some(start),
-        page: Some(500),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
     };
@@ -1779,15 +1778,15 @@ async fn probe_writes_class() {
 
     let mut role = Role::start(&db, &relays, NOV_1).await;
     role.until("the probe of a relay with no class", || async {
-        matches!(probe_row(&db, a).await, Some((Some(_), Some(_), Some(_))))
+        matches!(probe_row(&db, a).await, Some((Some(_), Some(_))))
     })
     .await;
-    let (class, first, page) = probe_row(&db, a).await.unwrap();
-    assert_eq!((class.as_deref(), page), (Some("paged"), Some(500)));
+    let (class, first) = probe_row(&db, a).await.unwrap();
+    assert_eq!(class.as_deref(), Some("paged"));
     assert!(first.is_some());
     role.until(
         "the probe of the relay that refuses broad filters",
-        || async { matches!(probe_row(&db, refusing).await, Some((Some(_), Some(_), _))) },
+        || async { matches!(probe_row(&db, refusing).await, Some((Some(_), Some(_)))) },
     )
     .await;
     let flag = |r: RelayId| {
@@ -1805,7 +1804,7 @@ async fn probe_writes_class() {
     };
     assert_eq!((flag(a).await, flag(refusing).await), (Some(false), None));
     role.until("the probe of the relay with a known id", || async {
-        matches!(probe_row(&db, known).await, Some((Some(_), Some(_), _)))
+        matches!(probe_row(&db, known).await, Some((Some(_), Some(_))))
     })
     .await;
     assert_eq!(flag(known).await, Some(true));
@@ -1816,7 +1815,7 @@ async fn probe_writes_class() {
     );
 
     role.until("B probed again: class paged, a later probed_at", || async {
-        let (class, probed, _) = probe_row(&db, b).await.unwrap();
+        let (class, probed) = probe_row(&db, b).await.unwrap();
         class.as_deref() == Some("paged") && probed > Some(start_s)
     })
     .await;
@@ -2462,7 +2461,6 @@ async fn down_relay_waits() {
         let probe = pg::Probe {
             class: Some(Class::Paged),
             probed_at: Some(probed),
-            page: Some(500),
             auth_required: Some(false),
             broad_filters_refused: Some(false),
         };
@@ -2791,6 +2789,7 @@ mod failed;
 mod line;
 mod months;
 mod neg;
+mod page;
 mod probe;
 mod refetch;
 mod relays;

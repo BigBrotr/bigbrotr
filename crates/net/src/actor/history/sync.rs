@@ -28,7 +28,7 @@ use bigbrotr_core::{Access, EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER, Outcomes, Read, Request, Sub};
+use super::{Answer, History, Outcomes, Read, Request, Sub};
 use crate::actor::{
     IdOutcome, Judged, LocalSet, Report, Room, Running, SAMPLE_MAX, Took, stop_signal, write,
 };
@@ -37,6 +37,7 @@ use crate::dial::{Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::neg::{self, Client, ListPermit, Local, NegError, Step};
 use crate::refused;
+use crate::walk::EVENT_BYTES_START;
 
 /// A piece of at most this many seconds that the relay still refuses for its size ends the session `refused_size`;
 /// a cut by count makes no piece shorter.
@@ -744,7 +745,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Ok(room) => room,
             Err(status) => return Reconciled::End(status),
         };
-        let Ok(mut client) = Client::new(p.w, local.clone(), self.frame_limit, kept) else {
+        // A frame goes out as hex: two bytes for each of its own.
+        let frame = self.frame_limit.min(self.ctx.message_room() / 2);
+        let Ok(mut client) = Client::new(p.w, local.clone(), frame, kept) else {
             return Reconciled::End(Status::Interrupted);
         };
         let sub = client.sub().to_owned();
@@ -961,8 +964,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             () = stop_signal(&mut self.stopped) => return Status::Interrupted,
             given = given => given.unwrap_or_default(),
         };
+        // The three samples go out in one request.
+        let each = SAMPLE_MAX.min(self.ctx.ids_per_request() / 3).max(1);
         let first = |mut ids: Vec<EventId>| {
-            ids.truncate(SAMPLE_MAX);
+            ids.truncate(each);
             ids
         };
         // The have and the held-elsewhere ids: asked once, in the first request.
@@ -1030,10 +1035,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         status
     }
 
-    /// The need ids that collect names after its sample, `IDS_PER_FILTER` a request, each with a permit for its answer.
+    /// The need ids that collect names after its sample, as many a request as the relay takes, each with a permit for
+    /// its answer.
     /// An answer that leaves its ids not checkable stops the others: the ids asked so far give the verdict.
     async fn ask_more(&mut self, more: &[EventId], check: &mut Check<'_>) -> Result<(), Status> {
-        for ids in more.chunks(IDS_PER_FILTER) {
+        for ids in more.chunks(self.ctx.ids_per_request()) {
             let bytes = ids.len().saturating_mul(EVENT_BYTES_START);
             let mut reserve = Some(self.reserve(bytes).await.map_err(|a| unsent(&a))?);
             self.ask_ids(ids.to_vec(), Vec::new(), check, &mut reserve)

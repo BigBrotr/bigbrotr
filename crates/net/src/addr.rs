@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::pace::{Conns, HOST_CONNS, OwnHosts, RELAY_CONNS};
+use bigbrotr_core::pace::{Conns, HOST_CONNS, OwnHosts, Pace, RELAY_CONNS};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, reached};
@@ -49,12 +49,10 @@ pub const NEW_CONNECTIONS_PER_SECOND: usize = 20;
 pub const LIVE_SOCKETS: usize = 32;
 /// History, audit and body fetch sockets of collect per address.
 pub const OTHER_SOCKETS: usize = 12;
-/// Requests of collect per host in any minute while no refusal came.
+/// Requests of collect per host in any minute, before the first answer of the host.
 pub const REQUESTS_PER_MINUTE: u32 = 18;
-/// Each refusal halves the request rate of the host, down to this, under a part that halves (`Part::halves`).
-pub const REQUESTS_FLOOR: u32 = 1;
-/// After a refusal the rate rises by 1 a minute each time this passes without a refusal.
-pub const RISE_EVERY: Duration = Duration::from_secs(600);
+/// The most that the pace of a host grows to.
+pub const REQUESTS_PER_MINUTE_MAX: u32 = 60;
 /// New connections of the budget of a relay, all roles and the CLI together: one comes back each 5 min.
 pub const CONNECTIONS_PER_RELAY: usize = RELAY_CONNS.size;
 /// New connections of the budget of a host, over all its relays, all roles and the CLI together: one comes back each
@@ -129,29 +127,33 @@ pub enum Kind {
 pub struct Part {
     /// The cap of `Kind::Other` sockets on an address outside the CDN ranges.
     pub other_sockets: usize,
-    /// The request ceiling of a host while no refusal came.
+    /// The requests of a host in any minute: the first pace of a part that `learns`.
     pub requests_per_minute: u32,
-    /// A refusal halves the request ceiling of the host, down to `REQUESTS_FLOOR`, and it rises by 1 each
-    /// `RISE_EVERY` (collect). Else a refusal gives the host only its pause (the census).
-    pub halves: bool,
+    /// The most that the pace grows to.
+    pub requests_per_minute_max: u32,
+    /// The pace of each host follows its answers (`Pace`; collect). Else it stays, and a refusal gives the host only its
+    /// pause (the census).
+    pub learns: bool,
 }
 
 impl Part {
-    /// The part of the census: 4 check sockets on an address, 2 requests to a host in any minute, and no halving.
+    /// The part of the census: 4 check sockets on an address, and 2 requests to a host in any minute, whatever it answers.
     pub const CENSUS: Part = Part {
         other_sockets: 4,
         requests_per_minute: 2,
-        halves: false,
+        requests_per_minute_max: 2,
+        learns: false,
     };
 }
 
 impl Default for Part {
-    /// The part of collect: `OTHER_SOCKETS`, `REQUESTS_PER_MINUTE`, halved by a refusal.
+    /// The part of collect: `OTHER_SOCKETS`, and a pace that starts at `REQUESTS_PER_MINUTE`.
     fn default() -> Self {
         Self {
             other_sockets: OTHER_SOCKETS,
             requests_per_minute: REQUESTS_PER_MINUTE,
-            halves: true,
+            requests_per_minute_max: REQUESTS_PER_MINUTE_MAX,
+            learns: true,
         }
     }
 }
@@ -446,28 +448,16 @@ pub struct NewConnection {
     pub back: bool,
 }
 
-/// The request rate of a host: `rate` at `since`, then 1 more each `RISE_EVERY`, up to the `max` of the part of the
-/// table (`Part::requests_per_minute`).
-#[derive(Clone, Copy)]
-struct Ceiling {
-    rate: u32,
-    since: Duration,
-}
-
-impl Ceiling {
-    fn at(self, now: Duration, max: u32) -> u32 {
-        let rises = now.saturating_sub(self.since).as_secs() / RISE_EVERY.as_secs();
-        u32::try_from(rises)
-            .unwrap_or(u32::MAX)
-            .saturating_add(self.rate)
-            .min(max)
-    }
-}
-
+#[derive(Default)]
 struct Host {
     requests: Window,
     connections: Bucket,
-    ceiling: Ceiling,
+    /// `None`: that of the part of the table (`Part::requests_per_minute`).
+    pace: Option<Pace>,
+    /// The complete answers since the pace changed.
+    complete: u32,
+    /// The pace changed since the role took it (`Table::paces`).
+    unwritten: bool,
     /// The last pause; its `wait_s` is the wait of the run of refusals.
     pause: Option<Pause>,
     /// A request to the host succeeded since that pause began (`Table::on_success`).
@@ -478,33 +468,40 @@ struct Host {
     live_waiting: usize,
 }
 
-impl Default for Host {
-    fn default() -> Self {
-        Self {
-            requests: Window::default(),
-            connections: Bucket::default(),
-            // No refusal yet: the whole ceiling of the part of the table.
-            ceiling: Ceiling {
-                rate: u32::MAX,
-                since: Duration::ZERO,
-            },
-            pause: None,
-            answered: false,
-            counted: false,
-            live_waiting: 0,
+impl Host {
+    fn pace(&self, part: Part) -> Pace {
+        self.pace.unwrap_or(Pace {
+            per_minute: part.requests_per_minute,
+            refused: None,
+        })
+    }
+
+    fn set_pace(&mut self, pace: Pace) {
+        (self.pace, self.complete, self.unwritten) = (Some(pace), 0, true);
+    }
+
+    /// A complete answer: the pace grows after as many as it has requests a minute, while they fill it. One
+    /// that the requests do not reach is not tried, so it says nothing.
+    fn answered(&mut self, now: Duration, unix_ms: i64, part: Part) {
+        self.answered = true;
+        if !part.learns {
+            return;
+        }
+        self.complete = self.complete.saturating_add(1);
+        let pace = self.pace(part);
+        let full = usize::try_from(pace.per_minute).unwrap_or(usize::MAX);
+        if self.complete >= pace.per_minute
+            && self.requests.room(now, MINUTE, full).is_err()
+            && let Some(pace) = pace.grown(unix_ms, part.requests_per_minute_max)
+        {
+            self.set_pace(pace);
         }
     }
-}
 
-impl Host {
-    /// A refusal: under a `part` that halves, the request rate, at most the ceiling of the part, halves, down to
-    /// `REQUESTS_FLOOR`; under one that does not, it stays.
-    fn halve(&mut self, now: Duration, part: Part) {
-        if part.halves {
-            self.ceiling = Ceiling {
-                rate: (self.ceiling.at(now, part.requests_per_minute) / 2).max(REQUESTS_FLOOR),
-                since: now,
-            };
+    /// A refusal: the pace halves, under a part that learns.
+    fn halve(&mut self, unix_ms: i64, part: Part) {
+        if part.learns {
+            self.set_pace(self.pace(part).halved(unix_ms));
         }
     }
 
@@ -1236,20 +1233,20 @@ impl Table {
     }
 
     /// Room for `n` requests to `relay` under the ceiling of its host now, or why not; `take`: they count. A ceiling
-    /// below `n` has room when nothing went out in the last minute. A host of the user has a ceiling only while a refusal
-    /// holds the rate down.
+    /// below `n` has room when nothing went out in the last minute. A host of the user has a ceiling only for the 24 h after
+    /// a refusal.
     fn room_for_requests(&self, relay: &RelayUrl, n: usize, take: bool) -> Result<(), NoRequest> {
         let now = self.inner.clock.now();
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
-        let max = state.part.requests_per_minute;
+        let part = state.part;
         let own = state.own.hold(relay);
         let host = state.host(relay, unix_ms, &self.inner.metrics);
         if let (Some(_), Some(pause)) = (host.paused_for(unix_ms), host.pause) {
             return Err(NoRequest::Paused(pause));
         }
-        let rate = host.ceiling.at(now, max);
-        if own && rate == max {
+        let pace = host.pace(part);
+        if own && !pace.is_held(unix_ms) {
             if take {
                 self.inner
                     .metrics
@@ -1258,7 +1255,7 @@ impl Table {
             }
             return Ok(());
         }
-        let cap = usize::try_from(rate).unwrap_or(usize::MAX);
+        let cap = usize::try_from(pace.per_minute).unwrap_or(usize::MAX);
         host.requests
             .room(
                 now,
@@ -1275,28 +1272,48 @@ impl Table {
         Ok(())
     }
 
-    /// The request rate of the host of `relay` now, per minute, for the tests of the ceiling.
-    #[cfg(feature = "testkit")]
-    pub fn ceiling(&self, relay: &RelayUrl) -> u32 {
-        let now = self.inner.clock.now();
+    /// The requests that the host of `relay` gets in any minute now.
+    pub fn pace_of(&self, relay: &RelayUrl) -> u32 {
         let state = self.inner.state();
-        let max = state.part.requests_per_minute;
-        state
-            .hosts
-            .get(relay.host())
-            .map_or(max, |h| h.ceiling.at(now, max))
+        let host = state.hosts.get(relay.host());
+        host.map_or(state.part.requests_per_minute, |h| {
+            h.pace(state.part).per_minute
+        })
     }
 
-    /// `relay` refused a request or a connection: the request rate of its host halves, down to `REQUESTS_FLOOR`,
-    /// under a part that halves (`Part::halves`).
+    /// The paces that changed since the last call, by the name of the host, for the role to keep.
+    pub fn paces(&self) -> Vec<(String, Pace)> {
+        let mut state = self.inner.state();
+        let hosts = state.hosts.iter_mut().filter(|(_, h)| h.unwritten);
+        hosts
+            .filter_map(|(name, h)| {
+                h.unwritten = false;
+                Some((name.clone(), h.pace?))
+            })
+            .collect()
+    }
+
+    /// The pace that an earlier process found of the host of `relay`, at most that of the part, whose key can be lower
+    /// since; one that this process found stays.
+    pub fn told_pace(&self, relay: &RelayUrl, pace: Pace) {
+        let unix_ms = self.inner.clock.unix_ms();
+        let mut state = self.inner.state();
+        let most = state.part.requests_per_minute_max;
+        let host = state.host(relay, unix_ms, &self.inner.metrics);
+        host.pace.get_or_insert(Pace {
+            per_minute: pace.per_minute.min(most),
+            ..pace
+        });
+    }
+
+    /// `relay` refused a request or a connection: the pace of its host halves, under a part that learns.
     pub fn on_refused(&self, relay: &RelayUrl) {
-        let now = self.inner.clock.now();
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
         let part = state.part;
         state
             .host(relay, unix_ms, &self.inner.metrics)
-            .halve(now, part);
+            .halve(unix_ms, part);
     }
 
     /// `relay` answered `refusal` now, with its own wait `own_s` (docs/spec/collect.md#backoff): the pause of its
@@ -1312,7 +1329,6 @@ impl Table {
         own_s: Option<u32>,
         spread: i32,
     ) -> Pause {
-        let now = self.inner.clock.now();
         let unix_ms = self.inner.clock.unix_ms();
         let metrics = &self.inner.metrics;
         metrics
@@ -1332,7 +1348,7 @@ impl Table {
             }
             _ => {
                 let prev = host.run_wait_s(unix_ms);
-                host.halve(now, part);
+                host.halve(unix_ms, part);
                 Pause::next(refusal, own_s, prev, unix_ms, spread)
             }
         };
@@ -1345,9 +1361,12 @@ impl Table {
     /// A successful request to `relay` (docs/spec/collect.md#backoff): the run of refusals of its host ends once the
     /// host has also been quiet for the wait of its last pause (`Host::run_wait_s`). A pause that runs stays.
     pub fn on_success(&self, relay: &RelayUrl) {
-        let unix_ms = self.inner.clock.unix_ms();
+        let (now, unix_ms) = (self.inner.clock.now(), self.inner.clock.unix_ms());
         let mut state = self.inner.state();
-        state.host(relay, unix_ms, &self.inner.metrics).answered = true;
+        let part = state.part;
+        state
+            .host(relay, unix_ms, &self.inner.metrics)
+            .answered(now, unix_ms, part);
     }
 
     /// Sets the refusal pause of the host of `relay`: nothing new goes to that host before `pause.until_ms`,

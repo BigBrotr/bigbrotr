@@ -113,11 +113,13 @@ impl<'s> Door<'s> {
     /// time that is left.
     pub(crate) fn clickhouse(&self) -> Reading {
         let client = self.store.reading();
-        match self.limits {
-            Some((Some(rows), ends)) => {
-                client.limited(ends.saturating_duration_since(Instant::now()), Some(rows))
-            }
-            _ => client,
+        let Some((rows, ends)) = self.limits else {
+            return client;
+        };
+        let left = ends.saturating_duration_since(Instant::now());
+        match rows {
+            Some(rows) => client.limited(left, Some(rows)),
+            None => client.within(left),
         }
     }
 

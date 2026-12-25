@@ -24,6 +24,7 @@ use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::ops::prune::{self, History, Month};
+use bigbrotr_store::pg::rows::role_status::REMOVAL;
 use bigbrotr_store::testkit::{self, Manual};
 use bigbrotr_store::writer::{Epoch, Lanes, Writer};
 use tokio_postgres::{Client, NoTls};
@@ -151,6 +152,7 @@ async fn lock(pg: &Client, name: &str) {
 #[tokio::test]
 async fn steps_in_order() {
     let rig = Rig::new().await;
+    rig.load_map().await;
     rig.write(&[one_of_each(D, 1), one_of_each(D, 2)].concat())
         .await;
     rig.ch(&format!(
@@ -193,7 +195,7 @@ async fn steps_in_order() {
         "kinds 0, 3, 10000 and 10002 of two authors"
     );
     let rows = "SELECT (SELECT count() FROM author_day), (SELECT count() FROM active_authors), \
-                (SELECT count() FROM deletion), \
+                (SELECT count() FROM deletion FINAL), \
                 (SELECT countIf(kind = 3 AND target != toFixedString('', 32)) FROM list_span), (SELECT count() FROM relay_list), \
                 (SELECT sum(n) FROM author_relay), (SELECT sum(n) FROM active_authors), \
                 (SELECT sum(n) FROM kind_day), (SELECT sum(n) FROM relay_day), \
@@ -811,8 +813,8 @@ async fn a_lost_session_sends_no_more() {
 }
 
 // Property (race): past the history guard a removal goes beside a rebuild, which ends there and leaves the lock of the day
-// job free: no day starts until the removal is over, and then one does. Source of truth: docs/spec/data.md#prune-stats, the
-// lock of the rebuild written here.
+// job free: no day starts until the removal is over, and then one does. `status` can tell all that time that a removal
+// runs. Source of truth: docs/spec/data.md#prune-stats, the lock of the rebuild written here.
 #[tokio::test]
 async fn no_day_starts_beside_a_removal_that_met_a_rebuild() {
     let rig = Rig::new().await;
@@ -821,6 +823,10 @@ async fn no_day_starts_beside_a_removal_that_met_a_rebuild() {
     let pg = rig.db.postgres();
     let take = of_rebuild("pg_advisory_lock");
     pg.execute(&take, &[]).await.unwrap();
+    let removes = async || {
+        let (_, sessions) = store.roles_alive().await.unwrap();
+        sessions.live.contains_key(REMOVAL)
+    };
     let calm = DiskFreeMin::Bytes(1);
     assert!(
         prune::statistics::beside(store, calm)
@@ -835,11 +841,14 @@ async fn no_day_starts_beside_a_removal_that_met_a_rebuild() {
         .await
         .unwrap()
         .unwrap();
+    assert!(removes().await);
     let free_it = of_rebuild("pg_advisory_unlock");
     pg.execute(&free_it, &[]).await.unwrap();
     let day = async || day::run(rig.job(), after(D), 20).await.unwrap();
     assert!(day().await.is_none());
+    assert!(removes().await);
     removal.release().await.unwrap();
+    assert!(!removes().await);
     assert!(day().await.is_some());
 }
 

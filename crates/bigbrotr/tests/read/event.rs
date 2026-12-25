@@ -27,11 +27,12 @@ async fn sessions_of_each(db: &TempDb, n: u32, (from, to): (u64, u64), ended: i6
     .await;
 }
 
-// Property: `event <ref>` asks for the presence once, its longest read, and prints the counts of its document and the row of
-// the relay that served the event, and no row of one without it; `--raw` prints the signed event and asks for no
-// presence. Source of truth: the statements that ClickHouse logged, and the rows written here.
+// Property: no run of `event` sends a statement twice, but the read of the levels before and after the count of the
+// references (docs/spec/api.md#res-event). `event <ref>` asks for the presence once, its longest read, and prints the
+// counts of its document and the row of the relay that served the event, and no row of one without it; `--raw` prints the
+// signed event and asks for no presence. Source of truth: the statements that ClickHouse logged, and the rows written here.
 #[tokio::test]
-async fn event_asks_the_presence_once() {
+async fn event_asks_nothing_twice() {
     let now = record::now_ms();
     let (db, env) = pages::installed(3, now).await;
     let e = Ev {
@@ -46,11 +47,20 @@ async fn event_asks_the_presence_once() {
     record::sighting(&db, &e, 3, now - 2 * DAY + 1_500).await;
     let covered = (e.created_at - 3_600, e.created_at + 3_600);
     sessions_of_each(&db, 3, covered, now - DAY).await;
-    for args in [&["event", &e.id][..], &["event", &e.id, "--raw"]] {
+    let mark = "SELECT 'the next run'";
+    let runs = [
+        (&["event", &e.id][..], 1),
+        (&["event", &e.id, "--relays"], 1),
+        (&["event", &e.id, "--raw"], 0),
+    ];
+    for (args, _) in runs {
+        db.clickhouse().query(mark).execute().await.unwrap();
         let out = bigbrotr(args, &env, "");
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         let shown = text(&out.stdout);
-        assert!(shown.contains("first light"), "{shown}");
+        if !args.contains(&"--relays") {
+            assert!(shown.contains("first light"), "{shown}");
+        }
         if args.len() == 2 {
             let rows: Vec<&str> = shown.lines().filter(|l| l.starts_with("wss://")).collect();
             assert_eq!(rows.len(), 1, "{shown}");
@@ -58,15 +68,25 @@ async fn event_asks_the_presence_once() {
             assert!(shown.contains("absent\t2"), "{shown}");
         }
     }
-    let asked: Vec<String> = db
+    let sent: Vec<String> = db
         .query_log(
-            "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
-             AND query_kind = 'Select' AND multiSearchAny(query, ['bb_presence', 'AS removed_by']) \
-             AND query NOT LIKE '%query_log%'",
-            1,
+            "SELECT query FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+             AND query_kind = 'Select' AND query NOT LIKE '%query_log%' \
+             ORDER BY query_start_time_microseconds",
+            20,
         )
         .await;
-    assert_eq!(asked.len(), 1, "{asked:#?}");
+    let of_runs: Vec<&[String]> = sent.split(|sql| sql.starts_with(mark)).skip(1).collect();
+    assert_eq!(of_runs.len(), runs.len());
+    for ((args, presence), sent) in runs.iter().zip(of_runs) {
+        let asked = sent.iter().filter(|sql| sql.contains("AS removed_by"));
+        assert_eq!(asked.count(), *presence, "{args:?}: {sent:#?}");
+        for sql in sent {
+            let times = sent.iter().filter(|other| *other == sql).count();
+            let is_beside = sql.starts_with("SELECT 'config', levels");
+            assert_eq!(times, if is_beside { 2 } else { 1 }, "{args:?}: {sql}");
+        }
+    }
 }
 
 // Property: `event <ref> --relays --presence absent --all` gives each of the 250 relays whose session covered the event

@@ -125,14 +125,16 @@ async fn requests_read(here: &Here) {
 type Said = (Option<References>, [Option<bool>; 2], Vec<String>);
 
 async fn doc_of(q: &Query, of: &Stored) -> EventDoc {
-    q.event(&Input::Event(of.event.id), None, ANSWER)
-        .await
-        .unwrap()
+    let input = Input::Event(of.event.id);
+    let found = q.event_found(&input, None, ANSWER).await.unwrap();
+    q.event_marked(&found).await.unwrap()
 }
 
 fn said(doc: &EventDoc) -> Said {
     let words = doc.missing.0.iter();
+    // where it was seen needs no tags: a scan does not read it, and says so with a word of its own
     let missing = words
+        .filter(|(_, word)| *word != MissingWord::NotScanned)
         .map(|(field, word)| {
             assert_eq!(*word, MissingWord::NotMeasured, "{field}");
             field.clone()

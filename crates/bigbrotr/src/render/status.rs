@@ -358,8 +358,9 @@ pub(super) fn last_tick(age_s: u64) -> String {
 
 fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
-    // A role that waits for `migrate` waits again after a start.
-    let starts = !doc.verdict.fix.iter().any(|f| *f == Service::Migrate.log());
+    // A role that waits for `migrate` waits again after a start, and one that starts needs none.
+    let waits = doc.verdict.fix.iter().any(|f| *f == Service::Migrate.log());
+    let starts = !waits && doc.verdict.state != VerdictState::Starting;
     match &r.collect {
         None if doc.collects => no_state(s, Service::Collect, starts),
         None => {}
@@ -642,13 +643,18 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         .chain(keep)
         .chain(index)
         .chain(space)
-        .chain(held_by_a_guard(doc, m))
+        .chain(held_back(doc, m))
         .collect()
 }
 
-/// The work of maintain that waits until the disk has more free space than a guard (docs/spec/flow.md#days).
-fn held_by_a_guard(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
-    let d = &doc.disk;
+/// The work of maintain that waits for a removal of whole months, or until the disk has more free space than a guard
+/// (docs/spec/data.md#prune-stats, docs/spec/flow.md#days).
+fn held_back(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
+    let prune = m.statistics_held_by.as_deref() == Some(PRUNE);
+    let prune = prune.then(|| vec!["daily statistics wait for a prune".to_owned()]);
+    let Some(d) = &doc.disk else {
+        return prune.into_iter().collect();
+    };
     let wait = |guard: u64, work: &str| {
         // Where the guard ends: 1/15 of the refusal above it (docs/spec/flow.md#disk).
         let ends = guard.saturating_add(d.refuse_bytes / 15);
@@ -657,7 +663,7 @@ fn held_by_a_guard(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     };
     let ranking = if m.rank.is_some() { "ranking, " } else { "" };
     let others = format!("{ranking}monthly statistics, rebuilds and compaction wait");
-    let days = wait(d.collection_guard_bytes, "daily statistics wait");
+    let days = prune.or_else(|| wait(d.collection_guard_bytes, "daily statistics wait"));
     days.into_iter()
         .chain(wait(d.history_guard_bytes, &others))
         .collect()
@@ -811,7 +817,10 @@ fn imported(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 
 /// `1,211 of 1,812 relays done · about 9 days left`, or that the disk stops it.
 pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<String> {
-    if doc.disk.free_bytes < doc.disk.history_guard_bytes {
+    if doc
+        .disk
+        .is_some_and(|d| d.free_bytes < d.history_guard_bytes)
+    {
         return vec![format!(
             "stopped: the disk is almost full {}",
             style.attention()
@@ -872,7 +881,9 @@ fn used_of(used: u64, cap: u64) -> String {
 /// `412 GB used · 3.19 TB free · about 6 years left`; from a guard on also the size of the file system and what stops
 /// at which free space.
 fn disk_room(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
-    let d = &doc.disk;
+    let Some(d) = &doc.disk else {
+        return s.row("disk", &[vec!["not known yet".to_owned()]]);
+    };
     let low = doc.alerts.iter().flatten().any(|a| a.name == "DiskLow");
     let used = format!("{} used", disk_size(d.used_bytes));
     let free = format!("{} free", disk_size(d.free_bytes));

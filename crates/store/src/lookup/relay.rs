@@ -1,5 +1,5 @@
 //! One relay (docs/spec/api.md#res-relay): the registry row and the status row of collect from PostgreSQL, the
-//! aliases from the relay map (`bb.relay`), the sessions from `bb.session`, and the census evidence of `evidence`.
+//! aliases from the relay map, the sessions from `bb.session`, and the census evidence of `evidence`.
 //! An alias address has no measurements: it is never contacted.
 
 use std::collections::BTreeMap;
@@ -111,6 +111,7 @@ pub(super) async fn relay(
         seen_up_by,
         collected,
         class: r.class,
+        page: r.page,
         aliases: aliases(&reads, &r.url).await?,
         twin: twin(store, &r.url).await?,
         alias_of: r.alias_of.clone(),
@@ -218,7 +219,10 @@ impl Measured {
         let latest = check::latest(reads, key, host.0).await?;
         // the rows from the last answered round that the 503 rule reads in the 7 days, and from the run of refusals
         let from = (now_ms - WEEK_MS - LIMITED_503_MS).min(r.refused_since_ms.unwrap_or(i64::MAX));
-        let lines = evidence::lines(reads, key, from, now_ms).await?;
+        let lines: Vec<evidence::Line> = evidence::lines(reads, &[key], from, now_ms)
+            .fetch_all()
+            .await
+            .map_err(ch_error(evidence::AT))?;
         let ch = reads.door.clickhouse();
         let rounds = Store::rounds_by(&ch, system_time(from), system_time(now_ms)).await?;
         let judged = evidence::judge(&rounds, &lines, now_ms)?;
@@ -520,10 +524,16 @@ async fn asked(store: &Store, r: &Registered, now_ms: i64) -> Result<Option<Aske
     }))
 }
 
-/// The addresses that the relay map counts under `url`, in URL order.
+/// The addresses that the relay map counts under `url`, in URL order, from the registry and the map alone (`bb.relay` finds
+/// the state and the NIP-11 document of every relay first).
 async fn aliases(reads: &Reads<'_>, url: &str) -> Result<Vec<String>, Error> {
     reads
-        .query("SELECT url FROM bb.relay WHERE relay = ? AND url != relay ORDER BY url")
+        .query(
+            "SELECT DISTINCT url FROM bigbrotr.relays WHERE url != ? \
+               AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) \
+                 IN (SELECT id FROM bigbrotr.relays WHERE url = ?) ORDER BY url",
+        )
+        .bind(url)
         .bind(url)
         .fetch_all()
         .await

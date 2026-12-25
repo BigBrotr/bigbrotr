@@ -254,23 +254,31 @@ impl Query {
         let Some(day) = day else {
             return Ok((Vec::new(), None));
         };
-        for (column, words) in [("r.network", set(&f.network)), ("r.state", set(&f.state))] {
+        let of_state = "c.relay IN (SELECT relay FROM bigbrotr.relay_state_log GROUP BY relay \
+                        HAVING toString(argMax(to_state, at))";
+        for (is_one, words, end) in [
+            ("toString(r.network)", set(&f.network), ""),
+            (of_state, set(&f.state), ")"),
+        ] {
             let words = words.as_array().into_iter().flatten();
             let words: Vec<&str> = words.filter_map(Value::as_str).collect();
             if !words.is_empty() {
-                cond.push(format!("toString({column}) IN ('{}')", words.join("', '")));
+                cond.push(format!("{is_one} IN ('{}'){end}", words.join("', '")));
             }
         }
         if let Some(method) = f.method {
             cond.push(format!("c.method = '{}'", method.as_str()));
         }
         // Every relay, not a page of them: a `status` is known only once the windows are made. The table has a row for
-        // each relay, access and method, so about two for each relay.
+        // each relay, access and method, so about two for each relay. The registry gives the URL: `bb.relay` finds the state
+        // and the NIP-11 document of every relay first.
         let sql = format!(
             "SELECT c.relay AS relay, r.url AS url, toString(c.method) AS method, \
                     arrayMap(s -> (s.1, s.2), c.spans) AS spans, c.holes AS holes, \
                     arrayMap(w -> (w.1, w.2, toString(w.3)), c.failed) AS failed \
-             FROM bigbrotr.coverage_span AS c FINAL INNER JOIN bb.relay AS r ON r.relay_id = c.relay \
+             FROM bigbrotr.coverage_span AS c FINAL \
+             INNER JOIN (SELECT id, argMax(url, discovered_at) AS url, any(network) AS network \
+                         FROM bigbrotr.relays GROUP BY id) AS r ON r.id = c.relay \
              WHERE {} ORDER BY relay, method, c.access",
             cond.join(" AND ")
         );
@@ -352,7 +360,7 @@ impl Query {
              FROM bigbrotr.sessions AS s FINAL INNER JOIN addresses AS a ON a.id = s.relay \
              WHERE s.relay IN (SELECT id FROM addresses) AND s.method IN ('req', 'neg') \
                AND s.status IN ('refused_auth', 'refused_size', 'refused_age') \
-               AND s.ended < toDateTime64(toDate({day}) + 1, 3, 'UTC') GROUP BY a.canonical, method",
+               AND s.ins <= {day} GROUP BY a.canonical, method",
             ids.join(", ")
         );
         self.read(&sql, "refusals of the relays", rest).await

@@ -12,13 +12,15 @@ use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
 use bigbrotr_store::migrations::SchemaLock;
-use bigbrotr_store::ops::prune::Waiting;
+use bigbrotr_store::ops::prune::{Waiting, statistics};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::open_epoch::BodyWriter;
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
-use bigbrotr_store::pg::rows::role_status::{self, PRUNE_PAUSE, Role, RoleStatus, Sessions, State};
+use bigbrotr_store::pg::rows::role_status::{
+    self, PRUNE_PAUSE, REMOVAL, Role, RoleStatus, Sessions, State,
+};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Lane, Lanes};
@@ -1276,4 +1278,29 @@ async fn sessions_of_the_roles() {
         ["collect", PRUNE_PAUSE]
     );
     drop(waits);
+}
+
+// coordination::a_removal_is_seen_by_its_lock. Property: a removal of whole months is seen from the take of the lock of
+// the day job to its release; a day of the statistics and a rebuild, which hold the same lock, are none, and then a
+// removal does not get it. Source of truth: docs/spec/data.md#prune-stats, the locks taken here.
+#[tokio::test]
+async fn a_removal_is_seen_by_its_lock() {
+    let db = TempDb::new().await;
+    let store = db.store();
+    let seen = async || {
+        let (_, sessions) = store.roles_alive().await.unwrap();
+        sessions.live.contains_key(REMOVAL)
+    };
+    let day = connect(&db.postgres_url()).await;
+    let locks =
+        "SELECT pg_advisory_lock(hashtext('day_job')), pg_advisory_lock(hashtext('day_pass'))";
+    day.batch_execute(locks).await.unwrap();
+    assert!(statistics::try_alone(store).await.unwrap().is_none());
+    assert!(!seen().await);
+    let free = "SELECT pg_advisory_unlock_all()";
+    day.batch_execute(free).await.unwrap();
+    let removal = statistics::try_alone(store).await.unwrap().unwrap();
+    assert!(seen().await);
+    removal.release().await.unwrap();
+    assert!(!seen().await);
 }

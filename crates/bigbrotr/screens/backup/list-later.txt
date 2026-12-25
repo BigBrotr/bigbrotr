@@ -1,0 +1,7 @@
+$ bigbrotr backup list
+backups at file:///mnt/usb/bigbrotr-backups
+1 backup is later than the clock of this host. Is it behind? See date -u
+BACKUP            TAG        WRITTEN  CHECK
+2028-06-20T0911Z  —           612 MB  not proven yet
+2027-05-15T0911Z  pre-0.5.0   604 MB  proven
+  take this one: bigbrotr restore 2027-05-15T0911Z --confirm=2027-05-15T0911Z

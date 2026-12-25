@@ -568,7 +568,8 @@ pub async fn run<R: Resolve + Sync>(
         }
     }
     loop {
-        let paused = stretch(
+        // On the heap: with its rounds and passes it is nearly the whole future of a run, which each caller would hold.
+        let paused = Box::pin(stretch(
             store,
             &held,
             (&tester, &discoverer),
@@ -576,7 +577,7 @@ pub async fn run<R: Resolve + Sync>(
             (&measured, clock, metrics),
             &mut ticks,
             stop.as_mut(),
-        )
+        ))
         .await?;
         if !paused {
             return Ok(());

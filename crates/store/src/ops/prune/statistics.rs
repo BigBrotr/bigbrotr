@@ -168,11 +168,17 @@ impl Alone {
     }
 }
 
+/// `None`: a day is counted or a table rebuilt now.
+pub async fn try_alone(store: &Store) -> Result<Option<Alone>, Error> {
+    let lock = JobLock::try_take(store, Key::DAY_PASS).await?;
+    Ok(lock.map(|lock| Alone(Some(lock))))
+}
+
 /// `None`: a day is counted or a table rebuilt, for `GUARD_EVERY` from here at least. The wait is for a removal that
 /// lost its lock and ends now: it has this one until then.
 pub(super) async fn alone_now(store: &Store) -> Result<Option<Alone>, Error> {
-    if let Some(lock) = JobLock::try_take(store, Key::DAY_PASS).await? {
-        return Ok(Some(Alone(Some(lock))));
+    if let Some(alone) = try_alone(store).await? {
+        return Ok(Some(alone));
     }
     if let Some(alone) = beside(store, room::floor(store).await?).await? {
         return Ok(Some(alone));

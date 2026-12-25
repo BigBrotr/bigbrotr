@@ -58,6 +58,12 @@ const TYPES: &[(&str, &str)] = &[
     ("claimed_absent_served_share", "Nullable(Float64)"),
     ("class", "Enum8"),
     ("content", "Nullable(String)"),
+    ("coordinates", "UInt64"),
+    ("ids_not_stored", "UInt64"),
+    ("ids_stored", "UInt64"),
+    ("marked_by_coordinate", "UInt64"),
+    ("marked_by_id", "UInt64"),
+    ("marked_by_vanish", "UInt64"),
     ("received_bytes", "UInt32"),
     ("received_bytes_max", "Nullable(UInt64)"),
     ("received_bytes_min", "Nullable(UInt64)"),
@@ -274,6 +280,7 @@ const TYPES: &[(&str, &str)] = &[
     ("value_max", "Nullable(UInt64)"),
     ("value_min", "Nullable(UInt64)"),
     ("vanish_requested", "Nullable(Bool)"),
+    ("vanish_requests", "UInt64"),
     ("version", "Nullable(String)"),
     ("versions", "UInt64"),
     ("view", "String"),
@@ -392,6 +399,7 @@ fn specified(
             "as `bb.event`" => out["event"].clone(),
             cell if cell.starts_with("the columns of `sessions`") => {
                 let mut columns = sessions.to_vec();
+                columns.retain(|c| c != "ins");
                 let at = columns.iter().position(|c| c == "relay").unwrap();
                 columns.splice(at..=at, ["url".to_owned(), "relay_id".to_owned()]);
                 columns

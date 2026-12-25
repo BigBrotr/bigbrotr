@@ -26,6 +26,10 @@ pub struct Manifest {
     pub format: ManifestFormat,
     /// The UTC start time to the minute, `2027-05-16T0911Z`.
     pub id: String,
+    // docs/spec/deploy.md#backup-order.
+    /// One more than the highest number at the target when the backup was made: of two backups the newer one has the higher
+    /// number, also when a clock was wrong and their ids say otherwise.
+    pub number: u64,
     /// The tag of the backup; null with none.
     pub tag: Option<String>,
     // docs/spec/deploy.md#target-owner.
@@ -103,6 +107,12 @@ pub fn started_ms(id: &str) -> Option<i64> {
 pub type Name = (String, String);
 
 impl Manifest {
+    /// What sorts the backups of a target, the newest last: the number, and the id for two with the same one, which only a
+    /// hand can make.
+    pub(crate) fn order(&self) -> (u64, &str) {
+        (self.number, &self.id)
+    }
+
     /// The path of the PostgreSQL file `f` under the target, which is its piece in `backup_proof`.
     pub fn path_of(&self, f: &PostgresFile) -> String {
         format!("backups/{}/{}", self.id, f.file)
@@ -321,7 +331,7 @@ pub fn choose(last: Option<&TableEntry>, same: bool, leaves_chain: bool) -> Choi
 }
 
 /// The ids that expiry keeps of the complete backups `manifests`: every backup at or after `cutoff` (the id of the time
-/// `[resources] backups` ago; ids sort as times), the newest of all, the newest whose tag starts with `pre-` (the rollback point of
+/// `[resources] backups` ago; ids sort as times), the newest of all (`Manifest::order`), the newest whose tag starts with `pre-` (the rollback point of
 /// `upgrade`), the newest with any other tag, and of `proven`, the last proven backup of each partition and file, those
 /// that hold another piece than the newest one. The newest is kept at any age: the expiry before a backup runs while the
 /// new one is not complete, and a run that then fails would leave the target with no backup (#2162). So are the proven
@@ -336,7 +346,8 @@ pub fn kept(
         .filter(|m| m.id.as_str() >= cutoff)
         .map(|m| m.id.clone())
         .collect();
-    if let Some(newest) = manifests.iter().max_by(|a, b| a.id.cmp(&b.id)) {
+    let newer = |a: &&Manifest, b: &&Manifest| a.order().cmp(&b.order());
+    if let Some(newest) = manifests.iter().max_by(newer) {
         keep.insert(newest.id.clone());
         let older: BTreeMap<&str, BTreeMap<Name, String>> = manifests
             .iter()
@@ -360,8 +371,8 @@ pub fn kept(
                     .as_deref()
                     .is_some_and(|t| t.starts_with("pre-") == pre)
             })
+            .max_by(newer)
             .map(|m| m.id.clone())
-            .max()
     };
     keep.extend(newest(true));
     keep.extend(newest(false));
@@ -422,6 +433,7 @@ pub(super) mod tests {
         Manifest {
             format: ManifestFormat::V1,
             id: id.into(),
+            number: 0,
             tag: tag.map(str::to_owned),
             installation: INSTALLATION.to_owned(),
             bigbrotr: "0.3.0".into(),
@@ -594,6 +606,30 @@ pub(super) mod tests {
             kept(&[], "2027-03-01T0300Z", &BTreeMap::new()),
             BTreeSet::new()
         );
+    }
+
+    // Property (docs/spec/deploy.md#backup-order): the newest backup is the one made last, whatever the clocks said. One of a
+    // clock that was 400 days ahead stays for its days and is not the newest: the last one stays past the cutoff, and so
+    // does the newest of each sort of tag. Source of truth: the order of the numbers written here.
+    #[test]
+    fn the_newest_is_the_last_one_made() {
+        let of = |number: u64, id: &str, tag: Option<&str>| Manifest {
+            number,
+            ..manifest(id, tag, vec![])
+        };
+        let ahead = "2028-02-05T0300Z";
+        let ms = [
+            of(1, "2027-01-01T0300Z", Some("pre-0.4.0")),
+            of(2, ahead, Some("pre-0.5.0")),
+            of(3, "2027-01-02T0300Z", Some("pre-0.6.0")),
+            of(4, "2027-01-03T0300Z", None),
+        ];
+        let keep = |cutoff: &str| -> Vec<String> {
+            kept(&ms, cutoff, &BTreeMap::new()).into_iter().collect()
+        };
+        let (tagged, last) = ("2027-01-02T0300Z", "2027-01-03T0300Z");
+        assert_eq!(keep("2027-02-20T0300Z"), [tagged, last, ahead]);
+        assert_eq!(keep("2029-01-01T0300Z"), [tagged, last]);
     }
 
     // Property: past the cutoff, the last proven backup of a partition stays while the newest one names another piece of

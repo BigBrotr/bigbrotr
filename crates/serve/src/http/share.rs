@@ -39,9 +39,10 @@ pub struct Limits {
     pub anonymous_rows: u64,
     /// The tries of one address at `/login`.
     pub logins: u64,
-    /// The requests with a token that read at once, as many as `reader` has slots; the others wait.
+    /// The requests with a token that read at once, as many as the places of serve on the login `reader`
+    /// (docs/spec/deploy.md#places); the others wait.
     pub operator_slots: usize,
-    /// The anonymous ones, as many as `reader_public` has slots.
+    /// The anonymous ones, as many as the login `reader_public` takes.
     pub anonymous_slots: usize,
     /// The requests of one class that wait.
     pub waiting: usize,

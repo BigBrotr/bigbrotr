@@ -4,6 +4,7 @@
 
 use super::import::IN_ORDER;
 use super::{Lock, window};
+use crate::client::Client;
 use crate::ops::{bulk, sighted};
 use crate::pg::rows::part_snapshot;
 use crate::{Error, Store, ch_error};
@@ -18,7 +19,7 @@ pub(in crate::ops) fn unnamed(rows: &str) -> String {
 
 /// The number of events that the prunes kept and that have no sighting now: another source can have brought one since.
 /// One partition at a time, so that the read holds the keys of one. `ch` has the limits of the reads of `doctor`.
-pub(in crate::ops) async fn count(ch: &clickhouse::Client) -> Result<u64, Error> {
+pub(in crate::ops) async fn count(ch: &Client) -> Result<u64, Error> {
     let at = "count the events that a prune kept";
     let mut n = 0;
     for p in partitions(ch, at).await? {
@@ -37,7 +38,7 @@ pub(in crate::ops) async fn count(ch: &clickhouse::Client) -> Result<u64, Error>
 }
 
 /// The partitions that hold rows.
-async fn partitions(ch: &clickhouse::Client, at: &'static str) -> Result<Vec<u32>, Error> {
+async fn partitions(ch: &Client, at: &'static str) -> Result<Vec<u32>, Error> {
     ch.query("SELECT DISTINCT toUInt32(_partition_id) FROM prune_kept")
         .fetch_all()
         .await

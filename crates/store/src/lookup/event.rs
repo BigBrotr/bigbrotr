@@ -56,6 +56,10 @@ pub struct Found {
 pub struct Head {
     pub(super) doc: EventDoc,
     pub(super) plan: Plan,
+    /// The first `d` tag: a row at `meta` has it, its document has no tags.
+    pub(super) d: String,
+    /// The stored versions of the coordinate, where an address found the event: it is the current one.
+    pub(super) versions: Option<NonZeroU64>,
     /// The instant of the presence.
     pub(super) at_ms: i64,
     /// The look at `id_index` before the first read through it.
@@ -63,7 +67,7 @@ pub struct Head {
 }
 
 impl Head {
-    /// The document of the event, without the parts of `Seen`.
+    /// The document of the event, without its versions and the parts of `Seen`.
     pub fn doc(&self) -> &EventDoc {
         &self.doc
     }
@@ -83,13 +87,12 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// Of an event whose insert period has provenance `off`.
-    pub(super) fn not_recorded() -> Seen {
+    /// Of an event whose relays are not there, for the cause `word`: its insert period has provenance `off`, or a scan
+    /// found it.
+    pub(super) fn without(word: MissingWord) -> Seen {
         let missing = ["sightings", "presence", "write_relays"];
         Seen {
-            missing: missing
-                .map(|field| (field.to_owned(), MissingWord::NotRecorded))
-                .into(),
+            missing: missing.map(|field| (field.to_owned(), word)).into(),
             ..Seen::default()
         }
     }
@@ -144,7 +147,7 @@ struct Of<'c> {
 }
 
 /// The first `d` tag value, `''` if none.
-fn d_tag(body: &Body) -> &str {
+pub(super) fn d_tag(body: &Body) -> &str {
     body.tags
         .iter()
         .find(|t| t.first().is_some_and(|n| n == "d"))
@@ -164,16 +167,31 @@ fn is_d(column: &str, d: &str) -> String {
 }
 
 impl Reads<'_> {
-    /// The current version of `c` (docs/spec/data.md#current-state).
-    pub(super) async fn current(&self, c: &Coordinate) -> Result<Body, LookupError> {
+    /// The current version of `c` (docs/spec/data.md#current-state), and the number of its stored versions.
+    pub(super) async fn current(
+        &self,
+        c: &Coordinate,
+    ) -> Result<(Body, Option<NonZeroU64>), LookupError> {
         let of = Of {
             kind: c.kind,
             pubkey: &hex::encode(c.pubkey.0),
             d: (c.kind.class() == Some(KindClass::Addressable)).then_some(&c.d),
         };
-        let (_, winner) = self.winner(&of, None).await?;
+        let (count, winner) = self.winner(&of, None).await?;
         let winner = winner.ok_or(LookupError::NotFound)?;
-        self.version(&of, &winner).await
+        let body = self.version(&of, &winner).await?;
+        Ok((body, NonZeroU64::new(count)))
+    }
+
+    /// `versions` and `marks.replaced` of the event of `head`.
+    pub(super) async fn versions(
+        &self,
+        head: &Head,
+    ) -> Result<(Option<NonZeroU64>, bool), LookupError> {
+        match head.versions {
+            Some(count) => Ok((Some(count), false)),
+            None => self.coordinate(&head.doc.event, &head.d).await,
+        }
     }
 
     /// The body of `version`.
@@ -282,18 +300,22 @@ impl Reads<'_> {
         }
     }
 
-    /// `versions` and `marks.replaced` of `body`: `null` and false for a kind that is neither replaceable nor
-    /// addressable.
-    async fn coordinate(&self, body: &Body) -> Result<(Option<NonZeroU64>, bool), LookupError> {
-        let kind = Kind(body.kind);
+    /// `versions` and `marks.replaced` of `event`, whose first `d` tag is `d`: `null` and false for a kind that is neither
+    /// replaceable nor addressable.
+    pub(super) async fn coordinate(
+        &self,
+        event: &EventBody,
+        d: &str,
+    ) -> Result<(Option<NonZeroU64>, bool), LookupError> {
+        let kind = Kind(event.kind);
         let d = match kind.class() {
             Some(KindClass::Replaceable) => None,
-            Some(KindClass::Addressable) => Some(d_tag(body)),
+            Some(KindClass::Addressable) => Some(d),
             _ => return Ok((None, false)),
         };
-        let pubkey = &body.pubkey;
+        let pubkey = &event.pubkey;
         let (count, winner) = self.winner(&Of { kind, pubkey, d }, None).await?;
-        let replaced = winner.is_some_and(|w| w.id != body.id);
+        let replaced = winner.is_some_and(|w| w.id != event.id);
         Ok((NonZeroU64::new(count), replaced))
     }
 
@@ -341,9 +363,8 @@ impl Reads<'_> {
         })
     }
 
-    /// The document of `body` without the parts of `Seen`.
+    /// The document of `body` without its versions and the parts of `Seen`.
     pub(super) async fn bare(&self, body: Body) -> Result<EventDoc, LookupError> {
-        let (versions, replaced) = self.coordinate(&body).await?;
         let provenance = self.provenance(&body).await?;
         let id = body.id.clone();
         Ok(EventDoc {
@@ -363,12 +384,12 @@ impl Reads<'_> {
                 deletion_requested: None,
                 expired: None,
                 vanish_requested: None,
-                replaced,
+                replaced: false,
             },
             marks_as_of_ms: None,
             deletion_request: None,
             vanish_request: None,
-            versions,
+            versions: None,
             references: None,
             missing: Missing::default(),
             links: EventLinks {
@@ -393,7 +414,7 @@ impl Reads<'_> {
         event: &EventBody,
         at_ms: i64,
         first: Option<(&[PresenceWord], usize)>,
-    ) -> Result<(Seen, Option<FirstRelays>), LookupError> {
+    ) -> Result<(Seen, FirstRelays), LookupError> {
         let rows = page::seen(self, &event.id).await?;
         let of = (&*event.id, event.kind, &*event.pubkey, event.created_at);
         let answers = page::answers(self, of, at_ms).await?;
@@ -411,11 +432,11 @@ impl Reads<'_> {
             missing: Vec::new(),
         };
         let Some(first) = first else {
-            return Ok((seen, None));
+            return Ok((seen, FirstRelays::default()));
         };
         let declared = list.map_or(Vec::new(), |list| list.relays);
         let first = page::first(self, event, (&rows, &answers), at_ms, first, declared).await?;
-        Ok((seen, Some(first)))
+        Ok((seen, first))
     }
 
     /// The version of the author's kind 10002 that held at `created_at` of `event` (docs/spec/api.md#res-event): the
@@ -456,7 +477,8 @@ impl Reads<'_> {
         }))
     }
 
-    /// The canonical relay (relay map) of each URL of `urls` that the registry holds.
+    /// The canonical relay (relay map) of each URL of `urls` that the registry holds, from the registry and the map alone:
+    /// `bb.relay` finds the state and the NIP-11 document of every relay first.
     pub(super) async fn canonical_relays(
         &self,
         urls: &[&str],
@@ -464,7 +486,11 @@ impl Reads<'_> {
         let mut canonical = BTreeMap::new();
         for list in lists(urls.iter().copied()) {
             let rows: Vec<(String, String)> = self
-                .query("SELECT url, relay FROM bb.relay WHERE has(?, url)")
+                .query(
+                    "SELECT a.url, r.url FROM (SELECT DISTINCT id, url FROM bigbrotr.relays WHERE has(?, url)) AS a \
+                     INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r \
+                             ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(a.id), a.id)",
+                )
                 .bind(list)
                 .fetch_all()
                 .await

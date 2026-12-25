@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{Missing, MissingWord, Sightings};
 use bigbrotr_core::unix_ms;
+use bigbrotr_store::client::Client;
 use clickhouse::error::Error;
 use tokio::time::{Instant, timeout_at};
 
@@ -25,7 +26,7 @@ type Arrivals = (u64, Option<i64>, Option<i64>);
 /// Up to the last closed insert day, from the statistics, which hold no row of a sighting; before the first one, what
 /// a read of `FIRST_DAY` rows can count of the record. `ch`: the client of a user that takes a setting, as `reader`
 /// does and `reader_public` does not.
-pub async fn sightings(ch: &clickhouse::Client) -> Sightings {
+pub async fn sightings(ch: &Client) -> Sightings {
     let ends = Instant::now() + WITHIN;
     match timeout_at(ends, closed(ch)).await {
         Ok(Ok(Some(found))) => found,
@@ -46,7 +47,7 @@ fn arrivals(relay: &str, first: &str, last: &str) -> String {
 }
 
 /// `None` before the first closed day.
-async fn closed(ch: &clickhouse::Client) -> Result<Option<Sightings>, Error> {
+async fn closed(ch: &Client) -> Result<Option<Sightings>, Error> {
     // The day job adds a day to `seen_day` first, so what `relay_span` holds is up to `day`; it is ahead only while the
     // step of `seen_day` fails. Two rows of a relay that no merge has joined change no minimum, no maximum and no set.
     let sql = format!(
@@ -74,7 +75,7 @@ async fn closed(ch: &clickhouse::Client) -> Result<Option<Sightings>, Error> {
 
 /// Of every sighting now, by the rules of the statistics: the pseudo relay of an import is no relay, and its time is
 /// none of this installation.
-async fn so_far(ch: &clickhouse::Client) -> Result<Sightings, Error> {
+async fn so_far(ch: &Client) -> Result<Sightings, Error> {
     let sql = format!(
         "SELECT assumeNotNull((SELECT count() FROM (SELECT 1 FROM events LIMIT 1))), count(), {} FROM ( \
            SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canon, \

@@ -1348,6 +1348,61 @@ async fn damaged_target() {
     clean(&target).await;
 }
 
+// Property (docs/spec/deploy.md#unreadable-backup): at a target where no manifest reads, because another build made every
+// backup there, the last one stays at any age until a new one is complete. Two backups 36 days old whose manifests have
+// no `number`: a run that fails after its expiry leaves the folder of the last one and each piece as they were, and the
+// one before it goes. The run that passes then copies the month whole and removes the rest. Source of truth: the bytes of
+// each file at the target before and after the runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_run_keeps_the_last_that_does_not_read() {
+    let db = TempDb::new().await;
+    let shared = target(&db).await;
+    let own = OwnCollection::new(&db);
+    let refused = own.target(&db, SECRET).await;
+    let t0 = start();
+    let mut ids = Vec::new();
+    for (n, at) in [(0, t0), (100, t0 + 60)] {
+        insert(&db, DEC, 5, n).await;
+        ids.push(run(db.store(), &shared, plan(at)).await.unwrap().id);
+    }
+    for id in &ids {
+        let path = format!("backups/{id}/BACKUP.json");
+        let of = shared.get(&path).await.unwrap().unwrap();
+        let mut of: serde_json::Value = serde_json::from_slice(&of).unwrap();
+        of.as_object_mut().unwrap().remove("number").unwrap();
+        let of = serde_json::to_vec(&of).unwrap();
+        shared.put(&path, of).await.unwrap();
+    }
+    let first = format!("backups/{}/", ids[0]);
+    let before = files(&shared).await;
+
+    let later = t0 + 36 * 86_400;
+    let wrong = Hooks::awaiting(
+        Point::Listed("events"),
+        own.set("secret_access_key = 'wrong'"),
+    );
+    let e = run_with(db.store(), &refused, plan(later), wrong).await;
+    assert!(e.unwrap_err().to_string().contains("ACCESS_DENIED"));
+    let after: BTreeMap<String, Vec<u8>> = files(&shared).await.into_iter().collect();
+    for (path, bytes) in &before {
+        let there = after.get(path) == Some(bytes);
+        assert_eq!(there, !path.starts_with(&first), "{path}");
+    }
+
+    let next = run(db.store(), &shared, plan(later + 60)).await.unwrap();
+    assert_eq!(
+        (next.expiry_before.backups, next.expiry_after.backups),
+        (0, 1)
+    );
+    let m = manifest(&shared, &next.id).await;
+    let dec = entry(&m, "events", "202412");
+    assert_eq!((m.number, dec.rows, dec.chain.len()), (1, 10, 0));
+    let left = files(&shared).await;
+    let of_old = |path: &str| ids.iter().any(|id| path.contains(id.as_str()));
+    assert!(!left.iter().any(|(path, _)| of_old(path)), "{left:?}");
+    clean(&shared).await;
+}
+
 // Property (docs/spec/deploy.md#backup-changed): what a partition holds says whether it is copied, never a clock or a
 // count. After a backup whose clock was a day ahead, a month that lost one event and got another one is copied, though its
 // rows are as many and its parts older than that backup; the other month is not, though the delete gave its parts new
@@ -1577,11 +1632,11 @@ async fn collection_follows_the_secret_file() {
     insert(&db, DEC, 3, 0).await;
     let own = OwnCollection::new(&db);
     let right = own.target(&db, SECRET).await;
-    let ch = db.clickhouse();
+    let (ch, client) = (db.clickhouse(), db.store().clickhouse());
 
     // a. No collection yet: the write creates it, with the three keys, and a BACKUP through it passes.
     assert_eq!(own.keys().await, None);
-    right.write_collection(ch).await.unwrap();
+    right.write_collection(client).await.unwrap();
     assert_eq!(own.keys().await, Some(three_keys()));
     backup_through(&db, &right, 0).await.unwrap();
 
@@ -1590,13 +1645,16 @@ async fn collection_follows_the_secret_file() {
     own.set(r"region = 'x', `my-key` = 'y', `\xFF` = 'z', `a` = '1', `a.b` = '2'")
         .await;
     assert_eq!(own.keys().await.unwrap().len(), 8);
-    right.write_collection(ch).await.unwrap();
+    right.write_collection(client).await.unwrap();
     assert_eq!(own.keys().await, Some(three_keys()));
 
     // c. Two writers at once, each deleting the same stale key: the one that loses reads the keys again and passes.
     for round in 0..20 {
         own.set("region = 'x'").await;
-        let (one, two) = tokio::join!(right.write_collection(ch), right.write_collection(ch));
+        let (one, two) = tokio::join!(
+            right.write_collection(client),
+            right.write_collection(client)
+        );
         one.unwrap();
         two.unwrap();
         assert_eq!(own.keys().await, Some(three_keys()), "round {round}");
@@ -1606,7 +1664,7 @@ async fn collection_follows_the_secret_file() {
     // the type ACCESS_DENIED, never `(ACCESS_DENIED)`, code 497, a missing grant. The binary's own client is refused
     // too: there a `backup run` with this secret ends, exit 1.
     let wrong = own.target(&db, "wrong-secret").await;
-    wrong.write_collection(ch).await.unwrap();
+    wrong.write_collection(client).await.unwrap();
     let e = backup_through(&db, &wrong, 1)
         .await
         .unwrap_err()
@@ -1620,7 +1678,7 @@ async fn collection_follows_the_secret_file() {
     assert_eq!(e.exit_code(), 1);
 
     // e. The right secret again: the next BACKUP uses it, with no restart.
-    right.write_collection(ch).await.unwrap();
+    right.write_collection(client).await.unwrap();
     backup_through(&db, &right, 2).await.unwrap();
 
     // f. A key that no ALTER removes: `url[0]` beside `url`. The write fails after its second try, exit 1, and names
@@ -1631,7 +1689,7 @@ async fn collection_follows_the_secret_file() {
         .await
         .unwrap();
     own.set("`url[0]` = 'x'").await;
-    let e = right.write_collection(ch).await.unwrap_err();
+    let e = right.write_collection(client).await.unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
     let Error::BackupFailed { detail, fix } = &e else {
         panic!("{e}")
@@ -1712,13 +1770,19 @@ async fn collection_write_under_backup() {
     let own = OwnCollection::new(&db);
     let target = own.target(&db, SECRET).await;
     let ch = db.clickhouse();
-    target.write_collection(ch).await.unwrap();
+    target
+        .write_collection(db.store().clickhouse())
+        .await
+        .unwrap();
 
     // a.
     let stop = std::sync::atomic::AtomicBool::new(false);
     let writes = async {
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            target.write_collection(ch).await.unwrap();
+            target
+                .write_collection(db.store().clickhouse())
+                .await
+                .unwrap();
         }
     };
     let backups = async {
@@ -1775,7 +1839,10 @@ async fn collection_write_under_backup() {
                 tokio::task::yield_now().await;
                 continue;
             };
-            target.write_collection(ch).await.unwrap();
+            target
+                .write_collection(db.store().clickhouse())
+                .await
+                .unwrap();
             let still: u64 = ch
                 .query("SELECT count() FROM system.processes WHERE query_id = ?")
                 .bind(&backup)
