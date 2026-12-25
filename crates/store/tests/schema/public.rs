@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bigbrotr_core::kinds::RESTRICTED;
-use bigbrotr_store::migrations::{CLICKHOUSE, statements};
+use bigbrotr_store::migrations::{CLICKHOUSE, statements, view};
 use bigbrotr_store::testkit::TempDb;
 use regex::Regex;
 
@@ -49,23 +49,26 @@ async fn estimate(db: &TempDb, user: &str, sql: &str) -> Result<u64, String> {
         .map_err(|e| e.to_string())
 }
 
-// Property: an anonymous read of a scan view and of a parametric view gives the rows that `reader` gets, though both
-// set a setting in their definition and `readonly = 1` refuses one in the query: `bb.event` with one kind and a
-// one-day range, and `bb.sightings_of`, whose URLs come through the relay map. Source of truth: the answer of
-// `reader`, and the id and the four copies of the event that the fixture writes on that day.
+// Property: an anonymous read of a scan view, and of a view with parameters as the core sends it, gives the rows that
+// `reader` gets, though both set a setting in their definition and `readonly = 1` refuses one in the query: `bb.event`
+// with one kind and a one-day range, and `bb.sightings_of`, whose URLs come through the relay map. Source of truth: the
+// answer of `reader`, and the id and the four copies of the event that the fixture writes on that day.
 #[tokio::test]
 async fn public_reads_scan_views() {
     let db = TempDb::new().await;
     fixture::write(&db).await;
     let (reader, public) = (db.reader().await, db.reader_public().await);
     let day = C1 - C1 % 86_400;
+    let of_one = |name: &str| view(name, &[("id", &format!("'{E1}'"))]);
     let event = format!(
         "SELECT formatRowNoNewline('TSV', *) FROM bb.event \
-         WHERE kind = (SELECT any(kind) FROM bigbrotr.event_found(id = '{E1}')) AND created_at >= {day} \
-         AND created_at < {day} + 86400 ORDER BY id"
+         WHERE kind = (SELECT any(kind) FROM {}) AND created_at >= {day} \
+         AND created_at < {day} + 86400 ORDER BY id",
+        of_one("event_found")
     );
     let sightings = format!(
-        "SELECT formatRowNoNewline('TSV', *) AS r FROM bb.sightings_of(id = '{E1}') ORDER BY r"
+        "SELECT formatRowNoNewline('TSV', *) AS r FROM {} ORDER BY r",
+        of_one("bb.sightings_of")
     );
     let events = read(&db, &public, &event).await.unwrap();
     assert!(events.iter().any(|r| r.starts_with(E1)), "{events:?}");
@@ -399,7 +402,7 @@ fn the_grants_are_what_an_answer_reads() {
         .collect();
     let read = Regex::new(r"\b(?:FROM|JOIN|IN)\s+\\?\s*\(?(bigbrotr\.|bb\.)?(\w+)").unwrap();
     let constant = Regex::new(r#"(")(\w+)""#).unwrap();
-    // a view with parameters goes into a statement as its text
+    // a view with parameters goes into a statement as its text: the engine reads what stands behind it, and not the view
     let sent = Regex::new(r#"\bview\(\s*"(bb\.)?(\w+)""#).unwrap();
     let named = |text: &str, by: &Regex| -> BTreeSet<String> {
         let names = by.captures_iter(text).map(|c| name(&c));
@@ -415,13 +418,15 @@ fn the_grants_are_what_an_answer_reads() {
         "src/coverage.rs",
     ];
     let core = core.map(|at| code_under(&root.join(at))).concat();
+    let texts = named(&core, &sent);
+    assert!(texts.contains("bb.sightings_of"), "{texts:?}");
+    let core = sent.replace_all(&core, "");
     let mut needed = named(&core, &read);
     needed.append(&mut named(&core, &constant));
-    needed.append(&mut named(&core, &sent));
     for (table, why) in OF_THE_OPERATOR {
         assert!(needed.remove(table), "no statement reads {table}: {why}");
     }
-    let mut todo: Vec<String> = needed.iter().cloned().collect();
+    let mut todo: Vec<String> = needed.iter().chain(&texts).cloned().collect();
     while let Some(of) = todo.pop() {
         if of_file[&of].contains(" VIEW ") {
             let behind = named(of_file[&of], &read);
