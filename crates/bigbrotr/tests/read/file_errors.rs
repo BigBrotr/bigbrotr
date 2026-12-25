@@ -9,12 +9,13 @@ use super::pages::{self, Env};
 use super::record::{self, Ev, HOUR, hex_of};
 use super::{bigbrotr_in, text};
 
-/// The exit code of `args --json`, its document without the instants of the read, and its warnings about the file.
+/// The exit code of `args --json`, its document without the instants and the cost of the read, and its warnings about
+/// the file.
 fn read(dir: &Path, args: &[&str], env: &Env) -> (Option<i32>, Value, Vec<String>) {
     fn still(doc: &mut Value) {
         match doc {
             Value::Object(keys) => {
-                for key in ["as_of_ms", "at_ms"] {
+                for key in ["as_of_ms", "at_ms", "cost"] {
                     keys.remove(key);
                 }
                 keys.values_mut().for_each(still);

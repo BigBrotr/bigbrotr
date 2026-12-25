@@ -313,7 +313,7 @@ pub(crate) const KEYS: &[Key] = &[
         table: "resources",
         name: "memory",
         release: "v0.1",
-        takes: "size, at least what the services need together",
+        takes: r#"size, at least what the services need together: `"3GB"` at the default keys"#,
         unit: Some("bytes"),
         readers: &[Collect, Maintain, Migrate],
         read: |file, item, config| config.memory = file.size("resources.memory", item, "11GB"),

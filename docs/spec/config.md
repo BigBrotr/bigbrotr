@@ -556,16 +556,17 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 
 `memory` is written in the file and never detected at start. `init` writes the computed need of the answers, rounded up to a whole GB, never a share of the RAM. `config check`: `memory` below what the services need together is an error that names the smallest value of this file ([Shares](#shares)); above the RAM of the machine is a warning (`MemTotal`: the installation that runs has its part of the free RAM already, and the limit of the container of the command is not that of the machine); below the computed need is a warning that names how many relays stay out of live or, when each has its live socket, how many sockets history gets of those that it would use. It is no error: an installation whose list grew goes on with what its memory holds.
 
-<a id="memory-parts"></a>**`[resources.memory_parts]`**: the part of `memory` that one service gets, kept as written. Each key is `"auto"` by default: what the work of the service needs, and the rest to ClickHouse and collect ([Shares](#shares)). `config check` prints each part with its reason.
+<a id="memory-parts"></a>
+**`[resources.memory_parts]`**: the part of `memory` that one service gets, kept as written. Each key is `"auto"` by default: what the work of the service needs, and the rest to ClickHouse and collect ([Shares](#shares)). `config check` prints each part with its reason.
 
-| Key | Type | Set it when | From |
+| Key | Type | Meaning | From |
 |---|---|---|---|
-| `clickhouse` | `"auto"`, or a size of at least `"1GiB"` | a query or a merge runs out of memory, or the alert `ClickHouseRestarts` fires | v0.6 |
-| `collect` | `"auto"`, or a size of at least `"790MB"` | history shall be faster, or ClickHouse shall have the rest | v0.6 |
-| `postgres` | `"auto"`, or a size of at least `"192MiB"` | the alert `PostgresRestarts` fires: the kernel ends its processes | v0.6 |
-| `serve` | `"auto"`, or a size of at least `"64MiB"` | many readers reconcile large sets with the archive relay | v0.6 |
-| `census` | `"auto"`, or a size of at least `"32MiB"` | it is killed for its memory, or the machine is very small | v0.6 |
-| `maintain` | `"auto"`, or a size of at least `"32MiB"` | the ranking needs more than `memory` / 16 | v0.6 |
+| `clickhouse` | `"auto"` or a size, at least `"1GiB"` | the part of ClickHouse; set it when a query or a merge runs out of memory, or the alert `ClickHouseRestarts` fires | v0.6 |
+| `collect` | `"auto"` or a size, at least `"790MB"` | the part of collect; set it when history shall be faster, or ClickHouse shall have the rest | v0.6 |
+| `postgres` | `"auto"` or a size, at least `"192MiB"` | the part of PostgreSQL; set it when the alert `PostgresRestarts` fires: the kernel ends its processes | v0.6 |
+| `serve` | `"auto"` or a size, at least `"64MiB"` | the part of serve; set it when many readers reconcile large sets with the archive relay | v0.6 |
+| `census` | `"auto"` or a size, at least `"32MiB"` | the part of the census; set it when it is killed for its memory, or the machine is very small | v0.6 |
+| `maintain` | `"auto"` or a size, at least `"32MiB"` | the part of maintain; set it when the ranking needs more than `memory` / 16 | v0.6 |
 
 <a id="cores"></a>**`cores`.** `config env` reads the cores of the machine and writes the limit of each service into `deploy/compose.yaml` (`cpus`): ClickHouse gets three quarters of `cores`, collect one quarter, so together they never use more. The parts are those of staging, live and history on 4 cores for 4.7 h: ClickHouse 1.96 cores, collect 0.58, PostgreSQL 0.07 (measured, 2026-12-23). PostgreSQL, the census and maintain have no limit, because a small one makes each commit of collect wait. So with `[rank] seeds` maintain takes a quarter of `cores` beside these, at least one, for the minutes of the ranking after each closed insert day ([statistics.md#rank](statistics.md#rank)). The rest follows the limit: ClickHouse and the pool of collect that checks signatures count their cores under it; the merge threads of ClickHouse are at most `cores` ([deploy.md#sizing](deploy.md#sizing)); `migrate` gives reads half of the cores of ClickHouse ([flow.md#reader-limits](flow.md#reader-limits)). `config env` and `config check` refuse a number above the cores of the machine, because Docker starts no service with it. After a change of the machine `"auto"` gives other limits: `config check` says `generated files stale`. Fewer cores make history slower and never drop a copy. Tests: `config_env::engine_settings_follow_the_machine`, `services::cores`.
 
