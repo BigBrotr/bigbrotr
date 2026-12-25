@@ -1668,30 +1668,49 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
 CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY {password:String};
 ALTER USER reader_public SETTINGS PROFILE 'bb_public';
 
--- The core reads the raw tables and the views for an anonymous request too.
-GRANT SELECT ON bigbrotr.* TO reader_public;
-GRANT SELECT ON bb.* TO reader_public;
+-- What an answer to an anonymous request reads, by name: the tables and views of the statements of the core, and what
+-- stands behind such a view (docs/spec/security.md#public-mode). Every other table is closed: those that a job makes
+-- beside a table (`<table>_next`, `<table>_slice`, `<table>_part`) too, where no policy holds, because a policy goes by
+-- the name of its table. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
+GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrotr.sessions,
+    SELECT ON bigbrotr.retention, SELECT ON bigbrotr.transitions, SELECT ON bigbrotr.relays,
+    SELECT ON bigbrotr.collect_span, SELECT ON bigbrotr.config_log, SELECT ON bigbrotr.id_index,
+    SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_time, SELECT ON bigbrotr.by_author, SELECT ON bigbrotr.by_arrival,
+    SELECT ON bigbrotr.relay_canon, SELECT ON bigbrotr.prune_log, SELECT ON bigbrotr.imports,
+    SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log, SELECT ON bigbrotr.rounds,
+    SELECT ON bigbrotr.checks, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs, SELECT ON bigbrotr.ip_info,
+    SELECT ON bigbrotr.relay_latest, SELECT ON bigbrotr.relay_health_day, SELECT ON bigbrotr.kind_day,
+    SELECT ON bigbrotr.relay_day, SELECT ON bigbrotr.relay_kind_month, SELECT ON bigbrotr.relay_span,
+    SELECT ON bigbrotr.replication, SELECT ON bigbrotr.author_kind, SELECT ON bigbrotr.coverage_span,
+    SELECT ON bigbrotr.coverage_month, SELECT ON bigbrotr.active_authors, SELECT ON bigbrotr.current,
+    SELECT ON bigbrotr.deletion, SELECT ON bigbrotr.list_span, SELECT ON bigbrotr.write_relay_span,
+    SELECT ON bigbrotr.author_relay, SELECT ON bigbrotr.relay_declared, SELECT ON bigbrotr.overlap,
+    SELECT ON bigbrotr.seen_only_here, SELECT ON bigbrotr.replication_month, SELECT ON bigbrotr.delay_first,
+    SELECT ON bigbrotr.kinds, SELECT ON bigbrotr.headline_log, SELECT ON bigbrotr.seen_day,
+    SELECT ON bigbrotr.cited_day, SELECT ON bigbrotr.author_volume_month, SELECT ON bigbrotr.author_cohort,
+    SELECT ON bigbrotr.author_dist, SELECT ON bigbrotr.relay_reach, SELECT ON bigbrotr.arrival_spread,
+    SELECT ON bigbrotr.id_checks, SELECT ON bigbrotr.deletion_compliance, SELECT ON bigbrotr.no_holder_left,
+    SELECT ON bigbrotr.selective_absence, SELECT ON bigbrotr.selective_absence_author,
+    SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
+    SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
+    SELECT ON bigbrotr.nip11_facts, SELECT ON bb.relay, SELECT ON bb.session, SELECT ON bb.relay_health_day,
+    SELECT ON bigbrotr.event_found, SELECT ON bb.sightings_of, SELECT ON bb.events_of, SELECT ON bigbrotr.lists_at,
+    SELECT ON bigbrotr.event_presence, SELECT ON bb.presence, SELECT ON bb.presence_of
+  TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
 
 -- The events of the restricted kinds are not for a reader without a token (docs/spec/security.md#public-mode). The engine
 -- adds the condition to each read of this user, also through a view, so no route can forget it. A user with no policy
--- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A table
--- with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
+-- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A granted
+-- table with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
 CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.samples,
-    bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions, bigbrotr.list_span, bigbrotr.day_bodies,
-    bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new, bigbrotr.day_tags, bigbrotr.month_bodies,
-    bigbrotr.month_events, bigbrotr.absence_pairs, bigbrotr.author_month_work, bigbrotr.selective_absence_author,
-    bigbrotr.prune_keys
+    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival,
+    bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_span, bigbrotr.selective_absence_author
   USING kind NOT IN ({restricted_kinds}) TO reader_public;
 -- The tables whose key starts with a person: the hidden rows are a partition, so that the rows of a read do not tell how
 -- many this person has (docs/spec/api.md#restricted-cost).
 CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay
   USING restricted = 0 TO reader_public;
--- Ids and authors of every kind with no column that tells the kind. No answer to a visitor reads them.
-CREATE ROW POLICY OR REPLACE closed ON
-    bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_kept, bigbrotr.prune_stats
-  USING 0 TO reader_public;
 
 -- Scan views. Each merges with FINAL per partition, so its memory is bounded by the largest month
 -- (docs/spec/data.md#exact-counts). A filter on a hex column reads every row the view covers: give a kind and a

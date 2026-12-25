@@ -1006,7 +1006,6 @@ async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, 
         "CREATE WORKLOAD ",
         " SETTINGS PROFILE ",
         "restricted ON ",
-        "closed ON ",
     ] {
         assert!(
             file.iter().any(|l| l.contains(kind)),
@@ -1025,8 +1024,7 @@ async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, 
                 && (f.contains(" PROFILE ")
                     || f.starts_with("CREATE RESOURCE ")
                     || f.starts_with("CREATE WORKLOAD ")
-                    || f.starts_with("restricted ON ")
-                    || f.starts_with("closed ON "))
+                    || f.starts_with("restricted ON "))
         })
         .map(|(c, _)| c)
         .collect();
@@ -1048,7 +1046,7 @@ async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, 
         .unwrap();
     // The grants on the second database come beside those of the first. A row policy belongs to its table, so those of
     // the first database stay as they are.
-    let is_policy = |l: &String| l.starts_with("restricted ON ") || l.starts_with("closed ON ");
+    let is_policy = |l: &String| l.starts_with("restricted ON ");
     let after = access_state(&ch).await;
     let after = after.into_iter().filter(|l| !l.contains(" ON second."));
     let (policies, after): (Vec<String>, Vec<String>) = after.partition(is_policy);

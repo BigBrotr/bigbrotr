@@ -4,7 +4,7 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question,
+    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, QUESTIONS, Question,
     RankEstimateDoc, Software, Sought,
 };
 use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode, encode};
@@ -657,17 +657,20 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
             kinds,
             groups,
             period,
+            against,
             page,
             ..
         } => {
             let (groups, sort) = grouped(kinds, groups);
             let period = period.map(Into::into);
+            let compare = against.compare.map(Into::into);
             Ask::Events(
                 EventsAsk {
                     range,
                     groups,
                     sort,
                     period,
+                    compare,
                     as_of,
                 },
                 page,
@@ -676,9 +679,11 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
         StatsCmd::Replication {
             kinds,
             count_by,
+            against,
             page,
             ..
         } => {
+            let compare = against.compare.map(Into::into);
             let kinds = kinds.kinds.clone();
             let count_by = (*count_by).into();
             Ask::Replication(
@@ -686,17 +691,25 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                     range,
                     kinds,
                     count_by,
+                    compare,
                     as_of,
                 },
                 page,
             )
         }
-        StatsCmd::Authors { period, page, .. } => {
+        StatsCmd::Authors {
+            period,
+            against,
+            page,
+            ..
+        } => {
             let period = period.map(Into::into);
+            let compare = against.compare.map(Into::into);
             Ask::Authors(
                 AuthorsAsk {
                     range,
                     period,
+                    compare,
                     as_of,
                 },
                 page,
@@ -705,15 +718,18 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
         StatsCmd::AuthorVolume {
             kinds,
             groups,
+            against,
             page,
             ..
         } => {
             let (groups, sort) = grouped(kinds, groups);
+            let compare = against.compare.map(Into::into);
             Ask::AuthorVolume(
                 AuthorVolumeAsk {
                     range,
                     groups,
                     sort,
+                    compare,
                     as_of,
                 },
                 page,
@@ -730,7 +746,17 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 page,
             )
         }
-        StatsCmd::Deletions { page, .. } => Ask::Deletions(DeletionsAsk { range, as_of }, page),
+        StatsCmd::Deletions { against, page, .. } => {
+            let compare = against.compare.map(Into::into);
+            Ask::Deletions(
+                DeletionsAsk {
+                    range,
+                    compare,
+                    as_of,
+                },
+                page,
+            )
+        }
         StatsCmd::Overlap {
             relay,
             relay_a,
@@ -887,22 +913,38 @@ fn out_of_range(reason: String, day: impl std::fmt::Display, field: &str) -> Fai
 }
 
 /// The failure of `stats <word>` with a word that is no question of this release (docs/spec/api.md#res-stats: a question
-/// of a later release is not found); `None` for another error of clap.
+/// of a later release is not found), and of `--compare` on a question that takes none; `None` for another error of clap.
 pub(crate) fn no_question(e: &clap::Error) -> Option<Failure> {
     // The usage line is where clap names the command that the word was given to.
-    let of_stats = e.kind() == ErrorKind::InvalidSubcommand
-        && matches!(
-            e.get(ContextKind::Usage),
-            Some(ContextValue::StyledStr(line)) if line.to_string().contains("bigbrotr stats")
-        );
-    of_stats.then(|| {
-        Failure::not_found(
+    let of_stats = matches!(
+        e.get(ContextKind::Usage),
+        Some(ContextValue::StyledStr(line)) if line.to_string().contains("bigbrotr stats")
+    );
+    let flag = matches!(e.get(ContextKind::InvalidArg), Some(ContextValue::String(arg)) if arg == "--compare");
+    match e.kind() {
+        ErrorKind::InvalidSubcommand if of_stats => Some(Failure::not_found(
             Sought::Question,
             "stats has no such question".into(),
             "the word after stats is no question of this release".into(),
             vec!["bigbrotr stats --help".into()],
-        )
-    })
+        )),
+        ErrorKind::UnknownArgument if of_stats && flag => {
+            let with = QUESTIONS
+                .iter()
+                .filter(|q| q.built.is_some_and(|b| b.field.is_some()));
+            let with: Vec<String> = with.map(|q| q.name.replace('_', "-")).collect();
+            Some(invalid_filter(
+                ("compare", "no number stands for this command".into()),
+                "this stats command takes no --compare".into(),
+                format!(
+                    "a change is of the one number that stands for a question: {} have one",
+                    with.join(", ")
+                ),
+                "leave out --compare".into(),
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// The reference of `author`: a key, never an event. The reason of a refusal never holds the input: it can be a
