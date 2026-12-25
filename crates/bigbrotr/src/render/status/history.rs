@@ -1,13 +1,14 @@
 //! `bigbrotr status history` (docs/spec/cli.md#status, docs/spec/flow.md#governor): what history does now, how far it
 //! is, and each limit of its speed beside the value of the last tick.
 
+use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
 
 use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
 use super::super::inert::inert;
 use super::super::mark::Mark;
 use super::super::screen::Screen;
-use super::{LABEL, NO_COLLECT, history_done, late, runs, start};
+use super::{LABEL, NO_COLLECT, Next, history_done, late, runs};
 use crate::cli::Style;
 use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
@@ -15,6 +16,8 @@ use crate::status::stages::{
     CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP,
 };
 
+/// The command of the screen.
+const OWN: &str = "bigbrotr status history";
 /// The column of the values of the limits, after an indent of two spaces.
 const VALUE: usize = 14;
 /// A value that the last tick did not read (docs/spec/api.md#res-status).
@@ -23,10 +26,11 @@ const NOT_READ: &str = "not read";
 pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     if !doc.collects {
-        s.answer::<&str>(NO_COLLECT, &[]);
+        super::answer(&mut s, Some(&doc.verdict), OWN, NO_COLLECT, Next::Nothing);
         return s.end();
     }
-    answer(&mut s, doc, style);
+    let (sentence, next) = answer(doc, style);
+    super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
     s.row("history", &[done(doc, style), windows(doc, style)]);
     let mut speed = vec![if doc.credit_cap_bytes == 0 {
         "not known: the last tick is of a job, not of collect".to_owned()
@@ -210,17 +214,12 @@ fn held(doc: &HistoryDoc) -> Vec<(String, Option<&'static str>)> {
             Some("bigbrotr status disk"),
         ));
     }
-    if held(Input::Parts) || held(Input::Merges) || held(Input::Delayed) {
+    let slow = [Input::Parts, Input::Merges, Input::Chain, Input::Delayed];
+    if slow.into_iter().any(held) {
         why.push((
             "the database cannot keep up with the writes, mostly because of a slow disk or too little memory"
                 .to_owned(),
             Some("bigbrotr config check"),
-        ));
-    }
-    if held(Input::Chain) {
-        why.push((
-            "each write takes too long".to_owned(),
-            Some("bigbrotr status collect -v"),
         ));
     }
     if held(Input::Cold) {
@@ -248,34 +247,22 @@ fn held(doc: &HistoryDoc) -> Vec<(String, Option<&'static str>)> {
 }
 
 /// What history does now, why it is slow, and how it goes on.
-fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
+fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
     let Some(c) = doc.collect.as_ref().filter(|c| runs(c.state)) else {
-        s.answer(
-            "History does not go on, because collect does not run.",
-            &start("collect"),
-        );
-        return;
+        let why = "History does not go on, because collect does not run.";
+        return (why.to_owned(), Next::Run(vec![Service::Collect.start()]));
     };
     if let Some((late, fix)) = late(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
-        s.answer(
-            &format!("{late} The numbers below are of its last tick."),
-            &[fix],
-        );
-        return;
+        let why = format!("{late} The numbers below are of its last tick.");
+        return (why, Next::Run(vec![fix]));
     }
     if c.held_by.as_deref() == Some(PRUNE) {
-        s.answer::<&str>(
-            "History waits with collect for a prune, and goes on by itself when it ends. Nothing to do.",
-            &[],
-        );
-        return;
+        let why = "History waits with collect for a prune, and goes on by itself when it ends.";
+        return (why.to_owned(), Next::Nothing);
     }
-    let nothing = |s: &mut Screen<'_>, text: &str| {
-        s.answer::<&str>(&format!("{text} Nothing to do."), &[]);
-    };
     if c.relays.history == 0 {
-        nothing(s, "There is no history to fetch.");
-        return;
+        let why = "There is no history to fetch.";
+        return (why.to_owned(), Next::Nothing);
     }
     let why = held(doc);
     if !why.is_empty() {
@@ -288,11 +275,14 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
             "History is slow"
         };
         let reasons: Vec<&str> = why.iter().map(|(reason, _)| reason.as_str()).collect();
-        let mut fixes: Vec<&str> = why.iter().filter_map(|(_, fix)| *fix).collect();
+        let mut fixes: Vec<String> = why
+            .iter()
+            .filter_map(|(_, fix)| fix.map(str::to_owned))
+            .collect();
         fixes.dedup();
         let edit = fixes.is_empty();
         if edit {
-            fixes.push(APPLY);
+            fixes.push(APPLY.to_owned());
         }
         let more = match (edit, style.detail) {
             (true, _) => {
@@ -307,27 +297,23 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
             ),
             (false, false) => String::new(),
         };
-        s.answer(&format!("{how}: {}.{more}", reasons.join("; ")), &fixes);
-        return;
+        let why = format!("{how}: {}.{more}", reasons.join("; "));
+        return (why, Next::Run(fixes));
     }
     if c.relays.history_done >= c.relays.history {
-        nothing(s, "The history of every relay is done.");
-        return;
+        let why = "The history of every relay is done.";
+        return (why.to_owned(), Next::Nothing);
     }
     let wanted = if doc.held_by.contains(&Input::Wanted) {
         " It fetches the ids that it knows before it asks for more."
     } else {
         ""
     };
-    if doc.credit_bytes < doc.credit_cap_bytes {
-        nothing(
-            s,
-            &format!(
-                "History goes on at {} of its full speed and gets faster.{wanted}",
-                percent_whole(speed(doc))
-            ),
-        );
+    let why = if doc.credit_bytes < doc.credit_cap_bytes {
+        let speed = percent_whole(speed(doc));
+        format!("History goes on at {speed} of its full speed and gets faster.{wanted}")
     } else {
-        nothing(s, &format!("History goes on at full speed.{wanted}"));
-    }
+        format!("History goes on at full speed.{wanted}")
+    };
+    (why, Next::Nothing)
 }

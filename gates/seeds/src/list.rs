@@ -26,6 +26,44 @@ pub const HEADER: [&str; 14] = [
     "text",
     "text_all",
 ];
+/// Domains whose names do not last: quick tunnels, where a name lives as long as one run, and names that hold an
+/// address, which can pass to somebody else.
+const PASSING: [&str; 11] = [
+    "trycloudflare.com",
+    "ngrok-free.app",
+    "ngrok-free.dev",
+    "ngrok.app",
+    "ngrok.io",
+    "loca.lt",
+    "lhr.life",
+    "serveo.net",
+    "pinggy.link",
+    "sslip.io",
+    "nip.io",
+];
+/// The words of the paths that bots make up, one to three of them joined by dashes: every such path of the candidates of
+/// the first pass uses these 52 (census.md, sources: 86.5% of the URLs with a path).
+const BOT_WORDS: [&str; 52] = [
+    "alpha", "anchor", "beacon", "bravo", "charlie", "cipher", "delta", "dynamo", "echo", "ember",
+    "flint", "foxtrot", "glyph", "golf", "haven", "hotel", "india", "ivory", "jade", "juliet",
+    "karma", "kilo", "lantern", "lima", "marble", "mike", "nexus", "november", "onyx", "oscar",
+    "papa", "prism", "quartz", "quebec", "raven", "romeo", "sable", "sierra", "tango", "titan",
+    "umbra", "uniform", "vertex", "victor", "warden", "whiskey", "xenon", "xray", "yankee",
+    "yonder", "zenith", "zulu",
+];
+
+/// The URL does not last or is no address of its own: its host is an IP address or a name of `PASSING`, or its last path
+/// segment is made of `BOT_WORDS`, which the host serves as its one relay (census.md, alias test).
+pub fn passing(url: &RelayUrl) -> bool {
+    let host = url.host();
+    let of = |d: &&str| host.strip_suffix(*d).is_some_and(|h| h.ends_with('.'));
+    let last = url.path().rsplit('/').next().unwrap_or("");
+    let words: Vec<&str> = last.split('-').collect();
+    url.ip().is_some()
+        || PASSING.iter().any(of)
+        || (words.len() <= 3 && words.iter().all(|w| BOT_WORDS.contains(w)))
+}
+
 /// The shortest window of a list: one validation pass (start value).
 pub const HOURS: u64 = 6;
 
@@ -151,6 +189,11 @@ pub fn check(text: &str, exclude: &Exclude) -> Result<usize, String> {
             .ok_or_else(|| format!("relay {n}: the URL is not in its canonical form"))?;
         if url.secret_path() {
             return Err(format!("relay {n}: the URL has a secret path"));
+        }
+        if passing(&url) {
+            return Err(format!(
+                "relay {n}, {address}: a name that does not last, or a path that a bot made up"
+            ));
         }
         if exclude.holds(&url) {
             return Err(format!(

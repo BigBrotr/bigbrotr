@@ -42,6 +42,7 @@ use bigbrotr_net::dial::Guard;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::status::Limits;
 use bigbrotr_serve::settings::{Settings, Surface};
+use bigbrotr_store::lookup;
 use bigbrotr_store::ops::backup::manifest::KEEP_DAYS;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -54,6 +55,7 @@ use crate::alerts;
 use crate::cli::{COPY_FILE, out_of_sight};
 use crate::date::Date;
 use crate::key::{KeyFile, Needs};
+pub(crate) use bigbrotr_core::service::Service;
 pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
 pub(crate) use changes::{Changes, RemovedKey, changes};
@@ -62,15 +64,15 @@ pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Layout, MESSAGE_POOL,
-    POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list, census_gap, need,
-    sockets_of_need, whole_gb,
+    AS_THE_LARGEST, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Layout,
+    MESSAGE_POOL, POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list,
+    census_gap, need, sockets_of_need, whole_gb,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
 use filters::Filters;
 pub(crate) use identity::{IDENTITY_NPUB, Identity, alone, needs, source};
-pub(crate) use keys::Service;
+pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
 pub(crate) use loaded::{loaded, why};
 pub(crate) use rank::Rank;
@@ -220,6 +222,14 @@ impl Config {
     fn names_relays(&self) -> bool {
         !matches!(&self.relays, Relays::Listed(list) if list.is_empty())
     }
+
+    /// The relays that the census measures, and collect reads.
+    pub(crate) fn measured(&self) -> lookup::Relays {
+        match &self.relays {
+            Relays::Discovered => lookup::Relays::Discovered,
+            Relays::Listed(list) => lookup::Relays::List(list.clone()),
+        }
+    }
 }
 
 /// `since` as written (docs/spec/config.md#time-window).
@@ -311,6 +321,8 @@ pub(crate) struct FromKeys {
     pub(crate) message_limit: u64,
     /// `Config::collects`.
     pub(crate) collects: bool,
+    /// `[collect] relays`: the relays that collect reads and the census measures.
+    pub(crate) relays: lookup::Relays,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) new_connections_per_second: usize,
@@ -359,6 +371,7 @@ impl FromKeys {
             split: Split::of(memory, &layout),
             message_limit: config.max_event_size + MESSAGE_MARGIN,
             collects: config.collects(),
+            relays: config.measured(),
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,
@@ -382,6 +395,8 @@ impl FromKeys {
             clickhouse_memory: self.split.clickhouse,
             postgres_memory: self.split.postgres,
             collects: self.collects,
+            relays: self.relays.clone(),
+            disk: crate::machine::data_volume,
             rules: alerts::said(),
         }
     }

@@ -189,11 +189,7 @@ async fn finds_seeded_faults() {
     );
     assert_eq!(report.exit_code(), 0);
     let data = clean.data.unwrap();
-    assert_eq!(
-        (data.events, data.sightings, data.relays_with_sightings),
-        (20, 41, Some(2))
-    );
-    assert_eq!((data.exact, data.span_s), (true, Some(0)));
+    assert_eq!((data.exact, data.events), (true, 20));
 
     for (fault, key) in FAULTS {
         let db = TempDb::new().await;
@@ -377,8 +373,8 @@ async fn release(db: &TempDb) {
         .unwrap();
 }
 
-/// No bound on doctor's wait for the epoch in flight: it ends only by its two events, a `batch` row or the lock
-/// gone, so a slow disk makes a test slow and never red. The bound is tested with a wait of 0
+/// No bound on doctor's wait for the epoch in flight: it ends only by its two events, the epoch acknowledged or
+/// the lock gone, so a slow disk makes a test slow and never red. The bound is tested with a wait of 0
 /// (`epoch_in_flight_past_the_wait_is_exit_1`).
 const NO_BOUND: Duration = Duration::MAX;
 
@@ -396,21 +392,21 @@ pub(crate) async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
 
 type Run = tokio::task::JoinHandle<Result<OpsReport, bigbrotr_store::Error>>;
 
-/// `doctor --full` with `wait` for the epoch in flight, in a task of its own, stopped at its first read of `batch`, which
+/// `doctor --full` with `wait` for the epoch in flight, in a task of its own, stopped at its read of `open_epoch`, which
 /// comes after its first read of the record: the test's connection holds the table until the test sends `COMMIT`. Without
-/// `--full` the closure of the days reads `batch` before the record, and the hold would come too early for the race.
-async fn doctor_at_batch(db: &TempDb, wait: Duration) -> Run {
+/// `--full` the closure of the days reads `open_epoch` before the record, and the hold would come too early for the race.
+async fn doctor_at_epochs(db: &TempDb, wait: Duration) -> Run {
     let args = Args {
         full: true,
         ..Args::waiting(wait)
     };
-    doctor_at_batch_as(db, another_store(db).await, args).await
+    doctor_at_epochs_as(db, another_store(db).await, args).await
 }
 
-/// `doctor_at_batch` with `args` and with `store`, whose ClickHouse user can be another one.
-async fn doctor_at_batch_as(db: &TempDb, store: Store, args: Args) -> Run {
+/// `doctor_at_epochs` with `args` and with `store`, whose ClickHouse user can be another one.
+async fn doctor_at_epochs_as(db: &TempDb, store: Store, args: Args) -> Run {
     db.postgres()
-        .batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE open_epoch IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     let mut run = tokio::spawn(async move {
@@ -419,8 +415,8 @@ async fn doctor_at_batch_as(db: &TempDb, store: Store, args: Args) -> Run {
             .map(|d| OpsReport::Doctor(Box::new(d)))
     });
     tokio::select! {
-        () = within("doctor reads batch", waiting(db)) => {}
-        r = &mut run => panic!("doctor ended before it read batch: {r:?}"),
+        () = within("doctor reads open_epoch", waiting(db)) => {}
+        r = &mut run => panic!("doctor ended before it read open_epoch: {r:?}"),
     }
     run
 }
@@ -442,7 +438,7 @@ fn only(key: &str, n: u64) -> Vec<(&'static str, u64)> {
 }
 
 /// Collect lives on until doctor ends: it acknowledges one epoch with no row after the other, from `next`, as it
-/// seals one at each epoch length. So doctor's wait ends whichever epoch was the newest at its `batch` read, and no
+/// seals one at each epoch length. So doctor's wait ends whichever epoch was open at its first read, and no
 /// order of the two tasks leaves doctor waiting. Returns doctor's report and the next epoch number.
 async fn collect_lives_until(run: Run, writer: &mut Writer, mut next: u64) -> (OpsReport, u64) {
     let report = within(
@@ -511,7 +507,7 @@ async fn epoch_between_its_steps_is_no_fault() {
     let (bodies, sightings) = data_counts(&db).await;
     assert_eq!((bodies, sightings), (25, 41));
 
-    let run = doctor_at_batch(&db, NO_BOUND).await;
+    let run = doctor_at_epochs(&db, NO_BOUND).await;
     // The body of the planted sighting, as a writer whose events step ends while doctor reads.
     db.clickhouse()
         .query(
@@ -538,7 +534,7 @@ async fn epoch_between_its_steps_is_no_fault() {
         &mut writer.session_ids(),
     )
     .await;
-    let run = doctor_at_batch(&db, NO_BOUND).await;
+    let run = doctor_at_epochs(&db, NO_BOUND).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     let (report, _) = collect_lives_until(run, &mut writer, next).await;
     assert_eq!(counts(&report), only("events_without_sighting", 1));
@@ -569,7 +565,7 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
     half_written(&db, &mut writer, &events[20..], relays[0]).await;
     plant(&db, "event with no sighting", &relays, &mut ids).await;
 
-    let run = doctor_at_batch(&db, NO_BOUND).await;
+    let run = doctor_at_epochs(&db, NO_BOUND).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     drop((collect, writer));
     let report = within("doctor ends after the session of collect is gone", run)
@@ -596,8 +592,8 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
 }
 
 // Property: an epoch that is still in flight when the wait ends gives no document, so no invariant is printed as a 0
-// that was not checked: doctor fails with `EpochInFlight`, exit 1, and the message names the newest acknowledged
-// epoch. A real fault beside an epoch of either lane in flight gives the same error at the bound, never a 0; beside a
+// that was not checked: doctor fails with `EpochInFlight`, exit 1, and the message names the epoch in
+// flight, so a second run shows whether it is the same one. A real fault beside an epoch of either lane in flight gives the same error at the bound, never a 0; beside a
 // live collect with none in flight it is counted at once. The bound decides nothing else: with the same wait of 0, an
 // acknowledged epoch counts 0, and a collect that is gone (no session on the lock) leaves a count, not an error. Source
 // of truth: docs/spec/cli.md#exit-codes (1: a retry later can succeed) and
@@ -606,7 +602,7 @@ async fn collect_killed_mid_epoch_leaves_a_fault() {
 #[tokio::test]
 async fn epoch_in_flight_past_the_wait_is_exit_1() {
     let in_flight = |e: &bigbrotr_store::Error| match e {
-        bigbrotr_store::Error::EpochInFlight { after, waited_s: 0 } => *after,
+        bigbrotr_store::Error::EpochInFlight { epoch, waited_s: 0 } => *epoch,
         other => panic!("{other:?}"),
     };
     let events = synthetic(25);
@@ -626,11 +622,13 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
     let e = run_with(db.store(), Args::waiting(Duration::ZERO))
         .await
         .unwrap_err();
-    assert_eq!(in_flight(&e), newest);
+    assert_eq!(in_flight(&e), Some(newest + 1));
     assert_eq!(e.exit_code(), 1);
     assert!(
-        e.to_string()
-            .contains(&format!("after epoch {newest} in 0 s")),
+        e.to_string().starts_with(&format!(
+            "epoch {} of collect is still in flight after 0 s",
+            newest + 1
+        )),
         "{e}"
     );
 
@@ -665,7 +663,7 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
     let e = run_with(db.store(), Args::waiting(Duration::ZERO))
         .await
         .unwrap_err();
-    assert_eq!(in_flight(&e), newest + 1);
+    assert_eq!(in_flight(&e), Some(newest + 2));
 
     // Collect is gone: the bound is not reached, and the planted body is a fault with its count.
     drop(collect);
@@ -721,7 +719,7 @@ async fn json_matches_schema() {
     let value = check(&report);
     assert_eq!(report.exit_code(), 0);
     assert_eq!(value["ok"], true);
-    assert_eq!(value["data"]["first_seen_min"], Value::Null);
+    assert_eq!(value["data"]["events"], 0);
     assert_eq!(value["findings"], serde_json::json!([]));
     assert!(
         value["invariants"]
@@ -1331,7 +1329,11 @@ fn unclean_warnings(report: &OpsReport) -> Vec<String> {
         .filter(|f| f.key == UNCLEAN_KEY)
         .map(|f| {
             assert_eq!(f.severity, Severity::Warning, "{f:?}");
-            assert_eq!(f.fix, ["docker compose start collect"], "{f:?}");
+            assert_eq!(
+                f.fix,
+                ["docker compose up -d --no-recreate collect"],
+                "{f:?}"
+            );
             f.detail.clone()
         })
         .collect()
@@ -2510,15 +2512,7 @@ async fn open_day_is_bounded() {
             (epochs, 16, 16 * 32)
         );
         let data = doc.data.unwrap();
-        assert_eq!(
-            (
-                data.exact,
-                data.events,
-                data.sightings,
-                data.relays_with_sightings
-            ),
-            (false, epochs * 60, epochs * 60, None)
-        );
+        assert_eq!((data.exact, data.events), (false, epochs * 60));
         let (rows, each) = rows_read(&db, &mut since).await;
         assert!(
             each,
@@ -2565,10 +2559,7 @@ async fn finds_a_missing_sighting_with_full() {
         assert_eq!(record_checks(&doc), (0, 1), "--full {full}");
         assert_eq!(doc.invariants_part, None, "--full {full}");
         let data = doc.data.unwrap();
-        assert_eq!(
-            (data.exact, data.events, data.sightings),
-            (true, 60_000, 59_999)
-        );
+        assert_eq!((data.exact, data.events), (true, 60_000));
     }
 }
 
@@ -2717,7 +2708,11 @@ fn cut_warnings(report: &OpsReport) -> Vec<String> {
         .filter(|f| f.severity == Severity::Warning && f.key != UNCLEAN_KEY)
         .map(|f| {
             assert_eq!(f.key, "invariants.events_without_sighting", "{f:?}");
-            assert_eq!(f.fix, ["docker compose start collect"], "{f:?}");
+            assert_eq!(
+                f.fix,
+                ["docker compose up -d --no-recreate collect"],
+                "{f:?}"
+            );
             f.detail.clone()
         })
         .collect()
@@ -3016,7 +3011,7 @@ async fn start_between_the_reads_is_no_fault() {
     release(&db).await;
     assert_eq!(truth(&db).await, (0, vec![cut_text(2, 5)]));
 
-    let run = doctor_at_batch(&db, NO_BOUND).await;
+    let run = doctor_at_epochs(&db, NO_BOUND).await;
     // The start's connection: it holds every read and write of epoch_journal until it commits.
     let (start, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
@@ -3265,7 +3260,7 @@ async fn waits_for_a_running_chain_insert() {
         matches!(
             e,
             bigbrotr_store::Error::EpochInFlight {
-                after: 0,
+                epoch: None,
                 waited_s: 0
             }
         ),
@@ -3370,7 +3365,7 @@ async fn no_processes_read_is_an_error() {
     let collect = collect.collect_lock().await.unwrap();
     let mut writer = db.writer().await;
     let census = db.store_as("census").await;
-    let run = doctor_at_batch_as(&db, census, Args::waiting(NO_BOUND)).await;
+    let run = doctor_at_epochs_as(&db, census, Args::waiting(NO_BOUND)).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     let e = within(
         "doctor ends beside a collect that acknowledges one epoch after the other",

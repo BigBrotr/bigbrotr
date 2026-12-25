@@ -384,9 +384,10 @@ fn code_under(at: &Path) -> String {
 
 // Property: the anonymous reader has a grant on each table and view that a statement of the query core reads, and on each
 // that such a view reads, and on nothing else: a table that a public read needs is red without its grant, and a grant that
-// no public read needs is red too. The core has the name of a table in a statement or as a constant that goes into one.
-// Source of truth: the text of the core (`crates/query/src`, `store::lookup`, `store::coverage`) with its files of SQL,
-// the views of the schema file, and `OF_THE_OPERATOR`.
+// no public read needs is red too. The core has the name of a table in a statement or as a constant that goes into one,
+// or it calls a function `Store::<name>` with the client of its request, as the relay document does for `rounds`.
+// Source of truth: the text of the core (`crates/query/src`, `store::lookup`, `store::coverage`) with its files of SQL
+// and those functions, the views of the schema file, and `OF_THE_OPERATOR`.
 #[test]
 fn the_grants_are_what_an_answer_reads() {
     let statements = statements(CLICKHOUSE[0].sql);
@@ -417,7 +418,20 @@ fn the_grants_are_what_an_answer_reads() {
         "src/coverage",
         "src/coverage.rs",
     ];
-    let core = core.map(|at| code_under(&root.join(at))).concat();
+    let mut core = core.map(|at| code_under(&root.join(at))).concat();
+    let store = code_under(&root.join("src"));
+    let called = Regex::new(r"\bStore::(\w+)\(").unwrap();
+    let called: BTreeSet<_> = called
+        .captures_iter(&core)
+        .map(|c| c[1].to_owned())
+        .collect();
+    for name in called {
+        let of = store.split_once(&format!(" fn {name}(")).map(|(_, of)| of);
+        let body = of.and_then(|of| of.split_once("\n    }\n"));
+        core += body
+            .unwrap_or_else(|| panic!("no function Store::{name}"))
+            .0;
+    }
     let texts = named(&core, &sent);
     assert!(texts.contains("bb.sightings_of"), "{texts:?}");
     let core = sent.replace_all(&core, "");
@@ -553,6 +567,105 @@ async fn a_slice_of_a_person_is_a_slice() {
         assert!(one.abs_diff(two) <= granule, "{table}: {one} and {two}");
         let all = rows(&reader, whole("two")).await;
         assert!(all > two + 90_000, "{table}: {all} and {two}");
+    }
+}
+
+// Property: of the tables that the anonymous reader may read, one whose key starts with an id or a person and that holds a
+// kind is cut by `restricted`, so that a read by one of them does not count hidden rows: a table that gets the grant is red
+// until it is. Source of truth: docs/spec/data.md#restricted-partition, and the grants and the keys that the engine lists.
+#[tokio::test]
+async fn a_key_of_an_id_or_a_person_is_cut() {
+    let db = TempDb::new().await;
+    let public = db.reader_public().await;
+    let by_first = |is_cut: &str| {
+        format!(
+            "SELECT t.name FROM system.tables AS t INNER JOIN system.columns AS c ON c.database = t.database AND c.table = t.name \
+             WHERE t.database = currentDatabase() AND c.name = splitByString(', ', t.sorting_key)[1] \
+               AND c.type LIKE 'FixedString(%' AND (t.partition_key = 'restricted') = {is_cut} \
+               AND t.name IN (SELECT table FROM system.columns WHERE database = currentDatabase() AND name IN ('kind', 'restricted')) \
+               AND t.name IN (SELECT table FROM system.grants WHERE user_name = '{public}' AND database = currentDatabase()) \
+             ORDER BY t.name"
+        )
+    };
+    let read = async |sql: String| -> Vec<String> {
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    };
+    assert_eq!(read(by_first("false")).await, [""; 0]);
+    let cut = [
+        "author_kind",
+        "author_relay",
+        "by_author",
+        "id_index",
+        "tags",
+    ];
+    assert_eq!(read(by_first("true")).await, cut);
+}
+
+// Property: the rows of the restricted kinds move no granule of `id_index` and of `author_kind` for the anonymous reader. Its
+// estimate for an id, and for a key, is the same with 40,000 of them as with none: for each one that starts a granule of
+// the open rows, the last one, one beside each, one below and one above them all, and some of the hidden ones. So neither
+// the ids of a list nor its last granule tell that hidden rows lie there. `reader` counts them. Source of truth: the same
+// open rows before and after, `EXPLAIN ESTIMATE`, and docs/spec/api.md#restricted-cost.
+#[tokio::test]
+async fn hidden_rows_move_no_granule() {
+    let db = TempDb::new().await;
+    let (reader, public) = (db.reader().await, db.reader_public().await);
+    for (table, column, granule, open) in [
+        ("id_index", "id8", 256_u32, 5_000_u32),
+        ("author_kind", "pubkey", 8_192, 20_000),
+    ] {
+        // a key is the hash of a number, cut or doubled to the width of the column
+        let fill = |from: u32, n: u32, kind: &str| {
+            let hash = "reinterpretAsFixedString(sipHash64(number))";
+            let row = match table {
+                "id_index" => {
+                    format!("(id8, created_at, kind, pk4) SELECT {hash}, number, {kind}, 'abcd'")
+                }
+                _ => format!(
+                    "(pubkey, kind, n) SELECT concat({hash}, {hash}, {hash}, {hash}), {kind}, 1"
+                ),
+            };
+            format!("INSERT INTO {table} {row} FROM numbers({from}, {n})")
+        };
+        let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+        let merge = format!("OPTIMIZE TABLE {table} FINAL");
+        run(fill(0, open, "1")).await;
+        run(merge.clone()).await;
+        let sql = format!("SELECT lower(hex({column})) FROM {table} ORDER BY {column}");
+        let rows: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+        let starts = rows.iter().step_by(granule.try_into().unwrap());
+        let mut keys: Vec<String> = starts.chain(rows.last()).cloned().collect();
+        let beside = |key: &String| {
+            let head = u64::from_str_radix(&key[..16], 16).unwrap();
+            [head - 1, head + 1].map(|head| format!("{head:016x}{}", &key[16..]))
+        };
+        keys.extend(keys.iter().flat_map(beside).collect::<Vec<_>>());
+        keys.extend(["00", "ff"].map(|byte| byte.repeat(rows[0].len() / 2)));
+        let hidden = format!(
+            "SELECT lower(hex(reinterpretAsFixedString(sipHash64(number)))) FROM numbers({open}, 20)"
+        );
+        let hidden: Vec<String> = db.clickhouse().query(&hidden).fetch_all().await.unwrap();
+        keys.extend(hidden.iter().map(|head| head.repeat(rows[0].len() / 16)));
+        let of_keys = async |user: &str| {
+            let mut all = Vec::new();
+            for key in &keys {
+                let sql =
+                    format!("SELECT kind FROM bigbrotr.{table} WHERE {column} IN (unhex('{key}'))");
+                all.push(estimate(&db, user, &sql).await.unwrap());
+            }
+            all
+        };
+        let before = of_keys(&public).await;
+        assert!(before.contains(&u64::from(granule)), "{table}: {before:?}");
+        let last = before[rows.len().div_ceil(granule.try_into().unwrap())];
+        assert!(
+            last > 0 && last < 2 * u64::from(granule),
+            "{table}: {before:?}"
+        );
+        run(fill(open, 40_000, "[4, 78, 1059, 30078][1 + number % 4]")).await;
+        run(merge).await;
+        assert_eq!(of_keys(&public).await, before, "{table}");
+        assert_ne!(of_keys(&reader).await, before, "{table}");
     }
 }
 

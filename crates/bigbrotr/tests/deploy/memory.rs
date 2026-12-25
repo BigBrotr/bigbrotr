@@ -203,35 +203,45 @@ fn postgres(release: &Release, sql: &str) -> Option<String> {
 /// (`PostgresRestarts`), the start of the checkpointer by SQL.
 #[test]
 fn killed_backends_are_one_alert() {
+    // A session that kills its own backend, so the backend is there until the signal: one of a role can end between a
+    // read of its pid and the kill. The last statement finds no server.
+    const KILL: &str = r"psql -U bigbrotr -Atq <<'SQL'
+SELECT pg_backend_pid() AS pid \gset
+\setenv BACKEND :pid
+\! kill -9 $BACKEND
+SELECT 1;
+SQL
+";
+    // The exit code of psql for a connection that is lost.
+    const LOST: i32 = 2;
     const START: &str =
         "SELECT backend_start FROM pg_stat_activity WHERE backend_type = 'checkpointer'";
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
     release.up();
-    let ticked = |start: &str| {
-        // Two ticks later: the first can have begun before the restart.
+    // maintain counts from the first start that it reads, and the installation is ready before its first evaluation.
+    let evaluated = |start: &str| {
         let sql = format!(
-            "SELECT at > '{start}'::timestamptz + interval '20 s' FROM role_status WHERE role = 'maintain'"
+            "SELECT (fields ->> 'evaluated_ms')::bigint > extract(epoch FROM '{start}'::timestamptz) * 1000 \
+             FROM role_status WHERE role = 'maintain'"
         );
         until("maintain has seen the start", || {
             postgres(&release, &sql).as_deref() == Some("t")
         });
     };
     let mut start = postgres(&release, START).unwrap();
-    ticked(&start);
+    evaluated(&start);
     let mut alerts = Vec::new();
     for _ in 0..2 {
-        let backend = "SELECT pid FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> \
-                       pg_backend_pid() LIMIT 1";
-        let kill = format!("kill -9 {}", postgres(&release, backend).unwrap());
-        let shell = ["postgres", "bash", "-c", &kill];
-        text(&release.compose(&[&EXEC[..], &shell].concat()), &kill);
+        let shell = ["postgres", "bash", "-c", KILL];
+        let killed = release.compose(&[&EXEC[..], &shell].concat());
+        assert_eq!(killed.status.code(), Some(LOST), "{killed:?}");
         let mut new = None;
         until("PostgreSQL started again", || {
             new = postgres(&release, START).filter(|at| !at.is_empty() && *at != start);
             new.is_some()
         });
         start = new.unwrap();
-        ticked(&start);
+        evaluated(&start);
         let status: Value = serde_json::from_str(&release.bigbrotr(&["status", "--json"])).unwrap();
         alerts.push(status["alerts"].as_array().unwrap().clone());
     }

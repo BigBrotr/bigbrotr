@@ -20,7 +20,7 @@ use bigbrotr_census::checks::{Checked, Checks, Net};
 use bigbrotr_census::cycle::Held;
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{CheckStatus, Health};
+use bigbrotr_core::doc::{CheckStatus, Health, Verdict};
 use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_net::addr::{CdnRanges, Clock, Table};
@@ -29,6 +29,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Handle, Header, Hostile, RATE_NOTICE, Rate, Refusal, Server};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{CheckKind, CheckRow, Family, RoundRow, Tcp};
 use clock::{Going, STILL, Virtual};
@@ -1277,12 +1278,16 @@ mod cycle {
             .unwrap();
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
 
-        let read = store.census_status().await.unwrap();
+        let now = SystemTime::UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
+        let read = store
+            .census_status(&Relays::Discovered, now, false)
+            .await
+            .unwrap();
         let mut pools = Pools::new(&[], &[]);
         let beside = status::beside(&store, &read, &mut pools, status::Outward::default(), T0)
             .await
             .unwrap();
-        let doc = status::document(&read, &beside, T0);
+        let doc = status::document(&read, &beside, Some(Verdict::ok()), T0);
         assert_eq!(doc.registry.relays, 9);
         assert_eq!((doc.active.addresses, doc.active.addresses_cdn), (2, 1));
         assert_eq!((doc.dormant.addresses, doc.dormant.addresses_cdn), (0, 0));

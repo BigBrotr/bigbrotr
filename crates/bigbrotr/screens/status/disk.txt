@@ -1,4 +1,5 @@
 $ bigbrotr status disk
+verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
 The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
 stored was lost. Make room: the ways are below.
 disk      41 GB free of 466 GB ✗

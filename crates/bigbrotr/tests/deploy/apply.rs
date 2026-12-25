@@ -46,18 +46,17 @@ fn up_alone(release: &Release) {
     text(&release.compose(&["up", "-d"]), "up");
 }
 
-/// Starts the roles again, as after a crash or a reboot, and waits until those with a short first round are healthy.
+/// Starts the roles again, as after a crash or a reboot, and waits until each one is healthy.
 fn restart(release: &Release) {
     text(
         &release.compose(&[&["restart"], &ROLES[..]].concat()),
         "restart",
     );
-    for role in ["collect", "maintain", "serve"] {
+    for role in ROLES {
         until(&format!("{role} is healthy again"), || {
             release.inspect(role)["State"]["Health"]["Status"] == "healthy"
         });
     }
-    assert_eq!(release.inspect("census")["State"]["Running"], json!(true));
 }
 
 /// The file on the host that `service` has as its configuration.

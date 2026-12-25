@@ -123,9 +123,8 @@ fn host_bits(ip: IpAddr, len: u8) -> u128 {
     value & mask
 }
 
-/// The text that the build ships, from the read of `config/cdn-ranges.txt`. No file is no range: the file comes with
-/// the first refresh of `gates/seeds/` (#651). Every other read error, a text that is not UTF-8, or a bad line is an
-/// error, so a bad file never ships as no range.
+/// The text that the build ships, from the read of `config/cdn-ranges.txt`. No file is no range. Every other read error,
+/// a text that is not UTF-8, or a bad line is an error, so a bad file never ships as no range.
 #[cfg_attr(
     not(test),
     allow(

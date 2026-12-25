@@ -34,7 +34,7 @@ fn sha256(byte: &str) -> String {
 }
 
 /// The row that collect writes at each tick, without which there is no status.
-async fn tick(db: &TempDb) {
+pub(super) async fn tick(db: &TempDb) {
     let row = Governor {
         at: SystemTime::now(),
         credit: 1 << 29,

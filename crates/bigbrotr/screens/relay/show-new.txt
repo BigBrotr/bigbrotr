@@ -1,5 +1,5 @@
 $ bigbrotr relay show wss://relay.example.com
-This relay was not checked yet, and collect connects to it now. Nothing to do.
+This relay was not checked yet, and collect connects to it now.
 relay       wss://relay.example.com
             204 · clearnet
 state       ◌ active    not known yet

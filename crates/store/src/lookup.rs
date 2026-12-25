@@ -354,9 +354,13 @@ pub async fn collected_id(
 ) -> Result<Option<u32>, LookupError> {
     let door = door.into();
     door.finds(url)?;
-    let one = async { Ok(registry::one(door.store, url.as_str()).await?) };
-    let relay = door.within(one).await?.ok_or(LookupError::NoRelay)?;
-    Ok(relay.is_collected(collect).then_some(relay.id))
+    let found = async { Ok(registry::found(door.store, url.as_str()).await?) };
+    let relay = door.within(found).await?.ok_or(LookupError::NoRelay)?;
+    let is_collected = collect.collects(
+        &relay.url,
+        relay.state == bigbrotr_core::doc::RelayState::Active,
+    );
+    Ok(is_collected.then_some(relay.id))
 }
 
 /// The page of the relays of `filter` at `now_ms` (docs/spec/api.md#res-relays), at most `limit` items after the

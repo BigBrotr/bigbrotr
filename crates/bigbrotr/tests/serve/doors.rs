@@ -196,6 +196,8 @@ async fn asked(db: &bigbrotr_store::testkit::TempDb) -> Asked {
         .await
         .unwrap();
     let (folder, env) = installed(db, "").await;
+    let hosts = ["relay", "quiet", "third"].map(|host| format!("wss://{host}.example.com"));
+    folder.list(&hosts.each_ref().map(String::as_str));
     let password = format!("{}\n", db.clickhouse_password());
     folder.write("secrets/ch_reader", &password);
     Asked {

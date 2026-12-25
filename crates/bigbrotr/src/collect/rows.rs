@@ -54,7 +54,7 @@ use super::scheduler::samples::After;
 use super::stages::{States, Tally};
 use crate::date::{now_ms, unix_ms};
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
-use crate::status::stages::{MaintainSeen, NoOther};
+use crate::status::stages::NoOther;
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
 pub(super) type Urls = Arc<RwLock<BTreeMap<RelayId, RelayUrl>>>;
@@ -481,7 +481,6 @@ pub(super) struct Seen {
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
     /// The flow fills it in.
-    pub(super) maintain: MaintainSeen,
     pub(super) no_other: Option<NoOther>,
 }
 

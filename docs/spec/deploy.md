@@ -39,16 +39,18 @@ Release: v0.1 (engines, migrate, collect), v0.3 (the first stage that installs),
 
 Requirements: Linux on x86_64 or aarch64 ([Platforms](#platforms)) with Docker Engine 27 or newer and the Compose v2 plugin. Docker 27 is the first engine that gives the IPv6 network of the release `compose.yaml` an address range and a NAT by itself ([The network](#network)); some distributions ship an older one (Debian 13: 26.1), so an install takes Docker's own packages (`https://docs.docker.com/engine/install/`). A laptop runs the same Compose stack as a server, with real ClickHouse and PostgreSQL: there is no embedded or lighter engine mode, so there is one code path and one test path. An idle ClickHouse uses a few hundred MB (estimate). An empty folder, no file to fetch, one command that asks four questions, one to start.
 
-What it needs and what it costs, before the first command (the numbers of [cli.md#init](cli.md#init) and [Sizing](#sizing), estimates):
+What it needs and what it costs, before the first command: estimates that `config check` prints for these answers with the seed list of 2026-12-25 ([census.md#seeds](census.md#seeds)); the months are those that `init` prints on a new disk of that size with ext4, of which 93% is free. [Sizing](#sizing) has the arithmetic, on the values of the test corpus.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 4 GB of RAM, 250 GB of SSD: the smallest supported | 7 GB of memory available to BigBrotr, and an SSD for the disk row |
-| Memory for BigBrotr | 3 GB | 7 GB |
-| Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
-| Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
-| Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
+| Machine | 4 cores, 4 GB of RAM, 1 TB of SSD: room for about 5 months | the memory of the next row available to BigBrotr, and 4 TB of SSD: room for about 8 months (2 TB: less than a month) |
+| Memory for BigBrotr | 3 GB | 5 GB for the relays of the seed list, 7 GB for 2,000 relays |
+| Disk, the events | about 258 to 367 GB once, then about 47 to 67 GB a month | about 826 GB to 1.17 TB once, then about 152 to 215 GB a month |
+| Disk, the search in their text (`--search off`: none) | about 39 GB once, then about 7.1 GB a month | about 123 GB once, then about 23 GB a month |
+| Traffic | about 0.45 TB a month, and at most 10 to 11 TB once for the history, over 20 to 33 days | about 2.1 TB a month, and at most 56 to 60 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
+
+The smallest supported machine has 250 GB of SSD and does not hold the first column. The answers of `init` that fit it: `init --yes --relays seeds:20 --since 30d --content-max 16KiB --search off`, about 47 GB once and 47 GB a month, which it holds for about 2 months.
 
 To try it first: `init --yes --relays seeds:20 --since 7d` collects within a minute; to leave: [Remove an installation](#remove).
 
@@ -167,6 +169,7 @@ x-bigbrotr-env: &bbenv
   BIGBROTR_CLICKHOUSE_URL: http://clickhouse:8123/bigbrotr
   BIGBROTR_POSTGRES_URL: postgres://bigbrotr@postgres:5432/bigbrotr
   BIGBROTR_TOR_PROXY: socks5h://tor:9050  # read only when networks holds "tor" (v0.5)
+x-health: &health {interval: 30s, timeout: 10s, start_period: 2m, start_interval: 2s}   # some seconds after its start; health asks the role, which answers from memory
 x-bigbrotr: &bb
   image: ghcr.io/bigbrotr/bigbrotr:0.6.0@sha256:5b0c…e41a
   environment: *bbenv
@@ -177,9 +180,10 @@ x-bigbrotr: &bb
   security_opt: ["no-new-privileges:true"]
   stop_grace_period: 45s            # collect ends its live sessions, acknowledges the last epoch, closes sessions: 30 s
   restart: unless-stopped
-  logging: {driver: local, options: {max-size: "50m", max-file: "5"}}
+  logging: &log {driver: local, options: {max-size: "50m", max-file: "5"}}
   depends_on:
     migrate: {condition: service_completed_successfully}
+x-disk: &disk ${BIGBROTR_DATA:?run bigbrotr init}/disk:/disk:ro   # an empty folder of the data disk: a role reads its free space there
 services:
   clickhouse:                       # v0.1
     image: clickhouse/clickhouse-server:26.8.73.10@sha256:9c1e…07b2
@@ -195,6 +199,7 @@ services:
       - ./deploy/clickhouse/users.d:/etc/clickhouse-server/users.d:ro
     ports: ["127.0.0.1:${BIGBROTR_SQL_PORT:-8123}:8123"]   # SQL from this computer as reader (BI tools, mcp-clickhouse); every user reachable here needs its password
     healthcheck: {test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"], interval: 5s, retries: 30}   # needs no user
+    logging: *log
     restart: unless-stopped
   postgres:                         # v0.1
     image: postgres:18.7@sha256:41d7…c90e
@@ -207,6 +212,7 @@ services:
     secrets: [pg_bigbrotr]
     volumes: ["${BIGBROTR_DATA}/postgres:/var/lib/postgresql"]
     healthcheck: {test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "bigbrotr"], interval: 5s, retries: 30}   # over TCP
+    logging: *log
     restart: unless-stopped
   migrate:                          # v0.1
     <<: *bb
@@ -221,21 +227,23 @@ services:
     mem_limit: ${BIGBROTR_MEM_COLLECT:?run bigbrotr config env}
     secrets: [ch_collect, pg_bigbrotr]
     ulimits: {nofile: {soft: 65536, hard: 65536}}
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "collect"], interval: 15s, timeout: 10s}   # health waits on an engine that hangs; the timeout ends the try
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "collect"]}
   census:                           # v0.3
     <<: *bb
     hostname: census
     command: census
     mem_limit: ${BIGBROTR_MEM_CENSUS:?run bigbrotr config env}
     secrets: [ch_census, pg_bigbrotr]
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "census"], interval: 30s, start_period: 6m}   # ready after its first round, 5 minutes at most
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "census"]}
   maintain:                         # v0.3
     <<: *bb
     hostname: maintain
     command: maintain
     mem_limit: ${BIGBROTR_MEM_MAINTAIN:?run bigbrotr config env}
     secrets: [ch_admin, pg_bigbrotr]
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "maintain"], interval: 60s}
+    volumes: [*disk]
+    environment: {<<: *bbenv, BIGBROTR_DISK_DIR: /disk}
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "maintain"]}
   serve:                            # v0.6
     <<: *bb
     hostname: serve
@@ -243,12 +251,15 @@ services:
     mem_limit: ${BIGBROTR_MEM_SERVE:?run bigbrotr config env}
     secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
     environment: {<<: *bbenv, BIGBROTR_LISTEN: "0.0.0.0:7070", BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens,
+                  BIGBROTR_HTTP_PORT: "${BIGBROTR_HTTP_PORT:-7070}",   # the port of the host, which status names
+                  BIGBROTR_DISK_DIR: /disk,
                   BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}",   # no identity key: empty
                   BIGBROTR_EDGE_SUBNET: "${BIGBROTR_EDGE_SUBNET:-172.31.255.0/28}",   # trust rule: security.md#public-mode
                   COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"}   # its start warns of public mode without a proxy
+    volumes: [*disk]
     networks: [default, edge]
     ports: ["127.0.0.1:${BIGBROTR_HTTP_PORT:-7070}:7070"]   # this computer only
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "serve"]}
   tor:                              # v0.5
     image: dockurr/tor:0.4.9.18@sha256:71fee4a190be2506c81c43c756b1dadc4c8c33c02966685486532b37c6c23c16
     hostname: tor
@@ -269,9 +280,12 @@ services:
     command: wait
     mem_limit: 256m                 # for all reads that run at one time; six at once took 49 MB (measured)
     secrets: [ch_reader, pg_reader]
-    volumes: [{type: bind, source: ./deploy/config, target: /etc/bigbrotr/install, read_only: true, bind: {create_host_path: false}}]
+    volumes:
+      - {type: bind, source: ./deploy/config, target: /etc/bigbrotr/install, read_only: true, bind: {create_host_path: false}}
+      - *disk
     environment:
       <<: *bbenv
+      BIGBROTR_DISK_DIR: /disk
       BIGBROTR_POSTGRES_URL: postgres://reader@postgres:5432/bigbrotr
       BIGBROTR_CONFIG: /etc/bigbrotr/install/bigbrotr.toml       # the copy that the last config env made
       BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"
@@ -286,6 +300,7 @@ services:
     working_dir: /run/bigbrotr      # writes deploy/, .env block, secrets/, compose.yaml, *.restored
     environment:
       <<: *bbenv
+      BIGBROTR_DISK_DIR: "${BIGBROTR_DATA:?run bigbrotr init}"   # which it sees; a mount would make the folder of root before config env
       BIGBROTR_SECRETS_DIR: /run/bigbrotr/secrets   # every engine password, from secrets/ (#secrets)
       BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"      # no identity key: empty
       BIGBROTR_BACKUP_CREDENTIALS_FILE: /run/bigbrotr/secrets/backup_credentials
@@ -488,7 +503,9 @@ Release: v0.3
 
 All data of an installation lives under one folder, `BIGBROTR_DATA` in `.env`, as bind mounts: `clickhouse/`, `postgres/`, and for the optional add-ons `prometheus/` and `caddy/` (certificates). The default is `./data` inside the install folder; `init --data <dir>` puts it elsewhere, for example on a large data disk while the system disk stays small. `init` creates the folder with `clickhouse/` and `postgres/` (mode 0700) owned by the operator, measures that file system, and prints its device, type and free space in the summary. It is never a question: the default works, and the flag is for a host with a separate data disk.
 
-**Every bind folder exists before Compose starts.** Docker creates a missing bind source as root, and a service that runs as the operator's uid then cannot write into it (measured: ClickHouse as uid 1000 on such a folder cannot start). So `config env` creates, owned by `BIGBROTR_UID` and `BIGBROTR_GID`, every bind source that the Compose files name under `BIGBROTR_DATA` (`clickhouse/`, `postgres/`, and `prometheus/` and `caddy/` when their profile is on) and the folder of a `file://` backup target, before the next `docker compose up -d`. This covers a new data folder of a rollback, a profile turned on later, and a backup disk mounted later. `config check` refuses (exit 2) a bind source that exists and is not owned by `BIGBROTR_UID`, and `doctor` has a problem for each beside its other checks. Both print the `chown` command that fixes it, and before it, for a folder of uid 0, the question `is its disk mounted?`: Docker makes that folder too when the backup disk is away. With the profile `observe` on, `config env` also creates the folder `local/observe` when it is missing, because `prometheus` mounts it, and with the profile `proxy` on the folder `local/caddy`; it writes nothing into them.
+**Every bind folder exists before Compose starts.** Docker creates a missing bind source as root, and a service that runs as the operator's uid then cannot write into it (measured: ClickHouse as uid 1000 on such a folder cannot start). So `config env` creates, owned by `BIGBROTR_UID` and `BIGBROTR_GID`, every bind source that the Compose files name under `BIGBROTR_DATA` (`clickhouse/`, `postgres/`, `disk/`, and `prometheus/` and `caddy/` when their profile is on) and the folder of a `file://` backup target, before the next `docker compose up -d`. This covers a new data folder of a rollback, a profile turned on later, and a backup disk mounted later. `config check` refuses (exit 2) a bind source that exists and is not owned by `BIGBROTR_UID`, and `doctor` has a problem for each beside its other checks. Both print the `chown` command that fixes it, and before it, for a folder of uid 0, the question `is its disk mounted?`: Docker makes that folder too when the backup disk is away. With the profile `observe` on, `config env` also creates the folder `local/observe` when it is missing, because `prometheus` mounts it, and with the profile `proxy` on the folder `local/caddy`; it writes nothing into them.
+
+<a id="disk-folder"></a>**The folder `disk/` is empty and stays empty.** maintain, serve and the `reader` mount it read-only at `/disk` and ask the file system under it for its free space (`BIGBROTR_DISK_DIR`). The `cli` asks the data folder itself, which it sees: its first run in a folder is the `config env` that makes the data folder, and a mount would have made that folder for root before it. So the free space of the data disk is read by the program that names it, also when ClickHouse and PostgreSQL cannot write any more ([flow.md#alerts](flow.md#alerts)), and none of them sees a file of an engine.
 
 <a id="outside-folder"></a>**A folder outside the install folder.** `./bigbrotr` runs in a container, which sees the install folder and what Compose mounts. So `deploy/compose.yaml` mounts a `BIGBROTR_DATA` that lies elsewhere into the `cli` at its own path, and the folder of a `file://` target at `/backups`, as into the other services. The run of `config env` that first writes such a mount does not have it yet, and a folder that it made would go with its container. So this run makes no such folder. It names each one as not mounted, prints the command that makes them on the host before `docker compose up -d` (`sudo install -d -m 700 -o <uid> -g <gid> <folder>…`; a folder that is there keeps its content), and exits 0, because its files are written. From the next command on, `config env` and `config check` read the owner of the folder. They read the owner of a `file://` folder at `/backups`, and only when the `deploy/compose.yaml` that is there names that folder as the source: after a change of the target, `/backups` is still the earlier one (test: `generated::the_cli_reads_the_owner_at_the_mount_of_the_target`). When the command for the host was left out, Docker makes the mounted folder as root. A `file://` folder is then refused with the `chown` command. In a `BIGBROTR_DATA` of root `config env` cannot make `clickhouse/` and `postgres/`: it ends with exit 1 and prints the command for the host again. Test: `generated::config_env_runs_in_the_cli`.
 
@@ -501,6 +518,7 @@ Rules:
 
 - Nothing of the installation lives under `/var/lib/docker`: no named volume. So the disk guard measures the disk that holds the record, and a copy of the folder is a copy of the installation, with one secret in it: the credential of an `s3://` backup target, which ClickHouse stores in `clickhouse/named_collections/` ([Backup](#backup)).
 - The data folder is never edited by hand while the stack runs. To move it: [Move the data to another disk](#move-clickhouse).
+- `clickhouse/`, `postgres/` and `disk/` are on the file system of the data folder, with no other disk mounted below it: the guards come from the size of the disk of ClickHouse, and each reader compares them with the free space of this folder ([flow.md#disk](flow.md#disk)).
 - The backup target is on another file system ([Backup](#backup)).
 
 Release: v0.3
@@ -535,7 +553,7 @@ A new container for each command costs 1.3 to 2.3 s, and 3 to 6 s on a host with
 
 | The command | Where it runs |
 |---|---|
-| `status`, `sql`, `query`, `event`, `author`, `kinds`, `stats`, `rank`, `coverage`, `meta`, `relay list`, `relay show`, `relay normalize`, `schema`, `completions`; `health` with no role; `--version` and the `--help` of every command | the service `reader`, by `docker exec` |
+| `status`, `sql`, `query`, `event`, `author`, `kinds`, `stats`, `rank`, `coverage`, `meta`, `relay list`, `relay show`, `relay normalize`, `schema`, `completions`; `health`; `--version` and the `--help` of every command | the service `reader`, by `docker exec` |
 | every other one: it writes, or it needs a secret of `admin` or a file of the install folder (`config check` reads your edit) | a container of its own, `docker compose run --rm cli` |
 | one of the first row with `-c`, `--out` or `--watch`, and `rank --from` | a container of its own: it needs a file, runs until Ctrl-C, or reads the whole graph into its memory, `memory` / 16 at most, more than `reader` has |
 | one of the first row while `reader` does not run, or while a file that `config env` reads or wrote is another one now (`sha256sum -c deploy/made`, and the presence of the files that count by their name) | a container of its own, which sees the install folder as it is now |
@@ -609,7 +627,7 @@ Release: v0.3
 <a id="sizing"></a>
 ## Sizing
 
-Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md#init)): which relays, what to store, how far back. The inputs come from the header of the shipped `config/seeds.txt`, measured on the staging instance at each refresh ([census.md#seeds](census.md#seeds)): the network rate (new events a day), the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. `init` and `config check` print the arithmetic below with those values, never with a constant. For `seeds:N` they scale the network rate by the event share of the first N lines and take r from the same line. For a relay URL that is not in the seed list there is no rate: the estimate says "unknown until 24 h of collection", and `status` prints it then. The numbers in this section use the test corpus values and a network rate of 3 M new events a day.
+Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md#init)): which relays, what to store, how far back. The inputs come from the header of the shipped `config/seeds.txt`, measured on the staging instance at each refresh ([census.md#seeds](census.md#seeds)): the network rate (new events a day), the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. `init` and `config check` print the arithmetic below with those values, never with a constant. For `seeds:N` they scale the network rate by the event share of the first N lines and take r from the same line. For a relay URL that is not in the seed list there is no rate: the estimate says "unknown until 24 h of collection", and `status` prints it then. The numbers in this section use the test corpus values and a network rate of 3 M new events a day; the seed list of 2026-12-25 measured 8.46 M on 6 h of staging, 835 B per event at the default answers, and 31.7% of the events at 20 lines.
 
 **Bytes per kind group.** The estimate is built per kind group, not per level, because the content bytes are not spread evenly. The coefficients are those of [data.md#kind-groups](data.md#kind-groups). The `encrypted` group is the list of [config.md#encrypted](config.md#encrypted): 9.8% of events, 43.5% of the raw content bytes and 59.5% of the compressed content (measured, test corpus buckets 00 and 01).
 
@@ -683,7 +701,7 @@ Open: bytes per event of newer data (larger content), the cost of millisecond ti
 
 One key, `disk_free_min`, sets four thresholds on the file system of the ClickHouse data: the engine refusal at × 1, the collection guard at × 4/3, the history guard at × 5/3, and the alert `DiskLow` at × 2 or earlier when the growth predicts the history guard within 14 days. The program first stops what can be fetched later, then live reading, and only then does ClickHouse refuse writes. No acknowledged row is lost. What each guard stops, when it resumes, the per-relay step for a flooding relay, and the log of a full episode: [flow.md#disk](flow.md#disk), [flow.md#give-up-order](flow.md#give-up-order).
 
-What needs free space is absolute: a merge or a compaction needs about the size of the partition it rewrites, whatever the disk size. So the default is `disk_free_min = "auto"`: max(10 GB, 1.2 × the largest record partition), recomputed at each governor tick (10 s) from `system.parts`, so the guard follows a first history backfill that grows a month by tens of GB in hours; maintain writes the engine setting when the value changes ([config.md#resources](config.md#resources), [flow.md#disk](flow.md#disk)). A size or a percentage can still be written. The thresholds therefore depend on the rate, not on the disk (partition sizes are estimates from [Sizing](#sizing); the floor of 10 GB and the factor 1.2 are start values):
+What needs free space is absolute: a merge or a compaction needs about the size of the partition it rewrites, whatever the disk size. So the default is `disk_free_min = "auto"`: max(10 GB, 1.2 × the largest record partition), recomputed at each governor tick (10 s) from `system.parts`, so the guard follows a first history backfill that grows a month by tens of GB in hours; maintain writes the engine setting in steps, when the value goes to another one ([config.md#resources](config.md#resources), [flow.md#disk](flow.md#disk)). A size or a percentage can still be written. The thresholds therefore depend on the rate, not on the disk (partition sizes are estimates from [Sizing](#sizing); the floor of 10 GB and the factor 1.2 are start values):
 
 | Threshold | 400 k events a day (largest partition about 3 GB) | 3 M a day (about 26 GB) | 10 M a day (about 86 GB) |
 |---|---|---|---|
@@ -1019,7 +1037,7 @@ $ ./bigbrotr doctor
 What happens, step by step (test `install::upgrade`):
 
 1. `bigbrotr upgrade` with no argument names the next release. `upgrade 0.5.0` runs in the old binary. It checks that this installation can take 0.5.0 ([which release](#which-release)), downloads its `compose.yaml` and `SHA256SUMS` from the GitHub release (or reads them from a folder with `--from <dir>`, for a candidate build that is not a release yet: [cli.md#upgrade](cli.md#upgrade)), checks the checksum, takes the pre-upgrade backup with the tag `pre-0.5.0` (when a target is set; without one it says that a rollback is then impossible and asks for the version as confirmation, `--confirm=0.5.0` in a script), keeps the old file as `compose.yaml.0.4.0`, and writes the new `compose.yaml`. The new file pins every image by digest, BigBrotr's and the engines', so the engines move with the release.
-2. When `upgrade` has changed `compose.yaml`, the wrapper runs `config env` at once, in the new binary (the `cli` service uses the new image), so an error of a key stops there and the roles run on. Without the wrapper (`docker compose run`) `upgrade` prints it as the first command of the next ones. It writes `deploy/` and the marked block of `.env` for the new release, writes the secret files that the new release needs and that are missing and that a new one can replace ([Secrets](#secrets)), and checks `bigbrotr.toml` against the new keys: from v1.0 a renamed or removed key is an error that names the new key; before v1.0 it is an unknown key ([config.md#rules](config.md#rules)).
+2. When `upgrade` has changed `compose.yaml`, the wrapper runs `config env` at once, in the new binary (the `cli` service uses the new image), so an error of a key stops there and the roles run on. `config env` also compares the schema of the two engines, when they answer, with that of the binary: on a record that this release cannot use it exits 2, writes nothing and says the way back, the `compose.yaml` that `upgrade` kept, so no role stops for a release that would not start. Without the wrapper (`docker compose run`) `upgrade` prints it as the first command of the next ones. It writes `deploy/` and the marked block of `.env` for the new release, writes the secret files that the new release needs and that are missing and that a new one can replace ([Secrets](#secrets)), and checks `bigbrotr.toml` against the new keys: from v1.0 a renamed or removed key is an error that names the new key; before v1.0 it is an unknown key ([config.md#rules](config.md#rules)).
 3. `./bigbrotr migrate --dry-run`, for a person who wants to read it first, prints each pending migration with its type, rows, disk needed and an estimate.
 4. `docker compose up -d`: Compose pulls the new images, `migrate` applies the migrations, the roles start on the new schema.
 5. `doctor` proves the result.
@@ -1033,7 +1051,7 @@ What happens, step by step (test `install::upgrade`):
 3. `migrate` waits at most 300 s (start value). When it has the lock, it applies the migrations, deletes the row and exits 0; Compose then starts the new roles.
 4. When the 300 s pass first, `migrate` deletes the row, exits 1, and names the roles that still hold the lock and the statement maintain is cancelling. The old roles see that the row is gone and resume as before; nothing waits for a person. Compose does not start the new roles, and `docker compose up -d` a few minutes later tries again.
 
-A shared hold ends with its connection (a terminated backend, a PostgreSQL restart). collect sees that end at once and takes the lock again on a new connection, for up to 20 s while PostgreSQL restarts; with no hold then, with no hold within 2 s once PostgreSQL answers, or with a schema that changed meanwhile, it exits 1 with no clean stop ([collect.md#start-stop-crash](collect.md#start-stop-crash), "An upgrade"). The census ends at once with exit 1; maintain sees the end at its next tick and takes the lock at the one after. A role that ends so prints the problem `schema-lost` ("<role> lost its schema lock and ended with no clean stop", fix `docker compose ps <role> migrate`). PostgreSQL fences the epoch for the span before the role sees the end: the trigger `batch_fence` of the table `batch` (`migrations/postgres/0001_record.sql`) takes the schema lock in shared mode for the transaction of each `batch` row, with no wait, and refuses the row (SQLSTATE 55P03) while a session holds the lock in exclusive mode. So no epoch of any writer is acknowledged while `migrate` applies, and a transaction that wrote its row holds `migrate` off until it ends (test `migrate::batch_row_fenced_by_the_schema_lock`). The fence acts on the live table only: `backup verify` loads its copy of `batch` into a scratch schema that the same migrations make, with this trigger off, so a verify neither fails beside `migrate` nor holds it off (test `verify::verify_beside_an_exclusive_schema_hold`).
+A shared hold ends with its connection (a terminated backend, a PostgreSQL restart). collect sees that end at once and takes the lock again on a new connection, for up to 20 s while PostgreSQL restarts; with no hold then, with no hold within 2 s once PostgreSQL answers, or with a schema that changed meanwhile, it exits 1 with no clean stop ([collect.md#start-stop-crash](collect.md#start-stop-crash), "An upgrade"). The census ends at once with exit 1; maintain sees the end at its next tick and takes the lock at the one after. A role that ends so prints the problem `schema-lost` ("<role> lost its schema lock and ended with no clean stop", fix `docker compose ps -a <role> migrate`). PostgreSQL fences the epoch for the span before the role sees the end: the trigger `batch_fence` of the table `batch` (`migrations/postgres/0001_record.sql`) takes the schema lock in shared mode for the transaction of each `batch` row, with no wait, and refuses the row (SQLSTATE 55P03) while a session holds the lock in exclusive mode. So no epoch of any writer is acknowledged while `migrate` applies, and a transaction that wrote its row holds `migrate` off until it ends (test `migrate::batch_row_fenced_by_the_schema_lock`). The fence acts on the live table only: `backup verify` loads its copy of `batch` into a scratch schema that the same migrations make, with this trigger off, so a verify neither fails beside `migrate` nor holds it off (test `verify::verify_beside_an_exclusive_schema_hold`).
 
 A cancel is not instant: ClickHouse 26.8 stops a running `BACKUP` only between files, and one large column file is copied to its end (measured on 26.8.59.11 with a 1.6 GiB partition: `KILL QUERY … SYNC` returned after 81 s and 97 s, and one of the two backups finished anyway). The wait of 300 s holds these cancels, so one `docker compose up -d` applies the migrations; step 4 is the path when a cancel takes longer. Test `upgrade_during_backup` (the gate at v0.3, on a small partition throttled so that the cancel takes 100 s): an upgrade started while a base backup runs applies the migrations in one `docker compose up -d`; a second case throttled past 300 s shows step 4: `migrate` exits 1, the row is gone, collect writes again within 2 ticks, and a second `docker compose up -d` applies them; the next backup and a restore pass. The exit row of the upgrade during a backup ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 12) passes only with the migrations applied in one `docker compose up -d`.
 
@@ -1131,11 +1149,13 @@ setup     backup none · notify off · heartbeat off
 | Endpoint | Meaning |
 |---|---|
 | `/healthz` | the process is alive: 200 while it answers |
-| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s; maintain: a tick that both engines answered ended in the last 30 s; serve: both engines answer and hold their schema); else 503 with the reason |
+| `/readyz` | the role is [ready](#ready): 200; else 503 with the reason |
 | `/metrics` | Prometheus metrics, names `bb_<part>_…` after the part of the product that each measures ([code.md#metrics](code.md#metrics)), no per-relay label |
-| `bigbrotr health <role>` | the same check from inside the container, for the Compose healthcheck; no curl in the image |
+| `bigbrotr health <role>` | the answer of `/readyz`, for the Compose healthcheck: it asks the port of the role in its container, with no login and no engine; no curl in the image. Through `./bigbrotr` it asks the service of that name |
 
-In Compose the endpoints listen on the container address, never published on the host: `BIGBROTR_METRICS_LISTEN` (an address and port) sets the address, default `0.0.0.0` with the port of the role in the table of services, so a test or a second role on one host takes a port of its own. Graphs are optional: the `observe` profile adds Prometheus with its history in `${BIGBROTR_DATA}/prometheus` (a folder that `config env` creates when the profile is on) and the product rules exported as a file in `deploy/observe/rules/`; own rules go into `local/observe/rules/`. The alerts leave the host through maintain only. No Grafana dashboard ships. A Prometheus outside Compose reads the roles through a published port, which only `compose.override.yaml` opens: `services: {collect: {ports: ["127.0.0.1:9464:9464"]}}`, and the same for 9465 (census) and 9467 (maintain); the metrics hold the version (the info family `bb_build`), the verdict (`bb_verdict`) and each firing alert (`bb_jobs_alerts_firing`), so that Prometheus needs no rules file to show what `status` shows.
+<a id="ready"></a>**Ready: one rule for every role.** A role is ready when it has taken its lock on the schema of its binary and both engines answered its last look, at most 30 s ago. Each role looks at its engines in the tick of 10 s that writes its row (collect with the signals of the governor, maintain also when it takes the schema lock), so `/readyz` answers from the memory of the process, and a health check costs the engines nothing. While a role waits for a `migrate`, or collect for a prune, it stays ready: a paused collect looks at them each time that it reads whether the wait is over. Ready asks for no work, so `docker compose up -d --wait` ends with 0 some seconds after the start, whatever the relays do: the first round of checks of a census takes up to 5 minutes, and that no round has ended yet is a fact in `status` and `doctor`, not a fault. A role that is ready and whose work stands still is found by the [verdict](flow.md#late-role), by the age of that work. Tests: `ready::up_beside_slow_relays`, `ready::up_with_no_relay_that_answers`, `endpoints` of each role, `a_look_holds_for_three_ticks`, `each_tick_looks_at_both_engines`, `health_gives_the_last_look`.
+
+The endpoints are always open: no key turns them off. In Compose they listen on the container address, never published on the host: `BIGBROTR_METRICS_LISTEN` (an address and port) sets the address, default `0.0.0.0` with the port of the role in the table of services, so a test or a second role on one host takes a port of its own. Graphs are optional: the `observe` profile adds Prometheus with its history in `${BIGBROTR_DATA}/prometheus` (a folder that `config env` creates when the profile is on) and the product rules exported as a file in `deploy/observe/rules/`; own rules go into `local/observe/rules/`. The alerts leave the host through maintain only. No Grafana dashboard ships. A Prometheus outside Compose reads the roles through a published port, which only `compose.override.yaml` opens: `services: {collect: {ports: ["127.0.0.1:9464:9464"]}}`, and the same for 9465 (census) and 9467 (maintain); the metrics hold the version (the info family `bb_build`), the verdict (`bb_verdict`) and each firing alert (`bb_jobs_alerts_firing`), so that Prometheus needs no rules file to show what `status` shows.
 
 Release: v0.1 (`bigbrotr health <role>`), v0.2 (`/metrics`, `/healthz` and `/readyz` of collect), v0.3 (verdict, the `setup` line, alert evaluation in maintain, `notify_url`, `heartbeat_url`, `BIGBROTR_INSTANCE`, the endpoints of the other roles, the Compose health checks, `observe`)
 
@@ -1197,6 +1217,8 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | `docker compose up` stops at the network | its error: `could not find an available, non-overlapping IPv6 address pool`, `Cannot read IPv6 setup for bridge`, or `failed to parse com.docker.network.driver.mtu value` | Docker older than 27 (the first error); `BIGBROTR_MTU` below 1280, or a kernel without IPv6 (the second); `BIGBROTR_MTU` not a number (the third) | Docker 27 or newer from Docker's own packages ([Install with Compose](#compose)); else `BIGBROTR_MTU` a number of 1280 or more, or `BIGBROTR_IPV6=false` in `.env`, which reaches no relay that has only an IPv6 address, then `bigbrotr config check`, `bigbrotr config env` and `docker compose up -d` ([config.md#reload](config.md#reload)); `up -d` makes the network again and restarts the stack |
 | `docker compose up` stops at a port: `port is already allocated`, or `address already in use` | its error, with the port; the roles beside that service stay `Created` | another program of the host, or another installation, has the port of serve (7070), that of SQL (8123), or 80 or 443 with the profile `proxy` | a free port in `BIGBROTR_HTTP_PORT` or `BIGBROTR_SQL_PORT` of `.env`, then `bigbrotr config env` and `docker compose up -d`; 80 and 443 have no other port: end the other program |
 | `docker compose up` stops at the network `edge`: `Pool overlaps with other one on this address space` | its error | another network of the host, or another installation, has the subnet | a free one in `BIGBROTR_EDGE_SUBNET` of `.env`, then `bigbrotr config env` and `docker compose up -d` |
+| An engine does not answer | `EngineDown`, or `cannot reach ClickHouse` or `cannot reach PostgreSQL` from a command | its container was stopped, or it does not start | `docker compose up -d --no-recreate clickhouse` (or `postgres`), which starts it when it does not run; else `docker compose logs clickhouse --tail 50`, where the engine writes its warnings and errors |
+| The release cannot use the record: `SchemaRefused` | `status`, `config env` | an upgrade that skipped what its notes say, or a build of another schema | the fix that `status` prints: the `compose.yaml` that ran before, kept as `compose.yaml.<version>`, then `bigbrotr config env` and `docker compose up -d`; nothing of the record was changed |
 | collect restarts again and again | `RoleDown`; `docker compose ps`: restarting | out of memory for the relays and the rate | `bigbrotr config check` shows the need; raise `memory`, or narrow `relays` |
 | An engine starts again and again, and every role loses its connections | `PostgresRestarts`, `ClickHouseRestarts`; the log of the engine (`terminated by signal 9` in that of PostgreSQL) | the engine works beyond its part of `memory`, so the kernel ends its processes | the part of that engine by hand in `[resources.memory_parts]` ([config.md#shares](config.md#shares)), or a larger `memory`; then `bigbrotr config env`, `docker compose up -d` |
 | Rejected inserts | `InsertRejected` | free space below `disk_free_min`, or too many parts | free disk; collection resumes by itself |
@@ -1346,7 +1368,7 @@ Release: v0.3 (`SHA256SUMS`), v0.7 (attestations and SBOM)
 
 The project runs a staging instance on the development VM, under `/data/staging`, from the first stage; its install folder (its `compose.yaml`, `.env`, `bigbrotr.toml` and `secrets/`) is `/data/staging/current`, and so for `/data/staging-2` and `/data/staging-3` at v1.0. Each install folder's `.env` sets `COMPOSE_PROJECT_NAME` (`bigbrotr-staging`, `bigbrotr-staging-2`, `bigbrotr-staging-3`), because the folder name `current` would name the project. It is test equipment, not a service: nothing on it is public and it holds no production credentials. Its data lives on `/data`, the redundant pool of the VM (two mirrors), and is still never the only copy of anything: a new build can drop it. Development may use `/data` for Docker data and test engines, and the production install moves to its own VM later (the owner, 2026-12-19; `DECISIONS.md`, the row of the scale test).
 
-**The soak.** Staging runs the newest green build of `dev` all the time, with the Compose install as a user does it, on the widest relay set the stage supports. Two keys of its `bigbrotr.toml` differ: `memory` is the staging size of the stage ("Size per stage" below), not the need that `init` writes, and `bandwidth` is `"20MB/s"`, not the default, so that the soak finds the limit that comes after it. A new build replaces the old one; the data is dropped and built again when the schema changed. A watcher (the sweeper, in its maintenance pass) reads its `status`, `doctor`, alerts and oracle results and opens one issue per defect (label `correctness`), so slow defects (memory growth, refusals, drift) are found while the code is young. The soak gates nothing: no stage waits for it. On it run:
+**The soak.** Staging runs the newest green build of `dev` all the time, with the Compose install as a user does it, on the widest relay set the stage supports. Three keys of its `bigbrotr.toml` differ: `memory` is the staging size of the stage ("Size per stage" below), not the need that `init` writes; `bandwidth` is `"20MB/s"`, not the default, so that the soak finds the limit that comes after it; and `cores` is 4, the cores that staging has ("Cores" below), because `"auto"` counts those of the host. A new build replaces the old one; the data is dropped and built again when the schema changed. A watcher (the sweeper, in its maintenance pass) reads its `status`, `doctor`, alerts and oracle results and opens one issue per defect (label `correctness`), so slow defects (memory growth, refusals, drift) are found while the code is young. The soak gates nothing: no stage waits for it. On it run:
 
 - a fresh install from the build's `compose.yaml` and image; from v0.3 the documented upgrade and the rollback on its own data when the schema allows it;
 - from v0.1: the 65-minute collect check (`tests/acceptance/v0.1-collect.sh`). It runs on this stack, not on the development stack in the worktree that `tools/gate` starts, so the gate never stops it;
@@ -1365,7 +1387,7 @@ The project runs a staging instance on the development VM, under `/data/staging`
 
 Who computes the size, and when: at v0.1 and v0.2 the relay set was a list, and its size was committed with it. From v0.3 the relay set is the registry, which changes, so `deploy/staging/install` computes `⌈1.25 × .collect.need_bytes / 10⁹⌉` GB with `config check --json` at each install, on the file that `init --yes` wrote, and writes it in place of the value of `init`.
 
-**The install and the drill.** `deploy/staging/install [SHA]` makes the installation folder of a build with the steps of a user, from the image `dev-<sha>`; an image with no Compose file in it, or no image, is refused while the old build runs on. What differs from a user's install is in `deploy/staging/compose.override.yaml` (the cores, the port of ClickHouse, the seed list as a file), in the lines of `.env` for the project name, the port of `serve` (27070) and the `edge` network, and in the two keys above. The engine data and the secrets go from build to build, because the engines keep the passwords that they started with. When `migrate` says that another build made the database ([Upgrade and migrations](#upgrade)), `install` prints its words, deletes the data folder and starts on empty engines; it deletes nothing for any other failure. The backups go to a folder on another file system than the data, as each installation needs ([Backup](#backup)): `install` refuses a folder beside the data. `deploy/staging/restore-drill` restores the newest backup by the steps of [Restore](#restore) into a second project on empty engines, ends with the exit code of `doctor` there, and removes that project. Tests: `install::install_runs_each_build_as_a_user_does`, `install::install_failure_keeps_the_old_stack`.
+**The install and the drill.** `deploy/staging/install [SHA]` makes the installation folder of a build with the steps of a user, from the image `dev-<sha>`; an image with no Compose file in it, or no image, is refused while the old build runs on. What differs from a user's install is in `deploy/staging/compose.override.yaml` (the cores, the port of ClickHouse, the seed list as a file), in the lines of `.env` for the project name, the port of `serve` (27070) and the `edge` network, and in the three keys above. The engine data and the secrets go from build to build, because the engines keep the passwords that they started with. When `migrate` says that another build made the database ([Upgrade and migrations](#upgrade)), `install` prints its words, deletes the data folder and starts on empty engines; it deletes nothing for any other failure. The backups go to a folder on another file system than the data, as each installation needs ([Backup](#backup)): `install` refuses a folder beside the data. `deploy/staging/restore-drill` restores the newest backup by the steps of [Restore](#restore) into a second project on empty engines, ends with the exit code of `doctor` there, and removes that project. Tests: `install::install_runs_each_build_as_a_user_does`, `install::install_failure_keeps_the_old_stack`.
 
 The margin covers the part of the need that moves while the soak runs: the relays of the registry. It is test room, not a product limit: it is never raised after a failure, and a check that runs out of memory on staging at its share is a product defect ([config.md#shares](config.md#shares)). The tight case has its own rows: the smallest supported memory, `"3GB"`, in the small-memory load test of v0.3 and the 72 h run of v1.0.
 

@@ -1,12 +1,12 @@
 //! The text index of `events` and its switch (docs/spec/config.md#search), as maintain works it: `off` or `on` at each
 //! tick, and the build of each partition.
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface};
 use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_store::migrations::{Mode, migrate};
-use bigbrotr_store::ops::text_index::TextIndex;
+use bigbrotr_store::ops::text_index::{MemoryErrors, TextIndex};
 use bigbrotr_store::testkit::TempDb;
 
 async fn run(db: &TempDb, sql: &str) {
@@ -315,8 +315,9 @@ async fn search_on_during_a_clear() {
 
 // Property: an insert into `events` that fails on memory is found, also one that failed before its first block; an
 // insert into another table that reads `events`, as each statistics job does, is none, for a job over its memory cuts
-// its slice and goes on. Source of truth: docs/spec/config.md#search-guard, docs/spec/statistics.md#slice-cut, and the
-// two statements that the engine refuses here.
+// its slice and goes on, and neither is a query that a person sends. Source of truth: docs/spec/config.md#search-guard, docs/spec/statistics.md#slice-cut, and the
+// two statements that the engine refuses here. With no memory error of the engine after a look, the next one reads no log:
+// it does not see the row that is there.
 #[tokio::test]
 async fn search_failed_inserts() {
     // The text of the insert as the client writes it for the writer of collect, then that of a statement.
@@ -345,9 +346,59 @@ async fn search_failed_inserts() {
             "30000000",
         )
         .await;
-        assert_eq!(index.failed(since).await.unwrap(), None);
+        let of_a_person = "SELECT id, count() FROM events GROUP BY id";
+        refused(db.clickhouse().clone(), of_a_person, "1").await;
+        let mut looked = None;
+        assert_eq!(index.failed(since, &mut looked).await.unwrap(), None);
+        assert!(looked.is_some());
         refused(db.clickhouse_as("collect"), insert, bytes).await;
-        let stop = index.failed(since).await.unwrap().unwrap();
+        let stop = index.failed(since, &mut looked).await.unwrap().unwrap();
         assert_eq!(stop.step, IndexStep::Insert, "{insert}");
+
+        // Until no other test of the engine fails on memory between the two reads.
+        loop {
+            let errors = index.memory_errors().await.unwrap();
+            assert!(errors.count > 0);
+            let long_after = Some(MemoryErrors {
+                read_s: errors.last_s + 3_600,
+                ..errors
+            });
+            let mut looked = long_after;
+            let stop = index.failed(since, &mut looked).await.unwrap();
+            if looked == long_after {
+                assert_eq!(stop, None, "{insert}");
+                break;
+            }
+        }
     }
+}
+
+// Property: a write that failed before `since` stops nothing, also one in the same second, as when the operator changes the
+// key right after a failure; one after it does. Source of truth: the rows that this test writes into the log of the engine,
+// each at its microsecond.
+#[tokio::test]
+async fn a_failure_before_the_start_is_none() {
+    let db = TempDb::new().await;
+    let index = TextIndex::of(db.store()).await.unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let second = now.as_secs() - 60;
+    let since = UNIX_EPOCH + Duration::from_millis(second * 1_000 + 500);
+    let fails_at = async |ms: u64| {
+        let at = second * 1_000_000 + ms * 1_000;
+        run(
+            &db,
+            &format!(
+                "INSERT INTO system.part_log (event_type, event_date, event_time, event_time_microseconds, database, \
+                 table, error) WITH fromUnixTimestamp64Micro({at}) AS at \
+                 SELECT 'MergeParts', toDate(at), toDateTime(at), at, currentDatabase(), 'events', 241"
+            ),
+        )
+        .await;
+    };
+    fails_at(499).await;
+    assert_eq!(index.failed(since, &mut None).await.unwrap(), None);
+    fails_at(501).await;
+    let stop = index.failed(since, &mut None).await.unwrap().unwrap();
+    let at_ms = i64::try_from(second * 1_000 + 501).unwrap();
+    assert_eq!((stop.step, stop.at_ms), (IndexStep::Merge, at_ms));
 }

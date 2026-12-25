@@ -24,13 +24,13 @@ $ bigbrotr status
 verdict   ok · it works; its setup has a part left
 setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
 bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC
-collect   ● running   1,642 of 1,812 relays answer · 158 are down · 9 wait
-                      3 refuse
+collect   ● running   1,642 of 1,812 relays answer · 158 do not connect now
+                      9 wait · 3 refuse
                       34.7 events/s stored · live 1.9 s behind
 census    ● running   last check 12 min ago
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
-stored    about 857 M events · 8.30 billion sightings
-          on 1,688 relays · today 1.2 M · yesterday 3.0 M
+stored    about 857 M events on 1,688 relays · today 1.2 M · yesterday 3.0 M
+          8.30 billion sightings up to 2027-05-17
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · last proven 12 d ago
@@ -44,16 +44,21 @@ The days left of the history, on the line `history`, are not built yet: #2139.
 ## What it costs
 
 Two sizes of an installation; every number is an estimate, and `init` prints those of your answers. The seed list is the
-list of relays that comes with BigBrotr, the best first; it is not built yet: #651.
+list of relays that comes with BigBrotr, the best first. The numbers are those of the list of 2026-12-25, which measured
+6 hours of one night: a small sample.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 4 GB of RAM, 250 GB of SSD: the smallest supported | 7 GB of memory available to BigBrotr, and an SSD for the disk row |
-| Memory for BigBrotr | 3 GB | 7 GB |
-| Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
-| Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
-| Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
+| Machine | 4 cores, 4 GB of RAM, 1 TB of SSD: room for about 5 months | the memory of the next row available to BigBrotr, and 4 TB of SSD: room for about 8 months (2 TB: less than a month) |
+| Memory for BigBrotr | 3 GB | 5 GB for the relays of the seed list, 7 GB for 2,000 relays |
+| Disk, the events | about 258 to 367 GB once, then about 47 to 67 GB a month | about 826 GB to 1.17 TB once, then about 152 to 215 GB a month |
+| Disk, the search in their text (`--search off`: none) | about 39 GB once, then about 7.1 GB a month | about 123 GB once, then about 23 GB a month |
+| Traffic | about 0.45 TB a month, and at most 10 to 11 TB once for the history, over 20 to 33 days | about 2.1 TB a month, and at most 56 to 60 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
+
+The smallest supported disk is an SSD of 250 GB. It has room for about 2 months of the best 20 relays with a shorter
+history, no large content and no search:
+`init --yes --relays seeds:20 --since 30d --content-max 16KiB --search off`.
 
 ## Install
 

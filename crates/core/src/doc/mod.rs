@@ -155,8 +155,9 @@ pub use status::{
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
     Imported, IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse,
     NextJob, Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen,
-    ServeStatus, SetupGap, SetupId, SetupState, SpaceWait, StatusDoc, StatusFormat, StopReason,
-    TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
+    ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat,
+    StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
+    every_key_required,
 };
 
 /// One document type of core.
@@ -444,6 +445,8 @@ pub enum MissingWord {
     NotKeptPerInsertDay,
     /// The count does not fit the budget of the request.
     OverBudget,
+    /// The engine that holds it did not give it in the time that a screen waits.
+    NotRead,
     /// Every kind of the filter is one that a public installation shows only with a token.
     RestrictedKind,
     /// A scan found the event: it reads the body only.
@@ -461,6 +464,7 @@ impl MissingWord {
             MissingWord::NotYet => "not yet: after the next closed day",
             MissingWord::NotKeptPerInsertDay => "not kept per insert day",
             MissingWord::OverBudget => "over budget",
+            MissingWord::NotRead => "unknown: ClickHouse did not give it",
             MissingWord::RestrictedKind => "restricted kind",
             MissingWord::NotScanned => "not read: a scan gives the event only",
         }

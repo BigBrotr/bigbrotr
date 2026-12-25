@@ -3,17 +3,17 @@
 //! the vantage, the canary, over 24 h discovery, the life cycle and the write probe, and publication. And the fields
 //! of the census in `bigbrotr.status/1` (`role_fields`), which the role keeps in its `role_status` row.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{CensusRelays, Health, Network, RelayState, Vantage};
+use bigbrotr_core::doc::{CensusRelays, Health, Network, RelayState, Vantage, Verdict};
 use bigbrotr_core::pace::OPEN_READ_S;
-use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Store;
 use bigbrotr_store::census::day::{Life, Writes};
-use bigbrotr_store::census::{CensusStatus, Refused, RelayCount};
+use bigbrotr_store::census::{CensusStatus, RelayCount};
 use bigbrotr_store::lookup::{
-    AddressCount, LimitedCount, LookupError, address_counts, limited_rounds,
+    AddressCount, LimitedCount, LookupError, Relays, address_counts, limited_rounds,
 };
 use bigbrotr_store::pg::rows::own_events::Counts;
 use bigbrotr_store::writer::Families;
@@ -128,34 +128,24 @@ pub async fn beside(
     })
 }
 
-/// Reads the fields of `roles.census` of `bigbrotr.status/1` but `state`, `since_ms` and `heartbeat_age_s`
-/// (docs/spec/api.md#res-status): `last_check_ms` as given (`CensusStatus::last_check_ms`), the offset of the clock (`Net::clock_offset_s`), and the `active` relays of
-/// the registry at `now_ms`. A relay whose run of refused rounds is 7 days or more counts in `refusing` in place of its
-/// health word (docs/spec/census.md#refusals), so the four counts add up to the `active` relays; the addresses are
-/// those of all of them (`lookup::address_counts`).
+/// Reads the fields that the census keeps for `roles.census` of `bigbrotr.status/1` (docs/spec/api.md#res-status):
+/// the time of the newest check and the end of the newest round as given (`CensusStatus`), the offset of the clock
+/// (`Net::clock_offset_s`), and the addresses of the `active` relays of the registry that `measured` holds
+/// (`lookup::address_counts`). The counts by health are of the time of the reader (`Coordination::relay_words`).
 pub async fn role_fields(
     store: &Store,
-    last_check_ms: Option<i64>,
+    measured: &Relays,
+    (last_check_ms, last_round_ms): (Option<i64>, Option<i64>),
     clock_offset_s: Option<i64>,
-    now_ms: i64,
 ) -> Result<Map<String, Value>, bigbrotr_store::Error> {
-    let registry = store.census_relays().await?;
-    let (mut up, mut down, mut unknown, mut refusing) = (0, 0, 0, 0);
-    let mut active: Vec<RelayId> = Vec::new();
-    for r in registry
-        .relays
+    let registry = store.census_relays().await?.relays;
+    let listed = measured.urls().map(HashSet::<&str>::from_iter);
+    let active: Vec<RelayId> = registry
         .iter()
         .filter(|r| r.state == RelayState::Active)
-    {
-        let n = match r.health {
-            _ if r.refused_since.is_some_and(|t| refuses(unix_ms(t), now_ms)) => &mut refusing,
-            Health::Up => &mut up,
-            Health::Down => &mut down,
-            Health::Unknown => &mut unknown,
-        };
-        *n += 1;
-        active.push(r.id);
-    }
+        .filter(|r| listed.as_ref().is_none_or(|l| l.contains(r.url.as_str())))
+        .map(|r| r.id)
+        .collect();
     let on = address_counts(store, &[active])
         .await?
         .first()
@@ -163,22 +153,25 @@ pub async fn role_fields(
         .unwrap_or_default();
     let whole = |n: u64| Some(u32::try_from(n).unwrap_or(u32::MAX));
     let relays = CensusRelays {
-        up: whole(up),
-        down: whole(down),
-        unknown: whole(unknown),
-        refusing: whole(refusing),
         addresses: whole(on.addresses),
         addresses_cdn: whole(on.cdn),
+        ..CensusRelays::default()
     };
     Ok(Map::from_iter([
         ("last_check_ms".to_owned(), json!(last_check_ms)),
+        ("last_round_ms".to_owned(), json!(last_round_ms)),
         ("clock_offset_s".to_owned(), json!(clock_offset_s)),
         ("relays".to_owned(), json!(relays)),
     ]))
 }
 
 /// The document of `status census` from the rows of `Store::census_status` and what is read beside them, at `as_of_ms`.
-pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatusDoc {
+pub fn document(
+    s: &CensusStatus,
+    beside: &Beside,
+    verdict: Option<Verdict>,
+    as_of_ms: i64,
+) -> CensusStatusDoc {
     let Beside {
         addresses,
         limited,
@@ -189,16 +182,6 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
         writes,
         own_events,
     } = beside;
-    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
-    // The words of a run of 7 days take the place of the health word (docs/spec/census.md#refusals).
-    let refusing: Vec<&Refused> = s
-        .refused
-        .iter()
-        .filter(|r| refuses(unix_ms(r.since), as_of_ms))
-        .collect();
-    let refusing_in =
-        |of: &dyn Fn(&Refused) -> bool| count(refusing.iter().filter(|r| of(r)).count());
-    let refuse = refusing.len();
     let sum = |alias: bool| {
         s.relays
             .iter()
@@ -211,6 +194,7 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
         format: CensusStatusFormat::V1,
         ok: s.holder.is_some(),
         as_of_ms,
+        verdict,
         running_since_ms: s.holder.and_then(|h| h.started).map(unix_ms),
         round: newest.map(|r| RoundItem {
             number: r.number,
@@ -236,27 +220,18 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
             .chunk_by(|a, b| (a.state, a.health) == (b.state, b.health))
             .filter_map(|of| {
                 let RelayCount { state, health, .. } = *of.first()?;
-                let refusing = match state {
-                    RelayState::Active => refusing_in(&|r| r.health == health),
-                    _ => 0,
-                };
                 Some(StateHealth {
                     state,
                     health,
-                    relays: of
-                        .iter()
-                        .map(|c| c.relays)
-                        .sum::<u64>()
-                        .saturating_sub(refusing),
+                    relays: of.iter().map(|c| c.relays).sum(),
                 })
             })
-            .filter(|c| c.relays > 0)
             .collect(),
         active: Active {
             addresses: addresses.active.addresses,
             addresses_cdn: addresses.active.cdn,
-            refusing: count(refuse),
-            paused: count(s.refused.len() - refuse),
+            refusing: s.relays.iter().map(|c| c.refusing).sum(),
+            paused: s.relays.iter().map(|c| c.paused).sum(),
             limited_rounds_24h: limited.rounds,
             limited_relays_24h: limited.relays,
         },
@@ -274,13 +249,12 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
                     of.filter(move |c| c.state == state)
                 };
                 let relays = |state| of(state).map(|c| c.relays).sum::<u64>();
+                // No count of a word where the census measures none of the relays.
+                let mut words = of(RelayState::Active).map(|c| c.health).peekable();
+                let measured = words.peek().is_none() || words.any(|word| word.is_some());
                 let active = |health| {
-                    let all = of(RelayState::Active).filter(|c| c.health == health);
-                    all.map(|c| c.relays)
-                        .sum::<u64>()
-                        .saturating_sub(refusing_in(&|r| {
-                            r.network == network && r.health == health
-                        }))
+                    let with = of(RelayState::Active).filter(|c| c.health == Some(health));
+                    measured.then(|| with.map(|c| c.relays).sum())
                 };
                 let dormant = relays(RelayState::Dormant);
                 let some = relays(RelayState::Active) + dormant + relays(RelayState::Blocked);
@@ -289,7 +263,7 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
                     up: active(Health::Up),
                     down: active(Health::Down),
                     unknown: active(Health::Unknown),
-                    refusing: refusing_in(&|r| r.network == network),
+                    refusing: of(RelayState::Active).map(|c| c.refusing).sum(),
                     dormant,
                     open_p50_ms: *open_p50_ms,
                 })
@@ -347,24 +321,6 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
     }
 }
 
-/// The readiness of the census, for `bigbrotr health census` and `/readyz` (docs/spec/deploy.md#monitoring): a census
-/// holds the census lock and has stored a round since it took it. `Err` is the reason, one line. With
-/// `pg_stat_activity` hidden from the user that reads, the start of the holder is unknown, and any stored round counts.
-pub fn ready(s: &CensusStatus) -> Result<(), &'static str> {
-    let Some(holder) = s.holder else {
-        return Err("no census holds the census lock of this database");
-    };
-    let Some(round) = &s.newest_round else {
-        return Err("no round is stored yet");
-    };
-    match holder.started.map(unix_ms) {
-        Some(since) if round.row.finished_ms < since => {
-            Err("no round is stored since the census that holds the lock started")
-        }
-        _ => Ok(()),
-    }
-}
-
 /// The value of `format`: no other string reads as this document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum CensusStatusFormat {
@@ -380,6 +336,8 @@ pub struct CensusStatusDoc {
     pub ok: bool,
     /// The time of this read.
     pub as_of_ms: i64,
+    /// `verdict` of `bigbrotr.status/1`: this part does not see the faults of the others. Null when no row gives one.
+    pub verdict: Option<Verdict>,
     /// When the census that holds the lock started; null when none runs.
     pub running_since_ms: Option<i64>,
     /// The newest stored round; null before the first.
@@ -392,8 +350,7 @@ pub struct CensusStatusDoc {
     /// The newest `open` + `read` check of the census; null before the first.
     pub last_check_ms: Option<i64>,
     pub registry: Registry,
-    /// The relays per state and health: one item per pair that has relays, by state, then by health. A relay that
-    /// refuses this installation is in `active.refusing`, not here.
+    /// The relays per state and health: one item per pair that has relays, by state, then by health.
     pub relays: Vec<StateHealth>,
     pub active: Active,
     pub dormant: Dormant,
@@ -449,7 +406,8 @@ pub struct Registry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StateHealth {
     pub state: RelayState,
-    pub health: Health,
+    /// Null when no census measures the relays.
+    pub health: Option<Health>,
     pub relays: u64,
 }
 
@@ -461,7 +419,7 @@ pub struct Active {
     /// The distinct addresses of these relays in the ranges of a CDN.
     pub addresses_cdn: u64,
     // docs/spec/census.md#refusals.
-    /// Relays whose run of refused rounds is 7 days or more.
+    /// Of the `unknown` relays, those whose run of refused rounds is 7 days or more.
     pub refusing: u64,
     /// Relays whose run of refused rounds is shorter than 7 days: "waiting (rate limit)".
     pub paused: u64,
@@ -493,18 +451,18 @@ pub struct NoRelay {
     pub urls: u64,
 }
 
-/// The relays of one network. The first four are its `active` relays, each in one of them: a relay that refuses this
-/// installation is in `refusing`, whatever its health.
+/// The relays of one network. `up`, `down` and `unknown` add up to its `active` relays; they are null when no census
+/// measures them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NetworkRelays {
     pub network: Network,
     /// The active relays that answered the last rounds.
-    pub up: u64,
+    pub up: Option<u64>,
     /// The active relays that could not be reached from this installation in the last rounds.
-    pub down: u64,
-    /// The active relays with no recent answer to judge.
-    pub unknown: u64,
-    /// The active relays that refuse this installation.
+    pub down: Option<u64>,
+    /// The active relays that no check has judged yet, or not for a long time, and those that refuse.
+    pub unknown: Option<u64>,
+    /// Of `unknown`, the relays that refuse this installation.
     pub refusing: u64,
     /// The dormant relays of the network.
     pub dormant: u64,
@@ -590,7 +548,6 @@ mod tests {
     use super::*;
 
     const T0: i64 = 1_796_854_500_000;
-    const WEEK: i64 = 7 * 86_400_000;
 
     fn at(ms: i64) -> SystemTime {
         UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs())
@@ -617,23 +574,25 @@ mod tests {
     fn read(holder: Option<Holder>, newest: Option<StoredRound>) -> CensusStatus {
         let pair = |state, health, relays| RelayCount {
             state,
-            health,
+            health: Some(health),
             network: Network::Clearnet,
             relays,
+            refusing: 0,
+            paused: 0,
         };
-        let refused = |ms| Refused {
-            health: Health::Up,
-            network: Network::Clearnet,
-            since: at(ms),
+        let refuse = RelayCount {
+            refusing: 1,
+            paused: 1,
+            ..pair(RelayState::Active, Health::Unknown, 2)
         };
         CensusStatus {
             relays: vec![
-                pair(RelayState::Active, Health::Up, 5),
+                pair(RelayState::Active, Health::Up, 3),
+                refuse,
                 pair(RelayState::Alias, Health::Unknown, 3),
                 pair(RelayState::Blocked, Health::Unknown, 2),
                 pair(RelayState::Dormant, Health::Down, 7),
             ],
-            refused: vec![refused(T0 + 5 - WEEK), refused(T0 + 6 - WEEK)],
             dormant_refused: 3,
             candidates_waiting: 11,
             candidates_expired: 13,
@@ -647,8 +606,8 @@ mod tests {
 
     // Property: the document carries each value of the read: the lock holder as `ok` and its start, the newest round
     // with its status, the relays without the aliases and the aliases apart, the pairs as read, the addresses of each
-    // state, the vantage of the newest round with an empty geohash as none; a relay whose run of refusals is 7 days
-    // old counts in `refusing` in place of its health word, a younger run in `paused`; the canary relays of the newest
+    // state, the vantage of the newest round with an empty geohash as none, the relays that refuse and those that wait;
+    // the canary relays of the newest
     // round, none before the first. Source of truth: the fields of docs/spec/census.md#reading, #refusals, and the sums
     // worked out here by hand.
     #[test]
@@ -682,6 +641,7 @@ mod tests {
                 Some(round(42, T0, true)),
             ),
             &beside,
+            Some(Verdict::ok()),
             T0 + 5,
         );
         assert!(doc.ok);
@@ -712,7 +672,7 @@ mod tests {
                 aliases: 3
             }
         );
-        assert_eq!(doc.relays.len(), 4);
+        assert_eq!(doc.relays.len(), 5);
         assert_eq!(
             doc.active,
             Active {
@@ -724,8 +684,11 @@ mod tests {
                 limited_relays_24h: 2
             }
         );
-        // The 5 `up` relays without the one that refuses.
-        assert_eq!(doc.relays[0].relays, 4);
+        let network = doc.networks[0];
+        assert_eq!(
+            (network.up, network.down, network.unknown, network.refusing),
+            (Some(3), Some(0), Some(2), 1)
+        );
         assert_eq!(
             doc.vantage,
             Vantage {
@@ -750,50 +713,16 @@ mod tests {
 
         // No census, no round: not ok, every value of the loop null; a holder whose start is hidden: ok with a null
         // start.
-        let doc = document(&read(None, None), &beside, T0);
+        let doc = document(&read(None, None), &beside, Some(Verdict::ok()), T0);
         assert!(doc.checks.canary_now.is_empty());
         assert!(!doc.ok && doc.running_since_ms.is_none() && doc.round.is_none());
         assert!(doc.vantage.families.is_empty() && doc.vantage.asn.is_none());
         let doc = document(
             &read(Some(Holder { started: None }), None),
             &Beside::default(),
+            Some(Verdict::ok()),
             T0,
         );
         assert!(doc.ok && doc.running_since_ms.is_none());
-    }
-
-    // Property: the census is ready only while a census holds the lock and has stored a round since its session
-    // started; with the start of the holder hidden (`pg_stat_activity` of another user), any stored round counts.
-    // Source of truth: "health census exits 0 once the lock is held and a round is stored" (issue #1741), and
-    // docs/spec/deploy.md#monitoring (`/readyz`: the role does its job); the times written here by hand.
-    #[test]
-    fn ready_needs_the_lock_and_a_round_of_the_holder() {
-        let since = |ms| {
-            Some(Holder {
-                started: Some(at(ms)),
-            })
-        };
-        assert_eq!(
-            ready(&read(None, Some(round(3, T0, false)))),
-            Err("no census holds the census lock of this database")
-        );
-        assert_eq!(ready(&read(since(T0), None)), Err("no round is stored yet"));
-        assert_eq!(
-            ready(&read(since(T0 + 1), Some(round(3, T0, false)))),
-            Err("no round is stored since the census that holds the lock started")
-        );
-        assert_eq!(ready(&read(since(T0), Some(round(3, T0, false)))), Ok(()));
-        assert_eq!(
-            ready(&read(
-                Some(Holder { started: None }),
-                Some(round(3, T0, false))
-            )),
-            Ok(())
-        );
-        // A round stored `unknown` is a stored round: the census does its job, the network of the host does not.
-        assert_eq!(
-            ready(&read(since(T0 - 1), Some(round(4, T0, true)))),
-            Ok(())
-        );
     }
 }

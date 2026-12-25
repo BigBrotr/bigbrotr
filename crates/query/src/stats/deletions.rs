@@ -161,34 +161,26 @@ pub(super) async fn within_budget<T>(
     }
 }
 
-/// The kinds that these numbers leave out: they go to everybody, beside the public requests that name an id or an author.
-fn restricted() -> String {
-    RESTRICTED.map(|kind| kind.0.to_string()).join(", ")
-}
-
-/// The distinct targets of the requests' own authors. An event of a restricted kind counts as one that is not stored. An
-/// `e` target is found by the first 8 bytes of its id, as
-/// `id_index` holds them: an id that shares them with a stored event of another author counts as that event. `None` while
+/// The distinct targets of the requests' own authors. An event of a restricted kind counts for everybody as one that is not
+/// stored: the number stands beside public requests that name an id. An `e` target is found by the first 8 bytes of its id,
+/// as `id_index` holds them: an id that shares them with a stored event of another author counts as that event. `None` while
 /// `id_index` can lack rows, when a stored target would count as not stored.
 async fn targets(r: Reads<'_>) -> Result<Option<Targets>, ReadError> {
-    let sql = format!(
-        "\
+    let sql = "\
         WITH \
           asked AS (SELECT DISTINCT target, author, toFixedString(substring(target, 1, 8), 8) AS id8 \
                     FROM bigbrotr.deletion WHERE tk = 'e'), \
           found AS (SELECT DISTINCT id8, kind, created_at, pk4 FROM bigbrotr.id_index \
-                    WHERE id8 IN (SELECT id8 FROM asked) AND kind NOT IN ({})) \
+                    WHERE id8 IN (SELECT id8 FROM asked) AND restricted = 0) \
         SELECT 'id', uniqExact(id) FROM bigbrotr.events WHERE (kind, pubkey, created_at, id) IN (\
             SELECT f.kind, a.author, f.created_at, toFixedString(a.target, 32) FROM asked AS a \
             INNER JOIN found AS f ON f.id8 = a.id8 WHERE f.pk4 = toFixedString(substring(a.author, 1, 4), 4)) \
         UNION ALL SELECT 'id_not_stored', uniqExact(target) FROM asked WHERE id8 NOT IN (SELECT id8 FROM found) \
         UNION ALL SELECT 'coordinate', uniqExact(target) FROM bigbrotr.deletion \
             WHERE tk = 'a' AND splitByChar(':', target)[2] = lower(hex(author)) \
-        UNION ALL SELECT 'vanish', uniqExact(target) FROM bigbrotr.deletion WHERE tk = 'v'",
-        restricted()
-    );
+        UNION ALL SELECT 'vanish', uniqExact(target) FROM bigbrotr.deletion WHERE tk = 'v'";
     let before = r.q.look(Locator::IdIndex).await?;
-    let found: Vec<(String, u64)> = r.rows("targets of the requests", &sql, &[]).await?;
+    let found: Vec<(String, u64)> = r.rows("targets of the requests", sql, &[]).await?;
     if before
         .proves_miss(&r.q.look(Locator::IdIndex).await?)
         .is_err()
@@ -204,22 +196,23 @@ async fn targets(r: Reads<'_>) -> Result<Option<Targets>, ReadError> {
     }))
 }
 
-/// The current winners that a request marks, by the rules of `bb.event` (docs/spec/data.md#current-state).
+/// The current winners that a request marks, by the rules of `bb.event` (docs/spec/data.md#current-state), for everybody
+/// without those of the restricted kinds.
 async fn marked(r: Reads<'_>) -> Result<Option<Marked>, ReadError> {
+    let restricted = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
     let sql = format!(
         "\
         WITH winners AS (\
           SELECT pubkey, concat(toString(kind), ':', lower(hex(pubkey)), ':', d) AS coordinate, max(w) AS winner, \
                  winner.1 AS at, substring(bitNot(winner.2), 1, 32) AS id \
-          FROM bigbrotr.current WHERE kind NOT IN ({}) GROUP BY kind, pubkey, d) \
+          FROM bigbrotr.current WHERE kind NOT IN ({restricted}) GROUP BY kind, pubkey, d) \
         SELECT countIf((w.id, w.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')), \
                countIf(a.is_asked AND a.last >= w.at), countIf(v.is_asked AND v.last >= w.at) \
         FROM winners AS w \
         LEFT JOIN (SELECT target, author, max(del_ca) AS last, true AS is_asked FROM bigbrotr.deletion \
                    WHERE tk = 'a' GROUP BY target, author) AS a ON a.target = w.coordinate AND a.author = w.pubkey \
         LEFT JOIN (SELECT author, max(del_ca) AS last, true AS is_asked FROM bigbrotr.deletion \
-                   WHERE tk = 'v' AND scope = '' GROUP BY author) AS v ON v.author = w.pubkey",
-        restricted()
+                   WHERE tk = 'v' AND scope = '' GROUP BY author) AS v ON v.author = w.pubkey"
     );
     let found: Vec<(u64, u64, u64)> = r.rows("current events marked", &sql, &[]).await?;
     Ok(found.first().map(|(by_id, by_coordinate, vanish)| Marked {

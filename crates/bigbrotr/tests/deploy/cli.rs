@@ -246,9 +246,10 @@ fn restore_sets_each_user_from_its_file() {
     std::fs::write(
         dir.join(".env"),
         format!(
-            "COMPOSE_PROJECT_NAME={}\nCOMPOSE_FILE={}:{}\n",
+            "COMPOSE_PROJECT_NAME={}\nCOMPOSE_FILE={}:{}:{}\n",
             project.name,
             root().join("compose.yaml").display(),
+            project.cpusets().display(),
             project.overrides.display()
         ),
     )

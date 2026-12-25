@@ -309,7 +309,13 @@ async fn the_document_goes_on_without_the_file() {
         (&["--raw"][..], cited.pubkey.as_str()),
         (&["--relays", "--at", &at], "wss://r001.example"),
     ] {
-        let shown = pages::printed(&[&["event", &cited.id], args].concat(), &without);
+        let out = bigbrotr(&[&["event", &cited.id], args].concat(), &without, "");
+        let (shown, said) = (text(&out.stdout), text(&out.stderr));
+        assert_eq!(
+            (out.status.code(), said.as_str()),
+            (Some(0), ""),
+            "{args:?}"
+        );
         assert!(shown.contains(holds), "{args:?}: {shown}");
     }
 }

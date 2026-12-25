@@ -422,8 +422,11 @@ pub(crate) struct EstimateDoc {
     pub(crate) relays: u64,
     /// The computed need of the answers.
     pub(crate) memory_need_bytes: u64,
-    /// An upper bound for relays that are not on the seed list.
+    /// A relay that is not on the seed list counts as one of the largest.
     pub(crate) events_per_day: u64,
+    /// The relays are a choice from the seed list, which does not say how many of their events are the same:
+    /// `events_per_day` and the sizes on the disk are an upper bound.
+    pub(crate) events_at_most: bool,
     /// The `# date:` of the seed list; `null`: this build has none, and the file names its relays.
     pub(crate) seeds_date: Option<String>,
     /// Why the bytes of an event, of the disk and of the guard are `null`: the line of the header that is missing or
@@ -513,7 +516,8 @@ pub(crate) struct SearchPlan {
     pub(crate) memory_bytes: Option<u64>,
     /// The part has more text than any that was measured: the two numbers of memory are the least.
     pub(crate) at_least: bool,
-    /// The numbers are those of every kind, for the seed list does not know those of the listed ones.
+    /// The numbers are an upper bound: those of every kind, for the seed list does not know those of the listed ones, or
+    /// those of `events_at_most`.
     pub(crate) at_most: bool,
 }
 
@@ -625,12 +629,20 @@ impl EstimateDoc {
 
     /// What history takes on the disk, once.
     pub(crate) fn once(&self) -> Option<String> {
-        Some(self.sized(self.history_bytes_low, self.history_bytes?, disk_size))
+        Some(self.on_disk(self.history_bytes_low, self.history_bytes?))
     }
 
     /// What a month of new events takes on the disk.
     pub(crate) fn monthly(&self) -> Option<String> {
-        Some(self.sized(self.month_bytes_low, self.month_bytes?, disk_size))
+        Some(self.on_disk(self.month_bytes_low, self.month_bytes?))
+    }
+
+    /// `sized` for the disk of the events, whose number can be an upper bound too.
+    fn on_disk(&self, low: Option<u64>, high: u64) -> String {
+        match self.events_at_most {
+            true => format!("at most {}", disk_size(high)),
+            false => self.sized(low, high, disk_size),
+        }
     }
 
     /// `free`: the bytes that the data folder can still take.
@@ -644,6 +656,7 @@ impl EstimateDoc {
             relays: derived.load.relays,
             memory_need_bytes: derived.memory_need(),
             events_per_day: derived.load.events_per_day,
+            events_at_most: derived.load.at_most,
             seeds_date: derived.seeds_date.clone(),
             bytes_unknown: derived.estimate.as_ref().err().cloned(),
             bytes_per_event: per_event.map(|p| Groups::of(p.groups, p.total())),
