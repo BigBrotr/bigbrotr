@@ -484,11 +484,11 @@ pub(crate) async fn session(
         "{{\"since\":{t_from},\"until\":{},\"skipped\":[],\"saturated\":[]}}",
         t_to - 1
     );
+    let started = ch_ms(ended - HOUR);
     let row = |ended: i64, status: &str| {
         format!(
-            "({id}, {relay}, 'anon', 'req', {}, {t_from}, {t_to}, {}, {}, 12, 0, '{status}')",
+            "({id}, {relay}, 'anon', 'req', {}, {t_from}, {t_to}, {started}, {}, 12, 0, '{status}')",
             quote(&filter),
-            ch_ms(ended - HOUR),
             ch_ms(ended)
         )
     };

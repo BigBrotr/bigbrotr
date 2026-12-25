@@ -863,7 +863,7 @@ pub struct Writer {
     unsure: UnsureBodies,
     /// What the last acknowledged epoch tells, until the chain takes it.
     pub(crate) last: Acked,
-    /// The relays with a sighting in an acknowledged epoch of this writer: the row `seen` names them already.
+    /// The relays that the row `seen` of the lane names: those of the start, and of each epoch since.
     sighted: HashSet<i32>,
     /// What the chain reads besides the rows (`chain::run`).
     pub(crate) inputs: Inputs,
@@ -1061,6 +1061,7 @@ impl Writer {
             Lane::Live => pinned(pg).await?.into_iter().collect(),
             Lane::Bulk => Vec::new(),
         };
+        let sighted = seen::relays(pg, lane).await?;
         Ok(Writer {
             lane,
             bodies,
@@ -1080,7 +1081,7 @@ impl Writer {
             metrics: StoreMetrics::default(),
             unsure: UnsureBodies::default(),
             last: Acked::default(),
-            sighted: HashSet::new(),
+            sighted,
             inputs: Inputs::default(),
             provenance: Provenance::All,
             cold: watch::Sender::new(ColdBytes {

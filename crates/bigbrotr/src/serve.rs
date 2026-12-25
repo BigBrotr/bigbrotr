@@ -13,6 +13,7 @@ use bigbrotr_query::status::serve_fields;
 use bigbrotr_query::{Frame, Installation, Query};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Trust};
+use bigbrotr_serve::metrics::ServeMetrics;
 use bigbrotr_serve::relay;
 use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
@@ -99,7 +100,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             trust,
             addr,
             (&ch, &pg),
-            (since, handles.store),
+            since,
+            (handles.store, handles.serve),
         )) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
@@ -145,7 +147,8 @@ async fn run(
     trust: Trust,
     addr: SocketAddr,
     (ch, pg): (&str, &str),
-    (since, metrics): (SystemTime, StoreMetrics),
+    since: SystemTime,
+    (of_store, metrics): (StoreMetrics, ServeMetrics),
 ) -> Result<Stopped, Failure> {
     let config = &start.config;
     let signals = Signals::new().and_then(|ends| Ok((ends, signal(SignalKind::hangup())?)));
@@ -154,16 +157,16 @@ async fn run(
     let begun = async {
         let failed = |e: Error| Failure::store(&e);
         let store = Store::connect(ch, pg).await.map_err(failed)?;
-        let store = Arc::new(store.with_metrics(&metrics));
+        let store = Arc::new(store.with_metrics(&of_store));
         let lock = schema(&store, ROLE).await.map_err(failed)?;
         let reads = Store::connect(ch, pg).await.map_err(failed)?;
-        let reads = reads.with_metrics(&metrics).ending_dropped_reads();
+        let reads = reads.with_metrics(&of_store).ending_dropped_reads();
         let operator = readers(reads, Places::operator, pg, config).await?;
         let visitors = match &secrets.public {
             None => None,
             Some(password) => {
                 let store = Store::connect_as(ch, pg, PUBLIC_USER, password).await;
-                let store = store.map_err(|e| public_user(&e))?.with_metrics(&metrics);
+                let store = store.map_err(|e| public_user(&e))?.with_metrics(&of_store);
                 Some(readers(store, Places::visitors, pg, config).await?)
             }
         };
@@ -203,6 +206,7 @@ async fn run(
     let bound = split.map_or(0, |split| split.graph);
     let sessions = split.map_or(0, Split::sessions);
     let app = app.trusting(trust).allowing(origins).walking(bound);
+    let app = app.measured(metrics);
     let app = Arc::new(app.relaying(relay, relay::Limits::with_sessions_in(sessions)));
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(
@@ -224,7 +228,7 @@ async fn run(
     let heartbeat = Heartbeat::connect(pg, asked, of_run, fields, ANSWER_WAIT).await;
     let heartbeat = heartbeat.map_err(|e| Failure::store(&e))?;
     let (clean, ended) = oneshot::channel();
-    let heartbeat = tokio::spawn(heartbeat.run(Every::new(), metrics.engines, ended));
+    let heartbeat = tokio::spawn(heartbeat.run(Every::new(), of_store.engines, ended));
     let (stop, stopped) = oneshot::channel::<()>();
     let router = bigbrotr_serve::router(Arc::clone(&app), &config.serve.surfaces);
     let mut served = tokio::spawn(http::serve(listener, router, async {

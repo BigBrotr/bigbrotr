@@ -353,7 +353,8 @@ fn dormant_relay() -> RelayShown {
 }
 
 fn event_references() -> Vec<Reference> {
-    let both = |(doc, page): &(EventDoc, EventRelaysDoc), style: &Style| event(doc, page, style);
+    let both =
+        |(doc, page): &(EventDoc, EventRelaysDoc), style: &Style| event(doc, &page.items, style);
     let attic = "bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18";
     let of_api = "bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b";
     let author = "52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1";
@@ -1166,7 +1167,7 @@ fn provenance_off_not_recorded() {
     let (mut doc, page) = attic_event();
     doc.provenance = bigbrotr_core::doc::Provenance::Off;
     (doc.sightings, doc.presence, doc.write_relays) = (None, None, None);
-    let text = event(&doc, &page, &TTY);
+    let text = event(&doc, &page.items, &TTY);
     let (_, after) = text.split_once("client nostrudel").unwrap();
     let (marks, after) = after.split_once("\n\n").unwrap();
     assert!(
@@ -1250,7 +1251,7 @@ fn versions_of_a_coordinate() {
     let mut address = |versions: u64, replaced: bool| {
         doc.versions = NonZeroU64::new(versions);
         doc.marks.replaced = replaced;
-        let text = event(&doc, &page, &TTY);
+        let text = event(&doc, &page.items, &TTY);
         let (_, rest) = text.split_once("address  ").unwrap();
         rest.split_once("verified ").unwrap().0.to_owned()
     };

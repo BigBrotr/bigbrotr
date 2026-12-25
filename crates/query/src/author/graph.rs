@@ -6,6 +6,7 @@ use bigbrotr_core::doc::{
     RankSurface,
 };
 use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::migrations::view;
 use clickhouse::Row;
 use serde::Deserialize;
 
@@ -208,11 +209,15 @@ impl Author<'_> {
             "WITH f AS (SELECT author, t_from, t_to, list FROM bigbrotr.list_span FINAL \
                         WHERE kind = {kind} AND target = {key}) \
              SELECT count() FROM f \
-             INNER JOIN (SELECT author, list, t_from, t_to, known FROM bigbrotr.lists_at(kind = {kind}, cut = {cut}) \
+             INNER JOIN (SELECT author, list, t_from, t_to, known FROM {lists} \
                          WHERE author IN (SELECT author FROM f)) AS w ON w.author = f.author \
              WHERE w.known = 1 \
                AND if(w.t_to > w.t_from, f.t_from <= w.t_from AND w.t_from < f.t_to, f.list = w.list)",
-            key = self.key
+            key = self.key,
+            lists = view(
+                "lists_at",
+                &[("kind", &kind.to_string()), ("cut", &cut.to_string())]
+            )
         )
     }
 

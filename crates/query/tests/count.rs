@@ -8,14 +8,16 @@ mod common;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{CountBasis, CountCoverage, CountGroup, GroupBy, MissingWord};
-use bigbrotr_query::{KindsSoFar, ReadError};
+use bigbrotr_core::doc::{
+    Behind, Cost, CountBasis, CountCoverage, CountDoc, CountGroup, GroupBy, MissingWord,
+};
+use bigbrotr_query::{KindsSoFar, ReadError, in_a_slot};
 use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A4, Ev, fixture, insert_events};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, anonymous, bodies, budget, by, counted, database, direct,
-    done, filter, query, rebuild, run, too_broad,
+    done, filter, merge, query, rebuild, run, too_broad,
 };
 
 const DAY: u64 = 86_400;
@@ -326,11 +328,13 @@ async fn session(db: &TempDb, relay: u32, to: u64, found: u64, status: &str) {
     .await;
 }
 
-// Property: how complete a number is costs no more in a record with a long past of the census: its checks, the most rows
-// of `checks`, are not read, and a relay that collect tried without a session is among the read ones from its last try
-// on. Source of truth: the rows written here, 259,200 of the census in the month over a budget of 200,000.
+// Property: how complete a number is costs no more in a record with a long past: neither the checks nor the sessions are
+// read, and of the windows that the sessions covered only those of the days that the statistics have not closed; and a
+// relay that collect tried without a session is among the read ones from its last try on. Source of truth: the rows
+// written here, 259,200 checks of the census in the month and 300,000 sessions of the ten months before it, each over a
+// budget of 50,000.
 #[tokio::test]
-async fn how_complete_reads_no_check_of_the_census() {
+async fn how_complete_reads_no_past() {
     let db = database().await;
     let author = format!("unhex('{A1}')");
     let at = format!("{NOV} + number");
@@ -350,17 +354,106 @@ async fn how_complete_reads_no_check_of_the_census() {
             NOV + DAY,
             NOV + 20 * DAY
         ),
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT 1000 + number, 5 + number % 1500, 'anon', 'req', '{{}}', 0, 1, {past} + number * 86, \
+                    {past} + number * 86 + 5, 'ok' FROM numbers(300000)",
+            past = NOV - 300 * DAY
+        ),
+        // each of those relays goes on
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT 400000 + number, 5 + number, 'anon', 'req', '{{}}', 0, 1, {late}, {late} + 5, 'ok' FROM numbers(1500)",
+            late = NOV + 2 * DAY
+        ),
     ] {
         run(&db, &sql).await;
     }
+    session(&db, 4, NOV + 25 * DAY, 9, "ok").await;
+    // the engine leaves out a part that has no row that is asked for, and a merged one has both
+    merge(&db, &["checks", "sessions"]).await;
+    done(
+        &db,
+        "coverage_span",
+        u16::try_from(NOV / DAY).unwrap(),
+        "ok",
+    )
+    .await;
     for q in [query(&db).await, anonymous(&db).await] {
-        for (since, collected) in [(NOV, 2), (NOV + 10 * DAY, 1), (NOV + 21 * DAY, 0)] {
-            let f = filter(&format!(r#"{{"kinds": [1], "since": {since}}}"#));
-            let doc = q.count(&f, None, budget(200_000)).await.unwrap();
-            let read = doc.coverage.map(|c| c.relays_collected);
-            assert_eq!(read, Some(collected), "{since}: {:?}", doc.missing);
+        for (since, read, whole) in [
+            (NOV, 1503, 1),
+            (NOV + 10 * DAY, 2, 1),
+            (NOV + 21 * DAY, 1, 1),
+            (NOV + 31 * DAY, 1, 0),
+        ] {
+            let until = NOV + 25 * DAY - 1;
+            let f = filter(&format!(
+                r#"{{"kinds": [1], "since": {since}, "until": {}}}"#,
+                until.max(since + DAY)
+            ));
+            let doc = q.count(&f, None, budget(50_000)).await.unwrap();
+            let found = doc.coverage.map(|c| (c.relays_collected, c.relays_covered));
+            assert_eq!(found, Some((read, whole)), "{since}: {:?}", doc.missing);
         }
     }
+}
+
+// Property: with no closed day, as after a restore of a long record until its statistics are there again, how complete a
+// number is comes to the caller in a few rows for each relay, not in one for each day of its past; and it says the same as
+// with few sessions. Source of truth: the rows written here, three relays with a window for each of 100,000 past
+// sessions, and `result_rows` of ClickHouse's own `system.query_log`.
+#[tokio::test]
+async fn a_long_past_with_no_closed_day() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{NOV} + number");
+    bodies(&db, "a", 3, ["1", &author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    let past = NOV - 1000 * DAY;
+    for sql in [
+        "TRUNCATE TABLE config_log".to_owned(),
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)"
+            .to_owned(),
+        "TRUNCATE TABLE derived_state".to_owned(),
+        "TRUNCATE TABLE coverage_span".to_owned(),
+        "TRUNCATE TABLE relay_span".to_owned(),
+        // each session covers 860 s, with a second in common with the one before it
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, status) \
+             SELECT 1000 + number, 1 + number % 3, 'anon', 'req', '{{}}', {past} + intDiv(number, 3) * 859, \
+                    {past} + intDiv(number, 3) * 859 + 860, {past} + number * 280, {past} + number * 280 + 5, 1, 'ok' \
+             FROM numbers(300000)"
+        ),
+        // one of the first relay that covered nothing, found an event and did not ask for kind 1: it takes nothing away
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, status) \
+             VALUES (900000, 1, 'anon', 'req', '{{\"skipped\":[[1,1]]}}', {past} + 5, {past} + 5, {past}, {past} + 5, 1, 'ok')"
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+    let (q, visitor) = (query(&db).await, anonymous(&db).await);
+    for q in [&q, &visitor] {
+        // all of the past, and a day that no session covered
+        for (since, until, whole) in [(past, past + 990 * DAY, 3), (NOV - DAY, NOV - 1, 0)] {
+            let f = filter(&format!(
+                r#"{{"kinds": [1], "since": {since}, "until": {until}}}"#
+            ));
+            let doc = q.count(&f, None, ANSWER).await.unwrap();
+            let found = doc.coverage.map(|c| (c.relays_collected, c.relays_covered));
+            let read = if since == past { 3 } else { 0 };
+            assert_eq!(found, Some((read, whole)), "{since}: {:?}", doc.missing);
+        }
+    }
+    let given: Vec<u64> = db
+        .query_log(
+            "SELECT result_rows FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND query_kind = 'Select' AND query LIKE '%FROM session_span%' AND query NOT LIKE '%query_log%'",
+            4,
+        )
+        .await;
+    assert_eq!(given.len(), 4, "{given:?}");
+    assert!(given.iter().all(|rows| *rows <= 9), "{given:?}");
 }
 
 // Property: a count says for its own time how many relays were read and how many gave all of it: a relay that gave the
@@ -402,6 +495,16 @@ async fn says_how_complete() {
     let of = async |json: &str, by| {
         let f = filter(json);
         let doc = q.count(&f, by, ANSWER).await.unwrap();
+        // the two reads side by side say what they say in turn
+        let (number, behind) = q.count_parts(&f, by, ANSWER);
+        let parts = async { tokio::join!(number, in_a_slot(behind)) };
+        let beside = q.counted(ANSWER, parts).await.unwrap();
+        let said = |doc: &CountDoc| {
+            let mut doc = doc.clone();
+            doc.cost = Cost::default();
+            doc
+        };
+        assert_eq!(said(&beside), said(&doc));
         let shown = shown(json, by).await;
         assert_eq!(
             (shown.coverage, &shown.missing),
@@ -521,8 +624,7 @@ async fn says_how_complete() {
 
     run(
         &db,
-        "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
-         SELECT 100 + number, 1, 'anon', 'req', now64(3), now64(3), 'ok' FROM numbers(100000)",
+        "INSERT INTO collect_span (relay, first_at, last_at) SELECT 100 + number, now64(3), now64(3) FROM numbers(100000)",
     )
     .await;
     let doc = q
@@ -535,7 +637,29 @@ async fn says_how_complete() {
     );
 }
 
-// Property: a relay whose live session began before the time of a count and went on into it was read in that time, also
+// Property: nobody waits for how complete a number is that is not given: one that is refused, one of a kind that the
+// caller does not get. In one slot the second read then does not start, with a budget that would leave its own word.
+// Source of truth: docs/spec/api.md#counts.
+#[tokio::test]
+async fn no_number_no_coverage() {
+    let db = fixture().await;
+    let kinds = |kinds: &str| filter(&format!(r#"{{"kinds": {kinds}, "since": 1}}"#));
+    let (q, visitor) = (query(&db).await, anonymous(&db).await);
+    let few = kinds("[1]");
+    let (number, behind) = q.count_parts(&few, None, budget(1));
+    assert!(number.await.is_err());
+    assert_eq!(behind.await.unwrap(), Behind(Err(None)));
+    let hidden = kinds("[4]");
+    let (number, behind) = visitor.count_parts(&hidden, None, ANSWER);
+    assert!(number.await.is_ok());
+    assert_eq!(behind.await.unwrap(), Behind(Err(None)));
+    // of a number that is there
+    let (number, behind) = q.count_parts(&hidden, None, ANSWER);
+    assert!(number.await.is_ok());
+    assert_ne!(behind.await.unwrap(), Behind(Err(None)));
+}
+
+// Property: a relay whose session began before the time of a count and went on into it was read in that time, also
 // while the session is open, whose row has no end yet; one whose session ended before that time was not. So a count of
 // the last hour does not say that no relay was read while collect reads. Source of truth: the sessions written here as
 // collect writes them (docs/spec/data.md#sessions), and docs/spec/api.md#counts ("at any time since `since`").
@@ -552,23 +676,26 @@ async fn a_session_that_goes_on_was_read() {
     }
     let now = common::now();
     let hour = 3_600;
-    let live = async |id: u32, relay: u32, started: u64, ended: Option<u64>| {
+    let session = async |id: u32, relay: u32, method: &str, started: u64, ended: Option<u64>| {
         let (ended, status) = ended.map_or((0, "open"), |ended| (ended, "ok"));
         let sql = format!(
             "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
-             VALUES ({id}, {relay}, 'anon', 'live', {started}, {ended}, '{status}')"
+             VALUES ({id}, {relay}, 'anon', '{method}', {started}, {ended}, '{status}')"
         );
         run(&db, &sql).await;
     };
     // still open; ended in the hour; ended before it, with the row of its start beside the last one; begun in it
-    live(1, 1, now - 20 * hour, None).await;
-    live(2, 2, now - 20 * hour, Some(now - 600)).await;
-    live(3, 3, now - 20 * hour, None).await;
-    live(3, 3, now - 20 * hour, Some(now - 2 * hour)).await;
-    live(4, 4, now - 600, None).await;
+    session(1, 1, "live", now - 20 * hour, None).await;
+    session(2, 2, "live", now - 20 * hour, Some(now - 600)).await;
+    session(3, 3, "live", now - 20 * hour, None).await;
+    session(3, 3, "live", now - 20 * hour, Some(now - 2 * hour)).await;
+    session(4, 4, "live", now - 600, None).await;
+    // history goes on beside a live session that ended
+    session(5, 5, "neg", now - 20 * hour, None).await;
+    session(6, 5, "live", now - 19 * hour, Some(now - 2 * hour)).await;
     let since = |back: u64| filter(&format!(r#"{{"kinds": [1], "since": {}}}"#, now - back));
     for q in [query(&db).await, anonymous(&db).await] {
-        for (back, collected) in [(hour, 3), (3 * hour, 4), (21 * hour, 4)] {
+        for (back, collected) in [(hour, 4), (3 * hour, 5), (21 * hour, 5)] {
             let doc = q.count(&since(back), None, ANSWER).await.unwrap();
             let read = doc.coverage.map(|c| c.relays_collected);
             assert_eq!(read, Some(collected), "{back}: {}", doc.said());

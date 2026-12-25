@@ -801,8 +801,10 @@ async fn no_statement_costs_a_visitor_more() {
 
     let (reader, visitor) = (db.reader().await, db.reader_public().await);
     let users = [reader.as_str(), visitor.as_str()];
-    let of_visitor =
-        format!("FROM system.query_log WHERE event_date >= today() - 1 AND user = '{visitor}'");
+    let of_visitor = format!(
+        "FROM system.query_log WHERE event_date >= today() - 1 AND current_database = currentDatabase() \
+         AND user = '{visitor}'"
+    );
     let sql = format!("SELECT exception {of_visitor} AND exception_code = 497");
     let refused: Vec<String> = logged(&db, users, &sql).await;
     assert_eq!(refused, [""; 0]);
@@ -830,7 +832,8 @@ async fn no_statement_costs_a_visitor_more() {
         "SELECT sumIf(marks, user = '{visitor}'), sumIf(marks, user = '{reader}'), any(query) \
          FROM (SELECT user, query, ProfileEvents['SelectedMarks'] AS marks, extract(query_id, '-([0-9]+)$') AS n \
                FROM system.query_log WHERE event_date >= today() - 1 AND type = 'QueryFinish' \
-                 AND user IN ('{visitor}', '{reader}') AND query_id LIKE concat(user, '-%')) \
+                 AND current_database = currentDatabase() AND user IN ('{visitor}', '{reader}') \
+                 AND query_id LIKE concat(user, '-%')) \
          GROUP BY n HAVING count() = 2"
     );
     let marks: Vec<(u64, u64, String)> = logged(&db, users, &sql).await;

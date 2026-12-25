@@ -72,7 +72,8 @@ pub fn rebuilt(
 
 /// Marks each table for a rebuild for each kind that `config_log` raises and the table reads, once per raise. The rows of
 /// `level_raise` say which raises have their mark, so a run that stops loses none. One statement per table: a raise of
-/// `default` marks 55,000 kinds.
+/// `default` marks 55,000 kinds. It locks the marks in the order of `add_late`: an epoch of collect that adds to the same
+/// ones waits for it, never in a cycle.
 pub(super) async fn mark(job: Job<'_>, session: &Session) -> Result<(), Error> {
     const FILE: &str = "config_levels";
     let mut rows: Vec<(i64, String)> = run::rows(job, sql::load(FILE)?, &[], FILE).await?;
@@ -96,6 +97,7 @@ pub(super) async fn mark(job: Job<'_>, session: &Session) -> Result<(), Error> {
                  SELECT $1, kind, raised, $4 FROM unnest($2::integer[], $3::timestamptz[]) AS new (kind, raised) \
                  WHERE NOT EXISTS (SELECT 1 FROM level_raise AS old \
                                    WHERE old.tbl = $1 AND old.kind = new.kind AND old.raised >= new.raised) \
+                 ORDER BY kind \
                  ON CONFLICT (tbl, kind) DO UPDATE SET raised = EXCLUDED.raised, state = EXCLUDED.state, late = 0",
                 &[&table.as_str(), &kinds, &raised, &State::Waiting.as_str()],
             )
@@ -139,7 +141,8 @@ pub(super) async fn due(
     Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
 }
 
-/// Ends `marks` of `table`, which was rebuilt at `now`. A richer row written since the rebuild began stays in `late`.
+/// Ends `marks` of `table`, which was rebuilt at `now`. A richer row written since the rebuild began stays in `late`. The
+/// marks are locked in the order of `add_late`, as in `mark`.
 pub(super) async fn end(
     session: &Session,
     table: &str,
@@ -150,8 +153,10 @@ pub(super) async fn end(
     session
         .pg
         .execute(
-            "UPDATE level_raise AS l SET state = 'done', late = l.late - ended.late, rebuilt_at = $4 \
-             FROM unnest($2::integer[], $3::bigint[]) AS ended (kind, late) WHERE l.tbl = $1 AND l.kind = ended.kind",
+            "WITH held AS (SELECT kind FROM level_raise WHERE tbl = $1 AND kind = ANY($2) ORDER BY kind FOR UPDATE) \
+             UPDATE level_raise AS l SET state = 'done', late = l.late - ended.late, rebuilt_at = $4 \
+             FROM held, unnest($2::integer[], $3::bigint[]) AS ended (kind, late) \
+             WHERE l.tbl = $1 AND l.kind = held.kind AND ended.kind = l.kind",
             &[&table, &kinds, &late, &now],
         )
         .await

@@ -363,7 +363,7 @@ pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
                SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = lane.name) AS top \
                FROM unnest(ARRAY['live', 'bulk']) AS lane (name) WHERE NOT $2 \
                UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch AS b WHERE writer = live.name \
-                 AND NOT EXISTS (SELECT 1 FROM open_epoch AS o WHERE o.writer = live.name AND o.epoch < b.epoch)) \
+                 AND epoch <= coalesce((SELECT min(o.epoch) FROM open_epoch AS o WHERE o.writer = live.name), epoch)) \
                FROM unnest($3::text[]) AS live (name)) AS open",
             &[&today, &clean, &live],
         )

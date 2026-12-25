@@ -32,7 +32,7 @@ const BANDWIDTH: u64 = 20_000;
 
 /// A user of the test whose `BACKUP` and `RESTORE` read at most `BANDWIDTH` bytes per second, by the settings
 /// profile of its own name, with the grants of `admin` that `backup run`, `backup verify` and `bulk::cancel` use in
-/// the database of the test and its two scratch databases. User and profile are `<database>_slow`, dropped when the
+/// the database of the test and its two scratch databases. User and profile are `TempDb::own("slow")`, dropped when the
 /// test ends, passed or failed.
 struct Slow {
     name: String,
@@ -42,7 +42,7 @@ struct Slow {
 impl Slow {
     async fn new(db: &TempDb) -> Slow {
         let slow = Slow {
-            name: format!("{}_slow", db.name()),
+            name: db.own("slow"),
             ch: db.clickhouse().clone(),
         };
         let (name, d) = (&slow.name, db.name());

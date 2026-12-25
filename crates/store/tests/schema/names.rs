@@ -364,8 +364,8 @@ fn section_of_views() -> String {
 }
 
 /// The columns that the table of docs/spec/data.md#views gives each view of `built`. A row of another view, and a
-/// row that adds the columns of a later release (`gains`), are left out. `bb.session` has the columns of the table,
-/// `sessions`, with `url` and `relay_id` for `relay`.
+/// row that adds the columns of a later release (`gains`), are left out. `bb.session` has the columns of the table
+/// `sessions` that are not computed from another one, with `url` and `relay_id` for `relay`.
 fn specified(
     section: &str,
     built: &BTreeSet<String>,
@@ -468,7 +468,7 @@ async fn views_have_vocabulary_names() {
         .clickhouse()
         .query(
             "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'sessions' \
-             ORDER BY position",
+               AND default_kind != 'MATERIALIZED' ORDER BY position",
         )
         .fetch_all()
         .await

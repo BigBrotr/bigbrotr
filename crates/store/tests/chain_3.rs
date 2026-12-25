@@ -491,12 +491,148 @@ mod chain {
         }
         assert_eq!(collect_span(&db).await, want);
         for user in ["collect", "census"] {
-            let by_hand = "INSERT INTO collect_span VALUES (9, now64(3), now64(3))";
-            let refused = db.clickhouse_as(user).query(by_hand).execute().await;
-            let refused = refused.expect_err(user).to_string();
-            assert!(refused.contains("ACCESS_DENIED"), "{user}: {refused}");
+            for table in ["collect_span", "session_span"] {
+                let by_hand = format!("INSERT INTO {table} (relay) VALUES (9)");
+                let refused = db.clickhouse_as(user).query(&by_hand).execute().await;
+                let refused = refused.expect_err(user).to_string();
+                assert!(refused.contains("ACCESS_DENIED"), "{user}: {refused}");
+            }
         }
         assert_eq!(collect_span(&db).await, want);
+    }
+
+    // Property: `collect_span` names the newest session of an address on each of its two sockets, and says when it has
+    // ended: the row of its end counts beside the one of its start, in any order. Source of truth:
+    // docs/spec/data.md#collect-span, and the sessions written here.
+    #[tokio::test]
+    async fn collect_span_has_the_newest_session() {
+        const T: i64 = 1_796_860_000_000;
+        let db = TempDb::without_fsync().await;
+        let r = relays(&db, 3).await;
+        let live = |id, relay, status| SessionRow {
+            method: bigbrotr_store::writer::SessionMethod::Live,
+            ..started(id, relay, T, status)
+        };
+        let mut w = db.writer().await;
+        for (number, rows) in [
+            (
+                1,
+                vec![
+                    live(1, r[0], Status::Open),
+                    started(2, r[0], T, Status::Ok),
+                    started(3, r[1], T, Status::Open),
+                    live(4, r[2], Status::Ok),
+                ],
+            ),
+            (
+                2,
+                vec![live(1, r[0], Status::Ok), live(5, r[2], Status::Open)],
+            ),
+        ] {
+            let mut e = testkit::epoch(number);
+            for row in rows {
+                e.push_session(row);
+            }
+            testkit::seal(&mut e, SEAL_MS, W_MS);
+            w.commit(&e).await.unwrap();
+            let newest: Vec<(u32, String, String)> = db
+                .clickhouse()
+                .query(
+                    "SELECT relay, toString(max(live)), toString(max(history)) FROM collect_span \
+                     GROUP BY relay ORDER BY relay",
+                )
+                .fetch_all()
+                .await
+                .unwrap();
+            let (first, last) = if number == 1 {
+                ("(1,0)", "(4,1)")
+            } else {
+                ("(1,1)", "(5,0)")
+            };
+            let want = [
+                (r[0].0, first, "(2,1)"),
+                (r[1].0, "(0,0)", "(3,0)"),
+                (r[2].0, last, "(0,0)"),
+            ];
+            let want =
+                want.map(|(relay, live, history)| (relay, live.to_owned(), history.to_owned()));
+            assert_eq!(newest, want);
+        }
+    }
+
+    // Property: `session_span` has the window of each closed `req` and `neg` session on the UTC day of its end, with the
+    // kinds that it did not ask for, said as such or as the kinds that it kept, and whether it found an event; one that covered
+    // nothing and found nothing says nothing, nor does an open or a live one. A row that comes twice changes nothing.
+    // Source of truth: docs/spec/data.md#session-span, and the sessions written here.
+    #[tokio::test]
+    async fn session_span_is_the_windows_of_the_rows() {
+        // 2026-12-10 00:00:00 UTC, day 20797
+        const DAY: u16 = 20_797;
+        const T: i64 = 20_797 * 86_400_000;
+        let db = TempDb::without_fsync().await;
+        let r = relays(&db, 2).await;
+        let of = |id, relay, (t_from, t_to), ended_ms, found, filter: &str| SessionRow {
+            started_ms: T - 60_000,
+            ended_ms,
+            found,
+            filter: filter.to_owned(),
+            ..session(id, relay, t_from, t_to, Status::Ok)
+        };
+        let mut e = testkit::epoch(1);
+        for row in [
+            of(1, r[0], (10, 20), T - 1, 0, r#"{"since":10,"until":19}"#),
+            of(2, r[0], (10, 20), T, 7, r#"{"skipped":[[1,4],[7,7]]}"#),
+            of(
+                3,
+                r[0],
+                (20, 30),
+                T + 5,
+                0,
+                r#"{"kept":[[0,5],[7,7],[9,65535]]}"#,
+            ),
+            SessionRow {
+                method: bigbrotr_store::writer::SessionMethod::Neg,
+                ..of(4, r[0], (20, 30), T + 5, 0, "{}")
+            },
+            of(5, r[1], (30, 30), T + 5, 3, "{}"),
+            of(6, r[1], (30, 30), T + 5, 0, "{}"),
+            started(7, r[1], T, Status::Open),
+            SessionRow {
+                method: bigbrotr_store::writer::SessionMethod::Live,
+                ..of(8, r[1], (0, 0), T + 5, 9, "")
+            },
+        ] {
+            e.push_session(row);
+        }
+        testkit::seal(&mut e, SEAL_MS, W_MS);
+        db.writer().await.commit(&e).await.unwrap();
+        let want = [
+            (DAY - 1, r[0].0, "req", "[(10,20,[],0)]"),
+            (
+                DAY,
+                r[0].0,
+                "req",
+                "[(10,20,[(1,4),(7,7)],1),(20,30,[(6,6),(8,8)],0)]",
+            ),
+            (DAY, r[0].0, "neg", "[(20,30,[],0)]"),
+            (DAY, r[1].0, "req", "[(30,30,[],1)]"),
+        ];
+        let want = want
+            .map(|(day, relay, method, spans)| (day, relay, method.to_owned(), spans.to_owned()));
+        for _ in 0..2 {
+            let found: Vec<(u16, u32, String, String)> = db
+                .clickhouse()
+                .query(
+                    "SELECT day, relay, toString(s.method), toString(arraySort(groupUniqArrayArray(spans))) \
+                     FROM session_span AS s GROUP BY day, relay, s.method ORDER BY day, relay, s.method",
+                )
+                .fetch_all()
+                .await
+                .unwrap();
+            assert_eq!(found, want);
+            let again = "INSERT INTO sessions SELECT * FROM sessions";
+            db.clickhouse().query(again).execute().await.unwrap();
+        }
     }
 
     // Property: a row that `collect_span` refuses is refused to the chain, for a session and for a check: the epoch is
@@ -2022,6 +2158,45 @@ mod chain {
             .await
             .unwrap();
         assert_eq!(read(SEAL_MS + 9 * DAY_MS).await, (5, 3, [0, 0, 0]));
+    }
+
+    // Property: the list of the relays with a sighting is written only for a relay that it lacks: not by an epoch of
+    // known relays, also the first one after a start; a new relay is added to it. Source of truth: the place of the list
+    // on disk (`pg_column_toast_chunk_id`: PostgreSQL gives a list that it writes again a new one), and the row by SQL.
+    #[tokio::test]
+    async fn known_relays_leave_the_list_as_it_is() {
+        let db = TempDb::without_fsync().await;
+        let r = relays(&db, 3).await;
+        let ev = synthetic(4);
+        let list = async || -> (u32, i32) {
+            let sql = "SELECT pg_column_toast_chunk_id(relays), cardinality(relays) FROM seen WHERE lane = 'live'";
+            let row = db.postgres().query_one(sql, &[]).await.unwrap();
+            (row.get(0), row.get(1))
+        };
+        let commit = async |w: &mut bigbrotr_store::writer::Writer, n: usize, relay: RelayId| {
+            let mut e = testkit::epoch(u64::try_from(n).unwrap());
+            e.push(copy_at(&ev[n], relay, Level::Lean), Seen::New);
+            testkit::seal(&mut e, SEAL_MS, SEAL_MS);
+            w.commit(&e).await.unwrap();
+        };
+        let mut w = db.writer().await;
+        commit(&mut w, 1, r[0]).await;
+        drop(w);
+        // long enough to be stored beside the row: both relays of the next epochs, and 5,000 others
+        let known = format!(
+            "UPDATE seen SET relays = ARRAY[{}, {}] || ARRAY(SELECT generate_series(100000, 104999)) WHERE lane = 'live'",
+            r[0].0, r[1].0
+        );
+        db.postgres().batch_execute(&known).await.unwrap();
+        let before = list().await;
+        assert_eq!(before.1, 5_002);
+
+        let mut w = db.writer().await;
+        commit(&mut w, 2, r[1]).await;
+        assert_eq!(list().await, before);
+        commit(&mut w, 3, r[2]).await;
+        let after = list().await;
+        assert!(after.0 != before.0 && after.1 == 5_003, "{after:?}");
     }
 
     // Property: a repeat across epochs leaves the later epoch, also when its copy came while the earlier epoch

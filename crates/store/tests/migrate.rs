@@ -746,15 +746,15 @@ async fn collect_lock_free(db: &TempDb) {
         .unwrap();
 }
 
-// Property (race): the first writer of collect loses its lock session before its first epoch, and a migrate runs in
-// that gap: it sets the mark, and the writer finds another token at its next take, so its commit is `CollectFenced`,
+// Property (race): a collect loses its two lock sessions, one for each lane, before its first epoch, and a migrate runs
+// in that gap: it sets the mark, and each lane finds another token at its next take, so its commit is `CollectFenced`,
 // it writes no `batch` row, and the mark stays true for the day closure. Source of truth: docs/spec/data.md#postgresql
-// ("Clean stop"), `pg_terminate_backend`, the rows read by SQL.
+// ("Clean stop"), docs/spec/collect.md#role (the sessions of a collect), `pg_terminate_backend`, the rows read by SQL.
 #[tokio::test]
 async fn mark_fences_a_writer_with_no_session() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut writer = db.store().collect_writers(lock).await.unwrap().live;
+    let writers = db.store().collect_writers(lock).await.unwrap();
     let ended: i64 = db
         .postgres()
         .query_one(
@@ -766,22 +766,24 @@ async fn mark_fences_a_writer_with_no_session() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(ended, 1);
+    assert_eq!(ended, 2);
     collect_lock_free(&db).await;
     migrate_again(&db).await;
     let set = mark_and_token(&db).await;
     assert!(set.0);
-    // The first commit can still find the ended session; the take of the next one reads the token.
-    let mut epoch = bigbrotr_store::testkit::epoch(1);
-    bigbrotr_store::testkit::seal(&mut epoch, 1_796_774_401_000, 1_796_774_400_000);
-    let e = loop {
-        match writer.commit(&epoch).await.unwrap_err() {
-            Error::Postgres { .. } => {}
-            e => break e,
-        }
-    };
-    assert!(matches!(e, Error::CollectFenced), "{e}");
-    assert_eq!(mark_and_token(&db).await, set);
+    for (n, mut writer) in [(1, writers.live), (2, writers.bulk)] {
+        // The first commit can still find the ended session; the take of the next one reads the token.
+        let mut epoch = bigbrotr_store::testkit::epoch(n);
+        bigbrotr_store::testkit::seal(&mut epoch, 1_796_774_401_000, 1_796_774_400_000);
+        let e = loop {
+            match writer.commit(&epoch).await.unwrap_err() {
+                Error::Postgres { .. } => {}
+                e => break e,
+            }
+        };
+        assert!(matches!(e, Error::CollectFenced), "{e}");
+        assert_eq!(mark_and_token(&db).await, set);
+    }
     let batches: i64 = db
         .postgres()
         .query_one("SELECT count(*) FROM batch", &[])
