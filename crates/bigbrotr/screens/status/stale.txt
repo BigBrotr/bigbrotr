@@ -26,6 +26,8 @@ stored    about 857 M events · 8.30 billion sightings
           on 1,702 relays · today 401,220 · yesterday 1.1 M
 history   stopped: the disk is almost full !
 traffic   1.5 of 6TB this month
+network   opens 2 connections/s, set to 20 · 20/s broke it 58 d 4 h ago
+          it rises by itself
 disk      412 GB used · 41 GB free of 466 GB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
 backup    s3 · last ok 31 h ago · last proven 12 d ago
