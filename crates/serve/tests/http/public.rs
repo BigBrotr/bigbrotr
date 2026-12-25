@@ -494,19 +494,30 @@ async fn an_id_tells_nothing() {
         }
         text
     };
+    // also the walk by arrival, up to an end: a cursor would hold the hash of the filter, and so of the id
+    let end = T0 + 1_000 * 0x30;
+    let asks = |id: &str| -> Vec<Request> {
+        let mut requests = of_id(id);
+        requests.push(Request {
+            method: "GET",
+            target: format!("/v1/events?ids={id}&sort=arrived_ms&arrived_until={end}"),
+            body: String::new(),
+        });
+        requests
+    };
     let mut seen = 0;
     for pair in asked.chunks(2) {
         let [hidden, unknown] = [&pair[0], &pair[1]];
         // a page says the minute, which can pass between the two
         for left in (0..3).rev() {
-            let of_hidden = answers(addr, &of_id(hidden), None).await;
-            let of_unknown = answers(addr, &of_id(unknown), None).await;
+            let of_hidden = answers(addr, &asks(hidden), None).await;
+            let of_unknown = answers(addr, &asks(unknown), None).await;
             let of_hidden: Vec<String> = of_hidden.iter().map(|a| said(hidden, a)).collect();
             let of_unknown: Vec<String> = of_unknown.iter().map(|a| said(unknown, a)).collect();
             if of_hidden != of_unknown && left > 0 {
                 continue;
             }
-            for ((request, a), b) in of_id(hidden).iter().zip(&of_hidden).zip(&of_unknown) {
+            for ((request, a), b) in asks(hidden).iter().zip(&of_hidden).zip(&of_unknown) {
                 assert_eq!(a, b, "{}", request.target);
                 if a.starts_with("404") {
                     let text = "not stored here, or of a kind that is shown only with a token";
