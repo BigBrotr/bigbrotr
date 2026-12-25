@@ -47,8 +47,13 @@ async fn map_cdn_apart() {
     assert!(numbers.contains("DE33US22"), "{numbers}");
     // 6 and 7 are behind one address
     let answer = words("main");
-    let behind = "2 behind a CDN, on 1 address, in no country";
-    assert!(answer.contains(behind), "{behind}: {answer}");
+    for part in [
+        "2 countries have a known relay",
+        "60.0 % of the relays with a place are in DE",
+        "2 behind a CDN, on 1 address, in no country",
+    ] {
+        assert!(answer.contains(part), "{part}: {answer}");
+    }
     let networks = words("networks");
     for row in ["clearnet851", "tor11–", "all networks961"] {
         assert!(networks.contains(row), "{row}: {networks}");

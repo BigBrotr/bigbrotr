@@ -1036,7 +1036,7 @@ def arrival_parts(d):
         rows = [[(host_cell(relay), "wrap"), (state_html(COV_STATE[cov], cov), "w"), method,
                  f"{origin + timedelta(seconds=off):%Y-%m-%d %H:%M:%S.%f}"[:23], esc(delay_text(off))]
                 for relay, cov, method, off, note in d["rows"]]
-        return {"table": table(["Relay", "Presence", "Method", 'First seen <span class="unit">(UTC)</span>', "After created_at"], rows, num_cols=(4,)),
+        return {"table": table(["Relay", "Presence", "Method", 'First seen <span class="unit">(UTC)</span>', "After its date"], rows, num_cols=(4,)),
                 "caption": d.get("caption", ""), "key_after": ""}
     rows = []
     for relay, cov, method, off, note in d["rows"]:
@@ -1414,7 +1414,7 @@ def series(d, uid, narrow):
     for v in tk:
         yy = math.floor(sy(v)) + .5
         out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
-        out.append(txt(num(-8), yy + 4, f"{v:,.0f}", "tick", "end"))
+        out.append(txt(num(-8), yy + 4, f"{v:,.1f}".removesuffix(".0"), "tick", "end"))
     for g0, g1, lab in d["gaps"]:
         a, b = fx(g0), fx(g1)
         out.append(span_rect(a, b, TOP, PH, "hatchbox", (0, 0), hatch(uid), f"{lab} · {g0:%H:%M} to {g1:%H:%M} UTC", minw=HATCH_MIN))
@@ -1425,7 +1425,7 @@ def series(d, uid, narrow):
         xx = pc(c) if anchor == "middle" else (pc(a) if anchor == "start" else pc(b))
         out.append(T("text", rich_svg(words), x=xx, y=num(TOP - 9), text_anchor=None if anchor == "start" else anchor, cls="note"))
         out.append(vline(pc(c), TOP - 4, TOP, "axis"))
-    W = 1000
+    W = H = 1000
 
     def path(pts, area=False):
         segs, cur = [], []
@@ -1435,19 +1435,19 @@ def series(d, uid, narrow):
                     segs.append(cur)
                 cur = []
             else:
-                cur.append((fx(ts + mid) * W, (top - v)))
+                cur.append((fx(ts + mid) * W, (top - v) / top * H))
         if cur:
             segs.append(cur)
         if not area:
             return " ".join("M" + " L".join(f"{x:.1f} {y:.0f}" for x, y in s) for s in segs)
-        return " ".join("M" + f"{s[0][0]:.1f} {top:.0f} L" + " L".join(f"{x:.1f} {y:.0f}" for x, y in s) + f" L{s[-1][0]:.1f} {top:.0f}Z" for s in segs)
+        return " ".join("M" + f"{s[0][0]:.1f} {H} L" + " L".join(f"{x:.1f} {y:.0f}" for x, y in s) + f" L{s[-1][0]:.1f} {H}Z" for s in segs)
     inner = []
     for name, pts in d["series"]:
         c = "ink" if name == "all" else name
         if not multi:
             inner.append(f'<path d="{path(pts, True)}" class="area c-{c}"/>')
         inner.append(f'<path d="{path(pts)}" class="line c-{c}"/>')
-    out.append(f'<svg x="0" y="{TOP}" width="100%" height="{PH}" viewBox="0 0 {W} {top:.0f}" preserveAspectRatio="none" overflow="visible">{"".join(inner)}</svg>')
+    out.append(f'<svg x="0" y="{TOP}" width="100%" height="{PH}" viewBox="0 0 {W} {H}" preserveAspectRatio="none" overflow="visible">{"".join(inner)}</svg>')
     # end labels: in the right column, one per series; the collision step keeps them a text height apart
     ends = [(name, pts[-1][1], fx(pts[-1][0] + mid)) for name, pts in d["series"]]
     ly = spread([sy(v) for _, v, _ in ends], 16, TOP, TOP + PH + 6)
@@ -1484,13 +1484,16 @@ def series_parts(d):
     pts = {nm: dict(p) for nm, p in d["series"]}
     times = [ts for ts, _ in d["series"][0][1]]
     for i, ts in enumerate(times):
-        if ts.minute != 10 and i != len(times) - 1:
+        if d.get("bucket", 300) < 3600 and ts.minute != 10 and i != len(times) - 1:
             continue
         cells = [ts.strftime("%Y-%m-%d %H:%M")]
         for nm in names:
             v = pts[nm][ts]
             cells.append(("not recorded", "w unk") if v is None else n(v))
         rows.append(cells)
+    if "caption" in d:                # each row of the chart is a row of the table, the gaps too
+        return {"table": table(["Time (UTC)", f'{esc(d["what"])} <span class="unit">{esc(d["unit"])}</span>'], rows, num_cols=(1,),
+                               caption=rich_html(d["caption"]))}
     for g0, g1, lab in d["gaps"]:
         rows.append([f"{g0:%Y-%m-%d %H:%M} to {g1:%H:%M}".replace(" to ", '<span class="unit"> to </span>')] + [("not recorded", "w unk")] * len(names))
     head = ["Time (UTC)"] + [("all methods" if nm == "all" else nm) + ' <span class="unit">per s</span>' for nm in names]
@@ -2097,6 +2100,28 @@ def spark(vals, uid):
     if last == nv - 1:
         out.append(f'<circle cx="{xs(last):.1f}" cy="{ys(vals[last]):.1f}" r="2.5" class="mk c-ink"/>')
     return f'<svg class="ch ch-spark" width="{W}" height="{H}" viewBox="0 0 {W} {H}" aria-hidden="true">{pattern(uid)}{"".join(out)}</svg>'
+
+
+def small(d, uid):
+    """The periods of one number as small columns, under the number itself: no axis, no words, one value under a pointer.
+    A period with no value is hatched."""
+    vals, H = d["values"], 40
+    nv, top = len(vals), max(v for v in vals if v is not None)
+    out = [pattern(uid)]
+    for i, (label, v) in enumerate(zip(d["labels"], vals)):
+        x, w = pc((i + .1) / nv), pc(.8 / nv)
+        if v is None:
+            out.append(T("rect", title(f"{label} · {d['none']}"), x=x, y="0", width=w, height=num(H), cls="hatchbox", fill=hatch(uid)))
+        else:
+            h = max(v / top * H, 1)
+            out.append(T("rect", title(f"{label} · {v:,}"), x=x, y=num(H - h), width=w, height=num(h), cls="bar"))
+    out.append(hline(H + .5, "0", "100%", "axis"))
+    return (f'<svg class="ch ch-mult" width="100%" height="{H + 1}" role="img" aria-label="{esc(d["what"])}">' + "".join(out) + "</svg>")
+
+
+def small_table(d):
+    rows = [[label, (d["none"], "w unk") if v is None else n(v)] for label, v in zip(d["labels"], d["values"])]
+    return table([d.get("col_label", "Month"), esc(d["what"])], rows, num_cols=(1,))
 
 
 def sparks_html(rows, uid):
@@ -2832,7 +2857,7 @@ def stacked_parts(d, uid):
         f"{esc(name)}</span>" for k, (name, _) in enumerate(parts)) + "</p>"
     rows = [[m] + [n(vals[i]) for _, vals in parts] + [n(sum(vals[i] for _, vals in parts))] for i, m in enumerate(months)]
     return {"key": key,
-            "table": table([d.get("col_label", "Month")] + [esc(name) for name, _ in parts] + [d.get("col_total", "All")], rows,
+            "table": d.get("table") or table([d.get("col_label", "Month")] + [esc(name) for name, _ in parts] + [d.get("col_total", "All")], rows,
                            num_cols=tuple(range(1, len(parts) + 2)),
                            caption=rich_html(d["caption"]) if d.get("caption") else None)}
 
@@ -3036,7 +3061,8 @@ def split_name(name):
     return name, "both"
 
 
-def figure(name, counter):
+def figure(name, counter, folds=None):
+    """The figure of a chart, with its numbers and its source under it; with `folds`, a pair of lists, both go there."""
     base, variant = split_name(name)
     if base not in D.CHARTS:
         return None
@@ -3046,11 +3072,15 @@ def figure(name, counter):
     if form.startswith("palette-"):
         body = PALETTE[form](measure())
         return f'<!-- palette-data -->\n<div class="chart-pal" data-chart="{name}">{body}</div>\n<!-- /palette-data -->'
+    if form == "small":            # a bare SVG for one tile: the tile holds the value
+        if folds is not None:
+            folds[0].append(f'<div class="chart-nums"><h3>{esc(entry["data"]["what"])}</h3>{small_table(entry["data"])}</div>')
+        return small(entry["data"], uid)
     if form == "spark":            # a bare SVG for one table cell: the table holds the value and the source
         return spark(entry["data"], f"sp{counter}")
     if form in WHOLE:
         body = WHOLE[form](entry["data"], uid)
-        return f'<figure class="chart" data-chart="{name}">{body}{src_line(entry, base)}</figure>'
+        return f'<figure class="chart" data-chart="{name}">{apart(body, src_line(entry, base), entry, folds)}</figure>'
     draw, parts_fn = FORMS[form]
     parts = parts_fn(entry["data"], uid) if parts_fn else {}
     pieces = []
@@ -3064,7 +3094,24 @@ def figure(name, counter):
     tbl = (f'<details class="chart-nums"><summary>The numbers</summary>{parts["table"]}</details>' if parts.get("table") else "")
     # "src_line": False: charts of one group whose document, JSON and SQL are already the source line of a block
     src = src_line(entry, base) if parts_fn and entry.get("src_line", True) else ""
-    return f'<figure class="chart" data-chart="{name}">{key}{svgs}{parts.get("key_after", "")}{cap}{tbl}{src}</figure>'
+    body = f'{key}{svgs}{parts.get("key_after", "")}{cap}{tbl}'
+    return f'<figure class="chart" data-chart="{name}">{apart(body, src, entry, folds)}</figure>'
+
+
+TABLE_RE = re.compile(r'<details class="chart-nums"><summary>The numbers</summary>(.*?)</details>', re.S)
+
+
+def apart(body, src, entry, folds):
+    """`body` with its source line; with `folds`, its tables and the line go there, and each table gets its name."""
+    if folds is None:
+        return body + src
+    numbers, sources = folds
+    data = entry["data"]
+    what = data.get("what") or data.get("title") if isinstance(data, dict) else None
+    numbers += [f'<div class="chart-nums"><h3>{rich_html(what or "The values of the chart")}</h3>{t}</div>' for t in TABLE_RE.findall(body)]
+    if src and src not in sources:
+        sources.append(src)
+    return TABLE_RE.sub("", body)
 
 
 MARK_RE = re.compile(r"(<!-- chart:([a-z0-9-]+) -->)(.*?)(<!-- /chart:\2 -->)", re.S)
@@ -3074,14 +3121,16 @@ MOCK_TAG = '<span class="tag mock">mockup</span>'
 
 
 def render_page(text, product=False):
-    """A product page says once, in its footer, that its numbers are a mockup: its charts carry no tag.
-    A specimen page mixes measured and designed numbers: each chart says which it is."""
+    """A product page says once, in its footer, that its numbers are a mockup: its charts carry no tag, and their numbers
+    and sources stand in the folds at its end (tools/web.py). A specimen page mixes measured and designed numbers: each
+    chart says which it is, with its numbers and its source under it."""
     unknown = []
+    folds = ([], []) if product else None
     counter = [0]
 
     def rep(mo):
         counter[0] += 1
-        body = figure(mo.group(2), counter[0])
+        body = figure(mo.group(2), counter[0], folds)
         if body is None:
             unknown.append(mo.group(2))
             return mo.group(0)
@@ -3090,7 +3139,18 @@ def render_page(text, product=False):
             body = re.sub(r'href="(/relays/[^"]+)"', lambda m: f'href="{sample.DRAWN.get(m.group(1), m.group(1))}"',
                           body.replace(MOCK_TAG, ""))
         return mo.group(1) + "\n" + body + "\n" + mo.group(4)
-    return MARK_RE.sub(rep, text), unknown
+    text = MARK_RE.sub(rep, text)
+    if product:
+        numbers, sources = folds
+        tables = f'<details id="numbers"><summary><h2>The numbers</h2></summary>{"".join(numbers)}</details>' if numbers else ""
+        text = filled(text, "numbers", tables)
+        text = filled(text, "sources", "".join(sources).replace(MOCK_TAG, ""))
+    return text, unknown
+
+
+def filled(text, place, inner):
+    """`text` with `inner` in the place of a product page that has this name."""
+    return re.sub(rf"(<!-- {place} -->).*?(<!-- /{place} -->)", lambda m: m.group(1) + inner + m.group(2), text, flags=re.S)
 
 
 ID_RE = re.compile(r'\sid="([^"]+)"')

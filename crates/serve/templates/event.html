@@ -43,7 +43,7 @@
   {{ person.line() }}
   {%- match content -%}
   {%- when Content::Encrypted %}
-  <p class="say"><b>Encrypted kind.</b> The ciphertext is not kept (level <code>{{ self.level() }}</code>). Kept: <code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code>{% if doc.event.tags.is_some() %}, <code>tags</code>{% endif %}{% if doc.event.sig.is_some() %}, <code>sig</code>{% endif %}. BigBrotr never decrypts.</p>
+  <p class="say"><b>Encrypted kind.</b> The ciphertext is not kept (level <code>{{ self.level() }}</code>). Kept: its id, its author, its kind, its date{% if doc.event.tags.is_some() %}, its tags{% endif %}{% if doc.event.sig.is_some() %}, its signature{% endif %}. BigBrotr never decrypts.</p>
   {%- when Content::Not(why) %}
   <p class="say">{{ self.content_not_kept(why) }} (level <code>{{ self.level() }}</code>).</p>
   {%- when Content::Empty %}
@@ -66,7 +66,7 @@
 <section class="block c-5" id="facts" aria-labelledby="h-facts">
   <div class="head"><h2 id="h-facts">Event</h2><span class="aside">as stored</span></div>
   <dl class="facts"><dt>author</dt><dd class="w"><a href="{{ person.path() }}">{{ fmt::whole_id(person.npub) }}</a></dd>
-  <dt>date in the event</dt><dd>{{ self.created() }}<span class="note"><code>created_at</code> <span class="d">{{ doc.event.created_at }}</span></span></dd>
+  <dt>date in the event</dt><dd>{{ self.created() }}<span class="note"><span class="d">{{ doc.event.created_at }}</span> in Unix seconds</span></dd>
   <dt>stored here on</dt><dd><span class="d nowrap">{{ doc.insert_day }}</span></dd>
   <dt>what is kept</dt><dd>{% if self.is_valid() %}every field{% else %}not every field: level <span class="d">{{ self.level() }}</span>{% endif %}</dd>
   <dt>marks</dt><dd class="w">{% for mark in self.marks() %}{% if !loop.first %}<br>{% endif %}{{ mark }}{% endfor %}{% if self.marks().is_empty() %}none{% endif %}</dd>

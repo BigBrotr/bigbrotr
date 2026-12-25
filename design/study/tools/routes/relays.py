@@ -202,7 +202,7 @@ def totals(monitor=False):
 
 def head(json, csv=None, current="list", monitor=False):
     twins = f'<a class="twin" href="{W.esc(json)}">JSON</a>'
-    out = W.title("Relays", json=json)
+    out = W.title("Relays")
     if csv:
         out = out.replace(twins, f'<span class="twin"><a href="{W.esc(json)}">JSON</a>{SEP}<a href="{W.esc(csv)}">CSV</a></span>')
     return out + relays_tabs(current) + totals(monitor)

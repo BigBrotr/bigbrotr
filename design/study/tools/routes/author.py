@@ -125,9 +125,9 @@ def months():
 MONTHS, MVALS = months()
 CHARTS = {
     "author-months": {"form": "months", "src": ["bb.events_of(author, kinds)"], "api": "author-months", "asof": S.AS_OF,
-                      "data": {"months": MONTHS, "values": MVALS, "what": "Events of the author per created_at month",
-                               "partial_last": "2026-12 so far: to the last created_at, 2026-12-08",
-                               "above": "events", "below": "`created_at` month (UTC)", "height": 96}},
+                      "data": {"months": MONTHS, "values": MVALS, "what": "Events of the author by month",
+                               "partial_last": "2026-12 so far: to its last event, 2026-12-08",
+                               "above": "events", "below": "month of the events (UTC)", "height": 96}},
 }
 API = {
     "author-months": (JSON, f"SELECT toStartOfMonth(toDateTime(created_at)) AS month, count() AS events\n"
@@ -136,15 +136,21 @@ API = {
 
 
 # ---------------------------------------------------------------- the head: the title, the facts, the lines of answer
-def head(npub=S.NPUB, pubkey=S.PUBKEY, name=S.NAME, nip05=S.NIP05, total=TOTAL, first=FIRST_TS, last=LAST_TS, json=JSON):
-    """The title is the key in full. The facts: the avatar that the page draws from the key, the name and the NIP-05
-    name as the profile states them, the events seen, the first and the last created_at."""
+def head(npub=S.NPUB, pubkey=S.PUBKEY, name=S.NAME, nip05=S.NIP05, total=TOTAL, first=FIRST_TS, last=LAST_TS, had=RELAYS_ALL, writes=None):
+    """The title is the key in full, with the avatar that the page draws from the key, and the name and the NIP-05 name as
+    the profile states them. The answer: the events seen, the relays that had them, the write relays that it declares."""
     who = (f'<span class="d" lang="">{W.esc(name)}</span>' if name else '<span class="muted">no profile stored</span>')
     sub = [f'<span class="who">{avatar(pubkey, 20)}{who}</span>']
     if nip05:
         sub.append(f'<span class="d" lang="">{W.esc(nip05)}</span> <span class="muted">(as written, not checked)</span>')
-    sub += [f"{n(total)} events seen", f"{when(first, time=False)} to {when(last, time=False)}"]
-    return W.title("Author", full(npub), json=json, sub=sub)
+    also = [(n(had), "relays had one or more")] + ([(n(writes), "write relays declared")] if writes else [])
+    return (W.title("Author", full(npub), sub=sub)
+            + W.headline(n(total), f"events seen, {day_said(first)} to {day_said(last)}", also=also))
+
+
+def day_said(ts):
+    day = datetime.fromtimestamp(ts, UTC)
+    return f'<span class="d">{day.day}</span> ' + W.month(f"{day:%Y-%m}")
 
 
 def line_declared():
@@ -155,9 +161,8 @@ def line_declared():
         short = {"not_covered": "not covered", "not_collected": "not collected", "below_retention": "below retention",
                  "no_events": "no events"}.get(reason)
         parts.append(f'<span class="nowrap">{relay_word(url)} {f"{n(seen)} of {n(exp)}" if reason is None else short}</span>')
-    return (f'<p class="first">Declares {n(len(WRITE_RELAYS))} write relays '
-            f'<span class="aside-w nowrap">(kind {d(10002)} of {W.day(LIST_DAY)})</span></p>'
-            f"<p>Seen of {a('#declared', 'expected')}, last {d(90)} days: " + SEP.join(parts) + "</p>")
+    return (f"<p>Its write relays <span class=\"aside-w nowrap\">(kind {d(10002)} of {W.day(LIST_DAY)})</span>, seen of "
+            f"{a('#declared', 'expected')} in {d(90)} days: " + SEP.join(parts) + "</p>")
 
 
 def line_no_list():
@@ -169,7 +174,7 @@ def line_seen(declared=True):
     """Line 2: found_on of the document, and the read of the 90 days (q-142)."""
     tail = f'{SEP}<span class="nowrap">{n(ON_NO_DECLARED)} on no declared relay</span>' if declared else ""
     return (W.provisional("q-142")
-            + f"<p>Seen on {a('#found', n(RELAYS_ALL) + ' relays')} in all. In {d(90)} days: "
+            + f"<p>In {d(90)} days: "
               f'<span class="nowrap">{a("#spread", n(ON_ONE) + " events")} on one relay only</span>{tail}</p>')
 
 
@@ -192,7 +197,7 @@ def seen_cell(url, seen, exp):
     return f'<span class="with-meter"><span class="nowrap">{link} of {n(exp)}</span>{meter}</span>'
 
 
-EXPECTED_WORDS = ("An event is <b>expected</b> on a relay when the author declared the relay at the <code>created_at</code> "
+EXPECTED_WORDS = ("An event is <b>expected</b> on a relay when the author declared the relay at the date "
                   "of the event, the event is inside a window that the relay covered, and it is above the retention "
                   "horizon of the relay. <b>Seen</b>: the relay was seen holding it.")
 
@@ -207,22 +212,22 @@ def declared_block():
             C(f"Seen of expected, {q(90, 'd')}", "words", k="seen of expected")]
     return W.block(
         "declared", "Declared relays",
-        W.say(EXPECTED_WORDS) + W.table(cols, rows, size="mid")
-        + W.cap(f"The relays of the current kind {d(10002)}, of {W.day(LIST_DAY)}. A relay with no marker is declared for "
-                f"reading and for writing. Each relay has its own base: of the {n(E90)} events of the {d(90)} days, those "
-                "outside its covered windows or below its retention horizon are not expected there. A count is a link "
-                "to the events of the author that were seen there."),
-        aside=f"outbox check{SEP}last {q(90, 'days')}{SEP}to {W.day(S.COMPLETE_TO)}",
+        W.table(cols, rows, size="mid")
+        + W.how([EXPECTED_WORDS,
+                 f"The declared relays are those of the current kind {d(10002)}, of {W.day(LIST_DAY)}. A relay with no marker is declared "
+                 f"for reading and for writing. Each relay has its own base: of the {n(E90)} events of the {d(90)} days, those outside its "
+                 "covered windows or below its retention horizon are not expected there."]),
+        aside=f"do they have the events{SEP}last {q(90, 'days')}{SEP}to {W.day(S.COMPLETE_TO)}",
         source=W.src(["bb.current_relay_list", "bb.write_relay_span", "bb.coverage", "bb.retention", "bb.author_relay"],
                      json=JSON, sql_doc="api#author"))   # the query of the outbox check is 80 lines: its text in the docs
 
 
 def no_list_block(json=JSON, pubkey=S.PUBKEY):
     return W.block("declared", "Declared relays",
-                   W.say(nothing("No relay list stored") + f": the outbox check compares the events of the author with the "
+                   W.say(nothing("No relay list stored") + f": this page compares the events of the author with the "
                          f"relays of their kind {d(10002)}, and no version of it was seen here. A list that no collected "
                          "relay served is not known to this installation."),
-                   aside="outbox check",
+                   aside="do they have the events",
                    source=W.src(["bb.current_relay_list"], json=json,
                                 sql=f"SELECT url, marker\nFROM bb.current_relay_list\nWHERE pubkey = '{pubkey}';"))
 
@@ -233,7 +238,7 @@ def found_block(declared=True, span=7):
         rows.append([W.relay(url), a(f"/events?authors={S.NPUB}&relay={url}", n(ev)),
                      f'<span class="words">{"yes" if decl else "no"}</span>', W.day(first)])
     cols = [C("Relay", "key"), C("Events", "num", r=True, k="events"), C("Declared", "val", k="declared"),
-            C("First insert day", "val", k="first insert day")]
+            C("First day", "val", k="first day")]
     if not declared:                    # no relay list is stored: the column would hold one value on every row
         rows, cols = [r[:2] + r[3:] for r in rows], cols[:2] + cols[3:]
     more = ""
@@ -244,13 +249,12 @@ def found_block(declared=True, span=7):
             f"provenance recorded for {d(pm[0])} of {d(pm[1])} months</li>"
             for u, ds, pm in NOT_DECLARED for ev in [dict((f[0], f[1]) for f in FOUND_ON)[u]])
         more = ('<h3 class="minor">Not declared, holds 90 % or more</h3>' + f'<ul class="found">{found}</ul>'
-                + W.cap("A relay that holds most of the author’s events is listed only when most of its events come from "
-                        "authors who declare it: an aggregator or an inbox relay holds them because other clients send "
-                        "them there."))
+                + W.how(["Not declared, holds 90 % or more: a relay that holds most of the author’s events is listed only when most of its events "
+                         "come from authors who declare it. An aggregator or an inbox relay holds them because other clients send them there."]))
     return W.provisional("their names in the author document") + W.block(
         "found", "Where the events are",
         W.table(cols, rows, size="mid")
-        + W.cap("First insert day: the day an event of this author from the relay first entered this installation.")
+        + W.how(["First day: the day on which an event of this author from the relay was first stored here."])
         + more,
         aside=f"the {n(len(FOUND_ON))} of {n(RELAYS_ALL)} relays with the most events", span=span,
         source=W.src(["bb.author_relay", "bb.relay_declared"], json=JSON,
@@ -279,13 +283,13 @@ def spread_block(declared=True, span=5):
     figs = [("On one relay only", n(ON_ONE), f"of {n(E90)} events")]
     if declared:
         figs.append(("On no declared relay", n(ON_NO_DECLARED), f"of {n(E90)} events"))
-    counted = f"Counted: all {n(E90)} events of the author with a <code>created_at</code> in the last {d(90)} days."
+    counted = f"Counted: all {n(E90)} events of the author that are dated in the last {d(90)} days."
     return W.provisional("q-142") + W.block(
         "spread", f"Relays per event, {q(90, 'days')}",
         W.figs(figs, "Relays per event in short")
         + W.table(cols, rows, form="plain", extra_cls="ranked dist")
-        + W.cap(f"{counted} The read takes at most the latest {n(2000)} events of the window. A relay counts when it "
-                "was seen holding the event at any time."),
+        + W.how([f"Relays per event: {counted[0].lower() + counted[1:]} The read takes at most the latest {n(2000)} events of the window. A relay counts "
+                 "when it was seen holding the event at any time."]),
         aside=f"to {W.day(S.COMPLETE_TO)}", span=span,
         source=W.src(["bb.events_of(author, kinds)", "bb.sightings_of(id)"], json=f"{JSON}?last=90d",
                      sql=f"SELECT relays, count() AS events\nFROM (\n  SELECT e.id, uniqExact(s.relay_url) AS relays\n"
@@ -354,8 +358,8 @@ def kept_block(kinds=KINDS, json=JSON, span=5):
 
 
 def activity_block():
-    return W.block("activity", "Activity", W.chart("author-months"),
-                   aside=f"events per <code>created_at</code> month{SEP}{W.day('2023-01')} to {W.day('2026-12')}, so far", span=12)
+    return W.block("activity", "Events per month", W.chart("author-months"),
+                   span=12)
 
 
 def latest_block(relay_list=True):
@@ -398,14 +402,14 @@ def body(relay_list=True, lines_after="", after_spread="", after_profile=""):
     blocks of v0.10."""
     lines = [line_declared() if relay_list else line_no_list(), line_seen(declared=relay_list)] + ([lines_after] if lines_after else [])
     kinds = KINDS if relay_list else KINDS_NO_LIST
-    return (head() + "\n" + answer(lines)
+    return (head(writes=len(WRITE_RELAYS) if relay_list else None) + "\n" + answer(lines)
+            + "\n" + W.grid(activity_block())
+            + "\n" + W.grid(latest_block(relay_list))
+            + "\n" + W.grid(profile_block())
             + "\n" + W.grid(declared_block() if relay_list else no_list_block())
             + "\n" + W.grid(found_block(declared=relay_list), spread_block(declared=relay_list))
             + (("\n" + W.grid(after_spread)) if after_spread else "")
             + "\n" + W.grid(kinds_block(kinds), kept_block(kinds))
-            + "\n" + W.grid(activity_block())
-            + "\n" + W.grid(latest_block(relay_list))
-            + "\n" + W.grid(profile_block())
             + (("\n" + after_profile) if after_profile else ""))
 
 
@@ -446,14 +450,13 @@ def gift_wrap_page():
     profile = W.block("profile", "Profile", W.say(nothing("No profile stored") + f": no kind {d(0)} of this key is stored here."),
                       source=W.src(["bb.current_profile"], json=GW_JSON,
                                    sql=f"SELECT created_at, id, content\nFROM bb.current_profile\nWHERE pubkey = '{GW_PUB}';"))
-    body_ = (head(GW_NPUB, GW_PUB, None, None, 3, 1795310402, 1796640988, GW_JSON)
+    body_ = (head(GW_NPUB, GW_PUB, None, None, 3, 1795310402, 1796640988, had=2)
              + "\n" + answer(lines, GW_JSON, f"SELECT kind, sum(events) AS events\nFROM bb.author_kind\nWHERE pubkey = '{GW_PUB}'\nGROUP BY kind;",
                              views=("bb.author_kind",))
-             + "\n" + W.grid(no_list_block(GW_JSON, GW_PUB))
+             + "\n" + W.grid(latest)
              + "\n" + W.grid(kinds_block(GW_KINDS, GW_NPUB, GW_PUB, GW_JSON, 3,
                                          extra=W.say(f"Level <code>lean</code> by the rule <code>encrypted = \"lean\"</code>.")),
                              kept_block(GW_KINDS, GW_JSON))
-             + "\n" + W.grid(latest)
              + "\n" + W.grid(profile))
     return W.Page("author-gift-wrap.html", f"/authors/{GW_NPUB}", f"Author {GW_NPUB[:9]}…{GW_NPUB[-5:]}", body_, json=GW_JSON,
                   cli=f"bigbrotr author {GW_NPUB}",
@@ -466,7 +469,7 @@ NOT_HERE = "An event that none of the relays this installation collects from ser
 
 def not_found_page():
     npub = npub1(E.hid("missing-author"))
-    body_ = (W.title("Author", full(npub), json=f"/v1/authors/{npub}")
+    body_ = (W.title("Author", full(npub))
              # an anonymous reader followed a link: the next steps are the box and the list of relays, not commands
              + "\n" + W.notice("note", nothing("No author with this key in the record"),
                                "No event of this key was seen by this installation, and the index is complete.", NOT_HERE)
@@ -479,16 +482,14 @@ def not_found_page():
 
 def index_incomplete_page():
     npub = npub1(E.hid("indexing-author"))
-    body_ = (W.title("Author", full(npub), json=f"/v1/authors/{npub}")
-             + "\n" + break_ways(W.notice("warn", f"Not found yet: the index is incomplete for insert day {W.day('2026-12-08')} ({q(73, '%')})",
-                               "Events of this key may be in the record. The author index of that day is being rebuilt, and a key is "
-                               "found only when its day is complete. “Not found” would be wrong now.",
-                               f"Try again in {q(30, 's')} (the answer carries <code>Retry-After: 30</code>), or follow the "
-                               f"rebuild on the {a('/status', 'status page')}: its derived line reads “1 insert day marked: "
-                               f"{d('2026-12-08')}, {q(73, '%')}”.",
+    body_ = (W.title("Author", full(npub))
+             + "\n" + break_ways(W.notice("warn", "No whole answer yet: an index is being rebuilt",
+                               f"The index of the authors is being rebuilt for what was stored here on {W.day('2026-12-08')}: an answer now "
+                               "could miss events that the record holds.",
+                               f"Ask again in a few minutes, or follow the rebuild on the {a('/status', 'status page')}.",
                                ways=[f"bigbrotr author {npub}", "bigbrotr status"]), npub)
              + "\n" + W.cap(f"HTTP {d(503)} <code>index-incomplete</code>{SEP}{a('/status', 'status page')}"))
-    return W.Page("author-index-incomplete.html", f"/authors/{npub}", "Author: not found yet", body_,
+    return W.Page("author-index-incomplete.html", f"/authors/{npub}", "Author: no whole answer yet", body_,
                   json=f"/v1/authors/{npub}", status=503, as_of=W.at("2026-12-09 10:44:05Z"),
                   state="503 index-incomplete: the author index of an insert day is being rebuilt")
 

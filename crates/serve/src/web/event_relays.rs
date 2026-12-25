@@ -5,8 +5,9 @@ use askama::Template;
 use bigbrotr_core::doc::{
     EventRelay, EventRelaysDoc, PresenceWord, Proof, RemovalCause, UnknownReason,
 };
+use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::escape;
-use bigbrotr_query::{EventRelayFilter, FoundEvent};
+use bigbrotr_query::EventRelayFilter;
 
 use super::blocks::Source;
 use super::event::{cause, reason, reasons, same_instant, title, word};
@@ -19,23 +20,23 @@ use super::state;
 use crate::http::Problem;
 use crate::http::params;
 
-/// The page of the relays of the event `found` with one of `words`.
+/// The page of the relays of the event of `input` with one of `words`.
 pub(super) async fn page(
     visit: &Visit,
-    found: &FoundEvent,
+    input: &Input,
     at_ms: Option<i64>,
     words: Vec<PresenceWord>,
     asked: &params::Page,
 ) -> Result<Html, Problem> {
-    let doc = found.doc();
     let names: Vec<&str> = words.iter().map(|w| w.as_str()).collect();
     let names = names.join(",");
     let filter = EventRelayFilter::Words(words.clone());
     let at = at_ms.and_then(same_instant);
-    let list = visit
-        .query()
-        .event_relays(found, at, &filter, asked.limit, asked.after());
-    let list = list.await?;
+    let (q, limit, after) = (visit.query(), asked.limit, asked.after());
+    q.check_relays(input, at, &filter, limit, after)?;
+    let found = q.event_found(input, at_ms, visit.budget()).await?;
+    let list = q.event_relays(&found, at, &filter, limit, after).await?;
+    let doc = found.doc();
     // `at` binds each cursor, so the next page has it only when the reader gave it
     let query = |limit: u16| {
         let at = at_ms.map_or(String::new(), |ms| format!("&at={}", fmt::rfc3339(ms)));

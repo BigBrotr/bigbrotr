@@ -16,7 +16,7 @@ const BETWEEN: f64 = 16.0;
 const NAME: usize = 28;
 /// A target with fewer pixels than this in the smallest box is one that a finger cannot choose: "The numbers" have the
 /// values of such a chart, and its page keeps its bytes.
-const LEAST: f64 = 4.0;
+pub(super) const LEAST: f64 = 4.0;
 
 pub(super) struct Hit {
     pub x: Across,
@@ -134,7 +134,7 @@ fn line_width(name: &str, value: &str) -> f64 {
 
 impl Tip {
     /// The words `lines` over the pixel `over`, from the pixel `least` on, with their middle at `middle` (a fraction of
-    /// the plot), or at the edge of the plot where the smallest box would cut them.
+    /// the plot), or as near to it as the smallest box lets them.
     pub(super) fn over(
         drawing: &Drawing,
         middle: f64,
@@ -144,24 +144,18 @@ impl Tip {
     ) -> Tip {
         let wide = lines.iter().map(|(name, value)| line_width(name, value));
         let wide = wide.fold(0.0, f64::max) + 2.0 * PAD;
+        // the pixels from `middle` to the box are those of the smallest box, so a larger one holds it too
         let (left, plot, right) = (drawing.left, drawing.plot(), drawing.right);
-        let from = middle * plot - wide / 2.0;
-        let (at, from) = if wide > left.max(right) + plot {
-            // wider than its box: it leaves the box on the side that has more of the page
-            if middle > 0.5 {
-                (1.0, right - wide)
-            } else {
-                (0.0, -left)
-            }
-        } else if from < -left {
-            (0.0, 0.0)
-        } else if from + wide <= plot + right {
-            (middle, -wide / 2.0)
-        } else if wide <= plot + left {
-            (1.0, -wide)
+        let at = middle * plot;
+        let (first, last) = (-left, plot + right - wide);
+        let from = at - wide / 2.0;
+        // words that are wider than their box leave it on the side that has more of the page
+        let from = if middle > 0.5 {
+            from.max(first).min(last)
         } else {
-            (1.0, right - wide)
+            from.min(last).max(first)
         };
+        let from = from - at;
         let height = lines.iter().fold(PAD, |height, _| height + LINE);
         let y = (over - height - 6.0).max(least);
         let mut line = 0.0;
@@ -174,7 +168,7 @@ impl Tip {
             }
         });
         Tip {
-            at: Pc(at),
+            at: Pc(middle),
             from: Px(from),
             wide: Px(wide),
             start: Px(from + PAD),

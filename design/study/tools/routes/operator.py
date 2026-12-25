@@ -193,7 +193,7 @@ def anon_block(public=False):
 def config_body(stale=False, public=False):
     sub = ["read-only", "the configuration in force and what the binary derived from it",
            "the same as <code>bigbrotr config check</code>"]
-    return (W.title("Configuration", json="/v1/config", sub=sub)
+    return (W.title("Configuration", sub=sub)
             + roles_block(stale, public) + anon_block(public) + keys_block(stale, public)
             + W.grid(derived_block(), secrets_block()) + change_block())
 
@@ -336,7 +336,7 @@ def about_body():
                                                            ("collects", "What it collects"), ("operators", "For relay operators"),
                                                            ("cite", "How to cite and reuse"), ("surfaces", "Surfaces and state")))
            + "</nav>")
-    return (W.title("About this installation", json="/v1/meta")
+    return (W.title("About this installation")
             + W.lede("BigBrotr discovers, monitors and archives the Nostr network, with provenance, on the machine of "
                      "whoever installs it. This page says who runs this installation, from where it reads, how a number "
                      "is counted here, and what a relay operator can do.")

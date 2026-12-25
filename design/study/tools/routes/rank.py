@@ -223,7 +223,7 @@ def from_form(value="", primary=True):
 
 
 def title(sub=None):
-    return W.title("Ranking", json="/v1/rank", sub=sub or [f"run {d(RUN['run'])}", f"cut insert day {W.day(RUN['as_of'])}",
+    return W.title("Ranking", sub=sub or [f"run {d(RUN['run'])}", f"cut insert day {W.day(RUN['as_of'])}",
                                                           f"{d(len(SEEDS))} seeds"])
 
 
@@ -333,7 +333,7 @@ def nip85_page():
 
 
 def no_seeds_page():
-    body = (W.title("Ranking", json="/v1/rank", sub=["no seed keys", "no ranking job"])
+    body = (W.title("Ranking", sub=["no seed keys", "no ranking job"])
             + state(NO_SEEDS, http(404, "not-found", a("/config", "Configuration")))
             + W.block("setup", "The setup line of status",
                       '<pre class="code">setup  heartbeat off · ranking off: set [rank] seeds, for example your own key</pre>',
@@ -353,7 +353,7 @@ def no_run_page():
           f"starts from a newer cut, when the insert day {W.day('2026-12-09')} closes; nothing in the configuration "
           f"changes this.",
           ["bigbrotr rank", "bigbrotr status"])
-    body = (W.title("Ranking", json="/v1/rank", sub=[f"{d(len(SEEDS))} seeds", "no converged run"])
+    body = (W.title("Ranking", sub=[f"{d(len(SEEDS))} seeds", "no converged run"])
             + state(st, http(503, "index-incomplete", a("/status", "status page")))
             + run_block(run=last, head="The last run", aside="the newest run: it did not converge", sql=SQL_LAST))
     return W.Page("rank-no-run.html", "/rank", "Ranking: no converged run", body, place="Rank", json="/v1/rank", status=503,
@@ -361,7 +361,7 @@ def no_run_page():
 
 
 def over_memory_page():
-    body = (W.title("Ranking", json="/v1/rank", sub=[f"{d(len(SEEDS))} seeds", "over the memory bound"])
+    body = (W.title("Ranking", sub=[f"{d(len(SEEDS))} seeds", "over the memory bound"])
             + state(OVER_STATE, http(503, "index-incomplete", a("/status", "status page")))
             + W.block("counts", "The counts", W.facts([
                 ("keys", n(OVER["nodes"]), "4 B for the offsets, 4 B for the out-degree and two 8 B scores each", True),

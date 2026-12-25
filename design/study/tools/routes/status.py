@@ -1,22 +1,17 @@
 """Status (`/status`, operator): what the installation does now, and what its operator must do (web.md#status). It reads
 PostgreSQL, so it answers when ClickHouse is down.
 
-The order of the page. The head says "as of", the refresh and its pause. The first block is the first screen of
-`bigbrotr status`: the same lines, in the same order, with the same words (cli.md#status): the verdict with its first
-reason and its fix, setup (only the gaps), the version line, collect, census and maintain (each with its state mark),
-`seen`, history, traffic (only with `transfer_per_month`), disk, backup, memory (only when a service is above 90 % of
-its limit), alerts, notify. The verdict is drawn large, over the other lines. When it is not `ok`, the line `alerts`
-leaves its place and stands directly under the verdict, as a block with each firing alert, its value and its fix; the
-other lines keep their order. Then the links to the parts, and the parts in the order and with the names of
-`bigbrotr status <part>`, each with an anchor: collect, history, relays, census, disk, backup. Then three blocks that
-are no part of their own in the terminal: maintain, the roles, and the alerts in full with those that ended in the
-last 24 h. One document, `/v1/status`.
+The order of the page: the verdict, large, with its first reason and its fix; each alert that fires, with its value and
+its fix; how the installation went, as four charts of `/v1/status/hours`; then every number of now, in closed parts with
+the names of `bigbrotr status <part>`, the first of them the summary: the first screen of the command, the same lines in
+the same order with the same words (cli.md#status). In the first minutes the summary is open, over the charts.
 
 Files: status.html (a healthy installation), status-paused.html (`/status?refresh=off`: no script, "refresh paused"),
 status-fail.html (a stale role and a critical alert), status-store-down.html (ClickHouse does not answer),
 status-first-start.html (the first minutes of a new installation).
 """
 import re
+from datetime import datetime, timedelta, timezone
 
 import sample as S
 import web as W
@@ -28,9 +23,9 @@ def facts(rows, cls=""):
     return W.facts([(r[0], r[1], r[2] if len(r) > 2 else None, True) for r in rows], cls=cls)
 
 
-def first_start_block(on_home=False):
+def first_start_block():
     """The first-start list: the summary of the status page in the first minutes, the same text as
-    `bigbrotr status` (web.md#status). The home shows it to a token holder in place of the overview."""
+    `bigbrotr status` (web.md#status)."""
     items = [
         (W.mark("ok", "done"), ["ClickHouse reachable" + SEP + "migrations applied" + SEP + "users <code>reader</code> and "
                                 "<code>reader_public</code> exist"]),
@@ -51,8 +46,7 @@ def first_start_block(on_home=False):
                    "<code>heartbeat_url</code> (<a href=\"https://bigbrotr.com/docs/0.6/monitoring\">monitoring</a>), then "
                    "<code>bigbrotr config check</code>, <code>bigbrotr config env</code> and <code>docker compose up -d</code>."]),
     ]
-    lead = "" if on_home else f'<p class="verdict-big">{W.lens("verdict", "ok")}</p>'     # the status page leads with its verdict
-    body = (lead + W.lede("No events stored yet. Live subscriptions are open; the first events usually arrive within seconds "
+    body = (f'<p class="verdict-big">{W.lens("verdict", "ok")}</p>' + W.lede("No events stored yet. Live subscriptions are open; the first events usually arrive within seconds "
                    f"and become queryable about {d(2)} to {q(4, 's')} after they arrive (one write epoch plus indexing).")
             + W.marks(items)
             + facts([("What you asked for", f"relays <code>discovered</code>{SEP}store <code>full</code>{SEP}encrypted "
@@ -60,7 +54,7 @@ def first_start_block(on_home=False):
             + '<p class="ways">From a terminal:<code>bigbrotr status --watch</code><code>bigbrotr relay list</code>'
               '<code>bigbrotr config check</code></p>'
             + W.cap("No fake zeros: a count that is not known yet shows “—”."))
-    head = "Welcome. Collection has started."             # web.md#first-start: the same words on the home and on status
+    head = "Welcome. Collection has started."             # the words of web.md#status
     return W.block("first-start", head, body, aside=f"started {q(26, 's')} ago",
                    source=W.src(["PostgreSQL: status rows"], json="/v1/status", pg=True,
                                 when=W.at("2026-12-09 10:41:30Z")))
@@ -119,7 +113,7 @@ def refresh(paused=False):
 
 
 def title(when=NOW, paused=False):
-    return W.title("Status", json="/v1/status", sub=[
+    return W.title("Status", sub=[
         f"as of {d(when[11:])}", refresh(paused), "the same document as <code>bigbrotr status</code>"])
 
 
@@ -174,7 +168,7 @@ def summary(rows, when=NOW, tail="", source=None, up=None):
     setup, rest = ([r for r in rows if r[0] == "setup"], [r for r in rows if r[0] != "setup"])
     body = ((screen(setup) if setup else "") + (version_line(when=when) if up is None else version_line(up, when))
             + screen(rest) + tail)
-    return W.block("summary", "Summary", body, aside="the first screen of <code>bigbrotr status</code>", source=source or ROWS)
+    return W.closed("summary", "Summary", body + (source or ROWS), "the first screen of <code>bigbrotr status</code>")
 
 
 def ok_rows():
@@ -195,16 +189,43 @@ def ok_rows():
     ]
 
 
-PARTS = ("collect", "history", "relays", "census", "disk", "backup")       # the parts of `bigbrotr status <part>`
-BLOCKS = ("maintain", "roles", "alerts")                                    # no part of their own in the terminal
+# ---------------------------------------------------------------- how it went: /v1/status/hours
+HOURS = [datetime(2026, 12, 8, 11, tzinfo=timezone.utc) + timedelta(hours=i) for i in range(24)]
+OUT = range(7, 9)              # two hours with no row: the host was off
+HOUR_GAP = (HOURS[7], HOURS[9], "not recorded")
+MOVED = [
+    ("new-events", "New events", "k", [round(118 + 9.3 * ((i * 7) % 5 - 2) + (21 if 5 <= i <= 10 else 0), 1) for i in range(23)] + [124.9], None),
+    ("live-delay", "From the relay to this page", "s", [3.2, 3.3, 3.2, 3.5, 3.4, 3.3, 3.6, 0, 0, 3.4, 3.3, 3.2, 3.4, 3.3, 3.5, 3.6, 5.8, 3.7, 3.4, 3.3, 3.2, 3.4, 3.3, 3.4],
+     "The time from the receipt of a live event to its row in the database, which every page reads: 95 of 100 events were faster. "
+     "History that is read later is not in it."),
+    ("free-disk", "Free disk", "GB", [round(3_191.4 - .06 * i, 1) for i in range(23)] + [3_190.0], None),
+    ("collect-memory", "Memory of collect", "GB", [1.9, 1.9, 2.0, 2.0, 2.1, 2.1, 2.1, 0, 0, 1.2, 1.6, 1.8, 1.9, 2.0, 2.0, 2.1, 2.2, 2.1, 2.1, 2.0, 2.1, 2.1, 2.1, 2.1], None),
+]
 
 
-def partnav():
-    """The line `more` of the first screen: on a terminal `bigbrotr status <part>`; on a page the parts are below,
-    each with its anchor, and after them the three blocks that only the page has."""
-    return ('<nav class="partnav" aria-label="The parts of this page"><span class="lab">more</span>'
-            + "".join(f'<a href="#{p}">{p}</a>' for p in PARTS) + '<span class="lab">and</span>'
-            + "".join(f'<a href="#{p}">{p}</a>' for p in BLOCKS) + "</nav>")
+def moved_chart(cid, name, unit, values, gaps, api="status-hours"):
+    points = [(t_, None if any(a_ <= t_ < b for a_, b, _ in gaps) else v) for t_, v in zip(HOURS, values)]
+    return {"form": "series", "src": ["PostgreSQL: status_hour"], "api": api, "asof": S.AS_OF,
+            "data": {"series": [("all", points)], "gaps": gaps, "unit": unit, "what": name, "bucket": 3600,
+                     "y": f"{name}, {'thousands an hour' if unit == 'k' else unit}",
+                     "t0": HOURS[0], "t1": HOURS[-1] + timedelta(hours=1), "ticks_h": 6, "caption": "One row an hour."}}
+
+
+CHARTS = {f"status-{cid}": moved_chart(cid, name, unit, values, [HOUR_GAP]) for cid, name, unit, values, _ in MOVED}
+# the first hour of a new installation: one row, and nothing before it
+CHARTS |= {f"status-{cid}-first": moved_chart(cid, name, unit, [round(v / 20, 1) if cid == "new-events" else v for v in values], [(HOURS[0], HOURS[-1], "not recorded")])
+           for cid, name, unit, values, _ in MOVED}
+API = {"status-hours": ("/v1/status/hours?last=day", None)}
+
+
+def movement(mode="ok"):
+    """How the installation went: the rows that maintain writes each hour. An hour with no row is a gap."""
+    spans = [("24 hours", "/status", True), ("30 days", "/status?last=month", False), ("13 months", "/status?last=all", False)]
+    cells = "".join(
+        f'<section id="{cid}" aria-labelledby="h-{cid}"><div class="title"><h3 id="h-{cid}">{name}</h3>'
+        + (W.info(cid, name, words) if words else "") + "</div>" + W.chart(f"status-{cid}" + ("-first" if mode == "first" else "")) + "</section>"
+        for cid, name, _, _, words in MOVED)
+    return W.block("movement", "Over time", W.choices(("Period", spans)) + f'<div class="moved">{cells}</div>')
 
 
 # ---------------------------------------------------------------- firing: what to do, directly under the verdict
@@ -220,7 +241,7 @@ def firing_block(rows):
     count = SEP.join(x for x in ([f"{n(crit)} critical"] if crit else []) + ([f"{n(warn)} {'warning' if warn == 1 else 'warnings'}"] if warn else []))
     body = W.table(FIRING_COLS, [[alert(nm), sev(sv), since, value, cmd(*fix)] for nm, sv, since, value, fix in rows],
                    size="mid", extra_cls="firing")
-    return W.block("firing", f"Firing: {count}", body, aside=f'the rule of each, and what ended: {a("#alerts", "alerts")}', source=ALERT_ROWS)
+    return W.block("firing", f"Firing: {count}", body, aside=f'what ended, and the delivery: {a("#alerts", "alerts")}', source=ALERT_ROWS)
 
 
 # ---------------------------------------------------------------- the parts
@@ -245,11 +266,13 @@ def stale_say():
                  "<code>collect</code>, not current ones.")
 
 
-def part(bid, head, body, mode="ok", aside=None, span=6, h=2, stale=True, source=None):
-    """One part, or one block of the part Collect. In the fail state a block of collect's row says so first."""
+def part(bid, head, body, mode="ok", aside=None, h=None, stale=True, source=None):
+    """One closed part, or with `h` one block of the part Collect. In the fail state a block of collect's row says so first."""
     pre = stale_say() if (mode == "fail" and stale) else ""
-    return W.block(bid, head, pre + body, aside=aside, source=source or rows_of(mode if stale else "ok" if mode == "fail" else mode),
-                   span=span, h=h)
+    source = source or rows_of(mode if stale else "ok" if mode == "fail" else mode)
+    if h:
+        return W.block(bid, head, pre + body, aside=aside, source=source, h=h)
+    return W.closed(bid, head, pre + body + source, aside)
 
 
 def unk(words=None):
@@ -283,7 +306,7 @@ def sockets_block(mode="ok"):
                       ("ids waiting for a body", n(0), None), ("sessions open", n(41), "live"),
                       ("ended in the last hour", n(0), None),
                       ("oldest open window", NK, f"history queued for {n(50)} relays"), ("hot partitions", NK, "no partition yet")])
-        return part("sockets", "Sockets and sessions", body, mode, aside=COLLECT_ROW, h=3)
+        return part("sockets", "Sockets and sessions", body, mode, aside=COLLECT_ROW, h=4)
     ended = SEP.join(f"<code>{s}</code> {n(v)}" for s, v in
                      [("ok", 1904), ("interrupted", 12 if mode != "down" else 12 + LIVE), ("saturated", 3), ("refused", 2), ("no_credit", 0)])
     down = mode == "down"
@@ -298,12 +321,12 @@ def sockets_block(mode="ok"):
         ("sessions open", f"{n(LIVE + 212)}{SEP}live {n(LIVE)}{SEP}history {n(212)}" if not down
          else f"{n(212)}{SEP}live {n(0)}{SEP}history {n(212)}", None),
         ("ended in the last hour", ended, None),
-        ("oldest open window", f"{W.day('2021-04')} <span class=\"unit\"><code>created_at</code> month</span>",
+        ("oldest open window", f"{W.day('2021-04')} <span class=\"unit\">month of the events</span>",
          f"{n(DONE)} of {n(S.COLLECTED)} relays have no window left"),
         ("hot partitions", "<code>sightings 202612</code>" + SEP + "<code>events 202612</code>" if not down
          else unk(), None if not down else f"last known at {t('10:36:39')}: <code>sightings 202612</code>, "
                                            "<code>events 202612</code>")])
-    return part("sockets", "Sockets and sessions", body, mode, aside=COLLECT_ROW, h=3)
+    return part("sockets", "Sockets and sessions", body, mode, aside=COLLECT_ROW, h=4)
 
 
 def lag_block(mode="ok"):
@@ -316,7 +339,7 @@ def lag_block(mode="ok"):
                                         ("acknowledged → derived", "the read indexes have the rows"))]
         rows.append(["<b>receive → queryable, p95</b>", NK, rule])
         body = W.say("No epoch has closed yet: each stage shows “—” until the first one.") + W.table(cols, rows, size="mid", dense=True)
-        return part("lag", "Lag per stage", body, mode, aside=COLLECT_ROW, h=3)
+        return part("lag", "Lag per stage", body, mode, aside=COLLECT_ROW, h=4)
     if mode == "down":
         na = '<span class="na">–</span>'
         cols = cols + [W.C("Now", "words", k="now")]
@@ -334,7 +357,7 @@ def lag_block(mode="ok"):
                 ["<b>receive → queryable, p95</b>", f"<b>{q('3.40', 's')}</b>", rule]]
     body = (W.table(cols, rows, size="mid", dense=True)
             + W.cap("When receive → queryable grows, the stage at fault is the one that grows."))
-    return part("lag", "Lag per stage", body, mode, aside=COLLECT_ROW, h=3)
+    return part("lag", "Lag per stage", body, mode, aside=COLLECT_ROW, h=4)
 
 
 AGO = '<span class="words">ago</span>'      # a word in a number column keeps the text face
@@ -376,9 +399,9 @@ def governor_block(mode="ok"):
         cap = f'“no point”: this input has none. Why the credit has this value: {a("#history", "history")}.'
     cap += f" Above {n(5_000_000)} ids waiting for a body, new NIP-77 sessions wait; the credit does not change."
     tick = {"first": "10:41:30", "fail": STALE_AT}.get(mode, "10:42:10")
-    body = (W.say(say) + W.table(GOV_COLS, rows, form="plain", dense=True) + W.cap(cap)
-            + '<h4 id="chain">Write chain</h4>' + chain_facts(mode))
-    return part("governor", "Governor", body, mode, aside=f"tick {t(tick)}{SEP}every {q(10, 's')}", h=3)
+    body = W.say(say) + W.table(GOV_COLS, rows, form="plain", dense=True) + W.cap(cap)
+    return (part("governor", "Governor", body, mode, aside=f"tick {t(tick)}{SEP}every {q(10, 's')}", h=4)
+            + part("chain", "Write chain", chain_facts(mode), mode, aside=COLLECT_ROW, h=4))
 
 
 MEM = [("clickhouse", "4.60", "5.32"), ("collect", "2.10", "2.40"), ("serve", "0.31", "0.60"), ("postgres", "0.20", "0.26"),
@@ -401,14 +424,12 @@ def memory_block(mode="ok"):
                       dense=True)
             + facts([("oom_kill", f"{n(0)} since start", None)]))
     # each service writes its own reading: only the row of collect is missing when collect is stale
-    return part("memory", "Memory", body, mode, aside="status rows", h=3, stale=False)
+    return part("memory", "Memory", body, mode, aside="status rows", h=4, stale=False)
 
 
 def collect_part(mode="ok"):
-    intro = ("Each stage of the flow of <code>collect</code>, from its status row. In a terminal: "
-             "<code>bigbrotr status collect</code>.")
-    return W.group("collect", "Collect", intro, lag_block(mode), governor_block(mode), sockets_block(mode),
-                   memory_block(mode)).replace('<section class="group"', '<section class="group parts"', 1)
+    return W.closed("collect", "Collect", lag_block(mode) + governor_block(mode) + sockets_block(mode) + memory_block(mode),
+                    "<code>bigbrotr status collect</code> prints the same")
 
 
 END_HOST = "wss://relay.nostr.band"          # the host that sets the end of history: the longest queue of windows
@@ -434,7 +455,7 @@ def history_part(mode="ok"):
                                                 f"one history request at a time, and {n(212)} windows wait"),
             ("history guard", f"history stops below {q('51.7', 'GB')} free", f"{q('3.19', 'TB')} free now" if not down
              else f"last known {q('3.19', 'TB')} free at {t(DOWN_LAST)}")])
-    return part("history", "History", body, mode, aside="<code>bigbrotr status history</code>")
+    return part("history", "History", body, mode, aside="<code>bigbrotr status history</code> prints the same")
 
 
 PAUSED_RELAY, REFUSING_RELAY = "wss://nostr.mom", "wss://relay.nostr.bg"
@@ -452,7 +473,7 @@ def relays_part(mode="ok"):
         body = facts([("waiting (rate limit)", n(0), None), ("refuse this installation", n(0), None),
                       ("daily revisit only", n(0), None),
                       ("in backoff", n(0), f"{n(9)} relays are connecting for the first time: no backoff yet")])
-        return part("relays", "Relays", body, mode, aside="<code>bigbrotr status relays</code>")
+        return part("relays", "Relays", body, mode, aside="<code>bigbrotr status relays</code> prints the same")
     p, r = S.ROW[PAUSED_RELAY], S.ROW[REFUSING_RELAY]
     body = (facts([
         ("waiting (rate limit)", n(S.PAUSED),
@@ -465,7 +486,7 @@ def relays_part(mode="ok"):
                    W.C("Next try", "time", k="next try")],
                   [[W.relay(u), f"<code>{rs}</code>", words, d(nxt)] for u, rs, words, nxt in BACKOFF_ROWS], size="mid", dense=True)
         + W.more(f'{more("backoff", BACKOFF, len(BACKOFF_ROWS))} in backoff, each with its reason.'))
-    return part("relays", "Relays", body, mode, aside="<code>bigbrotr status relays</code>")
+    return part("relays", "Relays", body, mode, aside="<code>bigbrotr status relays</code> prints the same")
 
 
 def census_part(mode="ok"):
@@ -475,7 +496,7 @@ def census_part(mode="ok"):
                       ("health", f"{W.lens('relay_health', 'unknown')} {n(50)}", "no round has ended"),
                       ("candidates waiting", n(0), "validated as they arrive"),
                       ("canary", NK, "the first probe runs with the first round"), ("NIP-66 publication", "<code>off</code>", None)])
-        return part("census", "Census", body, mode, aside="<code>bigbrotr status census</code>", stale=False)
+        return part("census", "Census", body, mode, aside="<code>bigbrotr status census</code> prints the same", stale=False)
     h = SEP.join(f"{a('/relays?health=' + w, W.lens('relay_health', w))} {n(S.HEALTH[w])}" for w in ("up", "down")) \
         + f"{SEP}{W.lens('relay_health', 'unknown')} {n(S.HEALTH_UNKNOWN)}"
     rnd = ((f"{d('1757')} at {t('10:35:02')}", f"round {d('1758')} waits: its rows cannot be written while ClickHouse does not answer") if mode == "down" else
@@ -488,7 +509,7 @@ def census_part(mode="ok"):
         ("candidates waiting", n(S.CANDIDATES), "validated as they arrive"),
         ("canary", f"last probe {n(3)} of {n(3)} answered, DNS ok", f"pool of {n(9)}{SEP}a round counts at {n(2)} of {n(3)}"),
         ("NIP-66 publication", "<code>off</code>", None)])
-    return part("census", "Census", body, mode, aside="<code>bigbrotr status census</code>", stale=False)
+    return part("census", "Census", body, mode, aside="<code>bigbrotr status census</code> prints the same", stale=False)
 
 
 GUARD_COLS = [W.C("Guard", "key"), W.C("Stops below, free", "num", r=True), W.C("What stops", "words", br=True)]
@@ -526,7 +547,7 @@ def disk_part(mode="ok"):
                           "at the growth of the last 7 days")]))
         cap = f"From <code>disk_free_min</code> = {q(31, 'GB')}, computed: {d('1.2')} × the largest partition."
     body = line + W.table(GUARD_COLS, guards, size="mid", dense=True) + W.cap(cap)
-    return part("disk", "Disk", body, mode, aside="<code>bigbrotr status disk</code>")
+    return part("disk", "Disk", body, mode, aside="<code>bigbrotr status disk</code> prints the same")
 
 
 def backup_part(mode="ok"):
@@ -546,7 +567,7 @@ def backup_part(mode="ok"):
             ("last backup", f"ok {t('03:00:14')}, {q(7, 'h')} {q(42, 'min')} ago", f"increment {q('17.6', 'GB')}"),
             ("next", W.at("2026-12-10 03:00Z"), "waits until ClickHouse answers" if mode == "down" else None),
             ("verify", f"{n(41)} of {n(112)} partitions this cycle", "last failure none")])
-    return part("backup", "Backup", body, mode, aside="<code>bigbrotr status backup</code>", stale=False)
+    return part("backup", "Backup", body, mode, aside="<code>bigbrotr status backup</code> prints the same", stale=False)
 
 
 def maintain_part(mode="ok"):
@@ -604,8 +625,7 @@ def roles_part(mode="ok"):
     body = (W.table(ROLE_COLS, role_rows(mode), size="mid")
             + W.cap(f"A role whose status row is older than 3 ticks ({q(30, 's')}) is <code>stale</code>: the verdict is "
                     "<code>fail</code>."))
-    return W.block("roles", "Roles", body, aside="each row is the role's last status row",
-                   source=FIRST_ROWS if mode == "first" else ROWS)
+    return W.closed("roles", "Roles", body + (FIRST_ROWS if mode == "first" else ROWS))
 
 
 ALERT_COLS = [W.C("Alert", "key"), W.C("Severity", "val", r=True), W.C("Since", "time"), W.C("Rule", "words", br=True),
@@ -622,36 +642,35 @@ RULE = {
 def alerts_part(firing=(), resolved=None, notify=None, source=None, early=None):
     """The alerts in full: the rule and the value of each alert that fires, the warnings that wake nobody, the alerts
     that ended in the last 24 h, and where the alerts go. firing: (name, severity, since, value, fix)."""
-    parts = [f'<h3 class="minor">Firing: <span class="d">{len(firing)}</span></h3>']
+    parts = [f'<h4 class="minor">Firing: <span class="d">{len(firing)}</span></h4>']
     parts.append(W.table(ALERT_COLS, [[alert(nm), sev(sv), since, RULE[nm], value] for nm, sv, since, value, _ in firing],
                          size="wide", extra_cls="alerts") if firing else W.say("No alert is firing."))
     # when the early signs cannot be evaluated, their count is unknown, never 0
     wn = f'{unk()} for <span class="d">2</span>' if early else '<span class="d">0</span>'
-    parts.append(f'<h3 class="minor">Warnings, which wake nobody: {wn}</h3>')
+    parts.append(f'<h4 class="minor">Warnings, which wake nobody: {wn}</h4>')
     parts.append(W.say((early or "Neither <code>PartsHigh</code> nor <code>ChainSlow</code> is firing.") + " They are early signs, apart from "
                        "the alerts above: they come about half an hour before <code>LiveLagHigh</code>."))
     res = resolved if resolved is not None else [
         [alert("LiveLagHigh"), sev("warn"), W.at("2026-12-09 03:30:20Z"), W.at("2026-12-09 03:36:02Z"),
          RULE["LiveLagHigh"], f"live p95 {q('6.2', 's')}"]]
-    parts.append(f'<h3 class="minor">Ended in the last {q(24, "h")}: <span class="d">{len(res)}</span></h3>')
+    parts.append(f'<h4 class="minor">Ended in the last {q(24, "h")}: <span class="d">{len(res)}</span></h4>')
     parts.append(W.table(RESOLVED_COLS, res, size="wide", extra_cls="alerts") if res else W.say("None."))
     parts.append(facts([
         ("notify", notify or f"<code>on</code>{SEP}last alert sent {t('03:36:02')} {W.mark('ok', 'delivered')}", "never the URL"),
         ("heartbeat", "<code>off</code>", "a setup gap, not a warning")], cls="setup"))
-    return W.block("alerts", "Alerts", "".join(parts),
-                   aside="evaluated by <code>maintain</code> each tick; the same names as <code>bigbrotr status</code>",
-                   source=source or ALERT_ROWS)
+    return W.closed("alerts", "Alerts", "".join(parts) + (source or ALERT_ROWS))
 
 
-def parts(mode="ok"):
-    """The parts in the order of `bigbrotr status <part>`; maintain stands beside backup, which it runs."""
-    return (partnav() + collect_part(mode)
-            + W.grid(history_part(mode), relays_part(mode), census_part(mode), disk_part(mode), backup_part(mode),
-                     maintain_part(mode), cls="parts"))
+def parts(mode, *last, first=""):
+    """Every number of now, in closed parts in the order of `bigbrotr status <part>`; then the roles and the alerts."""
+    inner = "".join([first, collect_part(mode), history_part(mode), relays_part(mode), census_part(mode), disk_part(mode),
+                     backup_part(mode), maintain_part(mode), *last])
+    return f'<section class="group" id="parts" aria-labelledby="h-parts"><h2 id="h-parts">Every part</h2><div class="parts">{inner}</div></section>'
 
 
 def normal_body(paused=False):
-    return (title(paused=paused) + verdict_line("ok") + summary(ok_rows()) + parts("ok") + roles_part() + alerts_part())
+    return (title(paused=paused) + verdict_line("ok") + movement()
+            + parts("ok", roles_part(), alerts_part(), first=summary(ok_rows())))
 
 
 # ---------------------------------------------------------------- ClickHouse down
@@ -683,10 +702,11 @@ def store_down_body():
     ]
     return (title() + verdict_line("warn", "LiveLagHigh", f"live {q(330, 's')} behind (p95), target {q(5, 's')}: the engine does not write",
                                    ["bigbrotr status collect"])
-            + firing_block(firing) + note + summary(rows)
-            + parts("down") + roles_part("down")
-            + alerts_part(firing, notify=notify,
-                          early=f"<code>PartsHigh</code>, <code>ChainSlow</code>: {unk()}, ClickHouse does not answer since {since}."))
+            + firing_block(firing) + note + movement()
+            + parts("down", roles_part("down"),
+                    alerts_part(firing, notify=notify,
+                                early=f"<code>PartsHigh</code>, <code>ChainSlow</code>: {unk()}, ClickHouse does not answer since {since}."),
+                    first=summary(rows)))
 
 
 # ---------------------------------------------------------------- fail: a stale role and a critical alert
@@ -713,26 +733,26 @@ def fail_body():
     ]
     return (title("2026-12-09 10:42:10Z")
             + verdict_line("fail", "RoleDown", f"<code>collect</code>: {gone}", ["docker compose ps", "docker compose logs collect"])
-            + firing_block(firing)
-            + summary(rows, tail=W.cap("Nothing was deleted. No acknowledged epoch was lost."))
-            + parts("fail") + roles_part("fail")
-            + alerts_part(firing, notify=notify,
-                          early=f"<code>PartsHigh</code>, <code>ChainSlow</code>: {unk()}, no sign of life of <code>collect</code> since {t(STALE_AT)}."))
+            + firing_block(firing) + movement()
+            + parts("fail", roles_part("fail"),
+                    alerts_part(firing, notify=notify,
+                                early=f"<code>PartsHigh</code>, <code>ChainSlow</code>: {unk()}, no sign of life of <code>collect</code> since {t(STALE_AT)}."),
+                    first=summary(rows, tail=W.cap("Nothing was deleted. No acknowledged epoch was lost."))))
 
 
 # ---------------------------------------------------------------- first start
 def first_body():
     """In the first minutes the summary is a list of checks, not a dashboard of zeros; every part is there, and a
     value that is not known yet shows "—" with the reason (web.md#status, #states)."""
-    return (title(FIRST_AT) + first_start_block() + parts("first") + roles_part("first")
-            + alerts_part(resolved=[], notify="<code>off</code>", source=FIRST_ALERTS))
+    return (title(FIRST_AT) + first_start_block() + movement("first")
+            + parts("first", roles_part("first"), alerts_part(resolved=[], notify="<code>off</code>", source=FIRST_ALERTS)))
 
 
 FIRST_OFF = {"Events": "no event is stored yet", "Coverage": "no history session has ended yet", "Statistics": "the first complete insert day is 2026-12-09"}
 
 
 def pages():
-    common = dict(place="Status", json="/v1/status", cli="bigbrotr status")
+    common = dict(place="Status", json=["/v1/status", "/v1/status/hours?last=day"], cli="bigbrotr status")
     return [
         W.Page("status.html", "/status", "Status", normal_body(), script=True, share_title="ok · Status", state="a healthy installation, one setup gap", **common),
         W.Page("status-paused.html", "/status?refresh=off", "Status", normal_body(paused=True),

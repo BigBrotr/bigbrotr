@@ -22,7 +22,6 @@
 <main id="main" class="wrap">
 <div class="title">
   <h1>Operator login</h1>
-  
 </div><p class="lede">This installation runs in <code>private</code> mode: every page needs a token.</p><form class="form" action="/login" method="post"><div class="f wide"><label for="f-token">Token</label><input class="field" id="f-token" name="token" type="password" autocomplete="current-password" placeholder="the secret of a line of secrets/serve_tokens"><p class="hint">Only the secret: not the name, not the quota.</p></div><div class="f go"><button class="btn primary">Log in</button></div></form><div class="grid">
 <section class="block c-6" id="open" aria-labelledby="h-open">
   <div class="head"><h2 id="h-open">The quick way</h2></div>
@@ -33,6 +32,7 @@
   <dl class="facts"><dt>lasts</dt><dd class="w"><span class="q">12<span class="unit"> h</span></span><span class="note">it survives a restart of <code>serve</code></span></dd><dt>ends</dt><dd class="w">at <b>log out</b>, or when the token leaves the tokens file</dd><dt>holds</dt><dd class="w">the token name, the expiry and a signature; never the token</dd></dl><p class="cap">Scripts send <code class="nowrap">Authorization: Bearer …</code> instead.</p>
 </section>
 </div>
+<div class="folds"><!-- numbers --><!-- /numbers --></div>
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· private mode&nbsp;· <a href="login.html">operator login</a></p>

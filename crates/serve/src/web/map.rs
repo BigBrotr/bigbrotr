@@ -125,7 +125,6 @@ impl<'a> MapPage<'a> {
         let shown = has_geo && !placed.is_empty();
         let chart = shown.then(|| ranked(&context, &placed, scope));
         let cdn = cdn.map_or((0, 0), |i| (i.relays, i.addresses_cdn));
-        let one = |n: u64, one, many| if n == 1 { one } else { many };
         MapPage {
             page: Page {
                 as_of_ms: Some(networks.as_of_ms),
@@ -147,29 +146,7 @@ impl<'a> MapPage<'a> {
                 ..Title::default()
             }
             .into(),
-            answer: Answer {
-                value: fmt::number(networks.total),
-                words: Html::text(&format!(
-                    "{scope} {}",
-                    one(networks.total, "relay", "relays")
-                )),
-                change: None,
-                also: vec![
-                    (
-                        fmt::number(networks.addresses),
-                        one(networks.addresses, "address", "addresses").to_owned(),
-                    ),
-                    (
-                        fmt::number(cdn.0),
-                        format!(
-                            "behind a CDN, on {} {}, in no country",
-                            fmt::count(cdn.1),
-                            one(cdn.1, "address", "addresses")
-                        ),
-                    ),
-                ],
-            }
-            .into(),
+            answer: answer(networks, shown.then_some(&placed[..]), cdn, scope),
             choices: Choices {
                 groups: vec![(
                     "Which relays",
@@ -192,6 +169,53 @@ impl<'a> MapPage<'a> {
     fn is_overlay(&self, network: &RelayCount) -> bool {
         network.value.as_deref() != Some(Network::Clearnet.as_str())
     }
+}
+
+/// How many countries have a relay, and the first one of them; with no place for any relay, how many relays there are.
+fn answer(
+    networks: &RelayCountsDoc,
+    placed: Option<&[&RelayCount]>,
+    (cdn, edges): (u64, u64),
+    scope: &str,
+) -> Html {
+    let one = |n: u64, one, many| if n == 1 { one } else { many };
+    let edges = format!(
+        "behind a CDN, on {} {}, in no country",
+        fmt::count(edges),
+        one(edges, "address", "addresses")
+    );
+    let first = placed.and_then(|placed| Some((placed, *placed.first()?)));
+    let (value, words, beside) = match first {
+        Some((placed, first)) => {
+            let countries = u64::try_from(placed.len()).unwrap_or(u64::MAX);
+            let all = placed.iter().map(|country| country.relays).sum();
+            let words = one(countries, "country has", "countries have");
+            let code = first.value.as_deref().unwrap_or_default();
+            (
+                countries,
+                format!("{words} a {scope} relay"),
+                (
+                    fmt::share(fmt::ratio(first.relays, all)),
+                    format!("of the relays with a place are in {code}"),
+                ),
+            )
+        }
+        None => (
+            networks.total,
+            format!("{scope} {}", one(networks.total, "relay", "relays")),
+            (
+                fmt::number(networks.addresses),
+                one(networks.addresses, "address", "addresses").to_owned(),
+            ),
+        ),
+    };
+    let answer = Answer {
+        value: fmt::number(value),
+        words: Html::text(&words),
+        change: None,
+        also: vec![beside, (fmt::number(cdn), edges)],
+    };
+    answer.into()
 }
 
 /// The items that are a country.
@@ -305,6 +329,7 @@ mod tests {
             "US 402 340",
             "AT 20 11",
             "33 relays have no place",
+            "12 countries have a collected relay 45.0 % of the relays with a place are in US",
             "118 behind a CDN, on 58 addresses, in no country",
             "clearnet 1,388 1,009 58",
             "tor 89 89 –",
@@ -333,6 +358,7 @@ mod tests {
             "{none}"
         );
         assert!(none.contains("clearnet 1,388"), "{none}");
+        assert!(none.contains("1,477 collected relays"), "{none}");
         let early = text(&doc, true);
         assert!(early.contains("No relay has a country yet"), "{early}");
         assert!(!none.contains("By country </") && !early.contains("not measured: no geo"));

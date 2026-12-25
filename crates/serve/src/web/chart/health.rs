@@ -179,7 +179,8 @@ fn hits(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>]) {
         let rounds = day.iter().flat_map(|day| OUTCOMES.iter().zip(day.rounds()));
         let rounds = rounds
             .filter(|(_, rounds)| *rounds > 0)
-            .map(|((name, ..), rounds)| ((*name).to_owned(), fmt::count(rounds.into())));
+            .map(|((name, ..), rounds)| format!("{} {name}", fmt::count(rounds.into())))
+            .map(|words| (words, String::new()));
         let stopped = day
             .is_none()
             .then(|| (STOPPED.to_owned(), String::new()))

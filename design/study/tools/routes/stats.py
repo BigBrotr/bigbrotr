@@ -54,7 +54,7 @@ def crumb(theme):
 
 def title(question, json, facts=(), csv=None, complete=S.COMPLETE_TO, complete_words=None):
     """The title line: the question in words; its twins at the right; under it the short facts and "complete to"."""
-    out = W.title(question, json=json, sub=[*facts, complete_words or f"complete to {W.day(complete)}"])
+    out = W.title(question, sub=[*facts, complete_words or f"complete to {W.day(complete)}"])
     if csv:
         out = out.replace(f'<a class="twin" href="{esc(json)}">JSON</a>',
                           f'<span class="twin"><a href="{esc(json)}">JSON</a>{SEP}<a href="{esc(csv)}">CSV</a></span>')
@@ -1184,7 +1184,7 @@ def index_body(rows, state=None, head_words=None, note=""):
     for t in themes:
         body.append({"id": t, "cls": "grp", "tdcls": "grp", "span": f"<h3>{THEME[t]}</h3>"})
         body += index_rows([r for r in rows if r[0] == t], state)
-    head_ = W.title("Statistics", json="/v1/stats", sub=[head_words or f"complete to {W.day(S.COMPLETE_TO)}"])
+    head_ = W.title("Statistics", sub=[head_words or f"complete to {W.day(S.COMPLETE_TO)}"])
     src = W.src([], json="/v1/stats", words="one document: the list of the questions, each with its answer now",
                 sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nORDER BY tbl;")
     block = W.block("questions", f"{n(len(rows))} questions in {n(len(themes))} themes",

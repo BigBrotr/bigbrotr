@@ -6,7 +6,7 @@ use bigbrotr_core::{Method, session::Status};
 
 use super::axis::Tick;
 use super::draw::{Across, Drawing, Form, HATCH_MIN, Mark, Pc, Px};
-use super::hit::{Hit, Tip};
+use super::hit::{Hit, LEAST, Tip};
 use super::strips::{names, strips};
 use super::{Cell, Chart, Frame, Head, figure, key, no_rows, table};
 use crate::web::fmt::{self, To};
@@ -221,6 +221,9 @@ fn draw(
             }
             let (from, to) = (place(axis, span.from), place(axis, span.to));
             drawing.span((from, to), least, (0.0, HEIGHT), form);
+            if (to - from) * SMALLEST < LEAST {
+                continue;
+            }
             let x = Across::Share(Pc(from), Pc(to - from));
             let lines = vec![
                 (format!("{} · {result}", method.as_str()), String::new()),

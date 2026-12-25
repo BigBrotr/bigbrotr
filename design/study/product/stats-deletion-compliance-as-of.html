@@ -23,7 +23,6 @@
 <main id="main" class="wrap">
 <!-- fields provisional: I10, format=csv, compare= --><nav class="back" aria-label="Where this page is"><a href="stats.html">Statistics</a> › <a href="stats.html#removal">Removal and deletion</a></nav><div class="title">
   <h1>What do relays do with a deletion request?</h1>
-  <a class="twin" href="/v1/stats/deletion-compliance?month=2026-11&amp;as_of=2026-10-31">JSON</a>
 </div>
 <ul class="inline sub"><li>targets of <span class="d">2026-11</span></li><li>requests of kinds <span class="d">5</span> and <span class="d">62</span></li><li>the last state</li></ul><div class="notice err"><svg class="mark sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Refused: </span><div><p><b>Not kept per insert day</b></p><p>Deletion compliance keeps only its last state, so it cannot show the numbers as they were on <span class="d nowrap">2026-10-31</span>. The last state answers without <code>as_of</code>: <a href="stats-deletion-compliance.html">the same question now</a>.</p><p><a href="https://bigbrotr.com/docs/0.8/statistics#deletion-compliance">How the table is computed</a>. No SQL recipe gives it at an earlier cut.</p><p class="ways">Ways forward:<code>bigbrotr stats deletion-compliance --month 2026-11</code></p></div></div><p class="cap">HTTP <span class="d">422</span> <code>invalid-filter</code>&nbsp;· not kept per insert day</p><div class="grid qmain">
 <section class="block c-12" id="change" aria-labelledby="h-change">
@@ -31,10 +30,10 @@
   <div class="qform"><form class="form" action="/stats/deletion-compliance"><div class="f"><label for="f-month">Targets created in <code>month</code></label><input class="field" id="f-month" name="month" type="text" value="2026-11" spellcheck="false" autocomplete="off"></div><div class="f wide"><label for="f-relay">Only this <code>relay</code></label><input class="field" id="f-relay" name="relay" type="text" placeholder="wss://relay.damus.io" spellcheck="false" autocomplete="off"></div><div class="f"><label for="f-kinds">Only these <code>kinds</code></label><input class="field" id="f-kinds" name="kinds" type="text" placeholder="1,7" aria-describedby="h-kinds" spellcheck="false" autocomplete="off"><p class="hint" id="h-kinds">the kind of the target</p></div><div class="f go"><button class="btn primary">Show</button></div></form></div>
 </section>
 </div>
+<div class="folds"><!-- numbers --><!-- /numbers --><details id="cite"><summary><h2>Cite, download, query</h2></summary><!-- sources --><!-- /sources --><p class="twin" data-check-skip="measure">as JSON: <a href="/v1/stats/deletion-compliance?month=2026-11&amp;as_of=2026-10-31"><code>/v1/stats/<span class="nowrap">deletion-compliance</span>?<wbr><span class="nowrap">month=2026-11</span>&amp;<wbr><span class="nowrap">as_of=2026-10-31</span></code></a></p></details></div>
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">0.8.0</span></b>&nbsp;· read-only&nbsp;· public mode&nbsp;· <a href="/docs">API reference</a>&nbsp;· <a href="login.html">operator login</a></p>
-  <p class="twin" data-check-skip="measure">this page as JSON: <a href="/v1/stats/deletion-compliance?month=2026-11&amp;as_of=2026-10-31"><code>/v1/stats/<span class="nowrap">deletion-compliance</span>?<wbr><span class="nowrap">month=2026-11</span>&amp;<wbr><span class="nowrap">as_of=2026-10-31</span></code></a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
 </body>

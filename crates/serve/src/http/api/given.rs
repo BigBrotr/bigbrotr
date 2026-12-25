@@ -178,7 +178,7 @@ sets! {
         query("kinds", "Kinds", "The event kinds.", list(whole(0, 65_535))),
         tags(),
         query("since", "From", "The first `created_at`.", time()),
-        query("until", "To", "The last `created_at`, itself included.", time()),
+        query("until", "To", "The last `created_at`, itself included. With none, a list ends 15 minutes after the request.", time()),
         month(),
         query("relay", "Relay", "The URL of a relay: only the events that it gave.", text()),
     ];

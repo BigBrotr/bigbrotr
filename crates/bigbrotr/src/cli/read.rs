@@ -188,7 +188,7 @@ pub(crate) struct Fields {
     /// The first created_at: Unix seconds, a day, a month, a UTC time, a span (24h, 30d) or now
     #[arg(long, value_name = "T")]
     since: Option<String>,
-    /// The last created_at, included: the same forms
+    /// The last created_at, included: the same forms. With none the list ends 15 minutes after now
     #[arg(long, value_name = "T")]
     until: Option<String>,
     /// One month YYYY-MM, in place of --since and --until

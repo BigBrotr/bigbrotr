@@ -23,22 +23,20 @@
 <main id="main" class="wrap">
 <div class="title">
   <h1>Open an event, an author, a relay or a kind</h1>
-  
 </div>
 <ul class="inline sub"><li>HTTP <span class="d">200</span></li><li>a page, not a redirect</li></ul><form class="ubox" action="/go" role="search" aria-label="Open from this page"><label class="sr" for="go-q">An identifier to open</label><input class="field" id="go-q" name="q" type="search" value="8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3" placeholder="Event id, npub, relay, kind or #hashtag" spellcheck="false" autocomplete="off"><button class="btn primary">Go</button></form><p class="hint">You gave:<br><span class="d"><span class="id64"><span>8e2d41c07a95f3b6d10e4c8a2f7b9e35</span><span>c61d0a84f2e7b93c5d18a6f04e92b7c3</span></span></span></p><p class="lede">These <span class="d">64</span> hex characters are two things here: the id of a stored event, and the public key of an author with stored events. Choose one.</p><div class="grid">
 <section class="block c-6" id="as-event" aria-labelledby="h-as-event">
   <div class="head"><h2 id="h-as-event">An event with this id</h2></div>
   <dl class="facts"><dt>kind</dt><dd><span class="d">1</span> <span class="unit">text note</span></dd><dt>created_at</dt><dd><span class="d"><span class="nowrap">2026-11-17</span> 08:22:47</span><span class="unit utc">&nbsp;UTC</span></dd><dt>author</dt><dd class="w"><a href="/authors/npub1m4v9ag0c2dtaj04lhux56342x4dk08e5xs6z869yytnwp27rm4wqrfqw5q"><span class="d">npub1m4v9ag0c2dta…qrfqw5q</span></a> <span class="muted">no profile stored</span></dd></dl><p class="more"><a href="/events/8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3">Open the event</a></p>
-  <div class="src"><span>bb.event_by_id</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/events/8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3">JSON</a><details><summary>SQL</summary><pre>SELECT id, kind, created_at, pubkey
-FROM bb.event_by_id(id = &#x27;8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3&#x27;);</pre></details></span></div>
 </section>
 <section class="block c-6" id="as-author" aria-labelledby="h-as-author">
   <div class="head"><h2 id="h-as-author">An author with this pubkey</h2></div>
   <dl class="facts"><dt>events stored</dt><dd><span class="d">212</span></dd><dt>last event</dt><dd><span class="d"><span class="nowrap">2026-12-07</span> 21:40:02</span><span class="unit utc">&nbsp;UTC</span></dd><dt>profile name</dt><dd class="w">none stored</dd></dl><p class="more"><a href="/authors/8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3">Open the author</a></p>
-  <div class="src"><span>bb.events_of</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/authors/8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3">JSON</a><details><summary>SQL</summary><pre>SELECT count() AS events, max(created_at) AS last
-FROM bb.events_of(author = &#x27;8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3&#x27;, kinds = []);</pre></details></span></div>
 </section>
 </div><p class="cap">The request log holds the route, never what was typed into the box.</p>
+<div class="folds"><!-- numbers --><!-- /numbers --><details id="cite"><summary><h2>Cite, download, query</h2></summary><div class="src"><span>bb.event_by_id</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/events/8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3">JSON</a><details><summary>SQL</summary><pre>SELECT id, kind, created_at, pubkey
+FROM bb.event_by_id(id = &#x27;8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3&#x27;);</pre></details></span></div><div class="src"><span>bb.events_of</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/authors/8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3">JSON</a><details><summary>SQL</summary><pre>SELECT count() AS events, max(created_at) AS last
+FROM bb.events_of(author = &#x27;8e2d41c07a95f3b6d10e4c8a2f7b9e35c61d0a84f2e7b93c5d18a6f04e92b7c3&#x27;, kinds = []);</pre></details></span></div><!-- sources --><!-- /sources --></details></div>
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· private mode&nbsp;· <a href="/docs">API reference</a></p>

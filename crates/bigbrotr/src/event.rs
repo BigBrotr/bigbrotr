@@ -114,6 +114,7 @@ pub(crate) async fn relays(
     let limit = args.page.limit.unwrap_or(DEFAULT_LIMIT);
     let input = Input::Event(*id);
     let page = async {
+        core.check_relays(&input, args.at, filter, limit, cursor)?;
         let found = core.event_found(&input, None, Budget::OPERATOR).await?;
         core.event_relays(&found, args.at, filter, limit, cursor)
             .await

@@ -4,9 +4,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::{KindPolicy, Selector};
-use bigbrotr_core::{Kind, Level};
+use bigbrotr_core::{EventId, Kind, Level};
 use bigbrotr_serve::http::{self, Pages};
+use bigbrotr_serve::web;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -61,6 +63,45 @@ async fn cursor_walk() {
         other.json()["type"],
         "/docs/problems#cursor-filter-mismatch"
     );
+}
+
+// Property: a wrong question of the relays of an event is `400` whether the record has the event or not, at the API and at
+// the page: a text that is no cursor, by an id and by an address, and the cursor of another event by an id. With no cursor
+// the same unknown event is `404`. Source of truth: docs/spec/api.md#pagination, #errors ("cursor-filter-mismatch"), and
+// the events of the fixture.
+#[tokio::test]
+async fn a_wrong_cursor_is_wrong_for_any_event() {
+    let db = world().await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let words = "presence=served,announced,absent,unknown&limit=1";
+    let path = |event: &str| format!("/v1/events/{event}/relays?{words}");
+    let page = answer(addr, &path(&id(1))).await.ok();
+    let next = page["next"].as_str().unwrap();
+    let (unknown, address) = ("ee".repeat(32), format!("30023:{}:none", "ee".repeat(32)));
+    let note = nip19::encode(&Input::Event(EventId([0xee; 32])));
+    let (no_cursor, mismatch) = ("invalid-filter", "cursor-filter-mismatch");
+    for (event, cursor, problem) in [
+        (&unknown, "marker", no_cursor),
+        (&address, "marker", no_cursor),
+        (&unknown, next, mismatch),
+        (&id(2), next, mismatch),
+    ] {
+        let wrong = answer(addr, &format!("{}&cursor={cursor}", path(event))).await;
+        assert_eq!(wrong.status, 400, "{event}: {}", wrong.text());
+        let of = format!("/docs/problems#{problem}");
+        assert_eq!(wrong.json()["type"], of, "{event}, {cursor}");
+    }
+    for (cursor, status) in [
+        ("&cursor=marker", 400),
+        (&format!("&cursor={next}"), 400),
+        ("", 404),
+    ] {
+        let page = answer(addr, &format!("/events/{note}?{words}{cursor}")).await;
+        assert_eq!(page.status, status, "{cursor}: {}", page.text());
+    }
+    for event in [&unknown, &address] {
+        assert_eq!(answer(addr, &path(event)).await.status, 404, "{event}");
+    }
 }
 
 // Property (`http::events_marks_and_rebuilding`): each item of a list has its four marks; a filter whose kinds are all

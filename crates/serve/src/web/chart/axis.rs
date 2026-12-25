@@ -108,7 +108,7 @@ impl Axis {
     /// of day.
     pub(super) fn words(&self, period: &str) -> Html {
         match self {
-            Axis::Buckets { log: true, .. } => Html::text(&format!("{period} · log scale")),
+            Axis::Buckets { log: true, .. } => Html::text(&format!("{period}\u{a0}· log scale")),
             Axis::Buckets { .. } => Html::text(period),
             Axis::Time { .. } => Html::text(&self.head(period)),
             Axis::Days { .. } | Axis::Weeks { .. } | Axis::Months { .. } => Html::default(),

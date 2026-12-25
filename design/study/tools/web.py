@@ -185,11 +185,48 @@ def mark(kind, sr=None):
 
 
 # ---------------------------------------------------------------- parts of a page
-def title(kind, ent=None, json=None, sub=None):
-    """The title line: the kind of thing in words, then its id in mono."""
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+
+
+def month(m, year=True):
+    """A month in words, as a person reads it: "November 2026"."""
+    y, k = m.split("-")
+    return MONTHS[int(k) - 1] + (f' <span class="d">{y}</span>' if year else "")
+
+
+def info(iid, of, text):
+    """What a number is, in one or two short sentences, behind the "i" of a title: a popover of the browser."""
+    return (f'<button type="button" class="info" popovertarget="i-{iid}" aria-label="What is this: {esc(of)}">i</button>'
+            f'<div class="pop" id="i-{iid}" popover><p>{text}</p></div>')
+
+
+def headline(value, words, change=None, also=()):
+    """The answer of a page: one large number, what it is of, its change; under it two smaller numbers at most.
+    also: (number, words)."""
+    out = (f'<p class="ans"><b class="ans-n">{value}</b> <span class="ans-w">{words}</span>'
+           + (f' <span class="ans-c">{change}</span>' if change else "") + "</p>")
+    if also:
+        out += '<p class="also">' + "".join(f"<span><b>{v}</b> {w}</span>" for v, w in also) + "</p>"
+    return out
+
+
+def choices(*groups):
+    """The row over a chart that changes what it shows. groups: (name, [(words, path, is here)])."""
+    return ('<div class="choices">' + "".join(
+        f'<nav aria-label="{name}">' + "".join(f'<a href="{esc(href(path))}"{" aria-current=\"true\"" if here else ""}>{words}</a>'
+                                               for words, path, here in values) + "</nav>" for name, values in groups) + "</div>")
+
+
+def closed(pid, name, body, aside=None):
+    """One closed part of a long page: its name opens it, and so does a link to its id, which is inside."""
+    return (f'<details class="part"><summary><h3>{name}</h3></summary><div id="{pid}">'
+            + (cap(aside) if aside else "") + body + "</div></details>")
+
+
+def title(kind, ent=None, sub=None, info=None):
+    """The title line: the kind of thing in words, then its id in mono, and its "i"."""
     e = f' <span class="ent">{ent}</span>' if ent else ""
-    tw = f'<a class="twin" href="{esc(json)}">JSON</a>' if json else ""
-    out = f'<div class="title">\n  <h1>{kind}{e}</h1>\n  {tw}\n</div>'
+    out = f'<div class="title">\n  <h1>{kind}{e}</h1>{info or ""}\n</div>'
     if sub:
         out += "\n" + inline(sub, "sub")
     return out
@@ -247,16 +284,16 @@ def change_none(period, before, why="low coverage"):
 
 
 def tiles(items, label="The headline numbers"):
-    """Tiles: a figure with its change line and a small series (the home, a statistics page, a kind page).
+    """Tiles: a figure with its change line and its periods as small columns (the home, a statistics page, a kind page).
     items: dicts with label, num, lines (up to two lines under the number: the change, then one more), spark (the
-    name of a spark chart), flag (words beside the number, as "low coverage")."""
+    name of the small chart), flag (words beside the number, as "low coverage")."""
     cells = []
     for t in items:
         num = t["num"].replace('</span> <span class="unit">', '</span><span class="unit">&nbsp;')
         flag = f'<span class="flag-w">{t["flag"]}</span>' if t.get("flag") else ""
-        sp = f'<span class="tile-s">{chart(t["spark"])}</span>' if t.get("spark") else ""
+        sp = f'<div class="chart">{chart(t["spark"])}</div>' if t.get("spark") else ""
         lines = "".join(f'<p class="fig-sub">{x}</p>' for x in t.get("lines", []))
-        cells.append(f'<div><p class="fig-label">{t["label"]}</p><p class="fig-num">{num}{flag}{sp}</p>{lines}</div>')
+        cells.append(f'<div><p class="fig-label">{t["label"]}</p><p class="fig-num">{num}{flag}</p>{lines}{sp}</div>')
     k = f" n{len(items)}" if len(items) != 4 else ""            # six tiles: two rows of three; fewer than four: one row
     return f'<div class="figs tiles{k}" role="group" aria-label="{esc(label)}">' + "".join(cells) + "</div>"
 
@@ -839,7 +876,7 @@ class Page:
     store_down: bool = False        # ClickHouse does not answer: the documents of the page answer 503, so no link to them
     version: str = None             # a page of a later stage shows the version that brings it (analytics 0.8.0, search 0.9.0, rank 0.10.0)
     identity: str = S.IDENTITY_NAME   # [identity] name: the context line of an anonymous reader names the installation ("" when not set)
-    footer_lines: list = dc_field(default_factory=list)   # more lines of the footer: a permalink of the page
+    permalinks: list = dc_field(default_factory=list)     # the address of the page at this instant
     description: str = None         # the share text of a public page (web.md#share): the numbers and the date, no content of strangers
     share_title: str = None         # the whole title of a public page, when it is not "<title> · <installation>"
 
@@ -909,9 +946,9 @@ def wbr(url):
 
 
 def footer(p):
-    """The footer. First line: the version, "read-only", the access mode, the API reference, and for an anonymous
-    reader "operator login" (a bug report needs the version, so a visitor has it here). Then the JSON twin of the
-    page and its command, one line each. About is a place of the bar and a link of the context line."""
+    """The footer: the version, "read-only", the access mode, the API reference, and for an anonymous reader "operator
+    login" (a bug report needs the version, so a visitor has it here). About is a place of the bar and a link of the
+    context line."""
     # in private mode an anonymous visitor can open only /login: /about and /docs answer 401 (api.md#access)
     anon_private = not p.operator and not p.public and not p.snapshot
     if p.snapshot:
@@ -930,20 +967,47 @@ def footer(p):
     if p.footer_extra:
         first.append(p.footer_extra)
     lines = ["<p>" + SEP.join(first) + "</p>"]
-    twin = []
-    if isinstance(p.json, list):            # a page made from several documents names each one
-        twin.append("made from " + ", ".join(f'<code>{wbr(j)}</code>' if p.store_down else
-                                             f'<a href="{esc(j)}"><code>{wbr(j)}</code></a>' for j in p.json)
-                    + (" (each answers 503 now)" if p.store_down else ""))
-    elif p.json:
-        twin.append(f'this page as JSON: <a href="{esc(p.json)}"><code>{wbr(p.json)}</code></a>')
-    if p.cli:
-        twin.append(f"in a terminal: <code>{unbroken(esc(p.cli))}</code>")
-    twin += p.footer_lines
-    # one line each, the whole width: an address and a command are mono values, not running text
-    lines += [f'<p class="twin" data-check-skip="measure">{x}</p>' for x in twin]
     lines.append('<p class="specimen">Specimen: every number on this page is a mockup.</p>')
     return '<footer class="foot-web"><div class="wrap">\n  ' + "\n  ".join(lines) + "\n</div></footer>"
+
+
+def twins(p):
+    """The JSON twins of the page, its command and its permalink, one line each."""
+    out = []
+    documents = p.json if isinstance(p.json, list) else [p.json] if p.json else []
+    for j in documents:
+        twin = f"<code>{wbr(j)}</code>" + (" (it answers 503 now)" if p.store_down else "")
+        if p.snapshot:                  # static files: the twin is not among them
+            out.append(f"as JSON: {twin}")
+        else:
+            out.append("as JSON: " + (twin if p.store_down else f'<a href="{esc(j)}">{twin}</a>'))
+    if p.cli:
+        out.append(f"in a terminal: <code>{unbroken(esc(p.cli))}</code>")
+    out += p.permalinks
+    # an address and a command are mono values, not running text
+    return "".join(f'<p class="twin" data-check-skip="measure">{x}</p>' for x in out)
+
+
+SOURCE = re.compile(r'\s*<div class="src">(.*?)</div>', re.S)
+METHOD = re.compile(r'\s*<details class="fold how"(?: open)?><summary>(.*?)</summary><div class="fold-b">(.*?)</div></details>', re.S)
+# the places of what the charts of a page add to its folds (tools/charts.py)
+NUMBERS, SOURCES = "<!-- numbers --><!-- /numbers -->", "<!-- sources --><!-- /sources -->"
+
+
+def folded(body, p):
+    """The body of a page, and what a reader may want and nobody needs to read the page, closed, once, at its end: the
+    numbers of its charts, how they are counted, and what to cite, to download and to query."""
+    methods = [text for _, text in METHOD.findall(body)]
+    body = METHOD.sub("", body)
+    sources = list(dict.fromkeys(SOURCE.findall(body)))
+    body = SOURCE.sub("", body).replace('<div class="figs-src"></div>', "")
+    folds = NUMBERS
+    if methods:
+        folds += '<details id="method"><summary><h2>How it is counted</h2></summary><div class="prose">' + "".join(methods) + "</div></details>"
+    cited = "".join(f'<div class="src">{s}</div>' for s in sources) + SOURCES + twins(p)
+    if cited != SOURCES or "<!-- chart:" in body:
+        folds += f'<details id="cite"><summary><h2>Cite, download, query</h2></summary>{cited}</details>'
+    return f'{body}\n<div class="folds">{folds}</div>'
 
 
 # specimen only: lets a frame of web.html force a theme (system/theme.js); the product has no such script. It is a
@@ -1017,7 +1081,7 @@ def render(p):
             + status_js + "\n</head>\n<body>\n"
             '<a class="skip" href="#main">Skip to content</a>\n'
             + bar(p) + "\n" + context(p) + "\n"
-            + f'<main id="main" class="wrap">\n{nip_whole(snapshot_body(p))}\n</main>\n' + footer(p) + "\n</body>\n</html>\n"
+            + f'<main id="main" class="wrap">\n{nip_whole(folded(snapshot_body(p), p))}\n</main>\n' + footer(p) + "\n</body>\n</html>\n"
             ).replace(VERSION_MARK, p.version or S.VERSION).replace(DOCS_MARK, ".".join((p.version or S.VERSION).split(".")[:2]))
 
 

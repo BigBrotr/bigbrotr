@@ -35,6 +35,23 @@ fn shown(name: &str, start: &str, value: u32) -> String {
     )
 }
 
+/// The headline numbers of a record with complete days: two months, and three days with one of them missing.
+pub(crate) fn numbers() -> Vec<String> {
+    let rows = [
+        ("events_month", "2026-10-01", 8),
+        ("authors_month", "2026-10-01", 5),
+        ("authors_month", "2026-11-01", 4),
+        ("events_day", "2026-12-07", 5_300),
+        ("events_day", "2026-12-09", 7_900),
+        ("relays_answered", "2026-12-08", 3),
+        ("relays_answered", "2026-12-09", 2),
+        // a span ends with its first day
+        ("events_day", "2026-11-09", 999),
+    ];
+    rows.map(|(name, start, value)| shown(name, start, value))
+        .into()
+}
+
 /// `words` stand in the order of the page, each behind the one before.
 fn in_order(text: &str, words: &[String]) {
     let mut from = 0;
@@ -50,18 +67,8 @@ fn in_order(text: &str, words: &[String]) {
 // same socket, and the rows written here.
 #[tokio::test]
 async fn home_numbers_are_fields() {
-    let mut more = vec![both()];
-    more.extend([
-        shown("events_month", "2026-10-01", 8),
-        shown("authors_month", "2026-10-01", 5),
-        shown("authors_month", "2026-11-01", 4),
-        shown("events_day", "2026-12-07", 5_300),
-        shown("events_day", "2026-12-09", 7_900),
-        shown("relays_answered", "2026-12-08", 3),
-        shown("relays_answered", "2026-12-09", 2),
-        // a span ends with its first day
-        shown("events_day", "2026-11-09", 999),
-    ]);
+    let mut more = numbers();
+    more.push(both());
     let db = world_with(&more).await;
     let health = "UPDATE relay SET health = CASE id WHEN 1 THEN 'up' WHEN 2 THEN 'up' WHEN 3 THEN 'down' ELSE health END";
     db.postgres().batch_execute(health).await.unwrap();
@@ -153,7 +160,11 @@ async fn home_numbers_are_fields() {
         ],
     );
     assert!(!by_day.contains("999"), "{by_day}");
-    assert!(rows("nums-relays-answered").contains(&"2026-12-08".to_owned()));
+    let answered = rows("nums-relays-answered").join(" ");
+    assert!(
+        answered.contains("2026-12-083") && answered.contains("2026-12-092"),
+        "{answered}"
+    );
 
     // the box: a text that is two things gives the choice, and each of them alone its page
     let choice = get(addr, &format!("/go?q={AUTHOR}")).await;

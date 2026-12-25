@@ -159,19 +159,22 @@ async fn absent_relays_all() {
     assert_eq!(second["items"], walk[1]["items"]);
     assert_eq!(second["at_ms"], at);
 
-    let other = [
-        "event",
-        &events[1].id,
-        "--relays",
-        "--presence",
-        "absent",
-        "--json",
-        "--cursor",
-        next,
-    ];
-    let out = bigbrotr(&other, &env, "");
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-    assert_eq!(problem(&out), "/docs/problems#cursor-filter-mismatch");
+    // the event is here, and it is not
+    for other in [&events[1].id, &"0".repeat(64)] {
+        let other = [
+            "event",
+            other,
+            "--relays",
+            "--presence",
+            "absent",
+            "--json",
+            "--cursor",
+            next,
+        ];
+        let out = bigbrotr(&other, &env, "");
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        assert_eq!(problem(&out), "/docs/problems#cursor-filter-mismatch");
+    }
 }
 
 mod event_relays {

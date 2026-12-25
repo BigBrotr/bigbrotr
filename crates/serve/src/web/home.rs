@@ -771,6 +771,8 @@ fn first_day(now_ms: i64) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     // Property: the last complete month is the month of the last complete day only when that day ends it, also over the
@@ -811,6 +813,53 @@ mod tests {
 
     // Property: the overview is expected at the first half hour after a midnight that is still to come. Source of truth:
     // by hand (2027-01-02 is day 20,820 since 1970).
+    // Property: each kind of change is one sentence with both values, and one of a number that the page does not show is
+    // none. Source of truth: the sentences written here from docs/spec/web.md#home.
+    #[test]
+    fn a_change_is_told_with_both_values() {
+        let shown = |value: f64| json!({ "value": value, "as_of": "2027-06-02" });
+        let sentence = |what: &str, name: Option<&str>, start: &str, before: f64, last: f64| {
+            let change = json!({
+                "what": what, "name": name, "start": start, "before": shown(before), "last": shown(last),
+            });
+            told(&serde_json::from_value(change).unwrap())
+        };
+        assert_eq!(
+            sentence(
+                "revised",
+                Some("events_month"),
+                "2027-04-01",
+                55_300_000.0,
+                56_000_000.0
+            )
+            .unwrap(),
+            "The events of April 2027 rose from 55,300,000 to 56,000,000 after they were first counted."
+        );
+        assert_eq!(
+            sentence(
+                "revised",
+                Some("authors_month"),
+                "2027-04-01",
+                423_004.0,
+                401_000.0
+            )
+            .unwrap(),
+            "The keys that signed an event in April 2027 fell from 423,004 to 401,000 after they were first counted."
+        );
+        assert_eq!(
+            sentence("revised", Some("events_day"), "2027-05-31", 10.0, 12.0).unwrap(),
+            "The events of 31 May 2027 rose from 10 to 12 after they were first counted."
+        );
+        assert_eq!(
+            sentence("coverage_fell", None, "2027-05-01", 0.901, 0.7).unwrap(),
+            "Fewer relays gave their events of May 2027: 70.0 % covered it, 90.1 % the month before."
+        );
+        assert_eq!(
+            sentence("revised", Some("events_total"), "2027-05-31", 1.0, 2.0),
+            None
+        );
+    }
+
     #[test]
     fn the_first_day_ends_at_midnight() {
         let midnight = 20_820 * DAY_MS;

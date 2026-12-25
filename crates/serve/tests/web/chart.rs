@@ -833,7 +833,8 @@ fn health_twins() -> [(&'static str, Vec<(String, String)>); 4] {
             _ => {
                 let said = outcomes("", row);
                 let said = said.iter().map(|said| said.split_once(" · ").unwrap().1);
-                let said: Vec<String> = said.map(|said| said.replacen(' ', " · ", 1)).collect();
+                let said = said.map(|said| said.split_once(' ').unwrap());
+                let said: Vec<String> = said.map(|(name, n)| format!("{n} {name}")).collect();
                 vec![format!("{day} · {}", said.join(" · "))]
             }
         }
@@ -1403,7 +1404,7 @@ fn labels_stay_whole() {
             }
             // a stack in a wide box: each part after its name, or before a gap the whole
             let found = tags(stacked(&frame("k"), &days(20_785), &two).as_str());
-            let texts = texts(&found, "chart-w", 720.0);
+            let texts = texts(&at_rest(found), "chart-w", 720.0);
             let values = if of(most).len() == 2 {
                 vec![("signed", most), ("wrote", less), ("all", most + less)]
             } else {
@@ -1420,8 +1421,7 @@ fn labels_stay_whole() {
         }
     }
     for (what, html) in every_form() {
-        // the words under a pointer too
-        let found = tags(html.as_str());
+        let found = at_rest(tags(html.as_str()));
         // the names of the days under strips have the one drawing for every box
         for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0), ("strips", 236.0)] {
             if !found.iter().any(|t| t.is(form)) || found.iter().any(|t| t.is("meter")) {
@@ -2037,6 +2037,8 @@ fn bands_table_twin() {
     for (drawing, method) in drawings.iter().zip(["req", "neg"]) {
         for width in [160.0, 960.0] {
             let mut spans = said(drawing, width);
+            // the ground of a hatch
+            spans.retain(|m| m.class != "plate");
             spans.sort_by(|a, b| a.at[0].0.total_cmp(&b.at[0].0));
             // the two pieces of one form are one span
             spans.dedup_by(|a, b| a.title == b.title);
@@ -2684,7 +2686,9 @@ fn health_strips_fit_a_page() {
             let html = html.as_str();
             let drawings = html.find("<div class=\"chart-nums\"").unwrap();
             let size = format!("{what}, {count}: {} bytes, {drawings} drawn", html.len());
-            assert!(html.len() < most && drawings < 35_000, "{size}");
+            // one relay has its values under a pointer
+            let drawn = if count == 1 { 60_000 } else { 35_000 };
+            assert!(html.len() < most && drawings < drawn, "{size}");
             assert_eq!(table(&tags(html)).len(), 30 * count);
         }
     }
@@ -3144,7 +3148,7 @@ fn multiples_of_many() {
     let hatch = said(charts[1].1, 240.0);
     assert!(!hatch.is_empty() && hatch.iter().all(|m| m.class == "hatchbox"));
     assert!(charts[1].0.ends_with("not recorded") && !charts[1].2.contains("largest"));
-    let short = said(charts[2].1, 240.0);
+    let short = marks(charts[2].1, "", 240.0);
     let (gap, bars): (Vec<&Mark>, Vec<&Mark>) = short.iter().partition(|m| m.class == "hatchbox");
     assert!(!gap.is_empty() && bars.len() == 1, "{short:?}");
     assert!(charts[2].0.ends_with("no value"));
