@@ -27,7 +27,7 @@ use crate::config::FromKeys;
 use crate::render::form::{age, few, size};
 use crate::site::here;
 use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, PARTS_HOT};
-use crate::status::{self, PRUNE, Rows, STALE_MS, Unread};
+use crate::status::{self, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
 use bigbrotr_query::status::roles::{
@@ -903,7 +903,7 @@ fn refused_hosts(relays: &[Listed], now_ms: i64) -> (u32, u32) {
 
 /// The inputs of the rules at `now_ms`: the rows that `status` reads, through the same `status::build`, so a rule
 /// and `status` read one value the same way, the `relay_status` rows, and what maintain reads `beside` them. No
-/// write. Before the first `governor` row its rules have no value, and `RoleDown` judges the roles. `Err` is the
+/// write. Before the first `governor` row the rules on it have no value, and `RoleDown` judges the roles. `Err` is the
 /// answer of `status` on the same rows (a part that no collect writes): no inputs, which a caller takes as a failure,
 /// never as "no rule holds".
 pub(crate) fn inputs(
@@ -922,13 +922,11 @@ pub(crate) fn inputs(
     // A stale part or row holds no rule but `RoleDown`, which judges it.
     let is_fresh = |at_ms: i64| now_ms.saturating_sub(at_ms) <= STALE_MS;
     let collect = part.filter(|c| is_fresh(c.at_ms));
-    let g = view
-        .as_ref()
-        .map(|v| &v.governor)
-        .filter(|g| is_fresh(g.at_ms));
+    let row = view.as_ref().and_then(|v| v.governor.as_ref());
+    let g = row.filter(|g| is_fresh(g.at_ms));
     // The limits move with the largest partition, not in a minute: those of an old row hold on a disk that takes no new
     // one.
-    let guards = view.as_ref().map(|v| v.governor.guards());
+    let guards = row.map(GovernorRow::guards);
     let roles = roles(rows, keys.limits().runs(), part, now_ms);
     // The rows hold the shares of now only while the part says so: a collect that is down leaves its last ones, also
     // for a relay that is blocked and unblocked meanwhile, and the first tick of a new one writes the rows before its
@@ -1010,7 +1008,7 @@ pub(crate) fn inputs(
             .filter(|_| g.is_some())
             .and_then(|r| u64::try_from(r.rejected).ok()),
         refused: None,
-        disk_free: view.as_ref().and_then(|v| v.governor.free_now(now_ms)),
+        disk_free: row.and_then(|row| row.free_now(now_ms)),
         guards,
         growth_per_day: beside.growth_per_day,
         clock_offset_s: rows

@@ -8,7 +8,7 @@ use askama::Template;
 use axum::Extension;
 use axum::extract::State;
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, HeavyState, MaintainStatus,
+    Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, Disk, HeavyState, MaintainStatus,
     RoleState, StatusDoc, VerdictState,
 };
 use bigbrotr_query::status::{PRUNE, ScreenLine};
@@ -420,8 +420,7 @@ impl StatusPage<'_> {
         ]
     }
 
-    fn guards(&self) -> [(&'static str, u64, &'static str); 3] {
-        let d = &self.doc.disk;
+    fn guards(&self, d: &Disk) -> [(&'static str, u64, &'static str); 3] {
         let history = "history, audit, import, rebuilds, compaction";
         let collection = "every live subscription; no epoch is lost";
         [

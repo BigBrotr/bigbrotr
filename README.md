@@ -69,7 +69,7 @@ docker compose up -d
 ./bigbrotr status
 ```
 
-In the first half minute `status` says `starting`: type it again.
+Right after the start, for up to two minutes, `status` says `starting`: type it again.
 `./bigbrotr open` prints the link that opens the pages in a browser. To try it small, answer the first question with the
 best 20 relays and the third with `7d`.
 

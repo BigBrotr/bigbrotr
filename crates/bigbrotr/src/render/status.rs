@@ -358,8 +358,9 @@ pub(super) fn last_tick(age_s: u64) -> String {
 
 fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
-    // A role that waits for `migrate` waits again after a start.
-    let starts = !doc.verdict.fix.iter().any(|f| *f == Service::Migrate.log());
+    // A role that waits for `migrate` waits again after a start, and one that starts needs none.
+    let waits = doc.verdict.fix.iter().any(|f| *f == Service::Migrate.log());
+    let starts = !waits && doc.verdict.state != VerdictState::Starting;
     match &r.collect {
         None if doc.collects => no_state(s, Service::Collect, starts),
         None => {}
@@ -787,7 +788,10 @@ fn imported(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 
 /// `1,211 of 1,812 relays done · about 9 days left`, or that the disk stops it.
 pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<String> {
-    if doc.disk.free_bytes < doc.disk.history_guard_bytes {
+    if doc
+        .disk
+        .is_some_and(|d| d.free_bytes < d.history_guard_bytes)
+    {
         return vec![format!(
             "stopped: the disk is almost full {}",
             style.attention()
@@ -848,7 +852,9 @@ fn used_of(used: u64, cap: u64) -> String {
 /// `412 GB used · 3.19 TB free · about 6 years left`; from a guard on also the size of the file system and what stops
 /// at which free space.
 fn disk_room(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
-    let d = &doc.disk;
+    let Some(d) = &doc.disk else {
+        return s.row("disk", &[vec!["not known yet".to_owned()]]);
+    };
     let low = doc.alerts.iter().flatten().any(|a| a.name == "DiskLow");
     let used = format!("{} used", disk_size(d.used_bytes));
     let free = format!("{} free", disk_size(d.free_bytes));

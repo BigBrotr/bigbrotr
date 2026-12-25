@@ -26,7 +26,7 @@ use crate::status::parts::{
     CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, Parts as _, StageLimits,
 };
 use crate::status::relays::RelaysDoc;
-use crate::status::tests::{NOW, derived, firing, governor, monitor_only, part, rows};
+use crate::status::tests::{NOW, at, derived, firing, governor, monitor_only, part, rows};
 use crate::status::{CollectNow, PRUNE, RelayNow, build};
 
 /// The document of the first example of docs/spec/cli.md#status.
@@ -249,7 +249,17 @@ fn no_answer_yet() -> StatusDoc {
     doc
 }
 
-/// The documents of the first screen: calm, in the first hours, paused, and with the largest values.
+/// The first seconds: collect lives, and no role has written a row.
+fn starting() -> StatusDoc {
+    let mut rows = rows(governor(NOW, None));
+    rows.governor = None;
+    rows.roles.clear();
+    let started = at(NOW - 4_000);
+    rows.sessions.live.insert("collect".into(), Some(started));
+    build(&rows, &derived().limits(), NOW).unwrap().doc
+}
+
+/// The documents of the first screen: calm, in the first seconds and hours, paused, and with the largest values.
 pub(super) fn documents() -> Vec<(&'static str, StatusDoc)> {
     let mut empty = first_start();
     empty.seen = None;
@@ -266,6 +276,7 @@ pub(super) fn documents() -> Vec<(&'static str, StatusDoc)> {
     }
     vec![
         ("first screen", first_screen()),
+        ("first seconds", starting()),
         ("first hours", first_start()),
         ("no event yet", empty),
         ("paused", paused()),
@@ -288,7 +299,8 @@ pub(in crate::render) fn stages() -> CollectDoc {
     g.stages["store"]["delayed_inserts"] = json!(0);
     let mut doc = build(&rows(g), &derived().limits(), NOW)
         .unwrap()
-        .collect_part();
+        .collect_part()
+        .unwrap();
     // 2026-12-09 10:42:08.212 UTC.
     doc.epoch = Some(1_796_812_928_212);
     doc.lag.chain_s = Some(0.31);
@@ -401,7 +413,8 @@ fn history_with_credit() -> HistoryDoc {
     g.credit = g.cap / 2;
     let mut doc = build(&rows(g), &derived().limits(), NOW)
         .unwrap()
-        .history_part();
+        .history_part()
+        .unwrap();
     doc.cold_quota_bytes = 512_000_000;
     doc
 }
@@ -419,7 +432,8 @@ pub(in crate::render) fn slow_history() -> HistoryDoc {
     store["most_parts"] = json!({ "table": "sightings", "partition": "202705" });
     let mut doc = build(&rows(g), &derived().limits(), NOW)
         .unwrap()
-        .history_part();
+        .history_part()
+        .unwrap();
     doc.cold_quota_bytes = 512_000_000;
     doc
 }
@@ -444,7 +458,7 @@ pub(in crate::render) fn full_disk() -> DiskDoc {
         }
     });
     let v = build(&rows(g), &derived().limits(), NOW).unwrap();
-    let mut doc = v.disk_part(DiskFreeMin::Auto);
+    let mut doc = v.disk_part(DiskFreeMin::Auto).unwrap();
     doc.bigbrotr = "0.5.0".to_owned();
     doc.growth_bytes_per_day = Some(1_400_000_000);
     doc
@@ -682,6 +696,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     let first = |name, doc: &StatusDoc| Reference::new(name, "bigbrotr status", doc, status);
     let mut all = vec![
         first("status/status", &first_screen()),
+        first("status/starting", &starting()),
         first("status/first-start", &first_start()),
         first("status/paused", &paused()),
         first("status/stale", &stale()),
@@ -960,7 +975,7 @@ fn largest_first_screen() -> StatusDoc {
     traffic.cap_bytes = 999_000_000_000_000;
     traffic.month_bytes = Some(998_900_000_000_000);
     traffic.cap_reached_ms = Some(doc.as_of_ms + 1);
-    let disk = &mut doc.disk;
+    let disk = doc.disk.as_mut().unwrap();
     (disk.used_bytes, disk.volume_bytes) = (999_000_000_000_000, 999_000_000_000_000);
     let memory = &mut doc.memory.collect;
     memory.used_bytes = Some(memory.limit_bytes);
@@ -1447,8 +1462,14 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
     (relays.collect, relays.heartbeat_age_s) = (None, None);
     relays.revisit.clear();
     relays.backoff.clear();
-    let disk = v.disk_part(DiskFreeMin::Auto);
-    (first, v.collect_part(), v.history_part(), disk, relays)
+    let disk = v.disk_part(DiskFreeMin::Auto).unwrap();
+    (
+        first,
+        v.collect_part().unwrap(),
+        v.history_part().unwrap(),
+        disk,
+        relays,
+    )
 }
 
 /// The first screen of an installation that names no relay, an hour after its third import.

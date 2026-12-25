@@ -32,9 +32,9 @@ The first start downloads the two databases, about 0.5 GB, which take 2 GB on th
 ```
 
 The first line is the answer: `ok` with `first start`. The lines below say how many relays answer, how many events are
-stored, and how far history is. In the first half minute it says `starting`, and every number is 0: look again after a
-minute. [First answers](answers.md) has the commands to try next. When a step ends with an error: [When something goes
-wrong](problems.md).
+stored, and how far history is. Right after the start, for up to two minutes, it says `starting` and has no numbers:
+look again after a minute. [First answers](answers.md) has the commands to try next. When a step ends with an error:
+[When something goes wrong](problems.md).
 
 ## Let it grow
 
