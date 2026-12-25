@@ -1,5 +1,5 @@
 //! The marks of a drawing and the rules of their geometry (design/study/tools/charts.py draws the same). The plot is
-//! the content box of the SVG, its padding holds the labels, and `templates/chart.html` writes each mark.
+//! the content box of the SVG, its padding holds the labels, and `templates/chart-svg.html` writes each mark.
 
 use std::fmt;
 
