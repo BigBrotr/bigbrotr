@@ -189,7 +189,7 @@ mod addr {
         }
     }
 
-    /// The steps of the pace of a host by hand: (answers in a row, a refusal after them, the pace after both). 18 at the
+    /// The steps of the pace of a host by hand: (complete answers, a refusal after them, the pace after both). 18 at the
     /// start; an eighth more after each run of as many complete answers as the pace has requests, up to 60; half at a
     /// refusal, down to 1, and then below the refused pace for 24 h. Source of truth: docs/spec/collect.md#limits, "The pace
     /// of a host".

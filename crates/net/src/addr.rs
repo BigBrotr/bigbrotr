@@ -450,7 +450,7 @@ struct Host {
     connections: Bucket,
     /// `None`: that of the part of the table (`Part::requests_per_minute`).
     pace: Option<Pace>,
-    /// The complete answers in a row since the pace changed.
+    /// The complete answers since the pace changed.
     complete: u32,
     /// The pace changed since the role took it (`Table::paces`).
     unwritten: bool,
@@ -476,7 +476,7 @@ impl Host {
         (self.pace, self.complete, self.unwritten) = (Some(pace), 0, true);
     }
 
-    /// A complete answer: the pace grows after as many in a row as it has requests a minute, while they fill it. One
+    /// A complete answer: the pace grows after as many as it has requests a minute, while they fill it. One
     /// that the requests do not reach is not tried, so it says nothing.
     fn answered(&mut self, now: Duration, unix_ms: i64, part: Part) {
         self.answered = true;

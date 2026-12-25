@@ -6,7 +6,8 @@ use bigbrotr_core::Class;
 
 use crate::neg::{FRAME_MAX, FRAME_MIN};
 
-/// The result of the probe, which the actor keeps in RAM: `frame_limit` halves after a close or a `NOTICE` right after one of our NIP-77 frames, until the next probe.
+/// The result of the probe, which the actor keeps in RAM: `frame_limit` halves after a close or a `NOTICE` right after
+/// one of our NIP-77 frames, until the next probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Probe {
     pub class: Class,
