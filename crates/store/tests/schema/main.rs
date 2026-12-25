@@ -10,6 +10,7 @@ mod layout;
 mod names;
 mod no_trail;
 mod overflow;
+mod path_pace;
 mod pg;
 mod postgres_reader;
 mod presence;

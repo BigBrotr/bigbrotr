@@ -11,11 +11,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
     CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft,
-    Imported, IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, RoleState, Roles,
-    SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat,
-    TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
+    Imported, IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, NetworkPace,
+    RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc,
+    StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
 };
 use bigbrotr_core::num::{float, whole};
+use bigbrotr_core::path::Kept;
 use bigbrotr_core::time::{Date, age};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::Error;
@@ -69,6 +70,8 @@ pub struct Rows {
     pub backup: BackupStatus,
     /// What collect has written since its first epoch.
     pub seen: Option<seen::Seen>,
+    /// What the census learned of the path of the network.
+    pub path: Kept,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -103,6 +106,7 @@ pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> 
         growth_per_day: c.growth_per_day(now).await?,
         backup: c.backup_status(now).await?,
         seen: s.seen,
+        path: Kept::at(s.path, unix_ms(now)),
     })
 }
 
@@ -1000,6 +1004,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         traffic: limits
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),
+        network: NetworkPace::of(rows.path, limits.new_connections_per_second),
         lag: Lag {
             admit_s: collect.as_ref().map(|c| c.lag.admit_s),
             epoch_s: Some(Lane::Live.epoch().as_secs_f64()),

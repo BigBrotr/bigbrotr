@@ -11,8 +11,8 @@ use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{
-    LABEL, LIVE_LAG_S, NO_COLLECT, last_tick, memory_high, memory_use, reads_nothing, relay_facts,
-    runs, start, state_mark,
+    LABEL, LIVE_LAG_S, NO_COLLECT, last_tick, memory_high, memory_use, network, reads_nothing,
+    relay_facts, runs, start, state_mark,
 };
 use crate::cli::Style;
 use crate::config::size;
@@ -180,6 +180,7 @@ fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
 fn plain(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     if let Some(c) = &doc.collect {
         s.row("relays", &[relay_facts(style, &c.relays)]);
+        network(s, style, doc.network.as_ref(), doc.as_of_ms);
         s.row(
             "events",
             &[vec![
@@ -366,6 +367,7 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
     let n = |v: u32| count(style, v.into());
     let none = || one(DASH);
     let l = &doc.limits;
+    let pace = doc.network.map(|n| n.connections_per_s.into());
     let rate = |b: f64| format!("{:.1} MB/s", b.max(0.0) / 1e6);
     let (sockets, hosts) = (&st.sockets, &st.hosts);
     vec![
@@ -409,7 +411,7 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                     format!("{} hold a due request", n(hosts.holding)),
                     format!(
                         "at most {} connections/s",
-                        count(style, l.new_connections_per_s)
+                        count(style, pace.unwrap_or(l.new_connections_per_s))
                     ),
                 ],
             ],

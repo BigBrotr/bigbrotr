@@ -1618,6 +1618,36 @@ mod tests {
             .collect()
     }
 
+    /// Property: the counts of the dials hold each turn, and the end of each race by family: a relay that refuses its
+    /// port was reached, a family that the race did not try counts nothing, and neither does IPv6 with no route on this
+    /// host. Source of truth: docs/spec/collect.md#learned-pace, "The counts", each case by hand.
+    #[test]
+    fn dials_are_counted() {
+        let table = Table::new(Arc::new(Hand::default()), &NetMetrics::default());
+        assert_eq!(table.opens(), Opens::default());
+        for n in 0..3 {
+            table.try_open(IpAddr::from([192, 0, 2, n])).unwrap();
+        }
+        let race = |v4, v6| table.raced(Outcomes { v4, v6 });
+        race(Some(Tcp::Ok), Some(Tcp::Timeout));
+        race(Some(Tcp::NotTried), Some(Tcp::Ok));
+        race(Some(Tcp::PortClosed), None);
+        race(Some(Tcp::Timeout), Some(Tcp::Monitor));
+        race(Some(Tcp::Unreachable), Some(Tcp::Unreachable));
+        race(Some(Tcp::Monitor), None);
+        table.fresh(true);
+        table.fresh(false);
+        let tried = |asked, passed| Tried { asked, passed };
+        let want = Opens {
+            turns: 3,
+            v4: tried(5, 2),
+            v6: tried(3, 1),
+            fresh: tried(2, 1),
+            live: 0,
+        };
+        assert_eq!(table.opens(), want);
+    }
+
     /// Property: at most the sockets of the pool hold a place at one time, a dial and a socket behind a proxy too; a
     /// dial over it asks the socket idle longest to close and gets its place, one socket for one dial. Work that comes
     /// to a socket which was asked keeps it, and the next idle one is asked. A lower bound closes the idle sockets over

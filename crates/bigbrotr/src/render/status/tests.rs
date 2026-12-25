@@ -4,7 +4,8 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, Imported, NextJob, Pending, RoleState, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, Imported, NetworkPace, NextJob, Pending,
+    RoleState, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -193,6 +194,20 @@ fn nobody_looks() -> StatusDoc {
     doc
 }
 
+/// The first hour behind a network that broke at the key; `holds`: it takes no connection beside so many.
+fn on_a_slow_network(holds: Option<u32>) -> StatusDoc {
+    let mut doc = first_start();
+    let now = doc.as_of_ms;
+    doc.network = Some(NetworkPace {
+        connections_per_s: if holds.is_some() { 1 } else { 2 },
+        limit_per_s: 20,
+        broke_per_s: Some(20),
+        broke_ms: Some(now - 6 * 60_000),
+        holds,
+    });
+    doc
+}
+
 /// The first minute: no relay answers yet.
 fn no_answer_yet() -> StatusDoc {
     let mut doc = first_start();
@@ -277,6 +292,16 @@ fn behind() -> CollectDoc {
     let mut doc = stages();
     doc.lag.live_p95_s = Some(31.2);
     doc.collect.as_mut().unwrap().bottleneck = "engine".to_owned();
+    doc
+}
+
+/// The network takes two connections a second.
+fn slow_network() -> CollectDoc {
+    let mut doc = stages();
+    doc.network = on_a_slow_network(None).network.map(|n| NetworkPace {
+        broke_ms: Some(doc.as_of_ms - 7_200_000),
+        ..n
+    });
     doc
 }
 
@@ -593,6 +618,8 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/warning", &warned()),
         first("status/first-minute", &no_answer_yet()),
         first("status/largest", &largest_first_screen()),
+        first("status/slow-network", &on_a_slow_network(None)),
+        first("status/full-network", &on_a_slow_network(Some(320))),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
     all.push(first("status/monitor", &screen));
@@ -627,6 +654,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/collect", part, stages()),
         ("status/collect-first", part, no_stages()),
         ("status/collect-behind", part, behind()),
+        ("status/collect-slow-network", part, slow_network()),
         ("status/collect-largest", part, largest_stages()),
         ("status/collect-detail", detail, stages()),
         ("status/collect-detail-largest", detail, largest_stages()),

@@ -10,6 +10,7 @@ use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
 use super::{RankSurface, SearchSurface};
+use crate::path::Kept;
 use crate::policy::KindRuns;
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
@@ -70,6 +71,9 @@ pub struct StatusDoc {
     pub imported: Option<Imported>,
     /// The transfer of this calendar month; null with no `transfer_per_month`.
     pub traffic: Option<Traffic>,
+    /// What the network carries of new connections, once it carried less than the configuration asks for; null while
+    /// nothing broke it.
+    pub network: Option<NetworkPace>,
     pub lag: Lag,
     pub disk: Disk,
     pub memory: Memory,
@@ -281,6 +285,39 @@ pub struct Traffic {
     pub cap_bytes: u64,
     /// When the bytes reach the cap at the mean rate of this month so far; null when the month ends first.
     pub cap_reached_ms: Option<i64>,
+}
+
+// docs/spec/collect.md#learned-pace.
+/// The new connections that the path of the network carries, as the census learned it from the relays that prove its
+/// own network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct NetworkPace {
+    /// The new connections a second of all roles together now.
+    pub connections_per_s: u32,
+    /// The most of them: `new_connections_per_second`.
+    pub limit_per_s: u32,
+    /// The pace that broke the path last, and when; null when none did.
+    pub broke_per_s: Option<u32>,
+    pub broke_ms: Option<i64>,
+    /// The connections that were open while the path took no new one at the lowest pace: about as many as the network
+    /// holds. Null while it takes them.
+    pub holds: Option<u32>,
+}
+
+impl NetworkPace {
+    /// `kept` under the key; `None`: the path carries it.
+    pub fn of(kept: Kept, key: u32) -> Option<NetworkPace> {
+        let pace = kept.pace(key);
+        let learned = kept.learned.filter(|_| pace < key);
+        (learned.is_some() || kept.holds.is_some()).then_some(NetworkPace {
+            connections_per_s: pace,
+            limit_per_s: key,
+            broke_per_s: learned.map(|l| l.broke),
+            broke_ms: learned.map(|l| l.broke_at_ms),
+            holds: kept.holds,
+        })
+    }
 }
 
 /// The status row of the census: its last check and the health of the active relays.

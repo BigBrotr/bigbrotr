@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use bigbrotr_core::path::{Kept, Learner, Opens, Path, census_gap};
 use bigbrotr_store::chain::Clock;
-use tokio::sync::{Notify, watch};
+use tokio::sync::Notify;
 
 use crate::Error;
 use crate::canary::{Family, Probe};
@@ -46,7 +46,7 @@ impl Pacer {
     }
 
     /// Goes on from what the last run learned, before the first dial.
-    pub(crate) async fn start<R>(&self, net: &Net<R>, clock: &dyn Clock) -> Result<(), Error> {
+    async fn start<R>(&self, net: &Net<R>, clock: &dyn Clock) -> Result<(), Error> {
         let kept = net.coordination.path(clock.now_ms()).await;
         let kept = kept.map_err(Error::Store)?;
         // Those of a collect that ran before.
@@ -63,24 +63,21 @@ impl Pacer {
         Ok(())
     }
 
-    /// Reads the counts at each tick. It never ends.
-    pub(crate) async fn run<R>(&self, net: &Net<R>, mut ticks: watch::Receiver<()>) {
-        while ticks.changed().await.is_ok() {
-            // With no answer the next tick has the counts of both.
-            let Ok(collect) = net.coordination.collect_opens().await else {
-                continue;
-            };
-            let own = net.table.opens();
-            let mut state = self.state();
-            let (own_before, collect_before) = state.before;
-            let collect = collect.unwrap_or(collect_before);
-            state.before = (own, collect);
-            let opens = own.since(own_before).plus(collect.since(collect_before));
-            if state.learner.tick(opens) {
-                self.due.notify_one();
-            }
+    /// Reads the counts of one tick.
+    async fn tick<R>(&self, net: &Net<R>) {
+        // With no answer the next tick has the counts of both.
+        let Ok(collect) = net.coordination.collect_opens().await else {
+            return;
+        };
+        let own = net.table.opens();
+        let mut state = self.state();
+        let (own_before, collect_before) = state.before;
+        let collect = collect.unwrap_or(collect_before);
+        state.before = (own, collect);
+        let opens = own.since(own_before).plus(collect.since(collect_before));
+        if state.learner.tick(opens) {
+            self.due.notify_one();
         }
-        std::future::pending().await
     }
 
     /// Ends when a probe is to say at once whether the path broke.
@@ -123,6 +120,23 @@ impl Pacer {
         }
         if let Err(e) = net.coordination.keep_path(kept, system_time(at_ms)).await {
             tracing::warn!(error = %e, "the pace is not written; the next round writes it");
+        }
+    }
+}
+
+impl<R> Net<R> {
+    /// The pace goes on from what the last run learned: before the first dial of a run that learns it.
+    pub async fn learned(&self, clock: &dyn Clock) -> Result<(), Error> {
+        match &self.pacer {
+            Some(pacer) => pacer.start(self, clock).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Reads what the dials of the installation did in the last 10 s: the role calls it at its tick.
+    pub async fn count_dials(&self) {
+        if let Some(pacer) = &self.pacer {
+            pacer.tick(self).await;
         }
     }
 }

@@ -23,6 +23,7 @@ use bigbrotr_census::refusal::{self, Form};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::pace::OPEN_READ_MS;
+use bigbrotr_core::path::Opens;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Clock, Kind, Table};
@@ -118,6 +119,8 @@ pub(crate) struct World {
     /// The key and the settings of the publication of the next census that starts, and the key of its write probe.
     pub(crate) publish: Option<(u8, Publish)>,
     pub(crate) probe: Option<u8>,
+    /// The key under which the next census that starts learns the pace of the installation.
+    pub(crate) learns: Option<u32>,
     /// The installation of the next census that starts.
     pub(crate) of: Installation,
     /// The dial guard of the next census that starts.
@@ -126,6 +129,10 @@ pub(crate) struct World {
     census: Option<Census>,
     /// The dialer of the last census that began.
     dials: Option<Arc<Net<Hosts>>>,
+    /// The table of that dialer.
+    table: Mutex<Option<Table>>,
+    /// The counts of the dials of collect (`dialled`).
+    opens: Opens,
     /// The last id that `relay_of` gave for an offset and its period.
     given: Mutex<BTreeMap<(i64, i64), i32>>,
 }
@@ -156,11 +163,14 @@ impl World {
             canary: None,
             publish: None,
             probe: None,
+            learns: None,
             of: STILL,
             guard: Guard::default(),
             net,
             census: None,
             dials: None,
+            table: Mutex::default(),
+            opens: Opens::default(),
             given: Mutex::default(),
         }
     }
@@ -243,10 +253,12 @@ impl World {
     /// The dialer of a census, paced at the census gap of the default key: 200 ms (docs/spec/census.md#pace, rule 6).
     pub(crate) async fn dialer(&self) -> Net<Hosts> {
         let clock: Arc<dyn Clock> = Arc::new(self.net.no_hour());
+        let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
+        *self.table.lock().unwrap() = Some(table.clone());
         Net::new(
             self.guard.clone(),
             self.hosts.clone(),
-            Table::new(Arc::clone(&clock), &NetMetrics::default()),
+            table,
             clock,
             Coordination::connect(&self.db.postgres_url())
                 .await
@@ -279,7 +291,12 @@ impl World {
         let publishes = publish.is_some();
         let monitor = publish.map(|(key, publish)| Monitor::new(signer(key), publish));
         let net = self.dialer().await.with_publication(monitor);
-        let net = Arc::new(net.with_probe(self.probe.map(signer)));
+        let mut net = net.with_probe(self.probe.map(signer));
+        if let Some(key) = self.learns {
+            net = net.in_role(true).with_learned_pace(key);
+        }
+        net.learned(&self.clock).await.unwrap();
+        let net = Arc::new(net);
         self.dials = Some(Arc::clone(&net));
         let writer = self.writer().await;
         let (rows, taken) = mpsc::channel(1);
@@ -418,6 +435,32 @@ impl World {
     /// What the 10 s tick of the role does for the day counters: the rounds here run without it.
     pub(crate) async fn tick(&self) {
         self.dials.as_ref().unwrap().write_asks().await;
+    }
+
+    /// The wait of a second open after a first one, to two addresses: the gap of the pace of the census.
+    pub(crate) fn gap(&self) -> Duration {
+        let table = self.table.lock().unwrap().clone().unwrap();
+        let ip = |n| IpAddr::V4(Ipv4Addr::new(198, 51, 100, n));
+        while table.try_open(ip(1)).is_err() {
+            // The clock of the dials goes on with each wait.
+            self.net.pass(Duration::from_secs(1));
+        }
+        table.try_open(ip(2)).unwrap_err()
+    }
+
+    /// A tick of collect that puts the counts `opens` of its dials into its row, then one of the census, `n` times:
+    /// each time as many dials more.
+    pub(crate) async fn dialled(&mut self, n: usize, opens: Opens) {
+        for _ in 0..n {
+            self.opens = self.opens.plus(opens);
+            self.opens.live = opens.live;
+            let stages = serde_json::json!({"collect": {"opens": self.opens}}).to_string();
+            let sql = "INSERT INTO governor VALUES (1, now(), 0, 0, 'reading', 'may_start', 'none', 0, 0, 0, 0, 0, 0, \
+                         0, '', $1::text::jsonb) ON CONFLICT (id) DO UPDATE SET stages = excluded.stages";
+            let pg = self.db.postgres();
+            pg.execute(sql, &[&stages]).await.unwrap();
+            self.dials.as_ref().unwrap().count_dials().await;
+        }
     }
 
     /// The state and health of `r` in the registry.

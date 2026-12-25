@@ -17,6 +17,7 @@ mod status {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use bigbrotr_core::path::{Opens, Tried};
     use bigbrotr_core::permit::PoolKind;
     use bigbrotr_core::refusal::Refusal;
     use bigbrotr_core::relay_state::CheckReason;
@@ -104,6 +105,22 @@ mod status {
         assert_eq!(s.live_event_at_ms, Some(run.clock.unix_ms_at(last)));
         assert_eq!((s.failed_run, s.attempts, s.next_attempt_ms), (0, 0, None));
         assert_eq!(net.counters(0).upgrades.len(), 1);
+        let one = Tried {
+            asked: 1,
+            passed: 1,
+        };
+        let done = run.table.opens();
+        assert_eq!((done.turns, done.v4, done.fresh), (1, one, one));
+        // It goes away: the port refuses each dial after that, and only the first of them is one to a relay whose dial
+        // before did not fail.
+        net.kill(0).await;
+        for _ in 0..3 {
+            run.lookups.recv().await.unwrap();
+        }
+        settle().await;
+        let done = run.table.opens();
+        assert!(done.v4.asked >= 3, "{done:?}");
+        assert_eq!((done.fresh.asked, done.fresh.passed), (2, 2));
     }
 
     /// A name that does not exist: `backoff`; `attempts` is the lookups that the resolver saw, the run of failures
@@ -119,6 +136,7 @@ mod status {
         let s = run.actor.status();
         assert_eq!(s.socket, Socket::Backoff);
         assert_eq!((s.attempts, s.failed_run), (3, 3));
+        assert_eq!(run.table.opens(), Opens::default(), "nothing was dialled");
         assert_eq!(s.outcome, Some(Outcome::Failed(CheckReason::NoName)));
         assert_eq!(s.last_error, Some(CheckReason::NoName));
         let third = run.clock.unix_ms_at(at[2]);

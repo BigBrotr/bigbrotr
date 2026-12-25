@@ -218,6 +218,44 @@ async fn rows(db: &TempDb) -> Map<String, RelayStatus> {
     rows.into_iter().map(|l| (l.url, l.row)).collect()
 }
 
+// Property: collect opens at the pace that the census learned from its start on, and at the new one after its next
+// read; with no row, and with one that no probe renewed for 24 h, at the key. Source of truth:
+// docs/spec/collect.md#learned-pace; the gaps worked out by hand, ⌈4,000 / (3 × pace)⌉ ms at the key 20.
+#[tokio::test]
+async fn opens_at_the_learned_pace() {
+    let db = TempDb::postgres_only().await;
+    let time = Manual::new(T0);
+    let learn = async |pace: i32, renewed: i64| {
+        let sql = "INSERT INTO path_pace VALUES (1, to_timestamp($1::bigint / 1000.0), $2, 20, now(), NULL) \
+                   ON CONFLICT (id) DO UPDATE SET at = excluded.at, pace = excluded.pace";
+        db.postgres()
+            .execute(sql, &[&renewed, &pace])
+            .await
+            .unwrap();
+    };
+    learn(2, T0).await;
+    let (mut budget, table, _clock) = budget(&db, &time, &[]).await;
+    let gap = |k: i64| {
+        time.set(T0 + k * 60_000);
+        let ip = |n| std::net::IpAddr::from([192, 0, 2, n]);
+        table.try_open(ip(1)).unwrap();
+        table.try_open(ip(2)).unwrap_err()
+    };
+    assert_eq!(gap(1), Duration::from_millis(667));
+    learn(1, T0).await;
+    budget.read().await;
+    assert_eq!(gap(2), Duration::from_millis(1_334));
+    learn(1, T0 - 86_400_000).await;
+    budget.read().await;
+    assert_eq!(gap(3), Duration::from_millis(67));
+    db.postgres()
+        .execute("DELETE FROM path_pace", &[])
+        .await
+        .unwrap();
+    budget.read().await;
+    assert_eq!(gap(4), Duration::from_millis(67));
+}
+
 mod host {
     use super::*;
 

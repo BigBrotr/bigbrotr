@@ -2,6 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::path::{Kept, Learned};
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::Query;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
@@ -15,8 +16,8 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 use bigbrotr_core::doc::{
-    Alert as AlertDoc, AlertSeverity, CensusRelays, Delivery, RoleState, SetupId, Traffic,
-    VerdictState,
+    Alert as AlertDoc, AlertSeverity, CensusRelays, Delivery, NetworkPace, RoleState, SetupId,
+    Traffic, VerdictState,
 };
 
 use super::*;
@@ -182,6 +183,7 @@ pub(crate) fn rows(g: Governor) -> Rows {
         growth_per_day: None,
         backup: BackupStatus::default(),
         seen: None,
+        path: Kept::default(),
     }
 }
 
@@ -640,6 +642,62 @@ fn traffic_null_without_cap() {
         let doc = serde_json::to_value(&v.doc).unwrap();
         assert_eq!(doc.get("traffic"), Some(&Value::Null), "{cap:?}");
         assert_eq!(first_line(&v, "traffic"), None, "{cap:?}");
+    }
+}
+
+// Property: `status` says what the network carries while that is less than the key: the pace, the key, the pace that broke
+// it and when, and the way out that needs no person; where the network holds fewer connections than there are relays,
+// how many it holds and the key that helps, 9/10 of them. While nothing broke it, or when the key is as low as what it
+// carries, `network` is `null` and has no line. Source of truth: docs/spec/api.md#res-status (`network`),
+// docs/spec/collect.md#learned-pace; the numbers by hand.
+#[test]
+fn network_names_its_pace_and_its_connections() {
+    let now = NOW;
+    let of = |learned: Option<(u32, u32)>, holds, key| {
+        let mut rows = rows(governor(now, Some(part(now))));
+        let learned = learned.map(|(pace, broke)| Learned {
+            pace,
+            broke,
+            broke_at_ms: now - 3 * 3_600_000,
+        });
+        rows.path = Kept { learned, holds };
+        let limits = Limits {
+            new_connections_per_second: key,
+            ..derived().limits()
+        };
+        let v = build(&rows, &limits, now).unwrap();
+        let text = text::status(&v.doc, &TTY);
+        let lines = text.lines().skip_while(|l| !l.starts_with("network"));
+        let mut said = lines.clone().take(1).collect::<Vec<_>>();
+        said.extend(lines.skip(1).take_while(|l| l.starts_with(' ')));
+        (v.doc.network, said.join("\n"))
+    };
+    let (doc, text) = of(Some((2, 20)), None, 20);
+    let want = NetworkPace {
+        connections_per_s: 2,
+        limit_per_s: 20,
+        broke_per_s: Some(20),
+        broke_ms: Some(now - 3 * 3_600_000),
+        holds: None,
+    };
+    assert_eq!(doc, Some(want));
+    assert_eq!(
+        text,
+        "network   opens 2 connections/s, set to 20 · 20/s broke it 3 h ago\n          it rises by itself"
+    );
+    let (doc, text) = of(Some((1, 2)), Some(320), 20);
+    assert_eq!(doc.unwrap().holds, Some(320));
+    assert_eq!(
+        text,
+        "network   opens 1 connection/s, set to 20 · 2/s broke it 3 h ago\n          \
+         takes no new connection beside 320 open ones !\n          \
+         no pace helps · set [resources] connections = 288"
+    );
+    let (doc, text) = of(None, Some(1), 1);
+    assert_eq!(doc.unwrap().connections_per_s, 1);
+    assert!(text.ends_with("connections = 1"), "{text}");
+    for (learned, key) in [(None, 20), (Some((2, 20)), 2)] {
+        assert_eq!(of(learned, None, key), (None, String::new()));
     }
 }
 

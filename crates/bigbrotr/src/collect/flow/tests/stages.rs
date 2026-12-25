@@ -363,6 +363,15 @@ async fn in_the_row() {
     assert_eq!(c.at_ms, unix_ms(at));
     assert!((before..=started).contains(&c.since_ms), "{c:?}");
     assert_eq!(c.relays.live, 1);
+    // One dial, which passed, for the pace that the census learns.
+    let one = bigbrotr_core::path::Tried {
+        asked: 1,
+        passed: 1,
+    };
+    assert_eq!(
+        (c.opens.turns, c.opens.v4, c.opens.fresh, c.opens.live),
+        (1, one, one, 1)
+    );
     // Each copy was acknowledged after it was sent.
     assert!(c.lag.live_p95_s >= c.lag.admit_s, "{c:?}");
     // Every copy brought a new body.

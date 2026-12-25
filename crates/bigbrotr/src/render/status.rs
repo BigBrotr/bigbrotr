@@ -18,7 +18,7 @@ pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, RoleState, SearchSurface, SetupGap, StatusDoc, VerdictState,
+    MemoryUse, NetworkPace, RoleState, SearchSurface, SetupGap, StatusDoc, VerdictState,
 };
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_query::status::ScreenLine;
@@ -88,6 +88,7 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
         s.row("history", &[history_left(style, doc, c)]);
     }
     traffic(&mut s, style, doc);
+    network(&mut s, style, doc.network.as_ref(), doc.as_of_ms);
     disk_room(&mut s, style, doc);
     backup(&mut s, style, doc);
     migration(&mut s, style, doc);
@@ -778,6 +779,53 @@ fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         format!("{what} {}", style.attention())
     }));
     s.row("traffic", &[facts]);
+}
+
+/// `opens 2 connections/s, set to 20 · 20/s broke it 3 h ago · it rises by itself`: the pace that the path carries, and
+/// why it is not the one of the configuration. A network that holds fewer connections than there are relays gives no
+/// way out but fewer connections.
+pub(super) fn network(
+    s: &mut Screen<'_>,
+    style: &Style,
+    network: Option<&NetworkPace>,
+    now_ms: i64,
+) {
+    let Some(n) = network else { return };
+    let pace = counted(
+        style,
+        n.connections_per_s.into(),
+        "connection/s",
+        "connections/s",
+    );
+    let limit = count(style, n.limit_per_s.into());
+    let mut groups = vec![vec![match n.connections_per_s < n.limit_per_s {
+        true => format!("opens {pace}, set to {limit}"),
+        false => format!("opens {pace}"),
+    }]];
+    if let (Some(broke), Some(at)) = (n.broke_per_s, n.broke_ms) {
+        let broke = count(style, broke.into());
+        groups[0].push(format!(
+            "{broke}/s broke it {} ago",
+            age_between(at, now_ms)
+        ));
+        if n.holds.is_none() {
+            groups[0].push("it rises by itself".to_owned());
+        }
+    }
+    if let Some(holds) = n.holds {
+        let open = count(style, holds.into());
+        groups.push(vec![format!(
+            "takes no new connection beside {open} open ones {}",
+            style.attention()
+        )]);
+        // The checks of the census need some of them.
+        let most = (holds - holds / 10).max(1);
+        groups.push(vec![
+            "no pace helps".to_owned(),
+            format!("set [resources] connections = {most}"),
+        ]);
+    }
+    s.row("network", &groups);
 }
 
 /// `used` in the unit of the text of `cap`, which stands beside it, so it names no unit of its own.

@@ -27,14 +27,14 @@ impl Tor {
     /// answer, or nobody to ask, proves nothing, so the silent relays are not judged. Nor are they after a round at
     /// whose end Tor did not work: it can have come back between their checks and the end of this one.
     pub(crate) async fn of<R: Resolve + Sync>(
-        checks: &Checks<'_, R>,
+        (net, of): (&Net<R>, Installation),
         store: &Store,
         clock: &dyn chain::Clock,
         rows: impl Iterator<Item = &CheckRow>,
         seeds: &[RelayUrl],
         (worked, ended_ms): (bool, i64),
     ) -> Result<Tor, Error> {
-        if !checks.net().guard.dials(Network::Tor) {
+        if !net.guard.dials(Network::Tor) {
             return Ok(Tor::default());
         }
         let mut registry = store.census_relays().await.map_err(Error::Store)?.relays;
@@ -53,14 +53,14 @@ impl Tor {
             }
         }
         if !reached && !lost.is_empty() {
-            let urls = others(&registry, &lost, seeds, checks.installation(), ended_ms);
+            let urls = others(&registry, &lost, seeds, of, ended_ms);
             let asks = urls.iter().map(|url| {
                 let relay = registry.iter().find(|r| r.url == *url);
                 let found = Found {
                     dns: None,
                     ips: Vec::new(),
                 };
-                ask(checks, (url, relay), found, None, (clock, 0))
+                ask(net, (url, relay), found, None, (clock, 0))
             });
             let mut answers = Vec::with_capacity(urls.len());
             for answer in join_all(asks).await {

@@ -81,6 +81,15 @@ impl Virtual {
     }
 }
 
+impl Virtual {
+    /// Goes on by `wait`.
+    #[allow(dead_code, reason = "not every binary measures a pace")]
+    pub(crate) fn pass(&self, wait: Duration) {
+        let ms = u64::try_from(wait.as_millis()).unwrap();
+        self.waited_ms.fetch_add(ms, Ordering::SeqCst);
+    }
+}
+
 impl Clock for Virtual {
     fn now(&self) -> Duration {
         let mut seen = self.seen.lock().unwrap();

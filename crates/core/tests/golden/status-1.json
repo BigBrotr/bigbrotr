@@ -133,6 +133,13 @@
     "cap_bytes": 6000000000000,
     "cap_reached_ms": null
   },
+  "network": {
+    "connections_per_s": 2,
+    "limit_per_s": 20,
+    "broke_per_s": 20,
+    "broke_ms": 1810098000000,
+    "holds": null
+  },
   "lag": {
     "admit_s": null,
     "epoch_s": 2.0,

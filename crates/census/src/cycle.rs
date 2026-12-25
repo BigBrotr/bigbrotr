@@ -231,7 +231,7 @@ pub async fn rounds<R: Resolve + Sync>(
             let made = checked.as_ref().map_or(&[][..], |c| &c.rows);
             let made = made.iter().chain(&before);
             // Side by side: a silent Tor takes most of the wait for the rows of collect.
-            let tor = Tor::of(checks, store, clock, made, &seeds, (tor_works, finished));
+            let tor = Tor::of((net, of), store, clock, made, &seeds, (tor_works, finished));
             let (probe, tor) = tokio::join!(canary.probe((net, of), store, clock, finished), tor);
             let (mut probe, tor) = (probe?, tor?);
             sound = probe.passed();
@@ -588,9 +588,7 @@ pub async fn run<R: Resolve + Sync>(
         options: &discovery,
         listed,
     };
-    if let Some(pacer) = &net.pacer {
-        pacer.start(net, clock).await?;
-    }
+    net.learned(clock).await?;
     let mut held = held;
     if let Some(urls) = listed {
         tokio::select! {
@@ -724,9 +722,10 @@ async fn stretch<R: Resolve + Sync>(
             }
             own::deliver(net, store, clock, &routes).await;
         });
-        let mut pacing = Box::pin(async {
-            if let Some(pacer) = &net.pacer {
-                pacer.run(net, ticked.subscribe()).await;
+        let mut ticks_of_dials = ticked.subscribe();
+        let mut counting = Box::pin(async {
+            while ticks_of_dials.changed().await.is_ok() {
+                net.count_dials().await;
             }
             std::future::pending::<()>().await;
         });
@@ -741,7 +740,7 @@ async fn stretch<R: Resolve + Sync>(
                 () = &mut pass, if passing => passing = false,
                 () = &mut discovering => {}
                 () = &mut delivering => {}
-                () = &mut pacing => {}
+                () = &mut counting => {}
                 () = &mut write, if writing => writing = false,
                 Ok(()) = acked.changed() => {
                     read.set(counts(store, clock, net, metrics, &held.fields));

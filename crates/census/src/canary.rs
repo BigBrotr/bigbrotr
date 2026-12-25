@@ -38,7 +38,7 @@ use bigbrotr_store::writer::{CheckKind, CheckRow, Families, Tcp};
 use futures_util::future::join_all;
 
 use crate::Error;
-use crate::checks::{Checks, Net, Turn, system_time};
+use crate::checks::{Net, Turn, system_time};
 use crate::cycle::SLICE_MS;
 use crate::installation::{Installation, PROBE_DELAY_MAX_MS};
 use crate::monitor::{self, Check, Open, Read, Subject};
@@ -494,7 +494,7 @@ impl<R: Resolve + Sync> Canary<R> {
     /// of IPv4, so then it settles each family: it asks a relay that answered over the other one again, over this one
     /// alone (not in a pool below `TWICE`), and once a relay did not answer over it also the next relays of the pool.
     /// A relay with no connection left in the hour, or that must not be dialled (`allowed`), is not asked, and the next
-    /// one is. The connections are checks of the relays of the registry, with their counts (`Checks::ended`) and their
+    /// one is. The connections are checks of the relays of the registry, with their counts (`Net::ended`) and their
     /// rows. `Err` when the registry, the budget or the counts of the pool cannot be read.
     pub async fn probe(
         &mut self,
@@ -854,6 +854,7 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::time::UNIX_EPOCH;
 
+    use bigbrotr_core::path::Path;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::dial::{DialError, Outcomes};
 
@@ -1154,6 +1155,22 @@ mod tests {
             let p = probe(&cases.map(|(v4, v6)| answer(v4, v6)));
             (p.passed(), p.families(), p.lost())
         };
+        // What it says of the path (docs/spec/collect.md#learned-pace): a host with no IPv6, or with one that does not
+        // work, is not broken.
+        let path = |cases: &[(Option<Dialed>, Option<Dialed>)]| {
+            let answers: Vec<Answer> = cases.iter().map(|(v4, v6)| answer(*v4, *v6)).collect();
+            probe(&answers).path()
+        };
+        for (cases, want) in [
+            (vec![(ok, none); 3], Some(Path::Works)),
+            (vec![(ok, no); 3], Some(Path::Works)),
+            (vec![(no, ok); 3], Some(Path::BrokenV4)),
+            (vec![(no, None); 3], Some(Path::Broken)),
+            (vec![(no, None)], None),
+            (vec![], None),
+        ] {
+            assert_eq!(path(&cases), want, "{cases:?}");
+        }
         for (asked, answered, passed, settled) in [
             (0, 0, false, false),
             (1, 0, false, false),
