@@ -147,6 +147,7 @@ async fn lock(pg: &Client, name: &str) {
 #[tokio::test]
 async fn steps_in_order() {
     let rig = Rig::new().await;
+    rig.load_map().await;
     rig.write(&[one_of_each(D, 1), one_of_each(D, 2)].concat())
         .await;
     rig.ch(&format!(

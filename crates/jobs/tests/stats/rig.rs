@@ -8,6 +8,7 @@ use bigbrotr_jobs::stats::day::{self, Report};
 use bigbrotr_jobs::stats::monthly::{self, Run, Table};
 use bigbrotr_jobs::stats::run::{Job, Limits, Session};
 use bigbrotr_store::Store;
+use bigbrotr_store::canon::{self, Change};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk, Live};
 use bigbrotr_store::ops::rebuild;
@@ -230,6 +231,20 @@ impl Rig {
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
         let text = String::from_utf8(csv.to_vec()).unwrap();
         text.lines().map(|l| l.replace('\t', " ")).collect()
+    }
+
+    /// Loads the map of the rig as version 7, the one that the rows of `checkpoint` name, as an installation has it. A
+    /// test of a rebuild counts the versions from 0 and leaves this out.
+    pub(crate) async fn load_map(&self) {
+        self.ch("INSERT INTO relay_canon VALUES (3, 1, 6, now64(3), 'alias-test')")
+            .await;
+        let change = Change {
+            relay: 3,
+            canonical: 1,
+            since_ms: 0,
+        };
+        let version = canon::reload(self.db.store(), &[change], "operator", 1).await;
+        assert_eq!(version.unwrap(), 7);
     }
 
     /// Writes the `derived` row of `table`, with a map version and months that no step may change.

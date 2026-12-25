@@ -255,11 +255,7 @@ async fn a_day_waits_for_the_index() {
 #[tokio::test]
 async fn the_first_row_names_the_relay_map() {
     let rig = Rig::new().await;
-    // the version of the other tables of the rig
-    rig.pg(
-        "INSERT INTO job (name, state, checkpoint) VALUES ('canon', 'done', '{\"version\": 7}')",
-    )
-    .await;
+    rig.load_map().await;
     rig.pg("DELETE FROM derived WHERE tbl = 'deletion_log'")
         .await;
     write(&rig, &[Ev::new(1, &author(1), T, &hex32(1, 1), D)]).await;
