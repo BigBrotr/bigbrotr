@@ -567,9 +567,13 @@ async fn a_refused_read_is_busy() {
         );
         run(&db, &sql).await;
         let beside = db.clickhouse_as(&user);
+        // ClickHouse counts a statement for a moment after its answer, so the last one of `q` can refuse this one.
         let held = tokio::spawn(async move {
-            let long = beside.query("SELECT sleepEachRow(1) FROM numbers(3000)");
-            long.fetch_all::<u8>().await
+            loop {
+                let long = beside.query("SELECT sleepEachRow(1) FROM numbers(3000)");
+                let ended = long.fetch_all::<u8>().await.unwrap_err().to_string();
+                assert!(ended.contains("TOO_MANY_SIMULTANEOUS_QUERIES"), "{ended}");
+            }
         });
         let runs = format!("SELECT count() FROM system.processes WHERE user = '{user}'");
         while db
@@ -579,7 +583,9 @@ async fn a_refused_read_is_busy() {
             .await
             .unwrap()
             == 0
-        {}
+        {
+            assert!(!held.is_finished(), "{user}");
+        }
 
         let page = q.events(&f, Newest::OfAnyDate, None, short).await;
         let count = q.count(&f, None, short).await;
