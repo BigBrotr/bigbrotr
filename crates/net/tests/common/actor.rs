@@ -337,7 +337,7 @@ pub(crate) fn spawn_with(at: SocketAddr, pool: Pool, ids: Arc<dyn Ids>) -> Run {
 }
 
 /// The pools of `POOL_BYTES` with the whole history pool as the credit, the ids 1, 2, 3, …, and no bandwidth budget.
-fn roomy() -> (Pool, Arc<dyn Ids>, Option<Bandwidth>) {
+pub(crate) fn roomy() -> (Pool, Arc<dyn Ids>, Option<Bandwidth>) {
     let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
     pool.credit().set(POOL_BYTES);
     (pool, Arc::new(Counter::default()), None)

@@ -884,11 +884,10 @@ pub(super) async fn runner_alone(
 
 /// A NIP-11 document of `relay` that the census stored at `at_ms`, which states `max_limit`.
 async fn states(db: &TempDb, relay: RelayId, at_ms: u64, max_limit: u64) {
-    let row = db.postgres().query_one(
-        "SELECT host FROM relay WHERE id = $1",
-        &[&relay.0.cast_signed()],
-    );
-    let host: i32 = row.await.unwrap().get(0);
+    let host = "SELECT host FROM relay WHERE id = $1";
+    let id = relay.0.cast_signed();
+    let row = db.postgres().query_one(host, &[&id]).await.unwrap();
+    let host: i32 = row.get(0);
     let doc = format!("toFixedString('states {max_limit}', 32)");
     for sql in [
         format!(
