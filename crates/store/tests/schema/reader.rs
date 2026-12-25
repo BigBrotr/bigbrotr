@@ -384,8 +384,7 @@ async fn remove_user(db: &TempDb, user: &str, profile: Option<&str>) {
 async fn stale_reader_takes_the_url_password() {
     let db = TempDb::new().await;
     let url = db.clickhouse_password().to_owned();
-    let user = format!("reader_{}", db.name());
-    let later = format!("later_{}", db.name());
+    let (user, later) = (db.own("stale"), db.own("later"));
     for sql in [
         format!("CREATE SETTINGS PROFILE {later} SETTINGS max_result_rows = 77 CONST"),
         format!(
@@ -440,7 +439,7 @@ async fn stale_reader_takes_the_url_password() {
 #[tokio::test]
 async fn reader_logs_in_while_the_file_runs() {
     let db = Arc::new(TempDb::new().await);
-    let user = format!("reader_{}", db.name());
+    let user = db.own("asked");
     let first = make_user(&db, &user).await;
 
     let done = Arc::new(AtomicBool::new(false));

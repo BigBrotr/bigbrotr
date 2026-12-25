@@ -40,9 +40,6 @@ use crate::reach::{self, Tries};
 use crate::writer::Lane;
 use crate::{Error, pg, pg_error};
 
-/// The writer whose epochs hold what live brings.
-const LIVE: BodyWriter = BodyWriter::Collect(Lane::Live);
-
 /// One PostgreSQL connection of the coordination database.
 pub struct Coordination {
     pg: Slot,
@@ -233,20 +230,20 @@ impl Coordination {
         .await
     }
 
-    /// The last acknowledged epoch of the writer of live; `None` before its first one.
-    pub async fn last_live_epoch(&self) -> Result<Option<u64>, Error> {
+    /// The last acknowledged epoch of `lane`; `None` before its first one.
+    pub async fn last_epoch(&self, lane: Lane) -> Result<Option<u64>, Error> {
         self.run(Again::Always, |c| async move {
-            let last = batch::last_epoch(&c, LIVE).await;
+            let last = batch::last_epoch(&c, BodyWriter::Collect(lane)).await;
             (c, last)
         })
         .await
     }
 
-    /// The acknowledged epochs of the writer of live from the number `from` on, at most `limit`, the lowest first. An
-    /// epoch that another writer holds open does not end them, as it ends the walk by arrival.
-    pub async fn live_epochs(&self, from: u64, limit: i64) -> Result<Vec<u64>, Error> {
+    /// The acknowledged epochs of `lane` from the number `from` on, at most `limit`, the lowest first. An epoch that
+    /// another writer holds open does not end them, as it ends the walk by arrival.
+    pub async fn epochs(&self, lane: Lane, from: u64, limit: i64) -> Result<Vec<u64>, Error> {
         self.run(Again::Always, |c| async move {
-            let epochs = batch::epochs_from(&c, LIVE, from, limit).await;
+            let epochs = batch::epochs_from(&c, BodyWriter::Collect(lane), from, limit).await;
             (c, epochs)
         })
         .await
