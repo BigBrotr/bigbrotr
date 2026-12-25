@@ -470,7 +470,7 @@ async fn hidden_rows_move_no_granule() {
                     format!("(id8, created_at, kind, pk4) SELECT {hash}, number, {kind}, 'abcd'")
                 }
                 _ => format!(
-                    "(pubkey, kind, n) SELECT toFixedString(repeat({hash}, 4), 32), {kind}, 1"
+                    "(pubkey, kind, n) SELECT concat({hash}, {hash}, {hash}, {hash}), {kind}, 1"
                 ),
             };
             format!("INSERT INTO {table} {row} FROM numbers({from}, {n})")

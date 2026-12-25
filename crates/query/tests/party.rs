@@ -482,9 +482,14 @@ async fn an_id_tells_no_cost() {
         ("the operator's user", &operator, &nobody, &READS[7..]),
         ("the same with a key", &operator, &stranger, &READS[7..]),
     ];
-    for (who, q, party, reads) in readers {
-        for read in reads {
-            for hidden in &starts {
+    let (starts, with) = (&starts, &with);
+    let each = readers
+        .iter()
+        .flat_map(|(who, q, party, reads)| reads.iter().map(move |read| (who, q, party, *read)));
+    // a few side by side: the time of this test is that of its reads
+    let checks = each.map(|(who, q, party, read)| {
+        Box::pin(async move {
+            for hidden in starts {
                 // the next key of the index
                 let next = u64::from_str_radix(&hidden[..16], 16).unwrap() + 1;
                 let unknown = with(&format!("{next:016x}{}", &hidden[16..]));
@@ -493,11 +498,11 @@ async fn an_id_tells_no_cost() {
                 let of_unknown = of_ids(q, read, party, &unknown, ANSWER).await;
                 assert!(of_unknown.2 > 0, "{who}, {read}");
                 assert_eq!(of_hidden, of_unknown, "{who}, {read}");
-                if *read == "event" {
+                if read == "event" {
                     assert!(of_hidden.1.contains(NOT_SHOWN), "{}", of_hidden.1);
                 }
                 // the search of the edge takes some reads
-                if !READS[5..].contains(read) || hidden.last() != starts.first() {
+                if !READS[5..].contains(&read) || hidden.last() != starts.first() {
                     continue;
                 }
                 let (mut refused, mut answered) = (0, 2 * of_unknown.2);
@@ -515,8 +520,12 @@ async fn an_id_tells_no_cost() {
                     assert_eq!(of_hidden, of_unknown, "{who}, {read}, {rows}");
                 }
             }
-        }
-    }
+        })
+    });
+    stream::iter(checks)
+        .buffer_unordered(4)
+        .collect::<()>()
+        .await;
     // they are there for the user with no policy
     let all = filter(&json!({ "ids": starts }).to_string());
     assert_eq!(
