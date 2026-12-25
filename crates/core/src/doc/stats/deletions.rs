@@ -20,7 +20,7 @@ pub struct DeletionsDoc {
     pub params: CompareParams,
     // docs/spec/api.md#cut.
     /// Null with `not_kept_per_insert_day` for a day that has no count of its own, because the job closed it together
-    /// with a later one.
+    /// with a later one, or one from before a raise of the requests; with `not_yet` until the first count after the raise.
     pub targets: Option<Targets>,
     /// Null when `targets` is, with the same word.
     pub marked: Option<Marked>,

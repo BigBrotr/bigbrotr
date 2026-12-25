@@ -6,8 +6,11 @@ use std::time::SystemTime;
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
+use bigbrotr_query::stats::{self, DeletionsAsk, Paging};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use serde_json::{Value, json};
 
+use crate::query::{ANSWER, query};
 use crate::rig::{D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 use crate::run::{Sent, limited, memory, sent};
 
@@ -263,6 +266,74 @@ async fn the_first_row_names_the_relay_map() {
     rig.run(D).await;
     let of = "SELECT tbl, canon FROM derived_state FINAL WHERE tbl IN ('deletion_log', 'kind_day') ORDER BY tbl";
     assert_eq!(rig.read(of).await, ["deletion_log 7", "kind_day 7"]);
+}
+
+// Property: a request that was stored at `meta` has no targets, so a row counted meanwhile is lower than the record is
+// after a refetch brought its tags and `deletion` was built again. The document never gives the low number: it has none
+// until the next day closes, whose row has the target, and none for the days before, each time with the word. Source of
+// truth: the request written here; docs/spec/config.md#change-level, docs/spec/api.md#res-stats.
+#[tokio::test]
+async fn a_count_from_before_a_raise_is_not_given() {
+    let rig = Rig::new().await;
+    let level = async |at: u64, of: &str| {
+        rig.ch(&format!(
+            "INSERT INTO config_log (at, config_hash, provenance, levels) VALUES \
+             (toDateTime64({at}, 3, 'UTC'), unhex(repeat('00', 32)), 'all', '{{\"5\":\"{of}\",\"default\":\"full\"}}')"
+        ))
+        .await;
+    };
+    let note = |n: u64, day: i32| Ev::new(1, &author(1), T, &hex32(1, n), day);
+    let request = Ev::new(5, &author(1), T + 1, &hex32(1, 9), D);
+    level(T, "meta").await;
+    write(&rig, &[note(1, D), request.clone().level("meta")]).await;
+    rig.run(D).await;
+    write(&rig, &[note(2, D + 1)]).await;
+    rig.run(D + 1).await;
+    assert_eq!(log(&rig).await, ["0 0 0 0 0 0 0 0", "1 0 0 0 0 0 0 0"]);
+
+    level(T + 1, "full").await;
+    rig.write(&[request.tag(&["e", &hex32(1, 1)])]).await;
+    rig.pg("INSERT INTO job (name, state, started, ended, checkpoint) \
+         VALUES ('refetch:5', 'done', now(), now(), '{\"end\": {\"left\": {}}}')")
+        .await;
+    let raised = rebuild::trigger(rig.job(), after(D + 1), ONE).await;
+    assert!(raised.unwrap().unwrap().failed.is_empty());
+
+    let q = query(&rig).await;
+    let doc = async |as_of: Option<i32>| -> Value {
+        let ask = DeletionsAsk {
+            as_of: as_of.map(|day| u16::try_from(day).unwrap()),
+            ..DeletionsAsk::default()
+        };
+        let page = Paging {
+            limit: 10,
+            after: None,
+        };
+        let doc = stats::deletions(&q, &ask, page, ANSWER).await;
+        serde_json::to_value(doc.unwrap()).unwrap()
+    };
+    let none = |word: &str| {
+        let missing = json!({"targets": word, "marked": word});
+        (Value::Null, Value::Null, missing)
+    };
+    let said = |doc: Value| {
+        let of = |field: &str| doc[field].clone();
+        (of("targets"), of("marked"), of("missing"))
+    };
+    assert_eq!(said(doc(None).await), none("not_yet"));
+    assert_eq!(said(doc(Some(D)).await), none("not_kept_per_insert_day"));
+
+    write(&rig, &[note(3, D + 2)]).await;
+    rig.run(D + 2).await;
+    let last = doc(None).await;
+    assert_eq!(
+        (&last["targets"]["id"], &last["missing"]),
+        (&json!(1), &json!({}))
+    );
+    assert_eq!(
+        said(doc(Some(D + 1)).await),
+        none("not_kept_per_insert_day")
+    );
 }
 
 // Property: the count of 200,000 requests fits the least memory that a statement of a job has, 256 MiB, and at a limit at

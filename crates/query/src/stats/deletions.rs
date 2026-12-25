@@ -92,13 +92,18 @@ pub async fn deletions(
         let unknown = KINDS.iter().find(|k| !q.has_requests(**k, &periods));
         let unknown = unknown.map(|k| q.not_known(*k));
         let counted = match unknown {
-            None => counted(r, frame.day).await?,
+            None => counted(r, frame.day, periods.requests_from()).await?,
             Some(_) => None,
         };
         if counted.is_none() {
-            // a day that the job closed together with a later one, or in which it stopped, has no row
-            let word = unknown.or(frame.left_out(LOG));
-            let word = word.unwrap_or(MissingWord::NotKeptPerInsertDay);
+            // The log has the newest day, so its row is from before a raise, and the next day has the first one after it. An
+            // older day was counted before it too, or the job closed it together with a later one.
+            let is_newest = frame.day == frame.newest;
+            let word = unknown.or(frame.left_out(LOG)).unwrap_or(if is_newest {
+                MissingWord::NotYet
+            } else {
+                MissingWord::NotKeptPerInsertDay
+            });
             missing
                 .0
                 .extend(["targets", "marked"].map(|field| (field.to_owned(), word)));
@@ -149,7 +154,7 @@ pub async fn deletions(
     .await
 }
 
-/// The row of the insert day `day` in the log.
+/// A row of the log.
 #[derive(Row, Deserialize)]
 struct Counted {
     ids_stored: u64,
@@ -161,11 +166,18 @@ struct Counted {
     marked_by_vanish: u64,
 }
 
-async fn counted(r: Reads<'_>, day: u16) -> Result<Option<(Targets, Marked)>, ReadError> {
+/// The numbers of the insert day `day`, counted at `from` or later: a raise of the requests brings targets that an older
+/// row does not have, and no row is written again.
+async fn counted(
+    r: Reads<'_>,
+    day: u16,
+    from: i64,
+) -> Result<Option<(Targets, Marked)>, ReadError> {
     let sql = format!(
         "SELECT ids_stored, ids_not_stored, coordinates, vanish_requests, \
                 marked_by_id, marked_by_coordinate, marked_by_vanish \
-         FROM bigbrotr.{LOG} WHERE insert_day = toDate({day}) ORDER BY at DESC LIMIT 1"
+         FROM bigbrotr.{LOG} WHERE insert_day = toDate({day}) AND at >= fromUnixTimestamp64Milli({from}) \
+         ORDER BY at DESC LIMIT 1"
     );
     let found: Vec<Counted> = r.rows("targets of the requests", &sql, &[]).await?;
     Ok(found.into_iter().next().map(|row| {

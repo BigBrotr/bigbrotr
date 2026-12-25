@@ -958,6 +958,8 @@ What the requests ask for, after each closed insert day: how many distinct targe
 
 **When a row is written.** When `deletion` and `current` stand at one closed day and the log has no row of it: at the end of the job of that day, or in the first run after a rebuild that made them, so a new installation has the numbers without a wait for the next day. A pass over several days writes the row of the last one. While `id_index` can lack rows the job writes none and tries again: an id that the index lacks would count as one that is not stored (test `a_day_waits_for_the_index`).
 
+**A row from before a raise is not given.** A request at `meta` has no targets, so the rows counted meanwhile are too low once a raise has brought them ([#level-raise](#level-raise)). They stay in the log as they were counted; the deletions resource takes only the rows written since the last rebuild of `deletion` where a request was ever at `meta` (test `a_count_from_before_a_raise_is_not_given`).
+
 Measured on the whole test corpus (167.4 M events, 9.5 M rows of `deletion`, 21.0 M of `current`; 4 threads, 256 MiB for one statement), a day of 36,284 requests and 509,266 events: the look 11 s of CPU, `deletion_targets` 17 s, `deletion_marked` 46 s in 7 parts. The first look, which takes all 7.1 M event ids: 427 s of CPU in 16 parts, 4 min 13 s. The look after a removal: 512 s of CPU in 8 parts, 12 min 35 s.
 
 Questions: q-29. Needs: as `deletion` and `current`.

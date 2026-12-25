@@ -36,7 +36,7 @@ const FIVE: &str = "wss://five.example";
 const SIX: &str = "wss://six.example";
 const NEVER: &str = "wss://never.example";
 /// No limit of the test's own: a statement on the shared server can wait for the disk.
-const ANSWER: Budget = Budget {
+pub(crate) const ANSWER: Budget = Budget {
     max_time: std::time::Duration::from_secs(3_600),
     ..Budget::OPERATOR
 };
@@ -158,7 +158,7 @@ async fn direct(rig: &Rig, relay: u32) -> Direct {
 }
 
 /// The core as the reader of the test database; collect reads every active relay.
-async fn query(rig: &Rig) -> Query {
+pub(crate) async fn query(rig: &Rig) -> Query {
     let reader = rig.db.reader().await;
     Query::new(
         rig.db.store_as(&reader).await,
