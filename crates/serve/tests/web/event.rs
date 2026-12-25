@@ -165,7 +165,7 @@ async fn event_presence_line() {
     let answer = words(within(&shown, "main"));
     let line = format!(
         "served by {} · announced by {} · absent at the last check on {} · not asked {} · unknown: refused {} · \
-         unknown: cannot be proved {}.",
+         unknown: cannot be proved {}",
         n("served"),
         n("announced"),
         n("absent"),
@@ -182,8 +182,8 @@ async fn event_presence_line() {
         meter.get("aria-label"),
         Some("Of 10 collected relays: served 3, announced 1, absent 2, unknown 4")
     );
-    let first = "On 2 of the author’s 6 write relays (their kind 10002 of 2026-11-27, the list of that time stored here; \
-                 only the versions stored here count)";
+    let first = "4 of 10 collected relays had it < 2 s after its date, first seen live On 2 of the author’s 6 write \
+                 relays (the list of 2026-11-27)";
     assert!(answer.contains(first), "{answer}");
     for relay in [
         "· absent as of 2026-12-01 on wss://r5.example",
@@ -193,18 +193,11 @@ async fn event_presence_line() {
         assert!(answer.contains(relay), "{relay}: {answer}");
     }
     assert!(
-        answer.contains("first seen live < 2 s after its date"),
-        "{answer}"
-    );
-    assert!(
         answer.contains("cited by notes 1 · reactions 1 · reposts 0 · zaps 0"),
         "{answer}"
     );
     let seen = words(within(&shown, "seen"));
-    assert!(
-        seen.starts_with("Seen on 4 relays: served 3 · announced 1"),
-        "{seen}"
-    );
+    assert!(seen.starts_with("Seen on 4 relays"), "{seen}");
     assert!(
         seen.contains("wss://r1.example served live 2026-11-28 14:03:11.412 < 2 s"),
         "{seen}"

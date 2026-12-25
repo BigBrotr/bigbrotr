@@ -433,7 +433,7 @@ impl Run<'_> {
         columns: &str,
         parts: impl Iterator<Item = Vec<u8>> + Clone,
     ) -> Result<(), Error> {
-        let _turn = may_start(self.job).await;
+        let _turn = may_start(self.job).await?;
         self.session.prove().await?;
         let sql = format!("INSERT INTO {table} {columns} FORMAT RowBinary");
         let body = |insert: InsertFormatted| async {

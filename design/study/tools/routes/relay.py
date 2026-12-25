@@ -154,7 +154,7 @@ def share_title(url, tab=None):
 def header(url, facts, json, words=None, answer=None, notes=""):
     """The head of a relay page: where it is, the title, one line of short facts, the notice of a state, one line
     of answer."""
-    out = W.crumb([("Relays", "/relays"), ("List", "/relays")]) + W.title("Relay", ent=W.esc(url), json=json, sub=facts) + notes
+    out = W.crumb([("Relays", "/relays"), ("List", "/relays")]) + W.title("Relay", ent=W.esc(url), sub=facts) + notes
     if answer or words:
         # the answer is one line of facts, each whole; the words under it are a sentence, which keeps the measure
         parts = answer.split(SEP) if isinstance(answer, str) else (answer or [])
@@ -1008,7 +1008,7 @@ def monitor_only():
 
 def alias():
     url = "wss://relay.damus.io/nostr"
-    body = (W.crumb([("Relays", "/relays"), ("List", "/relays")]) + W.title("Relay", ent=W.esc(url), json="/v1/relays/wss/relay.damus.io/nostr")
+    body = (W.crumb([("Relays", "/relays"), ("List", "/relays")]) + W.title("Relay", ent=W.esc(url))
             + W.lede(f'Alias of {W.relay(S.RELAY)}, tested on {W.day("2026-11-19")}.')
             + W.src(["bb.relay"], json="/v1/relays/wss/relay.damus.io/nostr",
                     sql="SELECT url, alias_of_url\nFROM bb.relay\nWHERE url = 'wss://relay.damus.io/nostr';"))

@@ -959,7 +959,8 @@ impl Runner {
                     self.parts
                         .board
                         .peer(relay)
-                        .filter(|ip| self.parts.table.cdn(*ip).is_none()),
+                        .filter(|ip| self.parts.table.cdn(*ip).is_none())
+                        .filter(|_| !self.parts.table.is_own_host(url)),
                 ),
                 None => match self.full.get(&relay) {
                     Some(f) => Standing::Full(f.addresses.clone()),

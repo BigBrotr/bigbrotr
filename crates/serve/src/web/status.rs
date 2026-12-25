@@ -8,19 +8,22 @@ use askama::Template;
 use axum::Extension;
 use axum::extract::State;
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, Disk, HeavyState, MaintainStatus,
-    RoleState, StatusDoc, VerdictState,
+    Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, Disk, HeavyState, Last,
+    MaintainStatus, RoleState, StatusDoc, StatusHoursDoc, VerdictState,
 };
 use bigbrotr_query::status::{PRUNE, ScreenLine};
 use serde::Serialize;
 
 use super::blocks::Source;
+use super::chart::Tables;
 use super::fmt::{self, To};
 use super::head::Context;
 use super::html::Html;
+use super::movement::{Movement, movement};
 use super::page::{Page, Place};
 use super::state::{self, Lens};
-use crate::http::{App, Problem, params::Params};
+use crate::http::params::{self, Params};
+use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/status";
 const JSON: &str = "/v1/status";
@@ -29,20 +32,60 @@ const JSON: &str = "/v1/status";
 pub(super) async fn status(
     State(app): State<Arc<App>>,
     Extension(context): Extension<Context>,
+    tables: Tables,
     mut p: Params,
 ) -> Result<Html, Problem> {
+    p.one("tables", params::word::<String>);
+    let last = p.one("last", params::word::<Last>).unwrap_or_default();
     let refresh = p.one("refresh", |word| match word {
         "off" => Ok(()),
         _ => Err("the one value is off".to_owned()),
     });
     p.done()?;
     let doc = app.status().await?;
+    // the page says what holds now also while this read fails
+    let hours = app.installation.hours(last).await.ok();
     let lines = app.installation.screen(&doc);
-    Ok(page(context, &doc, &lines, refresh.is_none()))
+    let shown = Shown {
+        refresh: refresh.is_none(),
+        tables,
+        hours: hours.as_ref(),
+    };
+    Ok(page(context, &doc, &lines, &shown))
+}
+
+/// How the reader asked for the page, and what went before now.
+#[derive(Clone, Copy, Default)]
+pub struct Shown<'a> {
+    /// The page fetches itself again.
+    pub refresh: bool,
+    pub tables: Tables,
+    /// `None`: it could not be read.
+    pub hours: Option<&'a StatusHoursDoc>,
+}
+
+impl Shown<'_> {
+    /// The page with another span, or with the refresh turned.
+    fn to(&self, last: &str, refresh: bool) -> String {
+        let last = Some(last)
+            .filter(|last| *last != "day")
+            .map(|last| format!("last={last}"));
+        let off = (!refresh).then(|| "refresh=off".to_owned());
+        let query: Vec<String> = last.into_iter().chain(off).collect();
+        match query.as_slice() {
+            [] => PATH.to_owned(),
+            query => format!("{PATH}?{}", query.join("&")),
+        }
+    }
 }
 
 /// The page of `doc`, whose first screen has `lines`.
-pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh: bool) -> Html {
+pub fn page(
+    mut context: Context,
+    doc: &StatusDoc,
+    lines: &[ScreenLine],
+    shown: &Shown<'_>,
+) -> Html {
     context.verdict = Some(doc.verdict.clone());
     let verdict = word(&doc.verdict.state);
     let title = match &doc.verdict.reason {
@@ -62,40 +105,74 @@ pub fn page(mut context: Context, doc: &StatusDoc, lines: &[ScreenLine], refresh
             prunes: false,
         }
     };
+    let movement = shown
+        .hours
+        .map(|hours| movement(hours, |last| shown.to(last, shown.refresh)));
+    let last = shown
+        .hours
+        .map_or("day".to_owned(), |hours| word(&hours.last));
+    let sources = [
+        Source {
+            as_of: Some(fmt::instant(doc.as_of_ms, To::Second)),
+            json: context.json(JSON.to_owned()),
+            ..Source::new(&["bigbrotr.status/1"], doc.as_of_ms)
+        },
+        Source {
+            json: context.json(format!("{JSON}/hours?last={last}")),
+            ..Source::new(&["bigbrotr.status.hours/1"], doc.as_of_ms)
+        },
+    ];
+    let collect = r.collect.as_ref().map(|c| {
+        let tick = Tick {
+            prunes: prunes(c),
+            ..tick(c.state, c.heartbeat_age_s)
+        };
+        (tick, c)
+    });
+    let maintain = r
+        .maintain
+        .as_ref()
+        .map(|m| (tick(m.state, m.heartbeat_age_s), m));
+    let of_maintain = maintain.map(|(tick, _)| tick);
     Html::of(&StatusPage {
         page: Page {
+            tables: shown.tables,
+            numbers: movement
+                .iter()
+                .flat_map(|m| &m.charts)
+                .map(|moved| moved.chart.numbers.clone())
+                .collect(),
+            sources: sources.into(),
             title,
             alone: true,
             place: Some(Place::Status),
             as_of_ms: Some(doc.as_of_ms),
-            script: refresh,
-            json: context.json(JSON.to_owned()).into_iter().collect(),
+            script: shown.refresh,
             cli: Some("bigbrotr status".to_owned()),
             context,
             ..Page::default()
         },
-        refresh,
+        refresh: shown.refresh,
+        other: shown.to(&last, !shown.refresh),
+        movement,
+        is_welcome: !first.tries.is_empty(),
         summary: first_block(&first, doc),
         first,
         is_explained: firing
             .iter()
             .any(|alert| Some(&alert.name) == doc.verdict.reason.as_ref()),
         firing,
-        collect: r.collect.as_ref().map(|c| {
-            let tick = Tick {
-                prunes: prunes(c),
-                ..tick(c.state, c.heartbeat_age_s)
-            };
-            (tick, c)
-        }),
+        // maintain writes the disk where no collect is to run, and before the first row nothing is old
+        disk: collect
+            .map(|(tick, _)| tick)
+            .or(of_maintain)
+            .unwrap_or(tick(RoleState::Running, 0)),
+        collect,
         census: r
             .census
             .as_ref()
             .map(|c| (tick(c.state, c.heartbeat_age_s), c)),
-        maintain: r
-            .maintain
-            .as_ref()
-            .map(|m| (tick(m.state, m.heartbeat_age_s), m)),
+        maintain,
         roles: roles(doc),
         doc,
     })
@@ -277,6 +354,11 @@ struct StatusPage<'a> {
     page: Page,
     /// The page loads the script, which fetches it again every 10 s.
     refresh: bool,
+    /// The page with the refresh turned.
+    other: String,
+    movement: Option<Movement>,
+    /// The first hours: the summary leads.
+    is_welcome: bool,
     first: Summary<'a>,
     /// The lines of the first screen.
     summary: Html,
@@ -284,6 +366,8 @@ struct StatusPage<'a> {
     firing: Vec<&'a Alert>,
     /// The table of the firing alerts has the reason of the verdict.
     is_explained: bool,
+    /// The row that has the disk.
+    disk: Tick,
     collect: Option<(Tick, &'a CollectStatus)>,
     census: Option<(Tick, &'a CensusStatus)>,
     maintain: Option<(Tick, &'a MaintainStatus)>,
@@ -308,10 +392,6 @@ impl StatusPage<'_> {
             .to("/relays", &format!("?health={health}"))
     }
 
-    fn json(&self) -> Option<String> {
-        self.page.context.json(JSON.to_owned())
-    }
-
     /// The document says nothing of the files: this serve does not see the install folder.
     fn is_config_unknown(&self) -> bool {
         self.doc.config_applied.is_none() && self.doc.generated_current.is_none()
@@ -319,16 +399,6 @@ impl StatusPage<'_> {
 
     fn is_refreshing(&self) -> bool {
         self.refresh
-    }
-
-    fn source(&self) -> Html {
-        let at_ms = self.doc.as_of_ms;
-        Source {
-            as_of: Some(fmt::instant(at_ms, To::Second)),
-            json: self.json(),
-            ..Source::new(&["bigbrotr.status/1"], at_ms)
-        }
-        .into()
     }
 
     fn share(&self, ratio: &f64) -> Html {
@@ -347,7 +417,7 @@ impl StatusPage<'_> {
     fn seconds(&self, seconds: &Option<f64>) -> Html {
         match seconds {
             Some(s) => fmt::quantity(&format!("{s:.2}"), "s"),
-            None => self.dash(),
+            None => state::unknown("not measured yet"),
         }
     }
 

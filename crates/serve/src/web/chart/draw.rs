@@ -1,11 +1,12 @@
 //! The marks of a drawing and the rules of their geometry (design/study/tools/charts.py draws the same). The plot is
-//! the content box of the SVG, its padding holds the labels, and `templates/chart.html` writes each mark.
+//! the content box of the SVG, its padding holds the labels, and `templates/chart-svg.html` writes each mark.
 
 use std::fmt;
 
 use askama::Template;
 
 use super::axis::index;
+use super::hit::Hit;
 use super::{Frame, LOW};
 use crate::web::html::Html;
 
@@ -31,7 +32,7 @@ pub(super) struct Pc(pub f64);
 
 impl fmt::Display for Pc {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}%", trimmed(self.0 * 100.0, 4))
+        write!(f, "{}%", trimmed(self.0 * 100.0, 3))
     }
 }
 
@@ -120,20 +121,17 @@ pub(super) enum Mark {
         y1: Px,
         class: &'static str,
     },
-    /// A rect that says something has a title.
     Rect {
         x: Across,
         y: Px,
         height: Px,
         class: &'static str,
-        title: String,
     },
     Dot {
         x: Pc,
         y: Px,
         radius: Px,
         class: String,
-        title: String,
     },
     /// The hatches of a drawing that has many, in one group, so that each writes only its place and its title.
     Hatches(Vec<Hatch>),
@@ -190,20 +188,27 @@ pub(super) struct Text {
 /// One SVG of a chart.
 pub(super) struct Drawing {
     /// The width of the smallest box that it stands in.
-    smallest: f64,
+    pub smallest: f64,
     pub class: &'static str,
     /// The padding on the left and on the right: whole steps of 4 px.
     pub left: f64,
     pub right: f64,
     pub height: Px,
     pub marks: Vec<Mark>,
+    /// The targets of the pointer, painted over every mark.
+    pub hits: Vec<Hit>,
     /// The words of hatches that found no room in the drawing: the key says them.
     pub unnamed: Vec<&'static str>,
     /// What a letter of the y axis stands for: "M is a million".
     pub scale: &'static str,
     /// The boxes of the texts so far, for the smallest box of the form: left, right, top, bottom.
     taken: Vec<[f64; 4]>,
+    /// The spans so far, from and to as fractions of the plot, in the smallest box.
+    spans: Vec<(f64, f64)>,
 }
+
+/// The widest box of a drawing: the page.
+const WIDEST: f64 = 1136.0;
 
 impl Drawing {
     /// A form with room for labels of `left` and `right` pixels beside its plot. Its smallest box is 236 px, a column of a
@@ -231,9 +236,11 @@ impl Drawing {
             right: 0.0,
             height: Px(height),
             marks: Vec::new(),
+            hits: Vec::new(),
             unnamed: Vec::new(),
             scale: "",
             taken: Vec::new(),
+            spans: Vec::new(),
         }
     }
 
@@ -252,17 +259,23 @@ impl Drawing {
 
     /// The SVG, named `what`, tied to the numbers of the chart. `id` is its own in the page.
     pub(super) fn svg(&self, frame: &Frame<'_>, id: &str, what: &str) -> Html {
+        self.drawn(Some(frame.id), (id, true), what)
+    }
+
+    /// The SVG, with the numbers that the page has of it. `hatch`: the name of the pattern of its hatches, and whether it
+    /// brings the pattern: the drawings of a list share one.
+    pub(super) fn drawn(&self, numbers: Option<&str>, hatch: (&str, bool), what: &str) -> Html {
         #[derive(Template)]
         #[template(path = "chart-svg.html")]
         struct Svg<'a> {
-            numbers: &'a str,
-            id: &'a str,
+            numbers: Option<&'a str>,
+            hatch: (&'a str, bool),
             what: &'a str,
             drawing: &'a Drawing,
         }
         Html::of(&Svg {
-            numbers: frame.id,
-            id,
+            numbers,
+            hatch,
             what,
             drawing: self,
         })
@@ -329,32 +342,37 @@ impl Drawing {
     }
 
     /// A span of time in its form, `least` pixels wide at least in every box: where a box may give it fewer, the pixels
-    /// lie under the span itself. It stands on the ground of the page from `top` on, so no other span shows through it.
+    /// lie under the span itself. Over another span it stands on the ground of the page from `top` on, so that one does not
+    /// show through it.
     pub(super) fn span(
         &mut self,
         (from, to): (f64, f64),
         least: f64,
         (top, height): (f64, f64),
         form: &[(&'static str, f64, f64)],
-        title: &str,
     ) {
         let own = Across::Share(Pc(from), Pc(to - from));
         let under = self.widened((from, to), least, (0.0, 1.0));
-        for x in under.into_iter().chain([own]) {
-            self.marks.push(Mark::Rect {
+        // no box shows the own width of a span that is under `least` in the widest one
+        let is_shown = under.is_none() || (to - from) * WIDEST > least;
+        let more = under.as_ref().map_or(0.0, |_| least / self.plot());
+        let place = (from - more, to + more);
+        let is_over = |other: &(f64, f64)| place.0 < other.1 && other.0 < place.1;
+        let plate = self.spans.iter().any(is_over).then_some("plate");
+        self.spans.push(place);
+        for x in under.into_iter().chain(is_shown.then_some(own)) {
+            self.marks.extend(plate.map(|class| Mark::Rect {
                 x,
                 y: Px(top),
                 height: Px(height),
-                class: "plate",
-                title: String::new(),
-            });
+                class,
+            }));
             for (class, y, height) in form {
                 self.marks.push(Mark::Rect {
                     x,
                     y: Px(*y),
                     height: Px(*height),
                     class,
-                    title: title.to_owned(),
                 });
             }
         }
@@ -388,7 +406,6 @@ impl Drawing {
         top: f64,
         height: f64,
         words: &'static str,
-        title: String,
     ) {
         let x = self
             .widened((from, to), HATCH_MIN, (0.0, 1.0))
@@ -398,7 +415,6 @@ impl Drawing {
             y: Px(top),
             height: Px(height),
             class: "hatchbox",
-            title,
         });
         self.name_gap((from, to), top, words);
     }
@@ -419,7 +435,7 @@ impl Drawing {
     }
 
     /// A value of a period with low coverage: the hatch with the height of the value, named in the key.
-    pub(super) fn low(&mut self, x: Across, scale: &Scale, value: f64, title: String) {
+    pub(super) fn low(&mut self, x: Across, scale: &Scale, value: f64) {
         self.unnamed.push(LOW);
         let height = scale.height_of(value);
         self.marks.push(Mark::Rect {
@@ -427,7 +443,6 @@ impl Drawing {
             y: Px(scale.floor() - height),
             height: Px(height),
             class: "hatchbox lowbar",
-            title,
         });
     }
 }

@@ -494,6 +494,7 @@ async fn text_renders_from_document() {
     record::ch(&db, &nip11).await;
     let of_file = super::OfFile {
         cold_per_relay: 1,
+        own_hosts: Default::default(),
         postgres_url: db.postgres_url(),
     };
     for (sessions, checks, nip11) in [
@@ -573,6 +574,7 @@ async fn show_where_no_collect_runs() {
         let core = core.unwrap();
         let file = super::OfFile {
             cold_per_relay: 1,
+            own_hosts: Default::default(),
             postgres_url: db.postgres_url(),
         };
         let shown = in_time(async || super::shown(&core, &url, &args, Some(&file), None).await);

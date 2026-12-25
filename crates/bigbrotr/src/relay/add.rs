@@ -176,7 +176,8 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
             clock,
             connect(pg.clone()).await?,
             (inputs.len(), derived.census_gap),
-        );
+        )
+        .with_own_hosts(config.own_hosts.clone());
         let writes = connect(pg).await?;
         run(&inputs, Arc::new(net), Arc::new(writes), Arc::new(Wall))
             .await

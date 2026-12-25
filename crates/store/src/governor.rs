@@ -198,10 +198,16 @@ fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (Sta
         ..*now
     };
     if disk == Disk::History {
-        return (
-            now.with_credit(0).with_bulk(Bulk::Pause),
-            Rule::HistoryGuard,
-        );
+        // The statistics of a day are small, and history that is not counted now is counted late for good: they go on
+        // where all other bulk work stops, on the same calm engine.
+        let bulk = if !hot(s).is_empty() {
+            Bulk::Pause
+        } else if calm(s) || now.bulk == Bulk::MayStart {
+            Bulk::Days
+        } else {
+            now.bulk
+        };
+        return (now.with_credit(0).with_bulk(bulk), Rule::HistoryGuard);
     }
     if s.parts > PARTS_STOP {
         return (now.with_credit(0).with_bulk(Bulk::Pause), Rule::PartsStop);
@@ -275,6 +281,12 @@ pub fn step(
         )
     };
     match rule {
+        Rule::HistoryGuard if next.bulk == Bulk::Days && now.bulk != Bulk::Days => {
+            why.push("only the daily statistics may start".to_owned());
+        }
+        Rule::HistoryGuard if next.bulk != now.bulk && !hot(s).is_empty() => {
+            why.push(format!("no job may start: {}", hot(s).join(", ")));
+        }
         Rule::CollectionGuard | Rule::HistoryGuard | Rule::DeadBand => {}
         Rule::Halve | Rule::CreditUp if cut => {}
         Rule::PartsStop => why.push(format!("parts {} > {PARTS_STOP}", s.parts)),
@@ -470,10 +482,7 @@ pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) 
 /// cannot be written, are no go-ahead: `pause`.
 pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
     let decided = match store.collect_locked().await {
-        Ok(true) => store
-            .postgres_run(Again::Always, row::read)
-            .await
-            .map(|r| go_ahead_at(r.as_ref(), SystemTime::now())),
+        Ok(true) => told(store).await,
         Ok(false) => tick_alone(store, disk_free_min, SystemTime::now())
             .await
             .map(|state| state.bulk),
@@ -483,6 +492,14 @@ pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
         tracing::warn!(error = %e, "governor: no go-ahead");
         Bulk::Pause
     })
+}
+
+/// The go-ahead of the last tick, with no tick here: of collect, or of the job that asks for its own go-ahead now. The
+/// tick of a prune tells nothing: the engine refusal can be above the value that the others go by.
+pub(crate) async fn told(store: &Store) -> Result<Bulk, Error> {
+    let row = store.postgres_run(Again::Always, row::read).await?;
+    let row = row.filter(|row| row.stages["store"]["of_refusal"] != true);
+    Ok(go_ahead_at(row.as_ref(), SystemTime::now()))
 }
 
 /// Whether a disk guard holds now: then no go-ahead comes until space is free. A job that needs no space, or that frees
@@ -510,12 +527,14 @@ impl Turns {
 }
 
 /// The turn of one step of a bulk job that has the go-ahead; `None` with no `turns`, for a job that shares the engine
-/// with no other one of its process. The error is what the governor said: ask again later. The turn comes first, so the
-/// go-ahead is as new as the step, and a wait for the go-ahead holds no turn.
+/// with no other one of its process. `days`: the job is the one of the daily statistics, which `Bulk::Days` lets go on
+/// past the history guard. The error is what the governor said: ask again later. The turn comes first, so the go-ahead
+/// is as new as the step, and a wait for the go-ahead holds no turn.
 pub async fn may_start<'t>(
     store: &Store,
     disk_free_min: DiskFreeMin,
     turns: Option<&'t Turns>,
+    days: bool,
 ) -> Result<Option<Turn<'t>>, Bulk> {
     let turn = match turns {
         Some(turns) => Some(turns.take().await),
@@ -523,6 +542,7 @@ pub async fn may_start<'t>(
     };
     match go_ahead(store, disk_free_min).await {
         Bulk::MayStart => Ok(turn),
+        Bulk::Days if days => Ok(turn),
         bulk => Err(bulk),
     }
 }
@@ -1003,6 +1023,9 @@ struct Sizes {
     volume_bytes: u64,
     /// `disk_free_min` of the tick: every threshold of docs/spec/flow.md#disk is a multiple of it.
     disk_free_min_bytes: u64,
+    /// The tick is of a prune, by the engine refusal; no key in another row.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    of_refusal: bool,
     /// The partition that `"auto"` follows; no key when it follows none.
     #[serde(skip_serializing_if = "Option::is_none")]
     largest_partition: Option<Largest>,
@@ -1092,6 +1115,7 @@ impl Sizes {
             tables_bytes: disk::table_bytes(partitions),
             volume_bytes: volume.total,
             disk_free_min_bytes: min.value(volume, partitions),
+            of_refusal: matches!(min, DiskFreeMin::Refusal(_)),
             largest_partition: min.follows(partitions).map(|p| Largest {
                 table: p.table.clone(),
                 partition: p.partition.clone(),

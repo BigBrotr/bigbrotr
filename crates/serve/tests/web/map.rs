@@ -40,20 +40,20 @@ async fn map_cdn_apart() {
     };
     // 1, 2 and 3 in Germany, 4 and 5 in the United States; `said` joins the cells of a row
     let countries = words("countries");
-    for row in [
-        "1 DE360.0 %",
-        "2 US240.0 %",
-        "DE33US22",
-        "1 relay has no place",
-    ] {
+    for row in ["1 DE360.0 %", "2 US240.0 %", "1 relay has no place"] {
         assert!(countries.contains(row), "{row}: {countries}");
     }
+    let numbers = words("numbers");
+    assert!(numbers.contains("DE33US22"), "{numbers}");
     // 6 and 7 are behind one address
-    assert!(
-        words("cdn").contains("Behind a CDN2 relayson 1 address"),
-        "{}",
-        words("cdn")
-    );
+    let answer = words("main");
+    for part in [
+        "2 countries have a known relay",
+        "60.0 % of the relays with a place are in DE",
+        "2 behind a CDN, on 1 address, in no country",
+    ] {
+        assert!(answer.contains(part), "{part}: {answer}");
+    }
     let networks = words("networks");
     for row in ["clearnet851", "tor11–", "all networks961"] {
         assert!(networks.contains(row), "{row}: {networks}");

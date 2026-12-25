@@ -3,7 +3,7 @@
 use askama::Template;
 
 use super::draw::Pc;
-use super::{Cell, Frame, Head, figure, no_rows, table};
+use super::{Cell, Chart, Frame, Head, figure, no_rows, table};
 use crate::web::fmt;
 use crate::web::html::Html;
 
@@ -55,7 +55,7 @@ pub struct Rank<'a> {
 }
 
 /// The rows in their order, each with its position, its value, its share with a bar, and what `Compared` says.
-pub fn ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]) -> Html {
+pub fn ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]) -> Chart {
     ranked_over(frame, ranking, rows, &Under::default())
 }
 
@@ -72,7 +72,7 @@ pub fn ranked_over(
     ranking: &Ranking<'_>,
     rows: &[Rank<'_>],
     under: &Under<'_>,
-) -> Html {
+) -> Chart {
     #[derive(Template)]
     #[template(path = "chart-ranked.html")]
     struct Ranked<'a> {
@@ -149,9 +149,15 @@ pub fn ranked_over(
                 .chain(counts)
                 .collect()
         });
-        table(frame, head.collect(), cells.collect())
+        // the list has the id of its own numbers
+        let all = Frame {
+            id: &format!("{}-all", frame.id),
+            what: frame.what,
+            is_narrow: false,
+        };
+        table(&all, head.collect(), cells.collect())
     };
-    figure(frame, Html::default(), Html::of(&list), under)
+    figure(Html::default(), Html::of(&list), under)
 }
 
 /// Against the period before: "+2" for a row at position 3 that was at 5, or the change of its value.

@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use axum::Extension;
 use axum::extract::State;
-use bigbrotr_core::doc::{KindsDoc, MetaDoc, StatusDoc};
+use bigbrotr_core::doc::{KindsDoc, MetaDoc, StatusDoc, StatusHoursDoc};
 use bigbrotr_query::KindsAsk;
 use bigbrotr_query::config::ConfigDoc;
 
-use super::given::Registry;
+use super::given::{HowFar, Registry};
 use super::{Answer, now_ms};
 use crate::http::params::{self, Params};
 use crate::http::{App, Caller, Document, Routes};
@@ -19,6 +19,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
         .public(__path_meta, meta)
         .public(__path_kinds, kinds)
         .ops(__path_status, status)
+        .ops(__path_status_hours, status_hours)
         .ops(__path_config, config)
 }
 
@@ -46,7 +47,7 @@ async fn kinds(
     Ok(Document(caller.query().kinds(&ask, now_ms())?))
 }
 
-// The two operator resources take no `Caller`, so they answer also while the queue of the reads of ClickHouse is full:
+// The operator resources take no `Caller`, so they answer also while the queue of the reads of ClickHouse is full:
 // the status asks it for one number, for a second at most, and gives the rest without it.
 
 /// The state of the roles, the verdict, the lag, the limits and the alerts; also with ClickHouse down
@@ -54,6 +55,14 @@ async fn kinds(
 async fn status(State(app): State<Arc<App>>, p: Params) -> Answer<StatusDoc> {
     p.done()?;
     Ok(Document(app.status().await?))
+}
+
+/// What the installation received and used over time, from the hourly rows of maintain; also with ClickHouse down
+#[utoipa::path(get, path = "/v1/status/hours", params(HowFar))]
+async fn status_hours(State(app): State<Arc<App>>, mut p: Params) -> Answer<StatusHoursDoc> {
+    let last = p.one("last", params::word).unwrap_or_default();
+    p.done()?;
+    Ok(Document(app.installation.hours(last).await?))
 }
 
 /// The configuration that serve loaded, with no secret, and the values derived from it

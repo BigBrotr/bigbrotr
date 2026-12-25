@@ -887,6 +887,39 @@ async fn create_postgres(admin: &tokio_postgres::Config, name: &str) -> tokio_po
     database
 }
 
+/// A statement that runs until this drops: a test holds a place of ClickHouse with it.
+///
+/// It takes some of the answer each second. ClickHouse ends a statement whose client takes nothing for 30 s
+/// (`http_send_timeout`), and does not read that time from the settings of a statement.
+pub struct Running(JoinHandle<()>);
+
+impl Running {
+    /// Returns once the statement runs, on the login of `store` and in one of its places.
+    pub async fn on(store: &Store) -> Running {
+        const EACH_SECOND: usize = 8 << 20;
+        let sql = "SELECT number FROM numbers(1000000000000)";
+        let rows = store.clickhouse().query(sql).fetch_bytes("RowBinary");
+        let mut rows = rows.await.expect("a statement that a test holds");
+        Running(tokio::spawn(async move {
+            let mut pace = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                pace.tick().await;
+                let mut taken = 0;
+                while taken < EACH_SECOND {
+                    let part = rows.next().await.expect("the held statement goes on");
+                    taken += part.expect("its answer has no end").len();
+                }
+            }
+        }))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// The clock of a chain that a test moves (`chain::Clock`): no epoch is due and no cold buffer ages until the test
 /// sets a later time. It shows the deadline of the open epoch, so a test reads the epoch length without a wall clock.
 #[derive(Clone)]

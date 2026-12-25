@@ -14,12 +14,17 @@ use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, Session
 use bigbrotr_jobs::io::export::{self, ExportCmd, Said};
 use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::stats::day::{self, Report};
-use bigbrotr_jobs::stats::run::{Limits, Session};
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
+use bigbrotr_jobs::stats::run::{InTurns, Job, Limits, Session};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::disk::{self, DiskFreeMin};
+use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::doctor;
+use bigbrotr_store::ops::prune::{self, History, Month};
+use bigbrotr_store::pg::rows::role_status::REMOVAL;
 use bigbrotr_store::testkit::{self, Manual};
 use bigbrotr_store::writer::{Epoch, Lanes, Writer};
 use tokio_postgres::{Client, NoTls};
@@ -805,6 +810,127 @@ async fn a_lost_session_sends_no_more() {
     let sums = "SELECT (SELECT sum(n) FROM author_kind), (SELECT sum(n) FROM author_relay), \
                        (SELECT count() FROM day_pairs), (SELECT count() FROM day_events), (SELECT count() FROM day_new)";
     assert_eq!(rig.read(sums).await, ["200 200 200 200 200"]);
+}
+
+// Property (race): past the history guard a removal goes beside a rebuild, which ends there and leaves the lock of the day
+// job free: no day starts until the removal is over, and then one does. `status` can tell all that time that a removal
+// runs. Source of truth: docs/spec/data.md#prune-stats, the lock of the rebuild written here.
+#[tokio::test]
+async fn no_day_starts_beside_a_removal_that_met_a_rebuild() {
+    let rig = Rig::new().await;
+    let store = rig.db.store();
+    let of_rebuild = |call: &str| format!("SELECT {call}(hashtext('day_pass')::bigint)");
+    let pg = rig.db.postgres();
+    let take = of_rebuild("pg_advisory_lock");
+    pg.execute(&take, &[]).await.unwrap();
+    let removes = async || {
+        let (_, sessions) = store.roles_alive().await.unwrap();
+        sessions.live.contains_key(REMOVAL)
+    };
+    let calm = DiskFreeMin::Bytes(1);
+    assert!(
+        prune::statistics::beside(store, calm)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // The history guard is at 10/9 of the free space.
+    let free = disk::volume(store).await.unwrap().free;
+    let past = DiskFreeMin::Bytes(free / 3 * 2);
+    let removal = prune::statistics::beside(store, past)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(removes().await);
+    let free_it = of_rebuild("pg_advisory_unlock");
+    pg.execute(&free_it, &[]).await.unwrap();
+    let day = async || day::run(rig.job(), after(D), 20).await.unwrap();
+    assert!(day().await.is_none());
+    assert!(removes().await);
+    removal.release().await.unwrap();
+    assert!(!removes().await);
+    assert!(day().await.is_some());
+}
+
+// Property (race): `prune --before` past the history guard waits for the day of the statistics that goes on there: the
+// events of the removed month that this day counts are in the copy of the month, so a rebuild after both gives them. Source
+// of truth: the 200 events of November and the 10 of December written here, `pg_locks`, docs/spec/data.md#prune-stats. The
+// numbers are percents of the free space: `disk_free_min`, and the engine refusal, by which a removal reads the guards and
+// which `auto` writes up to 1/8 above it. The history guard is 5/3 and the collection guard 4/3 of each: in the second case
+// the removal is under the collection guard and the day is not.
+#[tokio::test]
+async fn a_removal_waits_for_the_day_past_the_history_guard() {
+    for (min, refusal) in [(66, 66), (70, 78)] {
+        Box::pin(a_day_beside_a_removal(min, refusal)).await;
+    }
+}
+
+async fn a_day_beside_a_removal(min: u64, refusal: u64) {
+    let rig = Rig::new().await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
+         SELECT 1, toFixedString(char(number % 7 + 1), 32), \
+                if(number < 200, {T} - 20 * {DAY} + 3600 * intDiv(number, 10), {T}), \
+                toFixedString(unhex(hex(sipHash128(number))), 32), 1, 'full', {D} FROM numbers(210)"
+    ))
+    .await;
+    let free = disk::volume(rig.db.store()).await.unwrap().free;
+    rig.ch(&format!(
+        "ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {}",
+        free / 100 * refusal
+    ))
+    .await;
+    let turns = Turns::default();
+    let job = Job {
+        disk_free_min: DiskFreeMin::Bytes(free / 100 * min),
+        turns: Some(InTurns {
+            of: &turns,
+            days: true,
+        }),
+        ..rig.job()
+    };
+    let mut run = pin!(day::run(job, after(D), 20));
+    hold(&rig, run.as_mut(), "").await;
+
+    let month = Month::parse("2026-12").unwrap();
+    let removal = prune::before(
+        rig.db.store(),
+        month,
+        History::LiveOnly,
+        Some("2026-12"),
+        false,
+    );
+    let mut removal = pin!(removal);
+    let waits = async {
+        let sql = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+        while !rig
+            .db
+            .postgres()
+            .query_one(sql, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {}
+    };
+    let beside = tokio::select! {
+        ended = removal.as_mut() => Some(ended.unwrap()),
+        () = waits => None,
+    };
+    let report = run.await.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let early = beside.is_some();
+    if !early {
+        removal.await.unwrap();
+    }
+    let left = "SELECT count() FROM events";
+    assert_eq!(rig.read(left).await, ["10"]);
+    let tables = ["kind_day"];
+    let rebuilt = rebuild::run(rig.job(), &tables, Removed::Keep, after(D), ONE).await;
+    let rebuilt = rebuilt.unwrap().unwrap();
+    assert!(rebuilt.failed.is_empty(), "{:?}", rebuilt.failed);
+    let counted = rig.read("SELECT sum(n) FROM kind_day").await;
+    assert_eq!((early, counted), (false, vec!["210".to_owned()]));
 }
 
 // Property (restricted): the user `collect`, which can insert and makes no table, cannot run the job: the run is an

@@ -23,7 +23,11 @@ fn page(doc: &StatusDoc, refresh: bool) -> Vec<Tag> {
         },
         ..Context::default()
     };
-    tags(status::page(context, doc, &lines(doc), refresh).as_str())
+    let shown = status::Shown {
+        refresh,
+        ..status::Shown::default()
+    };
+    tags(status::page(context, doc, &lines(doc), &shown).as_str())
 }
 
 /// `text` without its layout: spaces, the dot between two facts, the head `fix:`, the lens of a state. A sign that the
@@ -193,6 +197,8 @@ fn each_number_is_a_field() {
             let age_ms = role["heartbeat_age_s"].as_i64().unwrap() * 1000;
             fields.push(super::super::form::second(doc.as_of_ms - age_ms));
         }
+        // the line of the source has the time of the document, to the minute
+        fields.push(super::super::form::second(doc.as_of_ms)[..16].to_owned());
         let page = page(&doc, true);
         let page = within(&page, "main");
         for (i, tag) in page.iter().enumerate() {
@@ -233,6 +239,40 @@ fn a_prune_is_named_beside_the_last_values() {
     let roles = said(within(&page, "roles"));
     assert!(roles.contains("waits for a prune"), "{roles}");
     assert!(!roles.contains("relays live"), "{roles}");
+}
+
+// Property: while a removal holds the daily statistics the part of maintain says so, as the command does; else it names
+// them not at all. Source of truth: docs/spec/web.md#status, and `statistics_held_by` of docs/spec/api.md#res-status.
+#[test]
+fn a_prune_is_named_beside_the_statistics() {
+    let mut doc = documents().remove(0).1;
+    let mut of = |held_by: Option<&str>| {
+        let maintain = doc.roles.maintain.as_mut().unwrap();
+        maintain.statistics_held_by = held_by.map(ToOwned::to_owned);
+        said(within(&page(&doc, true), "maintain"))
+    };
+    let held = of(Some("prune"));
+    assert!(held.contains("daily statisticswait for a prune"), "{held}");
+    assert!(!of(None).contains("daily statistics"));
+}
+
+// Property: in the first seconds the page says `starting` with what comes, and its part of the disk says that the disk is
+// not known yet, with no size. Source of truth: docs/spec/api.md#res-status (`verdict`, and `disk` null before the first
+// row).
+#[test]
+fn the_first_seconds_say_what_comes() {
+    let doc = super::tests::starting();
+    assert!(doc.disk.is_none());
+    let page = page(&doc, true);
+    let verdict = said(within(&page, "verdict"));
+    let comes = doc.verdict.value.as_deref().unwrap();
+    assert!(
+        verdict.contains("starting") && verdict.contains(comes),
+        "{verdict}"
+    );
+    let disk = said(within(&page, "disk"));
+    assert!(disk.contains("not known yet"), "{disk}");
+    assert!(!disk.contains(|c: char| c.is_ascii_digit()), "{disk}");
 }
 
 // Property: the part of the backup says when the last proven backup began, how many partitions have no passed proof while

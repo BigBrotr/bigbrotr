@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 52] = [
+pub(super) const SET: [(&str, &str); 53] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -60,6 +60,7 @@ pub(super) const SET: [(&str, &str); 52] = [
     ("resources.new_connections_per_second", "7"),
     ("resources.requests_per_minute", "30"),
     ("resources.page_max", "1000"),
+    ("resources.own_hosts", "[\"relays.example.com\"]"),
     ("resources.quiet_hour", "\"04:30-03:30\""),
     ("resources.arrivals", "\"60 days\""),
     ("resources.backups", "\"90 days\""),
@@ -158,6 +159,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         new_connections_per_second,
         requests_per_minute,
         page_max,
+        own_hosts,
         search: Search {
             enabled: search,
             kinds: search_kinds,
@@ -180,6 +182,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("default", kinds::text(&levels.default)),
         ("kinds", rules.join(", ")),
         ("content_max", format!("{:?}", levels.content_max)),
+        ("own_hosts", format!("{own_hosts:?}")),
         ("arrivals", format!("{arrivals:?}")),
         ("backups", format!("{backups:?}")),
         ("max_event_size", format!("{max_event_size:?}")),

@@ -3,6 +3,7 @@
 //! stops. `read` takes the rows, `build` judges them with the free space of now, and the `View` holds the document
 //! `bigbrotr.status/1` and what the parts of `bigbrotr status` and the alert rules read beside it.
 
+mod hours;
 pub mod roles;
 pub mod stages;
 
@@ -31,7 +32,7 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{Governor, Live};
 use bigbrotr_store::pg::rows::job::{self, BackupStatus};
-use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
+use bigbrotr_store::pg::rows::role_status::{REMOVAL, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
 use bigbrotr_store::writer::{Lane, Lanes};
@@ -282,7 +283,12 @@ pub fn serve_fields(listen: &str, access: AccessMode, requests: u64) -> Map<Stri
     fields.as_object().cloned().unwrap_or_default()
 }
 
-fn maintain(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> MaintainStatus {
+fn maintain(
+    row: &RoleStatus,
+    role: Option<&RoleRow>,
+    sessions: &Sessions,
+    now_ms: i64,
+) -> MaintainStatus {
     let (state, heartbeat_age_s) = role_state(row, role, now_ms);
     MaintainStatus {
         state,
@@ -295,6 +301,10 @@ fn maintain(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> MaintainSt
         rank: field(row, RANK),
         migration: field(row, MIGRATION),
         waits_for_space: field(row, WAITS_FOR_SPACE),
+        statistics_held_by: sessions
+            .live
+            .contains_key(REMOVAL)
+            .then(|| PRUNE.to_owned()),
     }
 }
 
@@ -1081,7 +1091,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         collect: role,
         census: own(Role::Census).map(|r| census(r, judge("census"), now_ms)),
         serve: own(Role::Serve).and_then(|r| serve(r, judge("serve"), now_ms)),
-        maintain: maintain_row.map(|r| maintain(r, judge("maintain"), now_ms)),
+        maintain: maintain_row.map(|r| maintain(r, judge("maintain"), &rows.sessions, now_ms)),
     };
     // maintain writes the row of every rule at its first evaluation, so no row means that no rule was evaluated.
     let evaluated = rows.alerts.iter().any(|r| r.alert != HEARTBEAT);

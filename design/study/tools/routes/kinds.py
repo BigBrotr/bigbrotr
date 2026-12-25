@@ -114,9 +114,7 @@ LIST_JSON = f"/v1/stats/events?period=month&month={S.MONTH}&group=kind"
 
 def list_page():
     sizes = [(50, "/kinds", True), (100, "/kinds?limit=100", False), (500, "/kinds?limit=500", False)]
-    head = W.title("Kinds", json=LIST_JSON).replace(
-        f'<a class="twin" href="{W.esc(LIST_JSON)}">JSON</a>',
-        f'<span class="twin"><a href="{W.esc(LIST_JSON)}">JSON</a>{SEP}<a href="{W.esc(LIST_JSON)}&format=csv">CSV</a></span>')
+    head = W.title("Kinds") + W.csv(f"{LIST_JSON}&format=csv")
     body = (head + W.inline([f"{n(N_KINDS)} kinds with an event in {d(S.MONTH)}", "by <code>created_at</code>",
                              f"complete to {W.day(S.COMPLETE_TO)}"], "sub")
             + family_filter()
@@ -197,7 +195,7 @@ def kind_head(kind, name, nip, facts, json):
     words = [f'<span class="words">{name}</span>' if name else '<span class="words muted">no name in the kind registry of this release</span>']
     if nip:
         words.append(f'<a href="https://github.com/nostr-protocol/nips/blob/master/{nip:02d}.md">NIP-{nip:02d}</a>')
-    return (W.crumb([("Kinds", "/kinds")]) + W.title("Kind", ent=ent, json=json, sub=words + facts))
+    return (W.crumb([("Kinds", "/kinds")]) + W.title("Kind", ent=ent, sub=words + facts))
 
 
 def held_block(kind, rows, total, span=6):

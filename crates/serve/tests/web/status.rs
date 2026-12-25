@@ -1,16 +1,20 @@
 //! `/status` over a socket (docs/spec/web.md#status). Its first screen is tested beside the words of `bigbrotr status`,
 //! in the binary.
 
+use std::time::{Duration, SystemTime};
+
 use bigbrotr_serve::http;
 use bigbrotr_serve::web;
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::governor;
+use bigbrotr_store::pg::rows::status_hour::Hour;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 use crate::common::{
     OPS, READ, asked, get, private, query, query_over, send, start, tick, with_proxy,
 };
-use crate::markup::tags;
+use crate::markup::{said, tags, within};
 
 pub(crate) const ROLES: &str = r#"
     INSERT INTO role_status VALUES
@@ -44,8 +48,9 @@ pub(crate) fn collect(at_ms: i64) -> Value {
 }
 
 // Property (`web::status_clickhouse_down`): once ClickHouse refuses every connection the page still answers `200` with
-// the roles of the rows of PostgreSQL, and the figures of ClickHouse as the governor read them last, with the time of
-// its row. Source of truth: the rows written here.
+// the roles of the rows of PostgreSQL, the figures of ClickHouse as the governor read them last, with the time of its row,
+// and how the installation went. An hour with no row is a gap in its words, never a zero. Source of truth: the rows
+// written here, and `/v1/status/hours` over the same socket.
 #[tokio::test]
 async fn status_clickhouse_down() {
     let db = TempDb::new().await;
@@ -54,10 +59,24 @@ async fn status_clickhouse_down() {
     row.stages["collect"] = collect(at_ms);
     governor::upsert(db.postgres(), &row).await.unwrap();
     db.postgres().batch_execute(ROLES).await.unwrap();
+    // four hours ago and three: the row between them and now is missing
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let rows = [(4, 1_000, Some(1_240)), (3, 6_300, None), (1, 9_000, None)];
+    for (ago, events, delay_ms) in rows {
+        let hour = Hour {
+            at: SystemTime::now() - Duration::from_secs(ago * 3_600),
+            tables: 312_004_118_000,
+            disk_free: Some(903_400_000_000),
+            memory: Some(1_250_000_000),
+            events: Some(events),
+            delay_ms,
+        };
+        assert!(c.put_hour(&hour).await.unwrap());
+    }
     let (proxy, mut clickhouse) = with_proxy(&db).await;
     let store = db.store_through(&db.reader().await, proxy).await;
     let app = private(&db, query_over(&db, store).await).await;
-    let addr = start(app, http::api(), web::pages()).await;
+    let addr = start(app, http::api(), web::with_api(web::pages())).await;
     clickhouse.shutdown().await;
 
     let gone = asked(addr, "/v1/events/count?kinds=1", OPS).await;
@@ -84,6 +103,38 @@ async fn status_clickhouse_down() {
         page.text().contains(at.as_str())
     };
     assert!(shown(at_ms) || shown(at_ms + 1_000), "{}", page.text());
+
+    let hours = asked(addr, "/v1/status/hours", OPS).await.ok();
+    let items = hours["items"].as_array().unwrap();
+    let events: Vec<&Value> = items.iter().map(|item| &item["events"]).collect();
+    // the hour of now has no row, and the one before it no end; an hour more when one ends during the test
+    assert_eq!(events[0], &json!(5_300), "{hours}");
+    assert!(events[1..].iter().all(|n| n.is_null()), "{hours}");
+    assert!([5, 6].contains(&events.len()), "{hours}");
+    let numbers = |id: &str| -> Vec<String> {
+        let rows = within(&tags, id).split(|t| t.name == "tr").skip(2);
+        rows.map(|row| said(row).split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    let has = |id: &str, k: usize, words: &str| {
+        let rows = numbers(id);
+        assert!(rows[k].contains(words), "{id}, {k}: {rows:?}");
+    };
+    assert_eq!(numbers("nums-events").len(), events.len() - 1);
+    has("nums-events", 0, "5,300");
+    has("nums-events", 2, "not recorded");
+    has("nums-delay", 0, "1.24");
+    has("nums-delay", 1, "no live event");
+    has("nums-free", 0, "903.4");
+    has("nums-free", 2, "not recorded");
+    has("nums-used-memory", 3, "1.3");
+    let link = |href: &str| tags.iter().any(|t| t.get("href") == Some(href));
+    assert!(link("/status?last=month") && link("/v1/status/hours?last=day"));
+    for last in ["month", "all"] {
+        let page = asked(addr, &format!("/status?last={last}"), OPS).await;
+        assert_eq!(page.status, 200, "{last}: {}", page.text());
+    }
+    assert_eq!(asked(addr, "/status?last=year", OPS).await.status, 400);
 }
 
 // Property: the page is of the operator alone, the script asks for nothing but the page itself, and the one parameter

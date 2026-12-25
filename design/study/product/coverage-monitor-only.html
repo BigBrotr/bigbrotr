@@ -23,14 +23,12 @@
 <main id="main" class="wrap">
 <div class="title">
   <h1>Coverage</h1>
-  <a class="twin" href="/v1/coverage?by=month">JSON</a>
 </div>
 <ul class="inline sub"><li>what part of the past each collected relay was asked for, and with which result</li></ul><div class="notice"><div><p><b>Not collected: this installation runs only the census</b></p><p><code>collection.roles</code> is <code>["census"]</code> in <code>/v1/meta</code>: no relay is asked for events, so there is no session and no coverage to show. The relay pages show checks and health. Every kind is <code>skip</code> in <code>[collect]</code>; a level for <code>default</code> or for a kind starts collect.</p><p class="ways">Ways forward:<code><span class="w">in bigbrotr.toml:</span> [collect] default = &quot;full&quot;</code><code class="nowrap">bigbrotr config check</code><code class="nowrap">bigbrotr config env</code><code class="nowrap">docker compose up -d</code></p></div></div><p class="say"><a href="relays.html">Relays</a> and their health are measured; events, sightings and statistics are not collected.</p>
+<div class="folds"><!-- numbers --><!-- /numbers --><details id="cite"><summary><h2>Cite, download, query</h2></summary><!-- sources --><!-- /sources --><p class="twin" data-check-skip="measure">as JSON: <a href="/v1/coverage?by=month"><code>/v1/coverage?<wbr><span class="nowrap">by=month</span></code></a></p><p class="twin" data-check-skip="measure">in a terminal: <code><span class="nowrap">bigbrotr coverage</span> <span class="nowrap">--by month</span></code></p></details></div>
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· private mode&nbsp;· <a href="/docs">API reference</a></p>
-  <p class="twin" data-check-skip="measure">this page as JSON: <a href="/v1/coverage?by=month"><code>/v1/coverage?<wbr><span class="nowrap">by=month</span></code></a></p>
-  <p class="twin" data-check-skip="measure">in a terminal: <code><span class="nowrap">bigbrotr coverage</span> <span class="nowrap">--by month</span></code></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
 </body>

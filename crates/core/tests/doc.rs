@@ -31,9 +31,9 @@ use bigbrotr_core::doc::{
     RelayReachParams, RelaysDoc, RemovalCause, Removals, ReplicationDoc, ReplicationNumbers,
     ResolveDoc, SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams,
     SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
-    StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc, Theme,
-    UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys, kinds_named, kinds_of_registry,
-    params_slot, quoted,
+    StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc,
+    StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys,
+    kinds_named, kinds_of_registry, params_slot, quoted,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19;
@@ -135,6 +135,7 @@ fn round_trip(name: &str, text: &str) -> Result<String, serde_json::Error> {
 fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::Error> {
     match name {
         "status" => through::<StatusDoc>(text, pretty),
+        "status.hours" => through::<StatusHoursDoc>(text, pretty),
         "meta" => through::<MetaDoc>(text, pretty),
         "event" => through::<EventDoc>(text, pretty),
         "event_relays" => through::<EventRelaysDoc>(text, pretty),

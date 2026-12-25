@@ -86,14 +86,11 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     crate::metrics::with_port(Role::Census, out, |handles, port| {
         runtime.block_on(async {
-            let (mut signals, resolver) = match (Signals::new(), Resolver::new()) {
-                (Ok(s), Ok(r)) => (s, r),
-                (Err(e), _) | (_, Err(e)) => {
-                    return Failure::internal(
-                        "the signal handlers or the DNS resolver do not start".into(),
-                        e.to_string(),
-                    )
-                    .print(out);
+            let mut signals = match Signals::new() {
+                Ok(signals) => signals,
+                Err(e) => {
+                    let what = "the signal handlers do not start".into();
+                    return Failure::internal(what, e.to_string()).print(out);
                 }
             };
             let begun = async {
@@ -133,6 +130,15 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             if let Err(code) = port.open(out) {
                 return code;
             }
+            // After the lock: the resolver warns of each line of the hosts file that it cannot read, and a census that is
+            // refused says that alone.
+            let resolver = match Resolver::new() {
+                Ok(resolver) => resolver,
+                Err(e) => {
+                    let what = "the DNS resolver does not start".into();
+                    return Failure::internal(what, e.to_string()).print(out);
+                }
+            };
             // The engines answered: each name of their URLs has its address now (step 8 of the dial guard).
             let engines = match engine_addresses(&hosts, &resolver, Duration::ZERO).await {
                 Ok(engines) => engines,
@@ -142,6 +148,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             let guard = config.guard(engines, tor);
             let net = net(guard, resolver, clock, &handles.net, coordination, gap)
                 .in_role(config.collects())
+                .with_own_hosts(config.own_hosts.clone())
                 .with_probe(probe)
                 .with_publication(monitor)
                 .with_ranks(ranks);

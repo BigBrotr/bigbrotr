@@ -59,6 +59,7 @@ async fn relays(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer
     let input = params::part("id", &id, reference)?;
     let (limit, after) = (page.limit, page.after());
     let core = caller.query();
+    core.check_relays(&input, at, &filter, limit, after)?;
     let found = core.event_found(&input, None, caller.budget()).await?;
     let doc = core.event_relays(&found, at, &filter, limit, after);
     Ok(Document(doc.await?))

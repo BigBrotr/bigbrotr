@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::canon;
+use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::statistics::{self, Copied};
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
@@ -19,7 +20,9 @@ use crate::stats::day::step::{self, Place, Rows, STEPS, Step, ZAPS, census_days}
 use crate::stats::day::{self, Failure, LOCK, last_closed, pass};
 use crate::stats::monthly::{self, whole};
 use crate::stats::run::place::{self, Next};
-use crate::stats::run::{self, FROM_EVENTS, FROM_SIGHTINGS, Job, Limits, Session, removed};
+use crate::stats::run::{
+    self, FROM_EVENTS, FROM_SIGHTINGS, InTurns, Job, Limits, Session, removed,
+};
 use crate::stats::{health, level_raise, sql};
 
 /// What a rebuild does with the rows of a month that a prune action removed whole: the record cannot give them again.
@@ -829,18 +832,33 @@ impl Rebuild<'_> {
     }
 
     /// Counts the days that have closed meanwhile for the tables that the run neither writes nor reads: it holds the lock
-    /// of the day job to its end. A failure there ends no rebuild.
+    /// of the day job to its end. Not while a removal goes on beside the run, which has the other lock of the day job. A
+    /// failure there ends no rebuild, nor does the history guard: the day ends there, also in the rebuild of a person,
+    /// for the removal that frees the space waits for its lock.
     async fn days_beside(&self, report: &mut Report) {
-        let now = self.now + self.start.elapsed();
-        let health = Box::pin(health::run(self.job, now)).await;
-        report.beside.extend(health.err());
-        let days = day::days(self.job, self.session, now, self.limits, &self.held);
-        match Box::pin(days).await {
-            Ok(days) => report
-                .beside
-                .extend(days.failed.into_iter().map(|failure| failure.error)),
-            Err(error) => report.beside.push(error),
+        match self.session.try_lock(day::JOB).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => return report.beside.push(error),
         }
+        let alone = Turns::default();
+        let of = self.job.turns.map_or(&alone, |turns| turns.of);
+        let job = Job {
+            turns: Some(InTurns { of, days: false }),
+            ..self.job
+        };
+        let now = self.now + self.start.elapsed();
+        let health = Box::pin(health::run(job, now)).await;
+        let days = day::days(job, self.session, now, self.limits, &self.held);
+        let days = match Box::pin(days).await {
+            Ok(days) => days.failed.into_iter().map(|f| f.error).collect(),
+            Err(error) => vec![error],
+        };
+        let freed = self.session.unlock(day::JOB).await;
+        let failed = (health.err().into_iter()).chain(days).chain(freed.err());
+        report
+            .beside
+            .extend(failed.filter(|e| !matches!(e, Error::HistoryGuard)));
     }
 
     /// Step 1: the table is `rebuilding`. Returns its checkpoint before that; a table with none holds no row.
@@ -940,7 +958,7 @@ impl Rebuild<'_> {
         }
         for month in self.months(steps).await? {
             self.days_beside(report).await;
-            run::may_start(self.job).await;
+            run::may_start(self.job).await?;
             let start = Instant::now();
             // A copy holds every insert day up to its last one: only the days after it are read.
             let mut from: BTreeMap<u16, Vec<&Filled>> = BTreeMap::new();
@@ -1222,7 +1240,7 @@ impl Rebuild<'_> {
         self.begins(&old[first.name], read.done, Some(count));
         for month in months {
             self.days_beside(report).await;
-            run::may_start(self.job).await;
+            run::may_start(self.job).await?;
             let start = Instant::now();
             let of_month: Vec<_> = (tables.iter().copied())
                 .filter(|table| table.partition(month).is_some())

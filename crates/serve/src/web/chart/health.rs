@@ -5,12 +5,13 @@ use askama::Template;
 use super::axis::{centre, index};
 use super::columns::BAR;
 use super::draw::{
-    Anchor, Drawing, Form, HATCH, Mark, Part, Path, Pc, Px, Text, block, portions, width,
+    Across, Anchor, Drawing, Form, HATCH, Mark, Part, Path, Pc, Px, Text, block, portions, width,
 };
+use super::hit::{Hit, Tip};
 use super::strips::{names, strips};
 use super::{
-    Axis, Cell, Column, Frame, Head, Panel, Plot, Value, both, figure, gaps, hatches, key, lines,
-    no_rows, run, table,
+    Axis, Cell, Chart, Column, Frame, Head, Panel, Plot, Value, both, figure, gaps, hatches, key,
+    lines, no_rows, run, table,
 };
 use crate::web::fmt;
 use crate::web::html::Html;
@@ -80,7 +81,7 @@ pub struct Health<'a> {
 /// a day is a column of its rounds by outcome, and a day with no round is the hatch. One relay has the daily medians
 /// of its open and read checks under its strip. The numbers of a day are in the table, and the drawing does not repeat
 /// them, so that four relays leave the page its room (docs/spec/web.md#speed).
-pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_>]) -> Html {
+pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_>]) -> Chart {
     let plot = Plot {
         x: Axis::Days { first },
         period: "Day",
@@ -107,7 +108,7 @@ pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_
             outcomes.into_iter().chain(hatches(drawings)).collect(),
         )
     };
-    let below = plot.x.words(plot.period, n);
+    let below = plot.x.words(plot.period);
     let (key, body) = if let [days] = days.as_slice() {
         let forms = [false, true].map(|narrow| alone(frame, &plot, days, narrow));
         let key = key(&mut forms.iter().flatten().map(|panel| &panel.drawing));
@@ -125,7 +126,7 @@ pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_
         let body = strips(rows.collect(), axis, below);
         (key(&mut drawings.iter()), body)
     };
-    figure(frame, key, body, numbers(frame, &plot, relays, &days))
+    figure(key, body, numbers(frame, &plot, relays, &days))
 }
 
 /// One relay: its strip, and the medians under it.
@@ -149,6 +150,7 @@ fn alone(
         .map_or((8.0, room.max(8.0)), |d| (d.left, d.right));
     let mut drawing = Drawing::new(narrow, "ch-rh", left, right);
     strip(&mut drawing, plot, days, TOP);
+    hits(&mut drawing, plot, days);
     if let Some(label) = beside {
         write_beside(&mut drawing, label);
     }
@@ -168,6 +170,32 @@ fn alone(
         drawing,
     });
     [strip].into_iter().chain(under).collect()
+}
+
+/// The rounds of each day under a pointer, by outcome.
+fn hits(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>]) {
+    let n = days.len();
+    for (k, day) in days.iter().enumerate() {
+        let rounds = day.iter().flat_map(|day| OUTCOMES.iter().zip(day.rounds()));
+        let rounds = rounds
+            .filter(|(_, rounds)| *rounds > 0)
+            .map(|((name, ..), rounds)| format!("{} {name}", fmt::count(rounds.into())))
+            .map(|words| (words, String::new()));
+        let stopped = day
+            .is_none()
+            .then(|| (STOPPED.to_owned(), String::new()))
+            .into_iter();
+        let lines = std::iter::once((plot.x.said(k), String::new()));
+        let lines = lines.chain(rounds).chain(stopped).collect();
+        let hit = Hit {
+            x: Across::Share(Pc(index(k) / index(n)), Pc(1.0 / index(n))),
+            y: Px(TOP),
+            height: Px(STRIP),
+            lit: None,
+            tip: Tip::over(drawing, centre(k, n), TOP, f64::MIN, lines),
+        };
+        drawing.hits.push(hit);
+    }
 }
 
 /// The strip of a relay under others: the words of a gap stand in the key.

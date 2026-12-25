@@ -2,17 +2,18 @@
 
 use super::axis::{centre, index};
 use super::draw::{Across, Anchor, Drawing, Mark, Part, Pc, Px, Scale, Text, width};
+use super::hit::draw_hits;
 use super::{
-    Column, Frame, LOW, Plot, Value, draw_gaps, nothing, number, numbers, plotted, shown, silent,
+    Chart, Column, Frame, LOW, Plot, Value, draw_gaps, nothing, number, numbers, plotted, shown,
+    silent,
 };
-use crate::web::html::Html;
 
 /// A column is this part of its period.
 pub(super) const BAR: f64 = 0.62;
 
 /// Columns from 0, with the last and the largest value beside them. The smallest has no label: it would cover the
 /// columns at its sides.
-pub fn columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Html {
+pub fn columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
     let n = values.len();
     if n == 0 {
         return nothing(frame);
@@ -20,7 +21,7 @@ pub fn columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Html {
     let column = [(plot.unit.to_owned(), shown(values, n))];
     let forms = [false, true].map(|narrow| draw(plot, &column, n, narrow));
     let numbers = numbers(frame, plot, n, &column);
-    plotted(frame, plot, n, Vec::new(), forms, numbers)
+    plotted(frame, plot, Vec::new(), forms, numbers)
 }
 
 fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawing {
@@ -45,14 +46,28 @@ fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawin
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
 
-    draw_gaps(&mut drawing, plot, column, n, (top, scale.height));
-    bars(&mut drawing, plot, &scale, values, BAR);
+    draw_gaps(&mut drawing, column, n, (top, scale.height));
+    bars(&mut drawing, &scale, values, BAR);
     if let Some(last) = last {
         label_last(&mut drawing, &scale, top, n, narrow, last);
     }
     label_largest(&mut drawing, &scale, &known, n);
     plot.x.draw(&mut drawing, n, scale.floor());
+    let lit = lit(&scale, values, BAR);
+    draw_hits(&mut drawing, plot, (column, n), (top, scale.floor()), lit);
     drawing
+}
+
+/// The column of each period that has one, as `bars` draws it.
+pub(super) fn lit(
+    scale: &Scale,
+    values: &[Value],
+    wide: f64,
+) -> impl Fn(usize) -> Option<(Across, f64, f64)> {
+    move |k| {
+        let height = scale.height_of(values.get(k)?.number()?);
+        Some((slot(k, values.len(), wide), scale.floor() - height, height))
+    }
 }
 
 /// The label of the last value: a period, its value and its words.
@@ -128,36 +143,26 @@ pub(super) fn slot(k: usize, n: usize, wide: f64) -> Across {
 }
 
 /// One column for each value, `wide` of its period.
-pub(super) fn bars(
-    drawing: &mut Drawing,
-    plot: &Plot<'_>,
-    scale: &Scale,
-    values: &[Value],
-    wide: f64,
-) {
+pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide: f64) {
     for (k, value) in values.iter().enumerate() {
         let Some(v) = value.number() else { continue };
-        let note = value.noted();
-        let title = format!("{} · {} {}{note}", plot.x.key(k), number(v), plot.unit);
         let x = slot(k, values.len(), wide);
         let height = scale.height_of(v);
         let y = scale.floor() - height;
         match value {
-            Value::Low(v) => drawing.low(x, scale, *v, title),
+            Value::Low(v) => drawing.low(x, scale, *v),
             // the outline stands half a pixel inside, on whole pixels
             Value::Part(..) => drawing.marks.push(Mark::Rect {
                 x,
                 y: Px(y + 0.5),
                 height: Px((height - 0.5).max(0.0)),
                 class: "bar-part",
-                title,
             }),
             _ => drawing.marks.push(Mark::Rect {
                 x,
                 y: Px(y),
                 height: Px(height),
                 class: "bar",
-                title,
             }),
         }
     }

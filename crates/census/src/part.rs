@@ -4,11 +4,16 @@
 //! The checks of the `active` relays take what the plan of the host gives them (`core::pace::HostPlan`). The rest is for
 //! everything else, by turns: a unit of it (`Unit`) is one attempt with all its connections. One is open at a time, so
 //! an hour passes the part by the end of one unit at most.
+//!
+//! On a host of the user (`OwnHosts`) the plan has no part: its connections do not count, and the whole part is for the
+//! units. Anybody can announce a path on that host, so an attempt on a candidate waits there as on any other.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use bigbrotr_core::pace::HostPlan;
+use bigbrotr_core::pace::{HostPlan, OwnHosts};
+
+use crate::judge::Judge;
 
 const HOUR_MS: i64 = 3_600_000;
 /// A use of the rest that had no room holds its place in the order this long: it asks again in the next round or pass,
@@ -78,6 +83,7 @@ struct Hosts {
 #[derive(Debug)]
 pub(crate) struct Parts {
     part: u32,
+    own: OwnHosts,
     hosts: Arc<Mutex<Hosts>>,
 }
 
@@ -105,17 +111,24 @@ impl Parts {
     pub(crate) fn new(part: u32) -> Parts {
         Parts {
             part,
+            own: OwnHosts::default(),
             hosts: Arc::default(),
         }
     }
 
-    pub(crate) fn part(&self) -> u32 {
-        self.part
+    /// A judge that knows no relay yet and plans the hosts as the checks do.
+    pub(crate) fn judge(&self) -> Judge {
+        Judge::new(self.part, self.own.clone())
     }
 
-    /// The plan of a host with `active` relays.
-    pub(crate) fn plan(&self, active: u64) -> HostPlan {
-        HostPlan::of(active, self.part)
+    /// The same part, with the hosts of the user.
+    pub(crate) fn with_own(self, own: OwnHosts) -> Parts {
+        Parts { own, ..self }
+    }
+
+    /// The plan of `host` with `active` relays.
+    pub(crate) fn plan(&self, host: &str, active: u64) -> HostPlan {
+        self.own.plan(host, active, self.part)
     }
 
     /// The `active` relays of each host from the round at `at_ms` on. Forgets the hosts with nothing in this hour.
@@ -124,7 +137,7 @@ impl Parts {
         let mut hosts = locked(&self.hosts);
         hosts.rest = active
             .iter()
-            .map(|(host, n)| ((*host).to_owned(), self.plan(*n).rest))
+            .map(|(host, n)| ((*host).to_owned(), self.plan(host, *n).rest))
             .collect();
         hosts.spent.retain(|_, h| {
             h.open || h.hour == hour || h.waits.values().any(|w| at_ms - w < WAITS_MS)
@@ -133,7 +146,7 @@ impl Parts {
 
     /// Counts one connection to `host` at `at_ms`; `false`: it is planned, and the part of the hour is spent.
     pub(crate) fn count(&self, host: &str, share: Share, at_ms: i64) -> bool {
-        if share == Share::Outside {
+        if share == Share::Outside || (share == Share::Plan && self.own.has(host)) {
             return true;
         }
         let mut hosts = locked(&self.hosts);
@@ -229,6 +242,32 @@ mod tests {
             assert!(parts.count("free", Share::Unit, T + i));
         }
         assert!(parts.unit("free", Use::Validation, T + 10).is_none());
+    }
+
+    // Property: on a host of the user the planned connections have no bound and leave the units the whole part, which
+    // bounds the attempts on candidates as on any other host; its relays are planned each as if it stood alone. Another
+    // host has its limits. Source of truth: docs/spec/collect.md#own-hosts.
+    #[test]
+    fn own_hosts_plan_freely() {
+        let parts = Parts::new(10).with_own(OwnHosts::new(["mine".to_owned()]));
+        parts.planned(&HashMap::from([("mine", 40), ("other", 40)]), T);
+        for _ in 0..500 {
+            assert!(parts.count("mine", Share::Plan, T));
+        }
+        for i in 0..10 {
+            let _unit = parts.unit("mine", Use::Validation, T + i).unwrap();
+            assert!(parts.count("mine", Share::Unit, T + i));
+        }
+        assert!(parts.unit("mine", Use::Validation, T + 10).is_none());
+        assert_eq!(parts.full(T + 10), ["mine"]);
+        assert_eq!(parts.plan("mine", 40).interval_s, 1_800);
+        assert_eq!(parts.plan("other", 40).interval_s, 27_000);
+        assert_eq!(
+            (0..11)
+                .filter(|_| parts.count("other", Share::Plan, T))
+                .count(),
+            10
+        );
     }
 
     // Property: two uses that both wait take the rest by turns, whichever asks first; a use that asks no more loses its

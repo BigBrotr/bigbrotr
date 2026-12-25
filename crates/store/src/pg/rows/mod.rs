@@ -14,7 +14,6 @@ pub mod candidate;
 pub mod collect_fence;
 pub mod collect_stop;
 pub mod derived;
-pub mod disk_day;
 pub mod endpoint;
 pub mod epoch_journal;
 pub mod governor;
@@ -36,6 +35,7 @@ pub mod repeats;
 pub mod role_status;
 pub mod seen;
 pub mod statement_wait;
+pub mod status_hour;
 pub mod wanted;
 
 use std::error::Error as StdError;

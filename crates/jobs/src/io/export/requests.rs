@@ -54,7 +54,7 @@ impl Session {
         params: Params<'_>,
         kind: &str,
     ) -> Result<Vec<T>, Error> {
-        let _turn = run::may_start(job).await;
+        let _turn = run::may_start(job).await?;
         let query = self.of(run::open(job.store, sql, params, kind)?);
         let _alone = self.alone().await;
         query.fetch_all().await.map_err(run::failed(kind))
@@ -62,7 +62,7 @@ impl Session {
 
     async fn execute(&self, job: Job<'_>, sql: &str, params: Params<'_>) -> Result<(), Error> {
         const KIND: &str = "export.requests.named";
-        let _turn = run::may_start(job).await;
+        let _turn = run::may_start(job).await?;
         let query = self.of(run::open(job.store, sql, params, KIND)?);
         let _alone = self.alone().await;
         query.execute().await.map_err(run::failed(KIND))

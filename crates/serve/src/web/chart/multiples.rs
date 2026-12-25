@@ -2,11 +2,12 @@
 
 use askama::Template;
 
-use super::columns::bars;
+use super::columns::{bars, lit};
 use super::draw::{Drawing, Mark, Px, Scale};
+use super::hit::draw_hits;
 use super::{
-    Column, Frame, LOW, Plot, Series, Value, draw_gaps, figure, hatches, key, named, nothing,
-    number, numbers,
+    Chart, Column, Frame, LOW, Plot, Series, Value, draw_gaps, figure, hatches, key, named,
+    nothing, number, numbers,
 };
 use crate::web::html::Html;
 
@@ -18,7 +19,7 @@ const SMALLEST: f64 = 200.0;
 
 /// One small chart for each series, with its last and its largest value in words. A stack would show the trend of its
 /// lowest part only.
-pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> Html {
+pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> Chart {
     #[derive(Template)]
     #[template(path = "chart-multiples.html")]
     struct Multiples<'a> {
@@ -55,17 +56,48 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> H
                 &format!("{}-{i}", frame.id),
                 &format!("{}: {name}", frame.what),
             ),
-            largest: largest.map(|(k, most, _)| (said(most), plot.x.key(k))),
+            largest: largest.map(|(k, most, _)| (said(most), plot.x.short(k))),
         }
     });
     let body = Html::of(&Multiples {
         unit: plot.unit,
         charts: charts.collect(),
-        ends: (plot.x.key(0), plot.x.key(n - 1)),
-        below: plot.x.words(plot.period, n),
+        ends: (plot.x.short(0), plot.x.short(n - 1)),
+        below: plot.x.words(plot.period),
     });
     let numbers = numbers(frame, plot, n, &columns);
-    figure(frame, key(frame, hatches(&drawings)), body, numbers)
+    figure(key(frame, hatches(&drawings)), body, numbers)
+}
+
+/// One small chart with the first and the last of its periods under it, for a place where its name and its last value
+/// stand already: a headline number. Its values are under the pointer and in the numbers.
+pub fn small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
+    #[derive(Template)]
+    #[template(
+        source = r#"{{ svg }}<p class="mult-x"><span>{{ first }}</span><span>{{ last }}</span></p>"#,
+        ext = "html"
+    )]
+    struct Small {
+        svg: Html,
+        first: String,
+        last: String,
+    }
+    let series = Series {
+        name: frame.what,
+        values: values.to_vec(),
+    };
+    let (columns, n) = named(&[series]);
+    let Some(column) = columns.first().filter(|_| n > 0) else {
+        return nothing(frame);
+    };
+    let drawing = draw(plot, column, n);
+    let body = Html::of(&Small {
+        svg: drawing.svg(frame, frame.id, frame.what),
+        first: plot.x.short(0),
+        last: plot.x.short(n - 1),
+    });
+    let numbers = numbers(frame, plot, n, &columns);
+    figure(key(frame, hatches([&drawing])), body, numbers)
 }
 
 /// A value with the words that it never stands without, or why there is none.
@@ -96,11 +128,13 @@ fn draw(plot: &Plot<'_>, column: &Column, n: usize) -> Drawing {
     let scale = Scale::to(most, 2.0, HEIGHT - 2.0);
     let mut drawing = Drawing::bare("ch-mult", SMALLEST, HEIGHT + 1.0);
     let column = std::slice::from_ref(column);
-    draw_gaps(&mut drawing, plot, column, n, (2.0, HEIGHT - 2.0));
-    bars(&mut drawing, plot, &scale, values, BAR);
+    draw_gaps(&mut drawing, column, n, (2.0, HEIGHT - 2.0));
+    bars(&mut drawing, &scale, values, BAR);
     drawing.marks.push(Mark::Horizontal {
         y: Px(HEIGHT + 0.5),
         class: "axis",
     });
+    let lit = lit(&scale, values, BAR);
+    draw_hits(&mut drawing, plot, (column, n), (2.0, HEIGHT), lit);
     drawing
 }

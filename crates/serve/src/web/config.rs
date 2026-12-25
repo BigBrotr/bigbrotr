@@ -107,7 +107,6 @@ struct ConfigPage<'a> {
     anonymous: Anonymous,
     values: Vec<(&'a str, Option<String>)>,
     agent: &'a str,
-    source: Html,
 }
 
 impl<'a> ConfigPage<'a> {
@@ -130,13 +129,15 @@ impl<'a> ConfigPage<'a> {
                 context,
                 as_of_ms: Some(doc.as_of_ms),
                 place: Some(Place::Config),
-                json: json.iter().cloned().collect(),
+                sources: vec![Source {
+                    json,
+                    ..Source::new(&["bigbrotr.config/1"], doc.as_of_ms)
+                }],
                 cli: Some("bigbrotr config check".to_owned()),
                 ..Page::default()
             },
             title: Title {
                 kind: "Configuration".to_owned(),
-                json: json.clone(),
                 facts: facts.into(),
                 ..Title::default()
             }
@@ -154,11 +155,6 @@ impl<'a> ConfigPage<'a> {
                 })
                 .collect(),
             agent,
-            source: Source {
-                json,
-                ..Source::new(&["bigbrotr.config/1"], doc.as_of_ms)
-            }
-            .into(),
         }
     }
 

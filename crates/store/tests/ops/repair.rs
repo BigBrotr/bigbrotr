@@ -553,12 +553,12 @@ async fn marked_days_ask_for_the_go_ahead() {
         remove(&db, Locator::IdIndex, ins).await;
         mark(&db, Locator::IdIndex, ins).await;
     }
-    let held = Held::new(&db, &collect, Disk::History, Bulk::Pause).await;
+    let held = Held::new(&db, &collect, Disk::History, Bulk::Days).await;
     let run = |hooks| repair::rebuild_marked_with(db.store(), Some(ROOM), hooks);
     let none = held.during(run(Hooks::default())).await.unwrap();
     assert_eq!(none, []);
     held.set(Disk::None, Bulk::MayStart).await;
-    let pause = held.set(Disk::History, Bulk::Pause);
+    let pause = held.set(Disk::History, Bulk::Days);
     let first = held
         .during(run(Hooks::awaiting(DayStep::Inserted, pause)))
         .await

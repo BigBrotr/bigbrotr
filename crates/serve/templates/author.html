@@ -3,29 +3,22 @@
 {{ title }}
 <ul class="inline sub"><li><span class="who">{{ person.avatar }}{% if let Some(name) = person.name %}<span class="d" lang="">{{ name }}</span>{% else %}<span class="muted">no name stored</span>{% endif %}</span></li>
 {%- if let Some(nip05) = person.nip05 %}<li><span class="d" lang="">{{ nip05 }}</span> <span class="muted">(as written, not checked)</span></li>{% endif -%}
-{%- if let Some(events) = self.events() %}<li>{{ fmt::number(events) }} {% if *events == 1 %}event{% else %}events{% endif %} seen</li>{% endif -%}
-{%- if let Some(events) = doc.events %}<li><span class="d nowrap">{{ self.day(events.first_created_at) }}</span> to <span class="d nowrap">{{ self.day(events.last_created_at) }}</span></li>{% endif -%}
 </ul>
-<section class="answer" aria-label="The answer in short">
+{%- if let Some(answer) = answer %}
+{{ answer }}
+{%- endif %}
 {%- if doc.one_time_key %}
-<p class="first">Every event of this key is of a kind that a fresh key signs each time: it is in no author statistic</p>
-<p>Each gift wrap (kind <span class="d">1059</span>) and each group message (kind <span class="d">445</span>) is signed by a random key of its own, so such a key is not a person.</p>
+<p class="say">Every event of this key is of a kind that a fresh key signs each time: it is in no author statistic. Each gift wrap (kind <span class="d">1059</span>) and each group message (kind <span class="d">445</span>) is signed by a random key of its own, so such a key is not a person.</p>
 {%- else if doc.relay_list.is_none() %}
-<p class="first">{% if let Some(word) = self.no_list() %}The relay list of this key: {{ self.unknown(word) }}{% else %}No relay list of this key is stored here{% endif %}</p>
-<p>So this page cannot say whether the relays that the author names have the events.</p>
-{%- else %}
-<p class="first">Declares {{ fmt::number(self.writes()) }} write {% if self.writes() == 1 %}relay{% else %}relays{% endif %}</p>
-{%- if !named.is_empty() %}
-<p>{% if is_checked %}Seen of <a href="#declared">expected</a>, last <span class="d">90</span> days: {% endif %}{% for n in named %}{% if !loop.first %}&nbsp;· {% endif %}{% if let Some(href) = n.href %}<a href="{{ href }}"><span class="d">{{ fmt::visible(n.name) }}</span></a>{% else %}<span class="d">{{ fmt::visible(n.name) }}</span>{% endif %}{% if let Some((seen, expected)) = n.counts %} {{ fmt::number(seen) }} of {{ fmt::number(expected) }}{% else if is_checked %} {{ n.reason }}{% endif %}{% endfor %}{% if self.unnamed() > 0 %}&nbsp;· and {{ fmt::number(self.unnamed()) }} more{% endif %}</p>
-{%- if !is_checked %}
-<p>How many of the events each of them has is {{ self.first_count() }}.</p>
+<p class="say">{% if let Some(word) = self.no_list() %}The relay list of this key: {{ self.unknown(word) }}{% else %}No relay list of this key is stored here{% endif %}. So this page cannot say whether the relays that the author names have the events.</p>
 {%- endif %}
+{%- if let Some(a) = activity %}
+<section class="block" id="activity" aria-labelledby="h-activity">
+  <div class="head"><h2 id="h-activity">Events per month</h2></div>
+  {{ a.chart.figure }}
+  {%- if a.outside > 0 %}<p class="cap">{{ fmt::number(a.outside) }} {% if a.outside == 1 %}event is{% else %}events are{% endif %} dated outside these months.</p>{% endif %}
+</section>
 {%- endif %}
-{%- endif %}
-{%- if let Some(found_on) = doc.found_on && !found_on.is_empty() %}
-<p>Seen on <a href="#found">{{ fmt::number(found_on.len()) }} {% if found_on.len() == 1 %}relay{% else %}relays{% endif %}</a> in all</p>
-{%- endif %}
-{{ source }}</section>
 <section class="block" id="latest" aria-labelledby="h-latest">
   <div class="head"><h2 id="h-latest">Latest events</h2><span class="aside">newest first</span></div>
   {%- if has_latest %}
@@ -43,40 +36,24 @@
   {%- else %}
   <p class="say">{% if profile.content.is_some() %}The profile has no text about its author.{% else %}{{ self.unknown("content not kept") }}{% endif %}</p>
   {%- endif %}
-  <p class="cap">The kind <span class="d">0</span> of {{ self.at(profile.created_at) }}: the current one of {{ fmt::number(profile.versions.get()) }} {% if profile.versions.get() == 1 %}version{% else %}versions{% endif %} stored here. A name and a text of a profile are what its author wrote; nothing in them is checked.</p>
+  <p class="cap">Written {{ self.at(profile.created_at) }}{% if profile.versions.get() > 1 %}, the current one of {{ fmt::number(profile.versions.get()) }} versions{% endif %}.</p>
 </section>
 {%- endif %}
 {%- if !declared.is_empty() %}
 <section class="block" id="declared" aria-labelledby="h-declared">
   <div class="head"><h2 id="h-declared">Declared relays</h2><span class="aside">do they have the events&nbsp;· last {{ fmt::quantity("90", "days") }}{% if let Some(day) = doc.complete_to %}&nbsp;· to <span class="d nowrap">{{ day }}</span>{% endif %}</span></div>
-  <p class="say">An event is <b>expected</b> on a relay when the author named the relay at the time of the event, this installation has read that time from the relay, and the relay still keeps events of that age. <b>Seen</b>: the relay was seen with it.</p>
   <table class="tbl rows mid"><thead><tr><th>Relay</th><th>Marker</th><th>Declared since</th><th>Seen of expected, {{ fmt::quantity("90", "d") }}</th></tr></thead><tbody>
   {%- for r in declared -%}
   <tr><td class="lead">{{ r.relay }}</td><td class="r" data-k="marker">{% if r.marker == "none" %}<span class="words muted">none</span>{% else %}<span class="d">{{ r.marker }}</span>{% endif %}</td><td data-k="declared since">{% if let Some(day) = r.since %}<span class="d nowrap">{{ day }}</span>{% else %}<span class="muted">–</span>{% endif %}</td><td class="w" data-k="seen of expected"><span class="say">{% if let Some((seen, expected)) = r.counts %}<span class="with-meter"><span class="nowrap">{% if let Some(events) = r.events %}<a href="{{ events }}">{{ fmt::number(seen) }}</a>{% else %}{{ fmt::number(seen) }}{% endif %} of {{ fmt::number(expected) }}</span>{{ r.meter }}</span>{% else %}{{ self.unknown(r.reason) }}{% endif %}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   {%- if self.listed() > declared.len() %}<p class="cap">{{ fmt::number(self.listed() - declared.len()) }} more relays in the JSON.</p>{% endif %}
-  <p class="cap">The relays of the current kind <span class="d">10002</span>. A relay with no marker is declared for reading and for writing. The number of expected events is not the same for each relay.</p>
 </section>
 {%- endif %}
 {%- if !kinds.is_empty() %}
 <section class="block" id="kinds" aria-labelledby="h-kinds">
-  <div class="head"><h2 id="h-kinds">Events by kind</h2>{% if let Some(events) = doc.events %}<span class="aside">{{ fmt::number(events.total) }} seen{% if let Some(day) = doc.complete_to %}, stored up to <span class="d nowrap">{{ day }}</span>{% endif %}</span>{% endif %}</div>
-  <table class="tbl rows mid"><thead><tr><th>Kind</th><th class="num">Events</th>{% if has_levels %}<th>Level</th><th>What is kept</th>{% endif %}</tr></thead><tbody>
-  {%- for k in kinds -%}
-  <tr><td class="lead">{% if let Some(path) = k.path %}<a href="{{ path }}"><span class="d">{{ k.kind }}</span></a>{% else %}<span class="d">{{ k.kind }}</span>{% endif %}{% if !k.name.is_empty() %} <span class="unit">{{ k.name }}</span>{% endif %}</td><td class="num r" data-k="events"><a href="{{ k.href }}">{{ fmt::number(k.events) }}</a></td>{% if has_levels %}<td data-k="level"><span class="d">{{ k.level }}</span></td><td class="w"><span class="say">{{ k.words }}</span></td>{% endif %}</tr>
-  {%- endfor -%}
-  </tbody></table>
-</section>
-{%- endif %}
-{%- if !doc.restricted_kinds.is_empty() %}
-<p class="cap" id="restricted">Private messages and the data of applications are in no number of this page, stored or not: this installation shows them only with a token.</p>
-{%- endif %}
-{%- if let Some(a) = activity %}
-<section class="block" id="activity" aria-labelledby="h-activity">
-  <div class="head"><h2 id="h-activity">Activity</h2><span class="aside">events per month in which they were created&nbsp;· <span class="d nowrap">{{ a.from }}</span> to <span class="d nowrap">{{ a.to }}</span>, so far</span></div>
-  {{ a.chart }}
-  {%- if a.outside > 0 %}<p class="cap">{{ fmt::number(a.outside) }} {% if a.outside == 1 %}event is{% else %}events are{% endif %} dated outside these months: an author can write any date.</p>{% endif %}
+  <div class="head"><h2 id="h-kinds">Events by kind</h2></div>
+  {{ ranked }}
 </section>
 {%- endif %}
 <div class="grid">
@@ -88,11 +65,9 @@
   <tr><td class="lead">{{ relay }}</td><td class="num r" data-k="events">{% if let Some(events) = events %}<a href="{{ events }}">{{ fmt::number(item.events) }}</a>{% else %}{{ fmt::number(item.events) }}{% endif %}</td><td data-k="declared"><span class="words">{% if item.declared %}yes{% else %}no{% endif %}</span></td><td data-k="first day"><span class="d nowrap">{{ item.first_insert_day }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
-  <p class="cap">First day: the day on which this installation first got an event of this author from the relay.</p>
   {%- if !holds_most.is_empty() %}
   <h3 class="minor">Not declared, holds 90 % or more</h3>
   <ul class="found">{% for item in holds_most %}<li>{{ self.link(item.relay) }}&nbsp;· {{ fmt::number(item.events) }} events ({{ self.share(item) }})&nbsp;· {{ self.declared_share(item) }} of the events it holds come from authors who declare it</li>{% endfor %}</ul>
-  <p class="cap">A relay that holds most of the author’s events is listed only when most of its events come from authors who declare it: an aggregator or an inbox relay holds them because other clients send them there.</p>
   {%- endif %}
 </section>
 {%- endif %}

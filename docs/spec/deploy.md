@@ -732,7 +732,7 @@ What needs free space is absolute: a merge or a compaction needs about the size 
 |---|---|---|---|
 | ClickHouse refuses inserts: the last defence | 10 GB (the floor) | 31 GB | 103 GB |
 | collection guard: live reads stop | 13 GB | 42 GB | 138 GB |
-| history guard: history, audit, import, rebuilds, compaction stop | 17 GB | 52 GB | 172 GB |
+| history guard: history, audit, import, rebuilds, compaction, the ranking and the monthly statistics stop | 17 GB | 52 GB | 172 GB |
 | alert `DiskLow` (or 14 days before the history guard) | 20 GB | 62 GB | 206 GB |
 
 The largest record partition is one month of `events` bodies at the default levels (282 B per event, estimate, [data.md#kind-groups](data.md#kind-groups)). With search on it holds the text index too, about 30% more ([config.md#search-cost](config.md#search-cost)): at 3 M a day about 34 GB, so the four thresholds are 41, 55, 68 and 82 GB. On a 2 TB disk at 3 M a day, history stops with 68 GB free, not with 500 GB. Every estimate of the months or years before the history guard (`init`, `config check`, the examples of [config.md](config.md)) uses one rule: the guard at the steady partition size of the answers, not the floor of a new installation. `status` shows the days left before the history guard at the growth of the last 7 days.

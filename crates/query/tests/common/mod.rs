@@ -110,6 +110,7 @@ pub(crate) async fn query(db: &TempDb) -> Query {
 pub(crate) async fn query_storing(db: &TempDb, kinds: KindPolicy) -> Query {
     let discovered = Collect {
         runs: true,
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
     open(db, discovered, kinds).await
@@ -132,6 +133,7 @@ pub(crate) fn source() -> Source {
 pub(crate) async fn anonymous(db: &TempDb) -> Query {
     let discovered = Collect {
         runs: true,
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
     let user = db.reader_public().await;

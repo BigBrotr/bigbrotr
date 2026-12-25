@@ -1580,6 +1580,7 @@ async fn pair_rules() {
     let reader = c.db.store_as(&c.db.reader().await).await;
     let collect = lookup::Collect {
         runs: true,
+        own_hosts: Default::default(),
         relays: lookup::Relays::Discovered,
     };
     let doc = async |u: &str| {

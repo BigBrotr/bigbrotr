@@ -3,12 +3,16 @@
 
 use std::time::SystemTime;
 
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::ops::prune::statistics::{
-    Copied, Kept, Of, TABLES, back, copies, forget, not_whole,
+    Copied, Kept, Of, TABLES, back, beside, copies, forget, not_whole,
 };
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
+use bigbrotr_store::pg::rows::governor;
 
 use super::super::clean_stop;
+use super::super::governor::at_guard;
 use super::*;
 
 /// The last insert day of the tables of this module, above every insert day of `rows`.
@@ -348,6 +352,7 @@ async fn a_backup_beside_a_removal_holds_the_copy() {
 
 /// The lock of the day job, as `crates/jobs` takes it.
 const DAY_PASS: &str = "SELECT pg_advisory_lock(hashtext('day_pass')::bigint)";
+const DAY_JOB: &str = "SELECT pg_advisory_lock(hashtext('day_job')::bigint)";
 const DAY_DONE: &str = "SELECT pg_advisory_unlock(hashtext('day_pass')::bigint)";
 
 /// The insert day 80 of the day job: a row of 2024-11 in `kind_day`, then its checkpoint; and a run of 2024-11 in `overlap`
@@ -446,16 +451,65 @@ async fn a_prune_waits_for_the_day_job() {
     assert_eq!(copied(&db).await, (80, 80));
 }
 
-// Property (restricted: a full disk): under a disk guard, where the holder of that lock stands still, `prune --before` does
-// not wait. Source of truth: docs/spec/flow.md#disk ("The guards must not block the way out").
+// Property (restricted: a full disk): `prune --before` does not wait for a holder of that lock that stands still until a
+// removal frees space: the day job while the governor says `stop`, and a rebuild, which has no lock `day_job`, past the
+// history guard. Source of truth: docs/spec/flow.md#disk ("The guards must not block the way out").
 #[tokio::test]
-async fn a_prune_on_a_full_disk_waits_for_no_day() {
-    let db = with_two_tables().await;
-    db.postgres().execute(DAY_PASS, &[]).await.unwrap();
-    engine_refusal(&db, u64::MAX / 2).await;
-    let doc = within("a prune under a disk guard", prune_m(db.store())).await;
-    assert_eq!(doc.unwrap().id, Some(1));
-    assert_eq!(copied(&db).await, (70, 40));
+async fn a_prune_on_a_full_disk_waits_for_no_one_that_stands_still() {
+    for is_day in [true, false] {
+        let db = with_two_tables().await;
+        db.postgres().execute(DAY_PASS, &[]).await.unwrap();
+        let free = bigbrotr_store::disk::volume(db.store()).await.unwrap().free;
+        let refuse = if is_day {
+            db.postgres().execute(DAY_JOB, &[]).await.unwrap();
+            // The tick that the day reads.
+            let stop = at_guard(Disk::Collection, Bulk::Stop);
+            governor::upsert(db.postgres(), &stop).await.unwrap();
+            u64::MAX / 2
+        } else {
+            free / 3 * 2
+        };
+        engine_refusal(&db, refuse).await;
+        let doc = within("a prune under a disk guard", prune_m(db.store())).await;
+        assert_eq!(doc.unwrap().id, Some(1));
+        assert_eq!(copied(&db).await, (70, 40));
+    }
+}
+
+// Property (race): beside a day that has both locks a removal has no right unless the last tick of the governor says `stop`:
+// with each other word the day goes on, and with no tick in the last 30 s nobody knows, so the removal waits. So it does
+// after the tick of a prune, whose engine refusal can be above the value that the day goes by. Source of truth:
+// docs/spec/data.md#prune-stats, the rows of `governor` written here.
+#[tokio::test]
+async fn a_removal_waits_for_a_day_that_no_tick_stops() {
+    let (db, _) = form_setup().await;
+    for lock in [DAY_PASS, DAY_JOB] {
+        db.postgres().execute(lock, &[]).await.unwrap();
+    }
+    let refuse = u64::MAX / 2;
+    engine_refusal(&db, refuse).await;
+    let goes = async || {
+        let min = DiskFreeMin::Bytes(refuse);
+        beside(db.store(), min).await.unwrap().is_some()
+    };
+    assert!(!goes().await, "no tick");
+    for (bulk, age_s, may) in [
+        (Bulk::Stop, 31, false),
+        (Bulk::Pause, 0, false),
+        (Bulk::Stop, 0, true),
+        (Bulk::Days, 0, false),
+    ] {
+        let mut tick = at_guard(Disk::Collection, bulk);
+        tick.at -= Duration::from_secs(age_s);
+        governor::upsert(db.postgres(), &tick).await.unwrap();
+        assert_eq!(goes().await, may, "{bulk:?} of {age_s} s ago");
+    }
+    let lean = kinds("4", Some(Poorer::Lean), None, Level::Lean);
+    let refused = prune::apply(db.store(), lean, None, true).await;
+    assert!(matches!(refused, Err(Error::PruneNoRoom { .. })));
+    let row = governor::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(row.bulk, Bulk::Stop);
+    assert!(!goes().await, "the prune ticks by its own guard");
 }
 
 // Property: the copies that a person has forgotten (`rebuild --drop-removed`) are off the disk, not hidden in it, and those

@@ -15,7 +15,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use bigbrotr_census::installation::Installation;
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{Running, TempDb};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -285,14 +285,8 @@ mod cycle {
         let sql = format!("ALTER USER {user} MODIFY SETTINGS max_concurrent_queries_for_user = 1");
         db.clickhouse().query(&sql).execute().await.unwrap();
         let beside = db.store_as("census").await;
-        let hold = async || {
-            let endless = "SELECT number FROM numbers(1000000000000)";
-            let mut rows = beside.clickhouse().query(endless).fetch::<u64>();
-            rows.next().await.unwrap();
-            rows
-        };
 
-        let held = hold().await;
+        let held = Running::on(&beside).await;
         let role = census(&db);
         until("the wait in PostgreSQL", || async {
             assert!(!role.ended(), "the census ended:\n{}", role.log());
@@ -307,7 +301,7 @@ mod cycle {
         let (status, log) = role.term().await;
         assert_eq!(status.code(), Some(0), "{log}");
 
-        let _held = hold().await;
+        let _held = Running::on(&beside).await;
         let role = census(&db);
         until("the census has its lock", || async {
             assert!(!role.ended(), "the census ended:\n{}", role.log());

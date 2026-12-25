@@ -29,7 +29,7 @@ fn rows(page: &[Tag], block: &str) -> Vec<Vec<String>> {
 }
 
 // Property (`web::coverage_parts_add_up`): each month of the page has the five parts of the document, which add up to
-// its collected relays, in its cells and in its meter; each relay and method of the document has its row in the same
+// its collected relays, in the numbers and under a pointer on the chart; each relay and method of the document has its row in the same
 // order, with its share. Source of truth: the two documents of `/v1/coverage`.
 #[tokio::test]
 async fn coverage_parts_add_up() {
@@ -44,11 +44,13 @@ async fn coverage_parts_add_up() {
         .ok();
     let items = months["items"].as_array().unwrap();
     assert!(!items.is_empty(), "{months}");
-    let shown = rows(&page, "months");
-    let meters: Vec<&Tag> = page.iter().filter(|t| t.is("meter")).collect();
-    assert_eq!((shown.len(), meters.len()), (items.len(), items.len()));
-    let mut rest = within(&page, "months");
-    for (item, cells) in items.iter().zip(&shown) {
+    let shown = rows(&page, "nums-months");
+    assert_eq!(shown.len(), items.len());
+    let chart = crate::chart::under_a_pointer(within(&page, "months"));
+    // the oldest month first, in the wide drawing and then in the narrow one
+    assert_eq!(chart.len(), 2 * items.len());
+    let chart = chart[..items.len()].iter().rev();
+    for ((item, cells), tip) in items.iter().zip(&shown).zip(chart) {
         let number = |field: &str| item[field].as_u64().unwrap();
         let parts = [
             "relays_covered",
@@ -69,19 +71,12 @@ async fn coverage_parts_add_up() {
             .map(u64::to_string)
             .collect();
         assert_eq!(cells[1..7], wanted, "{item}");
-        // the boxes of the meter that follows are the parts that are not zero
-        let meter = rest.iter().position(|t| t.is("meter")).unwrap();
-        rest = &rest[meter + 1..];
-        let boxes = rest.iter().take_while(|t| t.name != "/div");
-        let titles: Vec<&str> = boxes.filter_map(|t| t.get("title")).collect();
-        let names = ["covered", "partly", "refused", "paused", "not asked"];
-        let wanted: Vec<String> = names
-            .iter()
-            .zip(parts)
-            .filter(|(_, n)| *n > 0)
-            .map(|(name, n)| format!("{name} {n}"))
-            .collect();
-        assert_eq!(titles, wanted, "{item}");
+        let names = ["Covered", "Partly", "Refused", "Paused", "Not asked"];
+        for (name, n) in names.into_iter().zip(parts) {
+            let said = tip.to_lowercase();
+            let wanted = format!(" · {} · {n}", name.to_lowercase());
+            assert!(said.contains(&wanted), "{wanted}: {tip}");
+        }
     }
 
     let relays = asked(addr, "/v1/coverage", OPS).await.ok();

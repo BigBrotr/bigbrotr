@@ -24,20 +24,18 @@ PARTS = [
     (".ctx", '<b>The context line</b>: whose page this is and of when: the name of the installation, "a BigBrotr installation", '
              '"data as of" and a link to "About". A token holder sees the version, the configuration hash, "data as of", the '
              'verdict "status ●ok" and "log out".'),
-    ("main .title", '<b>The title line</b>: "Event" and the id in mono, the link "JSON" at the right. Under it the facts: the '
-                    'kind with its name, "id recomputed", "signature verified", the level, the <code>note1</code> form.'),
-    ("main .answer", '<b>The answer in short</b>, in three parts: on how many of the author\'s write relays it is, and where it '
-                     'is absent; the collected relays by what each said of it (served, announced, absent at the last check, not '
-                     'asked, refused, cannot be proved), with one bar; the first live sighting after <code>created_at</code>, the '
-                     'relays that did not return it when asked again, and what cites it.'),
-    ("main .answer .src", '<b>The source line</b>: the views (<code>bb.presence_of</code>, <code>bb.write_relay_span</code>), '
-                            '"as of", "JSON", "SQL". It closes every block.'),
+    ("main .title", '<b>The title line</b>: "Event" and the id in mono. Under it the facts: the kind with its name, "id recomputed", '
+                    '"signature verified", the level, the <code>note1</code> form.'),
+    ("main .ans", '<b>The answer</b>: how many of the collected relays had the event, in large; under it, smaller, how long after its '
+                  'date it was first seen live.'),
+    ("main .answer", '<b>What was seen</b>: on how many of the author\'s write relays it is, and where it is absent; the collected '
+                     'relays by what each said of it, with one bar; the relays that did not return it when asked again, and what cites it.'),
     ("#content", '<b>"Content"</b>: the author, with the names "as written, not checked"; the content as plain text, its links '
                  'not followed; the time, the size and the tags. An event with a mark is shown the same way, with its mark.'),
-    ("#facts", '<b>"Event"</b>: the stored fields, with "id check", "signature", "marks", the insert day and its provenance.'),
-    ("#provenance", '<b>"Which relays had it"</b>: the heading of a group and one sentence on what absence means.'),
-    ("#timeline", '<b>"Provenance timeline"</b>: one mark per relay at its first live sighting, as time after '
-                  '<code>created_at</code> on a log axis (1 min, 1 h, 1 d); under 2 s it reads "&lt; 2 s".'),
+    ("#facts", '<b>"Event"</b>: the stored fields, with "id check", "signature", "marks" and the day on which it was stored here.'),
+    ("#provenance", '<b>"Which relays had it"</b>: the heading of a group.'),
+    ("#arrivals", '<b>"When each relay had it"</b>: one mark per relay at its first live sighting, as time after the date of the event '
+                  'on a log axis (1 min, 1 h, 1 d); under 2 s it reads "&lt; 2 s".'),
 ]
 
 

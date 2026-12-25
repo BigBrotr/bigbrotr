@@ -9,22 +9,17 @@ use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_store::Store;
 use bigbrotr_store::alias::{AliasTest, Step, Verdict};
-use bigbrotr_store::client::{Places, RowStream};
+use bigbrotr_store::client::Places;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{Machine, most_statements};
-use bigbrotr_store::testkit::TempDb;
-
-/// A statement that no test waits to the end of.
-const LONG: &str = "SELECT number FROM numbers(1000000000000)";
+use bigbrotr_store::testkit::{Running, TempDb};
 
 /// `n` statements of `store` that run until they are dropped, each with its place.
-async fn running(store: &Store, n: usize) -> Vec<RowStream<u64>> {
+async fn running(store: &Store, n: usize) -> Vec<Running> {
     let mut held = Vec::new();
     for _ in 0..n {
-        let mut rows = store.clickhouse().query(LONG).fetch::<u64>();
-        rows.next().await.unwrap();
-        held.push(rows);
+        held.push(Running::on(store).await);
     }
     held
 }

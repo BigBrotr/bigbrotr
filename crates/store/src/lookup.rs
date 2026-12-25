@@ -294,6 +294,26 @@ pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found
     })
 }
 
+/// Whether `after` is a cursor that a page of `event_relays` can take, for the event that `input` names and before it is looked
+/// for. A cursor binds the id of its event, which an address gives only with the event: one of another event is found then.
+pub fn relays_cursor(
+    input: &Input,
+    at: Option<Time>,
+    now_ms: i64,
+    filter: &EventRelayFilter,
+    after: Option<&str>,
+) -> Result<(), LookupError> {
+    let id = match input {
+        Input::Event(id) | Input::Hex(id) => Some(hex::encode(id.0)),
+        Input::Address(_) | Input::Author(_) => None,
+    };
+    let of = id.as_deref().unwrap_or_default();
+    match page::place(of, filter, at, after, now_ms) {
+        Err(LookupError::Cursor) if id.is_none() => Ok(()),
+        asked => asked.map(|_| ()),
+    }
+}
+
 /// The page of the collected relays of the event of `head` at `at` that `filter` names (docs/spec/api.md#res-event-relays), at
 /// most `limit` items after the cursor `after`, a `next` of an earlier page. A span back from `now_ms` as `at` is one
 /// instant on every page: that of page 1. `NoRelay` for the URL of a relay that collect did not read up to then.

@@ -23,17 +23,15 @@
 <main id="main" class="wrap">
 <div class="title">
   <h1>Ranking</h1>
-  <a class="twin" href="/v1/rank">JSON</a>
 </div>
 <ul class="inline sub"><li><span class="d">10</span> seeds</li><li>over the memory bound</li></ul><div class="notice err"><svg class="mark sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Error: </span><div><p><b>The follow graph is over the memory bound</b></p><p>The job counts keys and edges before it loads the graph, and does not run over the bound, 1/16 of <code>memory</code>: the counts are below. Fewer seeds do not help: the graph is the same for any seeds. With <code>memory</code>&nbsp;=&nbsp;<span class="q">14<span class="unit"> GB</span></span> the bound is <span class="q">0.88<span class="unit"> GB</span></span>, if the machine has that memory.</p><p class="ways">Ways forward:<code><span class="w">in bigbrotr.toml:</span> [resources] memory = &quot;14GB&quot;</code><code class="nowrap">bigbrotr config check</code><code>bigbrotr config env &amp;&amp; docker compose up -d</code></p></div></div><p class="cap">HTTP <span class="d">503</span> <code>index-incomplete</code>&nbsp;· <a href="status.html">status page</a></p><section class="block" id="counts" aria-labelledby="h-counts">
   <div class="head"><h2 id="h-counts">The counts</h2></div>
   <dl class="facts"><dt>keys</dt><dd class="w"><span class="d">14,212,480</span><span class="note">4 B for the offsets, 4 B for the out-degree and two 8 B scores each</span></dd><dt>edges</dt><dd class="w"><span class="d">131,509,772</span><span class="note">4 B each</span></dd><dt>need</dt><dd class="w"><span class="q">0.87<span class="unit"> GB</span></span></dd><dt>bound</dt><dd class="w"><span class="q">0.69<span class="unit"> GB</span></span><span class="note"><code>memory</code>&nbsp;/&nbsp;16 (<span class="q">11<span class="unit"> GB</span></span>), a fixed share of maintain while seeds are set</span></dd></dl>
-  <div class="src"><span class="w">PostgreSQL: status rows</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/status">JSON</a><span class="w">no SQL</span></span></div>
 </section>
+<div class="folds"><!-- numbers --><!-- /numbers --><details id="cite"><summary><h2>Cite, download, query</h2></summary><div class="src"><span class="w">PostgreSQL: status rows</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/status">JSON</a><span class="w">no SQL</span></span></div><!-- sources --><!-- /sources --><p class="twin" data-check-skip="measure">as JSON: <a href="/v1/rank"><code>/v1/rank</code></a></p></details></div>
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">0.10.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· private mode&nbsp;· <a href="/docs">API reference</a></p>
-  <p class="twin" data-check-skip="measure">this page as JSON: <a href="/v1/rank"><code>/v1/rank</code></a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
 </body>

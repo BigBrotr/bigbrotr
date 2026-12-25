@@ -443,6 +443,20 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         table: "resources",
+        name: "own_hosts",
+        release: "v0.6",
+        takes: "array of host names, each as in the URLs of its relays, with no port",
+        unit: None,
+        readers: &[Collect, Census],
+        read: |file, item, config| {
+            if let Some(hosts) = file.own_hosts(item) {
+                config.own_hosts = hosts;
+            }
+        },
+        write: |c| Some(list(c.own_hosts.names())),
+    },
+    Key {
+        table: "resources",
         name: "quiet_hour",
         release: "v0.3",
         takes: r#"a time of the day, `"HH:MM"` in UTC or `"HH:MM+HH:MM"` with an offset from it"#,

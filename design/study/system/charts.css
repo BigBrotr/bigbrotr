@@ -34,6 +34,7 @@
 .chart-nums > summary { cursor: pointer; color: var(--muted); font-size: var(--text-xs); width: max-content; }
 .chart-nums > summary:hover { color: var(--accent); }
 .chart-nums[open] > summary { margin-bottom: var(--s-2); }
+.chart-nums > h3 { font: 650 var(--text-md)/var(--lh-md) var(--font-text); margin: 0 0 var(--s-1); }
 .chart-nums .scroll-x + .scroll-x { margin-top: var(--s-3); }
 .chart-nums .tbl { font-size: var(--text-sm); }
 
@@ -131,6 +132,18 @@
 .ch .band { fill: var(--c, var(--ink)); }
 .ch .bar { fill: var(--c, var(--ink-2)); }
 .ch .bar-part { fill: none; stroke: var(--ink-2); stroke-width: 1; }
+
+/* the value under a pointer: a target over the whole height of a period, the lit mark, and the words on the night of the
+   bar in both themes. A tap on a phone is a hover too, so nothing here needs a script or a stop of the keyboard. */
+.ch .hits rect { fill: transparent; }
+.ch .hits svg { overflow: visible; }
+.ch .hits .lit, .ch .hits svg { visibility: hidden; pointer-events: none; }
+.ch .hits .lit { fill: var(--accent); }
+.ch .hits > g:hover > :is(.lit, svg), .ch .hits > g.is-hover > :is(.lit, svg) { visibility: visible; }
+.ch .hits svg > rect { fill: var(--bar-bg); stroke: var(--bar-line); stroke-width: 1; rx: 3px; }
+.ch .hits text { fill: var(--bar-ink); font-family: var(--font-text); }
+.ch .hits .val { fill: var(--bar-ink); font-family: var(--font-mono); }
+.ch .hits text.val { text-anchor: end; }
 
 .ch .band-out { fill: none; stroke: var(--c, var(--ink)); stroke-width: 2; }
 

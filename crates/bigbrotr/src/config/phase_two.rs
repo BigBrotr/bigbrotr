@@ -532,6 +532,10 @@ impl File {
                 "resources.page_max",
                 json!({"events": config.page_max, "at_this_memory": c.page_max(config.page_max)}),
             ),
+            plain(
+                "resources.own_hosts",
+                json!(config.own_hosts.names().collect::<Vec<_>>()),
+            ),
             plain("resources.quiet_hour", json!(config.quiet_hour.to_string())),
             plain(
                 "resources.arrivals",

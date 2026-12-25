@@ -276,6 +276,21 @@ impl Query {
         .await
     }
 
+    /// Refuses a limit or a cursor that no page of `event_relays` takes, for a door that has not looked for the event yet: a
+    /// wrong question has one answer, whether the event is here or not.
+    pub fn check_relays(
+        &self,
+        input: &Input,
+        at: Option<Time>,
+        filter: &EventRelayFilter,
+        limit: u16,
+        after: Option<&str>,
+    ) -> Result<(), ReadError> {
+        rows(limit)?;
+        let asked = lookup::relays_cursor(input, at, Wall.now_ms(), filter, after);
+        asked.map_err(|e| refused(e, sought(input), None, Vec::new()))
+    }
+
     /// Where the event was seen, and with `first` its first relays too: those that have one of these words, that many, as
     /// `event_relays` gives them.
     pub async fn event_seen(
@@ -567,6 +582,7 @@ mod tests {
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             Collect {
                 runs: true,
+                own_hosts: Default::default(),
                 relays: Relays::Discovered,
             },
             KindPolicy::all(Level::Full),

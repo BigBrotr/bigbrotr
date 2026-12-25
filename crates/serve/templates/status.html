@@ -1,23 +1,23 @@
 {% extends "base.html" %}
 
-{#- A part, half a page wide, with the command that prints it. -#}
+{#- A closed part, with the command that prints it. Its id is inside, so a link to it opens it. -#}
 {%- macro part(id, name, aside, tick) -%}
-<section class="block c-6" id="{{ id }}" aria-labelledby="h-{{ id }}">
-  <div class="head"><h2 id="h-{{ id }}">{{ name }}</h2>{% if !aside.is_empty() %}<span class="aside"><code class="nowrap">{{ aside }}</code></span>{% endif %}</div>
+<details class="part"><summary><h3>{{ name }}</h3></summary>
+<div id="{{ id }}">
+  {% if !aside.is_empty() %}<p class="cap"><code class="nowrap">{{ aside }}</code> prints the same</p>{% endif %}
   {% if let Some(since) = tick.silent() %}<p class="say">{{ crate::web::state::lens(Lens::Down, "stale") }} no sign of life since {{ since }}: these are the last values.</p>{% endif %}
   {% if tick.prunes %}<p class="say">{{ crate::web::state::lens(Lens::Part, "paused") }} collect waits for a prune: no relay is read until it ends, and these are the last values.</p>{% endif %}
   {{ caller() }}
-</section>
+</div></details>
 {%- endmacro -%}
 
 {% block main %}
 <div class="title">
   <h1>Status</h1>
-  {% if let Some(json) = self.json() %}<a class="twin" href="{{ json }}">JSON</a>{% endif %}
 </div>
 <ul class="inline sub"><li>as of {{ self.at(doc.as_of_ms) }}</li>
-{%- if self.is_refreshing() %}<li>refreshes every <span class="q">10<span class="unit">&nbsp;s</span></span>&nbsp;· <a href="/status?refresh=off">pause</a></li>{% else %}<li>refresh paused&nbsp;· <a href="/status">resume</a></li>{% endif -%}
-<li>the same document as <code class="nowrap">bigbrotr status</code></li></ul>
+{%- if self.is_refreshing() %}<li>refreshes every <span class="q">10<span class="unit">&nbsp;s</span></span>&nbsp;· <a href="{{ other }}">pause</a></li>{% else %}<li>refresh paused&nbsp;· <a href="{{ other }}">resume</a></li>{% endif -%}
+</ul>
 <section class="verdict-s" id="verdict" aria-label="The verdict"><p class="verdict-big">{{ self.verdict() }}{% if let Some(reason) = doc.verdict.reason %} <code class="reason">{{ fmt::visible(reason) }}</code>{% endif %}</p>
 {%- if !is_explained %}
 {%- for fact in first.why() %}<p class="verdict-why">{{ crate::web::status::fact(fact) }}</p>{% endfor -%}
@@ -34,11 +34,27 @@
 </tbody></table>
 </section>
 {%- endif %}
+{%- if is_welcome %}
 {{ summary }}
-<nav class="partnav" aria-label="The parts of this page"><span class="lab">more</span>
-{%- for part in ["collect", "history", "relays", "census", "disk", "backup"] %}<a href="#{{ part }}">{{ part }}</a>{% endfor -%}
-<span class="lab">and</span><a href="#maintain">maintain</a><a href="#roles">roles</a><a href="#alerts">alerts</a></nav>
-<div class="grid parts">
+{%- endif %}
+{%- if let Some(m) = movement %}
+<section class="block" id="movement" aria-labelledby="h-movement">
+  <div class="head"><h2 id="h-movement">Over time</h2></div>
+  {{ m.choices }}
+  <div class="moved">
+  {%- for moved in m.charts %}
+  <section id="{{ moved.id }}" aria-labelledby="h-{{ moved.id }}"><div class="title"><h3 id="h-{{ moved.id }}">{{ moved.name }}</h3>{% if let Some(info) = moved.info %}{{ info }}{% endif %}</div>{{ moved.chart.figure }}</section>
+  {%- endfor %}
+  </div>
+</section>
+{%- else %}
+<p class="say">How it went over time cannot be read now.</p>
+{%- endif %}
+<section class="group" id="parts" aria-labelledby="h-parts"><h2 id="h-parts">Every part</h2>
+<div class="parts">
+{%- if !is_welcome %}
+<details class="part"><summary><h3>Summary</h3></summary><div>{{ summary }}</div></details>
+{%- endif %}
 {%- if let Some((tick, c)) = collect %}
 {% call part("collect", "Collect", "bigbrotr status collect", tick) %}
 <table class="tbl own rows mid dense"><thead><tr><th>Stage</th><th class="num">p95</th></tr></thead><tbody>
@@ -84,8 +100,8 @@
 <dt>addresses</dt><dd class="w">{{ self.count(c.relays.addresses) }} and {{ self.count(c.relays.addresses_cdn) }} CDN addresses</dd></dl>
 {% endcall %}
 {%- endif %}
-{%- if let (Some((tick, _)), Some(d)) = (collect, doc.disk) %}
-{% call part("disk", "Disk", "bigbrotr status disk", tick) %}
+{% call part("disk", "Disk", "bigbrotr status disk", disk) %}
+{%- if let Some(d) = doc.disk %}
 <p class="disk-line"><span class="fig-num">{{ self.size(d.free_bytes) }}</span> <span class="muted">free of</span> {{ self.size(d.volume_bytes) }}</p>
 <dl class="facts"><dt>used</dt><dd class="w">{{ self.size(d.used_bytes) }}<span class="note">by ClickHouse</span></dd>
 <dt>days to the history guard</dt><dd class="w">{% if let Some(days) = d.days_to_history_guard %}about {{ fmt::number(days) }} days <span class="muted">est</span><span class="note">at the growth of the last week</span>{% else %}{{ self.dash() }}{% endif %}</dd></dl>
@@ -94,8 +110,10 @@
 <tr><td class="lead">{{ guard }}</td><td class="num r">{{ self.size(bytes) }}</td><td class="w br" data-k="what stops"><span class="say">{{ stops }}</span></td></tr>
 {%- endfor -%}
 </tbody></table>
-{% endcall %}
+{%- else %}
+<p class="say">{{ crate::web::state::unknown("not known yet") }}: it comes with the first numbers.</p>
 {%- endif %}
+{% endcall %}
 {%- if let Some((tick, m)) = maintain %}
 {% call part("backup", "Backup", "bigbrotr status backup", tick) %}
 <dl class="facts">
@@ -125,6 +143,9 @@
 {%- if let Some(w) = m.waits_for_space -%}
 <dt>waits for space</dt><dd class="w"><code>{{ fmt::visible(w.table) }}</code> {{ self.size(w.need_bytes) }}<span class="note">needs {{ self.size(w.missing_free_bytes) }} more free space</span></dd>
 {%- endif -%}
+{%- if m.statistics_held_by.is_some() -%}
+<dt>daily statistics</dt><dd class="w">wait for a prune</dd>
+{%- endif -%}
 {%- if let Some(index) = m.text_index -%}
 <dt>text index</dt><dd class="w">{{ self.word(index.state) }}&nbsp;· {{ fmt::number(index.progress) }} %{% if let Some(stop) = index.stop %}<span class="note">{{ bigbrotr_query::status::index_stopped(stop) }}&nbsp;· {{ self.at(stop.at_ms) }}</span>{% endif %}</dd>
 {%- endif -%}
@@ -151,9 +172,7 @@ no run yet
 </dl>
 {% endcall %}
 {%- endif %}
-</div>
-<section class="block" id="roles" aria-labelledby="h-roles">
-  <div class="head"><h2 id="h-roles">Roles</h2><span class="aside">since when each one runs</span></div>
+<details class="part"><summary><h3>Roles</h3></summary><div id="roles">
   <dl class="facts">
   {%- for role in roles -%}
   <dt><code>{{ role.name }}</code></dt><dd class="w">{{ role.since }}<span class="note">last sign of life {{ role.age }} ago{% if role.prunes %}&nbsp;· waits for a prune{% endif %}</span></dd>
@@ -162,13 +181,11 @@ no run yet
   {%- if self.is_config_unknown() %}
   <p class="cap">Whether each role runs with the files of the install folder is not said here: this page does not see that folder. On the host, <code>bigbrotr status</code> says it.</p>
   {%- endif %}
-</section>
-<section class="block" id="alerts" aria-labelledby="h-alerts">
-  <div class="head"><h2 id="h-alerts">Alerts</h2><span class="aside">evaluated by <code>maintain</code></span></div>
+</div></details>
+<details class="part"><summary><h3>Alerts that ended, and their delivery</h3></summary><div id="alerts">
   {%- if doc.alerts.is_none() %}<p class="say">{{ self.dash() }} <code>maintain</code> has evaluated no rule yet.</p>
-  {%- else if firing.is_empty() %}<p class="say">No alert and no warning is firing.</p>
-  {%- else %}<p class="say">What is firing now stands <a href="#firing">at the top</a>.</p>{% endif %}
-  <h3 class="minor">Ended in the last 24 h</h3>
+  {%- endif %}
+  <h4 class="minor">Ended in the last 24 h</h4>
   {%- if let Some(ended) = doc.alerts_ended -%}
   {%- if ended.is_empty() %}<p class="say">None.</p>
   {%- else %}<table class="tbl rows mid alerts"><thead><tr><th>Alert</th><th>Severity</th><th>From (UTC)</th><th>To (UTC)</th></tr></thead><tbody>
@@ -188,6 +205,6 @@ no run yet
   </dd>
   {%- endfor -%}
   </dl>
-</section>
-{{ self.source() }}
+</div></details>
+</div></section>
 {% endblock %}

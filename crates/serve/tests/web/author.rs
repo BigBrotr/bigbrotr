@@ -142,8 +142,9 @@ async fn author_blocks_equal_document() {
     }
     assert!(words(&page).contains("mara"), "the name of the profile");
     let profile = part("profile");
-    let versions = format!("the current one of {} version", doc["profile"]["versions"]);
-    assert!(profile.contains(&versions), "{versions}: {profile}");
+    // of one version there is nothing to say
+    assert_eq!(doc["profile"]["versions"], 1);
+    assert!(!profile.contains("version"), "{profile}");
     assert!(profile.contains("a text"), "{profile}");
 
     let latest = asked(addr, &format!("/v1/events?authors={AUTHOR}&limit=10"), OPS)

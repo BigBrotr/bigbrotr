@@ -52,19 +52,16 @@ def crumb(theme):
             + f'<a href="{W.href("/stats")}#{theme}">{THEME[theme]}</a></nav>')
 
 
-def title(question, json, facts=(), csv=None, complete=S.COMPLETE_TO, complete_words=None):
-    """The title line: the question in words; its twins at the right; under it the short facts and "complete to"."""
-    out = W.title(question, json=json, sub=[*facts, complete_words or f"complete to {W.day(complete)}"])
-    if csv:
-        out = out.replace(f'<a class="twin" href="{esc(json)}">JSON</a>',
-                          f'<span class="twin"><a href="{esc(json)}">JSON</a>{SEP}<a href="{esc(csv)}">CSV</a></span>')
-    return out
+def title(question, facts=(), csv=None, complete=S.COMPLETE_TO, complete_words=None):
+    """The title line: the question in words; under it the short facts and "complete to"."""
+    out = W.title(question, sub=[*facts, complete_words or f"complete to {W.day(complete)}"])
+    return out + (W.csv(csv) if csv else "")
 
 
 def answer(items, source=None):
     """The answer: up to four figures in the form of the tiles of the home, each with its period in its label and
     its change under it; then the source line of the summary that they read."""
-    return W.tiles(items, "The answer") + (f'<div class="figs-src">{source}</div>' if source else "")
+    return W.tiles(items, "The answer") + (source or "")
 
 
 def meaning(text):
@@ -143,7 +140,7 @@ def qpage(file, route, question, theme, *, json, cli, facts=(), note="", answer_
     """One question page, the ten parts in their order. public: an anonymous reader in public mode (the default);
     a state whose notice holds commands for the operator is drawn for a token holder."""
     csv_ = (json + ("&" if "?" in json else "?") + "format=csv") if csv else None
-    body = (ASKED + crumb(theme) + title(question, json, facts, csv_, complete, complete_words) + note + answer_
+    body = (ASKED + crumb(theme) + title(question, facts, csv_, complete, complete_words) + note + answer_
             + (meaning(meaning_) if meaning_ else "")
             + (W.grid(*main, cls="qmain") if main else "")
             + (W.grid(*details) if details else "") + extra
@@ -1184,7 +1181,7 @@ def index_body(rows, state=None, head_words=None, note=""):
     for t in themes:
         body.append({"id": t, "cls": "grp", "tdcls": "grp", "span": f"<h3>{THEME[t]}</h3>"})
         body += index_rows([r for r in rows if r[0] == t], state)
-    head_ = W.title("Statistics", json="/v1/stats", sub=[head_words or f"complete to {W.day(S.COMPLETE_TO)}"])
+    head_ = W.title("Statistics", sub=[head_words or f"complete to {W.day(S.COMPLETE_TO)}"])
     src = W.src([], json="/v1/stats", words="one document: the list of the questions, each with its answer now",
                 sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nORDER BY tbl;")
     block = W.block("questions", f"{n(len(rows))} questions in {n(len(themes))} themes",

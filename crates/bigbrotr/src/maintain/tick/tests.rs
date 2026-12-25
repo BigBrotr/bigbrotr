@@ -14,7 +14,9 @@ use bigbrotr_store::pg::rows::derived as checkpoint;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::pg::rows::role_status::{self, Role, State};
+use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::Lane;
 
 use super::*;
 use crate::alerts::notify::tests::{Answering, Got, all_answered, courier, idle, receiver};
@@ -30,6 +32,7 @@ mod held;
 mod schema;
 
 const HOUR: i64 = 3_600_000;
+const DAY_MS: i64 = 24 * HOUR;
 
 /// The key `backups` of a test: another number than the default.
 pub(in crate::maintain) const BACKUP_DAYS: u32 = 141;
@@ -77,7 +80,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         courier,
         loaded: false,
         undelivered: Vec::new(),
-        disk_day: None,
+        hour: None,
         lock: None,
         locked_ms: 0,
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
@@ -1074,9 +1077,9 @@ async fn relay_map_cycle() {
     unlock(m).await;
 }
 
-// alerts::growth_feeds_disk_low. Property: the first tick of a UTC day writes the bytes of the active parts of every
-// table into `disk_day`, a later tick of the day writes nothing, also after a restart, and the first tick of the next
-// day writes again. With 7 days of readings that grow so fast that the history guard is 13 days away, `DiskLow` fires
+// alerts::growth_feeds_disk_low. Property: the first tick of a UTC hour writes the bytes of the active parts of every
+// table into `status_hour`, a later tick of the hour writes nothing, also after a restart, and the first tick of the next
+// hour writes again. With 7 days of readings that grow so fast that the history guard is 13 days away, `DiskLow` fires
 // at once although the free space is above the alert floor; at 15 days it does not. Source of truth:
 // docs/spec/flow.md#growth, docs/spec/flow.md#alerts (`DiskLow`), the sizes in `system.parts`, the readings planted here.
 #[tokio::test]
@@ -1089,15 +1092,15 @@ async fn growth_feeds_disk_low() {
         row::upsert(pg, &collect(ms, ms)).await.unwrap();
         m.tick(at(ms)).await;
     };
-    let days = async || -> Vec<(i32, i64)> {
-        let sql = "SELECT day, bytes FROM disk_day ORDER BY day";
+    let hours = async || -> Vec<(i32, i64)> {
+        let sql = "SELECT hour, tables FROM status_hour ORDER BY hour";
         let rows = pg.query(sql, &[]).await.unwrap();
         rows.iter().map(|r| (r.get(0), r.get(1))).collect()
     };
-    let day = |ms: i64| i32::try_from(ms / DAY_MS).unwrap();
+    let hour = |ms: i64| i32::try_from(ms / HOUR).unwrap();
     let mut m = maintain(&db, &url, courier(None, None)).await;
     run(&mut m, NOW).await;
-    let first = days().await;
+    let first = hours().await;
     let bytes: u64 = db
         .clickhouse()
         .query("SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase()")
@@ -1105,27 +1108,27 @@ async fn growth_feeds_disk_low() {
         .await
         .unwrap();
     assert!(bytes > 0);
-    assert_eq!(first, [(day(NOW), i64::try_from(bytes).unwrap())]);
+    assert_eq!(first, [(hour(NOW), i64::try_from(bytes).unwrap())]);
     run(&mut m, NOW + 10_000).await;
     unlock(m).await;
     let mut m = maintain(&db, &url, courier(None, None)).await;
     run(&mut m, NOW + 20_000).await;
-    assert_eq!(days().await, first);
-    let next = (NOW / DAY_MS + 1) * DAY_MS;
+    assert_eq!(hours().await, first);
+    let next = (NOW / HOUR + 1) * HOUR;
     run(&mut m, next).await;
-    let written: Vec<i32> = days().await.into_iter().map(|(d, _)| d).collect();
-    assert_eq!(written, [day(NOW), day(next)]);
+    let written: Vec<i32> = hours().await.into_iter().map(|(h, _)| h).collect();
+    assert_eq!(written, [hour(NOW), hour(next)]);
     unlock(m).await;
 
     // Free space and the history guard of the `governor` row of the tests: 3.19 TB and 5/3 × 10 GB.
     let left = 3_190_000_000_000 - 10_000_000_000 * 5 / 3;
     for (to_guard, fires) in [(13, true), (15, false)] {
-        pg.batch_execute("DELETE FROM disk_day").await.unwrap();
+        pg.batch_execute("DELETE FROM status_hour").await.unwrap();
         for n in 0..=7 {
             let at_day = NOW - (7 - n) * DAY_MS;
             pg.execute(
-                "INSERT INTO disk_day (day, at, bytes) VALUES ($1, $2, $3)",
-                &[&day(at_day), &at(at_day), &(n * (left / to_guard))],
+                "INSERT INTO status_hour (hour, at, tables) VALUES ($1, $2, $3)",
+                &[&hour(at_day), &at(at_day), &(n * (left / to_guard))],
             )
             .await
             .unwrap();
@@ -1136,6 +1139,54 @@ async fn growth_feeds_disk_low() {
         assert_eq!(firing(&db).await, want, "{to_guard} days");
         unlock(m).await;
     }
+}
+
+// Property: the row of an hour holds the values of that tick: the free space of the governor, the memory and the live delay
+// of collect, and the events of `seen`; with a collect that stopped it has no memory and no delay, and a delay of 0,
+// which collect writes for a minute with no live event, is none. Source of truth: docs/spec/flow.md#hours, the rows
+// written here.
+#[tokio::test]
+async fn a_row_of_an_hour_says_what_the_tick_saw() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let pg = db.postgres();
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    let added = seen::Added {
+        events: 70,
+        relays: vec![1],
+        ins: u16::try_from(NOW / DAY_MS).unwrap(),
+        at: at(NOW - 1),
+    };
+    seen::add(pg, Lane::Live, &added).await.unwrap();
+    let with = |ms: i64, tick: i64, delay_s: f64| {
+        let mut g = collect(ms, tick);
+        g.stages["collect"]["lag"]["live_p95_s"] = serde_json::json!(delay_s);
+        g
+    };
+    // before the first row of collect
+    m.tick(at(NOW - HOUR)).await;
+    for (n, tick, delay_s) in [(0, 0, 1.25), (1, 0, 0.0), (2, 1, 1.25)] {
+        let ms = NOW + n * HOUR;
+        // the last one is a collect that stopped an hour ago
+        let row = with(ms, ms - tick * HOUR, delay_s);
+        row::upsert(pg, &row).await.unwrap();
+        m.tick(at(ms)).await;
+    }
+    let first = hour_of(at(NOW - HOUR));
+    let mut rows = m.coordination.hours(first).await.unwrap();
+    let start = rows.remove(0);
+    let known = (start.disk_free, start.memory, start.delay_ms, start.events);
+    assert_eq!(known, (None, None, None, Some(70)));
+    let g = collect(NOW, NOW);
+    let used = g.stages["collect"]["memory"]["used_bytes"].as_u64();
+    assert!(used.is_some());
+    let got: Vec<_> = rows.iter().map(|h| (h.memory, h.delay_ms)).collect();
+    assert_eq!(got, [(used, Some(1_250)), (used, None), (None, None)]);
+    for row in rows {
+        assert_eq!(row.disk_free, u64::try_from(g.disk_free).ok());
+        assert_eq!(row.events, Some(70));
+    }
+    unlock(m).await;
 }
 
 // alerts::posts_leave_a_read_only_postgres. Property: with a PostgreSQL that takes no write (its session is read-only,
@@ -1372,7 +1423,7 @@ async fn a_prune_is_no_alert() {
 }
 
 // alerts::a_migrate_holds_the_alerts. Property: while a `migrate` is announced, a tick of maintain and its clean stop
-// write the `role_status` row and nothing else (`alert_state`, `disk_day`, `job`, the epoch number of a stopped import
+// write the `role_status` row and nothing else (`alert_state`, `status_hour`, `job`, the epoch number of a stopped import
 // and the repair checkpoint stay as they were, also on a new UTC day, at the first sight of a backup target and after a start of the host, and the record
 // tables keep their engine refusal), and send no post and no heartbeat: not for `DiskLow` that ends, not for
 // `ClockOffset` that starts, not for the paused collect whose row gets old. After it, maintain ticks before collect,
@@ -1396,7 +1447,7 @@ async fn migrate_under(replaced: bool) {
     // Every row of these tables, as text.
     let written = async || -> Vec<String> {
         let sql = "SELECT 'alert_state ' || t::text FROM alert_state t \
-                   UNION ALL SELECT 'disk_day ' || t::text FROM disk_day t \
+                   UNION ALL SELECT 'status_hour ' || t::text FROM status_hour t \
                    UNION ALL SELECT 'job ' || t::text FROM job t \
                    UNION ALL SELECT 'open_epoch ' || t::text FROM open_epoch t \
                    UNION ALL SELECT 'marked_day ' || t::text FROM marked_day t ORDER BY 1";
@@ -1431,7 +1482,7 @@ async fn migrate_under(replaced: bool) {
     let stopped = "INSERT INTO open_epoch VALUES (11, 'import:1')";
     pg.batch_execute(stopped).await.unwrap();
     let before = written().await;
-    assert_eq!((of(&before, "disk_day"), of(&before, "job")), (1, 0));
+    assert_eq!((of(&before, "status_hour"), of(&before, "job")), (1, 0));
     let beaten = m.courier.heartbeat_row();
 
     // The key of `migrate` ("bbmigrat") held by a session that began before the row.
@@ -1502,7 +1553,7 @@ async fn migrate_under(replaced: bool) {
     assert!(idle(&m.courier) && got.try_recv().is_err(), "a third post");
 
     let rows = written().await;
-    assert_eq!(of(&rows, "disk_day"), 2);
+    assert_eq!(of(&rows, "status_hour"), 2);
     assert!(of(&rows, "job") > 0);
     assert_eq!(of(&rows, "open_epoch"), 0);
     let r = stored_row(&db, "DiskLow").await;

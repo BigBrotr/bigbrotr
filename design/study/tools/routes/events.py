@@ -85,7 +85,7 @@ MARKS = {DEL_ID: "deletion requested", OLD_ID: "replaced"}
 def events_table(rows, with_author=True, with_kind=True):
     """The rows of an event list. with_author, with_kind: a column that would hold one value on every row is not
     drawn (one author in the filter, one kind)."""
-    cols = [C("<code>created_at</code>", "time", k="created_at")]
+    cols = [C("Created <span class=\"unit\">(UTC)</span>", "time", k="created (UTC)")]
     if with_kind:
         cols.append(C("Kind", "val", r=True))
     if with_author:
@@ -168,7 +168,7 @@ def events_page():
                   + W.pager(f"events {d(1)} to {d(10)} of {n(21)}", f"/events?{QS}&cursor={CURSOR}", sizes=sizes(QS)),
                   aside=f"newest first{SEP}{d('created_at')} DESC, id ASC",
                   source=src_events(QS, sql))
-    body = (W.title("Events", None, json=f"/v1/events?{QS}",
+    body = (W.title("Events", None,
                     sub=["order: newest first", "the fields of a NIP-01 filter", "the URL is the filter"])
             + "\n" + filter_form(FILTER) + "\n" + blk)
     return W.Page("events.html", f"/events?{QS}", "Events", body, place="Events", json=f"/v1/events?{QS}",
@@ -219,7 +219,7 @@ def arrival_page():
                           "the <code>by_arrival</code> locator."),
                   aside=f"insert epoch, then id{SEP}oldest first",
                   source=W.src([], words="the <code>by_arrival</code> locator", json=f"/v1/events?{ARR_QS}&cursor={ARR_PAGE}"))
-    body = (W.title("Events", None, json=f"/v1/events?{ARR_QS}&cursor={ARR_PAGE}", sub=["order: by arrival", "the fields of a NIP-01 filter", "the URL is the filter"])
+    body = (W.title("Events", None, sub=["order: by arrival", "the fields of a NIP-01 filter", "the URL is the filter"])
             + "\n" + filter_form({"kinds": "1"}, order="arrived_ms") + "\n" + blk)
     return W.Page("events-arrival.html", f"/events?{ARR_QS}&cursor=…", "Events by arrival", body, place="Events",
                   json=f"/v1/events?{ARR_QS}&cursor={ARR_PAGE}", cli=f"bigbrotr query '{{\"kinds\":[1]}}' --sort arrived_ms --cursor {ARR_PAGE}",
@@ -244,7 +244,7 @@ def too_broad_page():
                     "Or open the filter above, change it and show the events again.",
                     ways=["bigbrotr query '{\"kinds\":[1],\"authors\":[\"<hex pubkey>\"]}'", "bigbrotr sql"], sr="Refused",
                     last="Nothing was read.")
-    body = (W.title("Events", None, json=f"/v1/events?{BROAD_QS}", sub=["the fields of a NIP-01 filter", "the URL is the filter"])
+    body = (W.title("Events", None, sub=["the fields of a NIP-01 filter", "the URL is the filter"])
             + "\n" + filter_form({"kinds": "1", "#x": "y", "since": "1577836800", "until": "1796083200", "limit": "500"})
             + "\n" + note
             + "\n" + W.cap(f"HTTP {d(422)} <code>query-too-broad</code>{SEP}estimate {n(1_900_000_000)} rows{SEP}plan "
@@ -270,7 +270,7 @@ def skip_kind_page():
                   + W.say(f"A filter with other kinds too lists them, and this line stands above the list for kind "
                           f"{d(20001)}, from <code>skipped_kinds</code>."),
                   source=W.src([], json=f"/v1/events?{qs}", words="the level rule of <code>/v1/meta</code>", pg=True))
-    body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=["the fields of a NIP-01 filter", "the URL is the filter"])
+    body = (W.title("Events", None, sub=["the fields of a NIP-01 filter", "the URL is the filter"])
             + "\n" + filter_form({"kinds": "20001"}) + "\n" + note + "\n" + blk)
     return W.Page("events-skip-kind.html", f"/events?{qs}", "Events: kind not collected", body, place="Events",
                   json=f"/v1/events?{qs}", cli="bigbrotr query '{\"kinds\":[20001]}'",
@@ -286,7 +286,7 @@ def cursor_mismatch_page():
                     f"{a(f'/events?authors={S.NPUB}&kinds=1&since=1793491200&limit=10', 'Start again without the cursor')}.",
                     ways=[f"bigbrotr query '{{\"authors\":[\"{S.PUBKEY}\"],\"kinds\":[1],\"since\":1793491200}}' --limit 10"],
                     sr="Error", last="Nothing was read.")
-    body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=["the fields of a NIP-01 filter", "the URL is the filter"])
+    body = (W.title("Events", None, sub=["the fields of a NIP-01 filter", "the URL is the filter"])
             + "\n" + filter_form({"authors": S.NPUB, "kinds": "1", "since": "1793491200", "limit": "10"})
             + "\n" + note + "\n" + W.cap(f"HTTP {d(400)} <code>cursor-filter-mismatch</code>{SEP}"
                                           + a(f"/events?authors={S.NPUB}&kinds=1&since=1793491200&limit=10", "the first page of this filter")))

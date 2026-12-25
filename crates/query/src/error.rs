@@ -331,22 +331,18 @@ impl ReadError {
             }
             ReadError::IndexIncomplete { locator, days } => {
                 let days: Vec<String> = days.iter().map(|d| date(*d)).collect();
-                let (state, end) = if days.is_empty() {
-                    ("is being rebuilt".to_owned(), "it is rebuilt")
+                let of = if days.is_empty() {
+                    String::new()
                 } else {
-                    (
-                        format!(
-                            "is marked for a rebuild of the insert day {}",
-                            days.join(", ")
-                        ),
-                        "maintain has rebuilt the day",
-                    )
+                    format!(" for what was stored here on {}", days.join(", "))
                 };
                 ProblemDoc::new(
                     ProblemType::IndexIncomplete,
-                    "Not found yet: the index is incomplete".to_owned(),
-                    format!("the locator {locator} {state}: the record may hold what it misses"),
-                    vec![format!("ask again after {end}")],
+                    "No whole answer yet: an index is being rebuilt".to_owned(),
+                    format!(
+                        "the index {locator} is being rebuilt{of}: an answer now could miss events that the record holds"
+                    ),
+                    vec!["ask again in a few minutes".to_owned()],
                 )
             }
             ReadError::NoStatistics { table } => ProblemDoc::new(

@@ -1276,6 +1276,14 @@
           "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a prune runs. An open list.",
           "$ref": "#/$defs/RoleState"
         },
+        "statistics_held_by": {
+          "title": "Statistics held by",
+          "description": "`prune`: the daily statistics wait until a removal of whole months ends; null while nothing is known to hold them.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text_index": {
           "title": "Text index",
           "description": "The build of the text index; null while the search is off and was not stopped.",
@@ -1290,7 +1298,7 @@
         },
         "waits_for_space": {
           "title": "Waits for space",
-          "description": "The statistics table whose run waits for free space; null when there is none.",
+          "description": "The run of the statistics that waits for free space; null when there is none.",
           "anyOf": [
             {
               "$ref": "#/$defs/SpaceWait"
@@ -1311,7 +1319,8 @@
         "text_index",
         "rank",
         "migration",
-        "waits_for_space"
+        "waits_for_space",
+        "statistics_held_by"
       ]
     },
     "Memory": {
@@ -1979,7 +1988,7 @@
       ]
     },
     "SpaceWait": {
-      "description": "A run of a statistics table that the disk has no room for: it did not start, and maintain tries it again each hour.",
+      "description": "A run of the statistics that the disk has no room for: it did not start, and maintain tries it again each hour.",
       "type": "object",
       "properties": {
         "missing_free_bytes": {
@@ -1991,14 +2000,14 @@
         },
         "need_bytes": {
           "title": "Need",
-          "description": "The most space that the run takes on the disk, and gives back at its end.",
+          "description": "The most space that the run takes on the disk.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "table": {
           "title": "Table",
-          "description": "The statistics table.",
+          "description": "The statistics table; `statistics`: the daily ones, which go on past the history guard while they fit above the collection guard.",
           "type": "string"
         }
       },

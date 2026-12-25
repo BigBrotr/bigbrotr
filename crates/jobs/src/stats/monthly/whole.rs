@@ -187,7 +187,7 @@ impl Groups {
 /// months of `created_at`, as partition values, that a rebuild leaves out of a table with months. `k`: the rows that the
 /// memory of a job holds (docs/spec/statistics.md#slices). `None`: a rebuild, another run or the day job holds one of the
 /// tables, or one that it reads is not whole or was rebuilt during the run, and nothing changed. Nothing changed with
-/// `Error::NoRoom` too.
+/// `Error::NoRoom` and `Error::HistoryGuard` too.
 pub async fn run(
     job: Job<'_>,
     session: &Session,
@@ -211,7 +211,8 @@ pub async fn run(
     } else {
         Ok(None)
     };
-    if ran.as_ref().is_err_and(|e| !matches!(e, Error::NoRoom(_))) {
+    let changed = |e: &Error| !matches!(e, Error::NoRoom(_) | Error::HistoryGuard);
+    if ran.as_ref().is_err_and(changed) {
         // With an engine or the session gone this write fails too, and the first error says what happened.
         let _ = session
             .change(job, table.name, |row| row.state = State::Failed)

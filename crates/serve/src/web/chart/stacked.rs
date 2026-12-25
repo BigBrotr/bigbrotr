@@ -1,13 +1,13 @@
 //! Stacked columns: the parts of a whole, period by period.
 
-use super::columns::{BAR, known, label_largest, label_last, last, slot, top};
+use super::columns::{BAR, known, label_largest, label_last, last, lit, slot, top};
 use super::draw::{
     Anchor, Drawing, Form, Mark, Part, Pc, Px, Scale, Text, cut, portions, spread, width,
 };
+use super::hit::draw_hits;
 use super::{
-    Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
+    Chart, Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
 };
-use crate::web::html::Html;
 
 /// The class of each part, from the floor up, and its form in the key: the data colours in their order, as many as a
 /// chart has parts at most (docs/spec/web.md#charts).
@@ -23,7 +23,7 @@ pub(super) const PARTS: [(&str, Form); 6] = [
 /// Columns from 0, each made of its parts, which are all of the whole. More parts than a chart has colours are one last
 /// part, "others". A period in which a part has no value has no whole, so it is a gap; a period with low coverage is
 /// one hatch as high as its whole.
-pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> Html {
+pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> Chart {
     let (parts, n) = named(parts);
     if n == 0 {
         return nothing(frame);
@@ -40,7 +40,7 @@ pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> Html
     let mut columns = parts;
     columns.push(all);
     let numbers = numbers(frame, plot, n, &columns);
-    plotted(frame, plot, n, key, forms, numbers)
+    plotted(frame, plot, key, forms, numbers)
 }
 
 /// The parts, with the last ones as one where there are more than a chart has colours.
@@ -107,15 +107,13 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     let mut drawing = Drawing::new(narrow, class, scale.room().max(44.0), right);
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
-    draw_gaps(&mut drawing, plot, whole, n, (top, scale.height));
+    draw_gaps(&mut drawing, whole, n, (top, scale.height));
 
     let mut places = Vec::new();
     for (k, whole) in wholes.iter().enumerate() {
         let Some(sum) = whole.number() else { continue };
-        let note = whole.noted();
-        let title = |words: &str| format!("{} · {words} {}{note}", plot.x.key(k), plot.unit);
         if let Value::Low(_) = whole {
-            drawing.low(slot(k, n, BAR), &scale, sum, title(&number(sum)));
+            drawing.low(slot(k, n, BAR), &scale, sum);
             continue;
         }
         let of_part = |(_, values): &Column| values.get(k).and_then(Value::number).unwrap_or(0.0);
@@ -123,9 +121,7 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
         let mut floor = scale.floor();
         places.clear();
         let heights = portions(&shares, scale.height_of(sum));
-        for (((name, _), (class, _)), ((v, _), height)) in
-            parts.iter().zip(PARTS).zip(shares.iter().zip(heights))
-        {
+        for ((class, _), height) in PARTS.into_iter().zip(heights) {
             floor -= height;
             places.push(floor + height / 2.0);
             if height > 0.0 {
@@ -134,7 +130,6 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
                     y: Px(floor),
                     height: Px(height),
                     class,
-                    title: title(&format!("{name} · {} of {}", number(*v), number(sum))),
                 });
             }
         }
@@ -159,6 +154,9 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     }
     label_largest(&mut drawing, &scale, &known, n);
     plot.x.draw(&mut drawing, n, scale.floor());
+    let columns: Vec<Column> = parts.iter().chain(whole).cloned().collect();
+    let lit = lit(&scale, wholes, BAR);
+    draw_hits(&mut drawing, plot, (&columns, n), (top, scale.floor()), lit);
     drawing
 }
 

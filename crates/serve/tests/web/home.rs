@@ -28,15 +28,48 @@ fn both() -> String {
     )
 }
 
-// Property (`web::home_numbers_are_fields`): every number of the tiles, of the last complete day and of the coverage line
-// is a field of its document, for the last month whose every day is complete, and the parts of the coverage add up to
-// the collected relays. Source of truth: the documents of the API that the page names, over the same socket.
+/// A value that the job of the day `D` showed, with the coverage of its month.
+fn shown(name: &str, start: &str, value: u32) -> String {
+    format!(
+        "INSERT INTO headline_log VALUES ({D}, '{name}', '{start}', {value}, 2, 2, 0, now64(3))"
+    )
+}
+
+/// The headline numbers of a record with complete days: two months, and three days with one of them missing.
+pub(crate) fn numbers() -> Vec<String> {
+    let rows = [
+        ("events_month", "2026-10-01", 8),
+        ("authors_month", "2026-10-01", 5),
+        ("authors_month", "2026-11-01", 4),
+        ("events_day", "2026-12-07", 5_300),
+        ("events_day", "2026-12-09", 7_900),
+        ("relays_answered", "2026-12-08", 3),
+        ("relays_answered", "2026-12-09", 2),
+        // a span ends with its first day
+        ("events_day", "2026-11-09", 999),
+    ];
+    rows.map(|(name, start, value)| shown(name, start, value))
+        .into()
+}
+
+/// `words` stand in the order of the page, each behind the one before.
+fn in_order(text: &str, words: &[String]) {
+    let mut from = 0;
+    for wanted in words {
+        let at = text[from..].find(wanted.as_str());
+        from += at.unwrap_or_else(|| panic!("{wanted}, after {from}: {text}")) + wanted.len();
+    }
+}
+
+// Property (`web::home_numbers_are_fields`): each headline number, its change, its periods and the families are fields of
+// the documents that the page names, for the last month whose every day is complete; a day with no value is a gap; and the
+// page has the order of docs/spec/web.md#home. Source of truth: the documents of the API that the page names, over the
+// same socket, and the rows written here.
 #[tokio::test]
 async fn home_numbers_are_fields() {
-    // the last complete day is `D`
-    let day =
-        format!("INSERT INTO active_authors (period, start, n, as_of) VALUES ('day', {D}, 4, {D})");
-    let db = world_with(&[both(), day]).await;
+    let mut more = numbers();
+    more.push(both());
+    let db = world_with(&more).await;
     let health = "UPDATE relay SET health = CASE id WHEN 1 THEN 'up' WHEN 2 THEN 'up' WHEN 3 THEN 'down' ELSE health END";
     db.postgres().batch_execute(health).await.unwrap();
     db.census_measures(SystemTime::now()).await;
@@ -54,74 +87,84 @@ async fn home_numbers_are_fields() {
     let page = tags(answer.text());
     let text = words(&page);
 
-    let months = asked(addr, "/v1/coverage?by=month", OPS).await.ok();
-    assert_eq!(months["complete_to"], "2026-12-09");
-    let items = months["items"].as_array().unwrap();
-    let month = items
-        .iter()
-        .find(|item| item["month"] == "2026-11")
-        .unwrap();
-    let parts = [
-        ("covered", "relays_covered"),
-        ("partly", "partial"),
-        ("refused", "refused"),
-        ("paused", "paused"),
-        ("not asked", "not_asked"),
-    ];
-    let sum: u64 = parts
-        .iter()
-        .map(|(_, field)| month[field].as_u64().unwrap())
-        .sum();
-    assert_eq!(Some(sum), month["relays_collected"].as_u64());
-    let shown = parts.map(|(name, field)| format!("{name} {}", count(&month[field])));
-    let coverage = format!(
-        "Coverage of 2026-11: {} of {} collected relays covered the month",
-        count(&month["relays_covered"]),
-        count(&month["relays_collected"])
-    );
-
-    let keys = async |period: &str, start: &str| {
-        let path = format!("/v1/stats/authors?period={period}&since={start}&until={start}");
-        let doc = asked(addr, &path, OPS).await.ok();
-        // the page names its documents
-        assert!(
-            page.iter()
-                .any(|tag| tag.get("href") == Some(path.as_str())),
-            "{path}"
-        );
-        doc["items"][0]["authors"].clone()
+    let named = |start: &str| {
+        let mut links = page.iter().filter_map(|tag| tag.get("href"));
+        let found = links.find(|href| href.starts_with(start));
+        found.unwrap_or_else(|| panic!("no {start}")).to_owned()
     };
-    let of_month = keys("month", "2026-11").await;
-    let of_day = keys("day", "2026-12-09").await;
-    assert!(!of_month.is_null() && !of_day.is_null());
-
-    let up = asked(addr, "/v1/relays/count?by=health", OPS).await.ok();
+    let months = named("/v1/stats/summary?name=events_month,authors_month");
+    let days = named("/v1/stats/summary?name=events_day,relays_answered&since=2026-11-10");
+    let families = named("/v1/stats/events?by=family&period=month&month=2026-11&sort=events");
+    let months = asked(addr, &months, OPS).await.ok();
+    let days = asked(addr, &days, OPS).await.ok();
+    let families = asked(addr, &families, OPS).await.ok();
+    let relays = asked(addr, "/v1/relays/count?by=health", OPS).await.ok();
+    assert_eq!(months["complete_to"], "2026-12-09");
+    let last = |doc: &Value, name: &str, start: &str| {
+        let items = doc["items"].as_array().unwrap();
+        let item = items
+            .iter()
+            .find(|i| i["name"] == name && i["start"] == start);
+        count(&item.unwrap()["last"]["value"])
+    };
     let health = |word: &str| {
-        let items = up["items"].as_array().unwrap();
+        let items = relays["items"].as_array().unwrap();
         let item = items.iter().find(|item| item["value"] == word);
         item.map_or("0".to_owned(), |item| count(&item["relays"]))
     };
-    for wanted in [
-        format!("Events seen, 2026-11{}", count(&month["events"])),
-        format!("Keys that signed an event, 2026-11{}", count(&of_month)),
-        format!("Relays up, now{}", health("up")),
-        format!(
-            "of {} collected on {} addresses",
-            count(&up["total"]),
-            count(&up["addresses"])
-        ),
-        // the parts add up to the collected relays
-        format!(
-            "down {} · not checked yet, or not sure: {}",
-            health("down"),
-            health("unknown")
-        ),
-        format!("2026-12-09: {} keys signed an event", count(&of_day)),
-        coverage,
-        shown.join(" · "),
-    ] {
-        assert!(text.contains(&wanted), "{wanted}: {text}");
-    }
+    let family = &families["items"][0];
+    let (events, keys) = ("events_month", "authors_month");
+    in_order(
+        &text,
+        &[
+            "Events seen, November 2026".to_owned(),
+            last(&months, events, "2026-11-01"),
+            format!("up 2 on October ({})", last(&months, events, "2026-10-01")),
+            "Keys that signed an event, November 2026".to_owned(),
+            last(&months, keys, "2026-11-01"),
+            format!("down 1 on October ({})", last(&months, keys, "2026-10-01")),
+            "Relays up, now".to_owned(),
+            health("up"),
+            // the parts add up to the collected relays
+            format!(
+                "of {}, {} down, {} not checked yet or not sure",
+                count(&relays["total"]),
+                health("down"),
+                health("unknown")
+            ),
+            "Events seen by day".to_owned(),
+            "Events by family of kinds, November 2026".to_owned(),
+            family["family"].as_str().unwrap().to_owned(),
+            count(&family["events"]),
+            "The numbers".to_owned(),
+            "How it is counted".to_owned(),
+            "complete to 2026-12-09".to_owned(),
+            "Cite, download, query".to_owned(),
+        ],
+    );
+    let rows = |id: &str| -> Vec<String> {
+        let table = crate::markup::within(&page, id);
+        let rows = said(table);
+        rows.split_whitespace().map(str::to_owned).collect()
+    };
+    let by_day = rows("nums-events-day").join(" ");
+    in_order(
+        &by_day,
+        &[
+            "2026-12-07".to_owned(),
+            last(&days, "events_day", "2026-12-07"),
+            "2026-12-08".to_owned(),
+            "not recorded".to_owned(),
+            "2026-12-09".to_owned(),
+            last(&days, "events_day", "2026-12-09"),
+        ],
+    );
+    assert!(!by_day.contains("999"), "{by_day}");
+    let answered = rows("nums-relays-answered").join(" ");
+    assert!(
+        answered.contains("2026-12-083") && answered.contains("2026-12-092"),
+        "{answered}"
+    );
 
     // the box: a text that is two things gives the choice, and each of them alone its page
     let choice = get(addr, &format!("/go?q={AUTHOR}")).await;

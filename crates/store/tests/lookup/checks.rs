@@ -444,6 +444,7 @@ async fn latest_every_type() {
         let shown = latest(&store, relay).await;
         let monitor_only = Collect {
             runs: false,
+            own_hosts: Default::default(),
             relays: Relays::List(vec![url(PLAIN), url(OTHER_PORT)]),
         };
         let alone = lookup::relay(&store, &url(relay), &monitor_only, NOW).await;
@@ -769,6 +770,7 @@ async fn certificate_expiring() {
     round_log(&db, 1, NOW - HOUR, "up", "failed").await;
     let listed = Collect {
         runs: true,
+        own_hosts: Default::default(),
         relays: Relays::List(vec![url(PLAIN)]),
     };
     let rules = [

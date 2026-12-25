@@ -584,7 +584,7 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
 /// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four daily jobs that a user plans around.
 /// The others end in a moment or run only when there is work for them; the document has every job
 /// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced,
-/// the share of the text index while it is built, or why it stopped, and the run that waits for space.
+/// the share of the text index while it is built, or why it stopped, the run that waits for space, and what a guard holds.
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs: Vec<String> = m
         .next
@@ -643,6 +643,29 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         .chain(keep)
         .chain(index)
         .chain(space)
+        .chain(held_back(doc, m))
+        .collect()
+}
+
+/// The work of maintain that waits for a removal of whole months, or until the disk has more free space than a guard
+/// (docs/spec/data.md#prune-stats, docs/spec/flow.md#days).
+fn held_back(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
+    let prune = m.statistics_held_by.as_deref() == Some(PRUNE);
+    let prune = prune.then(|| vec!["daily statistics wait for a prune".to_owned()]);
+    let Some(d) = &doc.disk else {
+        return prune.into_iter().collect();
+    };
+    let wait = |guard: u64, work: &str| {
+        // Where the guard ends: 1/15 of the refusal above it (docs/spec/flow.md#disk).
+        let ends = guard.saturating_add(d.refuse_bytes / 15);
+        let line = format!("{work} for more than {} of free space", disk_size(ends));
+        (d.free_bytes < guard).then(|| vec![line])
+    };
+    let ranking = if m.rank.is_some() { "ranking, " } else { "" };
+    let others = format!("{ranking}monthly statistics, rebuilds and compaction wait");
+    let days = prune.or_else(|| wait(d.collection_guard_bytes, "daily statistics wait"));
+    days.into_iter()
+        .chain(wait(d.history_guard_bytes, &others))
         .collect()
 }
 

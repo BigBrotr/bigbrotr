@@ -2,6 +2,7 @@ use bigbrotr_census::cycle::{self, SLICE_MS};
 use bigbrotr_census::judge::Judge;
 use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
 use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::relay_state::{CheckReason, Outcome, Round};
 use bigbrotr_replay::Server;
 use bigbrotr_store::Store;
@@ -78,7 +79,7 @@ async fn evidence_time() {
 
     let store = w.db.store_as("census").await;
     let held = cycle::start(&store, &w.clock, w.of).await.unwrap();
-    let mut judged = Judge::new(bigbrotr_core::pace::host_part(true));
+    let mut judged = Judge::new(bigbrotr_core::pace::host_part(true), Default::default());
     let span = |round: u32, unknown| {
         let from_ms = T0 + i64::from(round - 1) * SLICE_MS;
         Span {
@@ -138,7 +139,7 @@ async fn a_word_holds_three_intervals() {
     let other = w.relay(&url(&net, 1, "other.test"), 0, T0 - HOUR).await;
     let store = w.db.store_as("census").await;
     let held = cycle::start(&store, &w.clock, w.of).await.unwrap();
-    let mut judged = Judge::new(bigbrotr_core::pace::host_part(true));
+    let mut judged = Judge::new(bigbrotr_core::pace::host_part(true), Default::default());
     let pg = w.db.postgres();
     // The word and its two times in ms, of a relay.
     let word = async |r: &Relay| -> (String, Option<i64>, Option<i64>) {
@@ -209,21 +210,27 @@ async fn a_word_holds_three_intervals() {
 
 // judge::a_crowded_host_holds_longer. Property: the interval of a relay is that of its host, so with more `active`
 // relays there its word holds longer, as no relay of it is checked before; a relay of another state counts for nothing.
+// On a host of the user each relay is checked as if it stood alone, so its word holds no longer for the others.
 // Source of truth: the table of docs/spec/census.md#host-part, with collect: 1 relay 30 min, 5 relays 60 min, 40 relays
-// 7.5 h; three times each, by hand.
+// 7.5 h; three times each, by hand; docs/spec/collect.md#own-hosts.
 #[tokio::test]
 async fn a_crowded_host_holds_longer() {
     let w = World::new().await;
     let r = w.relay("wss://many.test/a", 0, T0 - HOUR).await;
     let store = w.db.store_as("census").await;
     let held = cycle::start(&store, &w.clock, w.of).await.unwrap();
-    let mut judged = Judge::new(bigbrotr_core::pace::host_part(true));
+    let part = bigbrotr_core::pace::host_part(true);
+    let mut judged = Judge::new(part, Default::default());
     let id = i32::try_from(r.id.0).unwrap();
     for (n, more, state, holds) in [
         (0, 39, "dormant", 90 * MIN),
         (1, 4, "active", 3 * HOUR),
         (2, 35, "active", 1_350 * MIN),
+        (3, 0, "active", 90 * MIN),
     ] {
+        if n == 3 {
+            judged = Judge::new(part, OwnHosts::new(["many.test".to_owned()]));
+        }
         let add = format!(
             "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
              SELECT 'wss://many.test/{n}-' || i, 1, r.host, r.network, '{state}', r.state_at, r.discovered_at, 'seed' \

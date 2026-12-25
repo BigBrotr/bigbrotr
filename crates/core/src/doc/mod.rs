@@ -53,6 +53,7 @@ mod rank;
 mod relay;
 mod stats;
 mod status;
+mod status_hours;
 
 pub use author::{
     AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
@@ -159,6 +160,7 @@ pub use status::{
     StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
     every_key_required,
 };
+pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
 
 /// One document type of core.
 #[derive(Clone, Copy, Debug)]
@@ -176,6 +178,11 @@ pub const DOCUMENTS: &[Document] = &[
         name: "status",
         major: 1,
         schema: schema_of::<StatusDoc>,
+    },
+    Document {
+        name: "status.hours",
+        major: 1,
+        schema: schema_of::<StatusHoursDoc>,
     },
     Document {
         name: "meta",

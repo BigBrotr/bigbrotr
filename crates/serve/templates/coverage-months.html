@@ -1,0 +1,5 @@
+<div class="chart-nums" id="nums-months"><h3>The collected relays by month</h3><div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr><th>Month</th><th class="num">Collected</th><th class="num">Covered</th><th class="num">Partly</th><th class="num">Refused</th><th class="num">Paused</th><th class="num">Not asked</th><th class="num">Weighted</th><th class="num">Events seen</th></tr></thead><tbody>
+{%- for m in months -%}
+<tr><td><a href="{{ m.href }}"><span class="d">{{ m.month }}</span></a>{% if m.is_low %} <span class="words muted">low coverage</span>{% endif %}</td><td class="num">{{ fmt::number(m.collected) }}</td>{% for part in m.parts %}<td class="num">{{ fmt::number(part.count) }}</td>{% endfor %}<td class="num">{% if let Some(weighted) = m.weighted %}{{ weighted }}{% else %}<span class="muted" title="no events in the three months before">–</span>{% endif %}</td><td class="num">{{ m.events }}</td></tr>
+{%- endfor -%}
+</tbody></table></div></div>

@@ -49,6 +49,8 @@ For one installation, all of these together:
 | Requests in a minute | 20 at the start, up to 62 | the same, for all of them together |
 | Open sockets | 1 for live, 1 for history, and a check now and then | the same for each relay |
 
+The person who runs it can name the hosts that are their own: there only the limits of one relay hold.
+
 The requests grow only while your relay answers all of them, and BigBrotr sends the next one after the answer to the
 last. When a limit is reached, it waits. It reads each event once, then only new ones. These are start values: they can
 become lower.

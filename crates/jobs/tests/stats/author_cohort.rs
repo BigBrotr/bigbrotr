@@ -1,8 +1,10 @@
 //! `author_cohort` (docs/spec/statistics.md#author-cohort), and when the whole tables of the month end run
 //! (docs/spec/statistics.md#monthly-whole). Their clock is the last insert day that the tables they read hold.
 
+use bigbrotr_jobs::Error;
 use bigbrotr_jobs::stats::monthly::whole::{self, TABLES};
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_store::governor::{Bulk, Turns};
 
 use crate::rig::{D, DAY, Ev, ONE, Rig, hex32};
 use crate::run::sent;
@@ -226,6 +228,13 @@ async fn a_stopped_run_begins_again() {
         assert_eq!(run().await.unwrap(), None, "{state}");
     }
     rig.checkpoint("author_day", D + 1, "ok").await;
+    let state = "SELECT state FROM derived_state FINAL WHERE tbl = 'author_cohort'";
+    let before = rig.read(state).await;
+    let turns = Turns::default();
+    let guarded = whole::run(rig.in_turns(&turns), &mine, TABLES[0], &[], 1);
+    let guarded = rig.beside(Bulk::Days, Box::pin(guarded)).await;
+    assert!(matches!(guarded, Err(Error::HistoryGuard)), "{guarded:?}");
+    assert_eq!(rig.read(state).await, before);
     let collect = rig.db.store_as("collect").await;
     let refused = whole::run(rig.job_on(&collect), &mine, TABLES[0], &[], 1).await;
     assert!(refused.unwrap_err().to_string().contains("privileges"));
@@ -238,7 +247,6 @@ async fn a_stopped_run_begins_again() {
     assert!(failed.contains("held"), "{failed}");
     let chunks = sent(&rig, "author_cohort", before + 1).await.len() - before;
     assert_eq!(rig.read(ROWS).await, old);
-    let state = "SELECT state FROM derived_state FINAL WHERE tbl = 'author_cohort'";
     assert_eq!(rig.read(state).await, ["failed"]);
     assert!(due().await);
     rig.ch("ALTER TABLE author_cohort DROP CONSTRAINT held")

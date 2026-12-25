@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{RelayState, VerdictState};
+use bigbrotr_core::num::whole;
 use bigbrotr_jobs::io::keep;
 use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::applied::{ENGINES, LOADED};
@@ -25,6 +26,7 @@ use bigbrotr_store::ops::backup::verify;
 use bigbrotr_store::ops::{doctor, repair};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
+use bigbrotr_store::pg::rows::status_hour::{Hour, hour_of};
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
@@ -47,7 +49,6 @@ const ROLE: &str = "maintain";
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// Before the ledgers of the migrations are read under the schema lock.
 pub(crate) const NOT_READ: &str = "it has not read the schema under its lock yet";
-const DAY_MS: i64 = 86_400_000;
 
 /// What maintain keeps from one tick to the next.
 pub(crate) struct Maintain<'a> {
@@ -77,8 +78,8 @@ pub(crate) struct Maintain<'a> {
     pub(crate) loaded: bool,
     /// The changes of an earlier process that no post delivered: they go out with the first evaluation.
     pub(crate) undelivered: Vec<Change>,
-    /// The UTC day, in days since 1970, whose size of the tables is written (docs/spec/flow.md#growth).
-    pub(crate) disk_day: Option<i64>,
+    /// The UTC hour, in hours since 1970, whose row is written (docs/spec/flow.md#hours).
+    pub(crate) hour: Option<i32>,
     /// The shared schema lock; `None` while a `migrate` is announced, or before the first tick took it.
     pub(crate) lock: Option<SchemaLock>,
     /// PostgreSQL did not give the lock at this tick, with no `migrate` that is announced.
@@ -517,26 +518,27 @@ impl Maintain<'_> {
         }))
     }
 
-    /// The growth of the last 7 days at `now`, after the first tick of a UTC day wrote the size of the tables.
+    /// The growth of the last 7 days at `now`, after the first tick of a UTC hour wrote its row.
     async fn growth(
         &mut self,
         now: SystemTime,
         engine: &mut Engine<'_>,
+        rows: &status::Rows,
     ) -> Result<Option<u64>, Error> {
-        let today = unix_ms(now).div_euclid(DAY_MS);
-        if self.disk_day != Some(today) {
+        let hour = hour_of(now);
+        if self.hour != Some(hour) {
             let written = match engine.of(disk::partitions(self.store)).await {
                 None => return self.coordination.growth_per_day(now).await,
                 Some(Ok(parts)) => {
-                    let bytes = disk::table_bytes(&parts);
-                    self.coordination.put_disk_day(now, bytes).await
+                    let row = of_hour(now, rows, disk::table_bytes(&parts));
+                    self.coordination.put_hour(&row).await
                 }
                 Some(Err(e)) => Err(e),
             };
             match written {
-                Ok(_) => self.disk_day = Some(today),
+                Ok(_) => self.hour = Some(hour),
                 Err(e) => {
-                    tracing::warn!(error = %e, "the size of the tables was not written; the next tick writes it")
+                    tracing::warn!(error = %e, "the row of the hour was not written; the next tick writes it")
                 }
             }
         }
@@ -636,7 +638,10 @@ impl Maintain<'_> {
             },
             scrub_failed: self.jobs.scrub_failed(),
             behind: self.behind.clone(),
-            growth_per_day: self.growth(now, engine).await.map_err(|e| e.to_string())?,
+            growth_per_day: self
+                .growth(now, engine, &rows)
+                .await
+                .map_err(|e| e.to_string())?,
         };
         let inputs = alerts::inputs(&rows, &relays, &self.keys, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
@@ -720,6 +725,29 @@ impl Maintain<'_> {
             fields,
         };
         self.coordination.upsert_role_status(&row).await
+    }
+}
+
+/// The row of the hour of `now`: what the status rows say, and the size of the tables. An old row of the governor or an
+/// old tick of collect says nothing of now.
+fn of_hour(now: SystemTime, rows: &status::Rows, tables: u64) -> Hour {
+    let is_new = |at_ms: i64| unix_ms(now) - at_ms < STALE_MS;
+    let governor = rows.governor.as_ref().filter(|g| is_new(unix_ms(g.at)));
+    // a part that this build cannot read is the business of the rules, which say it
+    let collect = governor
+        .and_then(|g| status::collect_part(g).ok().flatten())
+        .filter(|part| is_new(part.at_ms));
+    let delay_s = collect.as_ref().and_then(|part| part.measured().live_p95_s);
+    Hour {
+        at: now,
+        tables,
+        disk_free: governor.and_then(|g| u64::try_from(g.disk_free).ok()),
+        memory: collect.map(|part| part.memory.used_bytes),
+        events: rows
+            .seen
+            .as_ref()
+            .and_then(|seen| u64::try_from(seen.events).ok()),
+        delay_ms: delay_s.map(|s| whole((s * 1_000.0).round())),
     }
 }
 

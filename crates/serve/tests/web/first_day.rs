@@ -156,7 +156,10 @@ async fn first_hour_has_numbers() {
             format!("{} UTC", &since[11..16]),
             "6.4 new events a second now".to_owned(),
             format!("Relays up, now{up}"),
-            format!("down {down} · not checked yet, or not sure: {others}"),
+            format!(
+                "of {}, {down} down, {others} not checked yet or not sure",
+                count(&relays["total"])
+            ),
             "kind 1 (short text note) 2".to_owned(),
             "kind 0 (user metadata) 1".to_owned(),
             format!(
@@ -208,7 +211,7 @@ async fn author_of_today_has_a_name() {
         "mara",
         "first day",
         // r3 is a read relay
-        "Declares 2 write relays r1.example · waits.example How many",
+        "2 write relays declared",
         "7 events seen",
         "Not here: the kinds of its events, the relays that had its events, its followers and other counts, \
          the followers that it gained and lost (not yet: after the next closed day). They",
@@ -228,13 +231,13 @@ async fn author_of_today_has_a_name() {
     ] {
         assert!(!text.contains(false_words), "{false_words}: {text}");
     }
-    // the events stand before every other part
+    // the months and the events stand before every other part
     let blocks: Vec<&str> = page
         .iter()
         .filter(|t| t.is("block"))
         .filter_map(|t| t.get("id"))
         .collect();
-    assert_eq!(blocks.first(), Some(&"latest"), "{blocks:?}");
+    assert_eq!(blocks[..2], ["activity", "latest"], "{blocks:?}");
     let doc = asked(addr, &format!("/v1{path}"), OPS).await.ok();
     assert_eq!(doc["missing"]["kinds"], "not_yet", "{doc}");
     assert_eq!(doc["relay_list"][0]["reason"], "not_yet", "{doc}");
@@ -280,8 +283,9 @@ async fn list_ends_at_now() {
         text.contains("7 events collected from relays so far"),
         "{text}"
     );
-    let json = first.iter().find(|t| t.text == "JSON").unwrap();
-    let doc = asked(addr, json.get("href").unwrap(), OPS).await.ok();
+    let mut links = first.iter().filter_map(|t| t.get("href"));
+    let json = links.find(|href| href.starts_with("/v1/events?"));
+    let doc = asked(addr, json.unwrap(), OPS).await.ok();
     let ids = doc["items"].as_array().unwrap().iter();
     let ids: Vec<&str> = ids.map(|i| i["event"]["id"].as_str().unwrap()).collect();
     assert_eq!(rows(&first), ids);

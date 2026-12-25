@@ -34,19 +34,22 @@ pub(super) fn name(url: &str) -> Html {
 fn written(url: &str, href: Option<String>) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"{% if let Some(href) = href %}<a class="url" href="{{ href }}">{% else %}<span class="url">{% endif %}<span>{{ scheme }}</span><span class="h">{{ rest }}</span>{% if href.is_some() %}</a>{% else %}</span>{% endif %}"#,
+        source = r#"{% if let Some(href) = href %}<a class="url" href="{{ href }}">{% else %}<span class="url">{% endif %}<span>{{ scheme }}</span><span class="h{% if is_long %} any{% endif %}">{{ rest }}</span>{% if href.is_some() %}</a>{% else %}</span>{% endif %}"#,
         ext = "html"
     )]
     struct Url<'a> {
         href: Option<String>,
         scheme: &'a str,
         rest: String,
+        /// A name of the host is a key, as those of Tor and I2P are: it breaks anywhere.
+        is_long: bool,
     }
     let at = url.find("://").map_or(0, |at| at + 3);
     let (scheme, rest) = url.split_at(at);
     Html::of(&Url {
         href,
         scheme,
+        is_long: rest.split(['.', '/', ':']).any(|name| name.len() >= 40),
         rest: fmt::visible(rest),
     })
 }

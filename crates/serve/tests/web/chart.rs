@@ -7,11 +7,9 @@ use bigbrotr_core::doc::{MissingWord, Window};
 use bigbrotr_core::session::Status;
 
 use bigbrotr_serve::http::{Pages, Routes};
-use bigbrotr_serve::web::blocks::Source;
 use bigbrotr_serve::web::chart::{
-    self, Arrival, Axis, Band, Compared, Cover, Curve, Day, Frame, Health, Part, Plot, Rank,
-    Ranking, Series, Share, Tables, Value, Whole, band_lines, bands, columns, cumulative,
-    health_strip, meter, meter_bar, multiples, ranked, series, sparklines, stacked, timeline,
+    self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Part, Plot, Rank,
+    Ranking, Series, Share, Tables, Value, Whole, band_lines, meter_bar, sparklines,
 };
 use bigbrotr_serve::web::{Html, fmt};
 use bigbrotr_store::testkit::TempDb;
@@ -21,6 +19,30 @@ use crate::common::{bare, get, start};
 use crate::markup::{Tag, tags};
 
 const TOP: f64 = 24.0;
+
+/// Each chart with its numbers behind it, as one text: a page has them in two places.
+macro_rules! with_numbers {
+    ($($chart:ident($($name:ident: $of:ty),*);)*) => {$(
+        fn $chart($($name: $of),*) -> String {
+            let drawn = chart::$chart($($name),*);
+            format!("{}{}", drawn.figure.as_str(), drawn.numbers.as_str())
+        }
+    )*};
+}
+
+with_numbers! {
+    bands(frame: &Frame<'_>, axis: (u64, u64), of: &[Band<'_>]);
+    columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]);
+    cumulative(frame: &Frame<'_>, cover: &Cover<'_>);
+    health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_>]);
+    meter(frame: &Frame<'_>, parts: &[Part]);
+    multiples(frame: &Frame<'_>, plot: &Plot<'_>, of: &[Series<'_>]);
+    ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]);
+    series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]);
+    small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]);
+    stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]);
+    timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]);
+}
 
 /// What a drawing says in its attributes.
 impl Tag {
@@ -44,8 +66,7 @@ fn frame(id: &str) -> Frame<'_> {
     Frame {
         id,
         what: "Events per insert day",
-        source: Source::new(&["bb.event"], 1_795_874_591_000),
-        tables: Tables::Closed,
+        is_narrow: false,
     }
 }
 
@@ -70,6 +91,7 @@ fn one(name: &str, values: Vec<Value>) -> Series<'_> {
 struct Mark {
     class: String,
     at: Vec<(f64, f64)>,
+    /// What the chart says of it under a pointer: the words of the target that covers its middle.
     title: String,
 }
 
@@ -80,6 +102,15 @@ fn along(tag: &Tag, name: &str, plot: f64) -> f64 {
         Some(share) => share.parse::<f64>().unwrap() / 100.0 * plot,
         None => value.parse().unwrap(),
     }
+}
+
+/// The pixels that a mark is moved by.
+fn moved(tag: &Tag) -> f64 {
+    let by = tag.get("transform").map(|t| {
+        let by = t.strip_prefix("translate(").unwrap();
+        by.strip_suffix(" 0)").unwrap().parse().unwrap()
+    });
+    by.unwrap_or(0.0)
 }
 
 /// The points of a path, one list for each piece: those of its `M` and `L`, or two corners of a box, the first and the
@@ -111,6 +142,53 @@ fn pieces(d: &str) -> Vec<Vec<(f64, f64)>> {
         .collect()
 }
 
+/// What a drawing has under a pointer: the target, the box of its words and where that stands, and the words, each piece
+/// after a ` · `.
+pub(crate) struct Hit<'a> {
+    target: &'a Tag,
+    tip: &'a Tag,
+    plate: &'a Tag,
+    pub(crate) words: String,
+}
+
+/// The targets of the first drawing of `tags` that has some.
+fn hits(tags: &[Tag]) -> Vec<Hit<'_>> {
+    let Some(from) = tags.iter().position(|t| t.name == "g" && t.is("hits")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut rest = tags[from + 1..].iter();
+    // the group of a target, or the end of all
+    while rest.next().is_some_and(|t| t.name == "g") {
+        let hit: Vec<&Tag> = rest.by_ref().take_while(|t| t.name != "/g").collect();
+        let tip = hit.iter().position(|t| t.name == "svg").unwrap();
+        let words = hit[tip..]
+            .iter()
+            .filter(|t| ["text", "tspan"].contains(&t.name.as_str()));
+        let words: Vec<&str> = words.map(|t| t.text.as_str()).collect();
+        out.push(Hit {
+            target: hit[0],
+            tip: hit[tip],
+            plate: hit[tip + 1],
+            words: words.join(" · "),
+        });
+    }
+    out
+}
+
+/// The words under a pointer of every drawing of `tags`.
+pub(crate) fn under_a_pointer(tags: &[Tag]) -> Vec<String> {
+    let drawings = svgs(tags).into_iter().flat_map(hits);
+    drawings.map(|hit| hit.words).collect()
+}
+
+/// A target: from where to where, and its words.
+struct Target {
+    from: f64,
+    to: f64,
+    words: String,
+}
+
 /// The lines, bars, hatches and dots of the SVGs of a figure that `form` names (`chart-w`, `chart-n`; empty: a bare
 /// SVG) as a browser places them in a box `width` pixels wide.
 fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
@@ -122,6 +200,9 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
     // each open SVG: the plot in pixels, its first pixels, its scale
     let mut open: Vec<(f64, f64, f64, f64, f64)> = Vec::new();
     let (mut skipped, mut group) = (false, "");
+    // the groups that are open inside those of the targets, and the first mark of this drawing
+    let (mut inside, mut first) = (0, 0);
+    let mut targets: Vec<Target> = Vec::new();
     for (i, tag) in tags.iter().enumerate().skip(from) {
         let title = || match tags.get(i + 1) {
             Some(t) if t.name == "title" => t.text.clone(),
@@ -131,6 +212,21 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
         let class = tag.get("class").unwrap_or(group).to_owned();
         match tag.name.as_str() {
             "/div" | "/figure" if open.is_empty() => break,
+            "g" if tag.is("hits") => {
+                let (plot, ..) = *open.last().unwrap();
+                targets.extend(hits(&tags[i..]).into_iter().map(|hit| {
+                    let from = along(hit.target, "x", plot) + moved(hit.target);
+                    Target {
+                        from,
+                        to: from + along(hit.target, "width", plot),
+                        words: hit.words,
+                    }
+                }));
+                inside = 1;
+            }
+            "g" if inside > 0 => inside += 1,
+            "/g" if inside > 0 => inside -= 1,
+            _ if inside > 0 => {}
             "g" => group = tag.get("class").unwrap(),
             "/g" => group = "",
             "defs" => skipped = true,
@@ -167,6 +263,11 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
             }
             "/svg" => {
                 open.pop();
+                if open.is_empty() {
+                    said_by(&mut out[first..], &targets);
+                    targets.clear();
+                    first = out.len();
+                }
             }
             "rect" | "path" | "circle" if !skipped => {
                 let (plot, x0, y0, sx, sy) = *open.last().unwrap();
@@ -179,18 +280,13 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
                     }));
                     continue;
                 }
-                let moved = tag.get("transform").map_or(0.0, |t| {
-                    let by = t
-                        .strip_prefix("translate(")
-                        .unwrap()
-                        .strip_suffix(" 0)")
-                        .unwrap();
-                    by.parse().unwrap()
-                });
                 let at = if tag.name == "circle" {
                     vec![at(tag.px("cx"), tag.px("cy"))]
                 } else {
-                    let (x, w) = (along(tag, "x", plot) + moved, along(tag, "width", plot));
+                    let (x, w) = (
+                        along(tag, "x", plot) + moved(tag),
+                        along(tag, "width", plot),
+                    );
                     vec![
                         at(x, tag.px("y")),
                         at(x + w, tag.px("y") + tag.px("height")),
@@ -206,6 +302,21 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
         }
     }
     out
+}
+
+/// Gives each mark with no title the words of the target over its middle.
+fn said_by(marks: &mut [Mark], targets: &[Target]) {
+    for mark in marks.iter_mut().filter(|m| m.title.is_empty()) {
+        let (from, to) = (mark.at[0].0, mark.at[mark.at.len() - 1].0);
+        let middle = f64::midpoint(from, to);
+        let over = targets
+            .iter()
+            .filter(|t| t.from <= middle && middle <= t.to);
+        // where targets cover one another, as the windows of a session do, the one of the size of the mark
+        let apart = |t: &&Target| (t.from - from).abs() + (t.to - to).abs();
+        let target = over.min_by(|a, b| apart(a).total_cmp(&apart(b)));
+        mark.title = target.map_or(String::new(), |t| t.words.clone());
+    }
 }
 
 /// The parts of the meter of `form` as the stylesheet lays them out in a box `width` pixels wide: 1 px apart, each as
@@ -398,7 +509,7 @@ fn table_twin_equals_marks() {
             assert!(near(bar.at[1].1, floor, 0.02));
             assert!(
                 bar.title
-                    .starts_with(&format!("{} · {} events", row[0], row[1])),
+                    .starts_with(&format!("{} · {}", said_day(&row[0]), row[1])),
                 "{}",
                 bar.title
             );
@@ -534,43 +645,70 @@ fn table_twin_equals_marks() {
     }
 }
 
-/// For the forms whose marks have titles, what each row of the numbers says and what its marks say, in one form of words.
+/// `2026-12-07` as a chart says it: "7 December 2026"; `2026-12` is "December 2026".
+fn said_day(text: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let mut parts = text.split('-').map(|n| n.parse::<usize>().unwrap());
+    let (year, month) = (parts.next().unwrap(), MONTHS[parts.next().unwrap() - 1]);
+    match parts.next() {
+        Some(day) => format!("{day} {month} {year}"),
+        None => format!("{month} {year}"),
+    }
+}
+
+/// `tags` without the targets: what a reader sees before a pointer is on the chart.
+fn at_rest(tags: Vec<Tag>) -> Vec<Tag> {
+    let mut open = 0;
+    let mut out = Vec::new();
+    for tag in tags {
+        match tag.name.as_str() {
+            "g" if open > 0 || tag.is("hits") => open += 1,
+            "/g" if open > 0 => open -= 1,
+            _ if open > 0 => {}
+            _ => out.push(tag),
+        }
+    }
+    out
+}
+
+/// The words of each target of `form`.
+fn targets(html: &str, form: &str) -> Vec<String> {
+    let found = tags(html);
+    under_a_pointer(of_form(&found, form))
+}
+
+/// The tags of one form of a figure.
+fn of_form<'a>(tags: &'a [Tag], form: &str) -> &'a [Tag] {
+    let from = tags.iter().position(|t| t.is(form)).unwrap();
+    let ends = |t: &Tag| t.name == "/figure" || (t.is("chart-n") && form != "chart-n");
+    let end = tags[from..].iter().position(ends).unwrap();
+    &tags[from..from + end]
+}
+
+/// For the forms with a target for each row, what the row of the numbers says and what the target says, in one form of
+/// words.
 fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
-    let titles = |html: &Html, form: &str| -> Vec<String> {
-        let found = tags(html.as_str());
-        let from = found.iter().position(|t| t.is(form)).unwrap();
-        let found = found[from..].iter().take_while(|t| t.name != "/figure");
-        let found = found.take_while(|t| !t.is("chart-nums") && !t.is("chart-n"));
-        let mut titles: Vec<String> = found
-            .filter(|t| t.name == "title")
-            .map(|t| t.text.clone())
-            .collect();
-        titles.sort();
-        titles.dedup();
-        titles
-    };
-    let pairs = |html: &Html, form: &str, of: &dyn Fn(&[String]) -> Vec<String>| {
-        compared(html, titles(html, form), of)
+    let pairs = |html: &str, form: &str, of: &dyn Fn(&[String]) -> Vec<String>| {
+        compared(html, targets(html, form), of)
     };
     let bands = pairs(&year_of_bands(), "strips", &|row| {
         vec![format!(
-            "{} · {} to {} · {}",
-            row[0], row[1], row[2], row[3]
+            "{} · {} · {} to {}",
+            row[0], row[3], row[1], row[2]
         )]
-    });
-
-    let given = [
-        arrival("wss://a.example", Method::Live, 412),
-        arrival("wss://b.example", Method::Req, 9_000),
-        arrival("wss://c.example", Method::Live, 3_100),
-    ];
-    let timeline = timeline(&frame("t"), 1_795_874_591, &given);
-    let timeline = pairs(&timeline, "chart-w", &|row| {
-        let live = row[2] == "live";
-        let after = row[4].replace('\u{a0}', " ");
-        live.then(|| format!("{} · live · {after} after created_at", row[0]))
-            .into_iter()
-            .collect()
     });
 
     let values = vec![
@@ -585,23 +723,22 @@ fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
         "" => String::new(),
         note => format!(" · {note}"),
     };
-    let small = multiples(&frame("m"), &months(), &two[..1]);
-    let small = pairs(&small, "ch-mults", &|row| match row {
-        [month, why] => vec![format!("{why} · {month}")],
-        _ => vec![format!("{} · {} events{}", row[0], row[1], note(row))],
-    });
+    let of_one = |row: &[String]| match row {
+        [month, why] => vec![format!("{} · {why}", said_day(month))],
+        _ => vec![format!("{} · {}{}", said_day(&row[0]), row[1], note(row))],
+    };
+    let of_tile = small(&frame("t"), &months(), &two[0].values);
+    let of_tile = pairs(&of_tile, "chart", &of_one);
+    let several = multiples(&frame("m"), &months(), &two[..1]);
+    let several = pairs(&several, "ch-mults", &of_one);
     let stack = stacked(&frame("s"), &months(), &two);
     let stack = pairs(&stack, "chart-w", &|row| {
-        let (month, a, b, all) = (&row[0], &row[1], &row[2], &row[3]);
-        let part =
-            |name: &str, v: &str| format!("{month} · {name} · {v} of {all} events{}", note(row));
-        match (all.as_str(), note(row).as_str()) {
-            ("not recorded", _) => vec![format!("not recorded · {month}")],
-            (_, " · low coverage") => vec![format!("{month} · {all} events · low coverage")],
-            // a part of zero has no height
-            _ if a == "0" => vec![part("b", b)],
-            _ => vec![part("a", a), part("b", b)],
-        }
+        let month = said_day(&row[0]);
+        vec![match row {
+            [_, why] => format!("{month} · {why}"),
+            [_, a, b, all, ..] => format!("{month} · a · {a} · b · {b} · All · {all}{}", note(row)),
+            _ => panic!("{row:?}"),
+        }]
     });
 
     // the curve has no title at each step: its corners are the points of the rows
@@ -621,8 +758,8 @@ fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
     let curve = rows.zip(corners).collect();
     vec![
         ("bands", bands),
-        ("timeline", timeline),
-        ("multiples", small),
+        ("small", of_tile),
+        ("multiples", several),
         ("stacked", stack),
         ("cumulative", curve),
     ]
@@ -631,11 +768,11 @@ fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
 /// The rows of the numbers in the words of their marks, against `marks`: a row with no mark has none, and a mark with no
 /// row is one too many.
 fn compared(
-    html: &Html,
+    html: &str,
     mut marks: Vec<String>,
     of: &dyn Fn(&[String]) -> Vec<String>,
 ) -> Vec<(String, String)> {
-    let rows = table(&tags(html.as_str()));
+    let rows = table(&tags(html));
     let mut rows: Vec<String> = rows.iter().flat_map(|row| of(row)).collect();
     rows.sort();
     marks.sort();
@@ -647,7 +784,7 @@ fn compared(
 
 /// The same for the strips of one relay and of two: they draw the rounds of an outcome as their part of the height of the
 /// day, and the title says the outcome.
-fn health_twins() -> [(&'static str, Vec<(String, String)>); 2] {
+fn health_twins() -> [(&'static str, Vec<(String, String)>); 4] {
     let relay = |relay| Health {
         relay,
         days: even_week(),
@@ -685,28 +822,35 @@ fn health_twins() -> [(&'static str, Vec<(String, String)>); 2] {
             .map(|(outcome, n)| format!("{of}{day} · {outcome} {n}"))
             .collect()
     };
-    let one = health_strip(&frame("h"), 20_785, 7, &[relay("wss://a.example")]);
-    let found = tags(one.as_str());
-    let from = found.iter().position(|t| t.is("chart-w")).unwrap();
-    let panels = svgs(&found[from..]);
-    let mut marks = drawn("", panels[0], 720.0);
-    let titles = panels[1].iter().filter(|t| t.name == "title");
-    let titles = titles.map(|t| t.text.clone());
-    marks.extend(titles.filter(|title| !title.starts_with("census stopped")));
-    let one = compared(&one, marks, &|row| {
-        let mut said = outcomes("", row);
-        let [day, _, .., open, read] = row else {
-            return said;
-        };
-        // the medians have a mark with a title on the last day, and the hatch of a day with none
-        if day == WEEK[6] {
-            said.push(format!("open · {} · {day}", open.replace('\u{a0}', " ")));
-            said.push(format!("read · {} · {day}", read.replace('\u{a0}', " ")));
+    let html = health_strip(&frame("h"), 20_785, 7, &[relay("wss://a.example")]);
+    let found = tags(&html);
+    let panels = svgs(of_form(&found, "chart-w"));
+    let one = compared(&html, drawn("", panels[0], 720.0), &|row| outcomes("", row));
+    // under a pointer: the outcomes of a day on the strip, and the two medians on the lines
+    let rounds = compared(&html, under_a_pointer(panels[0]), &|row| {
+        let day = said_day(&row[0]);
+        match row {
+            [_, why] => vec![format!("{day} · {why}")],
+            _ => {
+                let said = outcomes("", row);
+                let said = said.iter().map(|said| said.split_once(" · ").unwrap().1);
+                let said = said.map(|said| said.split_once(' ').unwrap());
+                let said: Vec<String> = said.map(|(name, n)| format!("{n} {name}")).collect();
+                vec![format!("{day} · {}", said.join(" · "))]
+            }
         }
-        if open == "no time measured" {
-            said.push(format!("{open} · {day}"));
+    });
+    let medians = compared(&html, under_a_pointer(panels[1]), &|row| {
+        let day = said_day(&row[0]);
+        match row {
+            [_, why] => vec![format!("{day} · {why}")],
+            [.., open, read] if open == read => vec![format!("{day} · {open}")],
+            [.., open, read] => {
+                let [open, read] = [open, read].map(|ms| ms.replace("\u{a0}ms", ""));
+                vec![format!("{day} · open · {open} · read · {read}")]
+            }
+            _ => panic!("{row:?}"),
         }
-        said
     });
     let names = ["wss://a.example", ONION];
     let two = health_strip(&frame("h"), 20_785, 7, &names.map(relay));
@@ -717,7 +861,12 @@ fn health_twins() -> [(&'static str, Vec<(String, String)>); 2] {
     let two = compared(&two, marks.collect(), &|row| {
         outcomes(&format!("{} ", row[0]), &row[1..])
     });
-    [("health", one), ("health of two", two)]
+    [
+        ("health", one),
+        ("health of two", two),
+        ("rounds under a pointer", rounds),
+        ("medians under a pointer", medians),
+    ]
 }
 
 /// The charts of the reference drawer: for each name its data in the form of this module, and its drawing.
@@ -913,7 +1062,7 @@ fn same_marks_as_reference() {
     }
     let ours = tags(multiples(&frame("f"), &plot, &families).as_str());
     let theirs = html("families-months");
-    let (ours, theirs) = (small(&ours), small(&theirs));
+    let (ours, theirs) = (small_charts(&ours), small_charts(&theirs));
     assert_eq!((ours.len(), theirs.len()), (families.len(), families.len()));
     for (((_, ours, _), (_, theirs, _)), family) in ours.iter().zip(&theirs).zip(&families) {
         same(
@@ -977,7 +1126,7 @@ fn gap_is_hatched() {
         let marks = marks(&found, form, width);
         let hatches: Vec<&Mark> = marks.iter().filter(|m| m.class == "hatchbox").collect();
         assert_eq!(hatches.len(), 1);
-        assert_eq!(hatches[0].title, "not recorded · 2026-11-30 to 2026-12-01");
+        assert_eq!(hatches[0].title, "30 November 2026 · not recorded");
         let (from, to) = (hatches[0].at[0].0, hatches[0].at[1].0);
         let line: Vec<&Mark> = marks
             .iter()
@@ -1025,16 +1174,16 @@ fn gap_is_hatched() {
             .filter(|m| m.class == "hatchbox lowbar")
             .collect();
         assert_eq!(low.len(), 1);
-        assert_eq!(low[0].title, "2026-10 · 20,000,000 events · low coverage");
+        assert_eq!(low[0].title, "October 2026 · 20,000,000 · low coverage");
         let highest = marks
             .iter()
-            .find(|m| m.title.starts_with("2026-12"))
+            .find(|m| m.title.starts_with("December 2026"))
             .unwrap();
         let height = |m: &Mark| m.at[1].1 - m.at[0].1;
         assert!(near(height(low[0]) / height(highest), 20.0 / 58.0, 0.01));
     }
-    // the key of the hatch, and the note of the table
-    assert_eq!(words(&found, "low coverage"), 2);
+    // the key of the hatch, the note of the table, and under a pointer in each of the two drawings
+    assert_eq!(words(&found, "low coverage"), 4);
 }
 
 /// The labels of the y axis of a form, each with its height, from the lowest.
@@ -1151,6 +1300,9 @@ fn texts(tags: &[Tag], form: &str, width: f64) -> Vec<(f64, f64, String)> {
                         _ if prose => 6.5,
                         _ => 6.0,
                     };
+                if part.name == "tspan" {
+                    wide += part.px("dx");
+                }
                 words.push_str(&part.text);
             }
             let at = left + along(text, "x", plot) + text.px("dx");
@@ -1164,6 +1316,25 @@ fn texts(tags: &[Tag], form: &str, width: f64) -> Vec<(f64, f64, String)> {
         }
     }
     out
+}
+
+/// The box of the words under a pointer stays in the figure too, in its smallest box.
+fn tips_stay_inside(form: &[Tag], width: f64) {
+    let mut tips = 0;
+    for svg in svgs(form) {
+        let [left, right] = ["pl-", "pr-"].map(|side| f64::from(svg[0].padding(side)));
+        for hit in hits(svg) {
+            let from = left + along(hit.tip, "x", width - left - right) + hit.plate.px("x");
+            let to = from + hit.plate.px("width");
+            assert!(
+                from >= -0.01 && to <= width + 0.01,
+                "{}: {from} to {to}",
+                hit.words
+            );
+            tips += 1;
+        }
+    }
+    assert!(tips > 0);
 }
 
 // Property: no text of a chart leaves its figure in the smallest box of its form, so no digit is cut, and the label at
@@ -1213,7 +1384,8 @@ fn labels_stay_whole() {
             ] {
                 let found = tags(html.as_str());
                 for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
-                    let texts = texts(&found, form, width);
+                    tips_stay_inside(of_form(&found, form), width);
+                    let texts = texts(&at_rest(found.clone()), form, width);
                     for (from, to, words) in &texts {
                         assert!(
                             *from >= 0.0 && *to <= width,
@@ -1233,7 +1405,7 @@ fn labels_stay_whole() {
             }
             // a stack in a wide box: each part after its name, or before a gap the whole
             let found = tags(stacked(&frame("k"), &days(20_785), &two).as_str());
-            let texts = texts(&found, "chart-w", 720.0);
+            let texts = texts(&at_rest(found), "chart-w", 720.0);
             let values = if of(most).len() == 2 {
                 vec![("signed", most), ("wrote", less), ("all", most + less)]
             } else {
@@ -1250,7 +1422,7 @@ fn labels_stay_whole() {
         }
     }
     for (what, html) in every_form() {
-        let found = tags(html.as_str());
+        let found = at_rest(tags(html.as_str()));
         // the names of the days under strips have the one drawing for every box
         for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0), ("strips", 236.0)] {
             if !found.iter().any(|t| t.is(form)) || found.iter().any(|t| t.is("meter")) {
@@ -1275,8 +1447,8 @@ fn values_have_labels() {
         name,
         values: values.clone(),
     };
-    let said = |html: Html, form: &str| -> Vec<String> {
-        let found = tags(html.as_str());
+    let said = |html: String, form: &str| -> Vec<String> {
+        let found = at_rest(tags(html.as_str()));
         let from = found.iter().position(|t| t.is(form)).unwrap();
         let mut said: Vec<String> = found[from..]
             .iter()
@@ -1326,7 +1498,7 @@ fn values_have_labels() {
 }
 
 /// Every form with every kind of value, and the charts that have nothing or next to nothing to draw.
-fn every_form() -> Vec<(&'static str, Html)> {
+fn every_form() -> Vec<(&'static str, String)> {
     let mixed = vec![
         Value::Whole(5.0),
         Value::None("not recorded"),
@@ -1359,11 +1531,12 @@ fn every_form() -> Vec<(&'static str, Html)> {
         out.push((name, columns(&frame("c"), &days(20_785), &values)));
         out.push((name, series(&frame("s"), &days(20_785), &two[..1])));
         out.push((name, series(&frame("t"), &days(20_785), &two)));
+        out.push((name, small(&frame("t"), &days(20_785), &two[0].values)));
         out.push((name, multiples(&frame("m"), &days(20_785), &two)));
         out.push((name, stacked(&frame("k"), &days(20_785), &two)));
         let spark = sparklines(&frame("p"), &days(20_785), &[one("relay", values)]);
-        out.extend(spark.lines.into_iter().map(|line| (name, line)));
-        out.push((name, spark.numbers));
+        let lines = spark.lines.iter().chain([&spark.numbers]);
+        out.extend(lines.map(|html| (name, html.as_str().to_owned())));
     }
     let part = |name, share, count| Part { share, name, count };
     for counts in [
@@ -1381,14 +1554,14 @@ fn every_form() -> Vec<(&'static str, Html)> {
             part("not asked", Share::Unknown, counts[4]),
         ];
         out.push(("meter", meter(&frame("m"), &parts)));
-        out.push(("meter bar", meter_bar("Coverage", &parts)));
+        out.push(("meter bar", meter_bar("Coverage", &parts).to_string()));
     }
     out.extend(own_forms());
     out
 }
 
 /// The forms that have rows of their own, each with an ordinary input and with the smallest, the largest and a wrong one.
-fn own_forms() -> Vec<(&'static str, Html)> {
+fn own_forms() -> Vec<(&'static str, String)> {
     let band = |windows| Band {
         relay: Some(ONION),
         method: Method::Req,
@@ -1529,22 +1702,17 @@ fn geometry_is_attributes() {
             }
         }
         for (width, svg) in in_smallest_boxes(&found) {
-            // the spans of one title are one hatch, with the one that lies under them
-            let mut hatches: BTreeMap<String, f64> = BTreeMap::new();
             let mut marks = marks(svg, "", width);
             marks.retain(|m| m.class == "hatchbox");
-            for mark in marks.iter().filter(|m| !m.title.is_empty()) {
+            for mark in &marks {
+                // a narrow hatch has one of the least width under it
                 let middle = f64::midpoint(mark.at[0].0, mark.at[1].0);
-                let under = marks
+                let there = marks
                     .iter()
-                    .filter(|m| m.title.is_empty() && m.at[0].0 <= middle && middle <= m.at[1].0);
-                let wide = under.chain([mark]).map(|m| m.at[1].0 - m.at[0].0);
-                let widest = hatches.entry(mark.title.clone()).or_default();
-                *widest = wide.fold(*widest, f64::max);
-            }
-            for (title, wide) in hatches {
+                    .filter(|m| m.at[0].0 <= middle && middle <= m.at[1].0);
+                let wide = there.map(|m| m.at[1].0 - m.at[0].0).fold(0.0, f64::max);
                 hatched += 1;
-                assert!(wide >= 9.99, "{name}: {title} is {wide} px wide");
+                assert!(wide >= 9.99, "{name}: {mark:?} is {wide} px wide");
             }
         }
     }
@@ -1600,24 +1768,20 @@ fn odd_values_are_named() {
     );
 }
 
-// Property: with `tables=open` every disclosure of the numbers of a page is open, and with no such parameter or
-// another value none is. Source of truth: docs/spec/web.md#technology ("`?tables=open` draws every such table open").
+// Property: the numbers of all charts of a page stand in one fold; with `tables=open` it is open, and with no such
+// parameter or another value it is closed. Source of truth: docs/spec/web.md#technology.
 #[tokio::test]
 async fn tables_open() {
     async fn page(tables: Tables) -> Html {
         #[derive(askama::Template)]
         #[template(
-            source = r#"{% extends "base.html" %}{% block main %}{% for chart in charts %}{{ chart }}{% endfor %}{% endblock %}"#,
+            source = r#"{% extends "base.html" %}{% block main %}{% for chart in charts %}{{ chart.figure }}{% endfor %}{% endblock %}"#,
             ext = "html"
         )]
         struct Charts {
             page: bigbrotr_serve::web::Page,
-            charts: Vec<Html>,
+            charts: Vec<Chart>,
         }
-        let frame = |id| Frame {
-            tables,
-            ..frame(id)
-        };
         let values = whole(&[1.0, 2.0]);
         let lines = [Series {
             name: "all",
@@ -1635,73 +1799,78 @@ async fn tables_open() {
                 count: 1,
             },
         ];
+        let spark = sparklines(&frame("c"), &days(20_785), &[one("relay", values.clone())]);
+        let charts = vec![
+            chart::columns(&frame("a"), &days(20_785), &values),
+            chart::series(&frame("b"), &days(20_785), &lines),
+            chart::meter(&frame("d"), &parts),
+            chart::multiples(&frame("e"), &days(20_785), &lines),
+            chart::stacked(&frame("f"), &days(20_785), &lines),
+            chart::health_strip(
+                &frame("g"),
+                20_785,
+                7,
+                &[Health {
+                    relay: "wss://a.example",
+                    days: week(),
+                }],
+            ),
+            chart::timeline(
+                &frame("h"),
+                1_795_874_591,
+                &[arrival("wss://a.example", Method::Live, 3_100)],
+            ),
+            chart::bands(
+                &frame("i"),
+                (0, DAY),
+                &[Band {
+                    relay: None,
+                    method: Method::Req,
+                    windows: &[window(0, 9, Status::Ok)],
+                    covered: 0.0,
+                }],
+            ),
+            chart::cumulative(
+                &frame("j"),
+                &Cover {
+                    things: "relays",
+                    whole: "events",
+                    curves: &[Curve {
+                        name: "all",
+                        points: &[(1, 1.0)],
+                    }],
+                },
+            ),
+        ];
+        let mut numbers: Vec<Html> = charts.iter().map(|c: &Chart| c.numbers.clone()).collect();
+        numbers.push(spark.numbers);
         Html::of(&Charts {
-            page: bigbrotr_serve::web::Page::default(),
-            charts: vec![
-                columns(&frame("a"), &days(20_785), &values),
-                series(&frame("b"), &days(20_785), &lines),
-                sparklines(&frame("c"), &days(20_785), &[one("relay", values.clone())]).numbers,
-                chart::meter(&frame("d"), &parts),
-                multiples(&frame("e"), &days(20_785), &lines),
-                stacked(&frame("f"), &days(20_785), &lines),
-                health_strip(
-                    &frame("g"),
-                    20_785,
-                    7,
-                    &[Health {
-                        relay: "wss://a.example",
-                        days: week(),
-                    }],
-                ),
-                timeline(
-                    &frame("h"),
-                    1_795_874_591,
-                    &[arrival("wss://a.example", Method::Live, 3_100)],
-                ),
-                bands(
-                    &frame("i"),
-                    (0, DAY),
-                    &[Band {
-                        relay: None,
-                        method: Method::Req,
-                        windows: &[window(0, 9, Status::Ok)],
-                        covered: 0.0,
-                    }],
-                ),
-                cumulative(
-                    &frame("j"),
-                    &Cover {
-                        things: "relays",
-                        whole: "events",
-                        curves: &[Curve {
-                            name: "all",
-                            points: &[(1, 1.0)],
-                        }],
-                    },
-                ),
-            ],
+            page: bigbrotr_serve::web::Page {
+                numbers,
+                tables,
+                ..bigbrotr_serve::web::Page::default()
+            },
+            charts,
         })
     }
     let db = TempDb::unmigrated().await;
     let web = Pages::default().public("/probe/charts", on_get(page));
     let addr = start(bare(&db).await, Routes::default(), web).await;
     for (query, open) in [
-        ("", 0),
-        ("?tables=open", 10),
-        ("?since=1&tables=open", 10),
-        ("?tables=closed", 0),
-        ("?tables", 0),
+        ("", false),
+        ("?tables=open", true),
+        ("?since=1&tables=open", true),
+        ("?tables=closed", false),
+        ("?tables", false),
     ] {
         let answer = get(addr, &format!("/probe/charts{query}")).await;
         assert_eq!(answer.status, 200);
         let found = tags(answer.text());
         let numbers: Vec<&Tag> = found.iter().filter(|t| t.is("chart-nums")).collect();
         assert_eq!(numbers.len(), 10);
-        assert_eq!(
-            numbers.iter().filter(|t| t.get("open").is_some()).count(),
-            open,
-            "{query}"
-        );
+        let folds: Vec<&Tag> = found.iter().filter(|t| t.name == "details").collect();
+        assert_eq!(folds.len(), 1, "{query}");
+        assert_eq!(folds[0].get("open").is_some(), open, "{query}");
         // each drawing names its numbers
         for tag in found
             .iter()
@@ -1801,7 +1970,7 @@ fn window(t_from: u64, t_to: u64, status: Status) -> Window {
 }
 
 /// The bands of one relay over 2025, with a time that was never asked.
-fn year_of_bands() -> Html {
+fn year_of_bands() -> String {
     const FROM: u64 = 1_735_689_600; // 2025-01-01
     let at = |day: u64| FROM + day * DAY;
     // 31 + 28 days to 1 March, 31 more to 1 April, 30 + 31 + 30 more to 1 July, 31 + 31 + 30 more to 1 October
@@ -1869,6 +2038,8 @@ fn bands_table_twin() {
     for (drawing, method) in drawings.iter().zip(["req", "neg"]) {
         for width in [160.0, 960.0] {
             let mut spans = said(drawing, width);
+            // the ground of a hatch
+            spans.retain(|m| m.class != "plate");
             spans.sort_by(|a, b| a.at[0].0.total_cmp(&b.at[0].0));
             // the two pieces of one form are one span
             spans.dedup_by(|a, b| a.title == b.title);
@@ -1878,7 +2049,7 @@ fn bands_table_twin() {
                 assert_eq!(
                     span.title,
                     format!(
-                        "{method} · {} to {} · {result}",
+                        "{method} · {result} · {} to {}",
                         midnight(from),
                         midnight(to)
                     )
@@ -1946,8 +2117,9 @@ fn bands_of_odd_windows() {
         (marks, table(&tags(lines.numbers.as_str())))
     };
     let (marks, rows) = draw(&[]);
-    assert_eq!((marks.len(), rows.len()), (1, 1));
-    assert_eq!((marks[0].at[0].0, marks[0].at[1].0), (0.0, 160.0));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(seen_at(&marks, 80.0).class, "hatchbox");
+    assert!(marks.iter().all(|m| (m.at[0].0, m.at[1].0) == (0.0, 160.0)));
     assert_eq!((rows[0][0].as_str(), rows[0][4].as_str()), (ONION, NEVER));
 
     let (marks, rows) = draw(&[
@@ -2009,17 +2181,17 @@ fn arrival(relay: &str, method: Method, delay_ms: i64) -> Arrival<'_> {
     }
 }
 
-/// The dots of a timeline: the relay of each, and its place as a part of the axis.
+/// The dots of a timeline: the host of each, which stands beside its track, and its place as a part of the axis.
 fn dots(tags: &[Tag], form: &str) -> Vec<(String, f64)> {
-    let from = tags.iter().position(|t| t.is(form)).unwrap();
-    let form = tags[from..].iter().take_while(|t| t.name != "/div");
-    let form: Vec<&Tag> = form.collect();
-    let dots = form.windows(4).filter(|four| four[3].name == "circle");
-    dots.map(|dot| {
-        let relay = dot[1].text.split(" · ").next().unwrap().to_owned();
-        (relay, along(dot[0], "x", 1.0))
-    })
-    .collect()
+    let form = of_form(tags, form);
+    let hosts = form.iter().filter(|t| t.name == "text" && t.is("lab"));
+    let places = form
+        .windows(2)
+        .filter(|two| two[0].name == "svg" && two[1].name == "circle");
+    let places: Vec<f64> = places.map(|two| along(&two[0], "x", 1.0)).collect();
+    let hosts: Vec<String> = hosts.map(|t| t.text.clone()).collect();
+    assert_eq!(hosts.len(), places.len());
+    hosts.into_iter().zip(places).collect()
 }
 
 /// The ticks of the axis under the first drawing of a form: the words of each, and its place as a part of the axis.
@@ -2058,7 +2230,7 @@ fn timeline_live_only() {
         assert_eq!(dots.len(), live.len(), "{form}");
         for ((relay, x), (name, delay, _)) in dots.iter().zip(live) {
             let s = f64::from(i32::try_from(delay).unwrap()) / 1000.0;
-            assert_eq!(relay, name);
+            assert_eq!(relay, name.strip_prefix("wss://").unwrap());
             assert!(near(*x, place(s), 1e-5), "{form} {relay}: {x}");
         }
         let ticks = ticks_under(&found, form);
@@ -2199,7 +2371,7 @@ fn even_week() -> Vec<Day<'static>> {
 /// column and at both of its sides.
 fn seen_days(svg: &[Tag], width: f64, n: u32) -> Vec<Vec<Mark>> {
     let plot = width - f64::from(svg[0].padding("pl-") + svg[0].padding("pr-"));
-    let marks = marks(svg, "", width);
+    let marks = marks(&at_rest(svg.to_vec()), "", width);
     let seen_at = |k: u32, side: f64| -> Vec<Mark> {
         let x = (f64::from(k) + 0.5 + side) / f64::from(n) * plot;
         let there = marks.iter().filter(|m| m.at[0].0 <= x && x <= m.at[1].0);
@@ -2354,7 +2526,7 @@ fn health_of_odd_relays() {
     assert!(
         ticks_under(&found, "chart-w")
             .iter()
-            .any(|(day, _)| day == "11-28")
+            .any(|(day, _)| day == "28 Nov")
     );
     assert_eq!(table(&found)[0][1..3], ["4", "0"]);
 
@@ -2396,12 +2568,11 @@ fn health_of_odd_relays() {
         none[0].title,
         "census stopped: unknown · 2026-11-28 to 2026-12-04"
     );
-    // the words of a gap have no room over a strip here, so the key has them, and the axis says its zone
+    // the words of a gap have no room over a strip here, so the key has them
     assert!(key(&found).contains(&("hatchbox".to_owned(), "census stopped: unknown".to_owned())));
-    assert!(words(&found).contains("Day (UTC), 2026-11-28 to 2026-12-04"));
     let days = svgs(&found);
     let days = days.iter().find(|svg| svg[0].is("ch-yticks")).unwrap();
-    assert!(days.iter().any(|t| t.text == "11-28"));
+    assert!(days.iter().any(|t| t.text == "28 Nov"));
     let rows = table(&found);
     assert_eq!(rows.len(), 21);
     assert_eq!(rows[7][0], ONION);
@@ -2512,9 +2683,14 @@ fn health_strips_fit_a_page() {
                 relay: ONION,
                 days: days.clone(),
             };
-            let html = health_strip(&frame("h"), first, 30, &vec![relay; count]);
+            // the page of one relay has one form of it, with its values under a pointer
+            let of = Frame {
+                is_narrow: count == 1,
+                ..frame("h")
+            };
+            let html = health_strip(&of, first, 30, &vec![relay; count]);
             let html = html.as_str();
-            let drawings = html.find("<details").unwrap();
+            let drawings = html.find("<div class=\"chart-nums\"").unwrap();
             let size = format!("{what}, {count}: {} bytes, {drawings} drawn", html.len());
             assert!(html.len() < most && drawings < 35_000, "{size}");
             assert_eq!(table(&tags(html)).len(), 30 * count);
@@ -2523,8 +2699,8 @@ fn health_strips_fit_a_page() {
 }
 
 /// The rows of a ranked list: each cell as its text.
-fn list(html: &Html) -> Vec<Vec<String>> {
-    let found = tags(html.as_str());
+fn list(html: &str) -> Vec<Vec<String>> {
+    let found = tags(html);
     let mut rows: Vec<Vec<String>> = Vec::new();
     for tag in found
         .iter()
@@ -2668,7 +2844,7 @@ fn cover(most: u32, knots: &[(f64, f64)]) -> Vec<(u64, f64)> {
         .collect()
 }
 
-fn curve(points: &[(u64, f64)]) -> Html {
+fn curve(points: &[(u64, f64)]) -> String {
     let cover = Cover {
         things: "relays",
         whole: "events of 2027-05",
@@ -2680,16 +2856,21 @@ fn curve(points: &[(u64, f64)]) -> Html {
     cumulative(&frame("c"), &cover)
 }
 
-/// The dots of the first SVG of a form: the title of each, and its place in a box `width` pixels wide.
+/// The dots of the first SVG of a form: the words of each under a pointer, and its place in a box `width` pixels wide. The
+/// drawing of the design has them in a title.
 fn marked(tags: &[Tag], form: &str) -> Vec<(String, f64, f64)> {
-    let from = tags.iter().position(|t| t.is(form)).unwrap();
-    let form: Vec<&Tag> = tags[from..]
-        .iter()
-        .take_while(|t| t.name != "/div")
-        .collect();
-    let dots = form.windows(4).filter(|four| four[3].name == "circle");
-    dots.map(|dot| (dot[1].text.clone(), along(dot[0], "x", 1.0), dot[0].px("y")))
-        .collect()
+    let form = of_form(tags, form);
+    let mut words = under_a_pointer(form).into_iter();
+    let dots = form.iter().enumerate().filter(|(i, t)| {
+        let mut within = form[i + 1..].iter();
+        let next = within.find(|t| !["title", "/title"].contains(&t.name.as_str()));
+        t.name == "svg" && next.is_some_and(|t| t.name == "circle")
+    });
+    dots.map(|(i, dot)| {
+        let words = words.next().unwrap_or_else(|| form[i + 1].text.clone());
+        (words, along(dot, "x", 1.0), dot.px("y"))
+    })
+    .collect()
 }
 
 // Property: the curve has its marks at the first rank that holds 50 %, 90 % and 99 %, each with its label, on a log axis
@@ -2829,9 +3010,9 @@ fn cumulative_of_odd_covers() {
     assert_eq!(
         titles[3..],
         [
-            "notes 1 · 50 %",
-            "notes 2 relays · 90 %",
-            "notes 4 relays · 99 %"
+            "notes · 1 · 50 %",
+            "notes · 2 relays · 90 %",
+            "notes · 4 relays · 99 %"
         ]
     );
     let drawn = marks(&found, "chart-w", 720.0);
@@ -2871,7 +3052,7 @@ fn months() -> Plot<'static> {
 }
 
 /// The small charts of a figure: the text over each, its SVG, and the text under it.
-fn small(tags: &[Tag]) -> Vec<(String, &[Tag], String)> {
+fn small_charts(tags: &[Tag]) -> Vec<(String, &[Tag], String)> {
     let starts = tags.iter().enumerate().filter(|(_, t)| t.is("mult"));
     starts
         .map(|(from, _)| {
@@ -2903,11 +3084,7 @@ fn multiples_share_x() {
         .map(|(name, v)| one(name, whole(v)))
         .collect();
     let found = tags(multiples(&frame("m"), &months(), &series).as_str());
-    // outside the numbers, which are closed
-    let shown = found.iter().take_while(|t| t.name != "details");
-    let shown: String = shown.map(|t| t.text.as_str()).collect();
-    assert!(shown.contains("Month (UTC), 2027-01 to 2027-04"), "{shown}");
-    let charts = small(&found);
+    let charts = small_charts(&found);
     assert_eq!(charts.len(), 6);
     let mut first: Option<Vec<(f64, f64)>> = None;
     for (((over, svg, under), values), name) in charts.iter().zip(&given).zip(names) {
@@ -2915,7 +3092,7 @@ fn multiples_share_x() {
         assert_eq!(*over, format!("{name} {}", count(values[3])));
         assert_eq!(
             *under,
-            format!("2027-01largest {}, 2027-022027-04", count(values[1]))
+            format!("Jan 2027largest {}, Feb 2027Apr 2027", count(values[1]))
         );
         let bars = said(svg, 240.0);
         let across: Vec<(f64, f64)> = bars.iter().map(|b| (b.at[0].0, b.at[1].0)).collect();
@@ -2944,7 +3121,7 @@ fn multiples_share_x() {
         ..months()
     };
     let found = tags(multiples(&frame("m"), &buckets, &series).as_str());
-    let shown = found.iter().take_while(|t| t.name != "details");
+    let shown = found.iter().take_while(|t| !t.is("chart-nums"));
     let shown: String = shown.map(|t| t.text.as_str()).collect();
     assert!(shown.contains("Delay\u{a0}· log scale"), "{shown}");
 }
@@ -2964,7 +3141,7 @@ fn multiples_of_many() {
     series[2].values = whole(&[7.0]);
     series[3].values[1] = Value::Low(9.0);
     let found = tags(multiples(&frame("m"), &months(), &series).as_str());
-    let charts = small(&found);
+    let charts = small_charts(&found);
     assert_eq!((charts.len(), table(&found)[0].len()), (80, 82));
     assert!(
         said(charts[0].1, 240.0)
@@ -2973,11 +3150,13 @@ fn multiples_of_many() {
     );
     assert!(charts[0].2.contains("largest 0,"));
     let hatch = said(charts[1].1, 240.0);
-    assert_eq!((hatch.len(), hatch[0].class.as_str()), (1, "hatchbox"));
+    assert!(!hatch.is_empty() && hatch.iter().all(|m| m.class == "hatchbox"));
     assert!(charts[1].0.ends_with("not recorded") && !charts[1].2.contains("largest"));
-    assert_eq!(said(charts[2].1, 240.0).len(), 2);
+    let short = marks(charts[2].1, "", 240.0);
+    let (gap, bars): (Vec<&Mark>, Vec<&Mark>) = short.iter().partition(|m| m.class == "hatchbox");
+    assert!(!gap.is_empty() && bars.len() == 1, "{short:?}");
     assert!(charts[2].0.ends_with("no value"));
-    assert!(charts[3].2.contains("largest 9, low coverage, 2027-02"));
+    assert!(charts[3].2.contains("largest 9, low coverage, Feb 2027"));
     assert!(
         said(charts[3].1, 240.0)
             .iter()
@@ -3036,7 +3215,7 @@ fn stacked_parts_add_up() {
         for (k, row) in rows.iter().enumerate() {
             let column: Vec<&Mark> = marks
                 .iter()
-                .filter(|m| m.title.starts_with(&row[0]))
+                .filter(|m| m.title.starts_with(&said_day(&row[0])))
                 .collect();
             let high = |m: &Mark| m.at[1].1 - m.at[0].1;
             let whole: f64 = given.iter().map(|part| part[k]).sum();
@@ -3047,16 +3226,17 @@ fn stacked_parts_add_up() {
                 assert_eq!(number(&row[i + 1]), part[k]);
                 let mark = column
                     .iter()
-                    .find(|m| m.title.contains(&format!(" {name} ")));
+                    .find(|m| m.class == format!("band cp-{}", i + 1));
                 assert_eq!(mark.is_some(), part[k] > 0.0, "{form} {row:?} {name}");
                 let Some(mark) = mark else { continue };
                 assert!(near(high(mark), part[k] * unit, 1.0), "{form} {mark:?}");
                 assert!(high(mark) >= 0.99);
-                assert_eq!(mark.class, format!("band cp-{}", i + 1));
-                assert!(
-                    mark.title
-                        .contains(&format!(" {} of {} events", row[i + 1], row[7]))
-                );
+                for (name, value) in [(*name, &row[i + 1]), ("All", &row[7])] {
+                    assert!(
+                        mark.title.contains(&format!(" · {name} · {value}")),
+                        "{mark:?}"
+                    );
+                }
             }
         }
     }
@@ -3098,14 +3278,13 @@ fn stacked_of_odd_parts() {
     for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
         let marks = marks(&found, form, width);
         let of = |month: &str| -> Vec<&Mark> {
-            marks.iter().filter(|m| m.title.contains(month)).collect()
+            let month = said_day(month);
+            marks.iter().filter(|m| m.title.contains(&month)).collect()
         };
         let high = |m: &Mark| m.at[1].1 - m.at[0].1;
         let sum = |month: &str| of(month).iter().map(|m| high(m)).sum::<f64>();
-        assert_eq!(
-            (of("2027-02").len(), of("2027-02")[0].class.as_str()),
-            (1, "hatchbox")
-        );
+        let gap = of("2027-02");
+        assert!(!gap.is_empty() && gap.iter().all(|m| m.class == "hatchbox"));
         assert_eq!(
             (of("2027-03").len(), of("2027-03")[0].class.as_str()),
             (1, "hatchbox lowbar")
@@ -3127,15 +3306,15 @@ fn stacked_of_odd_parts() {
     assert_eq!(table(&zero), [["2027-01", "0", "0"]]);
 }
 
-// Property: the name of a relay, of a series and of a row is text in a drawing, in its title and in the numbers, never
-// markup, and a control that turns a line is written as an escape; a name of a relay that a drawing cuts is whole in its
-// title and in the numbers. Source of truth: the rule of docs/spec/security.md#output, read back by a tokenizer that
+// Property: the name of a relay, of a series and of a row is text in a drawing, under a pointer and in the numbers, never
+// markup, and a control that turns a line is written as an escape; a name of a relay that a drawing cuts is whole in the
+// numbers. Source of truth: the rule of docs/spec/security.md#output, read back by a tokenizer that
 // knows no template.
 #[test]
 fn names_are_text() {
     const HOSTILE: &str = "wss://a.example/\"><script>alert(1)</script>\u{202e}<!--'&amp;";
     let shown = HOSTILE.replace('\u{202e}', "\\u{202e}");
-    let draw = |name: &str| -> Vec<Html> {
+    let draw = |name: &str| -> Vec<String> {
         let series = [one(name, whole(&[1.0, 2.0])), one(name, whole(&[3.0, 4.0]))];
         let window = [window(0, DAY, Status::Ok)];
         let band = Band {
@@ -3179,11 +3358,13 @@ fn names_are_text() {
             cumulative(&frame("e"), &cover),
             multiples(&frame("f"), &months(), &series),
             stacked(&frame("g"), &months(), &series),
-            sparklines(&frame("h"), &months(), &series).numbers,
+            sparklines(&frame("h"), &months(), &series)
+                .numbers
+                .to_string(),
         ]
     };
-    let shape = |html: &Html| -> Vec<(String, usize)> {
-        let found = tags(html.as_str()).into_iter();
+    let shape = |html: &str| -> Vec<(String, usize)> {
+        let found = tags(html).into_iter();
         found.map(|t| (t.name, t.attributes.len())).collect()
     };
     for (harmless, hostile) in draw(&"x".repeat(shown.chars().count()))
@@ -3203,11 +3384,6 @@ fn names_are_text() {
         labels
             .iter()
             .all(|t| t.text.starts_with("ws://b4voat") && t.text.ends_with('…'))
-    );
-    assert!(
-        found
-            .iter()
-            .any(|t| t.name == "title" && t.text.starts_with(ONION))
     );
     assert_eq!(table(&found)[0][0], ONION);
 }

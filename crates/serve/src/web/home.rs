@@ -1,28 +1,29 @@
-//! The home (docs/spec/web.md#home): the universal box, the headline numbers of the last complete month, the last
-//! complete day, and the coverage of the month; before the first of them, what the installation has so far, from its
-//! status. Each number is a field of one document; the page computes none.
+//! The home (docs/spec/web.md#home): the universal box, the headline numbers with their change and their last periods, the
+//! events of the last 30 days and the families of the month, and what changed; before the first complete month, what the
+//! installation has so far, from its status. Each number is a field of one document; the page computes none.
 
 use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::State;
 use bigbrotr_core::doc::{
-    AuthorsDoc, CollectionRole, CoverageDoc, CoverageItems, Health, MonthRelays, Period,
-    RelayCountsDoc, RelaysBy, RoleState, Seen, Sightings, StatusDoc,
+    By, Change, CollectionRole, Headline, Health, MissingWord, Moved, Period, RelayCountsDoc,
+    RelaysBy, RoleState, Seen, Sightings, StatsEventsDoc, StatsSummaryDoc, StatusDoc, SummaryItem,
 };
-use bigbrotr_core::time::{Axis, End, Time, created_day, parse};
+use bigbrotr_core::time::{Axis as Along, Date, End, Time, created_day, parse};
 use bigbrotr_core::unix_ms;
-use bigbrotr_query::stats::{self, AuthorsAsk, Paging, Range, When};
-use bigbrotr_query::{By, CoverageFilter, KindsSoFar, ReadError, RelayFilter};
+use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Paging, Range, Sort, SummaryAsk, When};
+use bigbrotr_query::{KindsSoFar, ReadError, RelayFilter};
 
 use super::blocks::{Notice, Source};
+use super::chart::{self, Axis, Compared, Frame, Plot, Rank, Ranking, Tables, Value, Whole};
 use super::fmt::{self, To};
+use super::go;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::Page;
 use super::state::{self, Lens};
-use super::{chart, coverage, go};
-use crate::http::params::Params;
+use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/";
@@ -30,14 +31,21 @@ const TITLE: &str = "The Nostr network as this installation sees it";
 const DAY_MS: i64 = 86_400_000;
 /// The largest kinds that the page names.
 const KINDS: usize = 5;
+/// The months of a small chart at most, and the days of the charts of days, the last closed one with them.
+const MONTHS: i64 = 13;
+const DAYS: i64 = 30;
+/// The changes that the page tells; the summary has them all.
+const CHANGES: usize = 6;
 /// The statistics of a day are there half an hour after it.
 const JOB_MS: i64 = 30 * 60 * 1000;
 
 pub(super) async fn home(
     visit: Visit,
     State(app): State<Arc<App>>,
-    p: Params,
+    tables: Tables,
+    mut p: Params,
 ) -> Result<Html, Problem> {
+    p.one("tables", params::word::<String>);
     p.done()?;
     let (q, budget) = (visit.query(), visit.budget());
     let now_ms = unix_ms(std::time::SystemTime::now());
@@ -46,31 +54,34 @@ pub(super) async fn home(
     let collected = RelayFilter::default();
     let up = q.relay_counts(&collected, RelaysBy::Health, budget);
     let months = async {
-        if !collects {
-            return Ok(None);
+        let names = [Headline::EventsMonth, Headline::AuthorsMonth];
+        match collects {
+            true => there(headlines(&visit, &names, None).await),
+            false => Ok(None),
         }
-        let all = CoverageFilter::default();
-        q.coverage(By::Month, &all, 3, None, budget).await.map(Some)
     };
     let (up, months) = visit.both(up, months).await;
     let mut known = Known {
         collects,
         only_imports: roles.is_empty(),
         up: there(up)?,
-        coverage: months?,
+        months: months?,
         ..Known::default()
     };
-    known.day = known
-        .coverage
-        .as_ref()
-        .and_then(|doc| doc.complete_to.clone());
-    known.month = known.day.as_deref().and_then(last_month);
-    if let (Some(month), Some(day)) = (&known.month, &known.day) {
-        let month = authors(&visit, Period::Month, month);
-        let (month, day) = visit.both(month, authors(&visit, Period::Day, day)).await;
-        (known.keys_month, known.keys_day) = (there(month)?, there(day)?);
+    if let Some(day) = known.day().and_then(Date::parse_day) {
+        let names = [Headline::EventsDay, Headline::RelaysAnswered];
+        let days = headlines(&visit, &names, Some(day.days() + 1 - DAYS));
+        let month = known.month();
+        let families = async {
+            match &month {
+                Some(month) => there(families(&visit, month).await),
+                None => Ok(None),
+            }
+        };
+        let (days, families) = visit.both(days, families).await;
+        (known.days, known.families) = (there(days)?, families?);
     }
-    if known.of_month().is_none() {
+    if known.month().is_none() {
         // Before the first complete month: what is here so far. A status that cannot be read takes no page away.
         let (status, sightings) = tokio::join!(app.installation.status(), q.sightings());
         (known.status, known.sightings) = (status.ok(), Some(sightings));
@@ -80,7 +91,11 @@ pub(super) async fn home(
             Err(e) => return Err(e.into()),
         };
     }
-    Ok(Html::of(&HomePage::new(visit.page(TITLE), &known, now_ms)))
+    let page = Page {
+        tables,
+        ..visit.page(TITLE)
+    };
+    Ok(Html::of(&HomePage::new(page, &known, now_ms)))
 }
 
 /// The document, or `None` for one that is not there yet; any other error is the answer of the page.
@@ -99,28 +114,60 @@ fn is_absent(e: &ReadError) -> bool {
     )
 }
 
-/// The keys that signed an event in one `period` that starts at `start`, a day or a month.
-async fn authors(visit: &Visit, period: Period, start: &str) -> Result<AuthorsDoc, ReadError> {
-    let when = When::parse(start).ok();
-    let ask = AuthorsAsk {
+/// The headline numbers `names` as they were shown, of the periods that start from the day `since` on.
+async fn headlines(
+    visit: &Visit,
+    names: &[Headline],
+    since: Option<i64>,
+) -> Result<StatsSummaryDoc, ReadError> {
+    let ask = SummaryAsk {
+        names: names.to_vec(),
+        range: Range {
+            since: since.and_then(|day| u16::try_from(day).ok()).map(When::Day),
+            until: None,
+        },
+        as_of: None,
+    };
+    stats::summary(visit.query(), &ask, all(), visit.budget()).await
+}
+
+/// The events of the month `2026-11` by family, the most events first.
+async fn families(visit: &Visit, month: &str) -> Result<StatsEventsDoc, ReadError> {
+    let when = When::parse(month).ok();
+    let ask = EventsAsk {
         range: Range {
             since: when,
             until: when,
         },
-        period: Some(period),
-        compare: None,
-        as_of: None,
+        groups: GroupsAsk {
+            by: By::Family,
+            ..GroupsAsk::default()
+        },
+        sort: Sort::Events,
+        period: Some(Period::Month),
+        ..EventsAsk::default()
     };
-    let page = Paging {
-        limit: 1,
+    stats::events(visit.query(), &ask, all(), visit.budget()).await
+}
+
+/// One page has every item that the home asks for.
+fn all() -> Paging<'static> {
+    Paging {
+        limit: bigbrotr_query::filter::MAX_LIMIT,
         after: None,
-    };
-    stats::authors(visit.query(), &ask, page, visit.budget()).await
+    }
+}
+
+/// The first day of the month that is `months` months before the month of `day`.
+fn month_before(day: i64, months: i64) -> i64 {
+    let (year, month, _) = fmt::civil(day);
+    let at = year * 12 + month - 1 - months;
+    fmt::first_day(at.div_euclid(12), at.rem_euclid(12) + 1)
 }
 
 /// The last month whose every day is complete, with the last complete day `day`.
-fn last_month(day: &str) -> Option<String> {
-    let Ok(Time::At(last)) = parse(day, Axis::CreatedAt, End::Last) else {
+pub(super) fn last_month(day: &str) -> Option<String> {
+    let Ok(Time::At(last)) = parse(day, Along::CreatedAt, End::Last) else {
         return None;
     };
     let next = created_day(last.saturating_add(1));
@@ -143,13 +190,11 @@ struct Known {
     /// No role asks a relay.
     only_imports: bool,
     up: Option<RelayCountsDoc>,
-    /// The last complete insert day.
-    day: Option<String>,
-    /// The last month whose every day is complete.
-    month: Option<String>,
-    coverage: Option<CoverageDoc>,
-    keys_month: Option<AuthorsDoc>,
-    keys_day: Option<AuthorsDoc>,
+    /// The headline numbers of the last months, and of the last days; none before the first closed day.
+    months: Option<StatsSummaryDoc>,
+    days: Option<StatsSummaryDoc>,
+    /// The events of the last complete month.
+    families: Option<StatsEventsDoc>,
     /// All three only while there is no complete month.
     status: Option<StatusDoc>,
     sightings: Option<Sightings>,
@@ -157,13 +202,25 @@ struct Known {
 }
 
 impl Known {
-    /// The coverage of the last complete month.
-    fn of_month(&self) -> Option<&MonthRelays> {
-        let month = self.month.as_deref()?;
-        match &self.coverage.as_ref()?.items {
-            CoverageItems::Months(items) => items.iter().find(|item| item.month == month),
-            CoverageItems::Relays(_) => None,
-        }
+    /// The periods of a headline, the oldest first.
+    fn of(&self, name: Headline) -> Vec<&SummaryItem> {
+        let docs = self.months.iter().chain(&self.days);
+        let items = docs.flat_map(|doc| &doc.items);
+        items
+            .filter(|item| item.name == name && item.start.is_some())
+            .collect()
+    }
+
+    /// The last complete month, `2026-11`.
+    fn month(&self) -> Option<String> {
+        let last = self.of(Headline::EventsMonth).pop()?;
+        last.start.as_deref()?.get(..7).map(str::to_owned)
+    }
+
+    /// The last complete insert day.
+    fn day(&self) -> Option<&str> {
+        let doc = self.days.as_ref().or(self.months.as_ref())?;
+        Some(&doc.complete.complete_to)
     }
 
     fn seen(&self) -> Option<&Seen> {
@@ -173,17 +230,32 @@ impl Known {
     /// No event is stored.
     fn is_empty(&self) -> bool {
         let has_kinds = self.kinds.as_ref().is_some_and(|k| !k.kinds.is_empty());
-        self.of_month().is_none() && self.day.is_none() && self.seen().is_none() && !has_kinds
+        self.day().is_none() && self.seen().is_none() && !has_kinds
     }
 }
 
-/// A headline number.
+/// A headline number: what it counts, its value, its change and its last periods.
 struct Tile {
     label: Html,
     /// The page of the number, where this serve has it.
     href: Option<String>,
     value: Html,
+    change: Option<Html>,
+    chart: Option<Html>,
     lines: Vec<Html>,
+}
+
+impl Tile {
+    fn of(label: Html, value: Html) -> Tile {
+        Tile {
+            label,
+            href: None,
+            value,
+            change: None,
+            chart: None,
+            lines: Vec::new(),
+        }
+    }
 }
 
 /// What an installation with no complete month has so far.
@@ -202,15 +274,6 @@ struct Kind {
     href: String,
 }
 
-/// The coverage of the month, in its five parts.
-struct Covered {
-    month: String,
-    covered: u64,
-    collected: u64,
-    meter: Html,
-    parts: Vec<chart::Part>,
-}
-
 #[derive(Template)]
 #[template(path = "home.html")]
 struct HomePage {
@@ -218,68 +281,109 @@ struct HomePage {
     field: Html,
     tiles: Vec<Tile>,
     so_far: Option<SoFar>,
-    /// The last complete day, and the keys that signed an event in it.
-    day: Option<String>,
-    keys_day: Option<Html>,
-    covered: Option<Covered>,
+    /// The events of the last days.
+    days: Option<Html>,
+    /// The families of the month, and that month in words.
+    families: Option<(Html, String)>,
+    changes: Vec<String>,
     notice: Option<Html>,
-    source: Html,
 }
 
 impl HomePage {
     fn new(base: Page, known: &Known, now_ms: i64) -> HomePage {
-        let month = known.month.as_deref();
-        let of_month = known.of_month();
-        let keys = |doc: &Option<AuthorsDoc>| {
-            let items = doc.as_ref()?.items.as_ref()?;
-            Some(items.first()?.authors)
-        };
         let context = &base.context;
-        let first = match (of_month, known.status.as_ref(), known.seen()) {
-            (Some(month), ..) => Some(events_tile(context, month)),
-            (None, Some(status), Some(seen)) => {
-                Some(stored_tile(context, status, seen, known.sightings.as_ref()))
+        let mut numbers = Vec::new();
+        let mut tiles = Vec::new();
+        for (name, id, label, path) in [
+            (
+                Headline::EventsMonth,
+                "events-month",
+                "Events seen",
+                "/stats/events",
+            ),
+            (
+                Headline::AuthorsMonth,
+                "keys-month",
+                "Keys that signed an event",
+                "/stats/authors",
+            ),
+        ] {
+            if let Some((tile, table)) = headline(context, &known.of(name), id, label, path) {
+                tiles.push(tile);
+                numbers.push(table);
             }
-            _ => None,
-        };
-        let tiles = [
-            first,
-            month
-                .zip(keys(&known.keys_month))
-                .map(|(m, n)| keys_tile(context, m, n)),
-            known
-                .up
-                .as_ref()
-                .and_then(|doc| up_tile(context, doc, known.collects)),
-        ];
+        }
+        if let (Some(status), Some(seen)) = (known.status.as_ref(), known.seen()) {
+            tiles.push(stored_tile(context, status, seen, known.sightings.as_ref()));
+        }
+        if let Some(mut tile) = known.up.as_ref().and_then(|doc| up_tile(context, doc)) {
+            let answered = days(&known.of(Headline::RelaysAnswered));
+            if let Some((plot, values)) = answered.filter(|(_, values)| values.len() > 1) {
+                let frame = Frame {
+                    id: "relays-answered",
+                    what: "Relays that answered, by day",
+                    is_narrow: false,
+                };
+                let chart = chart::small(
+                    &frame,
+                    &Plot {
+                        unit: "relays",
+                        ..plot
+                    },
+                    &values,
+                );
+                tile.chart = Some(chart.figure);
+                numbers.push(chart.numbers);
+            }
+            tiles.push(tile);
+        }
+        let by_day = days(&known.of(Headline::EventsDay)).map(|(plot, values)| {
+            let frame = Frame {
+                id: "events-day",
+                what: "Events seen by day",
+                is_narrow: true,
+            };
+            chart::columns(&frame, &plot, &values)
+        });
+        numbers.extend(by_day.iter().map(|chart| chart.numbers.clone()));
+        let families = known.families.as_ref().zip(known.month());
+        let families = families
+            .and_then(|(doc, month)| Some((ranked(context, doc, &month)?, month_said(&month))));
+
         let as_of_ms = known.up.as_ref().map_or(now_ms, |doc| doc.as_of_ms);
         let mut json = vec!["/v1/relays/count?by=health".to_owned()];
         if known.status.is_some() && context.reader.is_ops() {
             json.push("/v1/status".to_owned());
         }
-        if let (Some(month), Some(day)) = (month, &known.day) {
-            json.push("/v1/coverage?by=month&limit=3".to_owned());
-            for (period, start) in [("month", month), ("day", day)] {
-                json.push(format!(
-                    "/v1/stats/authors?period={period}&since={start}&until={start}"
-                ));
-            }
+        let stats = known.months.iter().chain(&known.days);
+        json.extend(stats.map(summary_path));
+        if let Some(month) = known.families.as_ref().and(known.month()) {
+            json.push(format!(
+                "/v1/stats/events?by=family&period=month&month={month}&sort=events"
+            ));
         }
-        json.retain(|_| context.leads("/docs"));
-        let views: &[&str] = if month.is_some() {
-            &[
-                "PostgreSQL: relays",
-                "bb.coverage_month",
-                "bb.active_authors",
-            ]
+        let views: &[&str] = if known.months.is_some() {
+            &["PostgreSQL: relays", "bigbrotr.headline_log", "bb.kind_day"]
         } else {
             &["PostgreSQL: relays, status rows", "bb.event"]
         };
-        let so_far = of_month.is_none().then(|| so_far(context, known)).flatten();
+        let is_first = known.month().is_none();
+        let so_far = is_first.then(|| so_far(context, known)).flatten();
+        let changes = known.months.iter().flat_map(|doc| &doc.changes);
         HomePage {
+            field: go::field("", Some("Open an event, an author, a relay or a kind")),
+            tiles,
+            so_far,
+            days: by_day.map(|chart| chart.figure),
+            families,
+            changes: sentences(changes),
+            notice: notice(known, now_ms),
             page: Page {
                 as_of_ms: Some(as_of_ms),
-                json: json.clone(),
+                numbers,
+                method: method(known),
+                sources: vec![Source::new(views, as_of_ms)],
+                json,
                 own_box: true,
                 no_events: known.is_empty(),
                 share: Some(Share {
@@ -290,20 +394,221 @@ impl HomePage {
                 }),
                 ..base
             },
-            field: go::field("", Some("Open an event, an author, a relay or a kind")),
-            tiles: tiles.into_iter().flatten().collect(),
-            so_far,
-            day: known.day.clone(),
-            keys_day: keys(&known.keys_day).map(fmt::number),
-            covered: of_month.map(covered),
-            notice: notice(known, now_ms),
-            source: Source {
-                json: json.into_iter().next(),
-                ..Source::new(views, as_of_ms)
-            }
-            .into(),
         }
     }
+}
+
+/// What the numbers count, where the page has them.
+fn method(known: &Known) -> Vec<Html> {
+    let Some(day) = known.day() else {
+        return Vec::new();
+    };
+    let lines = [
+        format!("The numbers are counted once a day, and complete to {day}."),
+        "Events seen: each event counts once, in the month or the day that its author wrote in it (created_at), however \
+         many relays had it."
+            .to_owned(),
+        "Keys: a key with an event of the month, once. One person can hold many keys. The keys that sign one event, as \
+         those of gift wraps do, are left out."
+            .to_owned(),
+        "A change is between two closed periods. “Low coverage” stands where fewer than 0.8 of the collected relays \
+         gave the month: the number can be low because this installation read less."
+            .to_owned(),
+    ];
+    lines.iter().map(|line| fmt::said(line)).collect()
+}
+
+/// The address of the document of the same headlines.
+fn summary_path(doc: &StatsSummaryDoc) -> String {
+    let names: Vec<&str> = doc
+        .params
+        .name
+        .iter()
+        .flatten()
+        .map(|name| name.as_str())
+        .collect();
+    let since = doc.params.since.as_deref();
+    let since = since.map_or(String::new(), |since| format!("&since={since}"));
+    format!("/v1/stats/summary?name={}{since}", names.join(","))
+}
+
+/// `November 2026`, from `2026-11`.
+pub(super) fn month_said(month: &str) -> String {
+    match Date::parse_day(&format!("{month}-01")) {
+        Some(day) => {
+            let (year, month, _) = fmt::civil(day.days());
+            fmt::month_said(year, month)
+        }
+        None => month.to_owned(),
+    }
+}
+
+/// The day of a period, days since 1970-01-01.
+fn start(item: &SummaryItem) -> Option<i64> {
+    Date::parse_day(item.start.as_deref()?).map(|day| day.days())
+}
+
+/// A value of the log as a chart draws it.
+fn value(item: Option<&&SummaryItem>) -> Value {
+    let Some(item) = item else {
+        return Value::None(MissingWord::NotRecorded.label());
+    };
+    match item.coverage {
+        Some(coverage) if coverage.low_coverage => Value::Low(item.last.value.0),
+        _ => Value::Whole(item.last.value.0),
+    }
+}
+
+/// The tile of a number of a month with its months, and their table; none before the first complete month.
+fn headline(
+    context: &Context,
+    items: &[&SummaryItem],
+    id: &'static str,
+    label: &str,
+    path: &str,
+) -> Option<(Tile, Html)> {
+    let (first, last) = (items.first()?, *items.last()?);
+    let of = |item: &SummaryItem| {
+        let (year, month, _) = fmt::civil(start(item)?);
+        Some((year, month))
+    };
+    let ((year, month), (last_year, last_month)) = (of(first)?, of(last)?);
+    let months = ((last_year - year) * 12 + last_month - month).min(MONTHS - 1);
+    let from = month_before(start(last)?, months);
+    let values = (0..=months).map(|k| {
+        let day = month_before(from, -k);
+        value(items.iter().find(|item| start(item) == Some(day)))
+    });
+    let (year, month, _) = fmt::civil(from);
+    let plot = Plot {
+        x: Axis::Months { year, month },
+        period: "Month",
+        unit: "",
+    };
+    let frame = Frame {
+        id,
+        what: label,
+        is_narrow: false,
+    };
+    let chart = chart::small(&frame, &plot, &values.collect::<Vec<_>>());
+    let low = last.coverage.is_some_and(|coverage| coverage.low_coverage);
+    let low = if low { " (low coverage)" } else { "" };
+    let count = fmt::whole(last.last.value.0);
+    let change = last.compared.as_ref().map(|before| {
+        let day = Date::parse_day(&before.start).map(|day| fmt::civil(day.days()));
+        let month = day.map_or("", |(_, month, _)| fmt::month_name(month));
+        let value = fmt::whole(before.value.0);
+        if last.coverage_changed == Some(true) {
+            // a percent would be that of the relays that were read, not of the network
+            return fmt::said(&format!(
+                "{month}: {}, read from other relays",
+                fmt::count(value)
+            ));
+        }
+        fmt::change(count, value, month)
+    });
+    let tile = Tile {
+        href: context.to(path, "?period=month"),
+        change,
+        chart: Some(chart.figure),
+        ..Tile::of(
+            Html::text(&format!(
+                "{label}, {}{low}",
+                fmt::month_said(last_year, last_month)
+            )),
+            fmt::rounded(count),
+        )
+    };
+    Some((tile, chart.numbers))
+}
+
+/// The days of a headline as a chart takes them, from its first one to its last one.
+fn days(items: &[&SummaryItem]) -> Option<(Plot<'static>, Vec<Value>)> {
+    let (first, last) = (start(items.first()?)?, start(items.last()?)?);
+    let values =
+        (first..=last).map(|day| value(items.iter().find(|item| start(item) == Some(day))));
+    let plot = Plot {
+        x: Axis::Days { first },
+        period: "Day",
+        unit: "events",
+    };
+    Some((plot, values.collect()))
+}
+
+/// The families of the month with their part of its events.
+fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> {
+    let items = doc.items.as_ref().filter(|items| !items.is_empty())?;
+    let link = |family: &str| {
+        let query = format!("?period=month&month={month}&family={family}");
+        context.to("/stats/events", &query)
+    };
+    let named: Vec<(&str, Option<String>, u64)> = items
+        .iter()
+        .filter_map(|item| {
+            let family = item.group.family?.as_str();
+            Some((family, link(family), item.numbers.events))
+        })
+        .collect();
+    let rows: Vec<Rank<'_>> = named
+        .iter()
+        .map(|(name, link, value)| Rank {
+            name,
+            link: link.as_deref(),
+            value: *value,
+            before: None,
+        })
+        .collect();
+    let frame = Frame {
+        id: "families",
+        what: "Events by family of kinds",
+        is_narrow: false,
+    };
+    let ranking = Ranking {
+        things: "Family",
+        unit: "Events",
+        whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+        rows: 8,
+        compared: Compared::Nothing,
+    };
+    Some(chart::ranked(&frame, &ranking, &rows).figure)
+}
+
+/// The first changes that the page has a sentence for: those of a number that it does not show take no place.
+fn sentences<'a>(changes: impl Iterator<Item = &'a Change>) -> Vec<String> {
+    changes.filter_map(told).take(CHANGES).collect()
+}
+
+/// A change behind the newest numbers in one sentence.
+fn told(change: &Change) -> Option<String> {
+    let day = Date::parse_day(&change.start)?;
+    let (year, month, _) = fmt::civil(day.days());
+    let month = fmt::month_said(year, month);
+    let count = |value: f64| fmt::count(fmt::whole(value));
+    let (before, last) = (change.before.value.0, change.last.value.0);
+    let what = match (change.what, change.name) {
+        (Moved::CoverageFell, _) => {
+            return Some(format!(
+                "Fewer relays gave their events of {month}: {:.1} % covered it, {:.1} % the month before.",
+                last * 100.0,
+                before * 100.0
+            ));
+        }
+        (Moved::Revised, Some(Headline::EventsMonth)) => format!("events of {month}"),
+        (Moved::Revised, Some(Headline::AuthorsMonth)) => {
+            format!("keys that signed an event in {month}")
+        }
+        (Moved::Revised, Some(Headline::EventsDay)) => {
+            format!("events of {}", fmt::day_said(day.days()))
+        }
+        // the page has no such number
+        (Moved::Revised, _) => return None,
+    };
+    let verb = if last > before { "rose" } else { "fell" };
+    Some(format!(
+        "The {what} {verb} from {} to {} after they were first counted.",
+        count(before),
+        count(last)
+    ))
 }
 
 /// The line under a number that is not of the network yet.
@@ -337,14 +642,13 @@ fn stored_tile(context: &Context, status: &StatusDoc, seen: &Seen, of: Option<&S
         Some(fmt::said(&format!("on relays: {count} sightings{until}")))
     });
     Tile {
-        label: Html::text("Events stored"),
         href: context.to("/events", ""),
-        value: fmt::number(seen.events),
         lines: [since(seen, status.as_of_ms)]
             .into_iter()
             .chain(on_relays)
             .chain(rate)
             .collect(),
+        ..Tile::of(Html::text("Events stored"), fmt::number(seen.events))
     }
 }
 
@@ -382,26 +686,8 @@ fn so_far(context: &Context, known: &Known) -> Option<SoFar> {
     })
 }
 
-fn events_tile(context: &Context, m: &MonthRelays) -> Tile {
-    Tile {
-        label: fmt::said(&format!("Events seen, {}", m.month)),
-        href: context.to("/stats/events", "?period=month"),
-        value: fmt::rounded(m.events),
-        lines: Vec::new(),
-    }
-}
-
-fn keys_tile(context: &Context, month: &str, keys: u64) -> Tile {
-    Tile {
-        label: fmt::said(&format!("Keys that signed an event, {month}")),
-        href: context.to("/stats/authors", "?period=month"),
-        value: fmt::number(keys),
-        lines: Vec::new(),
-    }
-}
-
 /// `None` while the census judges no relay, which is no zero: it is off or gone, or its first round has not ended.
-fn up_tile(context: &Context, doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
+fn up_tile(context: &Context, doc: &RelayCountsDoc) -> Option<Tile> {
     let of = |health: Health| {
         let word = health.as_str();
         let item = doc
@@ -414,64 +700,20 @@ fn up_tile(context: &Context, doc: &RelayCountsDoc, collects: bool) -> Option<Ti
     if up + down == 0 {
         return None;
     }
-    let total = if collects {
-        #[derive(Template)]
-        #[template(
-            source = r#"of {{ fmt::number(total) }} collected{% if *addresses > 0 %} on {{ fmt::number(addresses) }} addresses{% if *cdn > 0 %} and {{ fmt::number(cdn) }} CDN addresses{% endif %}{% endif %}"#,
-            ext = "html"
-        )]
-        struct Of<'a> {
-            total: &'a u64,
-            addresses: &'a u64,
-            cdn: &'a u64,
+    let words = format!(
+        "of {}, {} down{}",
+        fmt::count(doc.total),
+        fmt::count(down),
+        match unknown {
+            0 => String::new(),
+            n => format!(", {} not checked yet or not sure", fmt::count(n)),
         }
-        Html::of(&Of {
-            total: &doc.total,
-            addresses: &doc.addresses,
-            cdn: &doc.addresses_cdn,
-        })
-    } else {
-        fmt::said(&format!(
-            "of {} active relays that the census checks",
-            fmt::count(doc.total)
-        ))
-    };
-    #[derive(Template)]
-    #[template(
-        source = r#"{% if let Some(href) = href %}<a href="{{ href }}">{{ lens }} {{ fmt::number(down) }}</a>{% else %}{{ lens }} {{ fmt::number(down) }}{% endif %}{% if unknown != 0 %}&nbsp;· not checked yet, or not sure: {{ fmt::number(unknown) }}{% endif %}"#,
-        ext = "html"
-    )]
-    struct Others {
-        lens: Html,
-        href: Option<String>,
-        down: u64,
-        unknown: u64,
-    }
+    );
     Some(Tile {
-        label: Html::text("Relays up, now"),
         href: context.to("/relays", "?health=up"),
-        value: fmt::number(up),
-        lines: vec![
-            total,
-            Html::of(&Others {
-                lens: state::lens(Lens::Down, Health::Down.as_str()),
-                href: context.to("/relays", "?health=down"),
-                down,
-                unknown,
-            }),
-        ],
+        lines: vec![fmt::said(&words)],
+        ..Tile::of(Html::text("Relays up, now"), fmt::number(up))
     })
-}
-
-fn covered(m: &MonthRelays) -> Covered {
-    let (meter, parts) = coverage::parts(m);
-    Covered {
-        month: m.month.clone(),
-        covered: m.relays_covered,
-        collected: m.relays_collected,
-        meter,
-        parts,
-    }
 }
 
 /// What stands in the place of the numbers that this installation does not have.
@@ -507,7 +749,7 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
             ],
         ));
     }
-    if known.day.is_some() {
+    if known.day().is_some() {
         return None;
     }
     let (_, at) = first_day(now_ms);
@@ -541,6 +783,8 @@ fn first_day(now_ms: i64) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     // Property: the last complete month is the month of the last complete day only when that day ends it, also over the
@@ -577,6 +821,89 @@ mod tests {
             !imports.contains("checks relays") && !imports.contains("skip"),
             "{imports}"
         );
+    }
+
+    // Property: each kind of change is one sentence with both values, and one of a number that the page does not show is
+    // none. Source of truth: the sentences written here from docs/spec/web.md#home.
+    #[test]
+    fn a_change_is_told_with_both_values() {
+        let shown = |value: f64| json!({ "value": value, "as_of": "2027-06-02" });
+        let sentence = |what: &str, name: Option<&str>, start: &str, before: f64, last: f64| {
+            let change = json!({
+                "what": what, "name": name, "start": start, "before": shown(before), "last": shown(last),
+            });
+            told(&serde_json::from_value(change).unwrap())
+        };
+        assert_eq!(
+            sentence(
+                "revised",
+                Some("events_month"),
+                "2027-04-01",
+                55_300_000.0,
+                56_000_000.0
+            )
+            .unwrap(),
+            "The events of April 2027 rose from 55,300,000 to 56,000,000 after they were first counted."
+        );
+        assert_eq!(
+            sentence(
+                "revised",
+                Some("authors_month"),
+                "2027-04-01",
+                423_004.0,
+                401_000.0
+            )
+            .unwrap(),
+            "The keys that signed an event in April 2027 fell from 423,004 to 401,000 after they were first counted."
+        );
+        assert_eq!(
+            sentence("revised", Some("events_day"), "2027-05-31", 10.0, 12.0).unwrap(),
+            "The events of 31 May 2027 rose from 10 to 12 after they were first counted."
+        );
+        assert_eq!(
+            sentence("coverage_fell", None, "2027-05-01", 0.901, 0.7).unwrap(),
+            "Fewer relays gave their events of May 2027: 70.0 % covered it, 90.1 % the month before."
+        );
+        assert_eq!(
+            sentence("revised", Some("events_total"), "2027-05-31", 1.0, 2.0),
+            None
+        );
+    }
+
+    // Property: the changes of numbers that the page does not show take no place of the six: the coverage that fell, which
+    // the summary lists behind them, is told. Source of truth: the order of `changes` for a month whose every headline moved
+    // (docs/spec/api.md#res-stats-summary), and docs/spec/web.md#home.
+    #[test]
+    fn a_change_that_is_not_told_takes_no_place() {
+        let shown = |value: f64| json!({ "value": value, "as_of": "2027-06-08" });
+        let change = |what: &str, name: Option<&str>, start: &str| -> Change {
+            serde_json::from_value(json!({
+                "what": what, "name": name, "start": start, "before": shown(0.9), "last": shown(0.7),
+            }))
+            .unwrap()
+        };
+        let may = [
+            "events_month",
+            "authors_month",
+            "authors_new_month",
+            "authors_two_days_month",
+            "authors_note_month",
+            "relays_month",
+            "relays_half",
+            "relays_90",
+        ];
+        let mut changes: Vec<Change> = may
+            .iter()
+            .map(|name| change("revised", Some(name), "2027-05-01"))
+            .collect();
+        changes.push(change("coverage_fell", None, "2027-05-01"));
+        changes.push(change("revised", Some("events_month"), "2027-04-01"));
+        let told = sentences(changes.iter());
+        assert_eq!(told.len(), 4, "{told:?}");
+        assert!(told[2].starts_with("Fewer relays gave their events of May 2027"));
+        assert!(told[3].starts_with("The events of April 2027"));
+        let many = std::iter::repeat_n(&changes[0], 9);
+        assert_eq!(sentences(many).len(), 6);
     }
 
     // Property: the overview is expected at the first half hour after a midnight that is still to come. Source of truth:

@@ -748,6 +748,7 @@ async fn refused_by_name() {
             json!(["as_of"]),
         ),
         ("/v1/status?at=now".to_owned(), json!(["at"])),
+        ("/v1/status/hours?last=year".to_owned(), json!(["last"])),
         ("/v1/config?marker".to_owned(), json!(["marker"])),
     ] {
         let answer = asked(addr, &target, OPS).await;
@@ -849,9 +850,9 @@ async fn each_route_has_its_mark() {
             }
         }
     }
-    assert_eq!(operator, ["/v1/config", "/v1/status"]);
+    assert_eq!(operator, ["/v1/config", "/v1/status", "/v1/status/hours"]);
 
-    // In `public` mode a request without a token reads every route but these two.
+    // In `public` mode a request without a token reads every route but these.
     let addr = start(app(&db).await, http::api(), Pages::default()).await;
     for (path, methods) in paths {
         if path.contains('{') || methods.get("get").is_none() {
@@ -865,8 +866,8 @@ async fn each_route_has_its_mark() {
 }
 
 // Property (`http::status_without_clickhouse`): once ClickHouse refuses every connection, `/v1/status` still answers
-// `200` with its verdict and the running role, from the rows of PostgreSQL, `/v1/config` its document with the hash of
-// each role that runs, and `/v1/meta` all but its parts of the record, which are null; a data route answers `503
+// `200` with its verdict and the running role, from the rows of PostgreSQL, `/v1/status/hours` its hour of now,
+// `/v1/config` its document with the hash of each role that runs, and `/v1/meta` all but its parts of the record, which are null; a data route answers `503
 // store-unavailable`. Source of truth: docs/spec/api.md#res-status and the two rows written here (every role:
 // `query::status_without_clickhouse`).
 #[tokio::test]
@@ -898,6 +899,11 @@ async fn status_without_clickhouse() {
     let down = ["fail", "RoleDown", "collect has no status row"].map(Some);
     assert_eq!(verdict, down, "{status}");
     assert_eq!(status["roles"]["maintain"]["state"], "running", "{status}");
+    let hours = asked(addr, "/v1/status/hours", OPS).await.ok();
+    assert_eq!(hours["format"], "bigbrotr.status.hours/1");
+    let none = json!({ "events": null, "delay_p95_ms": null, "disk_free_bytes": null, "tables_bytes": null,
+                       "memory_bytes": null });
+    assert_eq!(hours["items"], json!([none]), "maintain wrote no row");
     let meta = asked(addr, "/v1/meta", OPS).await.ok();
     assert_eq!(meta["collection"]["roles"], json!(["collect", "census"]));
     for part in ["collect", "record", "imports", "statistics"] {

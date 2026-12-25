@@ -309,7 +309,7 @@ impl Monitor {
                 last: judge.last(r.id),
                 interval: Duration::from_secs(
                     net.parts
-                        .plan(active.get(&r.host).copied().unwrap_or(1))
+                        .plan(r.url.host(), active.get(&r.host).copied().unwrap_or(1))
                         .interval_s
                         .into(),
                 ),

@@ -4,14 +4,15 @@ use super::axis::{centre, index};
 use super::draw::{
     Across, Anchor, Drawing, FIELD, Mark, Part, Path, Pc, Px, Scale, Text, cut, spread, width,
 };
+use super::hit::draw_hits;
 use super::{
-    Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
+    Chart, Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
+    silent,
 };
-use crate::web::html::Html;
 
 /// Lines from 0, each with its last, its largest and its smallest value beside it, and where there are more its name:
 /// at most four in one drawing (docs/spec/web.md#charts).
-pub fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]) -> Html {
+pub fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]) -> Chart {
     let (lines, n) = named(lines);
     if n == 0 {
         return nothing(frame);
@@ -25,7 +26,7 @@ pub fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]) -> Html 
             .collect(),
     };
     let numbers = numbers(frame, plot, n, &columns);
-    plotted(frame, plot, n, Vec::new(), forms, numbers)
+    plotted(frame, plot, Vec::new(), forms, numbers)
 }
 
 /// A value of a line at its place.
@@ -87,27 +88,14 @@ pub(super) fn draw(
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
 
-    draw_gaps(&mut drawing, plot, lines, n, (TOP, scale.height));
-    for (name, values) in lines {
+    draw_gaps(&mut drawing, lines, n, (TOP, scale.height));
+    for (_, values) in lines {
         for (k, value) in values.iter().enumerate() {
             if let Value::Low(v) = value {
-                let name = if many {
-                    format!("{name} · ")
-                } else {
-                    String::new()
-                };
-                let title = format!(
-                    "{name}{} · {} {} · {}",
-                    plot.x.key(k),
-                    number(*v),
-                    plot.unit,
-                    super::LOW
-                );
                 drawing.low(
                     Across::Share(Pc(index(k) / index(n)), Pc(1.0 / index(n))),
                     &scale,
                     *v,
-                    title,
                 );
             }
         }
@@ -137,19 +125,11 @@ pub(super) fn draw(
     let places = spread(&places, 16.0, TOP, scale.floor() + 6.0);
     for ((i, last, label), place) in ends.iter().zip(places) {
         let (x, y) = (Pc(centre(last.k, n)), scale.y(last.v));
-        let name = lines.get(*i).map_or("", |(name, _)| name);
-        let title = format!(
-            "{name} · {} {} · {}",
-            number(last.v),
-            plot.unit,
-            plot.x.key(last.k)
-        );
         drawing.marks.push(Mark::Dot {
             x,
             y: Px(y),
             radius: Px(3.5),
             class: colour(*i, many),
-            title,
         });
         if many || !narrow {
             drawing.write(Text {
@@ -177,6 +157,14 @@ pub(super) fn draw(
         extremes(&mut drawing, &scale, &points, i, n);
     }
     plot.x.draw(&mut drawing, n, scale.floor());
+    // a rule at the period: the pointer may be far from every line
+    let rule = |k: usize| {
+        silent(lines, k).is_none().then(|| {
+            let x = Across::Pixels(Pc(centre(k, n)), Px(1.0), Anchor::Middle);
+            (x, TOP, scale.height)
+        })
+    };
+    draw_hits(&mut drawing, plot, (lines, n), (TOP, scale.floor()), rule);
     drawing
 }
 

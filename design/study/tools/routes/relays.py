@@ -200,12 +200,8 @@ def totals(monitor=False):
     return W.inline(first, "sub") + W.inline(second, "sub2")
 
 
-def head(json, csv=None, current="list", monitor=False):
-    twins = f'<a class="twin" href="{W.esc(json)}">JSON</a>'
-    out = W.title("Relays", json=json)
-    if csv:
-        out = out.replace(twins, f'<span class="twin"><a href="{W.esc(json)}">JSON</a>{SEP}<a href="{W.esc(csv)}">CSV</a></span>')
-    return out + relays_tabs(current) + totals(monitor)
+def head(json, monitor=False):
+    return W.title("Relays") + W.csv(f"{json}&format=csv") + relays_tabs("list") + totals(monitor)
 
 
 def presets(view="directory"):
@@ -405,7 +401,7 @@ DESCRIPTION = (f"{S.COLLECTED:,} collected relays on {S.ADDRESSES:,} addresses a
 
 def directory():
     body, json = directory_body()
-    return W.Page("relays.html", "/relays", "Relays", head(json, f"{json}&format=csv") + body, place="Relays", json=json,
+    return W.Page("relays.html", "/relays", "Relays", head(json) + body, place="Relays", json=json,
                   operator=False, public=True, description=DESCRIPTION,
                   cli="bigbrotr relay list --network clearnet,tor --sort reachable_share",
                   state="an anonymous reader: the directory view, scope collected, sorted by the reachable share")
@@ -413,7 +409,7 @@ def directory():
 
 def directory_before_reach():
     body, json = directory_body(reach=False, offers=False)
-    return W.Page("relays-before-reach.html", "/relays", "Relays", head(json, f"{json}&format=csv") + body, place="Relays", json=json,
+    return W.Page("relays-before-reach.html", "/relays", "Relays", head(json) + body, place="Relays", json=json,
                   operator=False, public=True, description=DESCRIPTION,
                   cli="bigbrotr relay list --network clearnet,tor --sort events_30d",
                   state="the directory before relay reach has data: the columns of the list item of today, sorted by events seen")
@@ -482,7 +478,7 @@ COLL_CURRENT = {"state": ["active"], "network": ["clearnet", "tor"], "sort": ["e
 
 
 def collected():
-    body = (head(COLL_JSON, f"{COLL_JSON}&format=csv") + '<div class="listpage">' + presets("collection")
+    body = (head(COLL_JSON) + '<div class="listpage">' + presets("collection")
             + phone_filters("Collection, collected, active, clearnet and tor")
             + filter_rows("collection", "collected", current=COLL_CURRENT, directory_fields=False)
             + collection_block(collected_table(), src=collection_src()) + "</div>")
@@ -534,7 +530,7 @@ def known():
                 sql="SELECT r.url, r.state, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
                     "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
                     "WHERE r.network = 'tor' AND r.url = r.canonical_url\nORDER BY r.url;")
-    body = (head(json, f"{json}&format=csv") + '<div class="listpage">' + presets("collection")
+    body = (head(json) + '<div class="listpage">' + presets("collection")
             + phone_filters("Collection, known, tor")
             + filter_rows("collection", "known", current={"network": ["tor"], "sort": ["relay"]}, directory_fields=False)
             + W.block("list", "Every relay of the registry",
@@ -571,7 +567,7 @@ def monitor_only():
                     "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
                     "WHERE r.state = 'active' AND r.url = r.canonical_url\nORDER BY r.url;")
     active = S.HEALTH["up"] + S.HEALTH["down"]
-    body = (head(json, f"{json}&format=csv", monitor=True) + filt
+    body = (head(json, monitor=True) + filt
             + W.notice("note", "Not collected: this installation runs only the census",
                        "<code>collection.roles</code> is <code>[\"census\"]</code> in <code>/v1/meta</code>: collect reads "
                        "no relay, so scope <code>collected</code> holds none. The list opens on scope <code>known</code>: "
@@ -597,7 +593,7 @@ def census_off():
                     CENSUS_OFF + " No NIP-11 document is fetched. The "
                     "collection data stay: what this installation saw on each relay, and its history sessions.",
                     ways=CENSUS_WAYS)
-    body = (head(COLL_JSON, f"{COLL_JSON}&format=csv") + note + '<div class="listpage">'
+    body = (head(COLL_JSON) + note + '<div class="listpage">'
             + phone_filters("Collection, collected, active, clearnet and tor")
             + filter_rows("collection", "collected", census=False, current=COLL_CURRENT)
             + collection_block(collected_table(census=False), src=src,
@@ -617,7 +613,7 @@ def census_stopped():
                     "<code>unknown</code> with a grey lens until a new check runs. Collection goes on: the events seen and "
                     "the history are current.",
                     ways=["bigbrotr status census", "docker compose ps census"])
-    body = (head(COLL_JSON, f"{COLL_JSON}&format=csv") + note + '<div class="listpage">' + presets("collection")
+    body = (head(COLL_JSON) + note + '<div class="listpage">' + presets("collection")
             + phone_filters("Collection, collected, active, clearnet and tor")
             + filter_rows("collection", "collected", current=COLL_CURRENT, directory_fields=False)
             + collection_block(collected_table(stopped=True), src=src) + "</div>")

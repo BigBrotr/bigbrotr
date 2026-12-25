@@ -1,23 +1,23 @@
 {%- macro across(x) -%}
 {% match x %}{% when Across::Share(from, width) %}x="{{ from }}" width="{{ width }}"{% when Across::Pixels(at, width, anchor) %}x="{{ at }}" width="{{ width }}"{% match anchor %}{% when Anchor::Start %}{% when Anchor::Middle %} transform="translate(-{{ width.half() }} 0)"{% when Anchor::End %} transform="translate(-{{ width }} 0)"{% endmatch %}{% endmatch %}
 {%- endmacro -%}
-<svg class="ch {{ drawing.class }}{% if drawing.left > 0.0 %} pl-{{ drawing.left }}{% endif %}{% if drawing.right > 0.0 %} pr-{{ drawing.right }}{% endif %}" width="100%" height="{{ drawing.height }}" role="img" aria-label="{{ what }}" aria-describedby="nums-{{ numbers }}"><defs><pattern id="pat-{{ id }}" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs>
+<svg class="ch {{ drawing.class }}{% if drawing.left > 0.0 %} pl-{{ drawing.left }}{% endif %}{% if drawing.right > 0.0 %} pr-{{ drawing.right }}{% endif %}" width="100%" height="{{ drawing.height }}" role="img" aria-label="{{ what }}"{% if let Some(numbers) = numbers %} aria-describedby="nums-{{ numbers }}"{% endif %}>{% if hatch.1 %}<defs><pattern id="pat-{{ hatch.0 }}" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs>{% endif %}
 {%- for mark in drawing.marks -%}
 {%- match mark -%}
 {%- when Mark::Horizontal { y, class } -%}
 <line x1="0" x2="100%" y1="{{ y }}" y2="{{ y }}" class="{{ class }}"/>
 {%- when Mark::Vertical { x, y0, y1, class } -%}
 <line x1="{{ x }}" x2="{{ x }}" y1="{{ y0 }}" y2="{{ y1 }}" class="{{ class }}"/>
-{%- when Mark::Rect { x, y, height, class, title } -%}
-<rect {% call across(x) %}{% endcall %} y="{{ y }}" height="{{ height }}" class="{{ class }}"{% if class.starts_with("hatchbox") %} fill="url(#pat-{{ id }})"{% endif %}{% if title.is_empty() %}/>{% else %}><title>{{ title }}</title></rect>{% endif %}
+{%- when Mark::Rect { x, y, height, class } -%}
+<rect {% call across(x) %}{% endcall %} y="{{ y }}" height="{{ height }}" class="{{ class }}"{% if class.starts_with("hatchbox") %} fill="url(#pat-{{ hatch.0 }})"{% endif %}/>
 {%- when Mark::Hatches(hatches) -%}
-<g class="hatchbox" fill="url(#pat-{{ id }})">
+<g class="hatchbox" fill="url(#pat-{{ hatch.0 }})">
 {%- for hatch in hatches -%}
 <rect {% call across(hatch.x) %}{% endcall %} y="{{ hatch.y }}" height="{{ hatch.height }}"{% if hatch.title.is_empty() %}/>{% else %}><title>{{ hatch.title }}</title></rect>{% endif %}
 {%- endfor -%}
 </g>
-{%- when Mark::Dot { x, y, radius, class, title } -%}
-<svg x="{{ x }}" y="{{ y }}" width="1" height="1" overflow="visible" class="{{ class }}"><title>{{ title }}</title><circle r="{{ radius }}" class="mk"/></svg>
+{%- when Mark::Dot { x, y, radius, class } -%}
+<svg x="{{ x }}" y="{{ y }}" width="1" height="1" overflow="visible" class="{{ class }}"><circle r="{{ radius }}" class="mk"/></svg>
 {%- when Mark::Paths { y, height, paths } -%}
 <svg x="0" y="{{ y }}" width="100%" height="{{ height }}" viewBox="0 0 {{ FIELD }} {{ FIELD }}" preserveAspectRatio="none" overflow="visible">{% for path in paths %}<path d="{{ path.d }}" class="{{ path.class }}"{% if path.title.is_empty() %}/>{% else %}><title>{{ path.title }}</title></path>{% endif %}{% endfor %}</svg>
 {%- when Mark::Text(text) -%}
@@ -28,4 +28,18 @@
 </text>
 {%- endmatch -%}
 {%- endfor -%}
+{%- if !drawing.hits.is_empty() -%}
+<g class="hits">
+{%- for hit in drawing.hits -%}
+<g><rect {% call across(hit.x) %}{% endcall %} y="{{ hit.y }}" height="{{ hit.height }}"/>
+{%- if let Some((x, y, height)) = hit.lit -%}<rect class="lit" {% call across(x) %}{% endcall %} y="{{ y }}" height="{{ height }}"/>{%- endif -%}
+<svg x="{{ hit.tip.at }}" y="{{ hit.tip.y }}"><rect x="{{ hit.tip.from }}" width="{{ hit.tip.wide }}" height="{{ hit.tip.height }}"/>
+{%- for line in hit.tip.lines -%}
+<text x="{{ hit.tip.start }}" y="{{ line.y }}">{{ line.name }}{% if hit.tip.lines.len() == 1 && !line.value.is_empty() %}<tspan dx="16" class="val">{{ line.value }}</tspan>{% endif %}</text>
+{%- if !line.value.is_empty() && hit.tip.lines.len() > 1 -%}<text x="{{ hit.tip.end }}" y="{{ line.y }}" class="val">{{ line.value }}</text>{%- endif -%}
+{%- endfor -%}
+</svg></g>
+{%- endfor -%}
+</g>
+{%- endif -%}
 </svg>

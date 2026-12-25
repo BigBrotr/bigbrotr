@@ -20,7 +20,7 @@ use bigbrotr_query::missing::{self, Part as Origin, Reason};
 use bigbrotr_query::{FirstRelays, Query, ReadError};
 use serde_json::Value;
 
-use super::blocks::{Notice, Source, Title};
+use super::blocks::{Answer, Notice, Source, Title};
 use super::chart::{self, Arrival, Frame, Part, Share as Of, Tables};
 use super::fmt::{self, To};
 use super::head::{Context, Share, Visit};
@@ -82,13 +82,7 @@ pub(super) async fn event(
         i64::try_from(ms).unwrap_or(i64::MAX)
     });
     let page = match list {
-        Some(page) => {
-            let found = visit
-                .query()
-                .event_found(&asked, at_ms, visit.budget())
-                .await?;
-            super::event_relays::page(&visit, &found, at_ms, words, &page).await?
-        }
+        Some(page) => super::event_relays::page(&visit, &asked, at_ms, words, &page).await?,
         None => {
             let view = View {
                 address: asked,
@@ -717,6 +711,7 @@ enum FirstLive {
 struct EventPage<'a> {
     page: Page,
     title: Html,
+    answer: Option<Html>,
     doc: &'a EventDoc,
     /// `/events/<hex>`, before the parameters.
     path: String,
@@ -730,8 +725,8 @@ struct EventPage<'a> {
     writes: Vec<Write>,
     /// The write relays that the page does not name.
     more_writes: usize,
-    /// When it came live, against the date that its author wrote; `None`: not recorded.
-    first_live: Option<FirstLive>,
+    /// The way it came, where no relay gave it live after its date.
+    came: Option<FirstLive>,
     requests: Vec<Request>,
     content: Content,
     tags: Vec<Tag>,
@@ -743,8 +738,6 @@ struct EventPage<'a> {
     gone_count: u64,
     /// Empty when it is long and the reader did not ask for all of it.
     signed: String,
-    of_event: Html,
-    of_relays: Html,
 }
 
 impl<'a> EventPage<'a> {
@@ -786,9 +779,7 @@ impl<'a> EventPage<'a> {
         let frame = Frame {
             id: "timeline",
             what: "When each relay first gave the event live, after its date",
-            // the list under it has the line
-            source: Source::default(),
-            tables: view.tables,
+            is_narrow: false,
         };
         // its axis is the time after the date: a time before it has no place there
         let has_ahead = arrivals.iter().any(|a| a.delay_ms.is_some_and(is_ahead));
@@ -812,9 +803,20 @@ impl<'a> EventPage<'a> {
         let gone = gone(&context, seen);
         let counted = doc.presence.as_ref().and_then(|p| p.counts.gone);
         let event_tags = doc.event.tags.as_deref().unwrap_or_default();
+        let (delay, came) = match first_live {
+            Some(FirstLive::After(delay)) => (Some(delay), None),
+            other => (None, other),
+        };
         EventPage {
             page: Page {
                 title: format!("Event {} · kind {}", fmt::cut_id(id), kind.0),
+                tables: view.tables,
+                numbers: timeline.iter().map(|t| t.numbers.clone()).collect(),
+                method: method(doc),
+                sources: match doc.presence {
+                    Some(_) => vec![of_relays, of_event],
+                    None => vec![of_event],
+                },
                 alone: true,
                 share: Some(Share {
                     path: path.clone(),
@@ -822,12 +824,12 @@ impl<'a> EventPage<'a> {
                 }),
                 as_of_ms: Some(as_of_ms),
                 place: Some(Place::Events),
-                json: json.iter().chain(&relays_json).cloned().collect(),
                 instant: Some(format!("{path}?at={}", fmt::rfc3339(at))),
                 cli: Some(format!("bigbrotr event {id}")),
                 ..base
             },
-            title: title(&context, doc, json),
+            title: title(&context, doc),
+            answer: doc.presence.as_ref().map(|p| answer(p, delay)),
             person: known.person,
             kind,
             notice: notice(doc, view),
@@ -844,18 +846,16 @@ impl<'a> EventPage<'a> {
                 .map(|named| write(&context, named))
                 .collect(),
             more_writes: declared.more,
-            first_live,
+            came,
             requests: requests(doc, seen, known.is_all),
             tags: tags(event_tags),
             tag_names: tag_names(event_tags),
-            timeline,
+            timeline: timeline.map(|timeline| timeline.figure),
             sighted: sighted(&context, seen),
             gone_count: counted.unwrap_or(u64::try_from(gone.len()).unwrap_or(u64::MAX)),
             gone,
             signed: signed.unwrap_or_default(),
             content,
-            of_event: of_event.into(),
-            of_relays: of_relays.into(),
             path,
             doc,
         }
@@ -977,6 +977,66 @@ impl<'a> EventPage<'a> {
     }
 }
 
+/// How many of the collected relays had it, and how long it took to come here.
+fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
+    let c = &presence.counts;
+    let word = if c.relays == 1 { "relay" } else { "relays" };
+    let late = delay.map(|delay| (delay, "after its date, first seen live".to_owned()));
+    let answer = Answer {
+        value: fmt::number(c.served + c.announced),
+        words: Html::text(&format!(
+            "of {} collected {word} had it",
+            fmt::count(c.relays)
+        )),
+        change: None,
+        also: late.into_iter().collect(),
+    };
+    answer.into()
+}
+
+/// What the words of the page mean.
+fn method(doc: &EventDoc) -> Vec<Html> {
+    let is_kept = doc.presence.is_some();
+    let has_gone = doc
+        .presence
+        .as_ref()
+        .and_then(|p| p.counts.gone)
+        .unwrap_or(0)
+        > 0;
+    let lines = [
+        (
+            is_kept,
+            "Served: the relay sent the event. Announced: it listed the id and never sent the event.",
+        ),
+        (
+            is_kept,
+            "What was seen stays true. A relay is called absent only when this installation asked it for the whole \
+             time around the event and did not get it, or asked again later and did not get it.",
+        ),
+        (
+            is_kept,
+            "Unknown is not absent: the record cannot say whether these relays have the event.",
+        ),
+        (
+            has_gone,
+            "Not returned when asked again: an audit asked again over the time of the event, and the event was not \
+             in the answer. The relay counts as absent from that moment. Whether it serves the event to another \
+             reader is not known, and it can come back.",
+        ),
+        (
+            doc.write_relays.is_some(),
+            "The write relays of the author are those of the version of the kind 10002 that held at the date of the \
+             event, never the current one. Only the versions stored here count.",
+        ),
+        (
+            !doc.marks.deletion_requested.is_none_or(|asked| !asked),
+            "A request to delete is not an erasure: relays choose, and the event stays in the record with its mark.",
+        ),
+    ];
+    let said = lines.into_iter().filter(|(is_here, _)| *is_here);
+    said.map(|(_, line)| fmt::said(line)).collect()
+}
+
 /// `deletion requested: not measured by this installation`.
 fn not_known(name: &str, field: &str, missing: &Missing) -> Html {
     #[derive(Template)]
@@ -1075,7 +1135,7 @@ fn description(doc: &EventDoc) -> String {
 }
 
 /// The title of every page of one event.
-pub(super) fn title(context: &Context, doc: &EventDoc, json: Option<String>) -> Html {
+pub(super) fn title(context: &Context, doc: &EventDoc) -> Html {
     #[derive(Template)]
     #[template(
         source = r#"{% if let Some(path) = path %}<a href="{{ path }}">kind <span class="d">{{ kind }}</span></a>{% else %}kind <span class="d">{{ kind }}</span>{% endif %}{% if !name.is_empty() %} ({{ name }}){% endif %}"#,
@@ -1115,8 +1175,8 @@ pub(super) fn title(context: &Context, doc: &EventDoc, json: Option<String>) -> 
     Title {
         kind: "Event".to_owned(),
         id: Some(fmt::whole_id(&doc.event.id)),
-        json,
         facts,
+        ..Title::default()
     }
     .into()
 }
@@ -1133,7 +1193,7 @@ pub(super) fn level(level: Stored) -> &'static str {
 fn notice(doc: &EventDoc, view: &View) -> Option<Html> {
     #[derive(Template)]
     #[template(
-        source = r#"The coordinate <span class="id">{{ shown }}</span> has {% if is_replaced %}a newer version: <a href="/events/{{ path }}">the current version</a>. This page shows the version that was asked for by its id, as it was stored.{% else %}<a href="{{ versions }}"><span class="d">{{ count }}</span> stored {% if is_one %}version{% else %}versions{% endif %}</a>. The current one has the highest <code>created_at</code> of them; at the same <code>created_at</code>, the lowest id.{% endif %}"#,
+        source = r#"The coordinate <span class="id">{{ shown }}</span> has {% if is_replaced %}a newer version: <a href="/events/{{ path }}">the current version</a>. This page shows the version that was asked for by its id, as it was stored.{% else %}<a href="{{ versions }}"><span class="d">{{ count }}</span> stored {% if is_one %}version{% else %}versions{% endif %}</a>. The current one has the latest date of them; at the same date, the lowest id.{% endif %}"#,
         ext = "html"
     )]
     struct Versions {
@@ -1290,8 +1350,13 @@ mod tests {
         };
         let part = page(false, false);
         assert!(
-            part.contains(r#"asked again: <span class="d">600</span> relays</h3>"#),
-            "{part}"
+            part.contains(r#"when asked again: <span class="d">600</span>&nbsp;relays</h3>"#),
+            "{}",
+            part.split("id=\"h-gone\"")
+                .nth(1)
+                .unwrap_or("no such block")
+                .get(..200)
+                .unwrap_or_default()
         );
         assert!(part.contains("all the absent relays") && part.contains("Show all of it"));
         assert!(!part.contains("<pre class=\"code signed\""));

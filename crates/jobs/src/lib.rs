@@ -75,6 +75,8 @@ pub enum Error {
         table: String,
     },
     NoRoom(NoRoom),
+    /// A job of maintain ended at the history guard, and nothing of its step is in place.
+    HistoryGuard,
     /// The name is of no statistics table.
     NoTable {
         name: String,
@@ -92,13 +94,15 @@ pub enum Error {
     Store(bigbrotr_store::Error),
 }
 
-/// A run that did not start: the disk has no room for its working table, and nothing changed.
+/// A run that did not start: the disk has no room for its working tables, and nothing changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoRoom {
+    /// The table of the run; `statistics`: the daily ones together.
     pub table: &'static str,
-    /// The bytes that the working table takes at most.
+    /// The bytes that the working tables take at most.
     pub need: u64,
-    /// The free space that is missing: with it, the run leaves the disk above the history guard.
+    /// The free space that is missing: with it, the run leaves the disk above the history guard, and that of
+    /// `statistics` above the collection guard.
     pub missing: u64,
 }
 
@@ -135,6 +139,7 @@ impl std::fmt::Display for Error {
                     megabytes(missing)
                 )
             }
+            Error::HistoryGuard => f.write_str("the disk is past the history guard"),
             Error::NoTable { name } => write!(f, "no statistics table is named {name:?}"),
             Error::LostLock { name } => write!(f, "this session did not hold the job lock {name}"),
             Error::Graph(e) => write!(f, "the graph of the ranking: {e}"),
@@ -163,6 +168,7 @@ impl std::error::Error for Error {
             | Error::NotBuilt { .. }
             | Error::Waits { .. }
             | Error::NoRoom(_)
+            | Error::HistoryGuard
             | Error::NoTable { .. }
             | Error::GraphChanged
             | Error::NoServiceKey

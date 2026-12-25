@@ -8,32 +8,39 @@
 {%- if !tiles.is_empty() %}
 <div class="figs tiles n{{ tiles.len() }}" role="group" aria-label="The headline numbers">
   {%- for tile in tiles -%}
-  <div><p class="fig-label">{{ tile.label }}</p><p class="fig-num">{% if let Some(href) = tile.href %}<a href="{{ href }}">{{ tile.value }}</a>{% else %}{{ tile.value }}{% endif %}</p>{% for line in tile.lines %}<p class="fig-sub">{{ line }}</p>{% endfor %}</div>
+  <div><p class="fig-label">{% if let Some(href) = tile.href %}<a href="{{ href }}">{{ tile.label }}</a>{% else %}{{ tile.label }}{% endif %}</p><p class="fig-num">{{ tile.value }}</p>{% if let Some(change) = tile.change %}<p class="fig-sub">{{ change }}</p>{% endif %}{% for line in tile.lines %}<p class="fig-sub">{{ line }}</p>{% endfor %}{% if let Some(chart) = tile.chart %}{{ chart }}{% endif %}</div>
   {%- endfor -%}
 </div>
 {%- endif %}
 {%- if let Some(notice) = notice %}
 {{ notice }}
 {%- endif %}
-{%- if !tiles.is_empty() || so_far.is_some() %}
-<div class="home-lines">
 {%- if let Some(s) = so_far %}
+<div class="home-lines">
 {%- if !s.kinds.is_empty() %}<p class="say">The largest kinds{% if let Some(since) = s.since %} {{ since }}{% endif %}{% if s.is_about %}, about{% endif %}: {% for k in s.kinds %}{% if !loop.first %}&nbsp;· {% endif %}<span class="nowrap"><a href="{{ k.href }}">kind <span class="d">{{ k.kind }}</span></a>{% if !k.name.is_empty() %} ({{ k.name }}){% endif %} {{ k.events }}</span>{% endfor %}</p>{% endif -%}
 {%- if let Some(history) = s.history %}<p class="say">The past: {{ fmt::said(history) }}{% if page.context.leads("/coverage") %}&nbsp;· <a href="/coverage">Coverage</a>{% endif %}</p>{% endif -%}
-{%- endif -%}
-{%- if let (Some(day), Some(keys)) = (day.as_ref(), keys_day.as_ref()) %}<p class="say"><span class="d nowrap">{{ day }}</span>: {{ keys }} keys signed an event</p>{% endif -%}
-{%- if let Some(c) = covered -%}
-<div class="cov"><p class="say">{% if page.context.leads("/coverage") %}<a href="/coverage">Coverage</a>{% else %}Coverage{% endif %} of <span class="d">{{ c.month }}</span>: {{ fmt::number(c.covered) }} of {{ fmt::number(c.collected) }} collected relays covered the month</p>{{ c.meter }}</div>
-<p class="cap">{% for part in c.parts %}{% if !loop.first %}&nbsp;· {% endif %}{{ part.name }} {{ fmt::number(part.count) }}{% endfor %}{% if let Some(day) = day %}&nbsp;· complete to <span class="d nowrap">{{ day }}</span>{% endif %}</p>
+</div>
 {%- endif %}
-{{ source }}</div>
+{%- if days.is_some() || families.is_some() %}
+<div class="grid">
+{%- if let Some(days) = days %}
+<section class="block{% if families.is_some() %} c-6{% endif %}" id="days" aria-labelledby="h-days"><div class="head"><h2 id="h-days">Events seen by day</h2></div>{{ days }}</section>
+{%- endif %}
+{%- if let Some((list, month)) = families %}
+<section class="block{% if days.is_some() %} c-6{% endif %}" id="by-family" aria-labelledby="h-by-family"><div class="head"><h2 id="h-by-family">Events by family of kinds, {{ month }}</h2></div>{{ list }}</section>
+{%- endif %}
+</div>
+{%- endif %}
+{%- if !changes.is_empty() %}
+<section class="block" id="changes" aria-labelledby="h-changes"><div class="head"><h2 id="h-changes">What changed</h2></div>
+<ul class="changes">{% for change in changes %}<li>{{ fmt::said(change) }}</li>{% endfor %}</ul></section>
 {%- endif %}
 <div class="home-more"><nav class="entries" aria-label="Where to go">
 {%- for (href, name, what) in [
   ("/relays", "Relays", ": find and compare"),
   ("/stats", "Statistics", ": one page per question, by theme"),
   ("/coverage", "Coverage", ": what was asked, and what was not"),
-  ("/map", "Map", ": where the relays are"),
+  ("/map", "Relays by country and network", ""),
   ("/about", "About and method", ""),
 ] if page.context.leads(href) -%}
 <a href="{{ href }}"><b>{{ name }}</b>{{ what }} <svg class="sign" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-right"/></svg></a>

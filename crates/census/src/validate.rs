@@ -180,7 +180,9 @@ pub(crate) async fn room<R>(
     let of_relay = row
         .conns_full
         .filter(|_| row.url == url.as_str() || kept.0 > 0);
-    if HOST_CONNS.room_at(host.conns_full, at, kept.1).is_err()
+    // A host of the user has no budget of its own: the part of the census bounds the attempts there (`part::Parts`).
+    let host_spent = HOST_CONNS.room_at(host.conns_full, at, kept.1).is_err();
+    if (host_spent && !net.table.is_own_host(url))
         || RELAY_CONNS.room_at(of_relay, at, kept.0).is_err()
     {
         return Budget::Late;

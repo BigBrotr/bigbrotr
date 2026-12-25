@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 
 use crate::common::{OPS, asked, get};
 use crate::first_day::{collecting, first_hour, serve};
-use crate::markup::tags;
+use crate::markup::{Tag, tags};
 use crate::story::story;
 
 /// So many addresses of one form are asked: another event, or another filter, has the links of the first ones.
@@ -61,6 +61,16 @@ async fn crawl(addr: SocketAddr, is_operator: bool) -> BTreeSet<String> {
     forms.into_keys().collect()
 }
 
+/// The documents that the fold "Cite, download, query" names after its source lines.
+fn twins(found: &[Tag]) -> impl Iterator<Item = &str> {
+    let lines = found.split(|t| t.is("twin")).skip(1);
+    let links = lines.filter_map(|line| {
+        let line = line.split(|t| t.name == "/p").next()?;
+        line.iter().find_map(|t| t.get("href"))
+    });
+    links.filter(|href| href.starts_with("/v1/"))
+}
+
 /// The addresses that the answer of `target`, a link of the page `from`, leads to.
 async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) -> Vec<String> {
     let answer = if is_operator {
@@ -81,8 +91,9 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
         let of: Vec<&str> = lines
             .filter_map(|line| {
                 let line = line.split(|t| t.name == "/div").next()?;
-                line.iter().find(|t| t.text == "JSON")?.get("href")
+                line.iter().find_map(|t| t.get("href"))
             })
+            .chain(twins(&found))
             .collect();
         let documents: BTreeSet<&&str> = of.iter().collect();
         assert_eq!(documents.len(), of.len(), "{target}: {of:?}");

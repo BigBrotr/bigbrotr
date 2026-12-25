@@ -1,0 +1,22 @@
+{#- What a reader may want and nobody needs to read a page: closed, once, at its end (docs/spec/web.md#text). -#}
+<div class="folds">
+{%- let numbers = page.number_tables() %}
+{%- if !numbers.is_empty() %}
+<details id="numbers"{% if page.has_open_tables() %} open{% endif %}><summary><h2>The numbers</h2></summary>{% for table in numbers %}{{ table }}{% endfor %}</details>
+{%- endif %}
+{%- if !page.method.is_empty() %}
+<details id="method"><summary><h2>How it is counted</h2></summary><div class="prose">{% for line in page.method %}<p>{{ line }}</p>{% endfor %}</div></details>
+{%- endif %}
+{%- if page.is_cited() %}
+<details id="cite"><summary><h2>Cite, download, query</h2></summary>{% for source in page.source_lines() %}{{ source }}{% endfor %}
+{%- for json in page.other_json() %}
+  <p class="twin">as JSON: <a href="{{ json }}"><code>{{ json }}</code></a></p>
+{%- endfor %}
+{%- if let Some(instant) = page.instant %}
+  <p class="twin">this page at this instant: <a href="{{ instant }}"><code>{{ instant }}</code></a></p>
+{%- endif %}
+{%- if let Some(cli) = page.cli %}
+  <p class="twin">in a terminal: <code>{{ cli }}</code></p>
+{%- endif %}</details>
+{%- endif %}
+</div>

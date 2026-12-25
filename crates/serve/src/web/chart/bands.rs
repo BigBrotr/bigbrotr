@@ -5,9 +5,10 @@ use bigbrotr_core::doc::Window;
 use bigbrotr_core::{Method, session::Status};
 
 use super::axis::Tick;
-use super::draw::{Drawing, Form, HATCH_MIN, Mark, Pc, Px};
+use super::draw::{Across, Drawing, Form, HATCH_MIN, Mark, Pc, Px};
+use super::hit::{Hit, LEAST, Tip};
 use super::strips::{names, strips};
-use super::{Cell, Frame, Head, figure, key, no_rows, table};
+use super::{Cell, Chart, Frame, Head, figure, key, no_rows, table};
 use crate::web::fmt::{self, To};
 use crate::web::html::Html;
 
@@ -54,7 +55,7 @@ struct Span {
 }
 
 /// Bands on one axis, the `created_at` seconds `axis.0..axis.1`, each with its method and its share beside it.
-pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Html {
+pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Chart {
     #[derive(Template)]
     #[template(
         source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}<code>{{ method }}</code> {{ covered }} covered"#,
@@ -67,7 +68,7 @@ pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Html {
     }
     #[derive(Template)]
     #[template(
-        source = r#"<code>created_at</code> (UTC), <span class="d nowrap">{{ from }}</span> to <span class="d nowrap">{{ to }}</span>"#,
+        source = r#"dates of the events (UTC), <span class="d nowrap">{{ from }}</span> to <span class="d nowrap">{{ to }}</span>"#,
         ext = "html"
     )]
     struct Below {
@@ -77,7 +78,7 @@ pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Html {
     if bands.is_empty() || axis.0 >= axis.1 {
         return no_rows(frame);
     }
-    let drawn = band_lines(frame, axis, bands);
+    let drawn = drawn(frame, axis, bands, Some(frame.id));
     let rows = bands.iter().zip(drawn.lines).map(|(band, line)| {
         let words = Words {
             relay: band.relay.map(fmt::visible),
@@ -91,11 +92,16 @@ pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Html {
         to: fmt::day(day(axis.1)),
     });
     let body = strips(rows.collect(), drawn.years, below);
-    figure(frame, drawn.key, body, drawn.numbers)
+    figure(drawn.key, body, drawn.numbers)
 }
 
 /// The bands without their figure, for the rows of a table that has the relay, the method and the share in its cells.
 pub fn band_lines(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Bands {
+    drawn(frame, axis, bands, None)
+}
+
+/// `numbers`: the table of the numbers, where the page has it.
+fn drawn(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>], numbers: Option<&str>) -> Bands {
     let ticks = ticks(axis);
     let mut forms: Vec<Form> = Vec::new();
     let mut lines = Vec::new();
@@ -110,7 +116,7 @@ pub fn band_lines(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Ba
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        lines.push(drawing.svg(frame, &format!("{}-{i}", frame.id), &what));
+        lines.push(drawing.drawn(numbers, (frame.id, i == 0), &what));
         for span in spans {
             let mut row = Vec::new();
             if many {
@@ -218,14 +224,27 @@ fn draw(
             if !forms.contains(&form) {
                 forms.push(form);
             }
-            let title = format!(
-                "{} · {} to {} · {result}",
-                method.as_str(),
-                second(span.from),
-                second(span.to)
-            );
-            let across = (place(axis, span.from), place(axis, span.to));
-            drawing.span(across, least, (0.0, HEIGHT), form, &title);
+            let (from, to) = (place(axis, span.from), place(axis, span.to));
+            drawing.span((from, to), least, (0.0, HEIGHT), form);
+            if (to - from) * SMALLEST < LEAST {
+                continue;
+            }
+            let x = Across::Share(Pc(from), Pc(to - from));
+            let lines = vec![
+                (format!("{} · {result}", method.as_str()), String::new()),
+                (
+                    format!("{} to {}", second(span.from), second(span.to)),
+                    String::new(),
+                ),
+            ];
+            let hit = Hit {
+                x,
+                y: Px(0.0),
+                height: Px(HEIGHT),
+                lit: None,
+                tip: Tip::over(&drawing, f64::midpoint(from, to), 0.0, f64::MIN, lines),
+            };
+            drawing.hits.push(hit);
         }
     }
     drawing
