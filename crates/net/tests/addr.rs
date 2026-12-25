@@ -112,9 +112,9 @@ mod addr {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/collect.md"),
         )
         .unwrap();
-        let start = spec.find("<a id=\"limits\"></a>").unwrap();
-        let rest = &spec[start..];
-        let end = rest[1..].find("\n## ").map_or(rest.len(), |e| e + 1);
+        let head = "<a id=\"limits\"></a>\n## ";
+        let rest = &spec[spec.find(head).unwrap() + head.len()..];
+        let end = rest.find("\n## ").unwrap_or(rest.len());
         rest[..end].to_owned()
     }
 

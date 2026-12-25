@@ -3120,14 +3120,22 @@ async fn large_pages_share_the_pool() {
         runs.push(runs[0].beside_in(at, relay, limits));
     }
     let mut last = runs.pop().unwrap();
+    let larger = || {
+        let frames = silent.history();
+        let asks = |f: &&Frame| f.out && f.text.contains(r#""limit":800"#);
+        frames.iter().filter(asks).count()
+    };
+    const TURN: Duration = Duration::from_millis(100);
     for (n, run) in runs.iter_mut().enumerate() {
         run.actor.history(w, Class::Paged, SessionId(101), None);
         // Its first page comes full, and the larger one after it gets no answer.
-        while pool.in_use(PoolKind::History) < page * u64::try_from(n + 1).unwrap() {
+        while larger() <= n {
             // The dials of one address take turns on the clock.
-            let _ = tokio::time::timeout(Duration::from_millis(100), run.next()).await;
+            let _ = tokio::time::timeout(TURN, run.next()).await;
         }
+        while tokio::time::timeout(TURN, run.next()).await.is_ok() {}
     }
+    assert_eq!(pool.in_use(PoolKind::History), 15 * page);
     last.actor.history(w, Class::Paged, SessionId(101), None);
     let (reports, _, end) = walk_to_end(&mut last, SessionId(101), &[]).await;
     assert_eq!((end.status, end.window), (Status::Ok, w));
@@ -3289,7 +3297,7 @@ async fn stated_limits_are_held() {
     assert_eq!((end.status, end.window), (Status::Ok, w));
 
     let frames = tap.history();
-    let longest = frames.iter().filter(|f| f.out).map(|f| f.text.len()).max();
+    let longest = frames.iter().filter(|f| f.out).map(|f| f.len).max();
     assert!(longest.is_some_and(|n| n <= LENGTH), "{longest:?}");
     let asked = |frames: &[Frame]| -> Vec<u64> {
         let out = frames.iter().filter(|f| f.out && f.head().0 == "REQ");
@@ -3297,11 +3305,16 @@ async fn stated_limits_are_held() {
             .map(|rest| rest.split('}').next().unwrap().parse().unwrap())
             .collect()
     };
+    // An id in a request is 67 bytes, and the rest of a request by ids less than one more.
+    let by_ids = |frames: &[Frame]| -> Vec<usize> {
+        let ids = |f: &&Frame| f.out && f.text.contains(r#""ids":"#);
+        frames.iter().filter(ids).map(|f| f.len / 67).collect()
+    };
     let (walk, rest) = frames.split_at(walked);
     let (reads, after) = rest.split_at(reconciled - walked);
     assert_eq!(asked(walk)[..3], [500, 700, 700]);
     assert_eq!(asked(walk).into_iter().max(), Some(700));
-    assert_eq!(asked(reads)[..5], [229, 229, 229, 229, 84]);
+    assert_eq!(by_ids(reads)[..5], [229, 229, 229, 229, 84]);
     assert_eq!(asked(after).into_iter().max(), Some(200));
 }
 

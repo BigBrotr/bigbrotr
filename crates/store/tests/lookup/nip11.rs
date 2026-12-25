@@ -204,10 +204,9 @@ async fn nip11() {
     assert!(matches!(other, Err(LookupError::Cursor)), "{other:?}");
 }
 
-// Property (`relay::shows_page` of #2648): the relay document has the count at which the relay cut an answer beside the
-// `max_limit` that it declares, and `null` while no answer was cut, also for a relay with no row of collect; the pace of its
-// host, a value of this installation, changes no field. Source of truth: docs/spec/collect.md#page and #pace, and the rows
-// written here.
+// Property (`relay::shows_page` of #2648): the relay document has the count at which the relay cut an answer, and `null`
+// while none was cut, also for a relay with no row of collect; the pace of its host, a value of this installation, changes
+// no field. Source of truth: docs/spec/collect.md#page and #pace, and the rows written here.
 #[tokio::test]
 async fn relay_shows_page() {
     let db = fixture::database().await;
@@ -217,11 +216,6 @@ async fn relay_shows_page() {
         R::active(3, "wss://new.example", 3, "up"),
     ];
     registry(&db, &relays).await;
-    let declared = br#"{"name":"h","limitation":{"max_limit":5000}}"#;
-    fetched(&db, 1, declared, &[NOW - HOUR]).await;
-    let facts = r#"INSERT INTO docs (sha256, body, first_at, rule_version, facts)
-                   SELECT sha256, body, first_at, 1, '{"limitation":{"max_limit":5000}}' FROM docs"#;
-    db.clickhouse().query(facts).execute().await.unwrap();
     for relay in [1, 2] {
         let row = Status {
             socket: "connected",
@@ -242,11 +236,8 @@ async fn relay_shows_page() {
         docs
     };
     let docs = read().await;
-    let pages: Vec<Value> = (docs.iter())
-        .map(|d| json!([d["page"], d["latest"]["nip11"]["limitation"]["max_limit"]]))
-        .collect();
-    let none = json!([null, null]);
-    assert_eq!(pages, [json!([300, 5000]), none.clone(), none]);
+    let pages: Vec<&Value> = docs.iter().map(|d| &d["page"]).collect();
+    assert_eq!(pages, [&json!(300), &Value::Null, &Value::Null]);
     pg(&db, "UPDATE host SET pace = 41, pace_refused = 46").await;
     assert_eq!(read().await, docs);
 }
