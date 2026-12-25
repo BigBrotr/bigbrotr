@@ -20,12 +20,13 @@ BACKUP            TAG        WRITTEN  CHECK
 
 It reads the target alone, so it says the same on any machine. `proven`: every part passed its last proof. `proven in part`:
 some did, and nothing is known against the others. `damaged`: a part failed its proof, or a file of it is gone.
-`not proven yet`: no part has a proof. `unreadable`: its `BACKUP.json` is damaged, or of another version, and only the others
-can be restored. The daily backups go on, and `doctor` warns of it. Under the one to take is the command that restores it: mostly the newest, also with a damaged month,
-because a restore takes that month from an older backup.
+`not proven yet`: no part has a proof. `unreadable`: its `BACKUP.json` is damaged, or of another version, and this version
+restores only the others. The daily backups go on, and `doctor` warns of it. Under the one to take is the command that
+restores it: mostly the last one made, also with a damaged month, because a restore takes that month from an older backup.
 
 A backup is complete by itself for a restore, but it copies only what changed: the months that are the same are shared with
-the backups before it. So a daily backup is small, and the first is as large as the data.
+the backups before it. So a daily backup is small, and the first is as large as the data. The first after an
+[upgrade](upgrade.md) can be as large again.
 
 ## What a backup holds
 
