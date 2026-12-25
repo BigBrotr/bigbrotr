@@ -126,7 +126,6 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .title { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--s-2) var(--s-5); }
 .title h1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-4); flex: 1 1 0; min-width: min-content; }
 .title h1 .ent { font: 400 var(--text-h2)/var(--lh-h2) var(--font-mono); letter-spacing: 0; word-spacing: 0; overflow-wrap: anywhere; }
-.title .twin { flex: none; font-size: var(--text-sm); line-height: var(--lh-sm); white-space: nowrap; padding-bottom: var(--s-1); }
 /* ---------- the "i": what a number is, in one or two sentences, beside a title ---------- */
 /* A popover of the browser. Where it cannot place it at its button, it stands in the middle of the window. The letter
    is 20 px wide and its target 24 px. */
@@ -173,6 +172,7 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .folds .src:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
 .folds .src > pre { flex-basis: 100%; margin: var(--s-2) 0 0; padding: var(--s-2) var(--s-3); background: var(--well); color: var(--ink); border-radius: var(--radius); font-size: var(--text-xs); line-height: var(--lh-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 .folds .twin { max-width: 100%; margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+.folds .twin code { white-space: normal; }
 
 .title + .sub, .title + .lede, ul.inline.sub { margin-top: var(--s-3); }
 .lede + .sub { margin-top: var(--s-4); }
@@ -477,14 +477,12 @@ main > .notice + .ubox { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(
 .only-narrow { display: none; }
 @media (max-width: 640px) { .only-wide { display: none; } .only-narrow { display: block; } }
 
-/* ---------- footer: version, as of, the JSON twin ---------- */
+/* ---------- footer: version, mode, specimen note ---------- */
 .foot-web { border-top: var(--hair) solid var(--line); padding: var(--s-4) 0 var(--s-7); color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
-/* One footer on every page under the product bar, three lines: the version and the server; the facts of the page
-   (as of and its JSON, or what the page is made from); the specimen note. */
+/* One footer on every page under the product bar: the version and the server, then the specimen note. */
 .foot-web .wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-1); justify-items: start; }
 .foot-web p { margin: 0; max-width: min(var(--measure), 100%); }
 .foot-web p:first-child { max-width: 100%; }       /* the version and the server: one line where it fits */
-.foot-web p.twin { max-width: 100%; }        /* an address and a command are mono values, not running text: they use the width */
 .foot-web p.specimen { margin-top: var(--s-2); }
 .foot-web .d { color: var(--ink-2); }
 .foot-web a, .foot-web code { overflow-wrap: break-word; white-space: normal; }   /* a JSON address breaks after ? and &, a value stays whole */
@@ -874,7 +872,7 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 .ubox-l + .ubox { margin-top: var(--s-2); }
 /* the lines of the home on the first day: the largest kinds, and how far the past is read */
 .home-lines { margin-top: var(--s-5); border-top: var(--hair) solid var(--line); padding-top: var(--s-3); }
-.home-lines > .say { margin: 0 0 var(--s-1); max-width: none; }
+.home-lines > .say { margin: 0 0 var(--s-1); max-width: var(--measure); }
 /* what changed: one sentence a line */
 .changes { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3) var(--s-6); }
 .changes > li { max-width: var(--measure); }
@@ -1136,6 +1134,8 @@ dl.facts.screen > dd li .sign.warn, dl.facts.screen > dd li .sign.err { margin-l
 .part > summary:hover, .part > summary.is-hover { color: var(--accent); }
 .part > summary > h3 { display: inline; font: 650 var(--text-md)/var(--lh-md) var(--font-text); margin: 0; }
 .part[open] > summary { margin-bottom: var(--s-3); }
+.part > div { container-type: inline-size; min-width: 0; }   /* a table measures itself by its part, as by its block */
+.part .say { max-width: var(--measure); }
 /* one label width, so the values of two parts start at one edge */
 .parts dl.facts:not(.setup) { grid-template-columns: 184px minmax(0, max(var(--measure), 448px)); }
 @media (max-width: 560px) { .parts dl.facts:not(.setup) { grid-template-columns: minmax(0, 1fr); } }

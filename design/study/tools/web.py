@@ -469,6 +469,11 @@ def src(views, json=None, sql=None, when=None, pg=False, words=None, sql_doc=Non
     return '<div class="src">' + "".join(parts) + "</div>"
 
 
+def csv(path):
+    """The line of a list that comes as a file too, for the closed part at the end of the page."""
+    return f'<div class="src"><span class="w">as CSV</span><a href="{esc(path)}"><code>{wbr(path)}</code></a></div>'
+
+
 def block(bid, head, body, aside=None, source=None, span=None, h=2):
     """A block: one ink rule, a head (a name and a short aside), the content, the source line."""
     c = f" c-{span}" if span else ""

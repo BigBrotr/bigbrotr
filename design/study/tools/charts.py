@@ -1438,12 +1438,15 @@ def series(d, uid, narrow):
                 cur.append((fx(ts + mid) * W, (top - v) / top * H))
         if cur:
             segs.append(cur)
+        segs = [s for s in segs if len(s) > 1]        # one value alone is no line: the mark at the end shows it
         if not area:
             return " ".join("M" + " L".join(f"{x:.1f} {y:.0f}" for x, y in s) for s in segs)
         return " ".join("M" + f"{s[0][0]:.1f} {H} L" + " L".join(f"{x:.1f} {y:.0f}" for x, y in s) + f" L{s[-1][0]:.1f} {H}Z" for s in segs)
     inner = []
     for name, pts in d["series"]:
         c = "ink" if name == "all" else name
+        if not path(pts):
+            continue
         if not multi:
             inner.append(f'<path d="{path(pts, True)}" class="area c-{c}"/>')
         inner.append(f'<path d="{path(pts)}" class="line c-{c}"/>')

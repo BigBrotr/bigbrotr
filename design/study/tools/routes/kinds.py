@@ -114,9 +114,7 @@ LIST_JSON = f"/v1/stats/events?period=month&month={S.MONTH}&group=kind"
 
 def list_page():
     sizes = [(50, "/kinds", True), (100, "/kinds?limit=100", False), (500, "/kinds?limit=500", False)]
-    head = W.title("Kinds").replace(
-        f'<a class="twin" href="{W.esc(LIST_JSON)}">JSON</a>',
-        f'<span class="twin"><a href="{W.esc(LIST_JSON)}">JSON</a>{SEP}<a href="{W.esc(LIST_JSON)}&format=csv">CSV</a></span>')
+    head = W.title("Kinds") + W.csv(f"{LIST_JSON}&format=csv")
     body = (head + W.inline([f"{n(N_KINDS)} kinds with an event in {d(S.MONTH)}", "by <code>created_at</code>",
                              f"complete to {W.day(S.COMPLETE_TO)}"], "sub")
             + family_filter()

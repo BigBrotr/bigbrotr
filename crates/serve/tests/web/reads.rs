@@ -67,17 +67,20 @@ async fn no_chart_reads_raw_events() {
     assert_eq!(read.len(), doors.len());
     let (_, of_list) = read.last().unwrap();
     assert!(!of_list.is_empty());
-    for ((door, most), (statements, raw)) in doors.iter().zip(&read) {
-        println!(
-            "{door}: {statements} statements, {} of the raw record",
-            raw.len()
-        );
+    for ((door, _), (_, raw)) in doors.iter().zip(&read) {
         let list = if door.contains(AUTHOR) || *door == author {
             of_list.len()
         } else {
             0
         };
         assert_eq!(raw.len(), list, "{door}: {raw:#?}");
-        assert!(statements <= most, "{door}: {statements} statements");
     }
+    // one assertion for every page, so that one run says all the numbers
+    let sent: Vec<(&str, usize)> = doors
+        .iter()
+        .zip(&read)
+        .map(|((door, _), (n, _))| (*door, *n))
+        .collect();
+    let is_within = sent.iter().zip(&doors).all(|((_, n), (_, most))| n <= most);
+    assert!(is_within, "{sent:?}");
 }
