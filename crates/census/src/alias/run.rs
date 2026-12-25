@@ -39,9 +39,25 @@ const HOUR_MS: i64 = 3_600_000;
 pub struct Tester<'a, A> {
     pub(crate) asks: &'a A,
     memory: Mutex<Memory>,
-    /// `Store::separate_from`, read once for a pass however many hosts it has, with the tests written since; `None`
-    /// before the first read. A host that asks beside the read waits for it.
-    separate: tokio::sync::Mutex<Option<HashSet<RelayId>>>,
+    /// A host that asks beside the read waits for it.
+    separate: tokio::sync::Mutex<Separate>,
+}
+
+/// The relays that were the reference of a test that said separate. A test never takes one away.
+#[derive(Default)]
+struct Separate {
+    of: HashSet<RelayId>,
+    /// Whether `Store::separate_from` is in it: read once for a pass, however many hosts it has.
+    read: bool,
+}
+
+impl Separate {
+    async fn read(&mut self, store: &Store) -> Result<(), Error> {
+        self.of
+            .extend(store.separate_from().await.map_err(Error::Store)?);
+        self.read = true;
+        Ok(())
+    }
 }
 
 /// The URL that a test is about.
@@ -152,28 +168,25 @@ impl<'a, A: Asks> Tester<'a, A> {
         rows: &'r HashMap<EndpointKey, Endpoint>,
     ) -> Result<View<'r>, Error> {
         let mut known = self.separate.lock().await;
-        let separate = match &mut *known {
-            Some(all) => all,
-            none => none.insert(store.separate_from().await.map_err(Error::Store)?),
-        };
+        if !known.read {
+            known.read(store).await?;
+        }
         let mut view = View::new(relays, rows);
-        view.separate = relays.iter().any(|r| separate.contains(&r.relay.id));
+        view.separate = relays.iter().any(|r| known.of.contains(&r.relay.id));
         Ok(view)
     }
 
     /// Writes the rows of tests that change no relay.
     async fn insert(&self, store: &Store, rows: &[AliasTest]) -> Result<(), Error> {
-        store.alias_tests(rows).await.map_err(Error::Store)?;
-        self.written(rows).await;
-        Ok(())
+        self.said(rows).await;
+        store.alias_tests(rows).await.map_err(Error::Store)
     }
 
-    /// The rows of `tests` are written.
-    async fn written(&self, tests: &[AliasTest]) {
-        if let Some(all) = &mut *self.separate.lock().await {
-            let of = tests.iter().filter(|t| t.separates());
-            all.extend(of.map(|t| t.reference));
-        }
+    /// What `tests` said, before the write of their rows: a write that fails after them, or a pass that ends inside it,
+    /// would leave a verdict separate that no one here knows. A verdict too many costs its host the full tests.
+    async fn said(&self, tests: &[AliasTest]) {
+        let of = tests.iter().filter(|t| t.separates()).map(|t| t.reference);
+        self.separate.lock().await.of.extend(of);
     }
 
     /// One pass of the re-tests at the time of `clock`: on each host that has a due test (`plan::next`), its due tests
@@ -200,8 +213,8 @@ impl<'a, A: Asks> Tester<'a, A> {
         let (relays, rows) = store.alias_registry(None).await.map_err(Error::Store)?;
         let separate = {
             let mut known = self.separate.lock().await;
-            let all = store.separate_from().await.map_err(Error::Store)?;
-            known.insert(all).clone()
+            known.read(store).await?;
+            known.of.clone()
         };
         let mut by_host: BTreeMap<u32, Vec<RelayEndpoint>> = BTreeMap::new();
         for r in relays {
@@ -337,12 +350,9 @@ impl<'a, A: Asks> Tester<'a, A> {
             }
         };
         let decision = decision(vec![ended]);
+        self.said(&decision.tests).await;
         let wrote = lock.tested(store, url, system_time(at_ms), &decision).await;
-        let wrote = wrote.map_err(Error::Store)?;
-        if wrote == Wrote::Written {
-            self.written(&decision.tests).await;
-        }
-        Ok(First::Ended(wrote.into()))
+        Ok(First::Ended(wrote.map_err(Error::Store)?.into()))
     }
 
     /// Asks `who` for its document: the end of its test when that is `of_random`, else `who` keeps it for the full one.
@@ -403,12 +413,9 @@ impl<'a, A: Asks> Tester<'a, A> {
             return Ok(Entry::NoTest);
         }
         let decision = decision(ended);
+        self.said(&decision.tests).await;
         let wrote = lock.tested(store, url, system_time(at_ms), &decision).await;
-        let wrote = wrote.map_err(Error::Store)?;
-        if wrote == Wrote::Written {
-            self.written(&decision.tests).await;
-        }
-        Ok(wrote.into())
+        Ok(wrote.map_err(Error::Store)?.into())
     }
 
     /// The tests `order` of `who` at `at_ms`, those that apply, up to the first that says alias; and why they stopped
@@ -696,6 +703,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             state: r.relay.state,
             alias_of: r.alias.of,
         };
+        self.said(&decision.tests).await;
         let wrote = lock
             .retested(store, &who.url, was, system_time(at_ms), &decision)
             .await
@@ -703,7 +711,6 @@ impl<'a, A: Asks> Tester<'a, A> {
         if wrote != Wrote::Written {
             return Ok(Ran::Dropped);
         }
-        self.written(&decision.tests).await;
         self.memory().ladders.remove(&r.relay.id);
         Ok(Ran::Ended(verdict))
     }
@@ -786,6 +793,7 @@ impl<'a, A: Asks> Tester<'a, A> {
         } else {
             at
         };
+        self.said(std::slice::from_ref(&row)).await;
         let wrote = lock
             .aliases_tested(store, &row, &aliases, stays.then_some(at), recheck_at)
             .await
@@ -793,7 +801,6 @@ impl<'a, A: Asks> Tester<'a, A> {
         if wrote != Wrote::Written {
             return Ok(Ran::Dropped);
         }
-        self.written(std::slice::from_ref(&row)).await;
         write_step1(store, key, &step1, at_ms).await?;
         if !stays && !aliases.is_empty() {
             self.memory().own.insert(key.clone());

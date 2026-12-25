@@ -197,7 +197,7 @@ pub(crate) fn is_refused(e: &Error) -> bool {
 /// A client with the places of one part. Clones share the places, whatever their settings.
 #[derive(Clone)]
 pub struct Client {
-    ch: clickhouse::Client,
+    ch: Arc<clickhouse::Client>,
     part: &'static str,
     places: Arc<Semaphore>,
     /// How long a statement waits, for its place and then after a refusal; `None`: until it runs or its caller goes.
@@ -208,7 +208,7 @@ pub struct Client {
 impl Client {
     pub(crate) fn new(ch: clickhouse::Client, places: Places) -> Client {
         Client {
-            ch,
+            ch: Arc::new(ch),
             part: places.part,
             places: Arc::new(Semaphore::new(places.most)),
             patience: None,
@@ -253,7 +253,7 @@ impl Client {
 
     fn change(&self, change: impl FnOnce(clickhouse::Client) -> clickhouse::Client) -> Client {
         Client {
-            ch: change(self.ch.clone()),
+            ch: Arc::new(change((*self.ch).clone())),
             ..self.clone()
         }
     }
@@ -287,7 +287,7 @@ impl Client {
 
     fn of(&self, query: clickhouse::query::Query) -> Query {
         Query {
-            query,
+            query: Box::new(query),
             client: self.clone(),
         }
     }
@@ -317,7 +317,8 @@ impl Client {
         let place = self.place().await?;
         let mut waiting = None;
         loop {
-            let e = match send().await {
+            // On the heap: the future of a request is larger than all the others of its caller.
+            let e = match Box::pin(send()).await {
                 Ok(done) => return Ok((done, place)),
                 Err(e) if is_refused(&e) => e,
                 Err(e) => return Err(e),
@@ -365,7 +366,7 @@ impl Client {
 #[derive(Clone)]
 #[must_use]
 pub struct Query {
-    query: clickhouse::query::Query,
+    query: Box<clickhouse::query::Query>,
     client: Client,
 }
 
@@ -375,7 +376,7 @@ impl Query {
         change: impl FnOnce(clickhouse::query::Query) -> clickhouse::query::Query,
     ) -> Query {
         Query {
-            query: change(self.query),
+            query: Box::new(change(*self.query)),
             client: self.client,
         }
     }
@@ -394,7 +395,7 @@ impl Query {
     }
 
     pub async fn execute(self) -> Result<()> {
-        let send = || self.query.clone().execute();
+        let send = || (*self.query).clone().execute();
         self.client.sent(send).await
     }
 
@@ -424,7 +425,7 @@ impl Query {
     /// The bytes of the answer in `format`, once the engine has begun it.
     pub async fn fetch_bytes(self, format: &str) -> Result<Bytes> {
         let begun = || async {
-            let mut cursor = self.query.clone().fetch_bytes(format)?;
+            let mut cursor = (*self.query).clone().fetch_bytes(format)?;
             let first = cursor.next().await?;
             Ok((cursor, first))
         };
@@ -454,7 +455,7 @@ impl<T: RowOwned + RowRead> RowStream<T> {
             RowStream::Asked(query) => query,
         };
         let begun = || async {
-            let mut cursor = query.query.clone().fetch::<T>()?;
+            let mut cursor = (*query.query).clone().fetch::<T>()?;
             let first = cursor.next().await?;
             Ok((cursor, first))
         };

@@ -2210,6 +2210,76 @@ async fn a_pass_reads_the_separate_hosts_once() {
     assert_eq!(reads().await, [1]);
 }
 
+// Property: a verdict separate of this pass counts for the next alias of its host, whose document would say alias alone:
+// it gets its full test, with a comparison. `/x`, asked first by its older test, has another document and other events.
+// Source of truth: docs/spec/census.md#one-document ("no test of this host ever said separate"); the rows read with SQL.
+#[tokio::test]
+async fn a_verdict_of_the_pass_counts_in_it() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let one = Some([1; 32]);
+    let root = c.put(active("wss://two.test")).await;
+    for (path, of_path, days) in [("/x", None, 2), ("/y", one, 1)] {
+        let url = format!("wss://two.test{path}");
+        c.put(Row {
+            decided: Some(("live-v1", T0 - 31 * DAY, T0 - days * DAY)),
+            ..alias_of(&url, root)
+        })
+        .await;
+        asks.documents.put(&url, vec![of_path]);
+    }
+    c.catch_all("wss://two.test", true, T0 - DAY).await;
+    c.sql("UPDATE endpoint SET random_doc_norm = decode(repeat('01', 32), 'hex')")
+        .await;
+    asks.content.put("wss://two.test/y", same());
+
+    c.retest(&tester, T0).await;
+
+    let step = async |url: &str| -> Vec<(String, String)> {
+        let rows = c.tests(url).await.into_iter();
+        rows.map(|t| (t.step, t.verdict)).collect()
+    };
+    let content = |verdict: &str| vec![("content".to_owned(), verdict.to_owned())];
+    assert_eq!(step("wss://two.test/x").await, content("separate"));
+    assert_eq!(step("wss://two.test/y").await, content("alias"));
+}
+
+// Property: a verdict separate whose row is in ClickHouse and whose commit in PostgreSQL then fails counts for its host in
+// the same run: the next candidate there, with the document of the random path, is not an alias by that document alone.
+// Source of truth: docs/spec/census.md#one-document; `alias_tests` holds the row of the first one, `relay` no such URL.
+#[tokio::test]
+async fn a_verdict_with_no_commit_counts() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    c.put(active("wss://cut.test")).await;
+    c.catch_all("wss://cut.test", true, T0 - DAY).await;
+    c.sql(
+        "UPDATE endpoint SET random_doc_norm = decode(repeat('01', 32), 'hex'); \
+         CREATE FUNCTION cut() RETURNS trigger LANGUAGE plpgsql AS \
+           $$ BEGIN RAISE EXCEPTION 'no commit of %', NEW.url; END $$; \
+         CREATE CONSTRAINT TRIGGER cut AFTER INSERT ON relay DEFERRABLE INITIALLY DEFERRED \
+           FOR EACH ROW WHEN (NEW.url LIKE '%/x') EXECUTE FUNCTION cut()",
+    )
+    .await;
+    asks.documents.put("wss://cut.test/y", vec![Some([1; 32])]);
+    asks.content.put("wss://cut.test/y", same());
+
+    c.candidates(&["wss://cut.test/x"]).await;
+    c.clock.set(T0);
+    let cut = validate::pass(&tester, &c.store, &c.lock, &c.clock).await;
+    assert!(cut.is_err());
+    assert_eq!(c.tests("wss://cut.test/x").await[0].verdict, "separate");
+    assert_eq!(c.state("wss://cut.test/x").await, None);
+
+    c.sql("DELETE FROM candidate WHERE url = 'wss://cut.test/x'")
+        .await;
+    c.candidates(&["wss://cut.test/y"]).await;
+    c.validate(&tester, T0 + 1_000).await;
+    assert_eq!(c.tests("wss://cut.test/y").await[0].step, "content");
+}
+
 // Property: on a host of the haven form with fewer than 10 events, `/x` and `/inbox/x`, which reach the relay of the
 // root, are aliases of the root by the document rule, each with one version of the relay map; `/inbox`, which gives
 // another document and the same events, is an `active` relay with an inconclusive test. Each `REQ` of a comparison to
