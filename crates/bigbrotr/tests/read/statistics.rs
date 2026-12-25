@@ -326,6 +326,8 @@ fn compare_needs_a_number() {
         assert_eq!(problem(&out), "/docs/problems#invalid-filter", "{command}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["errors"][0]["field"], "compare", "{command}");
+        let with = "events, replication, authors, author-volume, deletions have one";
+        assert!(super::text(&out.stderr).contains(with), "{command}");
     }
     assert_eq!(problem(&run("events", "century")), "/docs/problems#usage");
 }

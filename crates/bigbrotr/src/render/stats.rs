@@ -281,7 +281,7 @@ impl Answer for StatsEventsDoc {
     fn facts(&self, _style: &Style) -> Vec<Fact> {
         let mut facts = months(&self.coverage);
         let items = self.items.iter().flatten();
-        facts.extend(not_alike(items.map(|i| (&*i.start, &i.against))));
+        facts.extend(not_alike(items.map(|i| (&*i.start, None, &i.against))));
         facts
     }
 }
@@ -354,7 +354,8 @@ impl Answer for ReplicationDoc {
         }));
         facts.extend(not_recorded(&self.not_recorded));
         let items = self.items.iter().flatten();
-        facts.extend(not_alike(items.map(|i| (&*i.month, &i.against))));
+        let items = items.map(|i| (&*i.month, Some(i.kind), &i.against));
+        facts.extend(not_alike(items));
         facts
     }
 }
@@ -435,7 +436,7 @@ impl Answer for AuthorsDoc {
             facts.push(("other keys".into(), vec![keys]));
         }
         let items = self.items.iter().flatten();
-        facts.extend(not_alike(items.map(|i| (&*i.start, &i.against))));
+        facts.extend(not_alike(items.map(|i| (&*i.start, None, &i.against))));
         facts
     }
 }
@@ -561,7 +562,7 @@ impl Answer for AuthorVolumeDoc {
         }
         facts.extend(months(&self.coverage));
         let items = self.items.iter().flatten();
-        facts.extend(not_alike(items.map(|i| (&*i.month, &i.against))));
+        facts.extend(not_alike(items.map(|i| (&*i.month, None, &i.against))));
         facts
     }
 }
@@ -638,15 +639,17 @@ fn grouped(
     if by == By::Kind {
         right.push(1);
     }
-    let wait = match numbers {
+    let wait: &[(usize, usize)] = match numbers {
         // beside a change the number that it is of is enough for a narrow terminal
-        [_, between @ .., CHANGE] => (1..=between.len()).collect(),
+        [_, _, CHANGE] => &[(1, WIDE)],
+        [_, _, _, CHANGE] => &[(1, WIDE), (2, WIDE)],
+        [_, .., CHANGE] => &[(1, WIDE), (2, 120), (3, WIDE), (4, 120), (5, 120)],
         // the authors that signed nothing else, and the shares of more authors than 10
-        [_, _, _, _, ..] => vec![2, 4, 5],
-        _ => Vec::new(),
+        [_, _, _, _, ..] => &[(2, WIDE), (4, WIDE), (5, WIDE)],
+        _ => &[],
     };
-    let wait = wait.into_iter().map(|number| (1 + of.len() + number, WIDE));
-    let from: Vec<(usize, usize)> = wait.collect();
+    let wait = wait.iter();
+    let from: Vec<(usize, usize)> = wait.map(|(n, width)| (1 + of.len() + n, *width)).collect();
     let columns = Columns {
         header: &header,
         right: &right,
@@ -777,7 +780,7 @@ impl Answer for DeletionsDoc {
         }
         facts.extend(months(self.coverage.as_deref().unwrap_or_default()));
         let items = self.items.iter().flatten();
-        facts.extend(not_alike(items.map(|i| (&*i.month, &i.against))));
+        facts.extend(not_alike(items.map(|i| (&*i.month, None, &i.against))));
         facts
     }
 }
@@ -959,12 +962,12 @@ fn amount(style: &Style, unit: Unit, value: f64) -> String {
     }
 }
 
-/// A relative change with its sign: `+7.7 %`.
+/// A relative change with its sign: `+7.7 %`; from ten times on, `+1,420 %`.
 fn change(style: &Style, part: f64) -> String {
-    if style.tty {
-        format!("{:+.1} %", part * 100.0)
-    } else {
-        part.to_string()
+    match part {
+        _ if !style.tty => part.to_string(),
+        10.0.. => format!("+{} %", thousands(whole(part * 100.0))),
+        _ => format!("{:+.1} %", part * 100.0),
     }
 }
 
@@ -1005,17 +1008,24 @@ fn short_count(style: &Style, n: u64) -> String {
     rounded(style, n).unwrap_or_else(|| count(style, n))
 }
 
-/// The months in which the periods begin whose change can be that of the collector.
+/// The months in which the periods begin whose change can be that of the collector: of a month with others too, these
+/// periods, or the kind that has a coverage of its own.
 fn not_alike<'a, C: 'a>(
-    periods: impl Iterator<Item = (&'a str, &'a Option<Against<C>>)>,
+    items: impl Iterator<Item = (&'a str, Option<u16>, &'a Option<Against<C>>)>,
 ) -> Option<Fact> {
-    let months: BTreeSet<&str> = periods
-        .filter(|(_, against)| against.as_ref().is_some_and(|a| a.coverage_changed))
-        .map(|(start, _)| start.get(..7).unwrap_or(start))
-        .collect();
-    let months: Vec<String> = months.into_iter().map(inert_line).collect();
-    let text = || format!("{}: {OTHER_COVERAGE}", months.join(", "));
-    (!months.is_empty()).then(|| ("change".to_owned(), vec![text()]))
+    let month = |start: &'a str| start.get(..7).unwrap_or(start);
+    let items = items.filter_map(|(start, kind, a)| Some((start, kind, a.as_ref()?)));
+    let (other, same): (Vec<_>, Vec<_>) = items.partition(|(_, _, a)| a.coverage_changed);
+    let same: BTreeSet<&str> = same.into_iter().map(|(start, ..)| month(start)).collect();
+    let name = |(start, kind, _): (&'a str, Option<u16>, _)| match kind {
+        _ if !same.contains(month(start)) => inert_line(month(start)),
+        Some(kind) => format!("{} kind {kind}", inert_line(month(start))),
+        None => inert_line(start),
+    };
+    let mut names: Vec<String> = other.into_iter().map(name).collect();
+    names.dedup();
+    let text = || format!("{}: {OTHER_COVERAGE}", names.join(", "));
+    (!names.is_empty()).then(|| ("change".to_owned(), vec![text()]))
 }
 
 impl Answer for StatsSummaryDoc {

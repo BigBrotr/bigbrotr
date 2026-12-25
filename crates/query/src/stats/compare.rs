@@ -54,7 +54,8 @@ impl Comparison {
         Against {
             compared: found.map(|(_, (_, item))| item.clone()),
             change: change.and_then(|(_, (then, _))| relative(then.of, value.of)),
-            coverage_changed: coverage.is_none_or(|(a, b)| coverage_changed(&a, &b)),
+            coverage_changed: start.is_some()
+                && coverage.is_none_or(|(a, b)| coverage_changed(&a, &b)),
         }
     }
 
@@ -194,8 +195,8 @@ mod tests {
 
     // Property: an item has a change only when both periods have ended by the last insert day of their numbers, the other
     // value is there and is not 0; the coverage of the two months is told apart whatever the values are, and months of
-    // which none is known are not the same. Source of truth: docs/spec/api.md#res-stats, "As a file, and against another
-    // period", with its example 0.16 and 0.14.
+    // which none is known are not the same, but where the calendar has no other period. Source of truth:
+    // docs/spec/api.md#res-stats, "As a file, and against another period", with its example 0.16 and 0.14.
     #[test]
     fn change_of_two_ended_periods() {
         let c = Comparison::of(Some(Compare::Previous), Period::Month).unwrap();
@@ -249,6 +250,14 @@ mod tests {
         let one = value(1.0, 20_787);
         assert!(against(one, Some(one), [None, of(80)]).coverage_changed);
         assert!(against(one, Some(one), [of(80), None]).coverage_changed);
+        // 2024-02-29 has no other day, so no coverage to stand against
+        let year = Comparison::of(Some(Compare::Year), Period::Day).unwrap();
+        let none = BTreeMap::<Key, (Value, ())>::new();
+        assert!(
+            !year
+                .against(((19_782, 1), one), &none, |_| of(80))
+                .coverage_changed
+        );
     }
 
     // Property: an answer reads the months of its range and those that they stand against, and none between the two.

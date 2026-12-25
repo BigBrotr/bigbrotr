@@ -116,14 +116,14 @@ fn fields(
     };
     let always = schema["required"].as_array().into_iter().flatten();
     let always: Vec<&str> = always.filter_map(Value::as_str).collect();
+    // `compared` is null when there is no other item: what was asked for is in the item itself
+    let of: &[String] = if *path == [COMPARED[0]] { &[] } else { path };
     let is_there = |key: &&str| {
         let has = |object: &Map<String, Value>| object.contains_key(*key);
         !always.contains(key)
             && !group.contains(key)
             && !asked.contains(key)
-            && first
-                .iter()
-                .any(|i| at(i, path).as_object().is_some_and(has))
+            && first.iter().any(|i| at(i, of).as_object().is_some_and(has))
     };
     let there = properties.keys().map(String::as_str).filter(is_there);
     // `properties` are in no order of their own

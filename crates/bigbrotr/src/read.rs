@@ -4,7 +4,7 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question,
+    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, QUESTIONS, Question,
     RankEstimateDoc, Software, Sought,
 };
 use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode, encode};
@@ -928,13 +928,21 @@ pub(crate) fn no_question(e: &clap::Error) -> Option<Failure> {
             "the word after stats is no question of this release".into(),
             vec!["bigbrotr stats --help".into()],
         )),
-        ErrorKind::UnknownArgument if of_stats && flag => Some(invalid_filter(
-            ("compare", "no number stands for this command".into()),
-            "this stats command takes no --compare".into(),
-            "a change is of the one number that stands for a question, and this command has none"
-                .into(),
-            "leave out --compare".into(),
-        )),
+        ErrorKind::UnknownArgument if of_stats && flag => {
+            let with = QUESTIONS
+                .iter()
+                .filter(|q| q.built.is_some_and(|b| b.field.is_some()));
+            let with: Vec<String> = with.map(|q| q.name.replace('_', "-")).collect();
+            Some(invalid_filter(
+                ("compare", "no number stands for this command".into()),
+                "this stats command takes no --compare".into(),
+                format!(
+                    "a change is of the one number that stands for a question: {} have one",
+                    with.join(", ")
+                ),
+                "leave out --compare".into(),
+            ))
+        }
         _ => None,
     }
 }

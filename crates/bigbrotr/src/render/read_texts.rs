@@ -262,9 +262,10 @@ fn compared(of_month: &StatsEventsDoc) -> StatsEventsDoc {
 }
 
 // Property: with `compare` a row ends with the signed change, the other period and the value there of the number that
-// stands for the question, short from a million on, and the months whose change can be the collector's are named once; a
-// line fits 80 columns. In a pipe the four are columns of their own, and a period with no other item has dashes. Source of
-// truth: the value given to each document, and docs/spec/cli.md#stats.
+// stands for the question, short from a million on, and the months whose change can be the collector's are named once, or
+// the day or the kind when the others of its month are alike; a line fits its terminal. In a pipe the four are columns of
+// their own, and a period with no other item has dashes. Source of truth: the value given to each document, and
+// docs/spec/cli.md#stats.
 #[test]
 fn change_beside_its_number() {
     fn shown<D: Paged + DeserializeOwned>(name: &str, then: Value, want: [&str; 2]) {
@@ -283,7 +284,10 @@ fn change_beside_its_number() {
             text.contains(&format!("  -12.5 % on {}\n", want[0])),
             "{text}"
         );
-        assert!(text.lines().all(|line| width(line) <= 80), "{text}");
+        for most in [80, 100, 120] {
+            let text = page(&doc, &Style { width: most, ..TTY });
+            assert!(text.lines().all(|line| width(line) <= most), "{text}");
+        }
         assert_eq!(text.matches("can be that").count(), 1, "{text}");
         let piped = page(&doc, &PIPE);
         let end = format!("\t-0.125\t{}\ttrue", want[1]);
@@ -314,6 +318,35 @@ fn change_beside_its_number() {
     shown::<AuthorVolumeDoc>("stats.author_volume", authors, want);
     let requests = then("stats.deletions", "requests", 56_000_000.into());
     shown::<DeletionsDoc>("stats.deletions", requests, want);
+
+    // the coverage of the months of three days is another for the first one alone, and its number was 1
+    let doc: StatsEventsDoc = changed("stats.events", |doc| {
+        doc["params"]["compare"] = "previous".into();
+        for (n, item) in (0..).zip(doc["items"].as_array_mut().unwrap()) {
+            (item["compared"], item["change"]) = (start("2026-11-27"), json!(502_117.0));
+            item["coverage_changed"] = (n == 0).into();
+        }
+    });
+    let text = page(&doc, &TTY);
+    assert!(text.contains("  +50,211,700 % on "), "{text}");
+    assert!(
+        text.contains("\nchange     2026-11-28: the coverage"),
+        "{text}"
+    );
+    let doc: ReplicationDoc = changed("stats.replication", |doc| {
+        doc["params"]["compare"] = "previous".into();
+        let mut item = doc["items"][0].clone();
+        (item["compared"], item["change"]) = (Value::Null, Value::Null);
+        item["coverage_changed"] = false.into();
+        let mut other = item.clone();
+        (other["kind"], other["coverage_changed"]) = (7.into(), true.into());
+        doc["items"] = json!([item, other]);
+    });
+    let text = page(&doc, &TTY);
+    assert!(
+        text.contains("\nchange     2026-11 kind 7: the coverage"),
+        "{text}"
+    );
 }
 
 /// The screens of the read commands, most of them from the documents of docs/spec/api.md.

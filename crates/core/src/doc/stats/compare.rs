@@ -40,6 +40,7 @@ pub struct Against<C> {
     /// one of the two periods has not ended, there is no other item, or the other value is 0.
     pub change: Option<f64>,
     /// Whether the change can be that of the collector and not of the network: one of the two periods has low coverage, or
-    /// none that is known, or their shares of covered relays differ by more than 5 points.
+    /// none that is known, or their shares of covered relays differ by more than 5 points. False where the calendar has no
+    /// other period.
     pub coverage_changed: bool,
 }

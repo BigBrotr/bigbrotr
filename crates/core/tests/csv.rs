@@ -214,6 +214,17 @@ fn header_of_no_item() {
     assert_eq!(Items::of(&none).unwrap().header(), against);
     let some: StatsEventsDoc = serde_json::from_value(compared()).unwrap();
     assert_eq!(Items::of(&some).unwrap().header(), against);
+    // the first page of the months of a walk: none stands against another one, and one of a later page can
+    let mut page = compared();
+    page["params"]["period"] = "month".into();
+    for item in page["items"].as_array_mut().unwrap() {
+        (item["disk_bytes"], item["compared"]) = (7.into(), Value::Null);
+    }
+    let months: StatsEventsDoc = serde_json::from_value(page).unwrap();
+    let header = Items::of(&months).unwrap().header();
+    let end =
+        "\"compared.received_bytes\",\"compared.disk_bytes\",\"change\",\"coverage_changed\"\r\n";
+    assert!(header.ends_with(end), "{header}");
     let whole: StatsEventsDoc = serde_json::from_value(golden("stats.events")).unwrap();
     assert_eq!(Items::of(&whole).unwrap(), file);
     let (first, n) = file.rows(&whole).unwrap();
