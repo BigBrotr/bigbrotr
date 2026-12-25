@@ -3,7 +3,7 @@ History waits: its part of the memory is full until collect uses less than 1.86
 GB.
 fix: bigbrotr config check
 history   1,211 of 1,812 relays done
-          since all · open months 2026-11 → 2027-05
+          since all · 98,204 of 152,208 months done
 speed     50 %
   parts       87 (half speed above 300, none above 600) ✓
   merges      31 % of their threads busy (half speed above 90 %) ✓

@@ -21,9 +21,9 @@ async fn asked(db: &TempDb, relay: RelayId) -> Vec<(String, u64)> {
 
 // failed::other_windows_first (#2513). Property: a relay whose session of 2023-11 fails its check twice finishes its
 // other months first, and the failed month is asked again only after them; a role that starts again asks that month and
-// nothing else. The tap gives the
-// first two ends of 2023-11, the one month with a need list, as `inconsistent`. Restart: a clean stop after the second
-// failure loses the wait, which is in RAM, and not the window. Oracle: `sessions FINAL` read with SQL of this
+// nothing else. The tap gives the first three ends with 2023-11, the one month with a need list, as `inconsistent`: that
+// of the range of 2 months, after which each month is asked alone, and two of the month. Restart: a clean stop after
+// the last failure loses the wait, which is in RAM, and not the window. Oracle: `sessions FINAL` read with SQL of this
 // test; docs/spec/collect.md#history-wait, #history-asks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn other_windows_first() {
@@ -42,14 +42,14 @@ async fn other_windows_first() {
     let r = relays[0].0;
     let wiring = Wiring {
         step_s: 60,
-        fail_first: vec![(r, Status::Inconsistent), (r, Status::Inconsistent)],
+        fail_first: vec![(r, Status::Inconsistent); 3],
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, SEP_1, wiring).await;
     let tapped = Arc::clone(&role.tapped);
-    role.until("the second failed session", || async {
+    role.until("the second failed session of the month", || async {
         let ended = &tapped.lock().unwrap().ended;
-        ended.iter().filter(|e| e.1 == Status::Inconsistent).count() == 2
+        ended.iter().filter(|e| e.1 == Status::Inconsistent).count() == 3
     })
     .await;
     let steps = role.steps();
@@ -57,6 +57,7 @@ async fn other_windows_first() {
     let row = |status: &str, month| (status.to_owned(), month);
     let mut want = vec![
         row("ok", DEC_1),
+        row("inconsistent", OCT_1),
         row("inconsistent", NOV_1),
         row("ok", OCT_1),
         row("ok", SEP_1),

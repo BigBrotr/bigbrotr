@@ -5,7 +5,7 @@ verdict   warn · RoleLate: collect late 47 s: a write takes long
 Collect runs, and its last tick was 47 s ago: a write takes long. The numbers
 below are of its last tick.
 history   1,211 of 1,812 relays done
-          since all · open months 2026-11 → 2027-05
+          since all · 98,204 of 152,208 months done
 speed     50 %
   parts       87 (half speed above 300, none above 600) ✓
   merges      31 % of their threads busy (half speed above 90 %) ✓

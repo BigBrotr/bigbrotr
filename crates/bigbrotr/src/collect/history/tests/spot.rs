@@ -778,17 +778,18 @@ async fn restricted_never_sampled() {
 
 // spot::samples_rows_match_outcomes. Property: each id that a check asked gives one `samples` row of its session with the
 // claim and the outcome of the table of the spec. Each of 4 months has three events: K, which the record holds as a
-// sighting of N (NIP-77) and of W (paged), and E and D, which it holds from X only; N announces D. The front of a relay
-// changes its answers by id: in 2023-12 it lets them pass, and N holds D alone, W nothing; in 2023-09 both serve K and
-// E, which they leave out of their set and broad answers, and D is asked under another id, so it never comes; in the two
-// between, the first request gets `auth-required:` or a closed socket from N, `restricted:` or `error:` from W. Hostile:
+// sighting of N (NIP-77) and of W (paged), and E and D, which it holds from X only; N announces D. The months between
+// them are covered, so each of the 4 is asked alone. The front of a relay changes its answers by id: in 2023-12 it lets
+// them pass, and N holds D alone, W nothing; in 2023-06 both serve K and E, which they leave out of their set and broad
+// answers, and D is asked under another id, so it never comes; in the two between, the first request gets `auth-required:` or a closed socket from N, `restricted:` or `error:` from W. Hostile:
 // a relay that serves what it denied and does not serve what it announced. Race: the socket closes in the check.
 // Oracles: `samples` and `sessions FINAL`, read with SQL of these tests; the table of docs/spec/collect.md#spot-checks
 // ("What each check writes") by hand. The silent relay is in `bigbrotr-net::walk check_says_what_came_of_each_id`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn samples_rows_match_outcomes() {
     let db = TempDb::new().await;
-    let months = [DEC_1, NOV_1, OCT_1, SEP_1].map(|month| {
+    let [oct, sep, aug, jul, jun] = HISTORY;
+    let months = [DEC_1, oct, aug, jun].map(|month| {
         let at = month + 86_400;
         [hidden_at(at), hidden_at(at + 3_600), shown_at(at + 7_200)]
     });
@@ -847,7 +848,17 @@ async fn samples_rows_match_outcomes() {
         .flat_map(|[k, e, d]| [(k, n), (k, w), (e, x), (d, x)])
         .collect();
     sightings_by_writer_as(&db, &held, Method::Live).await;
-    let mut role = Role::start(&db, &relays, SEP_1).await;
+    for (epoch, relay) in [(2, n), (3, w)] {
+        // The first row is the newest: history starts at its top.
+        let covered = [
+            (START_S - 86_400, super::asks::JAN_1),
+            (NOV_1, DEC_1),
+            (sep, oct),
+            (jul, aug),
+        ];
+        super::asks::covered_at(&db, epoch, relay, &covered, super::asks::JAN_1).await;
+    }
+    let mut role = Role::start(&db, &relays, jun).await;
     role.until("a row of each id", || async {
         let mut all = true;
         for relay in [n, w] {
@@ -1280,10 +1291,12 @@ async fn failed_months_beside_ok_revisits() {
     role.until("the newest window", || async { !ended().await.is_empty() })
         .await;
     let (month, revisit) = ((false, "inconsistent"), (true, "ok"));
-    for next in [month, revisit, month, revisit, month] {
-        if next == revisit {
-            role.skip(1);
-        }
+    // The first failure is that of a range of two months: it counts for no class. The first revisit is due 1 h after the
+    // session of the first step.
+    let first = [(month, 0), (revisit, 0), (month, 0)];
+    let then = [(revisit, 1), (month, 0), (revisit, 1), (month, 0)];
+    for (next, skipped) in first.into_iter().chain(then) {
+        role.skip(skipped);
         role.step().await;
         sessions.push(next);
         role.until(format!("the end of session {}", sessions.len()), || async {
@@ -1294,7 +1307,7 @@ async fn failed_months_beside_ok_revisits() {
     let rows = ended().await;
     let rows: Vec<(bool, &str)> = rows.iter().map(|(r, s)| (*r, s.as_str())).collect();
     assert_eq!(rows, sessions);
-    assert_eq!(class(), None, "two failed months");
+    assert_eq!(class(), None, "a failed range and two failed months");
     // The first of these steps reads the third failure, and it has ended once the second one begins.
     role.step().await;
     role.step().await;
@@ -1345,8 +1358,16 @@ async fn depth_limit_keeps_class() {
     role.tick_rows(&db).await;
     let nov_1 = i64::try_from(NOV_1).unwrap();
     assert_eq!(class_row(&db, d).await, (Some("paged".into()), Some(nov_1)));
-    let (status, t_from, t_to, ..) = asked_november(&db, d, "req").await.remove(0);
-    assert_eq!((status.as_str(), t_from, t_to), ("ok", NOV_1, DEC_1));
+    // 2023-11 failed first with 2023-10 in one range, which gives no depth limit, and is then asked alone.
+    let november = asked_november(&db, d, "req").await;
+    let november: Vec<_> = november
+        .iter()
+        .map(|(s, from, to, ..)| (s.as_str(), *from, *to))
+        .collect();
+    assert_eq!(
+        november,
+        [("inconsistent", DEC_1, DEC_1), ("ok", NOV_1, DEC_1)]
+    );
     steps_on(&mut role, 5).await;
     let deep = || {
         let reqs = net.counters(0).reqs;
@@ -1765,13 +1786,13 @@ async fn closed_window_kinds_of_the_record() {
 
 /// The checks of a relay that leaves out of each list the first of the two events of each kind of `kinds`, an older and
 /// a newer version of one author, kind and `d`, in 2023-11 and, when it ends `ok`, in 2023-10, and serves it by id. The
-/// record holds both as `live` sightings of it.
+/// record holds both as `live` sightings of it. The two months are one range.
 async fn list_of_the_newest(class: ReplayClass, method: &str, kinds: &[u16], status: &str) {
     let db = TempDb::new().await;
     // The window after a false list waits.
-    let months = &[(NOV_1, DEC_1), (OCT_1, NOV_1)][..if status == "ok" { 2 } else { 1 }];
+    let months = &[NOV_1, OCT_1][..if status == "ok" { 2 } else { 1 }];
     let mut pairs = Vec::new();
-    for (author, (month, _)) in months.iter().enumerate() {
+    for (author, month) in months.iter().enumerate() {
         let at = month + 86_400;
         pairs.extend(kinds.iter().map(|&k| {
             let new = of_author(author, k, at + 60, false);
@@ -1796,20 +1817,21 @@ async fn list_of_the_newest(class: ReplayClass, method: &str, kinds: &[u16], sta
     let held: Vec<(&Event, RelayId)> = pairs.iter().flat_map(|(o, n)| [(o, *r), (n, *r)]).collect();
     sightings_by_writer_as(&db, &held, Method::Live).await;
     let mut role = Role::start(&db, &relays, OCT_1).await;
-    for (month, _) in months {
-        role.until("the month closed", || async {
-            !asked_at(&db, *r, method, *month).await.is_empty()
-        })
-        .await;
-    }
+    role.until("the range closed", || async {
+        !asked_at(&db, *r, method, NOV_1).await.is_empty()
+    })
+    .await;
     role.stop().await;
 
     let asked = asked_ids(&net, 0);
-    for &(month, end) in months {
-        let (got, t_from, t_to, ..) = asked_at(&db, *r, method, month).await.remove(0);
-        assert_eq!(got, status, "{method} {month}");
-        assert_eq!((t_from, t_to) == (month, end), status == "ok", "{method}");
-    }
+    let (got, t_from, t_to, ..) = asked_at(&db, *r, method, NOV_1).await.remove(0);
+    assert_eq!(got, status, "{method}");
+    let covered = if status == "ok" {
+        (OCT_1, DEC_1)
+    } else {
+        (DEC_1, DEC_1)
+    };
+    assert_eq!((t_from, t_to), covered, "{method}");
     for (old, _) in &pairs {
         assert_eq!(asked.contains(&old.id), status != "ok", "{method}");
     }

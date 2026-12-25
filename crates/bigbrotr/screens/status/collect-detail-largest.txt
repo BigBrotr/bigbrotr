@@ -25,8 +25,8 @@ admission 10.00 TB          115740  9,999,999,999,999 new 2.1 %
 dedupe    waiting           115740  —                 ██████████ 8589935 %
           4,294,967,295     d 17 h                    of 50,000
                                                       map 9,999,999,999,999 ids
-writer    hot 4,294,967,295 1.2 s   —                 cold 10.00 TB
-          months                                      ██████████ 1953125 %
+writer    —                 1.2 s   —                 cold 10.00 TB
+                                                      ██████████ 1953125 %
                                                       of 512 MB
 chain     epoch 17:46:39Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
           history           —       —                 ██▁▁▁▁▁▁▁▁ 16 % of 10 s

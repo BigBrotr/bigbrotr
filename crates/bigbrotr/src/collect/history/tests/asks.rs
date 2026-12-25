@@ -78,10 +78,11 @@ pub(super) async fn steps_on(role: &mut Role, n: u64) {
 
 // scheduler::refused_window_asked_once. Property: a window that its relay refused with `CLOSED restricted:` is asked
 // once for each probe, not once for each step of the plan: from the `CLOSED`, over 20 plan steps and a restart of
-// the role, no `REQ` asks below the refused top, and `sessions` holds one `refused_auth` row; after `probed_at` moves
-// past the start of that session, the window is asked once more and refused again, and then not again. A paged
-// replay relay holds 30 events of 2023-10 and 30 of 2023-11 and answers each `REQ` with an `until` below 2023-11-01
-// with `CLOSED restricted:` (`Hostile::RefuseOld`); `since = "all"`. Restricted: the relay refuses what it holds.
+// the role, no `REQ` asks below the refused top, and `sessions` holds one `refused_auth` row of that month; after
+// `probed_at` moves past the start of that session, the window is asked once more and refused again, and then not
+// again. The range of 4 months that ends at the top is refused first, once: it says nothing of the relay, so its newest
+// month is asked. A paged replay relay holds 30 events of 2023-10 and 30 of 2023-11 and answers each `REQ` with an
+// `until` below 2023-10-01 with `CLOSED restricted:` (`Hostile::RefuseOld`); `since = "all"`. Restricted: the relay refuses what it holds.
 // Race: the `refused_auth` row and the next plan step meet in RAM (the runner reads the end before its epoch).
 // Oracles: the request log of the replay relay and `sessions FINAL`, read with SQL of this test; the probe moved by
 // SQL. The test counts plan steps, never time; it runs on the multi-threaded runtime of the other role tests, since
@@ -97,7 +98,7 @@ async fn refused_window_asked_once() {
         corpus: events,
         relays: 0,
         rate: Rate::off(),
-        hostile: vec![Hostile::RefuseOld { before: NOV_1 }],
+        hostile: vec![Hostile::RefuseOld { before: OCT_1 }],
         classes: vec![ReplayClass::Paged],
         served_log: None,
     })
@@ -108,15 +109,15 @@ async fn refused_window_asked_once() {
     write_class(&db, relay, Class::Paged).await;
 
     let mut role = Role::start_with(&db, &relays, 0, short_steps()).await;
-    role.until("the CLOSED of the window below 2023-11-01", || async {
-        with_status(&db, relay, "refused_auth").await == 1
+    role.until("the CLOSED of the month below 2023-10-01", || async {
+        with_status(&db, relay, "refused_auth").await == 2
     })
     .await;
-    assert_eq!(asked_below(&net, 0, NOV_1), 1);
+    assert_eq!(asked_below(&net, 0, OCT_1), 2);
     steps_on(&mut role, 20).await;
     assert_eq!(
-        asked_below(&net, 0, NOV_1),
-        1,
+        asked_below(&net, 0, OCT_1),
+        2,
         "asked again within 20 steps"
     );
     role.stop().await;
@@ -124,50 +125,52 @@ async fn refused_window_asked_once() {
     let mut role = Role::start_with(&db, &relays, 0, short_steps()).await;
     steps_on(&mut role, 20).await;
     assert_eq!(
-        asked_below(&net, 0, NOV_1),
-        1,
+        asked_below(&net, 0, OCT_1),
+        2,
         "asked again after a restart"
     );
-    let refused: Vec<i64> = db
+    let refused: Vec<(u64, i64)> = db
         .clickhouse()
         .query(
-            "SELECT toUnixTimestamp64Milli(started) FROM sessions FINAL WHERE relay = ? AND status = 'refused_auth'",
+            "SELECT JSONExtractUInt(filter, 'since'), toUnixTimestamp64Milli(started) FROM sessions FINAL \
+             WHERE relay = ? AND status = 'refused_auth' ORDER BY id",
         )
         .bind(relay.0)
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(refused.len(), 1);
+    let asked: Vec<u64> = refused.iter().map(|(since, _)| *since).collect();
+    assert_eq!(asked, [HISTORY[4], HISTORY[1]]);
 
     // A new probe after that start: the window is asked once more.
     db.postgres()
         .execute(
             "UPDATE relay_status SET probed_at = to_timestamp($1::bigint / 1000.0) WHERE relay = $2",
             &[
-                &(refused[0] + 1),
+                &(refused[1].1 + 1),
                 &i32::try_from(relay.0).unwrap(),
             ],
         )
         .await
         .unwrap();
     role.until("the window asked once more and refused", || async {
-        with_status(&db, relay, "refused_auth").await == 2
+        with_status(&db, relay, "refused_auth").await == 3
     })
     .await;
     steps_on(&mut role, 20).await;
     role.stop().await;
-    assert_eq!(asked_below(&net, 0, NOV_1), 2);
+    assert_eq!(asked_below(&net, 0, OCT_1), 3);
     let rows = rows(&db, relay).await;
     assert_eq!(
         rows.iter().filter(|(_, s, ..)| s == "refused_auth").count(),
-        2,
+        3,
         "{rows:?}"
     );
     // History covered what is above the refused top, and nothing below it.
     let written = written(&db).await;
-    assert!(holds(&written[&relay.0], NOV_1, DEC_1), "{rows:?}");
+    assert!(holds(&written[&relay.0], OCT_1, DEC_1), "{rows:?}");
     assert!(
-        written[&relay.0].iter().all(|(f, _)| *f >= NOV_1),
+        written[&relay.0].iter().all(|(f, _)| *f >= OCT_1),
         "{rows:?}"
     );
 }
@@ -1130,37 +1133,50 @@ async fn fetch_at_credit_0_is_no_credit() {
 }
 
 /// 2024-01-01 00:00 UTC: after the plan's clock.
-const JAN_1: u64 = 1_704_067_200;
+pub(super) const JAN_1: u64 = 1_704_067_200;
 
 /// A `neg` row of `relay` that covers `[t_from, JAN_1)`, in the epoch `n`, so the plan asks nothing of it there.
 pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u64) {
+    covered_at(db, n, relay, &[(t_from, JAN_1)], JAN_1).await;
+}
+
+/// A `neg` row of `relay` for each window of `covered`, in the epoch `n`, all started at `started`: the end of the
+/// newest window or later, as a history row does (`Store::covered`).
+pub(super) async fn covered_at(
+    db: &TempDb,
+    n: u64,
+    relay: RelayId,
+    covered: &[(u64, u64)],
+    started: u64,
+) {
     let start_ms = i64::try_from(START_S * 1000).unwrap();
-    let jan_ms = i64::try_from(JAN_1 * 1000).unwrap();
+    let started_ms = i64::try_from(started * 1000).unwrap();
     let mut epoch = testkit::epoch(n);
-    epoch.push_session(SessionRow {
-        id: SessionId(1 << 40),
-        relay,
-        access: bigbrotr_core::Access::Anon,
-        method: SessionMethod::Neg,
-        filter: "{}".into(),
-        t_from,
-        // A history row starts at its `t_to` or later (`Store::covered`).
-        t_to: JAN_1,
-        started_ms: jan_ms,
-        ended_ms: jan_ms + 1_000,
-        found: 0,
-        missing: 0,
-        remote_ids: 0,
-        bytes: 0,
-        messages: 0,
-        pages: 0,
-        rejected: Vec::new(),
-        unserved: Vec::new(),
-        tls: false,
-        status: Status::Ok,
-        compared: 0,
-        missing_known: 0,
-    });
+    for (id, &(t_from, t_to)) in (1 << 40..).zip(covered) {
+        epoch.push_session(SessionRow {
+            id: SessionId(id),
+            relay,
+            access: bigbrotr_core::Access::Anon,
+            method: SessionMethod::Neg,
+            filter: "{}".into(),
+            t_from,
+            t_to,
+            started_ms,
+            ended_ms: started_ms + 1_000,
+            found: 0,
+            missing: 0,
+            remote_ids: 0,
+            bytes: 0,
+            messages: 0,
+            pages: 0,
+            rejected: Vec::new(),
+            unserved: Vec::new(),
+            tls: false,
+            status: Status::Ok,
+            compared: 0,
+            missing_known: 0,
+        });
+    }
     let mut writer = db.writer().await;
     testkit::seal(&mut epoch, start_ms, start_ms);
     writer.commit(&epoch).await.unwrap();
