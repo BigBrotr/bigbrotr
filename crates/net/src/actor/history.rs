@@ -41,17 +41,12 @@ use crate::dial::{DialError, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
-use crate::walk::{CheckResult, Fate, Step, Walk};
+use crate::walk::{CheckResult, EVENT_BYTES_START, Fate, Step, Walk};
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
-/// A body fetch and a spot check ask at most this many ids in one filter (docs/spec/collect.md#nip77).
-const IDS_PER_FILTER: usize = 500;
 /// The frame limit of a relay until the probe measures it (#583): the strfry frame, the largest the spec allows.
 const FRAME_START: usize = 500_000;
-/// The p95 event size of a relay that has no measurement: a request reserves this many bytes per event it can get
-/// (docs/spec/flow.md#permits, item 3).
-const EVENT_BYTES_START: usize = 2_500;
 
 /// One item of the queue.
 pub(super) enum Work {
@@ -507,8 +502,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 revisit.is_some(),
             )
             .await;
-        let page = usize::try_from(self.ctx.page.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
-        let mut walk = Walk::new(w, kinds.map(|k| k.to_vec()), page);
+        let mut walk = Walk::new(
+            w,
+            kinds.map(|k| k.to_vec()),
+            self.ctx.at_most(self.ctx.page.load(Ordering::Relaxed)),
+        );
+        if self.ctx.status.borrow().page.is_none() {
+            walk = walk.up_to(self.ctx.at_most(self.ctx.shared.limits.page_max));
+        }
         let mut sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
@@ -604,9 +605,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         drop(reserve);
         self.credit(&None);
         self.unsubscribe(&sub).await;
-        if let Some(page) = outcome.page {
-            let page = u32::try_from(page).unwrap_or(u32::MAX);
-            self.ctx.page.store(page, Ordering::Relaxed);
+        // A walk that `stop` ended says nothing of the page that was out.
+        if !self.stopping() {
+            self.ctx.page.store(outcome.page, Ordering::Relaxed);
+            if let Some(cut) = outcome.cut {
+                let cut = u32::try_from(cut).unwrap_or(u32::MAX);
+                self.ctx.note(|s| s.page = Some(cut));
+            }
         }
         s.window = outcome.window;
         s.saturated = outcome.saturated;
@@ -667,7 +672,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) {
         let mut outcomes = Outcomes::default();
         let mut answer = Answer::Eose;
-        for chunk in ids.chunks(IDS_PER_FILTER) {
+        for chunk in ids.chunks(self.ctx.ids_per_request()) {
             let served;
             (answer, served) = self.by_ids(chunk.to_vec(), sub, s, reserve).await;
             if let Some(served) = served {
@@ -791,8 +796,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let (mut missed, mut unsent) = (Vec::new(), Vec::new());
         let (mut refused, mut budget, mut violation) = (false, false, false);
         // The requests that did not go out yet.
-        let mut requests: VecDeque<Vec<EventId>> =
-            ids.chunks(IDS_PER_FILTER).map(<[_]>::to_vec).collect();
+        let mut requests: VecDeque<Vec<EventId>> = ids
+            .chunks(self.ctx.ids_per_request())
+            .map(<[_]>::to_vec)
+            .collect();
         while let Some(chunk) = requests.pop_front() {
             if self.paused() {
                 // A host pause that stops a request is a refusal (docs/spec/collect.md#backoff): nothing goes out,
@@ -1282,7 +1289,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.credit(reserve);
         let silent = self.ctx.silent();
         let (text, at) = loop {
-            let wait = deadline.saturating_sub(clock.now());
+            let asked = clock.now();
+            let wait = deadline.saturating_sub(asked);
             let starved = socket.ws.get_ref().starved();
             let frame = tokio::select! {
                 biased;
@@ -1291,7 +1299,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 () = clock.sleep(wait) => None,
             };
             // A wait for the budget is not silence: the silence clock starts again after it.
-            if frame.is_none() && starving(socket, starved) {
+            let ours = starving(socket, starved);
+            if frame.is_none() && ours {
                 *deadline = clock.now() + silent;
                 continue;
             }

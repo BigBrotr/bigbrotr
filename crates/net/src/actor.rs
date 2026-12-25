@@ -26,10 +26,11 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::asks::Asks;
+use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::policy::{EPHEMERAL, KindClass, KindList, Kinds, LiveLists};
 use bigbrotr_core::refusal::{Pause, Refusal};
@@ -48,15 +49,15 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::Span;
 
-use crate::addr::{Clock, Kind, RequestSlot, Table};
+use crate::addr::{Clock, Kind, REQUESTS_PER_MINUTE_MAX, RequestSlot, Table};
 use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
 use crate::msg::{Filter, RelayMsg};
 use crate::neg::{self, ListPermit, ListRoom};
-use crate::probe::{self, Probed};
+use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
-use crate::walk::Gap;
+use crate::walk::{Gap, PAGE_MAX, PAGE_START};
 use history::{Check, History, Work};
 use live::Actor;
 use status::Outcome;
@@ -90,6 +91,10 @@ pub struct Limits {
     /// The largest WebSocket message of a socket, and inside a NIP-77 session (docs/spec/flow.md#path, step 2).
     pub message_max: usize,
     pub neg_message_max: usize,
+    /// The most events that a page of a walk asks for (docs/spec/collect.md#req-walk, rule 4).
+    pub page_max: usize,
+    /// The most that the pace of a host grows to (`addr::Part::requests_per_minute_max`).
+    pub requests_per_minute: u32,
     /// The largest relay set of one NIP-77 window: a larger window is cut (docs/spec/collect.md#nip77, "Windows").
     pub neg_set_max: usize,
     /// The need and have ids that a reconciliation keeps at most before its window is cut
@@ -104,6 +109,14 @@ pub struct Limits {
     pub invalid_permille: u32,
 }
 
+/// The most ids of one request by ids (docs/spec/collect.md#class, "Limits from measurement").
+const IDS_PER_FILTER: usize = 500;
+/// An id in a request: its 64 hex digits, their quotes and the comma.
+const ID_BYTES: usize = 67;
+/// What a message of history holds beside its ids or its NIP-77 frame, at most: the names of the message and of the
+/// subscription, and the times and the kinds of the filter.
+const MESSAGE_REST: usize = 1_024;
+
 impl Limits {
     /// The start values for `max_event_size`.
     pub fn start(max_event_size: u32) -> Self {
@@ -115,6 +128,8 @@ impl Limits {
                 .unwrap_or(usize::MAX)
                 .saturating_add(MESSAGE_SLACK),
             neg_message_max: 2 << 20,
+            page_max: PAGE_MAX,
+            requests_per_minute: REQUESTS_PER_MINUTE_MAX,
             neg_set_max: neg::SET_MAX,
             neg_kept_max: neg::KEPT_MAX,
             silent_s: 30,
@@ -733,10 +748,17 @@ pub struct Handle {
     url: RelayUrl,
     /// `Ctx::limit_zero_ignored`.
     limit_zero_ignored: Arc<AtomicBool>,
+    stated: Arc<watch::Sender<Limitation>>,
     task: JoinHandle<()>,
 }
 
 impl Handle {
+    /// The limits that the relay states in its NIP-11 document now: the next requests hold them
+    /// (docs/spec/collect.md#stated-limits).
+    pub fn stated(&self, limits: Limitation) {
+        self.stated.send_replace(limits);
+    }
+
     /// A history window from the scheduler, for session `session`. It waits in the history queue of the actor:
     /// one history subscription per relay, the windows and fetches in turn, at most one request in flight
     /// (docs/spec/collect.md#req-walk, rule 5). Class `nip77`: a NIP-77 session against `local`, which reports
@@ -894,6 +916,10 @@ pub struct Stored {
     /// `relay_status.broad_filters_refused` of the last probe: the actor keeps no live socket until a probe clears it
     /// (docs/spec/collect.md#class).
     pub broad_filters_refused: bool,
+    /// `relay_status.page`: the walks ask no more until a probe forgets it.
+    pub page: Option<u32>,
+    /// What the relay states in its NIP-11 document (`Handle::stated`).
+    pub stated: Limitation,
 }
 
 /// Starts the actor of `relay` from what collect `stored` of it. The final row of each live session and recovery
@@ -910,7 +936,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
     sinks: Sinks,
 ) -> Handle {
     let Sinks { live, history } = sinks;
-    start(relay, url, shared, pool, history, Some((stored, live)))
+    start(relay, url, stored, shared, pool, history, Some(live))
 }
 
 /// Starts only the history part of the actor of `relay`: no live socket and no live subscription. For `bigbrotr relay
@@ -920,22 +946,24 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
 pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
+    stored: Stored,
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
 ) -> Handle {
-    start(relay, url, shared, pool, sink, None)
+    start(relay, url, stored, shared, pool, sink, None)
 }
 
-/// The tasks of one actor: the history part, whose reports go to `sink`, and with `live` the live part, from what
-/// collect stored of the relay, with the channel of its reports.
+/// The tasks of one actor, from what collect `stored` of the relay: the history part, whose reports go to `sink`, and
+/// with `live` the live part, whose reports go there.
 fn start<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
+    stored: Stored,
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
-    live: Option<(Stored, Sink)>,
+    live: Option<Sink>,
 ) -> Handle {
     let (stop, stopped) = watch::channel(None);
     let (control, controls) = watch::channel(Control::default());
@@ -948,15 +976,15 @@ fn start<R: Resolve + Send + Sync + 'static>(
         .runs()
         .any(|(run, level)| level == Level::Skip && !EPHEMERAL.contains(run.start()));
     let mut first = status::Status::new(shared.clock.unix_ms());
-    let broad = live
-        .as_ref()
-        .is_some_and(|(stored, _)| stored.broad_filters_refused);
+    let broad = live.is_some() && stored.broad_filters_refused;
     if broad {
         first.broad_filters_refused = Some(true);
     }
+    first.page = stored.page;
     let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
     let limit_zero_ignored = Arc::new(AtomicBool::new(false));
+    let stated = Arc::new(watch::channel(stored.stated).0);
     let ctx = Ctx {
         relay,
         url: url.clone(),
@@ -966,7 +994,12 @@ fn start<R: Resolve + Send + Sync + 'static>(
         broad: Arc::new(watch::channel(broad).0),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         probed: Arc::new(AtomicBool::new(false)),
-        page: Arc::new(AtomicU32::new(probe::PAGE_START)),
+        page: Arc::new(AtomicUsize::new(
+            stored
+                .page
+                .map_or(PAGE_START, |cut| usize::try_from(cut).unwrap_or(usize::MAX)),
+        )),
+        stated: Arc::clone(&stated),
         kinds,
         history_kinds,
         skips_stored,
@@ -981,9 +1014,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
     );
     let actor = live
         .filter(|_| ctx.kinds.asked().is_none_or(|k| !k.is_empty()))
-        .map(|(stored, sink)| {
-            Actor::new(Ctx { sink, ..ctx }, stopped, controls, stored.gap_from_ms)
-        });
+        .map(|sink| Actor::new(Ctx { sink, ..ctx }, stopped, controls, stored.gap_from_ms));
     let task = tokio::spawn(async move {
         match actor {
             Some(actor) => {
@@ -1002,6 +1033,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         table,
         url,
         limit_zero_ignored,
+        stated,
         task,
     }
 }
@@ -1022,9 +1054,11 @@ struct Ctx<R> {
     limit_zero_ignored: Arc<AtomicBool>,
     /// A probe gave a result since the last live `REQ`: the next one tries the known kinds again (`Actor::filter`).
     probed: Arc<AtomicBool>,
-    /// The relay's page (docs/spec/collect.md#class), the `limit` of each page of a walk and of the live recovery: the
-    /// history part lowers it to the cut that a walk measured, and a probe sets it back.
-    page: Arc<AtomicU32>,
+    /// The `limit` of the first page of the next walk (docs/spec/collect.md#req-walk, rule 4), and of the live recovery,
+    /// at most `PAGE_START` there: the end of each walk sets it.
+    page: Arc<AtomicUsize>,
+    /// `Handle::stated`.
+    stated: Arc<watch::Sender<Limitation>>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
     /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
@@ -1049,6 +1083,7 @@ impl<R> Clone for Ctx<R> {
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             probed: Arc::clone(&self.probed),
             page: Arc::clone(&self.page),
+            stated: Arc::clone(&self.stated),
             kinds: Arc::clone(&self.kinds),
             history_kinds: Arc::clone(&self.history_kinds),
             skips_stored: self.skips_stored,
@@ -1259,6 +1294,29 @@ fn created_at(copy: Result<&Admitted, Reject>) -> Option<u64> {
 }
 
 impl<R> Ctx<R> {
+    /// The most events that one request asks: `most`, and no more than the `max_limit` that the relay states
+    /// (docs/spec/collect.md#stated-limits). 0 is no limit of a relay that serves.
+    fn at_most(&self, most: usize) -> usize {
+        let stated = self.stated.borrow().max_limit.filter(|n| *n > 0);
+        let stated = stated.and_then(|n| usize::try_from(n).ok());
+        stated.map_or(most, |n| n.min(most))
+    }
+
+    /// The bytes that a message of ours has for its ids or its NIP-77 frame, inside the `max_message_length` that the
+    /// relay states.
+    fn message_room(&self) -> usize {
+        let stated = self.stated.borrow().max_message_length.filter(|n| *n > 0);
+        let stated = stated.and_then(|n| usize::try_from(n).ok());
+        stated.map_or(usize::MAX, |n| n.saturating_sub(MESSAGE_REST))
+    }
+
+    /// The most ids of one request by ids.
+    fn ids_per_request(&self) -> usize {
+        self.at_most(IDS_PER_FILTER)
+            .min(self.message_room() / ID_BYTES)
+            .max(1)
+    }
+
     /// A session that runs and counts from `at` with `access`, with no row of its own yet, no window and no `start`
     /// note; its row notes the kinds of its method (`Running::kinds`).
     fn running(

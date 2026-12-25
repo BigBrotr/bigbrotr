@@ -959,6 +959,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.credit_bytes = Some(int(s.credit_bytes));
     t.served_today = Some(int(s.served_today));
     t.silence_closes = Some(i32::try_from(s.silence_closes).unwrap_or(i32::MAX));
+    t.page = s.page.map(|n| i32::try_from(n).unwrap_or(i32::MAX));
     t.cold_bytes = Some(int(ours.cold));
     t.pinned = ours.pinned;
     t.invalid = ours.invalid;
@@ -1096,6 +1097,7 @@ pub(super) mod tests {
             bucket: 0.0,
             credit_bytes: 0,
             broad_filters_refused: None,
+            page: None,
             limit_zero_ignored: false,
             day: 0,
             served_today: 0,
@@ -1486,6 +1488,7 @@ pub(super) mod tests {
         tick.invalid = invalid;
         Listed {
             host_conns_full: None,
+            host_pace: None,
             url: format!("wss://r{relay}.example"),
             row: relay_status::RelayStatus {
                 at: at(at_ms),

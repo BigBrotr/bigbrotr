@@ -650,6 +650,8 @@ async fn not_applied_in_this_build() {
             "resources.bandwidth",
             "resources.connections",
             "resources.new_connections_per_second",
+            "resources.requests_per_minute",
+            "resources.page_max",
         ] {
             assert!(row(&doc, key)["not_applied"].is_null(), "{name}: {key}");
         }

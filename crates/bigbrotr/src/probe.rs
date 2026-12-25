@@ -29,7 +29,7 @@ use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId, shell_word};
-use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
+use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, Stored};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -95,7 +95,7 @@ pub(crate) struct ProbeDoc {
     pub(crate) class: Class,
     /// The class of the relay before this check; null when it had none.
     pub(crate) was: Option<Class>,
-    /// The class, the page, the access and the broad-filters flag are written, so the next collect starts with them.
+    /// The class, the access and the broad-filters flag are written, so the next collect starts with them.
     /// False while a collect that uses the relay runs (it probes the relay itself), and for a URL that is no relay of
     /// the registry.
     pub(crate) stored: bool,
@@ -103,8 +103,6 @@ pub(crate) struct ProbeDoc {
     pub(crate) next_probe_ms: Option<i64>,
     /// Step 1 got `CLOSED auth-required:` or `restricted:`.
     pub(crate) auth_required: bool,
-    /// The page of the walks: the start value, which a walk measures (the probe does not).
-    pub(crate) page: u32,
     /// Class `nip77`: the largest NIP-77 frame of the client, in bytes before hex, from the largest frame of step 2;
     /// `null` for the other classes.
     pub(crate) frame_limit_bytes: Option<u32>,
@@ -448,7 +446,6 @@ pub(crate) fn row(p: &Probed, at: SystemTime) -> Probe {
     Probe {
         class: Some(p.probe.class),
         probed_at: Some(at),
-        page: Some(i32::try_from(p.probe.page).unwrap_or(i32::MAX)),
         auth_required: Some(p.probe.auth_required),
         broad_filters_refused: broad_filters(p),
     }
@@ -492,7 +489,6 @@ fn document(
         stored: written.is_some(),
         next_probe_ms: written.map(|at| unix_ms(at + AGAIN)),
         auth_required: p.probe.auth_required,
-        page: p.probe.page,
         frame_limit_bytes: (p.probe.class == Class::Nip77).then_some(p.probe.frame_limit),
         broad_filters_refused: broad_filters(p),
     }
@@ -610,7 +606,14 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
     pool.credit().set(HISTORY_BYTES);
     let (sink, mut reports) = mpsc::channel(QUEUE);
     // The handle lives until the stop below: a dropped handle stops the history part, and the probe with it.
-    let handle = actor::spawn_probe(RelayId(0), url.clone(), shared, pool, sink);
+    let handle = actor::spawn_probe(
+        RelayId(0),
+        url.clone(),
+        Stored::default(),
+        shared,
+        pool,
+        sink,
+    );
 
     let mut result = handle.probe(ids);
     let mut refused = Vec::new();
@@ -805,7 +808,6 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
                 inert_line(&doc.network),
                 word(&doc.class),
                 if doc.auth_required { "auth" } else { "anon" }.to_owned(),
-                doc.page.to_string(),
                 dash(doc.frame_limit_bytes.map(|b| b.to_string())),
                 dash(broad.map(str::to_owned)),
                 dash(was),
@@ -839,7 +841,6 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
     let mut result = vec![
         class,
         access.to_owned(),
-        format!("page {}", doc.page),
         format!("broad filters {}", broad.unwrap_or("not checked")),
     ];
     result.extend(
@@ -1240,8 +1241,8 @@ pub(crate) mod tests {
         // An empty set gives small frames: the limit is the smallest the negentropy reference takes.
         assert_eq!(got.frame_limit_bytes, Some(4_096));
         assert_eq!(
-            (got.auth_required, got.page, got.broad_filters_refused),
-            (false, 500, Some(false))
+            (got.auth_required, got.broad_filters_refused),
+            (false, Some(false))
         );
 
         let paged = relay(old(5), None, ReplayClass::Paged, Rate::off()).await;
@@ -1405,7 +1406,6 @@ pub(crate) mod tests {
             probe: Probe {
                 class: Class::Nip77,
                 auth_required: false,
-                page: 500,
                 frame_limit: 125_184,
                 broad_filters_refused: false,
             },
@@ -1440,7 +1440,6 @@ pub(crate) mod tests {
             probe: Probe {
                 class: Class::Live,
                 auth_required: true,
-                page: 500,
                 frame_limit: 4_096,
                 broad_filters_refused: true,
             },
@@ -1527,7 +1526,7 @@ pub(crate) mod tests {
         let [doc, _, _, invalid] = checks();
         assert_eq!(
             super::text(&doc, &PIPE),
-            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t500\t125184\tserved\tnip77\twritten\n\
+            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t125184\tserved\tnip77\twritten\n\
              live\tok REQ {\"limit\":0} -> EOSE in 212 ms\n\
              nip-77\tok NEG-OPEN last 1 h, empty set -> 3 rounds, 3912 ids in 1.4 s\tlargest frame 125184 B\n\
              history\tok REQ until now\u{2212}1h limit 1 -> 1 event (2026-12-09 21:14:07)\n"
@@ -1539,7 +1538,7 @@ pub(crate) mod tests {
         assert_eq!(super::text(&doc, &quiet), "nip77\n");
         assert_eq!(
             super::text(&invalid, &PIPE).lines().next().unwrap(),
-            "wss://nos.lol\t-\tclearnet\tlive\tauth\t500\t-\tserved\t-\tnot written"
+            "wss://nos.lol\t-\tclearnet\tlive\tauth\t-\tserved\t-\tnot written"
         );
     }
 

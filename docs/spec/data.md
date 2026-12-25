@@ -1172,7 +1172,10 @@ CREATE TABLE host (                      -- one row per host name; v0.1, so rela
   id      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   name    text NOT NULL UNIQUE,          -- lower case, IDN in punycode
   network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki')),
-  conns_full timestamptz                 -- when the 60 new connections of the host are all back (collect.md#limits); NULL = all are there
+  conns_full timestamptz,                -- when the 60 new connections of the host are all back (collect.md#limits); NULL = all are there
+  pace       smallint,                   -- the requests a minute of collect that the host takes, from its answers (collect.md#pace); NULL = the start value
+  pace_refused       smallint,           -- the pace that the host refused last
+  pace_refused_until timestamptz         -- until then the pace stays below pace_refused
 );
 
 CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)
@@ -1473,7 +1476,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   socket         text NOT NULL,          -- socket state of collect.md
   class          text CHECK (class IN ('nip77', 'paged', 'live')),  -- history class from the probe; NULL = not probed
   probed_at      timestamptz,
-  page           integer,                -- page size: at most 500, measured by the walk; a probe sets it back to 500 (collect.md#class); never from NIP-11 before v0.5
+  page           integer,                -- the count at which the relay cut an answer (collect.md#page); NULL = no answer was cut since the last probe
   depth_limit    bigint,                 -- created_at top of the deepest window the relay refuses (collect.md#spot-checks); NULL = none; a probe clears it
   auth_required  boolean,                -- the relay refused an anonymous read
   refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)

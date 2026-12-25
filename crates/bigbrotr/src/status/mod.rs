@@ -107,7 +107,8 @@ pub(crate) struct RelayNow {
 pub(crate) struct HostDoc {
     /// The requests to the host on this UTC day, and the most in any minute.
     pub(crate) requests_today: i64,
-    /// The most requests to the host in a minute.
+    /// The most requests to the host in a minute: those of collect, at the pace that it found from the answers of the host,
+    /// and those of the census.
     pub(crate) requests_per_minute_max: u32,
     /// The new connections that the relay has left now, and the most it can have: one comes back each 5 min.
     pub(crate) relay_connections_left: usize,
@@ -132,7 +133,9 @@ impl HostDoc {
         let (of_relay, of_host) = (room(RELAY_CONNS, relay), room(HOST_CONNS, host.conns_full));
         HostDoc {
             requests_today: host.requests_day,
-            requests_per_minute_max: Budget::default().requests_per_minute
+            requests_per_minute_max: host
+                .pace
+                .map_or(Budget::default().requests_per_minute, |p| p.per_minute)
                 + Budget::CENSUS.requests_per_minute,
             relay_connections_left: of_relay.unwrap_or(0),
             relay_connections_max: RELAY_CONNS.size,

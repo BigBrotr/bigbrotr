@@ -823,7 +823,7 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
   "format": "bigbrotr.relay/1",
   "relay": "wss://relay.example.com", "relay_id": 204, "network": "clearnet", "state": "active", "state_reason": "validated",
   "health": "up", "down_since_ms": null, "failing": null, "seen_up_by": null,
-  "collected": true, "class": "nip77", "aliases": ["wss://relay.example.com/inbox", "wss://relay.example.com/nostr"],
+  "collected": true, "class": "nip77", "page": 500, "aliases": ["wss://relay.example.com/inbox", "wss://relay.example.com/nostr"],
   "twin": "ws://relay.example.com", "alias_of": null,
   "discovered": { "at_ms": 1710144171000, "source": "event" },
   "refused": { "last": "7d", "count": 0, "by": { "login": 0, "rate": 0, "payment": 0, "blocked": 0 },

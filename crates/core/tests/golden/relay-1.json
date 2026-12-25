@@ -11,6 +11,7 @@
   "seen_up_by": null,
   "collected": true,
   "class": "nip77",
+  "page": 500,
   "aliases": [
     "wss://relay.example.com/inbox",
     "wss://relay.example.com/nostr"

@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 50] = [
+pub(super) const SET: [(&str, &str); 52] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -58,6 +58,8 @@ pub(super) const SET: [(&str, &str); 50] = [
     ("resources.bandwidth", "\"0\""),
     ("resources.transfer_per_month", "\"10TB\""),
     ("resources.new_connections_per_second", "7"),
+    ("resources.requests_per_minute", "30"),
+    ("resources.page_max", "1000"),
     ("resources.quiet_hour", "\"04:30-03:30\""),
     ("resources.arrivals", "\"60 days\""),
     ("resources.backups", "\"90 days\""),
@@ -154,6 +156,8 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         transfer_per_month,
         connections,
         new_connections_per_second,
+        requests_per_minute,
+        page_max,
         search: Search {
             enabled: search,
             kinds: search_kinds,
@@ -217,6 +221,8 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
             "new_connections_per_second",
             format!("{new_connections_per_second:?}"),
         ),
+        ("requests_per_minute", format!("{requests_per_minute:?}")),
+        ("page_max", format!("{page_max:?}")),
         ("search", format!("{search:?}")),
         ("search_kinds", format!("{search_kinds:?}")),
         ("cores", format!("{cores:?}")),

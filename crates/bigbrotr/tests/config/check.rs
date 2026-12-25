@@ -245,6 +245,72 @@ fn shares_match_spec() {
     }
 }
 
+// Property: the most requests a minute to one host is 60 by default and the largest page 5,000 events; each is a whole
+// number inside its bounds, and a value outside, a string or a float is one `type` error on the key (exit 2) that names
+// them. The memory lowers the page: 1/16 of the history cap over the 2,500 B that an event reserves, never below 500, at the
+// smallest memory of 6 GB and at a machine where nothing lowers it. Source of truth: docs/spec/config.md#resources (the rows
+// of the keys), docs/spec/flow.md#permits (the cap that this document prints).
+#[test]
+fn pace_and_page_are_checked() {
+    let head = |memory: &str| {
+        format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"{memory}\"\n"
+        )
+    };
+    let value = |doc: &Value, key: &str| {
+        let rows = doc["values"].as_array().unwrap();
+        let row = rows.iter().find(|v| v["key"] == format!("resources.{key}"));
+        row.unwrap()["value"].clone()
+    };
+    for (memory, most, page) in [
+        ("6GB", 5_000, None),
+        ("6GB", 500, Some(500)),
+        ("64GB", 10_000, None),
+    ] {
+        let text = format!("{}page_max = {most}\n", head(memory));
+        let (code, doc) = check(&file(&format!("page-{memory}-{most}"), &text), &[]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(value(&doc, "requests_per_minute"), 60);
+        let cap = doc["collect"]["history_cap_bytes"].as_u64().unwrap();
+        let of_memory = (cap / 16 / 2_500).clamp(500, most);
+        assert_eq!(
+            value(&doc, "page_max"),
+            json!({"events": most, "at_this_memory": page.unwrap_or(of_memory)}),
+            "{memory}"
+        );
+    }
+    let (code, doc) = check(
+        &file(
+            "pace-30",
+            &format!("{}requests_per_minute = 30\n", head("6GB")),
+        ),
+        &[],
+    );
+    assert_eq!((code, value(&doc, "requests_per_minute")), (0, json!(30)));
+    assert_eq!(value(&doc, "page_max")["events"], 5_000);
+
+    for (key, written, bounds) in [
+        ("requests_per_minute", "0", "from 1 to 120"),
+        ("requests_per_minute", "121", "from 1 to 120"),
+        ("requests_per_minute", "\"60\"", "from 1 to 120"),
+        ("page_max", "499", "from 500 to 10,000"),
+        ("page_max", "10001", "from 500 to 10,000"),
+        ("page_max", "1e3", "from 500 to 10,000"),
+    ] {
+        let (code, doc) = check(
+            &file("bad-pace", &format!("{}{key} = {written}\n", head("6GB"))),
+            &[],
+        );
+        let errors = doc["errors"].as_array().unwrap();
+        assert_eq!((code, errors.len()), (2, 1), "{doc}");
+        assert_eq!(errors[0]["key"], format!("resources.{key}"));
+        assert!(
+            errors[0]["message"].as_str().unwrap().contains(bounds),
+            "{doc}"
+        );
+    }
+}
+
 /// The parts of `memory` in a document: the service, its bytes and its reason.
 fn parts(doc: &Value) -> Vec<(String, u64, String)> {
     let parts = doc["memory"]["parts"].as_array().unwrap();
@@ -765,6 +831,8 @@ fn example_file_passes_with_origins() {
         ("resources.bandwidth", "default".to_owned()),
         ("resources.transfer_per_month", "default".to_owned()),
         ("resources.new_connections_per_second", "default".to_owned()),
+        ("resources.requests_per_minute", "default".to_owned()),
+        ("resources.page_max", "default".to_owned()),
         ("resources.quiet_hour", "default".to_owned()),
         ("resources.arrivals", "default".to_owned()),
         ("resources.backups", "default".to_owned()),

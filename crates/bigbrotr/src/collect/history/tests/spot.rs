@@ -1390,7 +1390,6 @@ async fn depth_limit_outlives_a_later_failure() {
     let probe = bigbrotr_store::pg::Probe {
         class: Some(Class::Paged),
         probed_at: Some(probed),
-        page: Some(500),
         auth_required: Some(false),
         broad_filters_refused: Some(false),
     };

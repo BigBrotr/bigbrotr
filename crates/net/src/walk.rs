@@ -11,8 +11,17 @@ use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{EventId, Kind, Window};
 
-/// Pages between two spot checks of the walked stretch (docs/spec/collect.md#spot-checks, start value).
+/// The first page of a relay that has cut no answer yet (docs/spec/collect.md#req-walk, rule 4).
+pub const PAGE_START: usize = 500;
+/// The most that a page grows to (docs/spec/config.md#resources, `page_max`).
+pub const PAGE_MAX: usize = 5_000;
+/// The p95 event size of a relay that has no measurement: a request reserves this many bytes per event it can get
+/// (docs/spec/flow.md#permits, item 3).
+pub const EVENT_BYTES_START: usize = 2_500;
+/// A spot check of the walked stretch goes out after so many pages, or so many events, whichever comes first
+/// (docs/spec/collect.md#spot-checks, start values).
 pub const CHECK_EVERY: u32 = 100;
+pub const CHECK_EVENTS: usize = 50_000;
 
 /// One NIP-01 filter. `since` and `until` are both included; `kinds: None` asks every kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,15 +83,23 @@ pub struct Outcome {
     pub saturated: Vec<Gap>,
     /// Events outside the asked filter, counted and dropped (rule 9).
     pub out_of_filter: usize,
-    /// The relay's page when a page showed a cut below the one the walk started with (rule 4).
-    pub page: Option<usize>,
+    /// The page that the next walk asks first (rule 4).
+    pub page: usize,
+    /// The count at which the relay cut an answer of this walk; the size of the last full page, when an answer to a
+    /// larger one did not come.
+    pub cut: Option<usize>,
 }
 
 pub struct Walk {
     window: Window,
     kinds: Option<Vec<Kind>>,
-    start_page: usize,
+    /// The `limit` of the next request, and the most that it grows to.
     page: usize,
+    most: usize,
+    /// `Outcome::cut`.
+    cut: Option<usize>,
+    /// The largest page that came full.
+    full: usize,
     mode: Mode,
     acc: Acc,
     /// The ids of the boundary second, the `until` of the request out: asked twice, so they are not new.
@@ -92,6 +109,7 @@ pub struct Walk {
     /// `[checked, to)` is read and its last spot check passed.
     checked: u64,
     pages_since_check: u32,
+    events_since_check: usize,
     gaps: Vec<Gap>,
     out_of_filter: usize,
 }
@@ -163,17 +181,26 @@ impl Walk {
         Self {
             window,
             kinds,
-            start_page: page,
             page,
+            most: page,
+            cut: None,
+            full: 0,
             mode,
             acc: Acc::default(),
             seen: HashSet::new(),
             short: None,
             checked: window.t_to,
             pages_since_check: 0,
+            events_since_check: 0,
             gaps: Vec::new(),
             out_of_filter: 0,
         }
+    }
+
+    /// The walk asks twice as much after each full page, up to `most`, until the relay cuts an answer (rule 4).
+    pub fn up_to(mut self, most: usize) -> Self {
+        self.most = most.max(self.page);
+        self
     }
 
     /// What the actor does next. The same until the next input.
@@ -367,6 +394,7 @@ impl Walk {
     fn end_page(&mut self) {
         let acc = mem::take(&mut self.acc);
         self.pages_since_check = self.pages_since_check.saturating_add(1);
+        self.events_since_check = self.events_since_check.saturating_add(acc.received);
         self.out_of_filter += acc.out;
         if acc.out > acc.received / 100 {
             self.mode = Mode::End(Status::Violation);
@@ -390,7 +418,7 @@ impl Walk {
         if let Some(short) = self.short.take()
             && acc.new > 0
         {
-            self.page = self.page.min(short.count);
+            self.cuts(short.count);
             if let Some((second, kinds)) = short.complete {
                 // The cut shows that the page of that second was full: it is a saturated second. The walk asks it
                 // and then asks again below it, so this page counts only as the measure.
@@ -403,11 +431,24 @@ impl Walk {
             // walk, once its spot check passes (rule 3).
             return self.advance(None);
         };
-        if acc.received >= self.page && oldest == acc.newest {
+        let full = acc.received >= self.page;
+        if full {
+            self.full = self.full.max(acc.received);
+        }
+        let grows = full && self.cut.is_none() && self.page < self.most;
+        if full && !grows && oldest == acc.newest {
             self.seen.clear();
             return self.saturated(oldest, &acc.kinds_at_oldest);
         }
-        if acc.new == 0 {
+        if grows {
+            self.page = self.page.saturating_mul(2).min(self.most);
+        } else if acc.new == 0 && self.full > 0 && acc.received >= self.full {
+            // Asked for more than the full page before, the relay gave the same events: it cut both there, in this
+            // second.
+            self.cuts(acc.received);
+            self.seen.clear();
+            return self.saturated(oldest, &acc.kinds_at_oldest);
+        } else if acc.new == 0 {
             // A short page of ids already seen, all at `until`: that second is complete (rule 2), unless the next
             // page shows a cut.
             self.seen.clear();
@@ -417,7 +458,7 @@ impl Walk {
             });
             return self.advance(until.checked_sub(1));
         }
-        if acc.received < self.page {
+        if !full {
             self.short = Some(Short {
                 count: acc.received,
                 complete: None,
@@ -429,6 +470,12 @@ impl Walk {
         }
         self.seen.extend(acc.at_oldest);
         self.advance(Some(oldest));
+    }
+
+    /// The relay cut an answer at `count` events: no request of the walk asks more.
+    fn cuts(&mut self, count: usize) {
+        self.page = self.page.min(count);
+        self.cut = Some(self.page);
     }
 
     /// A full page inside `second` with `present` kinds: the second is asked kind by kind.
@@ -469,7 +516,7 @@ impl Walk {
     }
 
     /// The walk goes on at `until`, or ends at `None` or at an `until` below `since`; a spot check comes first at the
-    /// end and every `CHECK_EVERY` pages.
+    /// end and every `CHECK_EVERY` pages or `CHECK_EVENTS` events.
     fn advance(&mut self, until: Option<u64>) {
         let until = until.filter(|u| *u >= self.window.t_from);
         // [walked, to) is read now, but for the gaps.
@@ -478,15 +525,13 @@ impl Walk {
             t_from: walked,
             t_to: self.checked,
         };
+        let due = self.pages_since_check >= CHECK_EVERY || self.events_since_check >= CHECK_EVENTS;
         self.mode = match until {
-            Some(until)
-                if self.pages_since_check < CHECK_EVERY || stretch.t_from >= stretch.t_to =>
-            {
-                Mode::Walk { until }
-            }
+            Some(until) if !due || stretch.t_from >= stretch.t_to => Mode::Walk { until },
             _ if stretch.t_from >= stretch.t_to => Mode::End(self.finished()),
             resume => {
                 self.pages_since_check = 0;
+                self.events_since_check = 0;
                 Mode::Check {
                     stretch,
                     after: resume.map_or(After::End, After::Walk),
@@ -504,6 +549,14 @@ impl Walk {
     }
 
     fn outcome(&self, status: Status) -> Outcome {
+        // Asked for more than it ever gave, the relay gave no whole answer: it can be one that takes no larger page.
+        let (page, cut) = match self.cut {
+            None if status == Status::Interrupted && self.page > self.full.max(PAGE_START) => (
+                self.full.max(PAGE_START),
+                Some(self.full).filter(|full| *full > 0),
+            ),
+            cut => (self.page, cut),
+        };
         let from = if status.covers_nothing() {
             self.window.t_to
         } else {
@@ -523,7 +576,8 @@ impl Walk {
                 .cloned()
                 .collect(),
             out_of_filter: self.out_of_filter,
-            page: (self.page < self.start_page).then_some(self.page),
+            page,
+            cut,
         }
     }
 }

@@ -17,11 +17,11 @@
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::asks::Asked;
-use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
+use bigbrotr_core::pace::{Conns, HOST_CONNS, Pace, RELAY_CONNS};
 use bigbrotr_core::unix_ms;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{GenericClient, Row};
@@ -238,6 +238,8 @@ pub struct HostStatus {
     pub refused_wait: Option<i32>,
     /// When every new connection of the budget of the host is back (`pace::HOST_CONNS`).
     pub conns_full: Option<SystemTime>,
+    /// The pace that collect found of the host; `None`: none yet.
+    pub pace: Option<Pace>,
     pub conns_day: i64,
     pub requests_day: i64,
     pub refusals_day: i64,
@@ -438,6 +440,8 @@ pub struct Listed {
     pub row: RelayStatus,
     /// `HostStatus::conns_full` of its host.
     pub host_conns_full: Option<SystemTime>,
+    /// The pace that collect found of its host; `None`: none yet.
+    pub host_pace: Option<Pace>,
 }
 
 /// The one read of the rows: the columns of `decode`, with the URL of each relay, in relay order. `filter` is the
@@ -448,7 +452,8 @@ fn select_sql(filter: &str) -> String {
     format!(
         "SELECT s.relay, r.url, s.at, s.refused_until, s.refused_wait, s.conns_full, h.conns_full, \
            s.day - DATE '1970-01-01', s.conns_day, s.requests_day, s.refusals_day, \
-           s.refused_since, s.refused_daily, {} \
+           s.refused_since, s.refused_daily, {}, \
+           h.pace, h.pace_refused, h.pace_refused_until \
          FROM relay r LEFT JOIN relay_status s ON s.relay = r.id LEFT JOIN host h ON h.id = r.host {filter} \
          ORDER BY s.relay",
         tick.join(", ")
@@ -507,7 +512,43 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
             refusals_day: json(r, 10, at)?,
         },
         host_conns_full: get(r, 6, at)?,
+        host_pace: host_pace(r, t(TICK.len()), at)?,
     })
+}
+
+/// The three pace columns of a host, from the column `first` of the row on.
+fn host_pace(r: &Row, first: usize, at: &str) -> Result<Option<Pace>, Error> {
+    let pace: Option<i16> = get(r, first, at)?;
+    let refused: Option<i16> = get(r, first + 1, at)?;
+    let until: Option<SystemTime> = get(r, first + 2, at)?;
+    let of = |n: i16| u32::from(n.unsigned_abs());
+    Ok(pace.map(|n| Pace {
+        per_minute: of(n),
+        refused: refused.map(of).zip(until.map(unix_ms)),
+    }))
+}
+
+fn time(unix_ms: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(unix_ms).unwrap_or(0))
+}
+
+/// Writes what collect found of the pace of each host, by name, in one statement. A host of no row is left out.
+pub async fn write_paces(c: &impl GenericClient, paces: &[(String, Pace)]) -> Result<(), Error> {
+    let n = |n: u32| i16::try_from(n).unwrap_or(i16::MAX);
+    let names: Vec<&str> = paces.iter().map(|(name, _)| name.as_str()).collect();
+    let pace: Vec<i16> = paces.iter().map(|(_, p)| n(p.per_minute)).collect();
+    let refused = || paces.iter().map(|(_, p)| p.refused);
+    let at: Vec<Option<i16>> = refused().map(|r| r.map(|(at, _)| n(at))).collect();
+    let until: Vec<Option<SystemTime>> = refused().map(|r| r.map(|(_, ms)| time(ms))).collect();
+    c.execute(
+        "UPDATE host SET pace = t.pace, pace_refused = t.refused, pace_refused_until = t.until \
+         FROM unnest($1::text[], $2::smallint[], $3::smallint[], $4::timestamptz[]) AS t (name, pace, refused, until) \
+         WHERE host.name = t.name",
+        &[&names, &pace, &at, &until],
+    )
+    .await
+    .map_err(pg_error("write the paces of the hosts"))?;
+    Ok(())
 }
 
 /// The row of `relay`, or `None` before its first write.
@@ -596,7 +637,9 @@ pub async fn read_host(
                coalesce(sum(s.conns_day) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
                coalesce(sum(s.requests_day) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
                coalesce(sum(f.n) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
-               count(*) FILTER (WHERE s.socket = 'connected') \
+               count(*) FILTER (WHERE s.socket = 'connected'), \
+               (SELECT pace FROM host WHERE id = $1), (SELECT pace_refused FROM host WHERE id = $1), \
+               (SELECT pace_refused_until FROM host WHERE id = $1) \
              FROM relay_status s JOIN relay ON relay.id = s.relay \
              LEFT JOIN LATERAL (SELECT sum(value::bigint) AS n FROM jsonb_each_text(s.refusals_day)) f ON true \
              WHERE relay.host = $1",
@@ -612,6 +655,7 @@ pub async fn read_host(
         requests_day: get(&r, 4, step)?,
         refusals_day: get(&r, 5, step)?,
         sockets: get(&r, 6, step)?,
+        pace: host_pace(&r, 7, step)?,
     })
 }
 
