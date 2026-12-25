@@ -630,12 +630,35 @@ fn ratio(a: u64, b: u64) -> f64 {
     if b == 0 { 0.0 } else { a as f64 / b as f64 }
 }
 
+/// The working tables of the jobs (docs/spec/statistics.md#working-new), with their `_slice` and `_next`: they hold the
+/// rows of the last run, not of the record, so they are no part of its bytes per event.
+const WORKING: [&str; 18] = [
+    "day_bodies",
+    "day_known",
+    "day_pairs",
+    "day_events",
+    "day_new",
+    "day_tags",
+    "day_faults",
+    "list_versions",
+    "month_bodies",
+    "month_events",
+    "author_month_work",
+    "holder_groups",
+    "absence_pairs",
+    "rank_seeds",
+    "rank_targets",
+    "rank_follows",
+    "rank_nodes",
+    "rank_scores",
+];
+
 /// The bytes lines of the header (docs/spec/data.md#kind-group-ids).
 struct Bytes {
     /// Per group: its share of the stored events, the bytes of its `events` rows per event, and those of them that are
     /// contents above 16 KiB of kinds that people do not read.
     groups: Vec<(&'static str, f64, f64, f64)>,
-    /// The bytes of every table of the database per stored event.
+    /// The bytes of every table of the database but the working ones, per stored event.
     total: f64,
     /// The content of the readable kinds per stored event of the groups, uncompressed and compressed, and that of every
     /// kind.
@@ -781,7 +804,12 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
                     - ifNull((SELECT sum(data_compressed_bytes) FROM system.columns \
                     WHERE database = currentDatabase() AND name = 'search_text'), 0)), \
                     assumeNotNull((SELECT toUInt64(count()) FROM events FINAL)) \
-             FROM system.parts WHERE database = currentDatabase() AND active",
+             FROM system.parts WHERE database = currentDatabase() AND active \
+               AND NOT match(table, {working:String})",
+        )
+        .param(
+            "working",
+            format!("^({})$|_(slice|next)$", WORKING.join("|")),
         )
         .fetch_one()
         .await

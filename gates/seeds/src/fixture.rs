@@ -641,7 +641,26 @@ pub async fn run() -> Result<String, String> {
     leftover(ch).await?;
 
     // The two relays that asked to leave are on the list of a file that does not name them: only the file keeps them out.
+    // A job is in the middle of its run: 1 MB in a working table is no part of the bytes per event.
+    ch.query(
+        "CREATE TABLE day_pairs_slice ENGINE = MergeTree ORDER BY n \
+         AS SELECT number AS n, randomString(100) AS t FROM numbers(10000)",
+    )
+    .execute()
+    .await
+    .map_err(|e| format!("the working table: {e}"))?;
     let (all, _) = build::build(ch, &hold, window, staging, &Exclude::default(), now).await?;
+    let total = |text: &str| -> f64 {
+        let line = text
+            .lines()
+            .find_map(|l| l.strip_prefix("# bytes: total 1 "));
+        line.and_then(|n| n.parse().ok()).unwrap_or(0.0)
+    };
+    if total(&all) <= 0.0 || total(&all) > 2.0 * total(&text) {
+        return Err(format!(
+            "build self-test: the total counts a working table:\n{all}"
+        ));
+    }
     for url in [RELAYS[18].1, RELAYS[19].1] {
         if !all.contains(&format!("{url}  # ")) {
             return Err(format!("build self-test: {url} breaks another rule too"));
