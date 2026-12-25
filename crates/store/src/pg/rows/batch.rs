@@ -203,11 +203,11 @@ mod tests {
     use crate::testkit::TempDb;
     use crate::writer::Lane;
 
-    // Property: W of a lane, its last epoch and the last closed day cost the same however many epochs the history holds:
-    // none of their reads scans `batch`, and all together take a few entries of its indexes, also beside an import that
-    // writes: its day ends below its open number. W is the highest one also when the newest epoch has none, as the
-    // first one after a restart. Source of truth: the counters of PostgreSQL for the table, and the 60,000 epochs
-    // written here.
+    // Property: W of a lane and of both, the last epoch of a lane and the last closed day cost the same however many
+    // epochs the history holds: none of their reads scans `batch`, and all together take a few entries of its indexes,
+    // also beside an import that writes: its day ends below its open number. W is the highest one also when the newest
+    // epoch has none, as the first one after a restart. Source of truth: the counters of PostgreSQL for the table, and
+    // the 60,000 epochs written here.
     #[tokio::test]
     async fn the_newest_of_a_lane_reads_no_history() {
         let db = TempDb::new().await;
@@ -237,6 +237,8 @@ mod tests {
         let (scans, entries) = counters().await;
 
         assert_eq!(store.w_ms().await.unwrap(), Some(59_998_000));
+        // the smaller W of the two lanes, as each answer asks it
+        assert_eq!(store.as_of_ms().await.unwrap(), Some(59_994_000));
         for (lane, last) in [(Lane::Live, 59_999), (Lane::Bulk, 60_000)] {
             let writer = BodyWriter::Collect(lane);
             assert_eq!(
@@ -254,5 +256,39 @@ mod tests {
         let (scans_after, entries_after) = counters().await;
         assert_eq!(scans_after, scans);
         assert!(entries_after - entries < 50, "{entries} to {entries_after}");
+    }
+
+    // Property: an answer is whole up to the smaller W of the two lanes, and a lane counts from its first epoch on: with
+    // no epoch of either there is no time, also beside an import, with one of a single lane it is that of this lane,
+    // whichever it is. Source of truth: docs/spec/flow.md#lanes, and the epochs written here.
+    #[tokio::test]
+    async fn a_lane_with_no_epoch_holds_back_no_answer() {
+        let db = TempDb::new().await;
+        let as_of = async |epochs: &str| {
+            let sql = format!(
+                "DELETE FROM batch; INSERT INTO batch SELECT n, writer, to_timestamp(w), 1, 1, 1 \
+                 FROM (VALUES {epochs}) AS e (n, writer, w)"
+            );
+            db.postgres().batch_execute(&sql).await.unwrap();
+            db.store().as_of_ms().await.unwrap()
+        };
+        assert_eq!(db.store().as_of_ms().await.unwrap(), None);
+        assert_eq!(as_of("(1, 'import:7', 5)").await, None);
+        assert_eq!(
+            as_of("(1, 'import:7', 5), (2, 'live', 20)").await,
+            Some(20_000)
+        );
+        assert_eq!(
+            as_of("(1, 'import:7', 5), (2, 'bulk', 10)").await,
+            Some(10_000)
+        );
+        assert_eq!(
+            as_of("(1, 'live', 20), (2, 'bulk', 10)").await,
+            Some(10_000)
+        );
+        assert_eq!(
+            as_of("(1, 'live', 20), (2, 'bulk', 30)").await,
+            Some(20_000)
+        );
     }
 }
