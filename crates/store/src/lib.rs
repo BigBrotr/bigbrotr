@@ -16,6 +16,7 @@ pub mod coverage;
 pub mod dedupe;
 pub mod discover;
 pub mod disk;
+pub mod engines;
 pub mod evidence;
 pub mod governor;
 pub mod interrupt;
@@ -129,9 +130,10 @@ pub enum Error {
     /// PostgreSQL did not answer a step in `after_s` seconds: the transaction of an epoch (5 s,
     /// docs/spec/flow.md#epoch) or a new connection (its connect timeout).
     Timeout { at: String, after_s: u64 },
-    /// Collect holds this database and acknowledged no epoch after `after` in `waited_s` seconds, so `doctor` cannot
-    /// tell the bodies of the epoch in flight from a fault (docs/spec/data.md#write-chain).
-    EpochInFlight { after: i64, waited_s: u64 },
+    /// An epoch of collect is not over after `waited_s` seconds, so `doctor` cannot tell its bodies from a fault
+    /// (docs/spec/data.md#write-chain). `epoch`: the oldest one in flight at the call; `None` when no number is open and
+    /// an insert of a collect that is gone still runs.
+    EpochInFlight { epoch: Option<i64>, waited_s: u64 },
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
@@ -247,11 +249,17 @@ impl fmt::Display for Error {
             Error::Import { run, reason } => write!(f, "import {run}: {reason}"),
             Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
             Error::Timeout { at, after_s } => write!(f, "postgres: {at}: no answer in {after_s} s"),
-            Error::EpochInFlight { after, waited_s } => write!(
-                f,
-                "collect acknowledged no epoch after epoch {after} in {waited_s} s: the epoch in flight can have its \
-                 events written and its sightings not yet, so the events without sighting cannot be counted now"
-            ),
+            Error::EpochInFlight { epoch, waited_s } => {
+                match epoch {
+                    Some(epoch) => write!(f, "epoch {epoch} of collect")?,
+                    None => f.write_str("an insert of a collect that is gone")?,
+                }
+                write!(
+                    f,
+                    " is still in flight after {waited_s} s: its events can be written and its sightings not yet, so \
+                     the events without sighting cannot be counted now"
+                )
+            }
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
             Error::NoBackupTarget => f.write_str(
                 "no backup target is set: BIGBROTR_BACKUP_URL in .env is empty",
@@ -420,6 +428,23 @@ impl Store {
         Store::reach(&ch, &pg, Tries::one).await
     }
 
+    /// `connect` within 3 s, for a command whose answer says that an engine is down.
+    pub async fn connect_now(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
+        let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
+        let ends = tokio::time::Instant::now() + reach::NOW;
+        let client = tokio::time::timeout_at(ends, reached(&ch, &pg, Tries::quick)).await;
+        let client =
+            client.unwrap_or_else(|_| Err(reach::silent(Engine::ClickHouse, ch.origin.clone())))?;
+        let shared = tokio::time::timeout_at(ends, pg::Shared::open(&pg, Tries::quick())).await;
+        let silent = |_| {
+            Err(reach::silent(
+                Engine::Postgres,
+                reach::postgres_address(&pg),
+            ))
+        };
+        Ok(Store::of(client, shared.unwrap_or_else(silent)?, &ch, &pg))
+    }
+
     /// `connect`, as the ClickHouse user `user` with `password` in place of the one of the URL: a role with a second
     /// user takes its password from a secret file (docs/spec/deploy.md#secrets).
     pub async fn connect_as(
@@ -442,20 +467,7 @@ impl Store {
         pg: &tokio_postgres::Config,
         tries: fn() -> Tries,
     ) -> Result<Store, Error> {
-        let client = clickhouse_client(ch);
-        let mut asked = tries();
-        // The client connects at the first request: this one fails at once on a wrong address, user or database.
-        loop {
-            let answer = tokio::time::timeout(reach::ANSWER, answers(&client)).await;
-            let silent = |_| ch_error("connect")(clickhouse::error::Error::TimedOut);
-            let Err(e) = answer.map_err(silent).flatten() else {
-                break;
-            };
-            match asked.next(Engine::ClickHouse, || ch.origin.clone(), e) {
-                Ok(wait) => tokio::time::sleep(wait).await,
-                Err(e) => return Err(beside(e, pg).await),
-            }
-        }
+        let client = reached(ch, pg, tries).await?;
         let shared = pg::Shared::open(pg, tries()).await?;
         Ok(Store::of(client, shared, ch, pg))
     }
@@ -481,6 +493,16 @@ impl Store {
     /// One statement that reads nothing: an error when ClickHouse does not answer now.
     pub async fn clickhouse_answers(&self) -> Result<(), Error> {
         answers(&self.ch).await
+    }
+
+    /// When the ClickHouse server started, Unix ms, to the second: it counts its time in whole seconds, so two readings
+    /// of one start can differ by one.
+    pub async fn clickhouse_started_ms(&self) -> Result<i64, Error> {
+        self.ch
+            .query("SELECT (toInt64(toUnixTimestamp(now())) - toInt64(uptime())) * 1000")
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the start of ClickHouse"))
     }
 
     /// The store on `client`, the client of the URL `ch`, whose ClickHouse this asks nothing.
@@ -667,6 +689,44 @@ pub fn engine_hosts(clickhouse_url: &str, postgres_url: &str) -> Result<Vec<Stri
         }
     }
     Ok(hosts)
+}
+
+/// The client of `ch` once ClickHouse has answered it. An error says too whether PostgreSQL, at `pg`, is down with it.
+async fn reached(
+    ch: &ClickHouseUrl,
+    pg: &tokio_postgres::Config,
+    tries: fn() -> Tries,
+) -> Result<clickhouse::Client, Error> {
+    let client = clickhouse_client(ch);
+    let mut asked = tries();
+    // The client connects at the first request: this one fails at once on a wrong address, user or database.
+    loop {
+        let answer = tokio::time::timeout(reach::ANSWER, answers(&client)).await;
+        let silent = |_| ch_error("connect")(clickhouse::error::Error::TimedOut);
+        let Err(e) = answer.map_err(silent).flatten() else {
+            return Ok(client);
+        };
+        match asked.next(Engine::ClickHouse, || ch.origin.clone(), e) {
+            Ok(wait) => tokio::time::sleep(wait).await,
+            Err(e) => return Err(beside(e, pg).await),
+        }
+    }
+}
+
+/// Whether the ClickHouse of `url` answers its user within `NOW`.
+pub async fn clickhouse_answers(url: &str) -> bool {
+    match clickhouse_at(url) {
+        Some(ch) => {
+            let answer = tokio::time::timeout(reach::NOW, answers(&ch)).await;
+            matches!(answer, Ok(Ok(())))
+        }
+        None => false,
+    }
+}
+
+/// The client of the user of `url`, which connects at its first request; `None` for a URL that is none.
+pub fn clickhouse_at(url: &str) -> Option<clickhouse::Client> {
+    Some(clickhouse_client(&ClickHouseUrl::parse(url).ok()?))
 }
 
 pub(crate) fn clickhouse_client(url: &ClickHouseUrl) -> clickhouse::Client {

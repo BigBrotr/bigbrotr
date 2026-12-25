@@ -1,5 +1,5 @@
 $ bigbrotr relay show wss://gone.example.com
-This relay refuses this installation: it is checked once a day. Nothing to do.
+This relay refuses this installation: it is checked once a day.
 relay       wss://gone.example.com
             204 · clearnet · class nip77 · at most 500 events an answer
 state       ○ dormant   it refuses this installation since 2026-10-02 00:00 UTC

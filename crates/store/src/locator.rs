@@ -39,7 +39,7 @@ pub struct Incomplete {
 }
 
 impl Look {
-    async fn take(pg: &Client, locator: Locator) -> Result<Look, Error> {
+    pub(crate) async fn take(pg: &Client, locator: Locator) -> Result<Look, Error> {
         // one trip for the two: `tokio-postgres` sends them in a pipeline
         let (marks, row) =
             tokio::try_join!(marked_day::list(pg), derived::get(pg, locator.as_str()))?;

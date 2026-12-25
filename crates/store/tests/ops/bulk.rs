@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
-use bigbrotr_store::discover::Events;
+use bigbrotr_store::discover::{Arrived, Events};
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
@@ -31,7 +31,7 @@ const BANDWIDTH: u64 = 20_000;
 
 /// A user of the test whose `BACKUP` and `RESTORE` read at most `BANDWIDTH` bytes per second, by the settings
 /// profile of its own name, with the grants of `admin` that `backup run`, `backup verify` and `bulk::cancel` use in
-/// the database of the test and its two scratch databases. User and profile are `<database>_slow`, dropped when the
+/// the database of the test and its two scratch databases. User and profile are `TempDb::own("slow")`, dropped when the
 /// test ends, passed or failed.
 struct Slow {
     name: String,
@@ -41,7 +41,7 @@ struct Slow {
 impl Slow {
     async fn new(db: &TempDb) -> Slow {
         let slow = Slow {
-            name: format!("{}_slow", db.name()),
+            name: db.own("slow"),
             ch: db.clickhouse().clone(),
         };
         let (name, d) = (&slow.name, db.name());
@@ -727,7 +727,11 @@ async fn discovery_limits_of_its_login() {
     ] {
         let store = db.store_as(&user).await;
         assert_eq!(store.first_day(&[Events::Links]).await.unwrap(), None);
-        let mut found = store.mentions(Events::Links, 20_000, 20_001).await.unwrap();
+        let arrived = Arrived {
+            days: (20_000, 20_001),
+            epochs: Some((1, 2)),
+        };
+        let mut found = store.mentions(Events::Links, arrived).await.unwrap();
         assert_eq!((found.events, found.next(1).await.unwrap().len()), (0, 0));
         let memory: String = db
             .clickhouse()
@@ -739,14 +743,15 @@ async fn discovery_limits_of_its_login() {
             .fetch_one()
             .await
             .unwrap();
-        want.extend(vec![(workload.to_owned(), memory); 2]);
+        // the first day, the mentions and the count of what arrived
+        want.extend(vec![(workload.to_owned(), memory); 3]);
     }
     let logged: Vec<(String, String)> = db
         .query_log(
             "SELECT Settings['workload'], Settings['max_memory_usage'] FROM system.query_log \
              WHERE type = 'QueryFinish' AND current_database = ? \
                AND startsWith(query_id, concat('bulk:', current_database, ':discover.')) ORDER BY ALL",
-            4,
+            6,
         )
         .await;
     assert_eq!(logged, want);

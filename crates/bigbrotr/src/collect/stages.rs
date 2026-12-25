@@ -616,7 +616,6 @@ impl Tally {
             stopped: false,
             started_ms: None,
             config_loaded: t.loaded.clone(),
-            maintain: reading.seen.maintain.clone(),
             no_other: reading.seen.no_other,
             relays: CollectRelays {
                 live: s.connected,

@@ -1,0 +1,21 @@
+$ bigbrotr stats events --period month --month 2026-11 --compare previous
+Published events by kind, NIP or family, or all together, and by the day or
+month of their created_at, among the events that this installation stored.
+
+MONTH FROM  KIND  NAME             EVENTS      CHANGE
+2026-11-01     1  short text note  14,204,118  +4.0 % on 2026-10 (13.7 M)
+2026-11-01  1059  gift wrap         2,104,377                           —
+
+coverage   2026-10: relays covered 1,003 of 1,482 collected (71 % by events),
+           low coverage
+           2026-11: relays covered 1,294 of 1,482 collected (91 % by events)
+change     2026-11: the coverage of the two periods is not the same, so the
+           change can be that of the collector
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.4.0 · events 2026-11, period month, compare previous ·
+as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c ·
+schema 8 · relays covered 1,294 of 1,482 ·
+bigbrotr stats events --period month --month 2026-11 --compare previous --as-of
+2026-12-09

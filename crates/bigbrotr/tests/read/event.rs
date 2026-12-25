@@ -27,6 +27,48 @@ async fn sessions_of_each(db: &TempDb, n: u32, (from, to): (u64, u64), ended: i6
     .await;
 }
 
+// Property: `event <ref>` asks for the presence once, its longest read, and prints the counts of its document and the row of
+// the relay that served the event, and no row of one without it; `--raw` prints the signed event and asks for no
+// presence. Source of truth: the statements that ClickHouse logged, and the rows written here.
+#[tokio::test]
+async fn event_asks_the_presence_once() {
+    let now = record::now_ms();
+    let (db, env) = pages::installed(3, now).await;
+    let e = Ev {
+        id: record::hex_of(1, 1),
+        pubkey: record::hex_of(2, 1),
+        kind: 1,
+        created_at: u64::try_from((now - 2 * DAY) / 1000).unwrap(),
+        tags: Vec::new(),
+        content: "first light".into(),
+    };
+    record::event(&db, &e).await;
+    record::sighting(&db, &e, 3, now - 2 * DAY + 1_500).await;
+    let covered = (e.created_at - 3_600, e.created_at + 3_600);
+    sessions_of_each(&db, 3, covered, now - DAY).await;
+    for args in [&["event", &e.id][..], &["event", &e.id, "--raw"]] {
+        let out = bigbrotr(args, &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let shown = text(&out.stdout);
+        assert!(shown.contains("first light"), "{shown}");
+        if args.len() == 2 {
+            let rows: Vec<&str> = shown.lines().filter(|l| l.starts_with("wss://")).collect();
+            assert_eq!(rows.len(), 1, "{shown}");
+            assert!(rows[0].contains("\tserved\t"), "{shown}");
+            assert!(shown.contains("absent\t2"), "{shown}");
+        }
+    }
+    let asked: Vec<String> = db
+        .query_log(
+            "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND query_kind = 'Select' AND multiSearchAny(query, ['bb_presence', 'AS removed_by']) \
+             AND query NOT LIKE '%query_log%'",
+            1,
+        )
+        .await;
+    assert_eq!(asked.len(), 1, "{asked:#?}");
+}
+
 // Property: `event <ref> --relays --presence absent --all` gives each of the 250 relays whose session covered the event
 // without it, and not the relay that served it: 250 rows, 3 page documents with `--json`. A cursor holds in the next
 // command although the record grew between the two: with no `--at` each page is at the newest instant, and with a span
@@ -192,12 +234,13 @@ mod event_relays {
     }
 }
 
-// Property: `event` reads the file, because it says which counts and marks this installation can know; with none it
-// exits 2, names the file and prints no document. The signed event (`--raw`) and the relays (`--relays`) hold nothing of
-// the file, so they are printed without one. The document has the counts of the core. Source of truth:
-// docs/spec/api.md#res-event (`references`, `marks`), docs/spec/cli.md#exit-codes, and the rows written here.
+// Property: `event` reads the file, because it says which counts and marks this installation can know; with none it goes
+// by the defaults, and one warning names the file. The signed event (`--raw`) and the relays (`--relays`) hold nothing of
+// the file, so they are printed without one and with no warning. The document has the counts of the core. Source of
+// truth: docs/spec/api.md#res-event (`references`, `marks`), docs/spec/cli.md#file-with-an-error, and the rows written
+// here.
 #[tokio::test]
-async fn the_document_needs_the_file() {
+async fn the_document_goes_on_without_the_file() {
     let (db, env) = pages::installed(1, record::now_ms()).await;
     let now = u64::try_from(record::now_ms() / 1000).unwrap();
     let ev = |n: u64, kind: u16, tags: Vec<Vec<String>>| Ev {
@@ -230,20 +273,29 @@ async fn the_document_needs_the_file() {
             _ => (*name, value.clone()),
         })
         .collect();
-    let out = bigbrotr(&["event", &cited.id], &without, "");
+    let out = bigbrotr(&["event", &cited.id, "--json"], &without, "");
     let said = text(&out.stderr);
-    assert_eq!(
-        (out.status.code(), text(&out.stdout)),
-        (Some(2), String::new())
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let by_default: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(by_default["marks"], doc["marks"]);
+    assert_eq!(by_default["references"], doc["references"]);
+    assert!(
+        said.lines().count() == 1 && said.contains(missing) && said.contains("the defaults"),
+        "{said}"
     );
-    assert!(said.contains(missing), "{said}");
     // no epoch of collect is here, whose end is the default instant
     let at = now.to_string();
     for (args, holds) in [
         (&["--raw"][..], cited.pubkey.as_str()),
         (&["--relays", "--at", &at], "wss://r001.example"),
     ] {
-        let shown = pages::printed(&[&["event", &cited.id], args].concat(), &without);
+        let out = bigbrotr(&[&["event", &cited.id], args].concat(), &without, "");
+        let (shown, said) = (text(&out.stdout), text(&out.stderr));
+        assert_eq!(
+            (out.status.code(), said.as_str()),
+            (Some(0), ""),
+            "{args:?}"
+        );
         assert!(shown.contains(holds), "{args:?}: {shown}");
     }
 }

@@ -1,6 +1,6 @@
 $ bigbrotr relay show wss://relay.example.com
 This relay is up. Collect does not run: it reads no relay.
-fix: docker compose up -d collect
+fix: docker compose up -d --no-recreate collect
 relay       wss://relay.example.com
             204 · clearnet · class nip77 · at most 500 events an answer
 state       ● active    it answers

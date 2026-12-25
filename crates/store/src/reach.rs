@@ -13,6 +13,13 @@ use crate::{Engine, Error};
 /// The waits between the tries of a command: 3 tries in 6 s carry the restart of an engine that is up again at once,
 /// and a person at a terminal still gets the answer while looking at it.
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
+/// The tries themselves may take this long together: the name of a container that does not run takes the resolver 5 s,
+/// and another try is no news then.
+const TRYING: Duration = Duration::from_secs(4);
+/// The whole connect of a command that says how the installation is: a dead engine is its answer.
+pub(crate) const NOW: Duration = Duration::from_secs(3);
+/// Its waits: an engine that is up again at once is no dead one.
+const NOW_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(1)];
 
 /// The longest wait for the first answer of an engine, and for each new PostgreSQL connection whose URL sets no
 /// `connect_timeout`. A started engine answers in milliseconds; one that takes the connection and says nothing would
@@ -54,6 +61,11 @@ impl Tries {
         Tries::with(&WAITS)
     }
 
+    /// A command that has `NOW` for its connect.
+    pub(crate) fn quick() -> Tries {
+        Tries::with(&NOW_WAITS)
+    }
+
     /// A check that says how an engine is now, or a caller with a loop of its own.
     pub(crate) fn one() -> Tries {
         Tries::with(&[])
@@ -81,7 +93,9 @@ impl Tries {
             return Err(e);
         };
         self.made += 1;
+        let trying = self.began.elapsed().saturating_sub(self.waited);
         if cause != TIMED_OUT
+            && trying < TRYING
             && let Some(wait) = self.waits.next()
         {
             self.waited += *wait;
@@ -183,6 +197,26 @@ pub(crate) async fn postgres(
             }
         }
     }
+}
+
+/// `postgres` within `NOW`.
+pub(crate) async fn postgres_now(
+    config: &tokio_postgres::Config,
+) -> Result<(tokio_postgres::Client, crate::pg::Ended), Error> {
+    let opened = tokio::time::timeout(NOW, postgres(config, Tries::quick())).await;
+    opened.unwrap_or_else(|_| Err(silent(Engine::Postgres, postgres_address(config))))
+}
+
+/// The error of an engine that gave no answer in `NOW`.
+pub(crate) fn silent(engine: Engine, address: String) -> Error {
+    Error::Unreachable(Box::new(Unreachable {
+        engine,
+        address,
+        cause: TIMED_OUT.to_owned(),
+        tries: 1,
+        after_s: NOW.as_secs(),
+        postgres: None,
+    }))
 }
 
 /// `host:port` of each host of a libpq URL, or the folder of its socket.

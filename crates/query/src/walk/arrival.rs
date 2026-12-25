@@ -4,10 +4,13 @@
 //! only, so a page that the budget ends early is short and never skips a row. The table holds the arrivals of a window
 //! (docs/spec/data.md#arrival-window): a position before it is refused.
 
+mod tail;
+
 use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventItem;
+use bigbrotr_store::locator::Look;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
@@ -137,20 +140,28 @@ impl Arrival {
 }
 
 impl Conditions<'_> {
-    fn new(f: &Filter, current: Option<Vec<String>>) -> Conditions<'_> {
+    /// `closed`: the ids of `f` that are not for this reader. They are no condition: a hidden row that starts a granule
+    /// would take one more than an id that nothing has.
+    fn new<'f>(
+        f: &'f Filter,
+        closed: &HashSet<EventId>,
+        current: Option<Vec<String>>,
+    ) -> Conditions<'f> {
         let kinds = f.kinds.iter().map(u16::to_string).collect();
         let authors = f.authors.iter().map(|a| unhex(&a.0[..4])).collect();
-        let ids = f.ids.iter().map(|i| unhex(&i.0[..8])).collect();
         let mut sql = window(f, "created_at");
-        let lists: [(&str, Vec<String>); 3] = [("kind", kinds), ("pk4", authors), ("id8", ids)];
+        let lists: [(&str, Vec<String>); 2] = [("kind", kinds), ("pk4", authors)];
         for (column, values) in lists.iter().filter(|(_, values)| !values.is_empty()) {
             sql.push_str(&format!(" AND {}", one_of(column, values)));
         }
-        if let Some(current) = &current {
-            // no version of a coordinate is stored: no row matches
-            let ids = current.iter().map(|id| format!("unhex('{}')", prefix(id)));
-            let ids: Vec<String> = ids.collect();
+        let open = f.ids.iter().filter(|id| !closed.contains(id));
+        let ids = (!f.ids.is_empty()).then(|| open.map(|id| unhex(&id.0[..8])).collect());
+        let of_current = |id: &String| format!("unhex('{}')", prefix(id));
+        let versions = current.as_ref().map(|c| c.iter().map(of_current).collect());
+        for ids in [ids, versions].into_iter().flatten() {
+            let ids: Vec<String> = ids;
             sql.push_str(&match ids.as_slice() {
+                // none of them is stored: no row matches
                 [] => " AND 0".to_owned(),
                 ids => format!(" AND {}", one_of("id8", ids)),
             });
@@ -194,25 +205,25 @@ impl Reads<'_> {
         f: &Filter,
         page: Option<Key>,
     ) -> Result<Read, ReadError> {
-        let before = self.q.look(Locator::ByArrival).await?;
-        before.complete()?;
         // An instant is a position; with neither, the walk starts at the first row that the table has.
-        let first_kept = before.first_kept().unwrap_or(0);
-        if let Some(asked) = page.map(|k| k.at).max(f.arrived_since)
-            && asked < first_kept
-        {
-            return Err(ReadError::ArrivalNotKept { from: first_kept });
-        }
+        let asked = page.map(|k| k.at).max(f.arrived_since);
+        let (before, first_kept) = self.kept_arrivals(asked).await?;
         self.keep_for_items();
         let mut out = Arrivals {
             items: Vec::new(),
             at: page,
             end: None,
         };
+        // Read once, and before the lookups: an event that they miss because it is stored meanwhile is in an epoch above
+        // this end, so the next page has it.
+        let end = self.q.end_of_walk().await?;
         let mut absent = None;
         let read = async {
             absent = self.looked_up(f).await?;
-            self.arrive(f, page, first_kept, &mut out).await
+            let closed = absent.iter().filter(|_| self.q.whole.is_some());
+            let closed = closed.flat_map(|absent| &absent.ids).copied().collect();
+            self.arrive(f, &closed, (page, end), first_kept, &mut out)
+                .await
         };
         match read.await {
             Err(ReadError::QueryTooBroad { .. }) if out.at != page => {}
@@ -239,6 +250,17 @@ impl Reads<'_> {
         })
     }
 
+    /// The look at `by_arrival` before a read of it from the epoch `asked`, and the first epoch that the table keeps.
+    async fn kept_arrivals(&self, asked: Option<u64>) -> Result<(Look, u64), ReadError> {
+        let look = self.q.look(Locator::ByArrival).await?;
+        look.complete()?;
+        let from = look.first_kept().unwrap_or(0);
+        if asked.is_some_and(|asked| asked < from) {
+            return Err(ReadError::ArrivalNotKept { from });
+        }
+        Ok((look, from))
+    }
+
     /// What `f` names and the record does not hold, read before the first slice. Every request reads the ids and the
     /// versions of the coordinates again. They leave half of the budget to the walk, so a list that passes at one cursor
     /// passes at the next one too.
@@ -253,17 +275,13 @@ impl Reads<'_> {
     async fn arrive(
         &mut self,
         f: &Filter,
-        page: Option<Key>,
+        closed: &HashSet<EventId>,
+        (page, end): (Option<Key>, Option<u64>),
         first_kept: u64,
         out: &mut Arrivals,
     ) -> Result<(), ReadError> {
         let want = usize::from(f.limit);
         self.find_relay(f).await?;
-        // Read once: an epoch that ends while the request runs is for the next one.
-        let end = match &self.epochs {
-            Some(epochs) => epochs.last().copied(),
-            None => self.q.end_of_walk().await?,
-        };
         let Some(end) = end else {
             // no epoch yet: the start of the data
             let start = Key {
@@ -307,12 +325,7 @@ impl Reads<'_> {
             let current = self.current_versions(f).await?;
             Some(current.into_iter().map(|c| c.body.idp).collect())
         };
-        let mut c = Conditions::new(f, current);
-        if let Some(epochs) = &self.epochs {
-            let epochs: Vec<String> = epochs.iter().map(u64::to_string).collect();
-            c.sql
-                .push_str(&format!(" AND {}", one_of("epoch", &epochs)));
-        }
+        let c = Conditions::new(f, closed, current);
         // the slices share what the lists left, so that a quarter of it stays for the bodies and the marks
         let mut epochs = Epochs::new(last, self.budget.max_rows_to_read - self.spent);
         // The first statement takes the rows of the page, the next ones those of the slice; the rows are decided in

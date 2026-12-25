@@ -7,14 +7,16 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::num::NonZeroU16;
 
+use futures_util::future::join_all;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 use tokio_postgres::{Client, GenericClient, Row};
 
-use super::epoch_journal::Journal;
+use super::epoch_journal::{self, Held, Journal};
 use super::get;
 use super::marked_day::{LOCATORS, Locator};
 use crate::pg::lock::Key;
-use crate::writer::Lane;
+use crate::writer::{Lane, Lanes};
 use crate::{Error, pg_error};
 
 /// A writer of body rows, as `open_epoch.writer` and `batch.writer` name it: `live` or `bulk`, the lanes of collect
@@ -87,92 +89,89 @@ pub async fn take(
         (&name, Type::TEXT),
         (&days, Type::INT4_ARRAY),
     ];
-    number(&taken(c, writer, &format!("{TAKE_FROM} RETURNING epoch"), &values).await?)
+    let sql = format!("{TAKE_FROM} RETURNING epoch");
+    let (row, _) = locked(c, &lost(writer), &sql, &values, &[]).await?;
+    number(&row)
 }
 
-/// `take` of a lane of collect, with the `epoch_journal` row of the epoch under the number that it gives, in the same
-/// transaction: one commit for both. `journal`: `None` for an epoch with neither body nor sample; its number is
-/// not read. The second value is `false` when another writer has a journal row under that number, which stays, as in
-/// `epoch_journal::write` and `epoch_journal::absent`.
+/// `take` of a lane of collect, with the `epoch_journal` rows of the epoch under the number that it gives, in the same
+/// transaction: one commit for all. `journal`: `None` for an epoch with neither body nor sample; its number is
+/// not read. `CollectLocked` when another writer has journal rows under that number, which stay; none of this epoch is
+/// written then.
 pub(crate) async fn take_with_journal(
     c: &Client,
     lane: Lane,
     seal_ms: i64,
     journal: Option<&Journal>,
-) -> Result<(u64, bool), Error> {
+) -> Result<(u64, Option<Held>), Error> {
     let writer = BodyWriter::Collect(lane);
     let name = writer.to_string();
     let days: &[i32] = &[];
-    let number_values: [(&(dyn ToSql + Sync), Type); 3] = [
+    let sql = format!(
+        "WITH taken AS ({TAKE_FROM} RETURNING epoch) SELECT epoch, \
+         NOT EXISTS (SELECT 1 FROM epoch_journal AS j WHERE j.epoch = taken.epoch) FROM taken"
+    );
+    let values: [(&(dyn ToSql + Sync), Type); 3] = [
         (&seal_ms, Type::INT8),
         (&name, Type::TEXT),
         (&days, Type::INT4_ARRAY),
     ];
-    let row = match journal {
-        None => {
-            let sql = format!(
-                "WITH taken AS ({TAKE_FROM} RETURNING epoch) SELECT epoch, \
-                 NOT EXISTS (SELECT 1 FROM epoch_journal AS j WHERE j.epoch = taken.epoch) FROM taken"
-            );
-            taken(c, writer, &sql, &number_values).await?
-        }
-        Some(journal) => {
-            let sql = format!(
-                "WITH taken AS ({TAKE_FROM} RETURNING epoch), written AS (\
-                   INSERT INTO epoch_journal (epoch, ins, n, rows, m, samples) \
-                   SELECT epoch, $4, $5, $6, $7, $8 FROM taken ON CONFLICT (epoch) DO NOTHING RETURNING 1) \
-                 SELECT epoch, EXISTS (SELECT 1 FROM written) FROM taken"
-            );
-            let row = journal.columns();
-            let journal_values: [(&(dyn ToSql + Sync), Type); 5] = [
-                (&row.ins, Type::INT4),
-                (&row.n, Type::INT4),
-                (&row.rows, Type::BYTEA),
-                (&row.m, Type::INT4),
-                (&row.samples, Type::BYTEA),
-            ];
-            let values = [&number_values[..], &journal_values[..]].concat();
-            taken(c, writer, &sql, &values).await?
-        }
-    };
-    Ok((number(&row)?, get(&row, 1, AT)?))
+    let columns: Vec<_> = journal.into_iter().flat_map(Journal::columns).collect();
+    let rows: Vec<Vec<(&(dyn ToSql + Sync), Type)>> = columns
+        .iter()
+        .map(|row| {
+            let mut values: Vec<(&(dyn ToSql + Sync), Type)> = vec![(&name, Type::TEXT)];
+            values.extend(row.values().into_iter().zip(epoch_journal::Columns::TYPES));
+            values
+        })
+        .collect();
+    let (row, written) = locked(c, &lost(writer), &sql, &values, &rows).await?;
+    if !(written && get(&row, 1, AT)?) {
+        return Err(Error::CollectLocked);
+    }
+    let epoch = number(&row)?;
+    let rows = columns.iter().map(epoch_journal::Columns::digest).collect();
+    Ok((epoch, journal.map(|_| Held { epoch, rows })))
 }
 
-/// An open number for `journal`, the row of an epoch that a crash cut: its own while that is open. After the release of
-/// that number (`Store::free_stopped_writers`) a walk by arrival can have passed it, so the row moves to a new number,
-/// open for the lane `live`, in one transaction: a crash after it finds the row under an open number. Unlike `take` it
-/// deletes no open row: the others still have journal rows to complete. The second value is `false` when the row of the
-/// epoch has other content: another writer wrote it, and it stays.
-pub(crate) async fn reopen(
-    c: &Client,
-    journal: &Journal,
-    now_ms: i64,
-) -> Result<(u64, bool), Error> {
-    let epoch = i64::try_from(journal.epoch).unwrap_or(i64::MAX);
+/// An open number for `held`, the journal rows of an epoch that a crash cut: its own while that is open. After the
+/// release of that number (`Store::free_stopped_writers`) a walk by arrival can have passed it, so the rows move to a
+/// new number, open for the lane `live`, in one transaction: a crash after it finds the rows under an open number.
+/// Unlike `take` it deletes no open row: the others still have journal rows to complete. `CollectLocked` when the rows
+/// of the epoch have other content: another writer wrote them, and they stay.
+pub(crate) async fn reopen(c: &Client, held: Held, now_ms: i64) -> Result<Held, Error> {
+    let epoch = i64::try_from(held.epoch).unwrap_or(i64::MAX);
     let name = BodyWriter::Collect(Lane::Live).to_string();
     let days: &[i32] = &[];
+    let digests = held.digests();
+    // Locked before the statement reads them: what it compares is what it moves.
+    let lock = format!("SELECT FROM epoch_journal WHERE epoch = {epoch} ORDER BY part FOR UPDATE");
     let sql = format!(
-        "WITH taken AS ({TAKE_FROM} WHERE NOT EXISTS (SELECT 1 FROM open_epoch WHERE epoch = $4) RETURNING epoch), \
-         moved AS (UPDATE epoch_journal AS j SET epoch = taken.epoch FROM taken \
-           WHERE j.epoch = $4 AND j.ins = $5 AND j.n = $6 AND j.rows = $7 AND j.m = $8 AND j.samples = $9 \
-           RETURNING 1) \
-         SELECT coalesce((SELECT epoch FROM taken), $4), \
-           EXISTS (SELECT 1 FROM moved) OR NOT EXISTS (SELECT 1 FROM taken)"
+        "WITH own AS (SELECT count(*) = cardinality($5::bytea[]) AS whole FROM epoch_journal AS j \
+           JOIN unnest($5::bytea[]) WITH ORDINALITY AS o (digest, nr) \
+             ON j.part = o.nr - 1 AND {digest} = o.digest \
+           WHERE j.epoch = $4), \
+         taken AS ({TAKE_FROM} FROM own \
+           WHERE own.whole AND NOT EXISTS (SELECT 1 FROM open_epoch WHERE epoch = $4) RETURNING epoch), \
+         moved AS (UPDATE epoch_journal AS j SET epoch = taken.epoch FROM taken WHERE j.epoch = $4) \
+         SELECT coalesce((SELECT epoch FROM taken), $4), own.whole FROM own",
+        digest = epoch_journal::DIGEST,
     );
-    let row = journal.columns();
-    let values: [(&(dyn ToSql + Sync), Type); 9] = [
+    let values: [(&(dyn ToSql + Sync), Type); 5] = [
         (&now_ms, Type::INT8),
         (&name, Type::TEXT),
         (&days, Type::INT4_ARRAY),
         (&epoch, Type::INT8),
-        (&row.ins, Type::INT4),
-        (&row.n, Type::INT4),
-        (&row.rows, Type::BYTEA),
-        (&row.m, Type::INT4),
-        (&row.samples, Type::BYTEA),
+        (&digests, Type::BYTEA_ARRAY),
     ];
-    let row = locked(c, "", &sql, &values).await?;
-    Ok((number(&row)?, get(&row, 1, AT)?))
+    let (row, _) = locked(c, &lock, &sql, &values, &[]).await?;
+    if !get::<bool>(&row, 1, AT)? {
+        return Err(Error::CollectLocked);
+    }
+    Ok(Held {
+        epoch: number(&row)?,
+        ..held
+    })
 }
 
 const AT: &str = "take an epoch number";
@@ -182,47 +181,58 @@ fn number(row: &Row) -> Result<u64, Error> {
     get::<i64>(row, 0, AT).map(|n| u64::try_from(n).unwrap_or(0))
 }
 
-/// The one row of `sql`, the statement of a take by `writer`, in a transaction that holds the lock `epoch_number`.
-async fn taken(
-    c: &Client,
-    writer: BodyWriter,
-    sql: &str,
-    values: &[(&(dyn ToSql + Sync), Type)],
-) -> Result<Row, Error> {
-    let lost = match writer {
+/// Deletes the open rows that a take of `writer`, a lane of collect, left when its answer was lost, with their journal
+/// rows. Nothing for an import.
+fn lost(writer: BodyWriter) -> String {
+    match writer {
         BodyWriter::Collect(lane) => format!(
             "WITH lost AS (DELETE FROM open_epoch WHERE writer = '{}' RETURNING epoch) \
              DELETE FROM epoch_journal AS j USING lost WHERE j.epoch = lost.epoch",
             lane.as_str()
         ),
         BodyWriter::Import(_) => String::new(),
-    };
-    locked(c, &lost, sql, values).await
+    }
 }
 
-/// The one row of `sql` in a transaction that takes the lock `epoch_number`, then runs `first`.
+/// The one row of `sql` in a transaction that takes the lock `epoch_number`, then runs `first`. After `sql` it writes
+/// `journal`, each the name of a lane and the columns of an `epoch_journal` row, under the open number of that lane:
+/// `sql` took it. The second value is `false` when a row of that number and part is there: nothing is committed.
 async fn locked(
     c: &Client,
     first: &str,
     sql: &str,
     values: &[(&(dyn ToSql + Sync), Type)],
-) -> Result<Row, Error> {
+    journal: &[Vec<(&(dyn ToSql + Sync), Type)>],
+) -> Result<(Row, bool), Error> {
+    const ROW: &str = "INSERT INTO epoch_journal (epoch, part, parts, ins, n, rows, m, samples) \
+         SELECT epoch, $2, $3, $4, $5, $6, $7, $8 FROM open_epoch WHERE writer = $1";
     let begin = format!(
         "BEGIN; SELECT pg_advisory_xact_lock({}); {first}",
         Key::EPOCH_NUMBER.sql()
     );
-    // The three requests go out in this order, none waits for the answer before it: a client that stalls holds the
-    // lock, and with it the takes of every other writer, for no longer than the server needs.
-    let (begun, row, committed) = tokio::join!(
+    // The requests go out in this order, and none waits for the answer before it: a client that stalls holds the lock,
+    // and with it the takes of every other writer, for no longer than the server needs. `COMMIT` alone waits for the
+    // answers of the journal rows, so no order of theirs can put one after it.
+    let rows = async {
+        let written = join_all(journal.iter().map(|row| c.execute_typed(ROW, row))).await;
+        (written, c.batch_execute("COMMIT").await)
+    };
+    let (begun, row, (written, committed)) = tokio::join!(
         biased;
         c.batch_execute(&begin),
         c.query_typed_one(sql, values),
-        c.batch_execute("COMMIT"),
+        rows,
     );
     begun.map_err(pg_error(AT))?;
     let row = row.map_err(pg_error(AT))?;
+    // The first error is the cause: after it the transaction takes no statement.
+    let written = match written.into_iter().collect::<Result<Vec<u64>, _>>() {
+        Ok(_) => true,
+        Err(e) if e.code() == Some(&SqlState::UNIQUE_VIOLATION) => false,
+        Err(e) => return Err(pg_error(AT)(e)),
+    };
     committed.map_err(pg_error(AT))?;
-    Ok(row)
+    Ok((row, written))
 }
 
 /// The writers that hold an open number.
@@ -239,12 +249,16 @@ pub(crate) async fn writers(c: &Client) -> Result<Vec<BodyWriter>, Error> {
     .collect()
 }
 
-/// The oldest open number of either lane of collect, the ms of its seal or later; `None` with none.
-pub(crate) async fn of_collect(c: &impl GenericClient) -> Result<Option<i64>, Error> {
-    let at = "read the open epoch of collect";
-    let sql = "SELECT min(epoch) FROM open_epoch WHERE writer IN ('live', 'bulk')";
+/// The oldest open number of each lane of collect, the ms of its seal or later; `None` with none.
+pub(crate) async fn of_collect(c: &impl GenericClient) -> Result<Lanes<Option<i64>>, Error> {
+    let at = "read the open epochs of collect";
+    let sql = "SELECT min(epoch) FILTER (WHERE writer = 'live'), min(epoch) FILTER (WHERE writer = 'bulk') \
+               FROM open_epoch";
     let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;
-    get(&row, 0, at)
+    Ok(Lanes {
+        live: get(&row, 0, at)?,
+        bulk: get(&row, 1, at)?,
+    })
 }
 
 /// The open numbers, each with its writer.

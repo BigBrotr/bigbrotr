@@ -153,8 +153,9 @@ impl From<clickhouse::Client> for Reading {
 
 impl Reading {
     /// The client for a statement of `reader` with the limits of its request (docs/spec/api.md#budget): the time `left`,
-    /// and the `rows` that it may read, none for an estimate, which reads none. It ends with its client, so a request
-    /// whose reader went away frees its slot. `reader_public` has all this in its profile, which takes no setting.
+    /// and the `rows` that it may read, none for an estimate, which reads none. It takes at most 4 threads, where the SQL
+    /// of the owner may take half of the cores: many requests run side by side. It ends with its client, so a request whose
+    /// reader went away frees its slot. `reader_public` has all this in its profile, which takes no setting.
     #[must_use]
     pub fn limited(self, left: Duration, rows: Option<u64>) -> Reading {
         // whole seconds, at least 1: 0 is no limit, and the profile of `reader` refuses it
@@ -163,6 +164,7 @@ impl Reading {
             .0
             .with_setting("max_execution_time", format!("{seconds}"))
             .with_setting("timeout_overflow_mode", "throw")
+            .with_setting("max_threads", "4")
             .with_setting("cancel_http_readonly_queries_on_client_close", "1");
         Reading(match rows {
             Some(rows) => client

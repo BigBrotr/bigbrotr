@@ -85,6 +85,7 @@ fn reads_at_once(release: &Release) {
         (&["event", &id], &[1, 4]),
         (&["query", "{\"kinds\":[1]}"], &[0, 1]),
         (&["health"], &[0, 1]),
+        (&["health", "serve"], &[0]),
         (&["kinds"], &[0]),
         (&["meta"], &[0]),
         (&["stats"], &[0]),
@@ -111,7 +112,6 @@ fn reads_at_once(release: &Release) {
         &["config", "check"][..],
         &["-c", "/etc/bigbrotr/bigbrotr.toml", "status"],
         &["sql", "SELECT 1 AS x", "--out", "one.csv"],
-        &["health", "serve"],
     ] {
         assert_eq!(made_by(release, || release.bigbrotr(args)).0, 1, "{args:?}");
     }
@@ -206,6 +206,7 @@ fn the_reader_cannot_write(release: &Release) {
         })
         .collect();
     let files = [
+        "/disk",
         "/etc/bigbrotr/install",
         "/run/secrets/ch_reader",
         "/run/secrets/pg_reader",

@@ -146,7 +146,7 @@ report() {
       started_ms: $started, ended_ms: $ended,
       partial: ($partial | length > 0), partial_reasons: ($partial | split("\n") | map(select(length > 0))),
       setup: { rows: $rows, database: $db, partition: $part, bucket: "00", sightings_per_event: 9.69,
-               cpus: "16-23", memory: "24g", epoch_s: 2, live_events_per_epoch: 231, live_x10_events_per_epoch: 2314 },
+               cpus: "16-23", memory: "24GB", epoch_s: 2, live_events_per_epoch: 231, live_x10_events_per_epoch: 2314 },
       measures: $measures,
       series: { fill: $fill, epochs: $epochs, merge: $merge, optimize: $optimize, reads: $reads },
       oom_kill: { clickhouse: $oom } }' > "$OUT/report.json"

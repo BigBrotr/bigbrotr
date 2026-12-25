@@ -2,14 +2,18 @@
 //! answers. It starts no browser and no other process, whose arguments every user of the host could read.
 
 use std::fmt::Write as _;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bigbrotr_core::doc::{ProblemType, Sought};
+use bigbrotr_core::service::Service;
 use bigbrotr_core::shell_word;
 use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_serve::tokens::{self, OPS, Token};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::Request;
 use hyper::header::USER_AGENT;
@@ -31,6 +35,8 @@ const IN_COMPOSE: &str = "serve:7070";
 const WITHIN: Duration = Duration::from_secs(5);
 /// The wait after a connection that serve did not take.
 const AGAIN: Duration = Duration::from_millis(500);
+/// What gives serve the port of `.env`.
+const APPLY: &str = "docker compose up -d";
 /// Its answer has the routes of the API, some KiB.
 const ANSWER_MAX: usize = 1024 * 1024;
 
@@ -47,6 +53,8 @@ pub(crate) struct OpenDoc {
     tunnel: String,
     /// The link on the public name; `null` with the profile `proxy` off.
     public_link: Option<String>,
+    /// The port that `.env` names and that serve gets at the next `docker compose up -d`; `null` when the link has it.
+    next_port: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -68,27 +76,73 @@ pub(crate) fn command(name: Option<&str>, out: &Out) -> Result<u8, Failure> {
             vec![format!("bigbrotr open --token {}", shell_word(first))],
         ));
     };
-    let port = env::http_port();
-    let address = if in_cli_service() {
-        IN_COMPOSE.to_owned()
-    } else {
-        format!("127.0.0.1:{port}")
-    };
     let runtime = match crate::runtime(out) {
         Ok(runtime) => runtime,
         Err(code) => return Ok(code),
     };
+    let port = runtime.block_on(port());
+    let address = if in_cli_service() {
+        IN_COMPOSE.to_owned()
+    } else {
+        format!("127.0.0.1:{}", port.now)
+    };
     runtime.block_on(answers(&address))?;
-    let doc = document(token, &port, env::public_name());
+    let doc = document(token, port, env::public_name());
     Ok(out.document(&doc, |_| text(&doc)))
+}
+
+/// The port of this host where serve answers.
+pub(crate) struct Port {
+    /// The one of the serve that runs, by its status row; without one that of `.env`.
+    pub(crate) now: String,
+    /// The one of `.env` when that is another: no container has it yet.
+    pub(crate) next: Option<String>,
+}
+
+pub(crate) async fn port() -> Port {
+    let of_env = env::http_port();
+    let of_serve = async {
+        let c = Coordination::connect_now(&crate::postgres_url().ok()?)
+            .await
+            .ok()?;
+        let rows = c.role_statuses().await.ok()?;
+        applied(&rows)
+    };
+    Port::of(of_serve.await, of_env)
+}
+
+/// The port of the host in the row of a serve that runs: one in a container of the release writes it. With port 0
+/// Docker chose one that serve does not know.
+fn applied(rows: &[RoleStatus]) -> Option<String> {
+    let serve = rows
+        .iter()
+        .find(|r| r.role == Role::Serve && r.state != State::Stopped)?;
+    let listen = serve.fields.get("listen")?.as_str()?;
+    let address: SocketAddr = listen.parse().ok()?;
+    let known = address.ip().is_loopback() && address.port() != 0;
+    known.then(|| address.port().to_string())
+}
+
+impl Port {
+    fn of(of_serve: Option<String>, of_env: String) -> Port {
+        match of_serve {
+            Some(now) if now != of_env => Port {
+                now,
+                next: Some(of_env),
+            },
+            _ => Port {
+                now: of_env,
+                next: None,
+            },
+        }
+    }
 }
 
 /// Whether the serve of an installation is behind `address`: a link that leads nowhere, or to another program, which would
 /// get the token, is not given. The request has no token for the same reason, so in `private` mode the answer is a problem
 /// document.
 async fn answers(address: &str) -> Result<(), Failure> {
-    let no_serve = |title: String, detail: &str, fix: &[&str]| {
-        let fix = fix.iter().map(|&line| line.to_owned()).collect();
+    let no_serve = |title: String, detail: &str, fix: Vec<String>| {
         Failure::unavailable(ProblemType::ServeUnavailable, title, detail.to_owned(), fix)
     };
     let client = https::client()
@@ -118,7 +172,7 @@ async fn answers(address: &str) -> Result<(), Failure> {
                 "nothing answers at {address}, so a login link would lead nowhere; a serve that starts answers after \
                  some seconds"
             ),
-            &["docker compose up -d serve", "docker compose logs serve"],
+            vec![Service::Serve.start(), Service::Serve.log()],
         ));
     };
     let doc: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -129,10 +183,10 @@ async fn answers(address: &str) -> Result<(), Failure> {
     Err(no_serve(
         format!("another program answers at {address}"),
         "it is not serve, and a login link would give it your token",
-        &[
-            "set BIGBROTR_HTTP_PORT in .env to a port that is free",
-            "bigbrotr config env",
-            "docker compose up -d",
+        vec![
+            "set BIGBROTR_HTTP_PORT in .env to a port that is free".into(),
+            "bigbrotr config env".into(),
+            APPLY.into(),
         ],
     ))
 }
@@ -143,7 +197,8 @@ fn is_no_http(e: &hyper_util::client::legacy::Error) -> bool {
     of_hyper.is_some_and(hyper::Error::is_parse)
 }
 
-fn document(token: &Token, port: &str, domain: Option<String>) -> OpenDoc {
+fn document(token: &Token, port: Port, domain: Option<String>) -> OpenDoc {
+    let Port { now: port, next } = port;
     let login = |origin: String| format!("{origin}/login?token={}", token.secret());
     OpenDoc {
         format: OpenFormat::V1,
@@ -152,6 +207,7 @@ fn document(token: &Token, port: &str, domain: Option<String>) -> OpenDoc {
         link: login(format!("http://127.0.0.1:{port}")),
         tunnel: format!("ssh -L {port}:127.0.0.1:{port} <this host>"),
         public_link: domain.map(|domain| login(format!("https://{domain}"))),
+        next_port: next,
     }
 }
 
@@ -162,6 +218,13 @@ fn text(doc: &OpenDoc) -> String {
     );
     if let Some(link) = &doc.public_link {
         let _ = writeln!(s, "on its public name:  {link}");
+    }
+    if let Some(port) = &doc.next_port {
+        let _ = writeln!(
+            s,
+            "the port {} of .env is not applied yet:  {APPLY}",
+            crate::render::inert(port)
+        );
     }
     s
 }
@@ -241,4 +304,48 @@ pub(crate) fn refused(what: &str, path: &Path, why: &Refused) -> Failure {
 pub(crate) fn unusable(what: &str, path: &Path, why: String, fix: Vec<String>) -> Failure {
     let title = format!("{what} {} cannot be used", crate::key::shown(path));
     Failure::config(title, why, fix)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::UNIX_EPOCH;
+
+    use serde_json::json;
+
+    use super::*;
+
+    // Property: the link has the port of the serve that runs; the one of `.env` that no container has yet comes beside
+    // it, with nothing to say when they are the same. A serve that stopped, that never ran, whose address is none of
+    // this computer, or whose port Docker chose gives no port, so the link has that of `.env`. Source of truth: the
+    // ports typed here.
+    #[test]
+    fn the_link_has_the_port_that_answers() {
+        let row = |state: State, fields: serde_json::Value| RoleStatus {
+            role: Role::Serve,
+            at: UNIX_EPOCH,
+            state,
+            since: UNIX_EPOCH,
+            fields: fields.as_object().unwrap().clone(),
+        };
+        let on = |listen: &str| json!({ "listen": listen });
+        let old = Some("7070");
+        for (rows, port) in [
+            (vec![row(State::Running, on("127.0.0.1:7070"))], old),
+            (vec![row(State::Stopped, on("127.0.0.1:7070"))], None),
+            (vec![row(State::Running, on("0.0.0.0:7070"))], None),
+            (vec![row(State::Running, on("127.0.0.1:0"))], None),
+            (vec![row(State::Running, json!({}))], None),
+            (Vec::new(), None),
+        ] {
+            assert_eq!(applied(&rows).as_deref(), port, "{rows:?}");
+        }
+        for (serve, now, next) in [
+            (old, "7070", Some("8080")),
+            (Some("8080"), "8080", None),
+            (None, "8080", None),
+        ] {
+            let port = Port::of(serve.map(str::to_owned), "8080".to_owned());
+            assert_eq!((port.now.as_str(), port.next.as_deref()), (now, next));
+        }
+    }
 }

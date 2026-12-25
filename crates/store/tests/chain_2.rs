@@ -791,12 +791,12 @@ mod chain {
     /// A PostgreSQL of the test's own (docs/spec/code.md#own-engine, case 3): a container `t_<unix>_<random>` of the
     /// image of the `postgres` service of compose.yaml, on a port of 127.0.0.1 that Docker chooses, with the
     /// settings of an installation. It starts under the `mem_limit` of compose.yaml and runs under the
-    /// PostgreSQL share of the staging of v0.2 from `limit` on. `Drop` removes the container and its volume.
+    /// PostgreSQL part of the default keys from `limit` on. `Drop` removes the container and its volume.
     struct Share {
         name: String,
         /// The admin URL, with no database.
         url: String,
-        /// The PostgreSQL share of `memory = "9GB"`, in bytes.
+        /// The PostgreSQL part of the default keys (docs/spec/config.md#shares), in bytes.
         memory: u64,
     }
 
@@ -819,9 +819,9 @@ mod chain {
             };
             let image = value(dev, "image:");
             let start_memory = value(dev, "mem_limit:");
-            let memory = 205_575_490;
+            let memory = 256 << 20;
             let settings = bigbrotr_store::pg::server_settings(memory);
-            let [buffers, work] = settings.map(|(name, value)| format!("{name}={value}"));
+            let settings = settings.map(|(name, value)| format!("{name}={value}"));
             let name = testkit::fresh_name();
             let docker = |args: &[&str]| {
                 let out = std::process::Command::new("docker")
@@ -833,7 +833,7 @@ mod chain {
                     String::from_utf8_lossy(&out.stdout).trim().to_owned(),
                 )
             };
-            let (ran, _) = docker(&[
+            let mut run = vec![
                 "run",
                 "-d",
                 "--name",
@@ -848,11 +848,9 @@ mod chain {
                 "POSTGRES_PASSWORD=bigbrotr",
                 &image,
                 "postgres",
-                "-c",
-                &buffers,
-                "-c",
-                &work,
-            ]);
+            ];
+            run.extend(settings.iter().flat_map(|setting| ["-c", setting]));
+            let (ran, _) = docker(&run);
             let mut share = Share {
                 url: String::new(),
                 name,
@@ -1746,31 +1744,49 @@ mod chain {
     }
 
     // Property: the limit of 300 parts, as the threshold of the governor, is of a partition: with 160 parts of open and
-    // 160 of restricted events in `tags` the next epoch writes its tags and marks no day, and the governor reads 160.
+    // 160 of restricted events in `tags` and in `id_index` the next epoch writes its rows of both and marks no day, and the
+    // governor reads 160.
     // Source of truth: docs/spec/data.md#restricted-partition, and the parts that the test made.
     #[tokio::test]
     async fn locator_parts_are_of_a_partition() {
         let db = TempDb::without_fsync().await;
         let ch = db.clickhouse();
-        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
-        ch.query(
-            "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
-             SELECT 'p', toString(number), number, if(number % 2 = 0, 1, 1059), 'abcd', 'abcd' FROM numbers(320) \
-             SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 1, \
-             min_insert_block_size_bytes = 0",
-        )
-        .execute()
-        .await
-        .unwrap();
-        let sizes = bigbrotr_store::disk::partitions(db.store()).await.unwrap();
-        let sizes = sizes.iter().filter(|p| p.table == "tags");
-        let sizes: Vec<_> = sizes.map(|p| (p.partition.as_str(), p.parts)).collect();
-        assert_eq!(sizes, [("0", 160), ("1", 160)]);
+        for (table, columns, row) in [
+            (
+                "tags",
+                "name, value, created_at, kind, pk4, id4",
+                "'p', toString(number), number, if(number % 2 = 0, 1, 1059), 'abcd', 'abcd'",
+            ),
+            (
+                "id_index",
+                "id8, created_at, kind, pk4",
+                "toString(number), number, if(number % 2 = 0, 1, 1059), 'abcd'",
+            ),
+        ] {
+            for sql in [
+                format!("SYSTEM STOP MERGES {table}"),
+                format!(
+                    "INSERT INTO {table} ({columns}) SELECT {row} FROM numbers(320) \
+                     SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 1, \
+                     min_insert_block_size_bytes = 0"
+                ),
+            ] {
+                ch.query(&sql).execute().await.unwrap();
+            }
+            let sizes = bigbrotr_store::disk::partitions(db.store()).await.unwrap();
+            let sizes = sizes.iter().filter(|p| p.table == table);
+            let sizes: Vec<_> = sizes.map(|p| (p.partition.as_str(), p.parts)).collect();
+            assert_eq!(sizes, [("0", 160), ("1", 160)], "{table}");
+        }
         let relay = relays(&db, 1).await;
         let epoch = walk(1, &synthetic(30), &relay, 1_000);
         db.writer().await.commit(&epoch).await.unwrap();
         let written = ch_count(&db, "SELECT count() FROM tags WHERE name = 't'").await;
         assert_eq!(written, 10);
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM id_index").await,
+            320 + 30
+        );
         let marked = bigbrotr_store::pg::rows::marked_day::list(db.postgres()).await;
         assert!(marked.unwrap().is_empty());
     }

@@ -278,6 +278,106 @@ async fn open_rows_go_to_another_relay() {
     }
 }
 
+/// The failed probes and body requests that the runner logged: the plan step of each, and its number in its run.
+pub(super) fn unreached(role: &Role) -> Vec<(u64, u64)> {
+    let lines = room::lines(role, "relay not reached");
+    lines
+        .iter()
+        .map(|(step, f)| (*step, f["failures"]))
+        .collect()
+}
+
+// Property: the sweep dials a relay that is down by the failure ladder, not at each step of the plan, with a live socket
+// and with none (`revisit`): the row that only this relay announced stays, and a dial that reached nothing is given back,
+// so no budget ends such dials. Source of truth: docs/spec/collect.md#history-reach; the waits of #backoff by hand, with a
+// step of 601 s: in the first hour, steps 1 to 6, each is over at the next step, then each takes 1 h less a fifth or more,
+// 5 steps, so of 20 steps at most 1 to 7, 12 and 17 have a dial.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_is_down_is_dialled_by_its_ladder() {
+    for live in [1, 0] {
+        let db = TempDb::new().await;
+        let mut own = Own::default();
+        let down = own.add(&db, &[], ReplayClass::Paged, None).await;
+        own.nets[0].kill(0).await;
+        want_made_up(&db, down, 1).await;
+        let wiring = Wiring {
+            sockets: Sockets { live, history: 2 },
+            discovered: true,
+            ..Wiring::default()
+        };
+        let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
+        let steps = Arc::clone(&role.steps);
+        role.until("20 steps with the relay down", || async {
+            steps.load(Ordering::SeqCst) > 20
+        })
+        .await;
+        let failed = unreached(&role);
+        let dials = failed.iter().filter(|(step, _)| *step <= 20).count();
+        assert!((3..=9).contains(&dials), "{live} live places: {failed:?}");
+        assert_eq!(wanted_rows(&db, down).await, 1);
+        role.stop().await;
+    }
+}
+
+// Property: the rows of a relay that is down go to the other relay that announced the same ids, with a live socket and
+// with none (`revisit`). Its run of failures ends when it answers a session, not only a request of bodies: the next
+// failure is the first of a run. Source of truth: docs/spec/collect.md#history-reach; the failures that the runner
+// logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_leave_a_relay_that_is_down() {
+    let events = synthetic(600);
+    for live in [2, 0] {
+        let db = TempDb::new().await;
+        let mut own = Own::default();
+        let first = own.add(&db, &[], ReplayClass::Paged, None).await;
+        let second = own.add(&db, &events, ReplayClass::Paged, None).await;
+        own.nets[0].kill(0).await;
+        for relay in [first, second] {
+            want(&db, relay, &events).await;
+        }
+        let wiring = Wiring {
+            sockets: Sockets { live, history: 2 },
+            discovered: true,
+            ..Wiring::default()
+        };
+        let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
+        let steps = Arc::clone(&role.steps);
+        role.until("20 steps with the relay down", || async {
+            steps.load(Ordering::SeqCst) >= 20
+        })
+        .await;
+        let rows = wanted_rows(&db, first).await + wanted_rows(&db, second).await;
+        assert_eq!(rows, 0, "{live} live places");
+        for relay in [first, second] {
+            assert_eq!(sighted(&db, relay).await, hex_ids(&events));
+        }
+        let dead = unreached(&role).len();
+        assert!(dead > 0, "{live} live places");
+
+        own.nets[0].restart(0).await.unwrap();
+        asks::write_class(&db, first, Class::Paged).await;
+        let actors = Arc::clone(&role.actors);
+        role.until("an answer of the relay that is back", || async {
+            read_actors(&actors)[&first].status().failed_run == 0
+        })
+        .await;
+        let from = role.steps();
+        role.until("two steps more", || async {
+            steps.load(Ordering::SeqCst) >= from + 2
+        })
+        .await;
+        own.nets[0].kill(0).await;
+        want_made_up(&db, first, 1).await;
+        let tapped = Arc::clone(&role.tapped);
+        role.until("the relay down again", || async {
+            room::told(&tapped, "relay not reached").len() > dead
+        })
+        .await;
+        assert_eq!(unreached(&role)[dead].1, 1, "{live} live places");
+        role.stop().await;
+    }
+}
+
 // Property: 16 requests to relays that write one event in 5 s, as many as the connections of the fetch and the turns of
 // the sweep, hold both until they are late: then one more relay is served, in the same step, while those 16 are still
 // open. No row of the 16 is lost and none counts an attempt. Source of truth: `wanted`, `sightings` and the requests

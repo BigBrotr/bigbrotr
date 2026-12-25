@@ -364,7 +364,7 @@ pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
                SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = lane.name) AS top \
                FROM unnest(ARRAY['live', 'bulk']) AS lane (name) WHERE NOT $2 \
                UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch AS b WHERE writer = live.name \
-                 AND NOT EXISTS (SELECT 1 FROM open_epoch AS o WHERE o.writer = live.name AND o.epoch < b.epoch)) \
+                 AND epoch <= coalesce((SELECT min(o.epoch) FROM open_epoch AS o WHERE o.writer = live.name), epoch)) \
                FROM unnest($3::text[]) AS live (name)) AS open",
             &[&today, &clean, &live],
         )
@@ -595,15 +595,15 @@ mod tests {
     }
 
     // Property: the memory limit of a check is min(8 GB, share / 2), 8 GB with no share, and never 0, which ClickHouse
-    // reads as no limit. Source of truth: the rule of docs/spec/data.md#write-chain; the share of `"6GB"` of
-    // docs/spec/config.md#shares, 2.39 GB; `max_memory_usage` in the ClickHouse settings documentation ("0 means
+    // reads as no limit. Source of truth: the rule of docs/spec/data.md#write-chain; the share of `"3GB"` of
+    // docs/spec/config.md#shares, 1.43 GB; `max_memory_usage` in the ClickHouse settings documentation ("0 means
     // unlimited").
     #[test]
     fn memory_of_a_check() {
         assert_eq!(memory(None), 8_000_000_000);
         assert_eq!(memory(Some(0)), 1);
         assert_eq!(memory(Some(1)), 1);
-        assert_eq!(memory(Some(2_388_560_138)), 1_194_280_069);
+        assert_eq!(memory(Some(1_434_299_809)), 717_149_904);
         assert_eq!(memory(Some(15_999_999_998)), 7_999_999_999);
         assert_eq!(memory(Some(16_000_000_002)), 8_000_000_000);
         assert_eq!(memory(Some(u64::MAX)), 8_000_000_000);

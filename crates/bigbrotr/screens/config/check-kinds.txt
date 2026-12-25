@@ -1,6 +1,6 @@
 $ bigbrotr config check --kinds 1,4,20001
-0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 4c0da3ed · 2 keys set, every other one a default
+0 errors, 0 warnings in bigbrotr.toml. The file needs no change.
+file        hash ebbe2506 · 2 keys set, every other one a default
 exposed
   pages, api    with a token only
   relay         with a token only

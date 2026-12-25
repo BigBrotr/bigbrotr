@@ -1,0 +1,4 @@
+<clickhouse>
+  <!-- What this container started with: `not applied` compares it with the files. -->
+  <macros><bigbrotr from_env="BIGBROTR_APPLIED" optional="true"/></macros>
+</clickhouse>

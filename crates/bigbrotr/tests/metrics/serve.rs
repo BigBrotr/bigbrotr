@@ -5,30 +5,25 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bigbrotr_store::testkit::TempDb;
 use tokio::task::JoinHandle;
 
 use super::*;
-use proxy::Proxy;
 
-#[path = "../common/proxy.rs"]
-mod proxy;
-
-/// A server on a port of its own on 127.0.0.1, with the registry of the binary and `ready`.
-async fn server(ready: Readiness) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<()>) {
+/// The server of collect on a port of its own on 127.0.0.1, with the registry of the binary and the looks of `engines`.
+async fn server(engines: LastLook) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let state = State {
         registry: super::super::registry().0,
-        ready,
+        role: Role::Collect,
+        engines,
     };
     let (stop, stopped) = oneshot::channel();
     (addr, stop, tokio::spawn(serve(listener, state, stopped)))
 }
 
-fn unset() -> Readiness {
-    Readiness::new(Role::Collect, Err("BIGBROTR_POSTGRES_URL not set".into()))
-}
+/// The answer of a role that has not looked at its engines.
+const NO_LOOK: &str = "collect is not ready: it starts, and has not looked at its engines yet";
 
 /// Sends `request` whole and reads until the server closes.
 async fn send(addr: SocketAddr, request: &[u8]) -> Vec<u8> {
@@ -79,7 +74,7 @@ async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
 // the OpenMetrics text format (ends with `# EOF`).
 #[tokio::test]
 async fn endpoints_answer() {
-    let (addr, _stop, _task) = server(unset()).await;
+    let (addr, _stop, _task) = server(LastLook::default()).await;
     let (status, body) = get(addr, "/metrics?x=1").await;
     assert_eq!(status, 200);
     for kind in ["need", "have", "walk", "elsewhere", "probe"] {
@@ -94,10 +89,7 @@ async fn endpoints_answer() {
     }
     assert!(body.ends_with("# EOF\n"), "{body}");
     assert_eq!(get(addr, "/healthz").await, (200, "alive\n".into()));
-    assert_eq!(
-        get(addr, "/readyz").await,
-        (503, "BIGBROTR_POSTGRES_URL not set\n".into())
-    );
+    assert_eq!(get(addr, "/readyz").await, (503, format!("{NO_LOOK}\n")));
     assert_eq!(get(addr, "/metricsx").await.0, 404);
     let post = send(addr, b"POST /metrics HTTP/1.1\r\n\r\n").await;
     assert_eq!(answer(&post).0, 405);
@@ -110,7 +102,7 @@ async fn endpoints_answer() {
 // Source of truth: RFC 6585 section 5 (431); `HEAD_MAX`; the marker bytes written here.
 #[tokio::test]
 async fn huge_head_gets_431() {
-    let (addr, _stop, _task) = server(unset()).await;
+    let (addr, _stop, _task) = server(LastLook::default()).await;
     let path = format!("GET /{} HTTP/1.1\r\n\r\n", "relay".repeat(4_000));
     let headers = format!(
         "GET /metrics HTTP/1.1\r\n{}",
@@ -130,7 +122,7 @@ async fn huge_head_gets_431() {
 // Source of truth: `CLIENT_WAIT`; the paused tokio clock, which moves only when every task waits.
 #[tokio::test(start_paused = true)]
 async fn slow_client_is_dropped() {
-    let (addr, _stop, _task) = server(unset()).await;
+    let (addr, _stop, _task) = server(LastLook::default()).await;
     let mut slow = TcpStream::connect(addr).await.unwrap();
     slow.write_all(b"GET /metr").await.unwrap();
     assert_eq!(get(addr, "/healthz").await.0, 200);
@@ -145,7 +137,7 @@ async fn slow_client_is_dropped() {
 // out).
 #[tokio::test]
 async fn many_connections_are_capped() {
-    let (addr, _stop, _task) = server(unset()).await;
+    let (addr, _stop, _task) = server(LastLook::default()).await;
     let mut idle = Vec::new();
     for _ in 0..CONNECTIONS {
         idle.push(TcpStream::connect(addr).await.unwrap());
@@ -173,7 +165,7 @@ async fn many_connections_are_capped() {
 // only when every task waits; the marker bytes written here.
 #[tokio::test(start_paused = true)]
 async fn slow_body_is_bounded() {
-    let (addr, _stop, _task) = server(unset()).await;
+    let (addr, _stop, _task) = server(LastLook::default()).await;
     let mut slow = Vec::new();
     for _ in 0..CONNECTIONS {
         let mut s = TcpStream::connect(addr).await.unwrap();
@@ -198,7 +190,7 @@ async fn slow_body_is_bounded() {
 // Source of truth: `STOP_WAIT`; the kernel answers a connect to a closed port with a refusal.
 #[tokio::test]
 async fn scrape_during_stop_ends_whole() {
-    let (addr, stop, task) = server(unset()).await;
+    let (addr, stop, task) = server(LastLook::default()).await;
     let mut during = TcpStream::connect(addr).await.unwrap();
     during
         .write_all(b"GET /metrics HTTP/1.1\r\n")
@@ -247,81 +239,68 @@ fn listen_address() {
     const { assert!(COLLECT_PORT > 1023) };
 }
 
-// Property: `/readyz` follows the engine: ready with a W that is not old; not ready, naming PostgreSQL, while
-// PostgreSQL does not answer, with the text of `bigbrotr health collect`, which holds the cause under the error of the
-// engine client; ready again when it is back; not ready with the age when the `batch` row is 31 s old or older.
-// Source of truth: docs/spec/deploy.md#monitoring (`/readyz`: engines reachable and an epoch acknowledged in the
-// last 30 s; else 503 with the reason); the owner's choice of 2026-12-18 on #1671 (`/readyz` uses the check of
-// `health collect` with its cause text); the error of `Store::connect` on the same URL, read here; `batch` rows
-// written by this SQL with the clock of PostgreSQL, the clock of this host. The first W is an hour ahead, so no load of
-// the host makes it old.
+// Property: `/readyz` and `bigbrotr health <role>` give the last look of the role at its engines, the second one with the
+// line of the first: not ready before a look, ready after a good one, and not ready with its reason after one that an
+// engine did not answer. `health` is not ready, and says where it asked, when nothing listens on the port, another program
+// answers there, or no answer comes. Source of truth: docs/spec/deploy.md#ready; the looks of this test.
 #[tokio::test]
-async fn readyz_follows_the_engine() {
-    let db = TempDb::new().await;
-    let ch = std::env::var("BB_TEST_CLICKHOUSE")
-        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
-    let pg = std::env::var("BB_TEST_POSTGRES")
-        .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".into());
-    let (login, rest) = pg.split_once('@').unwrap();
-    let target = rest.split_once('/').unwrap().0.to_owned();
-    let proxy = Proxy::to(target).await;
-    let ready = Readiness::new(
-        Role::Collect,
-        Ok((
-            format!("{}/{}", ch.trim_end_matches('/'), db.name()),
-            format!("{login}@{}/{}", proxy.addr, db.name()),
-        )),
-    );
-    let (addr, _stop, _task) = server(ready).await;
-    db.postgres()
-        .execute(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'live', now() + interval '1 h', 0, 0, 0)",
-            &[],
-        )
-        .await
-        .unwrap();
+async fn health_gives_the_last_look() {
+    let engines = LastLook::default();
+    let (addr, _stop, _task) = server(engines.clone()).await;
+    let at = addr.to_string();
+    assert_eq!(asked(Role::Collect, &at).await, Err(NO_LOOK.to_owned()));
+    engines.looked(Ok(()));
     assert_eq!(get(addr, "/readyz").await, (200, "ready\n".into()));
+    assert_eq!(asked(Role::Collect, &at).await, Ok(()));
+    engines.looked(Err::<(), _>("PostgreSQL does not answer: refused".into()));
+    let line = "collect is not ready: PostgreSQL does not answer: refused";
+    assert_eq!(get(addr, "/readyz").await, (503, format!("{line}\n")));
+    assert_eq!(asked(Role::Collect, &at).await, Err(line.to_owned()));
 
-    proxy.set(false);
-    let (status, body) = get(addr, "/readyz").await;
-    assert_eq!(status, 503);
-    assert!(body.contains("PostgreSQL"), "{body}");
-    assert!(!body.contains("bigbrotr:bigbrotr"), "{body}");
+    // At port 0 no socket can listen: the connection is refused, also while other tests take ports.
+    let no_role = |at: &str| Err(format!("census is not ready: no role answers at {at}"));
+    let closed = "127.0.0.1:0";
+    assert_eq!(asked(Role::Census, closed).await, no_role(closed));
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = other.local_addr().unwrap().to_string();
+    for says in [
+        Some("SSH-2.0-other\r\n"),
+        Some("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"),
+        Some("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nHello\n"),
+        Some("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 5\r\n\r\nBusy\n"),
+        None,
+    ] {
+        let program = async {
+            let (mut client, _) = other.accept().await.unwrap();
+            head(&mut client).await.unwrap();
+            match says {
+                Some(says) => client.write_all(says.as_bytes()).await.unwrap(),
+                // Only the wait for an answer is left: the clock goes on to its end at once.
+                None => tokio::time::pause(),
+            }
+            std::future::pending::<()>().await
+        };
+        let said = tokio::select! {
+            said = asked(Role::Census, &at) => said,
+            () = program => unreachable!("it never ends"),
+        };
+        assert_eq!(said, no_role(&at), "{says:?}");
+    }
+}
 
-    proxy.set(true);
-    assert_eq!(get(addr, "/readyz").await, (200, "ready\n".into()));
-
-    db.postgres()
-        .execute("UPDATE batch SET w = now() - interval '31 s'", &[])
-        .await
-        .unwrap();
-    let (status, body) = get(addr, "/readyz").await;
-    assert_eq!(status, 503);
-    let age: u64 = body
-        .strip_prefix("collect is not ready: W is ")
-        .and_then(|rest| rest.split_once(" ms old, over 30,000 ms"))
-        .unwrap_or_else(|| panic!("{body}"))
-        .0
-        .replace(',', "")
-        .parse()
-        .unwrap();
-    assert!(age >= 31_000, "{body}");
-
-    // PostgreSQL at port 0, where no socket can listen: every connection is refused, the same way each time, also
-    // while other tests take ports.
-    let urls = (
-        format!("{}/{}", ch.trim_end_matches('/'), db.name()),
-        format!("{login}@127.0.0.1:0/{}", db.name()),
-    );
-    let (addr, _stop, _task) = server(Readiness::new(Role::Collect, Ok(urls.clone()))).await;
-    let (status, body) = get(addr, "/readyz").await;
-    assert_eq!(status, 503);
-    let health = crate::collect::readiness(&urls.0, &urls.1)
-        .await
-        .unwrap_err();
-    assert_eq!(body, format!("{health}\n"));
-    // The address and the cause, in the words of the system: ECONNREFUSED.
-    assert!(body.contains("127.0.0.1:0: connection refused"), "{body}");
+// Property: a process beside the role asks at the address where it listens, by the loopback address when that is every
+// address; the wrapper, whose commands run in another container, asks at the name of the service. Source of truth:
+// docs/spec/deploy.md#ready; the ports of its table of services.
+#[test]
+fn where_health_asks() {
+    let at = |text: &str, of_wrapper| {
+        let addr = listen_addr(Some(text), CENSUS_PORT).unwrap();
+        role_at(Role::Census, addr, of_wrapper)
+    };
+    assert_eq!(at("0.0.0.0:9465", false), "127.0.0.1:9465");
+    assert_eq!(at("[::]:9465", false), "[::1]:9465");
+    assert_eq!(at("127.0.0.2:19465", false), "127.0.0.2:19465");
+    assert_eq!(at("0.0.0.0:9465", true), "census:9465");
 }
 
 /// A listener on a port of its own on 127.0.0.1, for `beside`.
@@ -334,15 +313,20 @@ fn loopback() -> (std::net::TcpListener, SocketAddr) {
 
 /// A scrape from the thread of the role, which has no runtime: the body of a 200 answer.
 fn scrape(addr: SocketAddr) -> String {
+    let (status, body) = ask(addr, "/metrics");
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
+/// `get` from a thread with no runtime.
+fn ask(addr: SocketAddr, path: &str) -> (u16, String) {
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect(addr).unwrap();
-    s.write_all(b"GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n")
+    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
         .unwrap();
     let mut raw = Vec::new();
     let _ = s.read_to_end(&mut raw);
-    let (status, body) = answer(&raw);
-    assert_eq!(status, 200, "{body}");
-    body
+    answer(&raw)
 }
 
 /// The value of the sample `name` (with its labels) in a scrape: an `f64`, or a `u64` for a count compared exactly.
@@ -357,7 +341,7 @@ where
 }
 
 // Property: a count into each handle that `serving` passes to the role shows in a scrape of `/metrics` of the same
-// process, with the value the role wrote. The handles are taken apart with no `..`, so a new handle that this test
+// process, with the value the role wrote, and its look at the engines in `/readyz`. The handles are taken apart with no `..`, so a new handle that this test
 // does not count into stops the build of the test.
 // Source of truth: the values written here by hand; the OpenMetrics text format (a counter is sampled as `_total`, a
 // histogram as `_count` and `_sum`); the names of docs/spec/flow.md#metrics.
@@ -376,7 +360,7 @@ fn handles_reach_the_role() {
     use crate::metrics::{CollectMetrics, Handles, SpotKind, SpotLabel, SpotResult};
 
     let (listener, addr) = loopback();
-    let code = beside(listener, unset(), move |handles: Handles| {
+    let code = beside(listener, Role::Collect, move |handles: Handles| {
         let Handles {
             core,
             net,
@@ -384,6 +368,7 @@ fn handles_reach_the_role() {
             collect,
             admission,
             census,
+            serve,
             alerts,
             lag,
         } = handles;
@@ -433,6 +418,7 @@ fn handles_reach_the_role() {
             disk_free_min_bytes,
             epoch_commit_limit_seconds,
             dedupe_entries,
+            engines,
         } = store;
         let events = TableLabel {
             table: "events".into(),
@@ -502,6 +488,7 @@ fn handles_reach_the_role() {
         notify_failed.inc_by(38);
         heartbeat_sent.inc_by(39);
         lag.set(crate::maintain::lag::STATS, Some(40_500));
+        serve.tail_lag(Lane::Bulk, 45.25);
         relays
             .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Down))
             .set(33);
@@ -510,6 +497,8 @@ fn handles_reach_the_role() {
         canary_ok.set(1);
         discover_capped.inc_by(41);
         discover_host_capped.inc_by(43);
+        engines.looked(Ok(()));
+        assert_eq!(ask(addr, "/readyz"), (200, "ready\n".to_owned()));
         let body = scrape(addr);
         for (name, value) in [
             ("bb_permits_bytes{pool=\"message\"}", 40.0),
@@ -573,6 +562,7 @@ fn handles_reach_the_role() {
             ("bb_jobs_notify_failed_total", 38.0),
             ("bb_jobs_heartbeat_sent_total", 39.0),
             ("bb_jobs_lag_seconds{job=\"stats\"}", 40.5),
+            ("bb_serve_tail_lag_seconds{lane=\"bulk\"}", 45.25),
         ] {
             assert_eq!(sample(&body, name), Some(value), "{name}: {body}");
         }
@@ -596,7 +586,7 @@ fn permit_gauges_served() {
     let bytes = |pool: &str| format!("bb_permits_bytes{{pool=\"{pool}\"}}");
     let capacity = |pool: &str| format!("bb_permits_capacity_bytes{{pool=\"{pool}\"}}");
     let (listener, addr) = loopback();
-    let code = beside(listener, unset(), move |handles| {
+    let code = beside(listener, Role::Collect, move |handles| {
         let before = scrape(addr);
         assert!(!before.contains("bb_permits_bytes{"), "{before}");
         let pool = Pool::with_metrics(4_096, 8_192, 2_048, &handles.core);
@@ -650,7 +640,7 @@ fn scrape_during_start() {
 
     const NAME: &str = "bb_net_requests_total";
     let (listener, addr) = loopback();
-    let code = beside(listener, unset(), move |handles| {
+    let code = beside(listener, Role::Collect, move |handles| {
         assert_eq!(sample(&scrape(addr), NAME), Some(0_u64));
         let counted = Arc::new(Barrier::new(5));
         let inside = Arc::new(AtomicUsize::new(0));
@@ -702,12 +692,12 @@ fn scrape_during_start() {
 fn roles_do_not_mix() {
     let (outer, outer_addr) = loopback();
     let (inner, inner_addr) = loopback();
-    let code = beside(outer, unset(), move |outer_handles| {
+    let code = beside(outer, Role::Collect, move |outer_handles| {
         outer_handles.net.requests.inc_by(1);
         let (_, stray) = crate::metrics::registry();
         stray.net.requests.inc_by(100);
         stray.store.wanted_rows.set(100);
-        beside(inner, unset(), move |inner_handles| {
+        beside(inner, Role::Collect, move |inner_handles| {
             inner_handles.net.requests.inc_by(2);
             for (addr, requests) in [(outer_addr, 1.0), (inner_addr, 2.0)] {
                 let body = scrape(addr);

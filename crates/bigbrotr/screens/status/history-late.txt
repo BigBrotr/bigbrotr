@@ -1,7 +1,9 @@
 $ bigbrotr status history
+verdict   warn · RoleLate: collect late 47 s: a write takes long
+          fix: bigbrotr status collect
+               docker compose logs collect --tail 50
 Collect runs, and its last tick was 47 s ago: a write takes long. The numbers
 below are of its last tick.
-fix: docker compose logs collect --tail 50
 history   1,211 of 1,812 relays done
           since all · open months 2026-11 → 2027-05
 speed     50 %

@@ -1,7 +1,9 @@
 $ bigbrotr status relays
+verdict   fail · RoleDown: collect status row 9999999999999 s old
+          fix: docker compose up -d --no-recreate collect
+               docker compose logs collect --tail 50
 Collect does not run: it reads no relay. The lists are of its last tick
 115740740 d 17 h ago.
-fix: docker compose up -d collect
 daily     2 relays read once a day
   wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
           over the limit of live relays
@@ -16,7 +18,7 @@ waiting   2 hosts that refused
 spent     1 relay with no new connection left
   wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
           the shared budget of new connections is spent · next attempt in 4 min
-down      2 relays after a failed connection
+backoff   2 relays after a failed connection
   wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
           a cause of many words a cause of many words a cause of many words a
           cause of many words a cause of many words a cause of many words a

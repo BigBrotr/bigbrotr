@@ -25,7 +25,7 @@ use crate::filter::invalid;
 use crate::windows::{Range, covered, covered_share, cut, second, union, without};
 use crate::{Budget, Query, ReadError};
 
-const DAY_S: u64 = 86_400;
+pub(crate) const DAY_S: u64 = 86_400;
 /// The tables of both forms, all of the day job.
 const TABLES: [&str; 4] = ["coverage_month", "coverage_span", "kind_day", "relay_day"];
 

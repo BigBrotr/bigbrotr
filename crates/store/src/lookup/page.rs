@@ -17,6 +17,7 @@ use serde::Deserialize;
 
 use super::cursor::{self, Place, RelayPlace};
 use super::{Body, LookupError, Reads, lists};
+use crate::migrations::view;
 use crate::{Error, ch_error};
 
 /// The relays that a page lists.
@@ -28,9 +29,14 @@ pub enum EventRelayFilter {
     Relay(RelayUrl),
 }
 
+impl EventRelayFilter {
+    /// The words of a page that asks for none: the relays that gave the event or its id.
+    pub const DEFAULT: [PresenceWord; 2] = [PresenceWord::Served, PresenceWord::Announced];
+}
+
 impl Default for EventRelayFilter {
     fn default() -> EventRelayFilter {
-        EventRelayFilter::Words(vec![PresenceWord::Served, PresenceWord::Announced])
+        EventRelayFilter::Words(EventRelayFilter::DEFAULT.to_vec())
     }
 }
 
@@ -114,12 +120,10 @@ impl From<AbsentProof> for Proof {
     }
 }
 
-/// `at` of the presence views: Unix seconds with three decimals, as a string. ClickHouse reads a bare number into
-/// `DateTime64(3)` by its digits (26.8: `999999999` as seconds, `1796860000000` as milliseconds, `0` refused), and
-/// this form exactly. An instant before 1970 is 1970.
+/// `at_ms` as the `at` of the presence rule: ClickHouse reads a bare number or a text by its digits, and refuses those of
+/// the first days of 1970. An instant before 1970 is 1970.
 fn instant(at_ms: i64) -> String {
-    let ms = at_ms.max(0);
-    format!("'{}.{:03}'", ms / 1000, ms % 1000)
+    format!("fromUnixTimestamp64Milli(toInt64({}))", at_ms.max(0))
 }
 
 fn bad(view: &'static str, detail: String) -> LookupError {
@@ -174,24 +178,46 @@ pub(super) async fn seen(reads: &Reads<'_>, id: &str) -> Result<Vec<Row>, Error>
     reads
         .query(&format!(
             "SELECT relay, method, access, import_id, toUnixTimestamp64Milli(first_seen) AS first_seen_ms, delay_ms \
-             FROM bb.sightings_of(id = '{id}') ORDER BY first_seen, relay, method, access, import_id"
+             FROM {} ORDER BY first_seen, relay, method, access, import_id",
+            view("bb.sightings_of", &[("id", &format!("'{id}'"))])
         ))
         .fetch_all()
         .await
         .map_err(ch_error("read the sightings of the event"))
 }
 
-/// The words of `id` at `at_ms` on every relay that collect read up to then (`bb.presence_of`).
+/// The words of the stored event `id` at `at_ms` on every relay that collect read up to then: the rule of
+/// `bb.presence_of`. The rule names the facts of the event some 40 times, and the engine reads a scalar query again for
+/// each name, so they come first and go in as a value.
 pub(super) async fn answers(
     reads: &Reads<'_>,
-    id: &str,
+    (id, kind, pubkey, created_at): (&str, u16, &str, u64),
     at_ms: i64,
 ) -> Result<Vec<Answer>, LookupError> {
+    let facts: Option<String> = reads
+        .query(&format!(
+            "SELECT toString(facts) FROM bigbrotr.stored_facts WHERE kind = {kind} AND pubkey = unhex('{pubkey}') \
+             AND created_at = {created_at} AND id = unhex('{id}')"
+        ))
+        .fetch_optional()
+        .await
+        .map_err(ch_error("read the facts of the event"))?;
+    // no row: a prune took the event after its body was read
+    let facts = facts.ok_or(LookupError::NotFound)?;
+    let id = format!("'{id}'");
+    let rule = view(
+        "event_presence",
+        &[
+            ("relay", "''"),
+            ("id", &id),
+            ("at", &instant(at_ms)),
+            ("event", &facts),
+        ],
+    );
     let rows: Vec<WordRow> = reads
         .query(&format!(
             "SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of) AS absent_as_of, proof \
-             FROM bb.presence_of(id = '{id}', at = {}) ORDER BY relay",
-            instant(at_ms)
+             FROM {rule} ORDER BY relay"
         ))
         .fetch_all()
         .await
@@ -254,7 +280,9 @@ struct Session {
 struct Sessions(HashMap<(String, String), Vec<Session>>);
 
 impl Sessions {
-    /// Those that were open between the first and the last of `rows`, on their relays. An imported row has none.
+    /// Those that were open between the first and the last of `rows`, on their relays. An imported row has none. Every
+    /// address of the relays comes first, as a list, and an open session is one whose `ended` is 0: so the key of
+    /// `sessions` and its index on `ended` find the rows (docs/spec/data.md#sessions-key).
     async fn of(reads: &Reads<'_>, rows: &[&Row]) -> Result<Sessions, Error> {
         let local = || rows.iter().filter(|r| r.import_id.is_none());
         let times = || local().map(|r| r.first_seen_ms);
@@ -266,13 +294,16 @@ impl Sessions {
         for list in lists(relays) {
             let rows = reads
                 .query(
-                    "SELECT r.url, toString(s.method), toString(s.access), s.id, toUnixTimestamp64Milli(s.started), \
-                       if(s.status = 'open', NULL, toUnixTimestamp64Milli(s.ended)) \
-                     FROM bigbrotr.sessions AS s FINAL \
-                     INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r \
-                             ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
-                     WHERE has(?, r.url) AND s.started <= fromUnixTimestamp64Milli(?) \
-                       AND (s.status = 'open' OR s.ended >= fromUnixTimestamp64Milli(?))",
+                    "WITH (SELECT groupArray((a.id, r.url)) FROM (SELECT DISTINCT id FROM bigbrotr.relays) AS a \
+                           INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays \
+                                       GROUP BY id HAVING has(?, url)) AS r \
+                                   ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(a.id), a.id)) \
+                       AS address \
+                     SELECT transform(relay, address.1, address.2, ''), toString(method), toString(access), id, \
+                       toUnixTimestamp64Milli(started), if(status = 'open', NULL, toUnixTimestamp64Milli(ended)) \
+                     FROM bigbrotr.sessions FINAL \
+                     WHERE has(address.1, relay) AND started <= fromUnixTimestamp64Milli(?) \
+                       AND (ended = toDateTime64(0, 3) OR ended >= fromUnixTimestamp64Milli(?))",
                 )
                 .bind(list)
                 .bind(to)
@@ -362,7 +393,8 @@ pub(super) async fn relays(
         cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
     };
-    let answers = answers(reads, &body.id, at_ms).await?;
+    let event = (&*body.id, body.kind, &*body.pubkey, body.created_at);
+    let answers = answers(reads, event, at_ms).await?;
     let one = match filter {
         EventRelayFilter::Words(_) => None,
         EventRelayFilter::Relay(url) => Some(collected(reads, url, &answers).await?),
@@ -394,8 +426,8 @@ pub(super) async fn relays(
     Ok(doc)
 }
 
-/// The first relays of an event, whatever their word: those with a sighting before the others, as a page of its relays
-/// with every word lists them.
+/// The first relays of an event with one of some words: those with a sighting before the others, as a page of its relays
+/// with these words lists them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FirstRelays {
     pub items: Vec<EventRelay>,
@@ -418,21 +450,25 @@ impl NamesRelays for FirstRelays {
     }
 }
 
-/// The first `limit` relays of `event` and its `declared` ones, from the rows of the two views.
+/// The first `limit` relays of `event` with one of `words` and its `declared` ones, from the rows of the two views.
 pub(super) async fn first(
     reads: &Reads<'_>,
     event: &EventBody,
     (rows, answers): (&[Row], &[Answer]),
     at_ms: i64,
-    limit: usize,
+    (words, limit): (&[PresenceWord], usize),
     declared: Vec<(RelayUrl, String)>,
 ) -> Result<FirstRelays, LookupError> {
     let sightings = Sightings::new(rows, at_ms);
     let sorted = sorted(reads, &sightings, answers).await?;
     let names: HashSet<&str> = declared.iter().map(|(_, relay)| &**relay).collect();
-    let (first, others) = sorted.split_at(limit.min(sorted.len()));
-    let others = others.iter().filter(|(_, a)| names.contains(&*a.relay));
-    let page: Vec<&Answer> = first.iter().chain(others).map(|(_, a)| *a).collect();
+    let answers = sorted.iter().map(|(_, a)| *a);
+    let (listed, unlisted): (Vec<&Answer>, Vec<&Answer>) =
+        answers.partition(|a| words.contains(&a.word));
+    let (first, others) = listed.split_at(limit.min(listed.len()));
+    let others = others.iter().chain(&unlisted);
+    let others = others.filter(|a| names.contains(&*a.relay));
+    let page: Vec<&Answer> = first.iter().chain(others).copied().collect();
     let mut items = items(reads, (&event.id, event.created_at), &sightings, &page).await?;
     let item = |url: &RelayUrl, relay: &str| {
         let item = items.iter().find(|item| item.relay == relay);
@@ -445,7 +481,7 @@ pub(super) async fn first(
     items.truncate(first.len());
     Ok(FirstRelays {
         items,
-        has_more: first.len() < sorted.len(),
+        has_more: first.len() < listed.len(),
         declared,
     })
 }

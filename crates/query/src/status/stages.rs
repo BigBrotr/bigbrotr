@@ -29,8 +29,6 @@ pub struct Collect {
     /// The hash of what it runs (`bigbrotr_store::applied`, which reads it).
     #[serde(default)]
     pub config_loaded: String,
-    #[serde(default)]
-    pub maintain: MaintainSeen,
     /// The sample of the seen-on-no-other shares; `None` in a part that does not say it.
     #[serde(default)]
     pub no_other: Option<NoOther>,
@@ -41,17 +39,6 @@ pub struct Collect {
     pub memory: Memory,
     pub history: History,
     pub stages: Stages,
-}
-
-/// What collect says of maintain, for which it evaluates `RoleDown` (docs/spec/flow.md#alerts).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MaintainSeen {
-    /// The value of the rule; `None` while maintain is not down.
-    pub down: Option<String>,
-    /// The starts of maintain in the last 10 min, which maintain cannot count itself; `None` while collect can have
-    /// missed one.
-    pub restarts: Option<usize>,
 }
 
 /// The sample that gives each relay its seen-on-no-other share (docs/spec/flow.md#seen-on-no-other). With neither
@@ -76,6 +63,14 @@ pub struct Lag {
     /// From receipt to acknowledged write; the age of the oldest live copy with no acknowledged write when that is
     /// larger.
     pub live_p95_s: f64,
+}
+
+/// The lags with a sample: collect writes 0 for a minute with none, and 0 of no event is no good lag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Measured {
+    pub admit_s: Option<f64>,
+    pub derived_s: Option<f64>,
+    pub live_p95_s: Option<f64>,
 }
 
 /// The memory of collect: a part of collect always holds its reading, so no value here is null.
@@ -235,6 +230,18 @@ pub struct Derived {
 }
 
 impl Collect {
+    /// The lags of the last minute. The write of an event takes longer than 0; its admission can take less than the
+    /// millisecond that a lag counts, so while events come 0 is one.
+    pub fn measured(&self) -> Measured {
+        let come = self.ingest.received_per_s > 0.0;
+        let of = |lag: f64| (lag > 0.0 || come).then_some(lag);
+        Measured {
+            admit_s: of(self.lag.admit_s),
+            derived_s: of(self.lag.derived_s),
+            live_p95_s: Some(self.lag.live_p95_s).filter(|lag| *lag > 0.0),
+        }
+    }
+
     /// Puts each value that no collect can give at the nearest one that it can, and names it: a crashed or foreign
     /// writer left the row. The rest of the row still says what a person needs in a bad moment. Empty for a whole part.
     pub fn mend(&mut self) -> Vec<String> {
@@ -326,6 +333,8 @@ pub const MERGES_HOT: f64 = 0.9;
 pub const MERGES_CALM: f64 = 0.7;
 pub const CHAIN_HOT: f64 = 0.5;
 pub const CHAIN_CALM: f64 = 0.25;
+/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
+pub const LIVE_LAG_S: f64 = 5.0;
 
 /// The answer of the rule: a name of the `STAGE` column of `status collect` (`derived` is in the column but never
 /// an answer: it is past the writer), or one of the two answers that are no stage.
@@ -377,8 +386,10 @@ pub struct Inputs {
     pub merges: Option<f64>,
     /// Delayed inserts in the last governor tick; `None` when the tick did not measure them.
     pub delayed: Option<u64>,
-    /// L.
+    /// L, of the chain of history.
     pub chain: Option<f64>,
+    /// The time of the chain of live, seconds (`lag.chain_s`).
+    pub live_chain_s: Option<f64>,
     /// The cold quota holds history (docs/spec/flow.md#cold-quota).
     pub cold_holds: bool,
     pub waiting: u64,
@@ -421,8 +432,13 @@ impl Inputs {
             || self.delayed.is_some_and(|d| d > 0)
     }
 
+    /// The chain of live alone makes live late.
+    fn live_chain_hot(&self) -> bool {
+        above(self.live_chain_s, LIVE_LAG_S)
+    }
+
     pub fn chain_hot(&self) -> bool {
-        above(self.chain, CHAIN_HOT)
+        above(self.chain, CHAIN_HOT) || self.live_chain_hot()
     }
 
     /// Step 2: the stage at its limit furthest down the path.
@@ -450,7 +466,8 @@ impl Inputs {
 
     /// The rule of docs/spec/flow.md#status, in its order.
     pub fn bottleneck(&self) -> Stage {
-        if at_bandwidth(self.history_bytes_60s, self.bandwidth) {
+        // The bandwidth of history makes no live event late.
+        if !self.live_chain_hot() && at_bandwidth(self.history_bytes_60s, self.bandwidth) {
             return if self.work_left {
                 Stage::Sockets
             } else {
@@ -486,6 +503,7 @@ mod tests {
             merges: Some(0.31),
             delayed: Some(0),
             chain: Some(0.16),
+            live_chain_s: Some(0.31),
             cold_holds: false,
             waiting: 1_204,
             verify_busy: Some(0.2),
@@ -577,6 +595,26 @@ mod tests {
                 },
                 Stage::Chain,
                 false,
+            ),
+            (
+                "the chain of live above 5 s, with history at 95% of bandwidth",
+                Inputs {
+                    live_chain_s: Some(5.01),
+                    history_bytes_60s: at_95,
+                    ..calm()
+                },
+                Stage::Chain,
+                false,
+            ),
+            (
+                "the chain of live at 5 s, with history at 95% of bandwidth",
+                Inputs {
+                    live_chain_s: Some(5.0),
+                    history_bytes_60s: at_95,
+                    ..calm()
+                },
+                Stage::Sockets,
+                true,
             ),
             (
                 "cold total at its quota",
@@ -750,6 +788,7 @@ mod tests {
                 share(),
                 prop_oneof![Just(None), (0..3u64).prop_map(Some)],
                 share(),
+                prop_oneof![Just(None), (0.0..10.0f64).prop_map(Some)],
             ),
             (
                 any::<bool>(),
@@ -773,6 +812,7 @@ mod tests {
                 merges: b.1,
                 delayed: b.2,
                 chain: b.3,
+                live_chain_s: b.4,
                 cold_holds: c.0,
                 waiting: c.1,
                 verify_busy: c.2,

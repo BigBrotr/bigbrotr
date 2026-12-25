@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{By, EventsMeaning, KindGroup, MonthCoverage, Period};
+use super::{Against, By, Compare, EventsMeaning, KindGroup, MonthCoverage, Period};
 use crate::doc::{Citation, Complete, Missing, StatsPage, present};
 
 use crate::doc::page::costed;
@@ -36,14 +36,35 @@ pub struct EventsParams {
     pub by: By,
     /// `day` or `month`.
     pub period: Period,
+    /// Absent when no comparison was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Compare")]
+    pub compare: Option<Compare>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EventsPerPeriod {
     /// The first day of the period, `YYYY-MM-DD`.
     pub start: String,
     #[serde(flatten)]
     pub group: KindGroup,
+    #[serde(flatten)]
+    pub numbers: EventsNumbers,
+    #[serde(flatten)]
+    pub against: Option<Against<EventsThen>>,
+}
+
+/// The item of the same group in another period.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventsThen {
+    /// The first day of the period, `YYYY-MM-DD`.
+    pub start: String,
+    #[serde(flatten)]
+    pub numbers: EventsNumbers,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventsNumbers {
     /// The events of the period, or of the group in it.
     #[schemars(title = "Events")]
     pub events: u64,

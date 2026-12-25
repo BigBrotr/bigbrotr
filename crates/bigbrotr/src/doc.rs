@@ -14,7 +14,7 @@ use crate::config::edit::{Change, Probe, probes};
 use crate::config::exposed::ExposedDoc;
 use crate::config::{
     self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, IndexRow,
-    Setting, Text, index_bytes, kinds,
+    Layout, Setting, Text, index_bytes, kinds,
 };
 use crate::deploy::FilesPlan;
 use crate::render::form::{disk_size, range};
@@ -422,8 +422,11 @@ pub(crate) struct EstimateDoc {
     pub(crate) relays: u64,
     /// The computed need of the answers.
     pub(crate) memory_need_bytes: u64,
-    /// An upper bound for relays that are not on the seed list.
+    /// A relay that is not on the seed list counts as one of the largest.
     pub(crate) events_per_day: u64,
+    /// The relays are a choice from the seed list, which does not say how many of their events are the same:
+    /// `events_per_day` and the sizes on the disk are an upper bound.
+    pub(crate) events_at_most: bool,
     /// The `# date:` of the seed list; `null`: this build has none, and the file names its relays.
     pub(crate) seeds_date: Option<String>,
     /// Why the bytes of an event, of the disk and of the guard are `null`: the line of the header that is missing or
@@ -509,18 +512,25 @@ pub(crate) struct SearchPlan {
     pub(crate) largest_text_bytes: Option<u64>,
     /// The memory of the index for such a part.
     pub(crate) index_memory_bytes: Option<u64>,
-    /// The `memory` that holds it.
+    /// The `memory` that holds it; `null` when the file sets the part of ClickHouse below it.
     pub(crate) memory_bytes: Option<u64>,
     /// The part has more text than any that was measured: the two numbers of memory are the least.
     pub(crate) at_least: bool,
-    /// The numbers are those of every kind, for the seed list does not know those of the listed ones.
+    /// The numbers are an upper bound: those of every kind, for the seed list does not know those of the listed ones, or
+    /// those of `events_at_most`.
     pub(crate) at_most: bool,
 }
 
 impl SearchPlan {
     /// `content`: the compressed bytes of the text; `month`: those of a month of new events; `largest`: the text of the
     /// largest part.
-    pub(crate) fn of(source: Source, content: u64, month: Option<u64>, largest: u64) -> SearchPlan {
+    pub(crate) fn of(
+        source: Source,
+        content: u64,
+        month: Option<u64>,
+        largest: u64,
+        layout: &Layout,
+    ) -> SearchPlan {
         let row = IndexRow::of(largest);
         SearchPlan {
             source,
@@ -529,17 +539,23 @@ impl SearchPlan {
             month_bytes: month.map(index_bytes),
             largest_text_bytes: Some(largest),
             index_memory_bytes: Some(row.index),
-            memory_bytes: Some(row.memory),
+            memory_bytes: row.memory(layout),
             at_least: largest > row.text,
             at_most: false,
         }
     }
 
-    fn estimate(text: &Result<Text, String>) -> SearchPlan {
+    fn estimate(text: &Result<Text, String>, layout: &Layout) -> SearchPlan {
         match text {
             Ok(t) => SearchPlan {
                 at_most: t.at_most,
-                ..SearchPlan::of(Source::Estimate, t.history, Some(t.month), t.largest)
+                ..SearchPlan::of(
+                    Source::Estimate,
+                    t.history,
+                    Some(t.month),
+                    t.largest,
+                    layout,
+                )
             },
             Err(why) => SearchPlan {
                 source: Source::Estimate,
@@ -613,12 +629,20 @@ impl EstimateDoc {
 
     /// What history takes on the disk, once.
     pub(crate) fn once(&self) -> Option<String> {
-        Some(self.sized(self.history_bytes_low, self.history_bytes?, disk_size))
+        Some(self.on_disk(self.history_bytes_low, self.history_bytes?))
     }
 
     /// What a month of new events takes on the disk.
     pub(crate) fn monthly(&self) -> Option<String> {
-        Some(self.sized(self.month_bytes_low, self.month_bytes?, disk_size))
+        Some(self.on_disk(self.month_bytes_low, self.month_bytes?))
+    }
+
+    /// `sized` for the disk of the events, whose number can be an upper bound too.
+    fn on_disk(&self, low: Option<u64>, high: u64) -> String {
+        match self.events_at_most {
+            true => format!("at most {}", disk_size(high)),
+            false => self.sized(low, high, disk_size),
+        }
     }
 
     /// `free`: the bytes that the data folder can still take.
@@ -632,6 +656,7 @@ impl EstimateDoc {
             relays: derived.load.relays,
             memory_need_bytes: derived.memory_need(),
             events_per_day: derived.load.events_per_day,
+            events_at_most: derived.load.at_most,
             seeds_date: derived.seeds_date.clone(),
             bytes_unknown: derived.estimate.as_ref().err().cloned(),
             bytes_per_event: per_event.map(|p| Groups::of(p.groups, p.total())),
@@ -658,7 +683,10 @@ impl EstimateDoc {
                 .and_then(|(d, free)| d.months(free)),
             live_month_bytes: derived.load.known.then(|| derived.load.live_month()),
             history_download: derived.history_download.clone(),
-            search: derived.text.as_ref().map(SearchPlan::estimate),
+            search: derived
+                .text
+                .as_ref()
+                .map(|text| SearchPlan::estimate(text, &derived.layout)),
             large_content: disk.filter(|d| d.large_month > 0).map(|d| LargePlan {
                 source: Source::Estimate,
                 events: None,

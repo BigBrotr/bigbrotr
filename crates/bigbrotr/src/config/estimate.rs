@@ -14,7 +14,7 @@ use serde::Serialize;
 use super::derived::mul_div;
 use super::kinds::{Kinds, SearchKinds, rank};
 use super::seeds::{Bytes, Group, LARGE, PPM, Seeds};
-use super::{Config, DiskFreeMin, GB, Load, SMALLEST_MEMORY, Window};
+use super::{Config, DiskFreeMin, GB, Layout, Load, Window, whole_gb};
 use crate::date::Date;
 use crate::render::form::{about_bytes, range};
 
@@ -331,8 +331,6 @@ pub(crate) struct IndexRow {
     pub(crate) text: u64,
     /// The memory of the text index for such a part.
     pub(crate) index: u64,
-    /// The `memory` that holds it.
-    pub(crate) memory: u64,
 }
 
 impl IndexRow {
@@ -340,12 +338,10 @@ impl IndexRow {
         IndexRow {
             text: 48 * GB,
             index: 65 * GB / 100,
-            memory: 6 * GB,
         },
         IndexRow {
             text: 238 * GB,
             index: 214 * GB / 100,
-            memory: 10 * GB,
         },
     ];
 
@@ -354,16 +350,24 @@ impl IndexRow {
         let row = Self::TABLE.into_iter().find(|row| text <= row.text);
         row.unwrap_or(Self::TABLE[1])
     }
+
+    /// The ClickHouse part that holds it, twice the memory of the index: ClickHouse limits itself below its container,
+    /// and inserts, queries and other merges share the engine.
+    pub(crate) fn part(&self) -> u64 {
+        2 * self.index
+    }
+
+    /// The `memory` with that part, in whole GB; `None` where the file sets the part below it.
+    pub(crate) fn memory(&self, layout: &Layout) -> Option<u64> {
+        layout.holding(self.part(), 0).map(whole_gb)
+    }
 }
 
-/// The `memory` that holds the text index when a month of `events_per_day` is the largest part; 0 where the smallest
-/// supported memory holds it beside what the relays need.
-pub(crate) fn index_need(events_per_day: u64, text_per_event: u64) -> u64 {
-    let row = IndexRow::of(month_events(events_per_day).saturating_mul(text_per_event));
-    if row.memory > SMALLEST_MEMORY {
-        row.memory
-    } else {
-        0
+/// The `memory` that holds the text index when a month of `events_per_day` is the largest part; 0 with no text.
+pub(crate) fn index_need(events_per_day: u64, text_per_event: u64, layout: &Layout) -> u64 {
+    match month_events(events_per_day).saturating_mul(text_per_event) {
+        0 => 0,
+        text => IndexRow::of(text).memory(layout).unwrap_or(0),
     }
 }
 
@@ -387,7 +391,8 @@ pub(crate) struct Text {
     pub(crate) largest: u64,
     /// The text of a received event, uncompressed.
     pub(crate) per_event: u64,
-    /// The header knows no share of the listed kinds: the numbers are those of every kind.
+    /// An upper bound: the header knows no share of the listed kinds, so the numbers are those of every kind, or the
+    /// events are one (`Load::at_most`).
     pub(crate) at_most: bool,
 }
 
@@ -435,7 +440,7 @@ pub(super) fn text(
         month: month.saturating_mul(compressed),
         largest: month.saturating_mul(plain),
         per_event: plain,
-        at_most: matches!(config.search.kinds, SearchKinds::List(_)),
+        at_most: matches!(config.search.kinds, SearchKinds::List(_)) || load.at_most,
     })
 }
 
@@ -868,7 +873,7 @@ mod tests {
                 (4, disk.month),
                 (5, disk.history),
                 (6, derived.load.live_month()),
-                (7, derived.need.div_ceil(GB).max(6) * GB),
+                (7, derived.need.div_ceil(GB) * GB),
             ] {
                 let ((wanted, half), ours) = (cell(line, n), crate::render::form::float(ours));
                 assert!(

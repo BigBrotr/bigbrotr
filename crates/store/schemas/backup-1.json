@@ -188,12 +188,12 @@
       "properties": {
         "blake3": {
           "title": "Blake3",
-          "description": "BLAKE3 of the file as written, hex.",
+          "description": "BLAKE3 of the file as written, one part after the other, hex.",
           "type": "string"
         },
         "bytes": {
           "title": "Bytes",
-          "description": "The bytes of the file as written.",
+          "description": "The bytes of the file as written, all parts.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -202,6 +202,13 @@
           "title": "File",
           "description": "The path under the backup's folder.",
           "type": "string"
+        },
+        "parts": {
+          "title": "Parts",
+          "description": "The parts that the file is written in: the first at `file`, the others at `<file>.2`, `<file>.3` and on.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         },
         "rows": {
           "title": "Rows",
@@ -220,6 +227,7 @@
         "table",
         "rows",
         "file",
+        "parts",
         "bytes",
         "blake3"
       ]

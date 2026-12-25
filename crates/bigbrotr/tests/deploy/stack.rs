@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::generated::{BASE, BIN, SEEDS};
 use super::release::{IMAGE, var};
-use super::{EXEC, Removed, read, root, until};
+use super::{EXEC, Removed, cores, read, root, until};
 
 /// The version and the image that the tests give `release-files`: no registry holds this digest, so a test that starts
 /// a service names its own image.
@@ -142,6 +142,12 @@ impl Release {
         Release::made(&[&args[..], flags].concat(), relays, more, None)
     }
 
+    /// `beside_services` with the memory that `init` proposes for the answers.
+    pub(super) fn proposed(flags: &[&str], relays: &[String]) -> Release {
+        let args = ["--yes", "--force", "--since", "7d"];
+        Release::made(&[&args[..], flags].concat(), relays, &json!({}), None)
+    }
+
     /// `init --restore TARGET` on a new host, with the kept identity key in `secrets/`.
     pub(super) fn for_a_restore(target: &str, identity: &Path) -> Release {
         let args = ["--restore", target, "--force", "--memory", "7GB"];
@@ -198,6 +204,8 @@ impl Release {
         .arg("-v")
         .arg(format!("{}:/run/bigbrotr", release.dir.display()));
         run.args(["-e", &format!("BIGBROTR_SEEDS={SEEDS}")]);
+        // As the services: the settings of ClickHouse follow the cores, and `doctor` compares them.
+        run.args(["--cpuset-cpus", &cores()]);
         let (image, mut mounts) = release.image();
         if !released() {
             let file = at.join("release.yaml");
@@ -231,8 +239,8 @@ impl Release {
         (BASE.to_owned(), mounts)
     }
 
-    /// The operator's additions of the test: free ports of 127.0.0.1, health checks each second, so a wait for a healthy
-    /// role takes no minute, and `more`; for a test build also its image and the engine images of compose.yaml.
+    /// The operator's additions of the test: free ports of 127.0.0.1, health checks of the engines each second, and
+    /// `more`; for a test build also its image and the engine images of compose.yaml.
     fn overrides(&self, relays: &[String], more: &Value) -> String {
         let (image, volumes) = self.image();
         let set = |service: &mut Value, key: &str, value: Value| {
@@ -256,14 +264,14 @@ impl Release {
             set(&mut role, "image", json!(image));
             set(&mut role, "entrypoint", json!([BIN]));
             set(&mut role, "stop_signal", json!("SIGTERM")); // that of BASE is SIGINT
-            if ["collect", "maintain", "serve"].contains(&name) {
-                role["healthcheck"] = json!({"interval": "1s", "timeout": "10s", "retries": 90});
-            }
             services[name] = role;
         }
         // JSON is YAML; the tag is not JSON, so the lines that need it go in as text.
         let mut file = json!({"services": services});
         merge(&mut file, more);
+        for service in file["services"].as_object_mut().unwrap().values_mut() {
+            service["cpuset"] = json!(cores());
+        }
         let mut text = file.to_string();
         for (service, port) in [("clickhouse", 8123), ("proxy", 443)] {
             let ports = format!("\"{service}\": {{\"ports\": !override [\"127.0.0.1::{port}\"], ");
@@ -294,11 +302,9 @@ impl Release {
             .unwrap()
     }
 
-    /// `docker compose up -d`, and every role but the census is healthy: the census is after its first round, which
-    /// takes up to 5 minutes.
+    /// `docker compose up -d --wait`: every role is healthy.
     pub(super) fn up(&self) {
-        self.wait_for(&["collect", "maintain", "serve"]);
-        text(&self.compose(&["up", "-d"]), "up");
+        self.wait_for(&[]);
     }
 
     /// `docker compose up -d --wait SERVICES`, which has to end well; else the state and the log of every container.
@@ -579,10 +585,70 @@ pub(super) fn host_gateway() -> IpAddr {
     gateway.trim().parse().unwrap()
 }
 
-/// Replay relays that listen on 127.0.0.2, as every replay relay, with a listener on the address of the host in the
-/// default bridge for each: the containers reach it as `host-gateway`, and it is in the range of the test network that a
-/// test build may dial. Their URLs.
+/// Addresses of this host that a container reaches and a test build may dial, each the gateway of a network of its own:
+/// one address has few live sockets (docs/spec/collect.md#limits), so many relays need several.
+pub(super) struct Hosts {
+    pub(super) addresses: Vec<IpAddr>,
+    networks: Vec<String>,
+}
+
+impl Hosts {
+    pub(super) fn new(n: usize) -> Hosts {
+        let mut hosts = Hosts {
+            addresses: Vec::new(),
+            networks: Vec::new(),
+        };
+        while hosts.addresses.len() < n {
+            // The pool of Docker begins at 172.17.0.0, so only another test can have the same subnet: then another one.
+            let [a, b, ..] = RandomState::new().build_hasher().finish().to_ne_bytes();
+            let (name, base) = (fresh_name(), b & 0xf0);
+            let subnet = format!("172.16.{a}.{base}/28");
+            let made = Command::new("docker")
+                .args(["network", "create", "--subnet", &subnet, &name])
+                .output()
+                .unwrap();
+            if made.status.success() {
+                hosts.networks.push(name);
+                hosts.addresses.push(IpAddr::from([172, 16, a, base + 1]));
+            } else {
+                let said = String::from_utf8_lossy(&made.stderr);
+                assert!(said.contains("overlaps"), "{said}");
+            }
+        }
+        hosts
+    }
+
+    /// The names under which the roles reach relay 0 to `n` of `replay_on` the addresses.
+    pub(super) fn relays(&self, n: usize) -> Vec<String> {
+        let on = self.addresses.iter().cycle().take(n).enumerate();
+        on.map(|(i, address)| format!("r{i}.replay.test:{address}"))
+            .collect()
+    }
+}
+
+impl Drop for Hosts {
+    fn drop(&mut self) {
+        for name in &self.networks {
+            let _ = Command::new("docker")
+                .args(["network", "rm", name])
+                .output();
+        }
+    }
+}
+
+/// `replay_on` the address of the host in the default bridge, which the containers reach as `host-gateway`.
 pub(super) async fn replay_for_containers(
+    relays: usize,
+    corpus: Vec<Event>,
+    paths: Vec<Paths>,
+) -> (bigbrotr_replay::Handle, Vec<String>) {
+    replay_on(&[host_gateway()], relays, corpus, paths).await
+}
+
+/// Replay relays that listen on 127.0.0.2, as every replay relay, with a listener for each on one of `addresses` in
+/// turn, in the range of the test network that a test build may dial. Their URLs.
+pub(super) async fn replay_on(
+    addresses: &[IpAddr],
     relays: usize,
     corpus: Vec<Event>,
     paths: Vec<Paths>,
@@ -596,10 +662,9 @@ pub(super) async fn replay_for_containers(
         served_log: None,
     };
     let net = Server::spawn_with_paths(config, paths).await.unwrap();
-    let gateway = host_gateway();
     let mut urls = Vec::new();
-    for relay in 0..relays {
-        let listener = tokio::net::TcpListener::bind((gateway, 0)).await.unwrap();
+    for (relay, address) in addresses.iter().cycle().take(relays).enumerate() {
+        let listener = tokio::net::TcpListener::bind((*address, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let to = net.addr(relay);
         tokio::spawn(async move {

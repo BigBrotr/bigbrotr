@@ -477,6 +477,61 @@ async fn open_sessions_close_at_w() {
     assert_eq!(w.close_open_sessions().await.unwrap(), 0);
 }
 
+// Property: the last row of a session that began in the last millisecond of a month and ended in the next one replaces
+// its open row, whoever writes it: collect at the end of the session, or the start after a crash. Source of truth: the
+// month of `started` in the key (docs/spec/data.md#sessions-key), and the rows that stay when all parts are merged.
+#[tokio::test]
+async fn a_session_over_the_end_of_a_month() {
+    let db = TempDb::without_fsync().await;
+    let relays = relays(&db, 2).await;
+    // 2026-11-30 23:59:59.999 UTC
+    let started_ms = 1_796_083_199_999;
+    let of = |id: u64, status: Status| {
+        let mut row = session(
+            id,
+            relays[usize::try_from(id).unwrap() - 1],
+            100,
+            200,
+            status,
+        );
+        row.started_ms = started_ms;
+        row
+    };
+    let mut w = db.writer().await;
+    for (number, rows) in [
+        (1, vec![of(1, Status::Open), of(2, Status::Open)]),
+        (2, vec![of(1, Status::Ok)]),
+    ] {
+        let mut epoch = testkit::epoch(number);
+        for row in rows {
+            epoch.push_session(row);
+        }
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        w.commit(&epoch).await.unwrap();
+    }
+    assert_eq!(w.close_open_sessions().await.unwrap(), 1);
+    let ch = db.clickhouse();
+    ch.query("OPTIMIZE TABLE sessions FINAL")
+        .execute()
+        .await
+        .unwrap();
+    let rows: Vec<(u64, String, i64, bool)> = ch
+        .query(
+            "SELECT id, toString(status), toUnixTimestamp64Milli(started), toYYYYMM(ended, 'UTC') = 202612 \
+             FROM sessions ORDER BY id",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (1, "ok".to_owned(), started_ms, true),
+            (2, "interrupted".to_owned(), started_ms, true),
+        ]
+    );
+}
+
 // Property: `open_sessions` counts the sessions whose final row is `open`, as the user `collect`, and writes nothing:
 // a session with a later closed row is not counted, and the rows of both engines are the same before and after.
 // Source of truth: the session rows the test committed, and raw counts read with SQL written here.

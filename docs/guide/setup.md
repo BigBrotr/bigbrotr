@@ -124,7 +124,7 @@ write the keys:
 seeds = ["npub1…"]
 ```
 
-The ranking takes an eighth of `memory`: with `memory = "6GB"`, the smallest, write `"7GB"` too.
+The ranking takes an eighth of `memory`, beside what the services need: raise `memory` by 1 GB too.
 
 Apply it as [every change of the file](operate.md#change-what-is-collected). The ranking is made once a day, after midnight
 UTC, from the follow lists that you have by then. `./bigbrotr rank` prints it, `./bigbrotr rank npub1…` the place of one

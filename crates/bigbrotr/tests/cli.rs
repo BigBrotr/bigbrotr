@@ -578,7 +578,7 @@ async fn migrate_sets_each_user_from_its_file() {
         );
     }
 
-    let probe = format!("{}_probe", db.name());
+    let probe = db.own("probe");
     let create_user = format!("CREATE USER `{probe}`");
     let checks =
         "INSERT INTO checks (type, host, relay, at, status) VALUES ('open', 1, 1, now64(3), 'ok')";
@@ -2201,8 +2201,9 @@ async fn doctor_and_scrub_in_a_pipe() {
     };
     let doc: Value = serde_json::from_str(&run(&["doctor", "--json"])).unwrap();
     let text = run(&["doctor"]);
+    // No role has written a row, so nothing says that there is nothing to do.
     let answer = format!(
-        "answer\tThe record is whole: {} checks passed. Nothing to do.\n",
+        "answer\tThe record is whole: {} checks passed.\n",
         doc["summary"]["ok"]
     );
     let rows = text
@@ -2311,11 +2312,13 @@ async fn store_commands_take_disk_free_min_of_the_file() {
     let (ch, pg) = urls(&db);
     let file =
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.toml", db.name()));
-    let text = std::fs::read_to_string(example()).unwrap().replacen(
-        "memory = \"6GB\"",
-        "memory = \"6GB\"\ndisk_free_min = \"200GB\"",
+    let example = std::fs::read_to_string(example()).unwrap();
+    let text = example.replacen(
+        "memory = \"7GB\"",
+        "memory = \"7GB\"\ndisk_free_min = \"200GB\"",
         1,
     );
+    assert_ne!(text, example, "the example has no memory = \"7GB\" line");
     std::fs::write(&file, text).unwrap();
     let with_file = [
         ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
@@ -3262,7 +3265,7 @@ async fn a_start_that_fails_grows_old() {
                 .execute(
                     "INSERT INTO role_status (role, at, state, since, fields) VALUES \
                      ($1, now() - interval '2 hours', 'stopped', now() - interval '3 hours', \
-                      '{\"last\": 7, \"answered_ms\": 1, \"evaluated_ms\": 1}') \
+                      '{\"last\": 7, \"evaluated_ms\": 1}') \
                      ON CONFLICT (role) DO UPDATE SET at = excluded.at, state = 'stopped', since = excluded.since, \
                        fields = excluded.fields",
                     &[&role],

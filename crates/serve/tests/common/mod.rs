@@ -12,7 +12,8 @@ use bigbrotr_core::Level;
 use bigbrotr_core::doc::{AccessMode, Software, Source, StatusDoc};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::config::{
-    CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemorySplit, Threshold, TrafficPlan,
+    CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemoryPart, MemorySplit, Threshold,
+    TrafficPlan,
 };
 use bigbrotr_query::meta::About;
 use bigbrotr_query::status::{self, ScreenLine};
@@ -163,6 +164,8 @@ pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
         postgres_memory: 300_000_000,
         collects: true,
         rules: &[],
+        disk: || None,
+        relays: Relays::Discovered,
     };
     let coordination = Coordination::connect(url).await.unwrap();
     let frame = Frame {
@@ -222,13 +225,18 @@ fn loaded() -> Loaded {
         }],
         memory: MemorySplit {
             memory_bytes: 11_000_000_000,
-            fixed_bytes: 2_147_483_648,
-            tor_bytes: 0,
+            parts: [
+                ("clickhouse", 7_000_000_000, "what is left"),
+                ("collect", 3_000_000_000, "its sockets"),
+                ("postgres", 300_000_000, "its connections"),
+            ]
+            .map(|(service, bytes, why)| MemoryPart {
+                service: service.to_owned(),
+                bytes,
+                why: why.to_owned(),
+            })
+            .to_vec(),
             rank_bytes: 0,
-            clickhouse_bytes: 5_000_000_000,
-            collect_bytes: 2_000_000_000,
-            serve_bytes: 600_000_000,
-            postgres_bytes: 300_000_000,
         },
         collect: Some(CollectPlan {
             discovered: true,
