@@ -10,6 +10,7 @@ use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::rebuild::{self, Ended, Leaving, Removed, Report, Said};
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::canon::{self, Change};
+use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
 
 use crate::author_cohort::whole_rows;
@@ -1535,6 +1536,60 @@ async fn no_day_beside_a_removal() {
     assert!(stood.len() > 2, "{stood:?}");
     assert_eq!(stood[..2], [D, D]);
     assert!(stood[2..].iter().all(|at| *at == D + 1), "{stood:?}");
+}
+
+// Property: a day inside a rebuild that meets the history guard ends there and is no failure: each table keeps its state
+// and its last day, so the removal that frees the space copies every row that a table counts of a month that was removed
+// before. Source of truth: docs/spec/data.md#prune-stats; the two events of November written here, one after the first
+// removal; the guard comes with the checkpoint of `kind_day`, before the step of `relay_day`.
+#[tokio::test]
+async fn a_day_that_meets_the_history_guard_fails_no_table() {
+    let rig = rig().await;
+    let ev = |at: u64, n: u64, ins: i32| Ev::new(1, &hex32(0xa1, 1), at, &hex32(1, n), ins);
+    let november = T - 20 * DAY;
+    rig.write(&[ev(november, 1, D), ev(T, 2, D)]).await;
+    rig.run(D).await;
+    prune_before(&rig, "2026-12").await;
+    rig.write(&[ev(november, 3, D + 1)]).await;
+    rig.run(D + 1).await;
+    let counted = "SELECT count() FROM relay_day WHERE toYYYYMM(day) = 202611";
+    assert_eq!(rig.read(counted).await, ["2"]);
+
+    rig.write(&[ev(T, 4, D + 2)]).await;
+    rig.pg(&format!(
+        "CREATE FUNCTION fills() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           IF (SELECT done_ins FROM derived WHERE tbl = 'kind_day') = {} THEN NEW.bulk = 'days'; END IF; \
+           RETURN NEW; END $$; \
+         CREATE TRIGGER fills BEFORE INSERT OR UPDATE ON governor FOR EACH ROW EXECUTE FUNCTION fills(); \
+         CREATE FUNCTION ticks() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           UPDATE governor SET at = at; RETURN NEW; END $$; \
+         CREATE TRIGGER ticks AFTER UPDATE ON derived FOR EACH ROW WHEN (NEW.tbl = 'kind_day') \
+           EXECUTE FUNCTION ticks()",
+        D + 2
+    ))
+    .await;
+    let turns = Turns::default();
+    let guarded = Box::pin(rebuild::run(
+        rig.in_turns(&turns),
+        &["relay_lag"],
+        Removed::Keep,
+        after(D + 2),
+        ONE,
+    ));
+    let ended = rig.beside_collect(guarded).await;
+    assert!(matches!(ended, Err(Error::HistoryGuard)), "{ended:?}");
+    let at = checkpoints(&rig).await;
+    assert_eq!(at["kind_day"], format!("3 {} 0 none ok", D + 2));
+    let stood = at["relay_day"].clone();
+    rig.pg("DROP TRIGGER fills ON governor; DROP TRIGGER ticks ON derived")
+        .await;
+    prune_before(&rig, "2026-12").await;
+    Box::pin(run(&rig, &["relay_day"], Removed::Keep, D + 2, ONE)).await;
+    let stands = format!("3 {} 0 none ok", D + 1);
+    assert_eq!(
+        (stood, rig.read(counted).await),
+        (stands, vec!["2".to_owned()])
+    );
 }
 
 // Property: a rebuild changes nothing while another process rebuilds one of its tables, for a name that is no statistics
