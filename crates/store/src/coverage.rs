@@ -7,14 +7,15 @@
 //! the ids that a relay gave and a session claims absent (docs/spec/collect.md#spot-checks). Each read here is one statement, but that of the
 //! kinds, one for each 10,000 ids, with the ClickHouse user of the store: `collect` in the role. The targets of the
 //! deletion requests that a relay gave, which the spot check "deletion" asks, are in `deletion`; the denominators of a
-//! count, for the readers of the statistics, in `denominators`; those of a count of any time now in `window`.
+//! count, for the readers of the statistics, in `denominators`; those of a count of any time now in `window`. And from
+//! `relay_day`, what each relay gave on the last closed day, for the order in which collect connects.
 
 mod deletion;
 mod denominators;
 mod history;
 mod window;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::SystemTime;
 
 use bigbrotr_core::policy::RESTRICTED;
@@ -147,6 +148,23 @@ pub struct Cut {
 }
 
 impl Store {
+    /// The events that each relay gave on the last closed day and that are dated that day, so a history that came on
+    /// it does not count (docs/spec/collect.md#limits, "The order of the turns"). Empty before the first closed day and
+    /// with provenance off; a relay that gave none is not here.
+    pub async fn gave_last_day(&self) -> Result<HashMap<RelayId, u64>, Error> {
+        let rows: Vec<(u32, u64)> = self
+            .clickhouse()
+            .query(
+                "WITH (SELECT max(done_ins) FROM derived_state FINAL WHERE tbl = 'relay_day') AS last \
+                 SELECT relay, sum(n) FROM relay_day FINAL WHERE day = toDate(last) AND ins = last \
+                 GROUP BY relay HAVING sum(n) > 0",
+            )
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the events of the last day by relay"))?;
+        Ok(rows.into_iter().map(|(r, n)| (RelayId(r), n)).collect())
+    }
+
     /// The NIP-77 sessions of `relay` that stopped before the end of their window with a stretch at or above `from`, in
     /// order of `t_from` and end (docs/spec/collect.md#nip77, "Pieces"): what the next session of that window goes on
     /// from.

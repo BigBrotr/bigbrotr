@@ -167,6 +167,9 @@ async fn relay_counts_from_rows() {
             live: of("connected"),
             beyond_live_budget: of("revisit"),
             connecting: of("probe"),
+            // The relay whose upgrade never comes: no connection of it has ended yet.
+            first_dial: 1,
+            first_dial_s: Some(1),
             spent: of("spent"),
             backoff: of("backoff"),
             paused: of("refused"),

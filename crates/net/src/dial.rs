@@ -919,7 +919,7 @@ async fn proxied(
         .await
         .map_err(|pause| Failed::new(DialError::Paused(pause), Phases::default()))?;
     let at_ms = table.unix_ms();
-    table.open_proxied().await;
+    table.open_proxied(url).await;
     let started = Instant::now();
     let deadline = started + timeout;
     let asked = socks::connect(proxy, url.host(), url.port(), deadline).await;

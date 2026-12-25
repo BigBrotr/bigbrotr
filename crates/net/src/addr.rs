@@ -1,7 +1,8 @@
 //! The per-address table and the per-host budget (docs/spec/collect.md#limits): one `Table` per process, shared by
 //! every actor and by `dial`. It bounds the opens and the sockets on one resolved address, and the new connections,
 //! the requests and the refusal pause of one host; it spaces the opens of the process by the gap of its pace. A limit
-//! that is reached makes only that address or host wait; the pace makes each open wait for its turn. The history
+//! that is reached makes only that address or host wait; the pace makes each open wait for its turn, in the order of the
+//! relays (`Table::order`). The history
 //! sockets of collect also share a pool (`Table::history_pool`), which bounds what the process holds open, and leave
 //! live its part of the new connections (`LIVE_PER_RELAY`, `LIVE_PER_HOST`). Each role dials on the table of its own
 //! process, which holds it to its part of the other sockets of an address and of the requests of a host
@@ -536,6 +537,7 @@ struct State {
     all_opens: Window,
     /// The least time between two opens over every address (`Table::pace`); `None`: no global pace.
     pace: Option<Duration>,
+    turns: Turns,
     /// The part of the role of the process (`Table::part`).
     part: Part,
     own: OwnHosts,
@@ -585,6 +587,26 @@ impl State {
         {
             self.counted = None;
         }
+    }
+
+    /// The wait until `ip` has room for one more open; `None`, an address that is not known or has no limit, has it.
+    fn address_room(&mut self, now: Duration, ip: Option<IpAddr>) -> Result<(), Duration> {
+        ip.map_or(Ok(()), |ip| {
+            let opens = self.opens.entry(reached(ip)).or_default();
+            opens.room(now, SECOND, OPENS_PER_SECOND)
+        })
+    }
+
+    /// One open to `ip`, which has room, or the wait until the pace has room too.
+    fn take_open(&mut self, now: Duration, ip: Option<IpAddr>) -> Result<(), Duration> {
+        if let Some(gap) = self.pace {
+            self.all_opens.room(now, gap, 1)?;
+            self.all_opens.take(now);
+        }
+        if let Some(ip) = ip {
+            self.opens.entry(reached(ip)).or_default().take(now);
+        }
+        Ok(())
     }
 
     /// The socket cap of an address for `kind`.
@@ -648,6 +670,62 @@ impl State {
         // A pause that is already over leaves the gauge at once.
         self.sweep(unix_ms, metrics);
         moved
+    }
+}
+
+/// The opens that wait for the pace. One that waits for its address is not among them, so it holds up no other.
+#[derive(Default)]
+struct Turns {
+    /// The place of each relay, by its URL (`Table::order`); a relay with none comes after them.
+    order: HashMap<String, usize>,
+    /// By the place of the relay, then by arrival.
+    waiting: BTreeMap<(usize, u64), Arc<Notify>>,
+    next: u64,
+}
+
+/// One open that waits for its turn. It leaves the queue when it drops, so a cancelled one frees its turn.
+struct Turn<'a> {
+    table: &'a Table,
+    key: (usize, u64),
+    /// Woken when this open comes to the head of the queue.
+    head: Arc<Notify>,
+}
+
+impl Turn<'_> {
+    /// One try. `Err(None)`: another open goes first, and `head` tells the end of its wait.
+    fn take(&self, ip: Option<IpAddr>) -> Result<(), Option<Duration>> {
+        let mut state = self.table.inner.state();
+        let now = self.table.inner.clock.now();
+        if let Err(wait) = state.address_room(now, ip) {
+            self.leave(&mut state);
+            return Err(Some(wait));
+        }
+        if state.pace.is_some() {
+            let waiting = &mut state.turns.waiting;
+            waiting.entry(self.key).or_insert(Arc::clone(&self.head));
+            if waiting.first_key_value().map(|(key, _)| *key) != Some(self.key) {
+                return Err(None);
+            }
+        }
+        state.take_open(now, ip).map_err(Some)?;
+        self.leave(&mut state);
+        Ok(())
+    }
+
+    /// Out of the queue; the open at its head looks again.
+    fn leave(&self, state: &mut State) {
+        let waiting = &mut state.turns.waiting;
+        if waiting.remove(&self.key).is_some()
+            && let Some((_, head)) = waiting.first_key_value()
+        {
+            head.notify_one();
+        }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.leave(&mut self.table.inner.state());
     }
 }
 
@@ -715,6 +793,15 @@ impl Table {
     /// paced, has no global pace. An open that waits for its turn holds none: a cancelled one frees it.
     pub fn pace(&self, gap: Duration) {
         self.inner.state().pace = (!gap.is_zero()).then_some(gap);
+    }
+
+    /// From now on an open that waits for the pace goes before those of the relays after it in `relays`; a relay that is
+    /// not here goes after them all, and two opens of one place go as they came. An open that waits already keeps its
+    /// place. With no such call the turns go by arrival.
+    pub fn order<'a>(&self, relays: impl IntoIterator<Item = &'a RelayUrl>) {
+        let name = |(place, relay): (usize, &RelayUrl)| (relay.as_str().to_owned(), place);
+        let order = relays.into_iter().enumerate().map(name).collect();
+        self.inner.state().turns.order = order;
     }
 
     /// From now on the table holds its process to `part`: the census sets `Part::CENSUS` on the table of its process
@@ -885,40 +972,48 @@ impl Table {
         &self.inner.metrics
     }
 
-    /// One connection open to `ip` now, or the wait until the address and the global pace have room.
+    /// One connection open to `ip` now, or the wait until the address and the global pace have room, for the tests of the
+    /// limits: it asks for no turn.
+    #[cfg(feature = "testkit")]
     pub fn try_open(&self, ip: IpAddr) -> Result<(), Duration> {
-        self.turn(Some(ip))
-    }
-
-    /// `try_open`; with no address, the global pace alone.
-    fn turn(&self, ip: Option<IpAddr>) -> Result<(), Duration> {
+        let mut state = self.inner.state();
         let now = self.inner.clock.now();
-        let mut guard = self.inner.state();
-        let state = &mut *guard;
-        let mut opens = ip.map(|ip| state.opens.entry(reached(ip)).or_default());
-        if let Some(opens) = &mut opens {
-            opens.room(now, SECOND, OPENS_PER_SECOND)?;
-        }
-        if let Some(gap) = state.pace {
-            state.all_opens.room(now, gap, 1)?;
-            state.all_opens.take(now);
-        }
-        if let Some(opens) = opens {
-            opens.take(now);
-        }
-        Ok(())
+        state.address_room(now, Some(ip))?;
+        state.take_open(now, Some(ip))
     }
 
-    /// Waits until `ip`, an address of `relay`, and the global pace have room for one more open, and counts it. At a
-    /// host of the user the address has no limit.
+    /// Waits until `ip`, an address of `relay`, has room for one more open and the turn of the relay in the global pace
+    /// has come (`order`), and counts it. At a host of the user the address has no limit.
     pub async fn open(&self, relay: &RelayUrl, ip: IpAddr) {
-        let ip = (!self.is_own_host(relay)).then_some(ip);
-        self.wait(|| self.turn(ip).map_err(Some)).await;
+        self.open_in_turn(relay, (!self.is_own_host(relay)).then_some(ip))
+            .await;
     }
 
     /// `open` for a connection through a proxy, whose address at the relay's end is not known: the global pace alone.
-    pub(crate) async fn open_proxied(&self) {
-        self.wait(|| self.turn(None).map_err(Some)).await;
+    pub(crate) async fn open_proxied(&self, relay: &RelayUrl) {
+        self.open_in_turn(relay, None).await;
+    }
+
+    async fn open_in_turn(&self, relay: &RelayUrl, ip: Option<IpAddr>) {
+        let turn = {
+            let turns = &mut self.inner.state().turns;
+            turns.next += 1;
+            let place = turns.order.get(relay.as_str()).copied();
+            Turn {
+                table: self,
+                key: (place.unwrap_or(usize::MAX), turns.next),
+                head: Arc::default(),
+            }
+        };
+        while let Err(wait) = turn.take(ip) {
+            match wait {
+                Some(wait) => tokio::select! {
+                    () = self.inner.clock.sleep(wait) => {}
+                    () = turn.head.notified() => {}
+                },
+                None => turn.head.notified().await,
+            }
+        }
     }
 
     /// `place` alone, for the tests of the caps.

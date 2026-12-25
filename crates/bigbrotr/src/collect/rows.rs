@@ -686,6 +686,9 @@ impl Rows {
             no_other: Some(self.shares.sample(at_ms)),
             ..Seen::default()
         };
+        let undialled = |s: &Status| s.socket == Socket::Probe && s.outcome.is_none();
+        let undialled = snapshots.iter().filter(|(_, s)| undialled(s)).count();
+        seen.states.first_dial = u32::try_from(undialled).unwrap_or(u32::MAX);
         let since = (self.refused_since.lock()).unwrap_or_else(PoisonError::into_inner);
         // A relay with no actor because of the 403 rule still refuses this installation.
         let out = self.board.barred().out.clone();

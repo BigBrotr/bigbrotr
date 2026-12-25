@@ -452,7 +452,9 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
             vec!["what live misses now is fetched again when it goes on".to_owned()],
         ];
     }
-    let lag = doc.lag.live_p95_s.map(|lag| {
+    // Before the last first connection the lag says little: what a relay sends meanwhile comes after it.
+    let lag = doc.lag.live_p95_s.filter(|_| c.relays.first_dial == 0);
+    let lag = lag.map(|lag| {
         let late = if lag > LIVE_LAG_S {
             held(style, doc, "LiveLagHigh")
         } else {
@@ -475,14 +477,32 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
 /// `1,642 of 1,812 relays answer · 158 do not connect now · 9 wait`. Whether a relay is down is the word of the census.
 /// Every other count is a part of the one total; one of 0 is left out.
 pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
+    let all = collected(r);
+    if all == 0 {
+        return vec!["no relay is read yet".to_owned()];
+    }
     let mut facts = vec![format!(
         "{} of {} answer",
         count(style, r.live.into()),
-        relays(style, collected(r))
+        relays(style, all)
     )];
+    if r.first_dial > 0 {
+        let wait = counted(
+            style,
+            r.first_dial.into(),
+            "waits for its first connection",
+            "wait for their first connection",
+        );
+        let left = (r.first_dial_s).map(|s| format!(", about {}", age(u64::from(s) * 1000)));
+        facts.push(wait + &left.unwrap_or_default());
+    }
     facts.extend(
         [
-            (r.connecting, "connects now", "connect now"),
+            (
+                r.connecting.saturating_sub(r.first_dial),
+                "connects now",
+                "connect now",
+            ),
             (
                 r.spent,
                 "has no new connection left",

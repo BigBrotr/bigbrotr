@@ -611,6 +611,7 @@ pub struct RankOver {
 // docs/spec/api.md#res-status.
 /// Relay counts by what collect does with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct CollectRelays {
     /// An open live subscription and an EOSE received.
     pub live: u32,
@@ -618,6 +619,10 @@ pub struct CollectRelays {
     pub beyond_live_budget: u32,
     /// The relays that collect connects to now.
     pub connecting: u32,
+    /// Of `connecting`: the relays that wait for their first connection since collect started.
+    pub first_dial: u32,
+    /// About how many seconds until each of them has had it, at the pace of new connections; null when none waits.
+    pub first_dial_s: Option<u32>,
     // docs/spec/collect.md#limits.
     /// The relays with no new connection left in the budget that the roles share: collect connects when the next one is
     /// back.

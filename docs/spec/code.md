@@ -388,7 +388,7 @@ pub type Fingerprints = Arc<dyn Fn(&EventId) -> Option<[u8; 8]> + Send + Sync>;
 /// (from v0.3); `false`: none of them. The table offers a global pace of new connections over all its addresses
 /// (`Table::pace(gap)`: each open at least `gap` after the one before; each role passes the gap of its part of
 /// `[resources] new_connections_per_second`, config.md#resources); a gap of zero, or a table that no caller paced,
-/// has none. `auth`: the key that answers a challenge after a refused read (collect.md#auth); `None` sends no `AUTH`.
+/// has none. The opens that wait for it go in the order of `Table::order(relays)` (collect.md#turns). `auth`: the key that answers a challenge after a refused read (collect.md#auth); `None` sends no `AUTH`.
 pub struct Shared<R: dial::Resolve> { pub guard: dial::Guard, pub resolver: Arc<R>, pub table: addr::Table,
                                       pub clock: Arc<dyn addr::Clock>, pub ids: Arc<dyn Ids>, pub limits: Limits,
                                       pub policy: Arc<KindPolicy>, pub fingerprints: Fingerprints,

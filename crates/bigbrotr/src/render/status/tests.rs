@@ -54,7 +54,7 @@ fn first_start() -> StatusDoc {
     }
     let collect = &mut roles["collect"];
     collect["relays"] = json!({
-        "live": 412, "beyond_live_budget": 0, "connecting": 1380, "spent": 20, "backoff": 0, "paused": 0, "refusing": 0,
+        "live": 412, "beyond_live_budget": 0, "connecting": 1380, "first_dial": 1380, "first_dial_s": 93, "spent": 20, "backoff": 0, "paused": 0, "refusing": 0,
         "history": 1812, "history_done": 0
     });
     collect["ingest"]["events_per_s"] = json!(61.2);
@@ -239,6 +239,7 @@ fn no_answer_yet() -> StatusDoc {
     let c = doc.roles.collect.as_mut().unwrap();
     (c.relays.connecting, c.relays.spent, c.relays.backoff) = (1812, 0, 0);
     (c.relays.live, c.ingest.events_per_s) = (0, 0.0);
+    (c.relays.first_dial, c.relays.first_dial_s) = (1812, Some(122));
     (doc.seen, doc.lag.live_p95_s) = (None, None);
     doc.sightings = nothing_so_far(now);
     doc.pending = Some(vec![Pending {
@@ -517,7 +518,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(),
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
-        "relays": { "live": 1804, "beyond_live_budget": 2, "connecting": 0, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
+        "relays": { "live": 1804, "beyond_live_budget": 2, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
                     "history": 1812, "history_done": 1211 },
         "revisit": [
             { "relay": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
@@ -566,6 +567,14 @@ fn a_spent_budget_is_no_fault_of_this_host() {
         let text = said(spent, connecting, backoff);
         assert!(text.contains("Look at the network"), "{text}");
     }
+    // Before the first connections nothing has failed.
+    let mut doc = all_live(false);
+    let of = doc.relays.as_mut().unwrap();
+    (of.live, of.connecting, of.first_dial, of.first_dial_s) = (0, 1812, 1812, Some(122));
+    let text = relays_part(&doc, &PIPE);
+    let start = "answer\tNo relay is read live now, of 1812 relays: 1812 wait for their first connection, about 2 min. ";
+    assert!(text.contains(start), "{text}");
+    assert!(!text.contains("network"), "{text}");
 }
 
 /// Every relay is read live, and the first hour: no tick yet.
@@ -1699,6 +1708,7 @@ fn a_record_of_one_relay() {
     let mut doc = first_start();
     let r = &mut doc.roles.collect.as_mut().unwrap().relays;
     (r.live, r.connecting, r.spent) = (1, 0, 0);
+    (r.first_dial, r.first_dial_s) = (0, None);
     (r.history, r.history_done) = (1, 0);
     let seen = doc.seen.as_mut().unwrap();
     (seen.events, seen.relays) = (1, 1);
@@ -1714,7 +1724,7 @@ fn a_record_of_one_relay() {
     (r.live, r.history) = (0, 0);
     let text = status(&doc, &TTY);
     assert!(
-        text.contains("\ncollect   ● running   0 of 0 relays answer\n"),
+        text.contains("\ncollect   ● running   no relay is read yet\n"),
         "{text}"
     );
     assert!(text.contains("\nhistory   no relay to ask\n"), "{text}");

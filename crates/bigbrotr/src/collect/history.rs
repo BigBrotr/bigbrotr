@@ -96,7 +96,7 @@ use tokio::time::MissedTickBehavior;
 use super::admit::{Hub, NegCheck, SharedMap, SpotCheck, Toward};
 use super::flow::{Acting, Actors, Shares, read_actors};
 use super::memory::{self, Charge, Lists};
-use super::relays::{self, Candidate, Placement, Reason, Sockets, Standing};
+use super::relays::{self, Candidate, Given, Placement, Reason, Sockets, Standing};
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
@@ -533,6 +533,8 @@ pub(super) struct Runner {
     sweep: Sweep,
     /// The time of the last read of the limits that the relays state, for every actor; `None` before the first.
     stated_at: Option<SystemTime>,
+    /// The events of the last closed day by relay, and the time of their last read; `None` before the first.
+    gave: (Option<SystemTime>, HashMap<RelayId, u64>),
     /// The clock at the last step.
     now: SystemTime,
     spread: RandomState,
@@ -589,6 +591,7 @@ impl Runner {
             ready: Vec::new(),
             sweep: Sweep::default(),
             stated_at: None,
+            gave: (None, HashMap::new()),
             now: UNIX_EPOCH,
             spread: RandomState::new(),
         }
@@ -864,8 +867,12 @@ impl Runner {
         self.full.retain(|r, _| collected.contains_key(r));
         let placed = self.place(&collected);
         self.say(&placed);
+        let turns = self.turns(&collected).await;
         let mut start = Vec::new();
-        for (relay, (url, host)) in collected {
+        for relay in turns {
+            let Some((url, host)) = collected.remove(&relay) else {
+                continue;
+            };
             // The URL first: a refusal of the new actor finds the host of its pause.
             self.parts.board.add(relay, url.clone(), host);
             let live = placed.live.contains(&relay);
@@ -982,6 +989,29 @@ impl Runner {
         let placed = relays::place(&candidates, budget, LIVE_SOCKETS);
         self.full.retain(|r, _| !placed.live.contains(r));
         placed
+    }
+
+    /// The order in which `collected` connect, which the table of the pace gets too: it holds at a start and after a cut
+    /// of the network (docs/spec/collect.md#limits, "The order of the turns"). The number of a day is read again each
+    /// `STATED_EVERY`, as a day closes once; while the record does not answer the last one stays.
+    async fn turns(&mut self, collected: &BTreeMap<RelayId, (RelayUrl, u32)>) -> Vec<RelayId> {
+        if (self.gave.0).is_none_or(|at| self.now >= at + STATED_EVERY) {
+            match self.parts.store.gave_last_day().await {
+                Ok(events) => self.gave = (Some(self.now), events),
+                Err(e) => {
+                    tracing::warn!(error = %e, "the events of the last day by relay are not read; read again at the next step");
+                }
+            }
+        }
+        let given = |(&relay, (url, _)): (&RelayId, &(RelayUrl, u32))| Given {
+            relay,
+            events: self.gave.1.get(&relay).copied().unwrap_or(0),
+            seed: self.setup.seeds.get(url.as_str()).copied(),
+        };
+        let turns = relays::turns(collected.iter().map(given).collect());
+        let urls = turns.iter().filter_map(|r| collected.get(r));
+        self.parts.table.order(urls.map(|(url, _)| url));
+        turns
     }
 
     /// Looks up the addresses of `relay` when no lookup runs and the last one gave none or is old.

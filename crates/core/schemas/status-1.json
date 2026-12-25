@@ -563,6 +563,23 @@
           "format": "uint32",
           "minimum": 0
         },
+        "first_dial": {
+          "title": "First dial",
+          "description": "Of `connecting`: the relays that wait for their first connection since collect started.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "first_dial_s": {
+          "title": "First dial",
+          "description": "About how many seconds until each of them has had it, at the pace of new connections; null when none waits.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "history": {
           "title": "History",
           "description": "The relays whose history is not done.",
@@ -610,6 +627,8 @@
         "live",
         "beyond_live_budget",
         "connecting",
+        "first_dial",
+        "first_dial_s",
         "spent",
         "backoff",
         "paused",

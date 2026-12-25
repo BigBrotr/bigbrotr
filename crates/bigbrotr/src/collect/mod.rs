@@ -214,7 +214,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let tally = stages::Tally::new(
         crate::date::now_ms(),
         &config.since.to_string(),
-        derived.split.collect,
+        (derived.split.collect, derived.collect_gap),
         loaded,
     );
     let ended = runtime.block_on(run(
@@ -1649,7 +1649,7 @@ mod tests {
         let tally = stages::Tally::new(
             crate::date::now_ms(),
             "none",
-            derived.split.collect,
+            (derived.split.collect, Duration::ZERO),
             String::new(),
         );
         // What the runner of a run before the pause told: one open window, of November 2026.
