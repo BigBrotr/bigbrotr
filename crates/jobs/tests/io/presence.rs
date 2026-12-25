@@ -131,7 +131,9 @@ async fn doc_of(q: &Query, of: &Stored) -> EventDoc {
 
 fn said(doc: &EventDoc) -> Said {
     let words = doc.missing.0.iter();
+    // where it was seen needs no tags: a scan does not read it, and says so with a word of its own
     let missing = words
+        .filter(|(_, word)| *word != MissingWord::NotScanned)
         .map(|(field, word)| {
             assert_eq!(*word, MissingWord::NotMeasured, "{field}");
             field.clone()
