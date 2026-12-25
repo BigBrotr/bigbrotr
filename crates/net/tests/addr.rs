@@ -191,8 +191,7 @@ mod addr {
 
     /// The steps of the pace of a host by hand: (complete answers, a refusal after them, the pace after both). 18 at the
     /// start; an eighth more after each run of as many complete answers as the pace has requests, up to 60; half at a
-    /// refusal, down to 1, and then below the refused pace for 24 h. Source of truth: docs/spec/collect.md#limits, "The pace
-    /// of a host".
+    /// refusal, down to 1, and then below the refused pace for 24 h. Source of truth: docs/spec/collect.md#pace.
     #[test]
     fn pace_follows_the_answers() {
         let clock = FakeClock::new();
@@ -298,6 +297,19 @@ mod addr {
         second.on_refused(&r);
         second.told_pace(&r, pace);
         assert_eq!(second.pace_of(&r), 2);
+
+        // The key is lower than the pace that the process before found with another value of it.
+        let (third, _) = table(&clock);
+        third.part(Part {
+            requests_per_minute_max: 30,
+            ..Part::default()
+        });
+        let faster = Pace {
+            per_minute: 60,
+            refused: None,
+        };
+        third.told_pace(&r, faster);
+        assert_eq!(third.pace_of(&r), 30);
     }
 
     #[test]

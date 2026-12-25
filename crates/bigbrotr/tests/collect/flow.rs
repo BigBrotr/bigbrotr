@@ -19,7 +19,8 @@ use super::history::history_env;
 use super::served::{listening, scrape};
 
 const POOLS: [&str; 3] = ["live", "history", "message"];
-/// The reservation of the first page of a walk, 500 events (docs/spec/collect.md#page): 2,500 B an event (docs/spec/flow.md#permits, item 3).
+/// The reservation of the first page of a walk, 500 events (docs/spec/collect.md#page) of 2,500 B
+/// (docs/spec/flow.md#permits, item 3).
 const PAGE_BYTES: f64 = 1_250_000.0;
 /// The history corpus every relay holds: events of 2 days ago, so `since = "3 days"` asks them and their months are
 /// hot (docs/spec/flow.md#epoch): no row waits in a cold buffer for 300 s.

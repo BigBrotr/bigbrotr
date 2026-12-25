@@ -40,8 +40,7 @@ mod actor {
     };
     use bigbrotr_net::actor::{Fingerprints, Limits, Report, SessionEnd, Stop};
     use bigbrotr_net::addr::{
-        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind as Socket, REQUESTS_FLOOR,
-        REQUESTS_PER_MINUTE,
+        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind as Socket, REQUESTS_PER_MINUTE,
     };
     use bigbrotr_replay::{Filter, Hostile, ServedLog, fixtures};
 

@@ -23,8 +23,8 @@ pub const HOST_CONNS: Conns = Conns {
     every_ms: 60_000,
 };
 
-/// The requests that collect sends to a host in any minute, found from the answers of the host (docs/spec/collect.md#limits,
-/// "The pace of a host").
+/// The requests that collect sends to a host in any minute, found from the answers of the host
+/// (docs/spec/collect.md#pace).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pace {
     pub per_minute: u32,

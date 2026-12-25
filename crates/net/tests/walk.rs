@@ -2996,7 +2996,7 @@ async fn paced(net: &bigbrotr_replay::Handle, windows: u64) -> (Run, Vec<Status>
     (run, ends, refusals)
 }
 
-/// The pace of a host (docs/spec/collect.md#limits, "The pace of a host"; #backoff, rule 4), with a replay relay that
+/// The pace of a host (docs/spec/collect.md#pace; #backoff, rule 4), with a replay relay that
 /// refuses past 40 requests in 60 s and one that never refuses. The walks of the first start at 18 a minute and are refused
 /// once, in the minute of the 41st request; from half of it the pace comes back to 40 and stays there. At the other one it
 /// comes to 60 and stays. A walk that is refused ends `refused` at its last passed check, and no window of it is lost.
@@ -3104,9 +3104,9 @@ async fn large_pages_share_the_pool() {
     );
 }
 
-/// A relay whose answers take 5 s is busy with us for at most half of the time: each request goes out at least 5 s after the
-/// end of the answer before it. The relay answers at once again: the rests go too. Source of truth: the times of the frames at
-/// the relay, and docs/spec/collect.md#limits, "The pace of a host".
+/// A relay whose answers take 5 s is busy with us for at most half of the time: each request goes out at least 5 s after
+/// the end of the answer before it. The relay answers at once again: the rests go too. Source of truth: the times of the
+/// frames at the relay, and docs/spec/collect.md#pace.
 #[tokio::test(start_paused = true)]
 async fn slow_relay_slows_us() {
     let net = replay(config_replay(Vec::new(), Vec::new())).await;

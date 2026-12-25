@@ -116,9 +116,9 @@ pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<Wind
 }
 
 /// What a daily walk of `window` asks when its relay counts `count` events there and its host has `left` requests: the
-/// newest part of the window that fits them, with the pages of `page` events that the count gives it; with no count the whole window, and
-/// no page is known. A count that leaves less than a second gets one: with no walk the relay would be due, and counted,
-/// at each step. `None`: the host has no request left.
+/// newest part of the window that fits them, with the pages of `page` events that the count gives it; with no count the
+/// whole window, and no page is known. A count that leaves less than a second gets one: with no walk the relay would be
+/// due, and counted, at each step. `None`: the host has no request left.
 pub(crate) fn part(
     window: Window,
     count: Option<u64>,
@@ -433,10 +433,10 @@ mod tests {
     }
 
     // Property: the walks of one host that start in 24 h take at most a quarter of what its pace gives, 6,480 requests at
-    // 18 a minute and 21,600 at 60, by their counts: a relay that counts
-    // 3,000,000 events walks its window with 6,002, and one that counts 2,000,000 beside it only the newest part that the
-    // 478 left give; the day after both have their whole quarter. Source of truth: docs/spec/collect.md#recent-walk (count
-    // ÷ 500 + 2), the numbers by hand. Hostile: counts of 0 and of `u64::MAX`.
+    // 18 a minute and 21,600 at 60, by their counts: a relay that counts 3,000,000 events walks its window with 6,002, and
+    // one that counts 2,000,000 beside it only the newest part that the 478 left give; the day after both have their whole
+    // quarter. Source of truth: docs/spec/collect.md#recent-walk (count ÷ 500 + 2), the numbers by hand. Hostile: counts
+    // of 0 and of `u64::MAX`.
     #[test]
     fn quarter_of_a_host() {
         let day = hours(0, 48);

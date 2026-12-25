@@ -1260,12 +1260,17 @@ impl Table {
             .collect()
     }
 
-    /// The pace that an earlier process found of the host of `relay`; one that this process found stays.
+    /// The pace that an earlier process found of the host of `relay`, at most that of the part, whose key can be lower
+    /// since; one that this process found stays.
     pub fn told_pace(&self, relay: &RelayUrl, pace: Pace) {
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
+        let most = state.part.requests_per_minute_max;
         let host = state.host(relay, unix_ms, &self.inner.metrics);
-        host.pace.get_or_insert(pace);
+        host.pace.get_or_insert(Pace {
+            per_minute: pace.per_minute.min(most),
+            ..pace
+        });
     }
 
     /// `relay` refused a request or a connection: the pace of its host halves, under a part that learns.

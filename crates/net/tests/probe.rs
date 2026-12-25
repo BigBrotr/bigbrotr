@@ -18,9 +18,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, Event, EventId, Kind, KindPolicy, Level, Method, SessionId, Window};
 use bigbrotr_net::actor::{Report, Stop};
 use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
-use bigbrotr_net::probe::{
-    Answers, End, History, Live, PAGE_START, Probe, Probed, Reconciliation, Step,
-};
+use bigbrotr_net::probe::{Answers, End, History, Live, Probe, Probed, Reconciliation, Step};
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77, Over, Refusal as Mode};
 use common::actor::{

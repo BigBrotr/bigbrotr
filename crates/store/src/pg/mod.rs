@@ -225,9 +225,9 @@ impl Store {
     }
 
     /// Writes the result of a probe of `relay` into its `relay_status` row and clears its depth limit and its page: a new
-    /// probe lets history ask below the one, and more than the other, again (docs/spec/collect.md#class). Every other column keeps its value; a relay with
-    /// no row gets the row of `Tick::new`, at `at`, with the probe fields. One statement: a count or a pause of another
-    /// role at the same time keeps its own columns.
+    /// probe lets history ask below the one, and more than the other, again (docs/spec/collect.md#class). Every other
+    /// column keeps its value; a relay with no row gets the row of `Tick::new`, at `at`, with the probe fields. One
+    /// statement: a count or a pause of another role at the same time keeps its own columns.
     pub async fn write_probe(
         &self,
         relay: RelayId,
