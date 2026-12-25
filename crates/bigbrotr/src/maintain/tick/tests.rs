@@ -14,7 +14,9 @@ use bigbrotr_store::pg::rows::derived as checkpoint;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::pg::rows::role_status::{self, Role, State};
+use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::Lane;
 
 use super::*;
 use crate::alerts::notify::tests::{Answering, Got, all_answered, courier, idle, receiver};
@@ -30,6 +32,7 @@ mod held;
 mod schema;
 
 const HOUR: i64 = 3_600_000;
+const DAY_MS: i64 = 24 * HOUR;
 
 /// The key `backups` of a test: another number than the default.
 pub(in crate::maintain) const BACKUP_DAYS: u32 = 141;
@@ -1094,7 +1097,7 @@ async fn growth_feeds_disk_low() {
         let rows = pg.query(sql, &[]).await.unwrap();
         rows.iter().map(|r| (r.get(0), r.get(1))).collect()
     };
-    let hour = |ms: i64| i32::try_from(ms / HOUR_MS).unwrap();
+    let hour = |ms: i64| i32::try_from(ms / HOUR).unwrap();
     let mut m = maintain(&db, &url, courier(None, None)).await;
     run(&mut m, NOW).await;
     let first = hours().await;
@@ -1111,7 +1114,7 @@ async fn growth_feeds_disk_low() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     run(&mut m, NOW + 20_000).await;
     assert_eq!(hours().await, first);
-    let next = (NOW / HOUR_MS + 1) * HOUR_MS;
+    let next = (NOW / HOUR + 1) * HOUR;
     run(&mut m, next).await;
     let written: Vec<i32> = hours().await.into_iter().map(|(h, _)| h).collect();
     assert_eq!(written, [hour(NOW), hour(next)]);
@@ -1161,9 +1164,9 @@ async fn a_row_of_an_hour_says_what_the_tick_saw() {
         g
     };
     for (n, tick, delay_s) in [(0, 0, 1.25), (1, 0, 0.0), (2, 1, 1.25)] {
-        let ms = NOW + n * HOUR_MS;
+        let ms = NOW + n * HOUR;
         // the last one is a collect that stopped an hour ago
-        let row = with(ms, ms - tick * HOUR_MS, delay_s);
+        let row = with(ms, ms - tick * HOUR, delay_s);
         row::upsert(pg, &row).await.unwrap();
         m.tick(at(ms)).await;
     }

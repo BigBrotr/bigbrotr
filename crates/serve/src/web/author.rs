@@ -240,10 +240,6 @@ impl<'a> AuthorPage<'a> {
         self.doc.relay_list.as_ref().map_or(0, Vec::len)
     }
 
-    fn day(&self, seconds: &u64) -> String {
-        created_day(*seconds)
-    }
-
     fn at(&self, seconds: &u64) -> Html {
         fmt::created_at(*seconds)
     }
@@ -989,8 +985,11 @@ mod tests {
             events,
         };
         let of = |months: &[MonthEvents]| {
-            let found = activity(months, 1_796_812_937_104, Tables::Closed);
-            found.map(|a| (a.from, a.to, a.outside))
+            let found = activity(months, 1_796_812_937_104)?;
+            let numbers = found.chart.numbers.to_string();
+            let rows: Vec<&str> = numbers.split("<tr><td>").skip(1).collect();
+            let month = |row: &&str| row.split('<').next().unwrap().to_owned();
+            Some((month(rows.first()?), month(rows.last()?), found.outside))
         };
         let name = |from: &str, outside| Some((from.to_owned(), "2026-12".to_owned(), outside));
         assert_eq!(

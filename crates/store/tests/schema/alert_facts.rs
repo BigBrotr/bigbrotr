@@ -216,7 +216,8 @@ async fn two_maintain_at_once() {
         )
         .await
         .unwrap();
-        let mut call = pin!(second.put_hour(&sized(DAY_START + 5, 8)));
+        let newer = sized(DAY_START + 5, 8);
+        let mut call = pin!(second.put_hour(&newer));
         until_blocked(pg, &mut call).await;
         pg.batch_execute(end).await.unwrap();
         assert_eq!(call.await.unwrap(), wrote, "{end}");

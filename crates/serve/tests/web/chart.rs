@@ -8,7 +8,7 @@ use bigbrotr_core::session::Status;
 
 use bigbrotr_serve::http::{Pages, Routes};
 use bigbrotr_serve::web::chart::{
-    self, Arrival, Axis, Band, Compared, Cover, Curve, Day, Frame, Health, Part, Plot, Rank,
+    self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Part, Plot, Rank,
     Ranking, Series, Share, Tables, Value, Whole, band_lines, meter_bar, sparklines,
 };
 use bigbrotr_serve::web::{Html, fmt};
@@ -739,7 +739,7 @@ fn compared(
     mut marks: Vec<String>,
     of: &dyn Fn(&[String]) -> Vec<String>,
 ) -> Vec<(String, String)> {
-    let rows = table(&tags(html.as_str()));
+    let rows = table(&tags(html));
     let mut rows: Vec<String> = rows.iter().flat_map(|row| of(row)).collect();
     rows.sort();
     marks.sort();
@@ -1017,7 +1017,7 @@ fn same_marks_as_reference() {
     }
     let ours = tags(multiples(&frame("f"), &plot, &families).as_str());
     let theirs = html("families-months");
-    let (ours, theirs) = (small(&ours), small(&theirs));
+    let (ours, theirs) = (small_charts(&ours), small_charts(&theirs));
     assert_eq!((ours.len(), theirs.len()), (families.len(), families.len()));
     for (((_, ours, _), (_, theirs, _)), family) in ours.iter().zip(&theirs).zip(&families) {
         same(
@@ -1489,7 +1489,7 @@ fn every_form() -> Vec<(&'static str, String)> {
             part("not asked", Share::Unknown, counts[4]),
         ];
         out.push(("meter", meter(&frame("m"), &parts)));
-        out.push(("meter bar", meter_bar("Coverage", &parts)));
+        out.push(("meter bar", meter_bar("Coverage", &parts).to_string()));
     }
     out.extend(own_forms());
     out
@@ -1708,24 +1708,20 @@ fn odd_values_are_named() {
     );
 }
 
-// Property: with `tables=open` every disclosure of the numbers of a page is open, and with no such parameter or
-// another value none is. Source of truth: docs/spec/web.md#technology ("`?tables=open` draws every such table open").
+// Property: the numbers of all charts of a page stand in one fold; with `tables=open` it is open, and with no such
+// parameter or another value it is closed. Source of truth: docs/spec/web.md#technology.
 #[tokio::test]
 async fn tables_open() {
     async fn page(tables: Tables) -> Html {
         #[derive(askama::Template)]
         #[template(
-            source = r#"{% extends "base.html" %}{% block main %}{% for chart in charts %}{{ chart }}{% endfor %}{% endblock %}"#,
+            source = r#"{% extends "base.html" %}{% block main %}{% for chart in charts %}{{ chart.figure }}{% endfor %}{% endblock %}"#,
             ext = "html"
         )]
         struct Charts {
             page: bigbrotr_serve::web::Page,
-            charts: Vec<Html>,
+            charts: Vec<Chart>,
         }
-        let frame = |id| Frame {
-            tables,
-            ..frame(id)
-        };
         let values = whole(&[1.0, 2.0]);
         let lines = [Series {
             name: "all",
@@ -1743,73 +1739,78 @@ async fn tables_open() {
                 count: 1,
             },
         ];
+        let spark = sparklines(&frame("c"), &days(20_785), &[one("relay", values.clone())]);
+        let charts = vec![
+            chart::columns(&frame("a"), &days(20_785), &values),
+            chart::series(&frame("b"), &days(20_785), &lines),
+            chart::meter(&frame("d"), &parts),
+            chart::multiples(&frame("e"), &days(20_785), &lines),
+            chart::stacked(&frame("f"), &days(20_785), &lines),
+            chart::health_strip(
+                &frame("g"),
+                20_785,
+                7,
+                &[Health {
+                    relay: "wss://a.example",
+                    days: week(),
+                }],
+            ),
+            chart::timeline(
+                &frame("h"),
+                1_795_874_591,
+                &[arrival("wss://a.example", Method::Live, 3_100)],
+            ),
+            chart::bands(
+                &frame("i"),
+                (0, DAY),
+                &[Band {
+                    relay: None,
+                    method: Method::Req,
+                    windows: &[window(0, 9, Status::Ok)],
+                    covered: 0.0,
+                }],
+            ),
+            chart::cumulative(
+                &frame("j"),
+                &Cover {
+                    things: "relays",
+                    whole: "events",
+                    curves: &[Curve {
+                        name: "all",
+                        points: &[(1, 1.0)],
+                    }],
+                },
+            ),
+        ];
+        let mut numbers: Vec<Html> = charts.iter().map(|c: &Chart| c.numbers.clone()).collect();
+        numbers.push(spark.numbers);
         Html::of(&Charts {
-            page: bigbrotr_serve::web::Page::default(),
-            charts: vec![
-                columns(&frame("a"), &days(20_785), &values),
-                series(&frame("b"), &days(20_785), &lines),
-                sparklines(&frame("c"), &days(20_785), &[one("relay", values.clone())]).numbers,
-                chart::meter(&frame("d"), &parts),
-                multiples(&frame("e"), &days(20_785), &lines),
-                stacked(&frame("f"), &days(20_785), &lines),
-                health_strip(
-                    &frame("g"),
-                    20_785,
-                    7,
-                    &[Health {
-                        relay: "wss://a.example",
-                        days: week(),
-                    }],
-                ),
-                timeline(
-                    &frame("h"),
-                    1_795_874_591,
-                    &[arrival("wss://a.example", Method::Live, 3_100)],
-                ),
-                bands(
-                    &frame("i"),
-                    (0, DAY),
-                    &[Band {
-                        relay: None,
-                        method: Method::Req,
-                        windows: &[window(0, 9, Status::Ok)],
-                        covered: 0.0,
-                    }],
-                ),
-                cumulative(
-                    &frame("j"),
-                    &Cover {
-                        things: "relays",
-                        whole: "events",
-                        curves: &[Curve {
-                            name: "all",
-                            points: &[(1, 1.0)],
-                        }],
-                    },
-                ),
-            ],
+            page: bigbrotr_serve::web::Page {
+                numbers,
+                tables,
+                ..bigbrotr_serve::web::Page::default()
+            },
+            charts,
         })
     }
     let db = TempDb::unmigrated().await;
     let web = Pages::default().public("/probe/charts", on_get(page));
     let addr = start(bare(&db).await, Routes::default(), web).await;
     for (query, open) in [
-        ("", 0),
-        ("?tables=open", 10),
-        ("?since=1&tables=open", 10),
-        ("?tables=closed", 0),
-        ("?tables", 0),
+        ("", false),
+        ("?tables=open", true),
+        ("?since=1&tables=open", true),
+        ("?tables=closed", false),
+        ("?tables", false),
     ] {
         let answer = get(addr, &format!("/probe/charts{query}")).await;
         assert_eq!(answer.status, 200);
         let found = tags(answer.text());
         let numbers: Vec<&Tag> = found.iter().filter(|t| t.is("chart-nums")).collect();
         assert_eq!(numbers.len(), 10);
-        assert_eq!(
-            numbers.iter().filter(|t| t.get("open").is_some()).count(),
-            open,
-            "{query}"
-        );
+        let folds: Vec<&Tag> = found.iter().filter(|t| t.name == "details").collect();
+        assert_eq!(folds.len(), 1, "{query}");
+        assert_eq!(folds[0].get("open").is_some(), open, "{query}");
         // each drawing names its numbers
         for tag in found
             .iter()
@@ -2632,7 +2633,7 @@ fn health_strips_fit_a_page() {
 
 /// The rows of a ranked list: each cell as its text.
 fn list(html: &str) -> Vec<Vec<String>> {
-    let found = tags(html.as_str());
+    let found = tags(html);
     let mut rows: Vec<Vec<String>> = Vec::new();
     for tag in found
         .iter()
@@ -2979,7 +2980,7 @@ fn months() -> Plot<'static> {
 }
 
 /// The small charts of a figure: the text over each, its SVG, and the text under it.
-fn small(tags: &[Tag]) -> Vec<(String, &[Tag], String)> {
+fn small_charts(tags: &[Tag]) -> Vec<(String, &[Tag], String)> {
     let starts = tags.iter().enumerate().filter(|(_, t)| t.is("mult"));
     starts
         .map(|(from, _)| {
@@ -3015,7 +3016,7 @@ fn multiples_share_x() {
     let shown = found.iter().take_while(|t| t.name != "details");
     let shown: String = shown.map(|t| t.text.as_str()).collect();
     assert!(shown.contains("Month (UTC), 2027-01 to 2027-04"), "{shown}");
-    let charts = small(&found);
+    let charts = small_charts(&found);
     assert_eq!(charts.len(), 6);
     let mut first: Option<Vec<(f64, f64)>> = None;
     for (((over, svg, under), values), name) in charts.iter().zip(&given).zip(names) {
@@ -3072,7 +3073,7 @@ fn multiples_of_many() {
     series[2].values = whole(&[7.0]);
     series[3].values[1] = Value::Low(9.0);
     let found = tags(multiples(&frame("m"), &months(), &series).as_str());
-    let charts = small(&found);
+    let charts = small_charts(&found);
     assert_eq!((charts.len(), table(&found)[0].len()), (80, 82));
     assert!(
         said(charts[0].1, 240.0)
@@ -3243,7 +3244,7 @@ fn stacked_of_odd_parts() {
 fn names_are_text() {
     const HOSTILE: &str = "wss://a.example/\"><script>alert(1)</script>\u{202e}<!--'&amp;";
     let shown = HOSTILE.replace('\u{202e}', "\\u{202e}");
-    let draw = |name: &str| -> Vec<Html> {
+    let draw = |name: &str| -> Vec<String> {
         let series = [one(name, whole(&[1.0, 2.0])), one(name, whole(&[3.0, 4.0]))];
         let window = [window(0, DAY, Status::Ok)];
         let band = Band {
@@ -3287,11 +3288,13 @@ fn names_are_text() {
             cumulative(&frame("e"), &cover),
             multiples(&frame("f"), &months(), &series),
             stacked(&frame("g"), &months(), &series),
-            sparklines(&frame("h"), &months(), &series).numbers,
+            sparklines(&frame("h"), &months(), &series)
+                .numbers
+                .to_string(),
         ]
     };
     let shape = |html: &str| -> Vec<(String, usize)> {
-        let found = tags(html.as_str()).into_iter();
+        let found = tags(html).into_iter();
         found.map(|t| (t.name, t.attributes.len())).collect()
     };
     for (harmless, hostile) in draw(&"x".repeat(shown.chars().count()))

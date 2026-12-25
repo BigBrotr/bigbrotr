@@ -9,7 +9,6 @@ use super::{
     Chart, Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
     silent,
 };
-use crate::web::html::Html;
 
 /// Lines from 0, each with its last, its largest and its smallest value beside it, and where there are more its name:
 /// at most four in one drawing (docs/spec/web.md#charts).
@@ -90,7 +89,7 @@ pub(super) fn draw(
     scale.grid(&mut drawing);
 
     draw_gaps(&mut drawing, lines, n, (TOP, scale.height));
-    for (name, values) in lines {
+    for (_, values) in lines {
         for (k, value) in values.iter().enumerate() {
             if let Value::Low(v) = value {
                 drawing.low(

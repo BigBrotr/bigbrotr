@@ -460,7 +460,7 @@ impl CoveragePage {
         let doc = lists.months.as_ref().or(lists.relays.as_ref());
         let as_of_ms = doc.map_or(0, |doc| doc.page.as_of_ms);
         let complete_to = doc.and_then(|doc| doc.complete_to.clone());
-        let of_months = &[
+        let own_months = &[
             "network", "state", "method", "status", "relay", "limit", "cursor",
         ];
         // On a page of its own each list has the parameters of the reader.
@@ -468,7 +468,7 @@ impl CoveragePage {
             None => address.to(JSON, &[], &[]),
             Some(_) => {
                 let limit = MONTHS.to_string();
-                address.to(JSON, of_months, &[("by", "month"), ("limit", &limit)])
+                address.to(JSON, own_months, &[("by", "month"), ("limit", &limit)])
             }
         });
         let relays_json = base.context.json(address.to(JSON, &["by"], &[]));
@@ -542,7 +542,7 @@ impl CoveragePage {
             low: low.join(", "),
             months: months.map(|_| chart.map(|chart| chart.figure).unwrap_or_default()),
             earlier: earlier
-                .map(|next| address.to(PATH, of_months, &[("by", "month"), ("cursor", next)])),
+                .map(|next| address.to(PATH, own_months, &[("by", "month"), ("cursor", next)])),
             relays: of_relays.map(|_| rows),
             choices: choices(address, filter),
             key,

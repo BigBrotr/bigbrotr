@@ -179,7 +179,7 @@ fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
             });
         }
     }
-    for (i, ((sighting, delay), name)) in own.iter().zip(&names).enumerate() {
+    for (i, ((_, delay), name)) in own.iter().zip(&names).enumerate() {
         let (words, track) = places(i);
         let figures = figures(*delay);
         let room = if narrow {

@@ -4,8 +4,8 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_query::missing::{self, Reason};
 use bigbrotr_serve::http::{self, Asked, Mounted, Problem, Routes};
-use bigbrotr_serve::web::blocks::{Add, Notice, Source, Title, Tone};
-use bigbrotr_serve::web::chart::{self, Axis, Frame, Plot, Series, Tables, Value};
+use bigbrotr_serve::web::blocks::{Add, Info, Notice, Source, Title, Tone};
+use bigbrotr_serve::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use bigbrotr_serve::web::{self, Context, Html, Page, Place, Reader, avatar, fmt, state};
 use bigbrotr_store::testkit::TempDb;
 
@@ -60,7 +60,7 @@ impl Written {
 #[template(
     source = r#"{% extends "base.html" %}{% import "blocks.html" as b %}{% block main %}{{ title }}{{ notice }}
 {% call b::block("event", "Content") %}<p class="author-line">{{ avatar }}<b class="d" lang="">{{ name }}</b> {{ short }}</p>
-<pre class="content" lang="" dir="auto">{{ content }}</pre>{{ source }}{% endcall %}{{ missing }}{{ value }}{{ chart }}{% endblock %}"#,
+<pre class="content" lang="" dir="auto">{{ content }}</pre>{{ source }}{% endcall %}{{ missing }}{{ value }}{{ chart.figure }}{% endblock %}"#,
     ext = "html"
 )]
 struct Blocks {
@@ -74,7 +74,7 @@ struct Blocks {
     source: Html,
     missing: Html,
     value: Html,
-    chart: Html,
+    chart: Chart,
 }
 
 fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
@@ -88,8 +88,6 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
         &Frame {
             id: "days",
             what: &name,
-            source: source.clone(),
-            tables: Tables::Closed,
         },
         &Plot {
             x: Axis::Days { first: 20_785 },
@@ -116,6 +114,9 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
                 ..Context::default()
             },
             place: Some(Place::Events),
+            numbers: vec![chart.numbers.clone()],
+            method: vec![Html::text(&written.url)],
+            sources: vec![source.clone()],
             json: vec![format!("/v1/relays/{url}")],
             cli: Some(format!("bigbrotr relay {url}")),
             ..Page::default()
@@ -123,8 +124,15 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
         title: Title {
             kind: name.clone(),
             id: Some(Html::text(&url)),
-            json: Some(format!("/v1/relays/{url}")),
             facts: vec![Html::text(&name)],
+            info: Some(
+                Info {
+                    id: "name",
+                    of: name.clone(),
+                    text: url.clone(),
+                }
+                .into(),
+            ),
         }
         .into(),
         notice: Notice {

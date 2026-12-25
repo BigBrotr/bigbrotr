@@ -28,7 +28,7 @@ pub(super) fn movement(doc: &StatusHoursDoc, to: impl Fn(&str) -> String) -> Mov
     let spans = [
         ("24 hours", "day", Last::Day),
         ("30 days", "month", Last::Month),
-        ("400 days", "all", Last::All),
+        ("13 months", "all", Last::All),
     ];
     let spans = spans.map(|(text, word, last)| Choice {
         text: text.to_owned(),

@@ -8,7 +8,6 @@ use super::hit::draw_hits;
 use super::{
     Chart, Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
 };
-use crate::web::html::Html;
 
 /// The class of each part, from the floor up, and its form in the key: the data colours in their order, as many as a
 /// chart has parts at most (docs/spec/web.md#charts).

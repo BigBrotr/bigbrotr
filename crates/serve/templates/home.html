@@ -33,7 +33,7 @@
 {%- endif %}
 {%- if !changes.is_empty() %}
 <section class="block" id="changes" aria-labelledby="h-changes"><div class="head"><h2 id="h-changes">What changed</h2></div>
-<ul class="said">{% for change in changes %}<li>{{ fmt::said(change) }}</li>{% endfor %}</ul></section>
+<ul class="changes">{% for change in changes %}<li>{{ fmt::said(change) }}</li>{% endfor %}</ul></section>
 {%- endif %}
 <div class="home-more"><nav class="entries" aria-label="Where to go">
 {%- for (href, name, what) in [

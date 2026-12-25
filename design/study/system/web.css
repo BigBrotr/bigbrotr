@@ -145,7 +145,7 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 
 /* ---------- the answer: one large number, what it is of, its change; two smaller ones at most ---------- */
 .ans { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-4); margin-top: var(--s-5); max-width: none; }
-.ans-n { font: 650 var(--text-display)/1.1 var(--font-text); letter-spacing: -0.02em; color: var(--ink); }
+.ans-n { font: 650 var(--text-display)/var(--lh-display) var(--font-text); letter-spacing: -0.02em; color: var(--ink); }
 .ans-n .unit { font-size: var(--text-h2); margin-left: var(--s-1); }
 .ans-w { font-size: var(--text-h2); line-height: var(--lh-h2); }
 .ans-c { color: var(--muted); }
@@ -838,9 +838,10 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
    not good or bad here. */
 .sign.ink { color: var(--ink); }
 .chg .sign { margin-right: var(--s-1); }
-/* A tile: a figure with a change line and a small series at the right of its number. Four rows: the label, the
-   number, two lines. A second row of tiles has a hairline over it. */
-.figs.tiles > div { grid-row: span 4; }
+/* A tile: a figure with a change line, and its periods as small columns at its foot. Five rows: the label, the number,
+   two lines, the columns. A second row of tiles has a hairline over it. */
+.figs.tiles > div { grid-row: span 5; }
+.figs.tiles > div > .chart { grid-row: 5; min-width: 0; margin-top: var(--s-2); }
 .figs.tiles .fig-num { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--s-3); }
 .figs.tiles .fig-num .unit { font-size: var(--text-sm); }
 .tile-s { margin-left: auto; align-self: center; }
@@ -866,7 +867,8 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
   .figs.tiles > div:last-child:nth-child(odd) { grid-column: auto; }
   .figs.tiles .fig-label { grid-column: 1; align-self: center; margin-bottom: 0; }
   .figs.tiles .fig-num { grid-column: 2; grid-row: 1; justify-content: flex-end; }
-  .figs.tiles .fig-sub { grid-column: 1 / -1; }
+  .figs.tiles .fig-sub, .figs.tiles > div > .chart { grid-column: 1 / -1; }
+  .figs.tiles > div > .chart { grid-row: auto; }
   .tile-s { display: none; }
 }
 /* the box of the home has its own label over it */
@@ -1136,7 +1138,18 @@ dl.facts.screen > dd li .sign.warn, dl.facts.screen > dd li .sign.err { margin-l
 .block > .screen + .cap { margin-top: var(--s-3); color: var(--ink); font-size: var(--text-md); line-height: var(--lh-md); }
 /* the alerts that fire, under the verdict: the fix of each is its last cell */
 .block > .tbl.firing + dl.facts.setup { margin-top: var(--s-3); }
-/* the parts of the status page stand side by side: one label width, so the values of two blocks start at one edge */
+/* what the installation did over time: four charts of one axis */
+.moved { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-6); margin-top: var(--s-4); }
+.moved > section { min-width: 0; }
+@media (max-width: 900px) { .moved { grid-template-columns: minmax(0, 1fr); } }
+/* the parts, closed: a line for each, as the folds at the end of a page */
+.parts { margin-top: var(--s-3); border-bottom: var(--hair) solid var(--line); }
+.part { border-top: var(--hair) solid var(--line); padding: var(--s-3) 0; }
+.part > summary { cursor: pointer; width: max-content; max-width: 100%; }
+.part > summary:hover, .part > summary.is-hover { color: var(--accent); }
+.part > summary > h3 { display: inline; font: 650 var(--text-md)/var(--lh-md) var(--font-text); margin: 0; }
+.part[open] > summary { margin-bottom: var(--s-3); }
+/* one label width, so the values of two parts start at one edge */
 .parts dl.facts:not(.setup) { grid-template-columns: 184px minmax(0, max(var(--measure), 448px)); }
 @media (max-width: 560px) { .parts dl.facts:not(.setup) { grid-template-columns: minmax(0, 1fr); } }
 /* a part of the status page that is one block of a group: its chain facts under the lag table */

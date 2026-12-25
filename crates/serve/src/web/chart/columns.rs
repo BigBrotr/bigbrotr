@@ -7,7 +7,6 @@ use super::{
     Chart, Column, Frame, LOW, Plot, Value, draw_gaps, nothing, number, numbers, plotted, shown,
     silent,
 };
-use crate::web::html::Html;
 
 /// A column is this part of its period.
 pub(super) const BAR: f64 = 0.62;

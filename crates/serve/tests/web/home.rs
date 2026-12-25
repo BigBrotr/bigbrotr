@@ -1,7 +1,5 @@
 //! The home and the universal box (docs/spec/web.md#home), over a socket.
 
-use std::time::SystemTime;
-
 use bigbrotr_serve::{http, web};
 use serde_json::Value;
 

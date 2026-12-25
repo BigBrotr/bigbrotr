@@ -11,6 +11,7 @@ use bigbrotr_store::pg::rows::job::{self, BackupRun, BackupStatus};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
+use bigbrotr_store::pg::rows::status_hour::Hour;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::Lanes;
 use serde_json::{Value, json};

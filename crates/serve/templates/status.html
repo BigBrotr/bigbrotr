@@ -2,7 +2,7 @@
 
 {#- A closed part, with the command that prints it. Its id is inside, so a link to it opens it. -#}
 {%- macro part(id, name, aside, tick) -%}
-<details class="part"><summary><h2>{{ name }}</h2></summary>
+<details class="part"><summary><h3>{{ name }}</h3></summary>
 <div id="{{ id }}">
   {% if !aside.is_empty() %}<p class="cap"><code class="nowrap">{{ aside }}</code> prints the same</p>{% endif %}
   {% if let Some(since) = tick.silent() %}<p class="say">{{ crate::web::state::lens(Lens::Down, "stale") }} no sign of life since {{ since }}: these are the last values.</p>{% endif %}
@@ -53,7 +53,7 @@
 <section class="group" id="parts" aria-labelledby="h-parts"><h2 id="h-parts">Every part</h2>
 <div class="parts">
 {%- if !is_welcome %}
-<details class="part"><summary><h2>Summary</h2></summary><div>{{ summary }}</div></details>
+<details class="part"><summary><h3>Summary</h3></summary><div>{{ summary }}</div></details>
 {%- endif %}
 {%- if let Some((tick, c)) = collect %}
 {% call part("collect", "Collect", "bigbrotr status collect", tick) %}
@@ -165,7 +165,7 @@ no run yet
 </dl>
 {% endcall %}
 {%- endif %}
-<details class="part"><summary><h2>Roles</h2></summary><div id="roles">
+<details class="part"><summary><h3>Roles</h3></summary><div id="roles">
   <dl class="facts">
   {%- for role in roles -%}
   <dt><code>{{ role.name }}</code></dt><dd class="w">{{ role.since }}<span class="note">last sign of life {{ role.age }} ago{% if role.prunes %}&nbsp;· waits for a prune{% endif %}</span></dd>
@@ -175,10 +175,10 @@ no run yet
   <p class="cap">Whether each role runs with the files of the install folder is not said here: this page does not see that folder. On the host, <code>bigbrotr status</code> says it.</p>
   {%- endif %}
 </div></details>
-<details class="part"><summary><h2>Alerts that ended, and their delivery</h2></summary><div id="alerts">
+<details class="part"><summary><h3>Alerts that ended, and their delivery</h3></summary><div id="alerts">
   {%- if doc.alerts.is_none() %}<p class="say">{{ self.dash() }} <code>maintain</code> has evaluated no rule yet.</p>
   {%- endif %}
-  <h3 class="minor">Ended in the last 24 h</h3>
+  <h4 class="minor">Ended in the last 24 h</h4>
   {%- if let Some(ended) = doc.alerts_ended -%}
   {%- if ended.is_empty() %}<p class="say">None.</p>
   {%- else %}<table class="tbl rows mid alerts"><thead><tr><th>Alert</th><th>Severity</th><th>From (UTC)</th><th>To (UTC)</th></tr></thead><tbody>

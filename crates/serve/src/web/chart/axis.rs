@@ -1,7 +1,5 @@
 //! The x axis of a chart: periods of one length, in UTC, or buckets.
 
-use askama::Template;
-
 use super::super::fmt::{self, DAY_MS, To};
 use super::super::html::Html;
 use super::draw::{Anchor, Drawing, Mark, Pc, Px, Text, width};
