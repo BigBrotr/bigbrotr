@@ -200,7 +200,9 @@ mod tests {
         let from = Span::of(Last::All).oldest(at(MIDNIGHT + 5));
         // the two weeks of now began on 2026-11-30
         assert_eq!(from, monday - 168 - 27 * 336);
-        assert!(28 * 336 <= 400 * 24);
+        let back = |now: i32| now - Span::of(Last::All).oldest(at(now));
+        let most = (MIDNIGHT..MIDNIGHT + 336).map(back).max();
+        assert!(most.unwrap() <= 400 * 24);
         let doc = document(&[row(from, 1)], Last::All, at(MIDNIGHT + 5));
         assert_eq!(doc.items.len(), 28);
         assert_eq!(doc.from_ms, i64::from(from) * HOUR_MS);
