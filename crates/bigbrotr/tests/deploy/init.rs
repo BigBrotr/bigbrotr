@@ -12,10 +12,17 @@ use serde_json::{Value, json};
 
 use super::Removed;
 use super::generated::{BASE, BIN, SEEDS, mounts, this_build};
+use super::read;
 use super::stack::release_compose;
 
 /// `docker run … init FLAGS --json` in the folder `dir` of the host: the exit code and the document.
 fn init(dir: &Path, flags: &[&str]) -> (i32, Value) {
+    let [binary, seeds] = mounts();
+    init_with(dir, flags, [binary, seeds])
+}
+
+/// `init` with `mounts`: the binary and the seed list.
+fn init_with(dir: &Path, flags: &[&str], mounts: [String; 2]) -> (i32, Value) {
     let own = fs::metadata(dir).unwrap();
     let release = dir.with_file_name("release.yaml");
     fs::write(&release, release_compose()).unwrap();
@@ -43,7 +50,7 @@ fn init(dir: &Path, flags: &[&str]) -> (i32, Value) {
         "{}:/usr/share/bigbrotr/compose.yaml:ro",
         release.display()
     ));
-    for mount in mounts() {
+    for mount in mounts {
         run.args(["-v", &mount]);
     }
     let out = run
@@ -88,6 +95,40 @@ impl Drop for Project {
         ];
         self.run(Path::new("docker"), &down, &self.0);
     }
+}
+
+/// Property: the command takes the relays of `seeds:N` from the lines of the seed list that its file reaches, and its
+/// answer says how many there are and which key brings the others. Source of truth: the list here.
+#[test]
+fn seeds_on_the_networks_of_the_file() {
+    let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
+    let _removed = Removed(at.clone());
+    let dir = at.join("relays");
+    fs::create_dir_all(&dir).unwrap();
+    let onion = format!("ws://{}.onion", "a".repeat(56));
+    let list = read("config/tracer-seeds.txt");
+    let first = list.lines().find(|l| l.starts_with("wss://")).unwrap();
+    let first = first.split_whitespace().next().unwrap();
+    let list = format!("{list}{onion}  # 0.2 1.1\nwss://b.example.com  # 0.3 1.2\n");
+    let seeds = at.join("seeds.txt");
+    fs::write(&seeds, list).unwrap();
+    let [binary, _] = mounts();
+    let flags = ["--yes", "--force", "--relays", "seeds:3"];
+    let mounts = [binary, format!("{}:{SEEDS}:ro", seeds.display())];
+    let (code, doc) = init_with(&dir, &flags, mounts);
+    assert_eq!(
+        (code, &doc["answers"]["relays"]),
+        (0, &json!("seeds:2")),
+        "{doc}"
+    );
+    let file = fs::read_to_string(dir.join("bigbrotr.toml")).unwrap();
+    let relays = format!("\n  \"{first}\",\n  \"wss://b.example.com\",\n]\n");
+    assert!(file.contains(&relays), "{file}");
+    let warnings = doc["warnings"].as_array().unwrap();
+    let says = "The file has 2 relays, not 3: the seed list has no more on clearnet. On tor it has 1: to read them, add \
+                \"tor\" to networks in [collect] and their URLs to relays.";
+    let is_said = |w: &Value| w.as_str() == Some(says);
+    assert!(warnings.iter().any(is_said), "{warnings:?}");
 }
 
 /// Property: in the container of the install command `init` writes a folder that belongs to its user, with the

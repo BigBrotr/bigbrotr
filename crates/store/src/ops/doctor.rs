@@ -1287,11 +1287,19 @@ async fn every_key(
     // completes a row between the two has written its sightings before it deleted the row, so no cut body counts,
     // and a row that the second read finds sighted gives no warning (docs/spec/data.md#write-chain).
     let [first_sightings, first_events] = first;
-    let journal = if !first_events.is_empty() && settle(store, wait).await? == Ended::Stopped {
-        epoch_journal::read(pg).await?
-    } else {
-        Vec::new()
-    };
+    let mut journal: Vec<Journal> = Vec::new();
+    if !first_events.is_empty() && settle(store, wait).await? == Ended::Stopped {
+        // Of each row the entries of these bodies alone, one row in memory at a time.
+        let keys: HashSet<&Key> = first_events.iter().flat_map(|(_, keys)| keys).collect();
+        epoch_journal::each(pg, |mut row| {
+            row.entries.retain(|e| keys.contains(&entry_key(e)));
+            match journal.last_mut() {
+                Some(last) if last.epoch == row.epoch => last.entries.extend(row.entries),
+                _ => journal.push(row),
+            }
+        })
+        .await?;
+    }
     let mut without_event = 0;
     let mut events_again = HashSet::new();
     for (part, sightings) in first_sightings {
@@ -1367,14 +1375,14 @@ async fn record_partitions(ch: &clickhouse::Client) -> Result<Vec<u32>, Error> {
     .map_err(ch_error("read the partitions of the record"))
 }
 
-/// An epoch that collect stopped in after its `events` step: its `epoch_journal` row holds the sightings of bodies
+/// An epoch that collect stopped in after its `events` step: its `epoch_journal` rows hold the sightings of bodies
 /// that have none, and the next start of collect writes them (docs/spec/cli.md#doctor, `epoch-cut`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cut {
     epoch: u64,
-    /// The sightings of the row whose body has none, one per id, relay and method, as the start writes them.
+    /// The sightings of the epoch whose body has none, one per id, relay and method, as the start writes them.
     sightings: u64,
-    /// `false` from a sample: `sightings` are those of every body of the row, the most that the start writes.
+    /// `false` from a sample: `sightings` are those of every body of the epoch, the most that the start writes.
     whole: bool,
 }
 
@@ -1394,22 +1402,18 @@ impl Cut {
     }
 }
 
-/// The bodies with no sighting that `again` holds and no journal row holds, and per row that holds one of them its
-/// cut. A row with no such body gives no cut: its bodies were not written, or they have their sightings. A torn row
-/// never reaches here: `epoch_journal::read` refuses it, so no key of it hides a body.
+/// The bodies with no sighting that `again` holds and no epoch of the journal holds, and per epoch that holds one of
+/// them its cut. An epoch with no such body gives no cut: its bodies were not written, or they have their sightings. A
+/// torn row never reaches here: `epoch_journal::each` refuses it, so no key of it hides a body.
 fn cut(again: &HashSet<Key>, journal: &[Journal]) -> (u64, Vec<Cut>) {
-    let key = |e: &epoch_journal::Entry| Key {
-        created_at: e.created_at,
-        id: e.id,
-    };
     let journaled: HashSet<Key> = journal
         .iter()
-        .flat_map(|r| r.entries.iter().map(key))
+        .flat_map(|r| r.entries.iter().map(entry_key))
         .collect();
     let cuts = journal
         .iter()
         .filter_map(|row| {
-            let sightings = sightings(row, |e| again.contains(&key(e)));
+            let sightings = sightings(row, |e| again.contains(&entry_key(e)));
             (sightings > 0).then(|| Cut {
                 epoch: row.epoch,
                 sightings: crate::count(sightings),
@@ -1421,7 +1425,7 @@ fn cut(again: &HashSet<Key>, journal: &[Journal]) -> (u64, Vec<Cut>) {
     (crate::count(again.len() - held), cuts)
 }
 
-/// The sightings that the start of collect writes for the entries `of` of a journal row: one per id, relay and method.
+/// The sightings that the start of collect writes for the entries `of` of `row`: one per id, relay and method.
 fn sightings(row: &Journal, of: impl Fn(&epoch_journal::Entry) -> bool) -> usize {
     let of: HashSet<([u8; 32], u32, i8)> = row
         .entries
@@ -1437,6 +1441,13 @@ fn sightings(row: &Journal, of: impl Fn(&epoch_journal::Entry) -> bool) -> usize
 struct Key {
     created_at: u64,
     id: [u8; 32],
+}
+
+fn entry_key(e: &epoch_journal::Entry) -> Key {
+    Key {
+        created_at: e.created_at,
+        id: e.id,
+    }
 }
 
 /// The longest wait for the epoch in flight. Start value: a chain has no deadline (docs/spec/flow.md#epoch), and the

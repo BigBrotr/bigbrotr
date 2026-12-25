@@ -1552,7 +1552,9 @@ async fn schema_and_memory_keys() {
         ["clickhouse", "collect", "postgres"]
     );
     for service in ["clickhouse", "postgres"] {
-        let limit = &check["memory"][format!("{service}_bytes")];
+        let parts = check["memory"]["parts"].as_array().unwrap();
+        let part = parts.iter().find(|p| p["service"] == service).unwrap();
+        let limit = &part["bytes"];
         assert_eq!(
             memory[service],
             json!({ "limit_bytes": limit }),
@@ -1680,8 +1682,9 @@ async fn delayed_inserts_not_read_without_key() {
 
 // Property: `status collect -v` shows the global pace of new connections of the file (20 by default, 7 when the
 // file says 7), and `relay show` the cold quota of one relay that `config check` derives from the same file: 1/16 of
-// the cold total, at least 2 MiB; a file whose pace breaks its rule is a problem of exit 2 for both. Source of truth:
-// docs/spec/flow.md#permits (row "cold per relay"), docs/spec/config.md#resources (the key and its default), the
+// the cold total, at least 2 MiB; a file whose pace breaks its rule is a problem of exit 2 for `status`, and `relay show`
+// answers and names it. Source of truth: docs/spec/flow.md#permits (row "cold per relay"),
+// docs/spec/config.md#resources (the key and its default), docs/spec/cli.md#file-with-an-error, the
 // `config check --json` of the same file.
 #[tokio::test]
 async fn shows_pace_and_relay_quota() {
@@ -1746,12 +1749,13 @@ async fn shows_pace_and_relay_quota() {
             Some(per_relay)
         );
     }
-    for args in [
-        &["status", "collect"][..],
-        &["relay", "show", "wss://relay.example.org"],
+    // `relay show` reads the databases alone, so there the error is a line of its log.
+    for (args, code) in [
+        (&["status", "collect"][..], 2),
+        (&["relay", "show", "wss://relay.example.org"], 0),
     ] {
         let out = with_file(&broken, args, &env);
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(
             stderr.contains("new_connections_per_second = 0"),

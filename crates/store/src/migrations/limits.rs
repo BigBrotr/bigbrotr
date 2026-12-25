@@ -13,8 +13,13 @@
 use super::quarter_threads;
 use crate::{Error, ch_error};
 
-/// The memory cap of one query of `reader`, the start value of the schema file.
-const QUERY_CAP: u64 = 4_000_000_000;
+/// The least threads of one query of `reader`: a read waits for the disk too, so on few cores one thread for each core
+/// reads too little at a time.
+const QUERY_THREADS: u64 = 4;
+
+/// The least bound on the result of one query of `reader`: a result leaves the engine block by block, so it can be larger
+/// than the memory of the query.
+const RESULT: u64 = 1_000_000_000;
 
 /// The memory cap of one query of `reader_public`, the start value of the schema file.
 const PUBLIC_QUERY_CAP: u64 = 1_000_000_000;
@@ -47,6 +52,10 @@ pub(super) struct Limits {
     query_bytes: u64,
     /// `max_memory_usage_for_user` of `bb_reader`: all queries of one reader user at once.
     user_bytes: u64,
+    /// `max_threads` of `bb_reader`: one query.
+    query_threads: u64,
+    /// `max_result_bytes` of `bb_reader`: one query.
+    result_bytes: u64,
     /// `max_concurrent_queries_for_user` of `bb_reader`.
     queries: u64,
     /// `max_concurrent_threads` of the workload `reads`.
@@ -60,19 +69,23 @@ pub(super) struct Limits {
 }
 
 impl Limits {
-    /// The formulas of docs/spec/flow.md#reader-limits and docs/spec/flow.md#jobs-limits: per query min(4 GB, share /
-    /// 4), at least 256 MiB; all queries share / 2, at least one query; the concurrency all queries / 256 MiB, from 4
-    /// to 16; the threads cores / 2, at least 1. Per anonymous query min(1 GB, share / 8), at least 256 MiB; all of
+    /// The formulas of docs/spec/flow.md#reader-limits and docs/spec/flow.md#jobs-limits. The SQL of the owner grows with
+    /// the machine: per query share / 4, at least 256 MiB, cores / 2 threads, at least 4, and a result of the same bytes,
+    /// at least 1 GB; all queries share / 2, at least one query; the concurrency all queries / 256 MiB, from 4 to 16; the
+    /// threads of all cores / 2, at least 1. Per anonymous query min(1 GB, share / 8), at least 256 MiB; all of
     /// them share / 8, at least one query. Per statement of a job share / 3, at least 256 MiB.
     pub(super) fn of(m: Machine) -> Limits {
-        let query_bytes = (m.clickhouse_share / 4).clamp(SMALL_READ, QUERY_CAP);
+        let query_bytes = (m.clickhouse_share / 4).max(SMALL_READ);
+        let threads = (m.cores / 2).max(1);
         let user_bytes = (m.clickhouse_share / 2).max(query_bytes);
         let public_query_bytes = (m.clickhouse_share / 8).clamp(SMALL_READ, PUBLIC_QUERY_CAP);
         Limits {
             query_bytes,
             user_bytes,
+            query_threads: threads.max(QUERY_THREADS),
+            result_bytes: query_bytes.max(RESULT),
             queries: (user_bytes / SMALL_READ).clamp(MIN_QUERIES, MAX_QUERIES),
-            threads: (m.cores / 2).max(1),
+            threads,
             public_query_bytes,
             public_bytes: (m.clickhouse_share / 8).max(public_query_bytes),
             job_bytes: (m.clickhouse_share / 3).max(MIN_JOB),
@@ -86,10 +99,14 @@ impl Limits {
     fn profile(&self) -> String {
         format!(
             "ALTER SETTINGS PROFILE bb_reader SETTINGS readonly = 2, max_execution_time = 600 MIN 1 MAX 3600, \
-             max_memory_usage = {} CONST, max_memory_usage_for_user = {} CONST, max_threads = 4 CONST, \
-             max_concurrent_queries_for_user = {} CONST, use_concurrency_control = 1 CONST, \
-             max_result_bytes = 1000000000 CONST, workload = 'reads_operator' CONST",
-            self.query_bytes, self.user_bytes, self.queries
+             max_memory_usage = {} CONST, max_memory_usage_for_user = {} CONST, \
+             max_threads = {threads} MIN 1 MAX {threads}, max_concurrent_queries_for_user = {} CONST, \
+             use_concurrency_control = 1 CONST, max_result_bytes = {} CONST, workload = 'reads_operator' CONST",
+            self.query_bytes,
+            self.user_bytes,
+            self.queries,
+            self.result_bytes,
+            threads = self.query_threads
         )
     }
 
@@ -166,92 +183,88 @@ mod tests {
     /// A share at which every limit is at its cap: the values of the schema file, and 8 GB for all queries.
     const START_SHARE: u64 = 16_000_000_000;
 
-    /// The ClickHouse share of `memory`: (memory − census 1 GiB − maintain 1 GiB) × 0.62 (docs/spec/config.md#shares).
-    fn share(memory: u64) -> u64 {
-        (memory - 2 * 1024 * 1024 * 1024) * 62 / 100
-    }
-
-    // Property: each limit follows the share and the cores by the formulas of docs/spec/flow.md#reader-limits, with
-    // its bounds: the shares of `memory = "6GB"` (2.39 GB, the table of docs/spec/config.md#shares) and `"24GB"`, at
-    // 4 and 28 cores; a share so small that share / 4 is below one small read (256 MiB) keeps 256 MiB per query and all
-    // queries at least one query; one core keeps one thread; the start share gives the values of the schema file. The
-    // anonymous queries take an eighth of the share, one of them at most 1 GB, and at least 256 MiB each and together.
-    // Source of truth: the formulas worked by hand.
+    // Property: each limit follows the share and the cores by the formulas of docs/spec/flow.md#reader-limits, with its
+    // bounds: the shares of `memory = "3GB"` (1.43 GB, the table of docs/spec/config.md#shares) and `"24GB"`, at 4 and 28
+    // cores; a share so small that share / 4 is below one small read (256 MiB) keeps 256 MiB per query and all queries at
+    // least one query; one core keeps one thread for all reads and four for one; the start share gives the values of the
+    // schema file, but for the result, whose least value stands there. The anonymous queries take an eighth of the share, one of them at most 1 GB, and at least 256 MiB each
+    // and together, on every machine. Source of truth: the formulas worked by hand.
     #[test]
     fn limits_follow_the_share_and_the_cores() {
-        assert_eq!(share(6_000_000_000), 2_388_560_138);
+        const SMALLEST: u64 = 1_434_299_808;
+        const LARGE: u64 = 15_924_299_808;
         let cases = [
-            // 597,140,034 per query; 1,194,280,069 / 268,435,456 = 4.4 queries.
+            // 358,574,952 per query; 717,149,904 / 268,435,456 = 2.7 queries, so 4.
             (
-                share(6_000_000_000),
-                4,
-                (597_140_034, 1_194_280_069, 4, 2),
-                (298_570_017, 298_570_017),
-                796_186_712,
+                (SMALLEST, 4),
+                (358_574_952, 717_149_904, 4),
+                (4, 1_000_000_000, 2),
+                (268_435_456, 268_435_456),
+                478_099_936,
             ),
             (
-                share(6_000_000_000),
-                28,
-                (597_140_034, 1_194_280_069, 4, 14),
-                (298_570_017, 298_570_017),
-                796_186_712,
-            ),
-            // 3,387,140,034 per query; 6,774,280,069 / 268,435,456 = 25.2, so 16.
-            (
-                share(24_000_000_000),
-                4,
-                (3_387_140_034, 6_774_280_069, 16, 2),
-                (1_000_000_000, 1_693_570_017),
-                4_516_186_712,
+                (SMALLEST, 28),
+                (358_574_952, 717_149_904, 4),
+                (14, 1_000_000_000, 14),
+                (268_435_456, 268_435_456),
+                478_099_936,
             ),
             (
-                share(24_000_000_000),
-                28,
-                (3_387_140_034, 6_774_280_069, 16, 14),
-                (1_000_000_000, 1_693_570_017),
-                4_516_186_712,
+                (LARGE, 4),
+                (3_981_074_952, 7_962_149_904, 16),
+                (4, 3_981_074_952, 2),
+                (1_000_000_000, 1_990_537_476),
+                5_308_099_936,
+            ),
+            // The owner of a large machine gets a large query; a visitor gets the same as everywhere.
+            (
+                (44_000_000_000, 28),
+                (11_000_000_000, 22_000_000_000, 16),
+                (14, 11_000_000_000, 14),
+                (1_000_000_000, 5_500_000_000),
+                14_666_666_666,
             ),
             // 2,744,280,069 / 268,435,456 = 10.2 queries.
             (
-                share(11_000_000_000),
-                3,
-                (1_372_140_034, 2_744_280_069, 10, 1),
+                (5_488_560_138, 3),
+                (1_372_140_034, 2_744_280_069, 10),
+                (4, 1_372_140_034, 1),
                 (686_070_017, 686_070_017),
                 1_829_520_046,
             ),
             (
-                START_SHARE,
-                28,
-                (4_000_000_000, 8_000_000_000, 16, 14),
+                (START_SHARE, 2),
+                (4_000_000_000, 8_000_000_000, 16),
+                (4, 4_000_000_000, 1),
                 (1_000_000_000, 2_000_000_000),
                 5_333_333_333,
             ),
             (
-                600_000_000,
-                1,
-                (268_435_456, 300_000_000, 4, 1),
+                (600_000_000, 1),
+                (268_435_456, 300_000_000, 4),
+                (4, 1_000_000_000, 1),
                 (268_435_456, 268_435_456),
                 268_435_456,
             ),
             (
-                0,
-                0,
-                (268_435_456, 268_435_456, 4, 1),
+                (0, 0),
+                (268_435_456, 268_435_456, 4),
+                (4, 1_000_000_000, 1),
                 (268_435_456, 268_435_456),
                 268_435_456,
             ),
             (
-                u64::MAX,
-                u64::MAX,
-                (4_000_000_000, u64::MAX / 2, 16, u64::MAX / 2),
+                (u64::MAX, u64::MAX),
+                (u64::MAX / 4, u64::MAX / 2, 16),
+                (u64::MAX / 2, u64::MAX / 4, u64::MAX / 2),
                 (1_000_000_000, u64::MAX / 8),
                 u64::MAX / 3,
             ),
         ];
         for (
-            clickhouse_share,
-            cores,
-            (query_bytes, user_bytes, queries, threads),
+            (clickhouse_share, cores),
+            (query_bytes, user_bytes, queries),
+            (query_threads, result_bytes, threads),
             (public_query_bytes, public_bytes),
             job_bytes,
         ) in cases
@@ -264,6 +277,8 @@ mod tests {
                 Limits {
                     query_bytes,
                     user_bytes,
+                    query_threads,
+                    result_bytes,
                     queries,
                     threads,
                     public_query_bytes,
@@ -276,8 +291,8 @@ mod tests {
     }
 
     // Property: the profile that the user step writes at each start is the statement of the schema file that sets
-    // `bb_reader` whole, with the derived values in place of its memory and concurrency and the memory of all queries
-    // after the memory of one, so a start sets no setting of the file to another value and drops none; each workload
+    // `bb_reader` whole, with the derived values in place of its memory, threads, result and concurrency and the
+    // memory of all queries after the memory of one, so a start sets no setting of the file to another value and drops none; each workload
     // is the statement of the file that makes it, with the CPU share in place of its parameter; and the memory of one
     // anonymous query at the start share is the one of the file.
     // Source of truth: the text of the file.
@@ -301,7 +316,11 @@ mod tests {
         let file = words(statement).join(" ");
         let written = words(&start.profile())
             .join(" ")
-            .replace(" max_memory_usage_for_user = 8000000000 CONST,", "");
+            .replace(" max_memory_usage_for_user = 8000000000 CONST,", "")
+            .replace(
+                "max_result_bytes = 4000000000",
+                "max_result_bytes = 1000000000",
+            );
         assert_eq!(written, file);
         assert_eq!(
             words(&start.workload()).join(" "),

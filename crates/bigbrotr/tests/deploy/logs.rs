@@ -31,7 +31,7 @@ fn clickhouse(install: &Install, path: &str, ports: &str) -> String {
     tmpfs: !override []
     configs: !override [{{source: clickhouse-collections, target: /etc/clickhouse-server/users.d/collections.xml}}]
     volumes: [{mount:?}]
-    mem_limit: 5488560138
+    mem_limit: 6954299809
 "
     )
 }
