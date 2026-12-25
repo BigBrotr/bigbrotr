@@ -322,6 +322,7 @@ impl HomePage {
                 let frame = Frame {
                     id: "relays-answered",
                     what: "Relays that answered, by day",
+                    is_half: false,
                 };
                 let chart = chart::small(
                     &frame,
@@ -340,6 +341,7 @@ impl HomePage {
             let frame = Frame {
                 id: "events-day",
                 what: "Events seen by day",
+                is_half: true,
             };
             chart::columns(&frame, &plot, &values)
         });
@@ -483,7 +485,11 @@ fn headline(
         period: "Month",
         unit: "",
     };
-    let frame = Frame { id, what: label };
+    let frame = Frame {
+        id,
+        what: label,
+        is_half: false,
+    };
     let chart = chart::small(&frame, &plot, &values.collect::<Vec<_>>());
     let low = last.coverage.is_some_and(|coverage| coverage.low_coverage);
     let low = if low { " (low coverage)" } else { "" };
@@ -555,6 +561,7 @@ fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> 
     let frame = Frame {
         id: "families",
         what: "Events by family of kinds",
+        is_half: false,
     };
     let ranking = Ranking {
         things: "Family",

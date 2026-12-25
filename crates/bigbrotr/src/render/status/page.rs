@@ -193,6 +193,8 @@ fn each_number_is_a_field() {
             let age_ms = role["heartbeat_age_s"].as_i64().unwrap() * 1000;
             fields.push(super::super::form::second(doc.as_of_ms - age_ms));
         }
+        // the line of the source has the time of the document, to the minute
+        fields.push(super::super::form::second(doc.as_of_ms)[..16].to_owned());
         let page = page(&doc, true);
         let page = within(&page, "main");
         for (i, tag) in page.iter().enumerate() {

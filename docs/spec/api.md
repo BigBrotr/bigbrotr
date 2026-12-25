@@ -334,7 +334,7 @@ The text that a command prints for people is a rendering of its document and not
 | Schema | Object | CLI with `--json` | HTTP (v0.6) | Kind |
 |---|---|---|---|---|
 | `bigbrotr.status/1` | the installation's roles, lag, disk, alerts, setup gaps | `bigbrotr status` (v0.2; verdict, alerts and setup v0.3) | `GET /v1/status` | object ([Status](#res-status)) |
-| `bigbrotr.status.hours/1` | what the installation received and used over time, by hour, day or week | — (the charts of the status page) | `GET /v1/status/hours` | object ([The status over time](#res-status-hours)) |
+| `bigbrotr.status.hours/1` | what the installation received and used over time, by hour, day or two weeks | — (the charts of the status page) | `GET /v1/status/hours` | object ([The status over time](#res-status-hours)) |
 | `bigbrotr.event/1` | one event, its presence summary, the author's write relays at its `created_at` | `bigbrotr event <id>` (v0.3) | `GET /v1/events/{id}` | object ([Event](#res-event)) |
 | `bigbrotr.event_relays/1` | every collected relay of one event: its presence word, its sightings and its proof | `bigbrotr event <id> --relays` (v0.4) | `GET /v1/events/{id}/relays` | page ([Relays of an event](#res-event-relays)) |
 | `bigbrotr.relays/1` | relays matching a filter | `bigbrotr relay list` (v0.3) | `GET /v1/relays` | page ([Relays](#res-relays)) |
@@ -1583,7 +1583,7 @@ $ curl -s -H "authorization: Bearer $OPS" 'http://localhost:7070/v1/status/hours
       "memory_bytes": 1210000000 } ] }
 ```
 
-- `last` is how far back: `day` (without the parameter), the last 24 hours by hour; `month`, the last 30 days by day; `all`, the last 57 weeks, each from its Monday on. `from_ms` is the start of the first item and `step_ms` the length of each one, in UTC. The list has no hole and ends with the period of now; it begins with the first row when the installation is younger.
+- `last` is how far back: `day` (without the parameter), the last 24 hours by hour; `month`, the last 30 days by day; `all`, the last 392 days by two weeks, each from a Monday on. `from_ms` is the start of the first item and `step_ms` the length of each one, in UTC. The list has no hole and ends with the period of now; it begins with the first row when the installation is younger.
 - `events` are the new events that collect wrote in the period: the difference between the count of its first row and that of the first row of the next period, and for the period of now up to its newest row. `delay_p95_ms` is the time from the receipt of a live event to its row in ClickHouse, the 95th percentile of the last minute before the tick, and the highest of the period; it is of live events alone, never of history. `disk_free_bytes` is the lowest, `memory_bytes` (of collect) the highest and `tables_bytes` the last of the period.
 - **A period with no row is null in every field**, never 0: maintain or ClickHouse was down. `events` is null too where the row at one of its two ends is missing, and `delay_p95_ms` where no live event came in the minutes that were measured.
 

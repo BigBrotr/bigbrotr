@@ -13,8 +13,8 @@ pub enum Axis {
     Time { from_ms: i64, step_ms: i64 },
     /// UTC days, from days since 1970-01-01.
     Days { first: i64 },
-    /// Weeks, each by its first UTC day, from days since 1970-01-01.
-    Weeks { first: i64 },
+    /// Two weeks each, by its first UTC day, from days since 1970-01-01.
+    TwoWeeks { first: i64 },
     /// UTC months, from a year and a month from 1 to 12.
     Months { year: i64, month: i64 },
     /// Named buckets, in order. `log`: each is a multiple of the one before, and the chart says "log scale".
@@ -48,7 +48,7 @@ impl Axis {
                 fmt::moment(ms, To::Minute)
             }
             Axis::Days { first } => fmt::day(first.saturating_add(step)),
-            Axis::Weeks { first } => fmt::day(first.saturating_add(step.saturating_mul(7))),
+            Axis::TwoWeeks { first } => fmt::day(first.saturating_add(step.saturating_mul(14))),
             Axis::Months { year, month } => {
                 let months = year
                     .saturating_mul(12)
@@ -74,7 +74,9 @@ impl Axis {
                 None => key,
             },
             Axis::Days { first } => fmt::day_short(first.saturating_add(step)),
-            Axis::Weeks { first } => fmt::day_short(first.saturating_add(step.saturating_mul(7))),
+            Axis::TwoWeeks { first } => {
+                fmt::day_short(first.saturating_add(step.saturating_mul(14)))
+            }
             Axis::Months { year, month } => {
                 let month = month.saturating_add(step);
                 let year = year.saturating_add((month - 1).div_euclid(12));
@@ -90,7 +92,7 @@ impl Axis {
         match self {
             Axis::Time { .. } => format!("{} UTC", self.key(k)),
             Axis::Days { first } => fmt::day_said(first.saturating_add(step)),
-            Axis::Weeks { .. } => format!("week of {}", self.key(k)),
+            Axis::TwoWeeks { .. } => format!("two weeks from {}", self.key(k)),
             Axis::Months { year, month } => fmt::month_said(*year, month.saturating_add(step)),
             Axis::Buckets { .. } => self.key(k),
         }
@@ -111,7 +113,7 @@ impl Axis {
             Axis::Buckets { log: true, .. } => Html::text(&format!("{period}\u{a0}· log scale")),
             Axis::Buckets { .. } => Html::text(period),
             Axis::Time { .. } => Html::text(&self.head(period)),
-            Axis::Days { .. } | Axis::Weeks { .. } | Axis::Months { .. } => Html::default(),
+            Axis::Days { .. } | Axis::TwoWeeks { .. } | Axis::Months { .. } => Html::default(),
         }
     }
 
@@ -176,7 +178,7 @@ impl Axis {
                     })
                     .collect()
             }
-            Axis::Days { .. } | Axis::Weeks { .. } => {
+            Axis::Days { .. } | Axis::TwoWeeks { .. } => {
                 let every = [1, 7, 14, 28, 56, 112]
                     .into_iter()
                     .find(|days| index(*days) * step >= 60.0)

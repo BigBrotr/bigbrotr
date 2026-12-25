@@ -134,6 +134,8 @@ pub struct Frame<'a> {
     pub id: &'a str,
     /// What the chart shows, in words: the name of the drawing for a reader who does not see it.
     pub what: &'a str,
+    /// The chart stands beside another one, so it has the narrow form alone, in every box.
+    pub is_half: bool,
 }
 
 /// The two axes of a chart.
@@ -334,7 +336,7 @@ fn both(frame: &Frame<'_>, [wide, narrow]: [Vec<Panel>; 2], below: &Html) -> Htm
     #[template(path = "chart-forms.html")]
     struct Forms<'a> {
         /// The class of the form, and the words and the SVG of each drawing.
-        forms: [(&'static str, Vec<(Html, Html)>); 2],
+        forms: Vec<(&'static str, Vec<(Html, Html)>)>,
         below: &'a Html,
     }
     let form = |class, side: &str, panels: Vec<Panel>| {
@@ -345,10 +347,12 @@ fn both(frame: &Frame<'_>, [wide, narrow]: [Vec<Panel>; 2], below: &Html) -> Htm
         });
         (class, drawings.collect())
     };
-    Html::of(&Forms {
-        forms: [form("chart-w", "w", wide), form("chart-n", "n", narrow)],
-        below,
-    })
+    let forms = if frame.is_half {
+        vec![form("", "n", narrow)]
+    } else {
+        vec![form("chart-w", "w", wide), form("chart-n", "n", narrow)]
+    };
+    Html::of(&Forms { forms, below })
 }
 
 /// The figure of a chart on two axes. `parts` is the start of its key, before the hatches.

@@ -25,7 +25,7 @@ impl Span {
             Last::Day => (24, 1, 0),
             Last::Month => (30, 24, 0),
             // 1970-01-01 was a Thursday, and a week starts on Monday
-            Last::All => (57, 168, 72),
+            Last::All => (28, 336, 72),
         };
         Span {
             periods,
@@ -189,8 +189,8 @@ mod tests {
         u64::try_from(h).unwrap()
     }
 
-    // Property: with no row there is one item, that of now, and it is null; the longest answer has 57 weeks, each from a
-    // Monday on, and every one of them is inside the 400 days that the rows stay. Source of truth:
+    // Property: with no row there is one item, that of now, and it is null; the longest answer has 28 times two weeks, each
+    // from a Monday on, and every one of them is inside the 400 days that the rows stay. Source of truth:
     // docs/spec/api.md#res-status-hours, and the calendar (2026-12-07 is a Monday).
     #[test]
     fn no_row_and_every_row() {
@@ -198,11 +198,12 @@ mod tests {
         assert_eq!(doc.items, [StatusHour::default()]);
         let monday = MIDNIGHT - 24;
         let from = Span::of(Last::All).oldest(at(MIDNIGHT + 5));
-        assert_eq!(from, monday - 56 * 168);
-        assert!(monday + 167 - from <= 400 * 24);
+        // the two weeks of now began on 2026-11-30
+        assert_eq!(from, monday - 168 - 27 * 336);
+        assert!(28 * 336 <= 400 * 24);
         let doc = document(&[row(from, 1)], Last::All, at(MIDNIGHT + 5));
-        assert_eq!(doc.items.len(), 57);
+        assert_eq!(doc.items.len(), 28);
         assert_eq!(doc.from_ms, i64::from(from) * HOUR_MS);
-        assert_eq!(doc.step_ms, 168 * HOUR_MS);
+        assert_eq!(doc.step_ms, 336 * HOUR_MS);
     }
 }

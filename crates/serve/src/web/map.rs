@@ -248,6 +248,7 @@ fn ranked(context: &Context, countries: &[&RelayCount], scope: &str) -> Chart {
     let frame = Frame {
         id: "by-country",
         what: "Relays by country",
+        is_half: false,
     };
     let ranking = Ranking {
         things: "Country",

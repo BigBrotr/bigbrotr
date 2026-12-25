@@ -153,6 +153,7 @@ pub fn ranked_over(
         let all = Frame {
             id: &format!("{}-all", frame.id),
             what: frame.what,
+            is_half: false,
         };
         table(&all, head.collect(), cells.collect())
     };

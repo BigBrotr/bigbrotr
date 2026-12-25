@@ -19,9 +19,10 @@ const RAW: [&str; 7] = [
 ];
 
 // Property (`web::no_chart_reads_raw_events`): on a record with complete days, the pages of the network read no table with
-// a row for each event; the page of an author reads them for the list of its latest events and for nothing else, as often
-// as the document of that list; and no page sends more statements than its number here. Source of truth: the statements
-// that ClickHouse logged for each page and for that document, with the tables that each of them read.
+// a row for each event; the page of an author reads them as often as the documents of the author and of its latest events do
+// (docs/spec/web.md#author), so no part of it has a read of its own; and no page sends more statements than its number
+// here. Source of truth: the statements that ClickHouse logged for each page and for the two documents, with the tables
+// that each of them read.
 #[tokio::test]
 async fn no_chart_reads_raw_events() {
     let db = world_with(&numbers()).await;
@@ -30,16 +31,18 @@ async fn no_chart_reads_raw_events() {
     let addr = start(app(&db).await, http::api(), pages).await;
     let moved = get(addr, &format!("/authors/{AUTHOR}")).await;
     let author = moved.header("location").unwrap().to_owned();
+    let document = format!("/v1/authors/{AUTHOR}");
     let latest = format!("/v1/events?authors={AUTHOR}&limit=10");
     let doors = [
-        ("/", 0),
-        ("/coverage", 0),
-        ("/map", 0),
-        ("/status", 0),
-        ("/status?last=month", 0),
-        ("/status?last=all", 0),
-        (author.as_str(), 0),
-        (latest.as_str(), 0),
+        ("/", 18),
+        ("/coverage", 13),
+        ("/map", 4),
+        ("/status", 1),
+        ("/status?last=month", 1),
+        ("/status?last=all", 1),
+        (author.as_str(), 11),
+        (document.as_str(), 7),
+        (latest.as_str(), 4),
     ];
     let mark = "SELECT 'the next page'";
     for (door, _) in doors {
@@ -65,15 +68,20 @@ async fn no_chart_reads_raw_events() {
     };
     let read: Vec<(usize, Vec<String>)> = of_doors.map(|sent| (sent.len(), raw_of(sent))).collect();
     assert_eq!(read.len(), doors.len());
-    let (_, of_list) = read.last().unwrap();
-    assert!(!of_list.is_empty());
-    for ((door, _), (_, raw)) in doors.iter().zip(&read) {
-        let list = if door.contains(AUTHOR) || *door == author {
-            of_list.len()
+    let raw_at = |door: &str| -> &[String] {
+        let at = doors.iter().position(|(d, _)| *d == door).unwrap();
+        &read[at].1
+    };
+    let of_documents = [raw_at(&document), raw_at(&latest)].concat();
+    assert!(!of_documents.is_empty());
+    for (door, _) in doors.iter().filter(|(door, _)| !door.starts_with("/v1/")) {
+        let raw = raw_at(door);
+        let wanted = if *door == author {
+            of_documents.len()
         } else {
             0
         };
-        assert_eq!(raw.len(), list, "{door}: {raw:#?}");
+        assert_eq!(raw.len(), wanted, "{door}: {raw:#?}");
     }
     // one assertion for every page, so that one run says all the numbers
     let sent: Vec<(&str, usize)> = doors

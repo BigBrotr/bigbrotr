@@ -52,7 +52,7 @@ fn axis(doc: &StatusHoursDoc) -> Axis {
             step_ms: doc.step_ms,
         },
         Last::Month => Axis::Days { first },
-        Last::All => Axis::Weeks { first },
+        Last::All => Axis::TwoWeeks { first },
     }
 }
 
@@ -62,7 +62,7 @@ fn plot(doc: &StatusHoursDoc, unit: &'static str) -> Plot<'static> {
         period: match doc.last {
             Last::Day => "Hour",
             Last::Month => "Day",
-            Last::All => "Week from",
+            Last::All => "Two weeks from",
         },
         unit,
     }
@@ -84,6 +84,7 @@ fn events(doc: &StatusHoursDoc) -> Moved {
     let frame = Frame {
         id: "events",
         what: "New events",
+        is_half: true,
     };
     Moved {
         id: "new-events",
@@ -108,18 +109,29 @@ fn line(
     chart::series(frame, &plot(doc, unit), &[line])
 }
 
-/// A size in GB with one decimal, or no row.
-fn gigabytes(bytes: Option<u64>) -> Value {
-    match bytes {
-        Some(bytes) => Value::Whole((fmt::float(bytes) / 1e8).round() / 10.0),
+/// A line of sizes: in GB with one decimal, and in TB with two from 1 TB on.
+fn sizes(
+    doc: &StatusHoursDoc,
+    frame: &Frame<'_>,
+    of: impl Fn(&StatusHour) -> Option<u64>,
+) -> Chart {
+    let most = doc.items.iter().filter_map(&of).max();
+    let (unit, step, steps) = if most.is_some_and(|most| most >= 1_000_000_000_000) {
+        ("TB", 1e10, 100.0)
+    } else {
+        ("GB", 1e8, 10.0)
+    };
+    line(doc, frame, unit, |item| match of(item) {
+        Some(bytes) => Value::Whole((fmt::float(bytes) / step).round() / steps),
         None => Value::None(MissingWord::NotRecorded.label()),
-    }
+    })
 }
 
 fn delay(doc: &StatusHoursDoc) -> Moved {
     let frame = Frame {
         id: "delay",
         what: "From the relay to this page",
+        is_half: true,
     };
     let info = Info {
         id: "delay",
@@ -146,12 +158,13 @@ fn disk(doc: &StatusHoursDoc) -> Moved {
     let frame = Frame {
         id: "free",
         what: "Free disk",
+        is_half: true,
     };
     Moved {
         id: "free-disk",
         name: frame.what,
         info: None,
-        chart: line(doc, &frame, "GB", |item| gigabytes(item.disk_free_bytes)),
+        chart: sizes(doc, &frame, |item| item.disk_free_bytes),
     }
 }
 
@@ -159,12 +172,13 @@ fn memory(doc: &StatusHoursDoc) -> Moved {
     let frame = Frame {
         id: "used-memory",
         what: "Memory of collect",
+        is_half: true,
     };
     Moved {
         id: "collect-memory",
         name: frame.what,
         info: None,
-        chart: line(doc, &frame, "GB", |item| gigabytes(item.memory_bytes)),
+        chart: sizes(doc, &frame, |item| item.memory_bytes),
     }
 }
 
@@ -217,9 +231,18 @@ mod tests {
             panic!("four charts")
         };
         assert!(events.contains("not recorded") && events.contains(">40<"));
-        assert!(!events.contains(">0<") || events.matches("class=\"bar\"").count() == 4);
+        assert_eq!(events.matches("class=\"bar\"").count(), 2, "{events}");
         assert!(delay.contains("no live event") && delay.contains("not recorded"));
         assert!(disk.contains("903.4") && memory.contains("1.3"));
+        // a disk of more than 1 TB is in TB
+        let large = StatusHour {
+            disk_free_bytes: Some(3_204_600_000_000),
+            ..row(None)
+        };
+        let moved = movement(&doc(Last::Day, vec![large, row(None)]), |_| String::new());
+        let large = moved.charts[2].chart.figure.as_str();
+        assert!(large.contains(">3.2<") && large.contains(">0.9<"));
+        assert!(large.contains("> TB<") && !large.contains("GB"));
         // two pieces of a line, one on each side of the hour with no row
         let line = disk.split("class=\"line").next().unwrap();
         let path = line.rsplit(" d=\"").next().unwrap();

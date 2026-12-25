@@ -460,6 +460,7 @@ fn ranked(kinds: &[Kept]) -> Html {
     let frame = Frame {
         id: "by-kind",
         what: "Events by kind",
+        is_half: false,
     };
     let ranking = Ranking {
         things: "Kind",
@@ -665,6 +666,7 @@ fn activity(months: &[MonthEvents], as_of_ms: i64) -> Option<Activity> {
     let frame = Frame {
         id: "months",
         what: "Events per month",
+        is_half: false,
     };
     let plot = Plot {
         x: Axis::Months {

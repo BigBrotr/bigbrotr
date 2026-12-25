@@ -78,7 +78,7 @@ pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Chart {
     if bands.is_empty() || axis.0 >= axis.1 {
         return no_rows(frame);
     }
-    let drawn = band_lines(frame, axis, bands);
+    let drawn = drawn(frame, axis, bands, Some(frame.id));
     let rows = bands.iter().zip(drawn.lines).map(|(band, line)| {
         let words = Words {
             relay: band.relay.map(fmt::visible),
@@ -97,6 +97,11 @@ pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Chart {
 
 /// The bands without their figure, for the rows of a table that has the relay, the method and the share in its cells.
 pub fn band_lines(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Bands {
+    drawn(frame, axis, bands, None)
+}
+
+/// `numbers`: the table of the numbers, where the page has it.
+fn drawn(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>], numbers: Option<&str>) -> Bands {
     let ticks = ticks(axis);
     let mut forms: Vec<Form> = Vec::new();
     let mut lines = Vec::new();
@@ -111,7 +116,7 @@ pub fn band_lines(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Ba
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        lines.push(drawing.svg(frame, &format!("{}-{i}", frame.id), &what));
+        lines.push(drawing.drawn(numbers, (frame.id, i == 0), &what));
         for span in spans {
             let mut row = Vec::new();
             if many {

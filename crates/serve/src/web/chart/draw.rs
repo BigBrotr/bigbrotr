@@ -32,7 +32,7 @@ pub(super) struct Pc(pub f64);
 
 impl fmt::Display for Pc {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}%", trimmed(self.0 * 100.0, 4))
+        write!(f, "{}%", trimmed(self.0 * 100.0, 3))
     }
 }
 
@@ -188,7 +188,7 @@ pub(super) struct Text {
 /// One SVG of a chart.
 pub(super) struct Drawing {
     /// The width of the smallest box that it stands in.
-    smallest: f64,
+    pub smallest: f64,
     pub class: &'static str,
     /// The padding on the left and on the right: whole steps of 4 px.
     pub left: f64,
@@ -203,7 +203,12 @@ pub(super) struct Drawing {
     pub scale: &'static str,
     /// The boxes of the texts so far, for the smallest box of the form: left, right, top, bottom.
     taken: Vec<[f64; 4]>,
+    /// The spans so far, from and to as fractions of the plot, in the smallest box.
+    spans: Vec<(f64, f64)>,
 }
+
+/// The widest box of a drawing: the page.
+const WIDEST: f64 = 1136.0;
 
 impl Drawing {
     /// A form with room for labels of `left` and `right` pixels beside its plot. Its smallest box is 236 px, a column of a
@@ -235,6 +240,7 @@ impl Drawing {
             unnamed: Vec::new(),
             scale: "",
             taken: Vec::new(),
+            spans: Vec::new(),
         }
     }
 
@@ -253,17 +259,23 @@ impl Drawing {
 
     /// The SVG, named `what`, tied to the numbers of the chart. `id` is its own in the page.
     pub(super) fn svg(&self, frame: &Frame<'_>, id: &str, what: &str) -> Html {
+        self.drawn(Some(frame.id), (id, true), what)
+    }
+
+    /// The SVG, with the numbers that the page has of it. `hatch`: the name of the pattern of its hatches, and whether it
+    /// brings the pattern: the drawings of a list share one.
+    pub(super) fn drawn(&self, numbers: Option<&str>, hatch: (&str, bool), what: &str) -> Html {
         #[derive(Template)]
         #[template(path = "chart-svg.html")]
         struct Svg<'a> {
-            numbers: &'a str,
-            id: &'a str,
+            numbers: Option<&'a str>,
+            hatch: (&'a str, bool),
             what: &'a str,
             drawing: &'a Drawing,
         }
         Html::of(&Svg {
-            numbers: frame.id,
-            id,
+            numbers,
+            hatch,
             what,
             drawing: self,
         })
@@ -330,7 +342,8 @@ impl Drawing {
     }
 
     /// A span of time in its form, `least` pixels wide at least in every box: where a box may give it fewer, the pixels
-    /// lie under the span itself. It stands on the ground of the page from `top` on, so no other span shows through it.
+    /// lie under the span itself. Over another span it stands on the ground of the page from `top` on, so that one does not
+    /// show through it.
     pub(super) fn span(
         &mut self,
         (from, to): (f64, f64),
@@ -340,13 +353,20 @@ impl Drawing {
     ) {
         let own = Across::Share(Pc(from), Pc(to - from));
         let under = self.widened((from, to), least, (0.0, 1.0));
-        for x in under.into_iter().chain([own]) {
-            self.marks.push(Mark::Rect {
+        // no box shows the own width of a span that is under `least` in the widest one
+        let is_shown = under.is_none() || (to - from) * WIDEST > least;
+        let more = under.as_ref().map_or(0.0, |_| least / self.plot());
+        let place = (from - more, to + more);
+        let is_over = |other: &(f64, f64)| place.0 < other.1 && other.0 < place.1;
+        let plate = self.spans.iter().any(is_over).then_some("plate");
+        self.spans.push(place);
+        for x in under.into_iter().chain(is_shown.then_some(own)) {
+            self.marks.extend(plate.map(|class| Mark::Rect {
                 x,
                 y: Px(top),
                 height: Px(height),
-                class: "plate",
-            });
+                class,
+            }));
             for (class, y, height) in form {
                 self.marks.push(Mark::Rect {
                     x,

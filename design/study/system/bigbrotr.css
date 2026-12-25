@@ -1124,7 +1124,7 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .folds .src:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
 .folds .src > pre { flex-basis: 100%; margin: var(--s-2) 0 0; padding: var(--s-2) var(--s-3); background: var(--well); color: var(--ink); border-radius: var(--radius); font-size: var(--text-xs); line-height: var(--lh-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 .folds .twin { max-width: 100%; margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
-.folds .twin code { white-space: normal; }
+.folds :is(.src, .twin) code { white-space: normal; overflow-wrap: anywhere; }
 
 .title + .sub, .title + .lede, ul.inline.sub { margin-top: var(--s-3); }
 .lede + .sub { margin-top: var(--s-4); }

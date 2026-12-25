@@ -78,7 +78,7 @@ async fn a_wrong_cursor_is_wrong_for_any_event() {
     let page = answer(addr, &path(&id(1))).await.ok();
     let next = page["next"].as_str().unwrap();
     let (unknown, address) = ("ee".repeat(32), format!("30023:{}:none", "ee".repeat(32)));
-    let note = nip19::encode(&Input::Event(EventId([0xee; 32])));
+    let note = nip19::encode(&Input::Hex(EventId([0xee; 32])));
     let (no_cursor, mismatch) = ("invalid-filter", "cursor-filter-mismatch");
     for (event, cursor, problem) in [
         (&unknown, "marker", no_cursor),

@@ -66,6 +66,7 @@ fn frame(id: &str) -> Frame<'_> {
     Frame {
         id,
         what: "Events per insert day",
+        is_half: false,
     }
 }
 
@@ -2686,8 +2687,8 @@ fn health_strips_fit_a_page() {
             let html = html.as_str();
             let drawings = html.find("<div class=\"chart-nums\"").unwrap();
             let size = format!("{what}, {count}: {} bytes, {drawings} drawn", html.len());
-            // one relay has its values under a pointer
-            let drawn = if count == 1 { 60_000 } else { 35_000 };
+            // one relay has its values under a pointer and under a finger
+            let drawn = if count == 1 { 65_000 } else { 35_000 };
             assert!(html.len() < most && drawings < drawn, "{size}");
             assert_eq!(table(&tags(html)).len(), 30 * count);
         }

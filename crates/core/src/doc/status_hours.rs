@@ -17,7 +17,7 @@ pub enum Last {
     Day,
     /// The last 30 days, by day.
     Month,
-    /// The last 57 weeks, each from its Monday on: every whole week that is kept.
+    /// The last 392 days, by two weeks, each from a Monday on.
     All,
 }
 
