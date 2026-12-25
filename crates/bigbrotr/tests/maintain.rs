@@ -16,7 +16,7 @@ mod common;
 
 use common::proxy::Proxy;
 use common::role::{
-    Collect, clickhouse_admin_url, env, get, health, listening, nothing_at, wait_until,
+    Collect, clickhouse_admin_url, env, get, health, listening, no_role_at, wait_until,
 };
 
 /// `bigbrotr <args>` with the environment `env`, to its end.
@@ -129,7 +129,7 @@ async fn endpoints() {
     let row: Value =
         serde_json::from_str(&field(&db, "to_jsonb(role_status)").await.unwrap()).unwrap();
     assert_eq!(row["state"], "stopped");
-    assert_eq!(health("maintain", at), nothing_at("maintain", at));
+    assert_eq!(health("maintain", at), no_role_at("maintain", at));
 }
 
 /// Writes one event of `days` days ago for each of `ages`, by the import writer.

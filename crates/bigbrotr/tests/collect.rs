@@ -48,7 +48,7 @@ mod stop;
 
 use common::role::{
     Collect, DEADLINE, clickhouse_admin_url, count, epochs, health, hosts, listening, live_open,
-    nothing_at, postgres_url, recent, replay, urls, wait_until,
+    no_role_at, postgres_url, recent, replay, urls, wait_until,
 };
 
 /// The environment of `common::role::env` with `since = "none"` in its file. These tests check the live part of
@@ -2048,5 +2048,5 @@ async fn health_ready_while_collect_runs() {
     .await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
-    assert_eq!(health("collect", at), nothing_at("collect", at));
+    assert_eq!(health("collect", at), no_role_at("collect", at));
 }

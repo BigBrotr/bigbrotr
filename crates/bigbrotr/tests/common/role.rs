@@ -411,9 +411,9 @@ pub(crate) fn health(role: &str, at: SocketAddr) -> (Option<i32>, String) {
     (out.status.code(), String::from_utf8(out.stderr).unwrap())
 }
 
-/// The exit code and the line of `health` when nothing listens at `at`.
-pub(crate) fn nothing_at(role: &str, at: SocketAddr) -> (Option<i32>, String) {
-    let line = format!("{role} is not ready: nothing answers at {at}\n");
+/// The exit code and the line of `health` when no role listens at `at`.
+pub(crate) fn no_role_at(role: &str, at: SocketAddr) -> (Option<i32>, String) {
+    let line = format!("{role} is not ready: no role answers at {at}\n");
     (Some(1), line)
 }
 

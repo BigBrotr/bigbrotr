@@ -112,7 +112,7 @@ fn beside(listener: std::net::TcpListener, role: Role, run: impl FnOnce(Handles)
 }
 
 /// `bigbrotr health <role>`: exit 0 when the role says on its port that it is ready; 1 with one line on stderr when it
-/// says why it is not, or when nothing answers there. One try, with no login and no engine: Compose runs it again.
+/// says why it is not, or when no role answers there. One try, with no login and no engine: Compose runs it again.
 pub(crate) fn health(role: Role, out: &Out) -> u8 {
     let Some(addr) = listen_addr(std::env::var(LISTEN).ok().as_deref(), port(role)) else {
         return no_address(role).print(out);
@@ -157,7 +157,7 @@ async fn asked(role: Role, at: &str) -> Result<(), String> {
         match answer.status() {
             StatusCode::OK => return Ok(Ok(())),
             StatusCode::SERVICE_UNAVAILABLE => {}
-            _ => return Err(Some(format!("another program answers at {at}"))),
+            _ => return Err(None),
         }
         let body = Limited::new(answer.into_body(), LINE_MAX).collect().await;
         let body = body.map_err(|_| None)?.to_bytes();
@@ -167,7 +167,7 @@ async fn asked(role: Role, at: &str) -> Result<(), String> {
     match timeout(CLIENT_WAIT, ask).await {
         Ok(Ok(said)) => said,
         Ok(Err(Some(why))) => not(&why),
-        Ok(Err(None)) | Err(_) => not(&format!("nothing answers at {at}")),
+        Ok(Err(None)) | Err(_) => not(&format!("no role answers at {at}")),
     }
 }
 

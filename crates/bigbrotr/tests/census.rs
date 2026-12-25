@@ -932,7 +932,7 @@ mod status {
 
 mod health {
 
-    use super::common::role::{health, nothing_at};
+    use super::common::role::{health, no_role_at};
     use super::*;
 
     // Property: the census role serves its three metrics with a HELP line each on its port, and the registry counts
@@ -1000,7 +1000,7 @@ mod health {
             holder(&db).await.is_none()
         })
         .await;
-        assert_eq!(health("census", addr), nothing_at("census", addr));
+        assert_eq!(health("census", addr), no_role_at("census", addr));
     }
 }
 
