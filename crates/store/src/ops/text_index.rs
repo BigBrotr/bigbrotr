@@ -80,8 +80,8 @@ impl Reading {
 /// The index of the database of a store.
 pub struct TextIndex<'a> {
     store: &'a Store,
-    /// The user of the inserts of collect: `collect`, but in a test database that has a user `<database>_collect` for
-    /// itself, that one: the setting of a user holds for every database of the server.
+    /// The user of the inserts of collect: `collect`, but in a test database that has a user for itself, `…_collect`
+    /// with grants on this database, that one: the setting of a user holds for every database of the server.
     collect: String,
 }
 
@@ -90,8 +90,8 @@ impl<'a> TextIndex<'a> {
         let collect = store
             .clickhouse()
             .query(
-                "SELECT if((SELECT count() FROM system.users WHERE name = own) > 0, own, 'collect') \
-                 FROM (SELECT concat(currentDatabase(), '_collect') AS own)",
+                "SELECT ifNull(any(user_name), 'collect') FROM system.grants \
+                 WHERE database = currentDatabase() AND endsWith(user_name, '_collect')",
             )
             .fetch_one()
             .await
