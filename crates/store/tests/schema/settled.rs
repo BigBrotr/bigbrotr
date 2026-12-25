@@ -684,8 +684,8 @@ async fn tables_match_data_md() {
              n        integer NOT NULL,             -- entries in rows",
             "  n        integer NOT NULL,\n  ins      integer NOT NULL,",
             &[
-                "epoch_journal: columns epoch, ins, n, rows, m, samples in the migrated table only",
-                "epoch_journal: columns epoch, n, ins, rows, m, samples in data.md only",
+                "epoch_journal: columns epoch, part, parts, ins, n, rows, m, samples in the migrated table only",
+                "epoch_journal: columns epoch, part, parts, n, ins, rows, m, samples in data.md only",
             ],
         ),
     ];
