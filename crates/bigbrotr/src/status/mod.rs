@@ -27,10 +27,10 @@ use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
     MissingWord, Sightings, StatusDoc, Verdict, VerdictState, every_key_required,
 };
-use bigbrotr_core::pace::HOST_PER_HOUR;
+use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
+use bigbrotr_net::addr::Part as Budget;
 use bigbrotr_query::ReadError;
 pub(crate) use bigbrotr_query::status::*;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
@@ -109,14 +109,16 @@ pub(crate) struct HostDoc {
     pub(crate) requests_today: i64,
     /// The most requests to the host in a minute.
     pub(crate) requests_per_minute_max: u32,
-    /// The new connections to the relay in this UTC hour.
-    pub(crate) relay_connections_hour: i64,
-    /// The most new connections to the relay in an hour.
-    pub(crate) relay_connections_hour_max: u64,
-    /// The new connections to the host in this UTC hour.
-    pub(crate) host_connections_hour: i64,
-    /// The most new connections to the host in an hour.
-    pub(crate) host_connections_hour_max: u32,
+    /// The new connections that the relay has left now, and the most it can have: one comes back each 5 min.
+    pub(crate) relay_connections_left: usize,
+    /// The most new connections that the relay can have left.
+    pub(crate) relay_connections_max: usize,
+    /// The new connections that the host has left now, over all its relays: one comes back each minute.
+    pub(crate) host_connections_left: usize,
+    /// The most new connections that the host can have left.
+    pub(crate) host_connections_max: usize,
+    /// When the next new connection can go; null while the relay and its host have one left.
+    pub(crate) next_connection_ms: Option<i64>,
     /// The refusals of the host on this UTC day.
     pub(crate) refusals_today: i64,
     /// The end of the pause of the host; null when it is not paused.
@@ -124,16 +126,19 @@ pub(crate) struct HostDoc {
 }
 
 impl HostDoc {
-    /// `relay`: the new connections of the relay in the hour of `now_ms`.
-    fn of(host: &HostStatus, relay: i64, now_ms: i64) -> HostDoc {
+    /// `relay`: when every new connection of the relay is back.
+    fn of(host: &HostStatus, relay: Option<SystemTime>, now_ms: i64) -> HostDoc {
+        let room = |conns: Conns, full| conns.room_at(full, instant(now_ms), 0);
+        let (of_relay, of_host) = (room(RELAY_CONNS, relay), room(HOST_CONNS, host.conns_full));
         HostDoc {
             requests_today: host.requests_day,
             requests_per_minute_max: Budget::default().requests_per_minute
                 + Budget::CENSUS.requests_per_minute,
-            relay_connections_hour: relay,
-            relay_connections_hour_max: u64::try_from(CONNECTIONS_PER_RELAY).unwrap_or(u64::MAX),
-            host_connections_hour: host.conns_hour,
-            host_connections_hour_max: HOST_PER_HOUR,
+            relay_connections_left: of_relay.unwrap_or(0),
+            relay_connections_max: RELAY_CONNS.size,
+            host_connections_left: of_host.unwrap_or(0),
+            host_connections_max: HOST_CONNS.size,
+            next_connection_ms: of_relay.err().max(of_host.err()).map(unix_ms),
             refusals_today: host.refusals_day,
             paused_until_ms: host
                 .refused_until
@@ -290,7 +295,7 @@ pub(crate) async fn relay_now(
     // `None` is a host with no relay: this one left the registry between the two reads.
     let host = c.url_host(url, instant(now_ms)).await?;
     let now = host.map(|(counts, host)| {
-        let host = HostDoc::of(&host, counts.conns_hour.into(), now_ms);
+        let host = HostDoc::of(&host, counts.conns_full, now_ms);
         RelayNow::of(&row, cold_per_relay, host)
     });
     Ok((collect, now))

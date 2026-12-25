@@ -42,6 +42,7 @@
         "live": 0,
         "beyond_live_budget": 0,
         "connecting": 1641,
+        "spent": 0,
         "backoff": 159,
         "paused": 9,
         "refusing": 3,

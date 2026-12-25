@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use bigbrotr_census::canary::{Canary, FIRST_SEEDS, POOL, PROBE};
 use bigbrotr_census::cycle::{EVIDENCE_WAIT_MS, SLICE_MS};
 use bigbrotr_census::installation::Installation;
+use bigbrotr_census::validate::Outcome;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_replay::{Handle, Hostile, Over, Refusal, Server};
 use bigbrotr_store::writer::CheckRow;
@@ -210,8 +211,7 @@ async fn pool_by_hand() {
 
 /// A world whose `[census] canary` is `relays` relays of `net`, `list0.test` and so on, each with the addresses `ips`;
 /// the registry has them, each `active` and `unknown`. Their check points are in slice 2 of each half hour, and the 6 h
-/// of their next NIP-11 document (docs/spec/census.md#cadence) begin in the second hour: the document of the first check
-/// and that one are not in the same hour, which has no room for both beside the probes of a short list.
+/// of their next NIP-11 document (docs/spec/census.md#cadence) begin in the second hour.
 async fn listed(net: &Handle, relays: usize, ips: &[IpAddr]) -> (World, Vec<Relay>) {
     let mut w = World::new().await;
     let mut list = Vec::new();
@@ -227,20 +227,29 @@ async fn listed(net: &Handle, relays: usize, ips: &[IpAddr]) -> (World, Vec<Rela
     (w, list)
 }
 
-/// The most connections that one relay got from the census in one UTC hour, by its `open` and `nip11` rows.
-async fn most_in_an_hour(w: &World) -> u64 {
-    w.db.clickhouse()
-        .query(
-            "SELECT max(n) FROM (SELECT count() AS n FROM checks WHERE type IN ('open', 'nip11') AND method < 128 \
-             GROUP BY relay, toStartOfHour(at))",
-        )
-        .fetch_one()
-        .await
-        .unwrap()
+/// The connections of the census to each relay, by its `open` and `nip11` rows, are inside the budget of a relay: in any
+/// time at most 12 and one more for each 5 min of it.
+async fn inside_the_budget(w: &World) {
+    let rows: Vec<(u32, i64)> =
+        w.db.clickhouse()
+            .query(
+                "SELECT relay, toUnixTimestamp64Milli(at) FROM checks \
+                 WHERE type IN ('open', 'nip11') AND method < 128 ORDER BY relay, at",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+    for (i, first) in rows.iter().enumerate() {
+        let of_relay = rows[i..].iter().take_while(|r| r.0 == first.0);
+        for (n, last) in (1..).zip(of_relay) {
+            let most = 12 + (last.1 - first.1) / (5 * MIN);
+            assert!(n <= most, "{n} connections from {first:?} to {last:?}");
+        }
+    }
 }
 
 /// Runs a world of `listed` with `relays` relays, the first `dead` of them stopped, for two hours and a round: every
-/// round is judged and stored `ok`, with `families`, and no relay gets more than its 12 connections in an hour.
+/// round is judged and stored `ok`, with `families`, and no relay gets more connections than its budget has.
 async fn two_hours(relays: usize, dead: usize, ips: &[IpAddr], families: &str) {
     let (net, mut v6, _closed) = beside_held(relays).await;
     let mut routes = Vec::new();
@@ -270,8 +279,7 @@ async fn two_hours(relays: usize, dead: usize, ips: &[IpAddr], families: &str) {
         .map(|k| (T0 + k * SLICE_MS, "ok".to_owned(), families.to_owned()))
         .collect();
     assert_eq!(stored, want);
-    let most = most_in_an_hour(&w).await;
-    assert!(most <= 12, "{most} connections of one relay in one hour");
+    inside_the_budget(&w).await;
 }
 
 const V4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -308,10 +316,10 @@ async fn beside_held(relays: usize) -> (Handle, Vec<TcpSocket>, Vec<TcpSocket>) 
     panic!("another socket had a port of each of 16 networks");
 }
 
-// Property: a short `[census] canary` list gives each round a verdict, inside the 12 connections an hour of each relay:
-// over two hours of the clock every round is stored `ok`, with one relay, with three, and with two or three of which
-// one stopped. No probe waits for the next hour. Source of truth: docs/spec/census.md#canary ("Canary probe"), #pace
-// (rule 2: 12 new connections per relay per hour); the rows read with SQL.
+// Property: a short `[census] canary` list gives each round a verdict, inside the budget of each relay: over two hours of
+// the clock every round is stored `ok`, with one relay, with three, and with two or three of which one stopped. No probe
+// waits for a connection. Source of truth: docs/spec/census.md#canary ("Canary probe"), docs/spec/collect.md#limits (12
+// new connections per relay, one back each 5 min); the rows read with SQL.
 #[tokio::test]
 async fn a_list_of_one() {
     Box::pin(two_hours(1, 0, &[V4], "v4")).await;
@@ -330,7 +338,7 @@ async fn a_short_list_with_a_dead_relay() {
 
 // Property: the same for relays with an address of each family. Three give each round both families, though a dial that
 // finds IPv6 says nothing of IPv4. Two of which one stopped give it IPv6 alone: the one that answers is not asked a
-// second time, over IPv4, as its hour has 12 probes. Source of truth: docs/spec/census.md#canary ("Per family"), #pace
+// second time, over IPv4, as it has a probe each 5 min. Source of truth: docs/spec/census.md#canary ("Per family"), #pace
 // (rule 2).
 #[tokio::test]
 async fn a_list_of_three_on_both_families() {
@@ -437,55 +445,65 @@ async fn day(w: &World, r: &Relay) -> (i64, i64, Option<String>) {
     (row.get(0), row.get(1), row.get(2))
 }
 
-// Property: when the process has used the hour of the relays of a list that the registry does not have, no probe waits
-// for the next hour: each round is stored, `unknown` when no relay with a connection left answers, and the first probe
-// of the next hour passes. The budget rows count none of these connections. Relay 0 stopped, and the IPv4 address of
-// the others does not answer, so a probe takes 3 or 4 connections: worked out by hand, relays 1 and 2 have made 12 each
-// after the 9th probe. Source of truth: docs/spec/census.md#canary ("Canary relays": a relay at its ceiling is left
-// out; "Canary probe": a probe that can ask no relay fails), #pace (rule 2); the rows read with SQL.
+// Property: no probe waits for a new connection: with the 12 of the one relay of the list used, its round is stored
+// `unknown` with no connection, and the next probe, with one back, passes. The registry does not have the relay, so the
+// budget rows count none of these connections, only the process does. Source of truth: docs/spec/census.md#canary
+// ("Canary relays": a relay with no new connection left is left out; "Canary probe": a probe that can ask no relay fails),
+// docs/spec/collect.md#limits (12, one back each 5 min); the upgrades that the relay counted, and the rows read with SQL.
 #[tokio::test]
-async fn a_full_hour_holds_no_round() {
+async fn a_spent_budget_holds_no_round() {
     let mut w = World::new().await;
-    let (net, mut v6, _closed) = beside_held(3).await;
-    net.kill(0).await;
-    let _routes: Vec<Route6> = v6.drain(1..).map(Route6::open).collect();
-    let mut urls = Vec::new();
-    for i in 0..3 {
-        let host = format!("other{i}.test");
-        let ips = if i == 0 { vec![V6] } else { vec![V6, CLOSED] };
-        w.hosts.set(&host, ips);
-        urls.push(canonical(&url(&net, i, &host)).unwrap());
-    }
+    let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let only = canonical(&url(&net, 0, "other.test")).unwrap();
+    w.hosts.set("other.test", vec![V4]);
     let hosts = w.hosts.clone();
-    w.canary = Some(Canary::new(&urls, &[], Box::new(move || Ok(hosts.clone()))));
+    let list = [only.clone()];
+    w.canary = Some(Canary::new(&list, &[], Box::new(move || Ok(hosts.clone()))));
+    // The probe of the start finds no TCP, so it takes nothing.
+    net.kill(0).await;
     w.start().await;
-    for k in 1..=13 {
+    net.restart(0).await.unwrap();
+    let refuse = Refusal::Upgrade {
+        status: 404,
+        retry_after_s: None,
+        headers: Vec::new(),
+    };
+    net.set_hostile(0, Some(Hostile::Refuse(refuse))).unwrap();
+    w.clock.set(T0 + SLICE_MS - MIN);
+    for i in 0..12 {
+        let made = w.attempt(&only).await;
+        assert!(matches!(made, Outcome::Failed(_)), "{i}: {made:?}");
+    }
+    assert_eq!(w.attempt(&only).await, Outcome::Late);
+    net.set_hostile(0, None).unwrap();
+    w.judge(T0 + SLICE_MS).await;
+    assert_eq!(upgrades(&net, 1), [12]);
+    for k in 2..=3 {
         w.judge(T0 + k * SLICE_MS).await;
     }
     w.stop().await;
     let of: Vec<String> = rounds(&w).await.into_iter().map(|r| r.2).collect();
-    let mut want = ["ok"; 13];
-    want[9..11].fill("unknown");
-    assert_eq!(of, want);
+    assert_eq!(of, ["unknown", "ok", "ok"]);
+    assert_eq!(upgrades(&net, 1), [14]);
 }
 
-/// Sets the connections of this hour of `relays` in the shared budget, as another role that dialled them leaves it.
-async fn used(w: &World, relays: &[Relay], conns: i16) {
+/// Has `relays` without a new connection in the shared budget up to a minute after `until`, as another role that
+/// dialled them leaves it.
+async fn spent(w: &World, relays: &[Relay], until: i64) {
     for r in relays {
         w.db.postgres()
             .execute(
-                "INSERT INTO relay_status (relay, at, socket, attempts, hour_start, conns_hour) \
-                 VALUES ($1, $2, 'idle', 0, date_trunc('hour', $2::timestamptz, 'UTC'), $3) \
-                 ON CONFLICT (relay) DO UPDATE SET hour_start = excluded.hour_start, conns_hour = excluded.conns_hour",
-                &[&r.id.0.cast_signed(), &at(w.clock.now()), &conns],
+                "INSERT INTO relay_status (relay, at, socket, attempts, conns_full) VALUES ($1, $2, 'idle', 0, $3) \
+                 ON CONFLICT (relay) DO UPDATE SET conns_full = excluded.conns_full",
+                &[&r.id.0.cast_signed(), &at(w.clock.now()), &at(until + HOUR + MIN)],
             )
             .await
             .unwrap();
     }
 }
 
-// Property: a relay whose 12 connections of the hour are used, by collect too, gets none of a probe: the next relay of
-// the list is asked, and with none left the round is `unknown`; the next hour the probes pass again. Source of truth:
+// Property: a relay whose 12 connections are used, by collect too, gets none of a probe: the next relay of the list is
+// asked, and with none left the round is `unknown`; when some are back the probes pass again. Source of truth:
 // docs/spec/census.md#canary ("Canary relays"), #pace (rule 2: the budget that the roles share); the upgrades that the
 // relays counted, and the rows read with SQL.
 #[tokio::test]
@@ -494,11 +512,11 @@ async fn a_relay_at_its_ceiling_is_left_out() {
     let (mut w, relays) = listed(&net, 3, &[V4]).await;
     w.start().await;
     let before = upgrades(&net, 3);
-    used(&w, &relays[..2], 12).await;
+    spent(&w, &relays[..2], T0 + SLICE_MS).await;
     w.judge(T0 + SLICE_MS).await;
     let one = upgrades(&net, 3);
     assert_eq!(one, [before[0], before[1], before[2] + 1]);
-    used(&w, &relays, 12).await;
+    spent(&w, &relays, T0 + 2 * SLICE_MS).await;
     w.judge(T0 + 2 * SLICE_MS).await;
     assert_eq!(upgrades(&net, 3), one);
     w.judge(T0 + HOUR).await;
@@ -596,7 +614,8 @@ async fn a_refused_probe_is_counted() {
     let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
     let (mut w, relays) = listed(&net, 1, &[V4]).await;
     w.start().await;
-    assert_eq!(day(&w, &relays[0]).await, (1, 1, None));
+    // The probe of the start, and the NIP-11 `GET` of its check.
+    assert_eq!(day(&w, &relays[0]).await, (2, 1, None));
     let refuse = Refusal::Upgrade {
         status: 429,
         retry_after_s: None,
@@ -605,7 +624,7 @@ async fn a_refused_probe_is_counted() {
     net.set_hostile(0, Some(Hostile::Refuse(refuse))).unwrap();
     w.judge(T0 + SLICE_MS).await;
     let refused = Some(r#"{"429": 1}"#.to_owned());
-    assert_eq!(day(&w, &relays[0]).await, (2, 1, refused));
+    assert_eq!(day(&w, &relays[0]).await, (3, 1, refused));
     w.stop().await;
 }
 

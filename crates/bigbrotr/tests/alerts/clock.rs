@@ -107,7 +107,7 @@ async fn offset_from_dates() {
                 .unwrap();
         }
     };
-    let time = Arc::new(Virtual::new(&clock).no_hour());
+    let time = Arc::new(Virtual::new(&clock).a_minute_at_most());
     let net = Net::new(
         Guard::default(),
         hosts,

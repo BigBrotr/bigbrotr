@@ -1,5 +1,5 @@
 //! Property: a history request whose dial of the history socket waits in the per-address table, for a place of a
-//! full address, for the relay's new connections of the hour or across the refusal pause of its host, holds no
+//! full address, for a new connection of the relay or across the refusal pause of its host, holds no
 //! history permit while it waits (docs/spec/flow.md#idle-pools, docs/spec/flow.md#permits, items 3 and 4); a dial
 //! that meets the pause does not wait for its end: the request ends `Paused`, its session `refused`
 //! (docs/spec/collect.md#backoff, rule 3). Once the socket is open the request goes out with the permit of its
@@ -10,7 +10,7 @@
 //! docs/spec/collect.md#spot-checks; docs/spec/collect.md#nip77), whether the credit falls to 0 during the dial or
 //! during the wait for room before it. Sources of truth: the pool's own count of the bytes in use (`Pool::in_use`); the
 //! per-address table, filled by the test by hand (`OTHER_SOCKETS` places of the address, `CONNECTIONS_PER_RELAY`
-//! connections of the hour); the replay relay's count of upgrades; the tap, which reads the pool when each request of
+//! connections); the replay relay's count of upgrades; the tap, which reads the pool when each request of
 //! the actor reaches it; and the start values of docs/spec/flow.md#permits, item 3 (2,500 B per event), by hand.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -39,7 +39,7 @@ mod history_dial {
     use tokio_tungstenite::tungstenite::Message;
 
     use crate::common::actor::{
-        BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn, spawn_probe, spawn_rooms, turn,
+        POOL_BYTES, Run, config, limits, replay, spawn, spawn_probe, spawn_rooms, turn,
     };
     use crate::common::raw::{Conn, Raw, frame};
     use crate::common::tap::{Play, Tap, Up};
@@ -159,19 +159,19 @@ mod history_dial {
     enum Wait {
         /// The `OTHER_SOCKETS` places of the address are held, as idle history sockets of other relays hold them.
         Place,
-        /// The relay has used its `CONNECTIONS_PER_RELAY` new connections of the hour.
-        Hour,
+        /// The relay has used its `CONNECTIONS_PER_RELAY` new connections.
+        Budget,
     }
 
     impl Wait {
         /// The table of the actor holds what makes its next dial to `at` wait; the places that it holds, whose drop
-        /// ends the wait. The hour ends when the paused clock gets there.
+        /// ends the wait. The next connection is back when the paused clock gets there.
         fn hold(self, run: &Run, at: SocketAddr) -> Vec<SocketSlot> {
             match self {
                 Wait::Place => (0..OTHER_SOCKETS)
                     .map(|_| run.table.socket(at.ip(), Kind::Other).unwrap())
                     .collect(),
-                Wait::Hour => {
+                Wait::Budget => {
                     for _ in 0..CONNECTIONS_PER_RELAY {
                         drop(run.table.try_admit(&run.url, &[at], Kind::Other).unwrap());
                     }
@@ -325,13 +325,13 @@ mod history_dial {
         }
     }
 
-    /// While the dial of its history socket waits for a place of a full address, or for the relay's new connections of
-    /// the hour, a walk page, a body fetch and a NIP-77 session with its samples hold no history permit. When the wait
+    /// While the dial of its history socket waits for a place of a full address, or for a new connection of the
+    /// relay, a walk page, a body fetch and a NIP-77 session with its samples hold no history permit. When the wait
     /// ends, the socket opens, the request goes out with the permit of its answer, the relay serves it, and every byte
     /// is back in the pool.
     #[tokio::test(start_paused = true)]
     async fn dial_waits_hold_no_permit() {
-        for wait in [Wait::Place, Wait::Hour] {
+        for wait in [Wait::Place, Wait::Budget] {
             for work in Work::ALL {
                 let case = format!("{work:?} waits for {wait:?}");
                 let mut s = Setup::new().await;
@@ -355,14 +355,14 @@ mod history_dial {
         }
     }
 
-    /// The refusal pause of the host begins while the dial waits for a place or for the hour. The request ends `Paused`
+    /// The refusal pause of the host begins while the dial waits for a place or for the budget. The request ends `Paused`
     /// while the pause runs, with no connection and no history permit; the session ends `refused`, and a fetch names
     /// each id unsent. The places that the test holds are still held: the dial did not wait for one either. The relay
-    /// waits for its host while its dial waits for the hour, not for a place (`Status::host_wait`, `Table::holding`),
+    /// waits for its host while its dial waits for the budget, not for a place (`Status::host_wait`, `Table::holding`),
     /// and no longer once the pause ended the dial.
     #[tokio::test(start_paused = true)]
     async fn dial_meets_pause() {
-        for wait in [Wait::Place, Wait::Hour] {
+        for wait in [Wait::Place, Wait::Budget] {
             for work in Work::ALL {
                 let case = format!("{work:?} waits for {wait:?}");
                 let mut s = Setup::new().await;
@@ -372,7 +372,7 @@ mod history_dial {
                 settle(&s.run).await;
                 assert_eq!(
                     s.run.actor.status().host_wait,
-                    matches!(wait, Wait::Hour),
+                    matches!(wait, Wait::Budget),
                     "{case}: the wait for the host before the pause"
                 );
                 let pause = s.pause();
@@ -710,35 +710,31 @@ mod history_dial {
         assert_eq!(table.history_sockets(), 0);
     }
 
-    /// Property: the live socket of a relay that drops in minute 35 of the hour is open again within a minute, though two
-    /// relays share a pool of one history socket and each asks a body at each minute, so each request takes the socket of
-    /// the other one: history opens 4 connections to each relay and waits for the next hour, where it goes on. Source of
-    /// truth: docs/spec/collect.md#limits (12 an hour to a relay, 6 of them of live, 2 of the census); the upgrades and
-    /// the live subscriptions of the replay relays, on the paused clock. Race: requests of history wait for the hour when
-    /// the live socket drops, and again when it drops once more at the end of the wait. Restricted: the smallest pool.
+    /// Property: the live socket of a relay that drops is open again within a minute, though two relays share a pool of
+    /// one history socket and each asks a body at each minute, so each request takes the socket of the other one: history
+    /// opens connections until 6 are left at each relay, then at most as fast as they come back, one each 5 min. Source of
+    /// truth: docs/spec/collect.md#limits, by hand: history gets 12 - 6 = 6 and those that come back, at most 7 in 35 min
+    /// and 13 in 65 min, and the live socket one more; the upgrades and the live subscriptions of the replay relays, on
+    /// the paused clock. Race:
+    /// requests of history wait for a connection when the live socket drops, and again when it drops once more.
+    /// Restricted: the smallest pool.
     #[tokio::test(start_paused = true)]
     async fn live_comes_back_beside_history() {
-        const HOUR_MS: i64 = 3_600_000;
         let net = replay(config(fixtures::synthetic(EVENTS), 2, Vec::new())).await;
         let first = spawn(Some((&net, 0)), None);
         let second = first.beside_probe(net.addr(1));
-        let (clock, table) = (first.clock.clone(), first.table.clone());
-        table.history_pool(1);
-        // The next hour: the wall clock steps to its start.
-        let hour_ms = BASE_MS - BASE_MS.rem_euclid(HOUR_MS) + HOUR_MS;
-        clock.step(hour_ms - clock.unix_ms());
+        let clock = first.clock.clone();
+        first.table.history_pool(1);
+        let start_ms = clock.unix_ms();
         let mut runs = [first, second];
-        let urls = [runs[0].url.clone(), runs[1].url.clone()];
-        // Up to `minute` of the hour, with a body request to each relay at each minute from `from` on.
+        // Up to `minute`, with a body request to each relay at each minute from `from` on.
         let mut pass = async |from: i64, minute: i64| {
             for m in from..minute {
-                for (run, url) in runs.iter_mut().zip(&urls) {
-                    let now = clock.unix_ms();
-                    table.others(url, now - now.rem_euclid(HOUR_MS), 2, 10);
+                for run in &runs {
                     run.actor.fetch(vec![EventId([0xee; 32])], SESSION);
                 }
                 let end = Duration::from_millis(
-                    u64::try_from(hour_ms + (m + 1) * 60_000 - clock.unix_ms()).unwrap(),
+                    u64::try_from(start_ms + (m + 1) * 60_000 - clock.unix_ms()).unwrap(),
                 );
                 let [a, b] = &mut runs;
                 // The channels stay empty: a full one holds the actor.
@@ -756,19 +752,18 @@ mod history_dial {
         let upgrades = || [0, 1].map(|i| net.counters(i).upgrades.len());
         pass(0, 35).await;
         assert_eq!(net.live_subscriptions(0), 1);
-        assert_eq!(upgrades(), [1 + 4, 4]);
+        let [with_live, alone] = upgrades();
+        assert!((7..=14).contains(&with_live), "{with_live}");
+        assert!((7..=13).contains(&alone), "{alone}");
         for (from, minute, drops) in [(35, 36, 1), (36, 37, 2)] {
             net.kill(0).await;
             net.restart(0).await.unwrap();
             pass(from, minute).await;
             assert_eq!(net.live_subscriptions(0), 1, "drop {drops}");
-            assert_eq!(upgrades(), [1 + 4 + drops, 4], "drop {drops}");
         }
-        pass(37, 60).await;
-        assert_eq!(upgrades(), [1 + 4 + 2, 4], "to the end of the hour");
-        pass(60, 65).await;
+        pass(37, 65).await;
         let [_, more] = upgrades();
-        assert!(more > 4, "history goes on in the next hour");
+        assert!((alone + 1..=19).contains(&more), "{alone}, then {more}");
         for run in runs {
             drop(run.stop(Stop::Clean).await);
         }
@@ -863,11 +858,10 @@ mod history_dial {
     }
 
     /// Restricted: the relay closes the idle history socket at the first request of the next work, and it has no new
-    /// connection left in the hour: the work ends at once, unsent, and holds its session, its window and its month for no
-    /// next hour. Source of truth: docs/spec/collect.md#history-reach ("Work that would wait for the next hour is not
-    /// given"); the clock of the test and the upgrades that the relay counts.
+    /// connection left: the work ends at once, unsent, and holds its session, its window and its month for none.
+    /// Source of truth: docs/spec/collect.md#history-reach ("Work that would wait for a new connection is not given"); the clock of the test and the upgrades that the relay counts.
     #[tokio::test(start_paused = true)]
-    async fn closed_idle_socket_waits_for_no_hour() {
+    async fn closed_idle_socket_waits_for_no_connection() {
         for work in Work::ALL {
             let mut s = Setup::new().await;
             work.give(&s);
@@ -875,10 +869,7 @@ mod history_dial {
             settle(&s.run).await;
             s.run.asked.clear();
             let at = s.run.clock.unix_ms();
-            let hour = at - at.rem_euclid(3_600_000);
-            s.run
-                .table
-                .others(&s.run.url, hour, CONNECTIONS_PER_RELAY, 0);
+            s.run.table.told(&s.run.url, at + 3_600_000, 0);
             s.close.store(1, Ordering::SeqCst);
             work.give(&s);
             let end = ended(&mut s.run).await;
@@ -898,14 +889,14 @@ mod history_dial {
         }
     }
 
-    /// Restricted: a relay leaves the `NEG-OPEN` of 4 h without an answer, and another role takes the last connections of
-    /// its hour meanwhile. The silence ends the socket, so the next piece needs a dial: the session ends at once, covers
-    /// nothing and holds its month for no next hour. It has its row, as the relay was asked. With a connection left it
+    /// Restricted: a relay leaves the `NEG-OPEN` of 4 h without an answer, and another role takes its last connections
+    /// meanwhile. The silence ends the socket, so the next piece needs a dial: the session ends at once, covers
+    /// nothing and holds its month for none. It has its row, as the relay was asked. With a connection left it
     /// goes on with shorter pieces and covers its window. The next piece starts with its `COUNT`, or with its `NEG-OPEN`
     /// on a relay without `COUNT`. Source of truth: docs/spec/collect.md#history-reach; the clock of the test and the
     /// upgrades that the relay counts.
     #[tokio::test(start_paused = true)]
-    async fn silent_piece_waits_for_no_hour() {
+    async fn silent_piece_waits_for_no_connection() {
         let w = Window {
             t_from: SYNTHETIC_BASE,
             t_to: SYNTHETIC_BASE + 4 * 3_600,
@@ -926,8 +917,8 @@ mod history_dial {
                         && silent.fetch_add(1, Ordering::SeqCst) == 0
                     {
                         if !left {
-                            let (table, url, hour): &(Table, RelayUrl, i64) = of_run.get().unwrap();
-                            table.others(url, *hour, CONNECTIONS_PER_RELAY, 0);
+                            let (table, url, at): &(Table, RelayUrl, i64) = of_run.get().unwrap();
+                            table.told(url, at + 3_600_000, 0);
                         }
                         return Up::Later(Vec::new());
                     }
@@ -938,8 +929,7 @@ mod history_dial {
             let tap = Tap::play(net.addr(0), play).await;
             let mut run = spawn_probe(tap.addr);
             let at = run.clock.unix_ms();
-            let hour = at - at.rem_euclid(3_600_000);
-            let told = (run.table.clone(), run.url.clone(), hour);
+            let told = (run.table.clone(), run.url.clone(), at);
             assert!(table.set(told).is_ok());
             let local = Some(LocalSet::from(Vec::new()));
             run.actor.history(w, Class::Nip77, SESSION, local);
@@ -970,12 +960,12 @@ mod history_dial {
     }
 
     /// Property: a relay that is silent on a set of more than `serves` hours costs a session at most two silences, so three
-    /// connections, the ones that live and the census leave history in an hour: its 48 h are covered in one session,
+    /// connections: with no more than 3 left, its 48 h are covered in one session,
     /// with `COUNT` or without. Else each session of the relay ends for want of a connection, covers nothing, and the next
     /// one asks the same pieces again. Source of truth: docs/spec/collect.md#nip77 ("Windows"); the upgrades that the relay
     /// counts.
     #[tokio::test(start_paused = true)]
-    async fn silent_pieces_fit_the_hour() {
+    async fn silent_pieces_take_three_connections() {
         const HOUR: u64 = 3_600;
         let w = Window {
             t_from: SYNTHETIC_BASE,
@@ -1009,9 +999,7 @@ mod history_dial {
             let mut ends = Vec::new();
             for _ in 0..3 {
                 let at = run.clock.unix_ms();
-                let hour = at - at.rem_euclid(3_600_000);
-                run.table
-                    .others(&run.url, hour, CONNECTIONS_PER_RELAY - 3, 0);
+                run.table.told(&run.url, at + 9 * 300_000, 0);
                 let local = Some(LocalSet::from(Vec::new()));
                 run.actor.history(w, Class::Nip77, SESSION, local);
                 let end = loop {
@@ -1023,9 +1011,7 @@ mod history_dial {
                 if end.status == Status::Ok {
                     break;
                 }
-                let now = run.clock.unix_ms();
-                let next = u64::try_from(hour + 3_600_000 - now).unwrap();
-                tokio::time::sleep(Duration::from_millis(next)).await;
+                tokio::time::sleep(Duration::from_secs(HOUR)).await;
             }
             assert_eq!(ends, [(Status::Ok, w, 3)], "{what}");
         }

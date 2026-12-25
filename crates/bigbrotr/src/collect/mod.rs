@@ -502,14 +502,8 @@ impl Inputs<'_> {
         )
         .await;
         // Before any actor dials too.
-        let budget = budget::Budget::start(
-            of_budget,
-            shared.table.clone(),
-            Arc::clone(&shared.clock),
-            board.clone(),
-        )
-        .await;
-        let told = budget.told();
+        let budget =
+            budget::Budget::start(of_budget, shared.table.clone(), Arc::clone(&shared.clock)).await;
         let (budget_stop, budget_stopped) = oneshot::channel();
         let budget = tokio::spawn(budget.run(budget_stopped));
         let (flow_stop, flow_stopped) = oneshot::channel();
@@ -550,7 +544,6 @@ impl Inputs<'_> {
                 spawn: {
                     let (shared, pool) = (shared.clone(), pool.clone());
                     Box::new(move |id, url, stored| {
-                        told.tell([&url]);
                         let (shared, pool, sinks) = (shared.clone(), pool.clone(), sinks.clone());
                         match stored {
                             Some(stored) => flow::Acting::with_live(actor::spawn(

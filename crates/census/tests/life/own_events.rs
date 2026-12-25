@@ -834,9 +834,9 @@ async fn silent_connection_is_left() {
     run.abort();
 }
 
-// Property: the delivery leaves the live sockets their part of the connections of an hour, 6 of the 12 of a relay: with
-// 6 in this hour it opens none, and the event goes out in the next one. Source of truth:
-// docs/spec/collect.md#limits ("The part of live"); the counts written here and the connections of the relay.
+// Property: the delivery leaves the live sockets their part of the connections of a relay, 6 of the 12: with 6 taken it
+// opens none, and the event goes out once one of them is back, 5 min later. Source of truth:
+// docs/spec/collect.md#limits ("The part of live"); the budget written here and the connections of the relay.
 #[tokio::test]
 async fn connections_of_the_others_stay() {
     let w = World::new().await;
@@ -845,8 +845,8 @@ async fn connections_of_the_others_stay() {
     let relay = w.relay(out.as_str(), 0, T0 - MIN).await;
     w.db.postgres()
         .execute(
-            "INSERT INTO relay_status (relay, at, socket, attempts, hour_start, conns_hour) \
-             VALUES ($1, $2, 'backoff', 0, $2, 6)",
+            "INSERT INTO relay_status (relay, at, socket, attempts, conns_full) \
+             VALUES ($1, $2, 'backoff', 0, $2::timestamptz + interval '30 min')",
             &[&relay.id.0.cast_signed(), &at(T0)],
         )
         .await
@@ -856,7 +856,7 @@ async fn connections_of_the_others_stay() {
     let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
     rests_until(&clock, T0 + MIN).await;
     assert_eq!(heard.connections.load(SeqCst), 0);
-    clock.set(T0 + HOUR);
+    clock.set(T0 + 5 * MIN);
     until("the event is sent", async || sends(&w).await[0].2).await;
     assert_eq!(heard.connections.load(SeqCst), 1);
     run.abort();

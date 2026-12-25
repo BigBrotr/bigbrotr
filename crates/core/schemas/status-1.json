@@ -590,12 +590,20 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "spent": {
+          "title": "Spent",
+          "description": "The relays with no new connection left in the budget that the roles share: collect connects when the next one is back.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
         "live",
         "beyond_live_budget",
         "connecting",
+        "spent",
         "backoff",
         "paused",
         "refusing",

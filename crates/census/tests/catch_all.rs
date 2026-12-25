@@ -194,22 +194,19 @@ async fn put_endpoint(
         .unwrap();
 }
 
-/// Over the `relay_status` rows of the relays of the host `name`: the latest `hour_start` in Unix ms, and the sum of
-/// `conns_hour` of the rows of that hour, as the budget of the host counts it.
-async fn host_hour(db: &TempDb, name: &str) -> (Option<i64>, i64) {
-    let r = db
+/// The new connections to the relays of the host `name` on their last day with one, by their `relay_status` rows, and
+/// that day, in days since 1970.
+async fn host_conns(db: &TempDb, name: &str) -> (i64, Option<i32>) {
+    let row = db
         .postgres()
         .query_one(
-            "WITH s AS (SELECT s.hour_start, s.conns_hour FROM relay_status s JOIN relay r ON r.id = s.relay \
-               JOIN host h ON h.id = r.host WHERE h.name = $1) \
-             SELECT (extract(epoch FROM max(hour_start)) * 1000)::bigint, \
-               coalesce(sum(conns_hour) FILTER (WHERE hour_start = (SELECT max(hour_start) FROM s)), 0)::bigint \
-             FROM s",
+            "SELECT coalesce(sum(s.conns_day), 0)::bigint, max(s.day) - DATE '1970-01-01' FROM relay_status s \
+               JOIN relay r ON r.id = s.relay JOIN host h ON h.id = r.host WHERE h.name = $1",
             &[&name],
         )
         .await
         .unwrap();
-    (r.get(0), r.get(1))
+    (row.get(0), row.get(1))
 }
 
 /// `refused_until` of the `relay_status` row of `relay` in Unix ms, as SQL reads it.
@@ -387,13 +384,14 @@ async fn step1_reading() {
     for name in ["catch.test", "broken.test", "silent.test", "gone.test"] {
         assert_eq!(refused_until(&db, ids[name][0]).await, None, "{name}");
     }
-    // The failed connection counted in the budget of its host.
-    assert_eq!(host_hour(&db, "gone.test").await, (Some(T0), 1));
+    // The failed connection is counted.
+    let day = i32::try_from(T0 / DAY).unwrap();
+    assert_eq!(host_conns(&db, "gone.test").await, (1, Some(day)));
 
     // A minute before the day ends: nothing is tested again.
     pass_at(&tester, (&store, &lock), &clock, T0 + DAY - MIN).await;
     assert_eq!(requests(), first);
-    assert_eq!(host_hour(&db, "gone.test").await, (Some(T0), 1));
+    assert_eq!(host_conns(&db, "gone.test").await, (1, Some(day)));
 
     // At the day: each endpoint with no result, once more; still no row.
     pass_at(&tester, (&store, &lock), &clock, T0 + DAY).await;
@@ -405,7 +403,7 @@ async fn step1_reading() {
     }
     let busy_paths = probes(&refusals, 1);
     assert_ne!(busy_paths[0], busy_paths[1], "a new random path");
-    assert_eq!(host_hour(&db, "gone.test").await, (Some(T0 + DAY), 1));
+    assert_eq!(host_conns(&db, "gone.test").await, (1, Some(day + 1)));
     for name in again.into_iter().chain(["gone.test"]) {
         assert_eq!(endpoint(&db, name, port(name), "").await, None, "{name}");
     }
@@ -525,11 +523,11 @@ async fn round_scope() {
     assert_eq!(endpoint(&db, "shrink.test", port(4), "").await, untouched);
 }
 
-// Property: each connection of a test counts in `relay_status.conns_hour` of its host, and a host whose pause
-// runs (written as collect writes it) or that is at its hourly ceiling of 60 gets no connection and no row; each is
-// tested once its pause has ended, or in the next hour. Source of truth: docs/spec/collect.md#limits (the per-host
-// ceiling of 60 an hour, shared by both roles) and #backoff ("collect and census both obey"); the counts read with SQL
-// and the requests that the replay relays counted.
+// Property: each connection of a test counts in the rows of the relays of its host, and a host whose pause runs (written
+// as collect writes it) or whose 60 connections are taken gets no connection and no row; each is tested once its pause
+// has ended, or an hour later. Source of truth: docs/spec/collect.md#limits (the budget of a host, shared by both roles)
+// and #backoff ("collect and census both obey"); the counts read with SQL and the requests that the replay relays
+// counted.
 #[tokio::test]
 async fn in_budget() {
     let db = TempDb::new().await;
@@ -563,38 +561,26 @@ async fn in_budget() {
 
     pass_at(&tester, (&store, &lock), &clock, T0).await;
     assert_eq!(counts(), [1, 0, 0]);
-    assert_eq!(
-        host_hour(&db, "count.test").await,
-        (Some(T0), connections(0))
-    );
-    assert_eq!(host_hour(&db, "paused.test").await, (None, 0));
-    assert_eq!(host_hour(&db, "full.test").await, (Some(T0), 60));
+    assert_eq!(host_conns(&db, "count.test").await.0, connections(0));
+    assert_eq!(host_conns(&db, "paused.test").await.0, 0);
+    assert_eq!(host_conns(&db, "full.test").await.0, 60);
     assert!(row(0).await.is_some());
     assert_eq!((row(1).await, row(2).await), (None, None));
 
-    // The pause has ended; the hour has not.
+    // The pause has ended.
     pass_at(&tester, (&store, &lock), &clock, T0 + 10 * MIN).await;
     assert_eq!(counts(), [1, 1, 0]);
-    assert_eq!(
-        host_hour(&db, "paused.test").await,
-        (Some(T0), connections(1))
-    );
+    assert_eq!(host_conns(&db, "paused.test").await.0, connections(1));
     assert_eq!(row(2).await, None);
 
     pass_at(&tester, (&store, &lock), &clock, T0 + 60 * MIN).await;
     assert_eq!(counts(), [1, 1, 1]);
-    assert_eq!(
-        host_hour(&db, "full.test").await,
-        (Some(T0 + 60 * MIN), connections(2))
-    );
-    assert_eq!(
-        host_hour(&db, "count.test").await,
-        (Some(T0), connections(0))
-    );
+    assert_eq!(host_conns(&db, "full.test").await.0, 60 + connections(2));
+    assert_eq!(host_conns(&db, "count.test").await.0, connections(0));
 }
 
 // Property: a pass whose write of a result PostgreSQL refuses ends with an error and no row of the endpoint: the next
-// pass, in the next hour of the budget, tests the endpoint again and writes its row. Source of truth: docs/spec/census.md#alias-test
+// pass, an hour later, tests the endpoint again and writes its row. Source of truth: docs/spec/census.md#alias-test
 // (no row, so the endpoint is due); the trigger of `TempDb::refuse_insert_postgres`, the row read with SQL and the
 // requests that the replay relay counted.
 #[tokio::test]

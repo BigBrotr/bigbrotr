@@ -7,7 +7,7 @@
 //! Budget, before each dial, in the turn of the host (`budget`, also of the alias test): the pause of
 //! the host of the URL, its counts (`Coordination::url_host`), then the count of the dial (`Coordination::count_url`).
 //! A host with no relay has no budget row yet: nothing counts its connections (docs/spec/collect.md#limits) but the
-//! table of the process. A host at its hourly ceiling, there (`Turn::open`) or in its rows, or a budget that cannot be
+//! table of the process. A host whose budget is spent, there (`Turn::open`) or in its rows, or a budget that cannot be
 //! read or counted, gets no connection and no write: the next pass tries again. A refused answer is no attempt: it
 //! pauses the host for both roles, and the next attempt comes after the pause.
 //!
@@ -16,9 +16,10 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use bigbrotr_core::pace::{HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, LIVE_PER_RELAY};
+use bigbrotr_net::addr::LIVE_PER_RELAY;
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_net::validate::{self as steps, Failure, Validation as Step};
 use bigbrotr_store::Store;
@@ -65,8 +66,8 @@ pub enum Outcome {
     /// No connection: `networks` of the file does not hold the network of the URL (docs/spec/census.md#networks). Nothing
     /// is written, so the candidate stays due, and the first pass that dials the network takes it.
     NotDialled,
-    /// No connection: the host is at its hourly ceiling, or the URL at its own in the table of the process, or the
-    /// budget was not read or counted. Nothing is written, and the next pass tries again.
+    /// No connection: the budget of the host is spent, or that of the URL in the table of the process, or the budget
+    /// was not read or counted. Nothing is written, and the next pass tries again.
     Late,
 }
 
@@ -80,7 +81,7 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
     }
     let turn = net.turn(url).await;
     let _place = net.tor_place(url.network()).await;
-    // The dial counts in the hour that it starts in, which a wait for the turn can have reached after `at_ms`.
+    // The dial counts at the time that the turn came, which can be long after `at_ms`.
     let at = system_time(net.clock.unix_ms());
     let kept = if net.beside_live { LIVE_PER_RELAY } else { 0 };
     match budget_beside(net, url, at, Share::Unit, (kept, 0)).await {
@@ -113,7 +114,7 @@ pub(crate) enum Budget {
     Dial,
     /// The pause of the host runs to this time: no dial.
     Paused(SystemTime),
-    /// No dial: the host is at its hourly ceiling, or its budget was not read or counted.
+    /// No dial: the budget of the host is spent, or was not read or counted.
     Late,
 }
 
@@ -152,8 +153,8 @@ async fn budget_beside<R>(
 }
 
 /// Whether a dial to `url` at `at` has room: the pause of its host in the table of the process and in PostgreSQL, and
-/// the counts of the hour (`Coordination::url_host`). `kept`: the new connections of the hour that stay with the live
-/// sockets, of the relay of `url` and of its host.
+/// the budgets (`Coordination::url_host`). `kept`: the new connections that stay with the live sockets, of the relay of
+/// `url` and of its host.
 pub(crate) async fn room<R>(
     net: &Net<R>,
     url: &RelayUrl,
@@ -174,15 +175,13 @@ pub(crate) async fn room<R>(
     if let Some(until) = host.refused_until.filter(|u| *u > at) {
         return Budget::Paused(until);
     }
-    let of_host = usize::try_from(host.conns_hour).unwrap_or(usize::MAX);
-    // A URL that is no relay counts in the row of a relay of its host: that count says only what is left to the live
+    // A URL that is no relay counts in the row of a relay of its host: that budget says only what is left to the live
     // socket of the relay.
-    let of_relay = match row.url == url.as_str() || kept.0 > 0 {
-        true => usize::try_from(row.conns_hour).unwrap_or(usize::MAX),
-        false => 0,
-    };
-    if of_host.saturating_add(kept.1) >= CONNECTIONS_PER_HOST
-        || of_relay.saturating_add(kept.0) >= CONNECTIONS_PER_RELAY
+    let of_relay = row
+        .conns_full
+        .filter(|_| row.url == url.as_str() || kept.0 > 0);
+    if HOST_CONNS.room_at(host.conns_full, at, kept.1).is_err()
+        || RELAY_CONNS.room_at(of_relay, at, kept.0).is_err()
     {
         return Budget::Late;
     }
