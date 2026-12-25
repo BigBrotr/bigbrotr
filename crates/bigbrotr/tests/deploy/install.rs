@@ -1035,6 +1035,7 @@ fn install_runs_each_build_as_a_user_does() {
         Some(format!("{gb}GB").as_str())
     );
     assert_eq!(toml["resources"]["bandwidth"].as_str(), Some("20MB/s"));
+    assert_eq!(toml["resources"]["cores"].as_integer(), Some(2));
     let doc: serde_json::Value =
         serde_json::from_str(&at.compose(&["config", "--format", "json"])).unwrap();
     assert_eq!(doc["name"], at.name.as_str());

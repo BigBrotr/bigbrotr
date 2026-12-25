@@ -644,7 +644,8 @@ fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misf
     }
     Some(Misfit {
         what: format!(
-            "about {} of history{} does not fit: {} free, and history stops at {} free",
+            "{} {} of history{} does not fit: {} free, and history stops at {} free",
+            draft.derived.load.about(),
             size(disk.once()),
             if disk.index_history > 0 {
                 " with its text index"
