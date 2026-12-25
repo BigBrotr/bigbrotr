@@ -1945,6 +1945,49 @@ pub(in crate::maintain) fn log_lines() -> Vec<String> {
     log.lines().map(str::to_owned).collect()
 }
 
+// Property: a tick reads no URL of the registry, though the rules judge each active relay: it asks for ids. Source of
+// truth: the log, in which each read of the registry names a stored URL that the URL rules refuse, as the read of the
+// census does here.
+#[tokio::test]
+async fn a_tick_reads_no_registry() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES (1, 'h.example', 'clearnet'); \
+             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) OVERRIDING SYSTEM VALUE \
+             SELECT n, 'no url ' || n, 1, 1, 'clearnet', state, 'unknown', now(), now(), 'import:1' \
+             FROM (VALUES (1, 'active'), (2, 'dormant')) AS r (n, state); \
+             INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) VALUES (1, now(), 'live', 0, 0.3)",
+        )
+        .await
+        .unwrap();
+    let reads = || -> usize {
+        let lines = log_lines();
+        let named = lines
+            .iter()
+            .filter(|l| l.contains("that the URL rules refuse"));
+        named.count()
+    };
+    reads();
+    db.store().census_relays().await.unwrap();
+    assert_eq!(reads(), 2);
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    for n in 0..2 {
+        let now = NOW + n * 10_000;
+        row::upsert(db.postgres(), &collect(now, now))
+            .await
+            .unwrap();
+        m.tick(at(now)).await;
+    }
+    assert_eq!(reads(), 0);
+    // The rules had the share of the active relay.
+    let share = stored_row(&db, "SeenOnNoOtherHigh").await;
+    assert_eq!(share.state, alert_state::State::Firing);
+    unlock(m).await;
+}
+
 /// The `open_epoch` rows by number, and the token of the collect fence.
 async fn open_and_token(db: &TempDb) -> (Vec<(i64, String)>, String) {
     let pg = db.postgres();

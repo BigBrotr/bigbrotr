@@ -293,7 +293,7 @@ fn surfaces(doc: &MetaDoc) -> Vec<Surface> {
                 "rank",
                 false,
                 "computed_anew",
-                "the ranking is computed anew: it is back some minutes after the statistics are complete",
+                "computed anew, back some minutes after the statistics are complete",
             ),
             RankSurface::Ready => surface("rank", true, "ready", "a ranking can be read"),
         },

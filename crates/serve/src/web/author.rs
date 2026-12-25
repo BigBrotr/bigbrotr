@@ -787,7 +787,7 @@ mod tests {
             ),
             (
                 RankState::ComputedAnew,
-                "the ranking is computed anew: it is back some minutes after the statistics are complete",
+                "computed anew, back some minutes after the statistics are complete",
             ),
             (RankState::NotInTheGraph, "not in the follow graph"),
         ] {
