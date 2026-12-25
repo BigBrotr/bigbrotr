@@ -166,11 +166,14 @@ impl Store {
     /// epoch on; `None` before any.
     pub async fn as_of_ms(&self) -> Result<Option<i64>, Error> {
         self.postgres_run(Again::Always, |pg| async move {
+            // One look into the index for each lane: a `GROUP BY writer` reads every epoch since the start.
             let sql = "SELECT (extract(epoch FROM min(w)) * 1000)::bigint \
-                       FROM (SELECT max(w) AS w FROM batch WHERE writer IN ($1, $2) GROUP BY writer) AS lanes";
-            let lanes = [Lane::Live.as_str(), Lane::Bulk.as_str()];
-            let row = pg.query_one(sql, &[&lanes[0], &lanes[1]]).await;
-            row.map(|r| r.get(0)).map_err(pg_error("read W of both lanes"))
+                       FROM (SELECT (SELECT max(w) FROM batch WHERE writer = lane) AS w \
+                             FROM unnest($1::text[]) AS lane) AS lanes";
+            let lanes = Lane::ALL.map(Lane::as_str);
+            let row = pg.query_one(sql, &[&lanes.as_slice()]).await;
+            row.map(|r| r.get(0))
+                .map_err(pg_error("read W of both lanes"))
         })
         .await
     }

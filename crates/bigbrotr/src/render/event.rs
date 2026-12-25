@@ -6,8 +6,8 @@ use std::fmt::Write;
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    EventDoc, EventRelay, EventRelaysDoc, Presence, PresenceWord, Proof, Provenance, RelaySighting,
-    Verified,
+    EventDoc, EventRelay, EventRelaysDoc, MissingWord, Presence, PresenceWord, Proof, Provenance,
+    RelaySighting, Verified,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::KindClass;
@@ -34,6 +34,8 @@ const SERVED: (Mark, &str) = (Mark::Full, "served");
 const ANNOUNCED: (Mark, &str) = (Mark::Half, "announced");
 const ABSENT: (Mark, &str) = (Mark::Ring, "absent");
 const UNKNOWN: (Mark, &str) = (Mark::Dotted, "unknown");
+
+const NOT_RECORDED: &str = "provenance not recorded in this period";
 
 fn marked(word: PresenceWord) -> (Mark, &'static str) {
     match word {
@@ -83,8 +85,11 @@ pub(crate) fn event(doc: &EventDoc, relays: &[EventRelay], style: &Style) -> Str
         s.whole(if i == 0 || !style.tty { "marks" } else { "" }, &sentence);
     }
     s.gap();
-    let (Provenance::All, Some(presence)) = (doc.provenance, &doc.presence) else {
-        s.line("provenance not recorded in this period");
+    let Some(presence) = &doc.presence else {
+        s.line(&match doc.provenance {
+            Provenance::Off => NOT_RECORDED.to_owned(),
+            Provenance::All => format!("provenance {}", MissingWord::NotScanned.label()),
+        });
         return s.end();
     };
     match &doc.write_relays {
@@ -256,7 +261,7 @@ fn legend(style: &Style, p: &Presence, created_at: u64) -> String {
 pub(crate) fn relays(page: &EventRelaysDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     if page.provenance == Provenance::Off {
-        let _ = writeln!(s, "provenance not recorded in this period");
+        let _ = writeln!(s, "{NOT_RECORDED}");
         return s;
     }
     let row = |item: &EventRelay| {
