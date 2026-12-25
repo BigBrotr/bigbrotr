@@ -1387,7 +1387,7 @@ mod tests {
     use bigbrotr_core::EventId;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::dial::{DialError, Why};
-    use bigbrotr_store::testkit::{self, TempDb};
+    use bigbrotr_store::testkit::{self, Running, TempDb};
     use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
 
     use super::*;
@@ -1619,10 +1619,7 @@ mod tests {
         let runner = runner.with_places(Places::HISTORY_READS);
         let mut held = Vec::new();
         for _ in 0..Places::HISTORY_READS.most {
-            let long = "SELECT number FROM numbers(1000000000000)";
-            let mut rows = runner.clickhouse().query(long).fetch::<u64>();
-            rows.next().await.unwrap();
-            held.push(rows);
+            held.push(Running::on(&runner).await);
         }
         let ch = std::env::var("BB_TEST_CLICKHOUSE")
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());

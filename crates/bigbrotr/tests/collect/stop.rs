@@ -6,8 +6,7 @@ use std::process::Stdio;
 use bigbrotr_core::Event;
 use bigbrotr_replay::Rate;
 use bigbrotr_store::Store;
-use bigbrotr_store::client::RowStream;
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{Running, TempDb};
 
 use super::common::proxy::Proxy;
 use super::common::role::{
@@ -80,13 +79,8 @@ async fn engine_away() {
 }
 
 /// Two statements that run until they are dropped, on the login of `store`: they wait for their places as a role does.
-async fn two_running(store: &Store) -> [RowStream<u64>; 2] {
-    let sql = "SELECT number FROM numbers(1000000000000)";
-    let mut held = [(); 2].map(|()| store.clickhouse().query(sql).fetch::<u64>());
-    for rows in &mut held {
-        rows.next().await.unwrap();
-    }
-    held
+async fn two_running(store: &Store) -> [Running; 2] {
+    [Running::on(store).await, Running::on(store).await]
 }
 
 /// What collect counts as refused.
