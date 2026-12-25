@@ -1,5 +1,5 @@
 //! One relay (docs/spec/api.md#res-relay): the registry row and the status row of collect from PostgreSQL, the
-//! aliases from the relay map (`bb.relay`), the sessions from `bb.session`, and the census evidence of `evidence`.
+//! aliases from the relay map, the sessions from `bb.session`, and the census evidence of `evidence`.
 //! An alias address has no measurements: it is never contacted.
 
 use std::collections::BTreeMap;
@@ -520,10 +520,16 @@ async fn asked(store: &Store, r: &Registered, now_ms: i64) -> Result<Option<Aske
     }))
 }
 
-/// The addresses that the relay map counts under `url`, in URL order.
+/// The addresses that the relay map counts under `url`, in URL order, from the registry and the map alone (`bb.relay` finds
+/// the state and the NIP-11 document of every relay first).
 async fn aliases(reads: &Reads<'_>, url: &str) -> Result<Vec<String>, Error> {
     reads
-        .query("SELECT url FROM bb.relay WHERE relay = ? AND url != relay ORDER BY url")
+        .query(
+            "SELECT DISTINCT url FROM bigbrotr.relays WHERE url != ? \
+               AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) \
+                 IN (SELECT id FROM bigbrotr.relays WHERE url = ?) ORDER BY url",
+        )
+        .bind(url)
         .bind(url)
         .fetch_all()
         .await

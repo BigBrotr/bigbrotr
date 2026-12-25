@@ -26,12 +26,12 @@ pub struct EventDoc {
     /// The insert day of the first copy, `YYYY-MM-DD`.
     pub insert_day: String,
     pub provenance: Provenance,
-    /// Null with provenance `off`.
+    /// Null with provenance `off`, and in the answer of a scan.
     pub sightings: Option<SightingCounts>,
-    /// Null with provenance `off`.
+    /// Null with provenance `off`, and in the answer of a scan.
     pub presence: Option<EventPresence>,
     /// Null when no stored version of the author's kind 10002 held at `created_at`, when that version is stored at
-    /// `meta`, and with provenance `off`.
+    /// `meta`, with provenance `off`, and in the answer of a scan.
     pub write_relays: Option<WriteRelays>,
     pub marks: Marks,
     /// The requests that arrived up to here are in `marks`: a `false` says nothing of a later one. Null before the first

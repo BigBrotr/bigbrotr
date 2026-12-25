@@ -12,11 +12,11 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{Access, EventId, Method};
+use bigbrotr_core::{Access, Method};
 use serde::Deserialize;
 
 use super::cursor::{self, Place, RelayPlace};
-use super::{Body, LookupError, Reads, lists};
+use super::{Head, LookupError, Reads, lists};
 use crate::migrations::view;
 use crate::{Error, ch_error};
 
@@ -48,10 +48,10 @@ fn order(a: &Key, b: &Key) -> Ordering {
     (a.0.is_none(), a.0, &a.1).cmp(&(b.0.is_none(), b.0, &b.1))
 }
 
-/// The place of the page of the event `id` and of `filter` that `cursor` asks for at `now_ms`. Its cursors bind the
+/// The place of the page of the event `id` (hex) and of `filter` that `cursor` asks for at `now_ms`. Its cursors bind the
 /// event, the filter, and the instant `at` when the caller gives one: a walk with none follows `as_of`.
 pub(super) fn place(
-    id: &EventId,
+    id: &str,
     filter: &EventRelayFilter,
     at: Option<Time>,
     cursor: Option<&str>,
@@ -66,7 +66,7 @@ pub(super) fn place(
         // One item has no next page, so no page gives a cursor of this filter.
         EventRelayFilter::Relay(url) => ("relay", url.as_str().into()),
     };
-    let fields = cursor::Fields::from([("id", hex::encode(id.0).into()), (name, asked)]);
+    let fields = cursor::Fields::from([("id", id.into()), (name, asked)]);
     Place::of(fields, [("at_ms", at)], cursor, now_ms)
 }
 
@@ -370,17 +370,17 @@ async fn aliases(
     Ok(rows.into_iter().map(of_key).collect())
 }
 
-/// The page of the relays of the event `body` at `at_ms` that `filter` names: at most `limit` items, at least 1 (a page
+/// The page of the relays of the event of `head` at `at_ms` that `filter` names: at most `limit` items, at least 1 (a page
 /// of none would give a `next` that a walk follows for ever), after the key of `place`.
 pub(super) async fn relays(
     reads: &Reads<'_>,
-    body: &Body,
+    head: &Head,
     at_ms: i64,
     filter: &EventRelayFilter,
     place: &Place<Key, 1>,
     limit: usize,
 ) -> Result<EventRelaysDoc, LookupError> {
-    let provenance = reads.provenance(body).await?;
+    let (event, provenance) = (&head.doc.event, head.doc.provenance);
     let mut doc = EventRelaysDoc {
         format: EventRelaysFormat::V1,
         at_ms,
@@ -393,8 +393,8 @@ pub(super) async fn relays(
         cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
     };
-    let event = (&*body.id, body.kind, &*body.pubkey, body.created_at);
-    let answers = answers(reads, event, at_ms).await?;
+    let of = (&*event.id, event.kind, &*event.pubkey, event.created_at);
+    let answers = answers(reads, of, at_ms).await?;
     let one = match filter {
         EventRelayFilter::Words(_) => None,
         EventRelayFilter::Relay(url) => Some(collected(reads, url, &answers).await?),
@@ -405,7 +405,10 @@ pub(super) async fn relays(
         return Ok(doc);
     }
     doc.presence = Some(summary(&answers)?);
-    let rows = seen(reads, &body.id).await?;
+    let rows = seen(reads, &event.id).await?;
+    if rows.is_empty() {
+        reads.unseen(head).await?;
+    }
     let sightings = Sightings::new(&rows, at_ms);
     let mut page = sorted(reads, &sightings, &answers).await?;
     page.retain(|(_, a)| match filter {
@@ -422,13 +425,13 @@ pub(super) async fn relays(
         doc.next = Some(place.next(last.clone()));
     }
     let page: Vec<&Answer> = page.into_iter().map(|(_, a)| a).collect();
-    doc.items = items(reads, (&body.id, body.created_at), &sightings, &page).await?;
+    doc.items = items(reads, (&event.id, event.created_at), &sightings, &page).await?;
     Ok(doc)
 }
 
 /// The first relays of an event with one of some words: those with a sighting before the others, as a page of its relays
 /// with these words lists them.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FirstRelays {
     pub items: Vec<EventRelay>,
     /// Whether more relays follow.

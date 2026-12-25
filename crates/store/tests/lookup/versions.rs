@@ -190,9 +190,9 @@ async fn other_addresses_cost_nothing() {
     named().await;
     let asked = "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
                  AND query_kind = 'Select' AND query LIKE '%count() OVER ()%kind = 30382%' AND query NOT LIKE '%query_log%'";
-    // each address reads its versions twice: to find the winner, and as the lookup by id does
-    let read: Vec<u64> = db.query_log(asked, 14).await;
-    assert_eq!(read.len(), 14, "{read:?}");
+    // six ids and four addresses, each once
+    let read: Vec<u64> = db.query_log(asked, 10).await;
+    assert_eq!(read.len(), 10, "{read:?}");
     assert!(read.iter().all(|rows| *rows < 60_000), "{read:?}");
 
     ask(6, &Input::Event(id(&events[6].id)), 2, true).await;
@@ -322,8 +322,9 @@ async fn write_relays_of_3000_lists() {
 
 // Property (hostile): relay URLs of 2,000 characters, 140 of them, are more text than one statement takes. An author's
 // list that names them all, and a page of the relays of an event that they all served, still give each relay its
-// answer and each item its session. Source of truth: the rows below (docs/spec/api.md#res-event,
-// docs/spec/api.md#res-event-relays).
+// answer and each item its session. No statement of the two reads the log of the states of the relays, which grows with
+// every round of the census. Source of truth: the rows below (docs/spec/api.md#res-event,
+// docs/spec/api.md#res-event-relays), and `read_rows` of ClickHouse's own `system.query_log`.
 #[tokio::test]
 async fn long_relay_urls() {
     let db = fixture::database().await;
@@ -356,6 +357,9 @@ async fn long_relay_urls() {
         ));
     }
     rec.write(&db).await;
+    let log = "INSERT INTO relay_state_log SELECT 1 + number % 140, 1 + number, 'active', 'active', 'up', 'answered', 0, \
+               '', 1 FROM numbers(300000)";
+    db.clickhouse().query(log).execute().await.unwrap();
     let store = db.store_as(&db.reader().await).await;
     let doc = event(&store, &Input::Event(id(&e.id))).await.unwrap();
     let all = n64(relays.len());
@@ -372,7 +376,7 @@ async fn long_relay_urls() {
         })
     );
     let filter = EventRelayFilter::default();
-    let page = lookup::event_relays(&store, &id(&e.id), instant(AT), NOW_MS, &filter, 200, None)
+    let page = fixture::event_relays(&store, &id(&e.id), instant(AT), NOW_MS, &filter, 200, None)
         .await
         .unwrap();
     let mut got: Vec<(String, u64)> = page
@@ -387,6 +391,10 @@ async fn long_relay_urls() {
     got.sort();
     want.sort();
     assert_eq!(got, want);
+    let asked = "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+                 AND query_kind = 'Select' AND query NOT LIKE '%query_log%'";
+    let read: Vec<u64> = db.query_log(asked, 15).await;
+    assert!(read.iter().all(|rows| *rows < 100_000), "{read:?}");
 }
 
 // Property: the sessions that prove the sightings of an event cost no read of the months before them: with 300,000 of
@@ -424,7 +432,7 @@ async fn older_sessions_cost_nothing() {
     }
     let store = db.store_as(&db.reader().await).await;
     let filter = EventRelayFilter::default();
-    let page = lookup::event_relays(&store, &id(&e.id), instant(AT), NOW_MS, &filter, 200, None)
+    let page = fixture::event_relays(&store, &id(&e.id), instant(AT), NOW_MS, &filter, 200, None)
         .await
         .unwrap();
     let mut got: Vec<(String, Option<u64>)> = page
