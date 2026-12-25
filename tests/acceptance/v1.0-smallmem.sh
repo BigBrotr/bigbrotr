@@ -17,7 +17,7 @@
 # commit of the run (docs/EXIT.md#early-proofs). Pass values (the words of docs/EXIT.md "Runs"):
 # - the run: RUN_COMMIT is an ancestor of the commit under test and the record path is the same (run_commit);
 # - the stack is the smallest memory: its bigbrotr.toml has `[resources] memory = "3GB"` and a `[collect] relays`
-#   list that is seeds:20: the first 20 URL lines of config/seeds.txt of RUN_COMMIT (the build that ran, whose init
+#   list that is seeds:20: the first 20 URL lines on clearnet of config/seeds.txt of RUN_COMMIT (the build that ran, whose init
 #   wrote the list; docs/spec/config.md#which-relays), in their order, compared lower case with no trailing slash;
 # - oom_kill 0 for every service that ran at RUN_START (no_oom: oom_kill 0 in the cgroup memory.events, then the same
 #   container Id and raw StartedAt as at RUN_START, and running);
@@ -88,7 +88,7 @@ test -s "$TOML" || fail "no bigbrotr.toml at $TOML"
 mem=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^[[:space:]]*memory[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/".*/, ""); print; exit }' "$TOML")
 [ "$mem" = 3GB ] || fail "$TOML sets [resources] memory = \"$mem\", not \"3GB\""
 rc=$(cat "$RUN_LOG/RUN_COMMIT")
-want=$(git show "$rc:config/seeds.txt" 2> /dev/null | grep -oE '^wss?://[^[:space:]#]+' | head -n 20 | tr '[:upper:]' '[:lower:]' | sed 's:/*$::') || true
+want=$(git show "$rc:config/seeds.txt" 2> /dev/null | grep -oE '^wss?://[^[:space:]#]+' | grep -v '\.onion' | head -n 20 | tr '[:upper:]' '[:lower:]' | sed 's:/*$::') || true
 [ "$(echo "$want" | grep -c . || true)" = 20 ] || fail "config/seeds.txt of RUN_COMMIT $rc has no 20 URL lines"
 got=$(python3 -c 'import sys, tomllib
 r = tomllib.load(open(sys.argv[1], "rb")).get("collect", {}).get("relays", "discovered")

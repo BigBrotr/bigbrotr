@@ -156,7 +156,7 @@ drop() {
 # removed at once stop every other writer of the disk for seconds. What an earlier install left goes too. The stack
 # runs, so a folder that does not go is a warning.
 sweep() {
-  for g in "$STAGING"/gone-*; do
+  for g in "$STAGING"/gone-[0-9]*; do
     [ -d "$g" ] && [ ! -L "$g" ] || continue
     find "$g" ! -type d -print0 | xargs -0 -r -n 500 sh -c 'rm -f -- "$@"; sleep 1' sh
     rm -rf "$g" || echo "deploy/staging/install: $g did not go: remove it by hand" >&2

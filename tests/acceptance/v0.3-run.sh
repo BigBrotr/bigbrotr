@@ -454,7 +454,7 @@ R="type = 'open' AND $DIALLED AND at >= $t0 AND at < $t1"
 conn_budget "$STAGING" "$R AND relay != 0" "$R" > "$RUN_LOG/conn-budget.tsv" || acc_fail "the open rows of checks cannot be read"
 cat "$RUN_LOG/conn-budget.tsv"
 awk -F '\t' '$1 == "relay" { r = 1; if ($3 > 14) bad = 1 } $1 == "host" { h = 1; if ($3 > 62) bad = 1 } END { exit bad || !r || !h }' \
-  "$RUN_LOG/conn-budget.tsv" || acc_fail "new connections over 12 + m/5 for a relay or over 60 + m for a host, or no row of them"
+  "$RUN_LOG/conn-budget.tsv" || acc_fail "new connections in m minutes over 14 + m/5 for a relay or over 62 + m for a host (the budget and the two more of the rule), or no row of them"
 { test -s "$RUN_LOG/conns.start" && test -s "$RUN_LOG/conns.end"; } || acc_fail "no bb_net_connections_opened_total copies in $RUN_LOG: the connections without a checks row cannot be counted"
 opens=$(ch "$STAGING" "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND $DIALLED AND at >= $t0
                                   AND at < $t1") || acc_fail "the open rows of checks cannot be counted"
