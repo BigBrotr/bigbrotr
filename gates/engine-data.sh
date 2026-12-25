@@ -3,8 +3,10 @@
 # gates/multimonth/run and gates/write-path/run. Their compose.yaml bind mounts ENGINE_DATA, never a Docker volume: the
 # volumes of Docker are on /data, the disk of staging.
 #   data_prepare BASE GB   before anything starts: takes the lock BASE/run.lock, ends what a killed run left, and fails
-#                          with one line when another run holds the lock or the disk of BASE has less than GB free
-#                          (DATA_FREE_GB sets another number). Sets ENGINE_DATA, the name of the folder of this run
+#                          with one line when another run holds the lock, when the engines of the project have their data
+#                          in another place, or when the disk of BASE has less than GB free (DATA_FREE_GB sets another
+#                          number). BASE is a folder of ${BB_SCRATCH:-/work/scratch}. Sets ENGINE_DATA, the name of the
+#                          folder of this run
 #   data_make SERVICE...   makes ENGINE_DATA with one folder for each service
 #   data_end               in the EXIT trap, signals ignored: stops the engines and removes ENGINE_DATA
 #   sh gates/engine-data.sh self-test   on containers of the image of ClickHouse with no server
@@ -18,7 +20,8 @@
 data_prepare() {
   # A link would put the data on another disk than the one that is measured below.
   if [ -z "$1" ] || [ "$(realpath -m "$1")" != "$1" ] || ! mkdir -p "$1"; then
-    log "'$1' is no place for the data of the engines: a full path with no link in it"; return 1
+    log "'$1' is no place for the data of the engines: a full path with no link in it, that you may write (BB_SCRATCH)"
+    return 1
   fi
   DATA_BASE=$1
   # The name before the folder: compose.yaml asks for it in every command, also in "down".
@@ -26,6 +29,13 @@ data_prepare() {
   export ENGINE_DATA
   exec 9> "$DATA_BASE/run.lock"
   flock -n 9 || { log "another run is active, it holds $DATA_BASE/run.lock"; return 1; }
+  # The lock is of this place only: a run with another BB_SCRATCH has the same project, which "down" would stop.
+  data_other=$(compose ps -qa | xargs -r docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' |
+    grep /engines- | grep -vF "$DATA_BASE/engines-" | head -n 1)
+  if [ -n "$data_other" ]; then
+    log "the engines of a run in another place have their data in $data_other: end it, or start with its BB_SCRATCH"
+    return 1
+  fi
   data_stop || return 1
   for data_old in "$DATA_BASE"/engines-*; do
     if [ -e "$data_old" ] || [ -L "$data_old" ]; then
@@ -34,8 +44,8 @@ data_prepare() {
     fi
   done
   data_want=${DATA_FREE_GB:-$2}
-  data_free=$(($(df --output=avail -B 1 "$DATA_BASE" | tail -n 1) / 1000000000))
-  if ! [ "$data_free" -ge "$data_want" ]; then
+  data_free=$(df --output=avail -B 1000000000 "$DATA_BASE" | tail -n 1 | tr -d ' ')
+  if ! [ "${data_free:=0}" -ge "$data_want" ]; then   # 0: df failed, and said why
     log "$DATA_BASE has $data_free GB free and this run wants $data_want GB: nothing was started"; return 1
   fi
 }
@@ -47,7 +57,8 @@ data_make() {
 }
 
 data_end() {
-  if data_stop && [ -e "$ENGINE_DATA" ]; then data_remove "$ENGINE_DATA"; fi
+  # A second Ctrl-C reaches docker too, which takes it though this shell ignores it, and gives up: so one more try.
+  if { data_stop || data_stop; } && [ -e "$ENGINE_DATA" ]; then data_remove "$ENGINE_DATA"; fi
 }
 
 data_stop() {
@@ -80,7 +91,8 @@ self_test() {
   base=$(realpath -e "$(mktemp -d "$scratch/engine-data-self-test.XXXXXX")")
   DATA_CPUS=0   # a core that each host has
   log() { echo "$*" >> "$base/log"; }
-  compose() {
+  compose() {  # the file cut makes one "down" fail
+    if [ "$1" = down ] && [ -e "$base/cut" ]; then rm "$base/cut"; return 1; fi
     docker compose -p "$project" -f - "$@" <<'EOF_COMPOSE'
 services:
   clickhouse:
@@ -103,16 +115,19 @@ EOF_COMPOSE
     export ENGINE_DATA
     data_stop
     for left in "$DATA_BASE"/engines-*Z-*; do [ ! -d "$left" ] || data_remove "$left" || true; done
-    rm -f "$DATA_BASE/run.lock" "$DATA_BASE/engines-2026-01-01T000000Z-1" "$base/log" "$base/link" "$base/kept/file"
-    rmdir "$DATA_BASE/engines-other" "$DATA_BASE" "$base/kept" "$base" 2> /dev/null
+    rm -f "$DATA_BASE/run.lock" "$DATA_BASE/engines-2026-01-01T000000Z-1" "$base/other/run.lock" "$base/kept/file"
+    rm -f "$base/log" "$base/link" "$base/cut"
+    rmdir "$DATA_BASE/engines-other" "$DATA_BASE" "$base/other" "$base/kept" "$base" 2> /dev/null
   }
   trap 'set +e; clean' EXIT
   trap 'exit 143' TERM INT HUP
   mkdir "$base/runs" "$base/kept"; : > "$base/kept/file"
 
-  # 1. Too little free space, an empty path, a path with a link: no folder and no engine.
+  # 1. Too little free space, a df that fails, an empty path, a path with a link: no folder and no engine.
   (DATA_FREE_GB=999999999; start) && fail "a run started with too little free space"
   said "GB free and this run wants 999999999 GB: nothing was started"
+  (df() { return 1; }; start) && fail "a run started with an unknown free space"
+  said "has 0 GB free and this run wants 1 GB: nothing was started"
   (data_prepare "" 1) && fail "a run took an empty path"
   said "is no place for the data"
   ln -s "$base/kept" "$base/link"
@@ -121,14 +136,18 @@ EOF_COMPOSE
   [ ! -e "$base/kept/runs" ] || fail "a refused run made a folder behind the link"
   [ "$(folders) $(engines)" = "0 0" ] || fail "a refused run left a folder or an engine"
 
-  # 2. A run beside another one is refused and harms nothing; TERM ends the first one and removes its folder.
+  # 2. A run beside another one, in its place or in another one, is refused and harms nothing. TERM ends the first one and
+  # removes its folder, also when docker gives up the first "down", as at a second Ctrl-C.
   rc=0
   (trap 'trap "" TERM; data_end' EXIT; trap 'exit 143' TERM
    start || exit 1
    (data_prepare "$base/runs" 1) && exit 2
+   (data_prepare "$base/other" 1) && exit 4
    [ "$(folders) $(engines)" = "1 1" ] || exit 3
+   : > "$base/cut"
    sh -c 'kill -TERM $PPID'; :) || rc=$?   # with a command after it, else the shell runs sh in its own place
   [ "$rc" = 143 ] || fail "the run ended with $rc, not by TERM"
+  grep -q "the engines of a run in another place have their data in $base/runs/" "$base/log" || fail "no line on another place"
   said "another run is active"
   [ "$(folders) $(engines)" = "0 0" ] || fail "TERM left a folder or an engine"
 
@@ -142,10 +161,11 @@ EOF_COMPOSE
   said "removed $base/runs/engines-"
   [ "$(folders) $(engines)" = "1 0" ] || fail "the next run left the folder or the engine of the killed one"
   [ -e "$base/kept/file" ] || fail "a file behind a link is gone"
-  echo "self-test ok: too little space, an empty path, a link, a run beside another one, TERM, KILL and the run after it"
+  echo "self-test ok: too little space, an unknown one, an empty path, a link, a run beside another one, TERM with a"
+  echo "  \"down\" that fails once, KILL and the run after it"
 }
 
 case ${0##*/}:${1:-} in
   engine-data.sh:self-test) set -eu; self_test ;;
-  engine-data.sh:*) sed -n '2,12p' "$0" >&2; exit 2 ;;
+  engine-data.sh:*) sed -n '2,14p' "$0" >&2; exit 2 ;;
 esac

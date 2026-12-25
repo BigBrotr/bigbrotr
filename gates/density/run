@@ -7,8 +7,8 @@
 #                   report says "partial": true with the reasons
 #   --db NAME       the scratch database (default density)
 #
-# Steps, on an engine of its own (gates/density/compose.yaml: cores 16-23, 24 GB), its data in a folder on /work
-# that goes at the end (gates/engine-data.sh):
+# Steps, on an engine of its own (gates/density/compose.yaml: cores 16-23, 24 GB), its data in a folder on the scratch
+# disk (BB_SCRATCH, default /work/scratch) that goes at the end (gates/engine-data.sh):
 #   migrate   the database NAME with the tables events and sightings of the schema file: no INSERT of this run writes to
 #             another one, and the rest of the file needs the values that `bigbrotr migrate` gives it
 #   profile   bucket 00 of the test corpus, its four files: the relay rank by sightings, and per event its kind,
@@ -69,11 +69,12 @@ FILL_SHARE=55                          # percent of the time the fill may use
 
 T0=$(date +%s)
 STARTED_MS=$(($(date +%s%N) / 1000000))
-BASE=/work/scratch/density
+BASE=${BB_SCRATCH:-/work/scratch}/density
 OUT=$BASE/$(date -u +%Y-%m-%dT%H%M%SZ)
-# The free space that the run wants, GB: 60 bytes for each sighting (measured on a full month: 28.7 bytes merged, and
-# 21 more while OPTIMIZE FINAL writes events again) and 40 GB for the profile of the bucket (24 GB measured).
-FREE_GB=$((ROWS * 60 / 1000000000 + 40))
+# The free space that the run wants, GB: 110 bytes for each sighting and 40 GB for the profile of the bucket (24 GB
+# measured). An event is 451 bytes and a sighting 5.2 (docs/spec/data.md#partitions, merged), so with RATIO sightings
+# per event 52 bytes for each sighting, and 50 more while OPTIMIZE FINAL writes events again (1.07 x the partition).
+FREE_GB=$((ROWS * 110 / 1000000000 + 40))
 log() { echo "density: $*" >&2; [ ! -d "$OUT" ] || echo "$(date -u +%FT%TZ) $*" >> "$OUT/run.log"; }
 left() { echo $((T0 + BUDGET - $(date +%s))); }
 cut() { log "partial: $*"; echo "$*" >> "$OUT/partial.txt"; }
