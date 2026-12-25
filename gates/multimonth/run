@@ -80,7 +80,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 URL=http://127.0.0.1:18423/            # the ports of gates/multimonth/compose.yaml
 PG_URL=postgres://bigbrotr:bigbrotr@127.0.0.1:15632/bigbrotr
 AUTH=bigbrotr:bigbrotr                 # the development value of compose.yaml
-READER=reader:bigbrotr                 # migrate gives reader the password of its engine URL
+READER=reader:bigbrotr                 # the password of config/dev-secrets/ch_reader (migrate)
 DB=bigbrotr                            # the database of an installation: its views are in bb
 PROF=mm_profile
 BUCKET=00
@@ -368,7 +368,10 @@ step_migrate() {
 migrate() {
   # From this memory the limits of a reader are those of the schema file (as migrate-config of compose.yaml).
   printf '[resources]\nmemory = "200GB"\n' > "$OUT/migrate.toml"
-  BIGBROTR_CLICKHOUSE_URL="http://$AUTH@127.0.0.1:18423/$DB" BIGBROTR_POSTGRES_URL=$PG_URL \
+  # migrate takes the password of each SQL user from its secret file, and refuses one that others can read
+  install -D -m 600 -t "$OUT/secrets" "$ROOT"/config/dev-secrets/ch_*
+  BIGBROTR_SECRETS_DIR=$OUT/secrets \
+    BIGBROTR_CLICKHOUSE_URL="http://$AUTH@127.0.0.1:18423/$DB" BIGBROTR_POSTGRES_URL=$PG_URL \
     "$BIN" -c "$OUT/migrate.toml" migrate >> "$OUT/run.log" 2>&1
   # the source user of the dictionary canon, which an installation defines in deploy/clickhouse/users.d
   # (docs/spec/security.md#secrets), as the schema tests create it
