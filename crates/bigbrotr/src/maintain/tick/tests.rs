@@ -1976,9 +1976,10 @@ async fn a_tick_reads_no_registry() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     for n in 0..2 {
         let now = NOW + n * 10_000;
-        row::upsert(db.postgres(), &collect(now, now))
-            .await
-            .unwrap();
+        let mut g = collect(now, now);
+        g.stages["collect"]["no_other"] =
+            serde_json::json!({ "since_ms": now - 30 * HOUR, "enough": true });
+        row::upsert(db.postgres(), &g).await.unwrap();
         m.tick(at(now)).await;
     }
     assert_eq!(reads(), 0);
