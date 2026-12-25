@@ -616,8 +616,8 @@ async fn a_run_with_no_keys_is_due_again() {
     let second = run(&rig, &two, D).await;
     assert_eq!(due(&rig, &two).await, None);
     let numbers = async || {
-        let standing = graph::standing(rig.job(), &session(&rig).await);
-        let standing = standing.await.unwrap();
+        let session = session(&rig).await;
+        let standing = graph::standing(rig.job(), &session).await.unwrap();
         [standing.last, standing.in_force].map(|run| run.map(|run| run.run))
     };
     let again = Due {
