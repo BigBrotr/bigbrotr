@@ -18,6 +18,7 @@ use clickhouse::{Row, RowOwned, RowRead};
 use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, first_day, next_month};
+use super::compare::Months;
 use super::cursor::Cursor;
 use crate::complete::Ground;
 use crate::denominator::{
@@ -205,9 +206,9 @@ pub(super) struct Frame<const N: usize> {
     pub(super) day: u16,
     /// The first and the last month of the filter, YYYYMM.
     pub(super) months: (u32, u32),
-    /// `Tables::by_run`: the recorded months that the table holds, each with the insert day of its run.
+    /// `Tables::by_run`: the recorded months of the answer that the table holds, each with the insert day of its run.
     pub(super) runs: BTreeMap<u32, u16>,
-    /// `Origin::Sightings`: the months of the filter that are not recorded.
+    /// `Origin::Sightings`: the months of the filter, and those that they stand against, that are not recorded.
     pub(super) not_recorded: BTreeSet<u32>,
     /// False when the answer is about one relay that collect does not read now.
     pub(super) is_collected: bool,
@@ -264,13 +265,15 @@ impl<const N: usize> Frame<N> {
         let mut runs = BTreeMap::new();
         let mut not_recorded = BTreeSet::new();
         if let Some(month) = tables.by_run {
-            let months = range.months(newest);
-            runs = self::runs(r, (tables.needed[0], month), months).await?;
+            let months = Months::of(range.months(newest), filter.compare);
+            runs = self::runs(r, (tables.needed[0], month), months.span()).await?;
             // a run has the events of its month up to its own day
-            let first_off = first_off(r, &off, months, newest).await?;
-            let is_off = |(m, day): &(&u32, &u16)| **day <= *runs.get(m).unwrap_or(&newest);
+            let first_off = first_off(r, &off, months.span(), newest).await?;
+            let is_off = |(m, day): &(&u32, &u16)| {
+                months.has(**m) && **day <= *runs.get(m).unwrap_or(&newest)
+            };
             not_recorded.extend(first_off.iter().filter(is_off).map(|(month, _)| *month));
-            runs.retain(|month, _| !not_recorded.contains(month));
+            runs.retain(|month, _| months.has(*month) && !not_recorded.contains(month));
         }
         let newest_run = runs.values().max().copied();
         let current = newest_run.unwrap_or(newest);
@@ -303,7 +306,9 @@ impl<const N: usize> Frame<N> {
         };
         let months = range.months(if tables.by_run.is_some() { newest } else { day });
         if tables.by_run.is_none() {
-            not_recorded.extend(first_off(r, &off, months, day).await?.into_keys());
+            let months = Months::of(months, filter.compare);
+            let first_off = first_off(r, &off, months.span(), day).await?;
+            not_recorded.extend(first_off.into_keys().filter(|month| months.has(*month)));
         }
         let cut = cut(r, day, &states).await?;
         Ok(Frame {
@@ -361,7 +366,9 @@ impl<const N: usize> Frame<N> {
         } else if q.never_collects(kinds) || !self.is_collected {
             Some(MissingWord::NotCollected)
         } else {
-            (!self.not_recorded.is_empty()).then_some(MissingWord::NotRecorded)
+            let mut months = self.not_recorded.iter();
+            let is_asked = |month: &u32| (self.months.0..=self.months.1).contains(month);
+            months.any(is_asked).then_some(MissingWord::NotRecorded)
         };
         match word {
             Some(word) => {

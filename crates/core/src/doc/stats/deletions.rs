@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{DeletionsMeaning, NoParams};
+use super::{Against, CompareParams, DeletionsMeaning, MonthCoverage};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 use crate::doc::page::costed;
@@ -16,8 +16,8 @@ costed!(DeletionsDoc: page.cost);
 pub struct DeletionsDoc {
     pub format: DeletionsFormat,
     pub meaning: DeletionsMeaning,
-    /// The question has no read parameter: `{}`.
-    pub params: NoParams,
+    /// `{}` without `compare`.
+    pub params: CompareParams,
     // docs/spec/api.md#cut.
     /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut: `deletion` keeps only
     /// its last state.
@@ -27,6 +27,10 @@ pub struct DeletionsDoc {
     // docs/spec/api.md#res-stats, "An empty answer".
     /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<Deletions>>,
+    /// Only with `compare`: one item per month of the answer, kind-less.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<MonthCoverage>")]
+    pub coverage: Option<Vec<MonthCoverage>>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
@@ -37,12 +41,23 @@ pub struct DeletionsDoc {
 }
 
 /// The events of kind 5 or 62 with `created_at` in the month: one request can name many targets.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Deletions {
     /// `YYYY-MM` of `created_at`.
     pub month: String,
     /// 5: deletion; 62: vanish.
     pub kind: u16,
+    /// The number of requests.
+    pub requests: u64,
+    #[serde(flatten)]
+    pub against: Option<Against<DeletionsThen>>,
+}
+
+/// The item of the same kind in another month.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeletionsThen {
+    /// `YYYY-MM` of `created_at`.
+    pub month: String,
     /// The number of requests.
     pub requests: u64,
 }

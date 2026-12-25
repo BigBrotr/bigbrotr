@@ -3,12 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    Cost, Cut, EventsMeaning, EventsParams, EventsPerPeriod, GroupBy, Missing, MissingWord, Period,
-    Question, StatsEventsDoc, StatsEventsFormat, StatsPage,
+    Compare, Cost, Cut, EventsMeaning, EventsNumbers, EventsParams, EventsPerPeriod, EventsThen,
+    GroupBy, Missing, MissingWord, Period, Question, StatsEventsDoc, StatsEventsFormat, StatsPage,
 };
 use bigbrotr_core::kinds::RESTRICTED;
+use bigbrotr_core::num::float;
 
 use super::ask::{Filter, Paging, Range};
+use super::compare::{Comparison, Key, Value, covered, ends, is_one_of};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, of_months};
 use super::groups::{Groups, GroupsAsk, Sort};
 use crate::cost::costed;
@@ -31,6 +33,7 @@ pub struct EventsAsk {
     pub sort: Sort,
     /// `Day` or `Month`; `None` is `Day`.
     pub period: Option<Period>,
+    pub compare: Option<Compare>,
     /// An insert day, days since 1970-01-01.
     pub as_of: Option<u16>,
 }
@@ -63,6 +66,7 @@ pub async fn events(
         if period == Period::Month {
             filter.word("period month".to_owned());
         }
+        filter.compare(ask.compare);
         if ask.sort == Sort::Events {
             one_period(&ask.range, period)?;
         }
@@ -92,30 +96,57 @@ pub async fn events(
         } else {
             found.last().map(|e| month_of(e.start))
         };
-        let months = found.iter().map(|e| month_of(e.start)).collect();
+        let comparison = Comparison::of(ask.compare, period);
+        let keys = others_of(comparison, &found);
+        let others = others(r, &keys, start, of, frame.day).await?;
+        let starts = found.iter().map(|e| e.start);
+        let starts = starts.chain(keys.iter().map(|(start, _)| *start));
+        let months = starts.map(month_of).collect();
         let coverage = of_months(r, months, last, frame.day).await?;
 
         let mut missing = Missing::default();
         let disk = if period == Period::Month && !found.is_empty() {
-            let read = on_disk(r, &groups, &found).await?;
-            let word = match &read {
-                None => Some(MissingWord::OverBudget),
-                Some(read) if found.iter().all(|e| bytes_of(read, e).is_some()) => None,
-                Some(_) => Some(MissingWord::NotMeasured),
-            };
-            missing
-                .0
-                .extend(word.map(|word| ("items.disk_bytes".to_owned(), word)));
+            let read = on_disk(r, &groups, found.iter().chain(&others)).await?;
+            let lists = [("items", &found), ("items.compared", &others)];
+            for (list, of) in lists {
+                let word = match &read {
+                    _ if of.is_empty() => None,
+                    None => Some(MissingWord::OverBudget),
+                    Some(read) if of.iter().all(|e| bytes_of(read, e).is_some()) => None,
+                    Some(_) => Some(MissingWord::NotMeasured),
+                };
+                let word = word.map(|word| (format!("{list}.disk_bytes"), word));
+                missing.0.extend(word);
+            }
             Some(read)
         } else {
             None
         };
-        let items = found.into_iter().map(|e| EventsPerPeriod {
-            start: date(e.start.into()),
-            group: groups.group(e.group),
+        let numbers = |e: &PerGroup| EventsNumbers {
             events: e.events,
             received_bytes: e.bytes,
-            disk_bytes: disk.as_ref().map(|read| bytes_of(read.as_ref()?, &e)),
+            disk_bytes: disk.as_ref().map(|read| bytes_of(read.as_ref()?, e)),
+        };
+        let value = |e: &PerGroup| Value {
+            of: float(e.events),
+            as_of: frame.day,
+        };
+        let then = others.iter().map(|e| {
+            let then = EventsThen {
+                start: date(e.start.into()),
+                numbers: numbers(e),
+            };
+            ((e.start, e.group), (value(e), then))
+        });
+        let then = then.collect();
+        let items = found.iter().map(|e| EventsPerPeriod {
+            start: date(e.start.into()),
+            group: groups.group(e.group),
+            numbers: numbers(e),
+            against: comparison.map(|c| {
+                let covered = |start| covered(&coverage.months, start);
+                c.against(((e.start, e.group), value(e)), &then, covered)
+            }),
         });
         missing.0.extend(coverage.missing("coverage"));
         Ok(StatsEventsDoc {
@@ -124,6 +155,7 @@ pub async fn events(
             params: EventsParams {
                 by: groups.by,
                 period,
+                compare: ask.compare,
             },
             items: frame.known(q, items.collect(), ("items", &groups.asked()), &mut missing),
             coverage: coverage.months,
@@ -159,6 +191,27 @@ fn bytes_of(read: &OnDisk, e: &PerGroup) -> Option<u64> {
     found.filter(|_| has_partition(e.start))
 }
 
+/// The keys that those of `page` stand against; none without `compare`.
+pub(super) fn others_of(comparison: Option<Comparison>, page: &[PerGroup]) -> Vec<Key> {
+    let page = page.iter().map(|e| (e.start, e.group));
+    comparison.map_or(Vec::new(), |c| c.others(page))
+}
+
+/// The events of the periods and groups `keys` that have some: `per_group`.
+pub(super) async fn others(
+    r: Reads<'_>,
+    keys: &[Key],
+    start: &str,
+    of: (&str, &str),
+    cut: u16,
+) -> Result<Vec<PerGroup>, ReadError> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let which = (Which::Of(keys), Sort::Start);
+    per_group(r, (start, ends(keys)), of, cut, which).await
+}
+
 /// The compressed bytes that the events of each (month, group) of `found` take in `events`, whatever day they came.
 /// `None` when the read leaves the budget. The table is sorted by kind and has a partition for each month, so the
 /// places of the marks of a part say it: a granule, 1,024 rows, is of the kind that it starts with. No body is read. The
@@ -166,10 +219,9 @@ fn bytes_of(read: &OnDisk, e: &PerGroup) -> Option<u64> {
 async fn on_disk(
     r: Reads<'_>,
     groups: &Groups,
-    found: &[PerGroup],
+    found: impl Iterator<Item = &PerGroup>,
 ) -> Result<Option<OnDisk>, ReadError> {
     let months: BTreeSet<u32> = found
-        .iter()
         .filter(|e| has_partition(e.start))
         .map(|e| month_of(e.start))
         .collect();
@@ -247,11 +299,13 @@ pub(super) struct PerGroup {
 
 /// Which rows of an ordered answer a read gives.
 #[derive(Clone, Copy)]
-pub(super) enum Which<const N: usize> {
+pub(super) enum Which<'k, const N: usize> {
     /// At most so many after the key.
     Page(Option<[u64; N]>, usize),
     /// The first one of the last period.
     Last,
+    /// Those with one of these keys, at least one.
+    Of(&'k [Key]),
 }
 
 /// The events at the end of the insert day `cut`, in the periods whose first day `start` is one of `days`, by period and
@@ -262,10 +316,14 @@ pub(super) async fn per_group(
     (start, (from, to)): (&str, (u16, u16)),
     (group, of): (&str, &str),
     cut: u16,
-    (which, sort): (Which<2>, Sort),
+    (which, sort): (Which<'_, 2>, Sort),
 ) -> Result<Vec<PerGroup>, ReadError> {
     let (after, behind, order, limit) = match (which, sort) {
         (Which::Last, _) => (None, None, "start DESC, g", 1),
+        (Which::Of(keys), _) => {
+            let is_asked = is_one_of("(start, g)", keys, |start| start);
+            (Some(is_asked), None, "start, g", keys.len())
+        }
         (Which::Page(after, limit), Sort::Start) => {
             let after = after.map(|[start, g]| format!(" AND (start, g) > ({start}, {g})"));
             (after, None, "start, g", limit)

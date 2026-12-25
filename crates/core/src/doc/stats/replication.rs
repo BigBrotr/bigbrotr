@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{MonthKindCoverage, NoParams, ReplicationMeaning, share, sum};
+use super::{Against, CompareParams, MonthKindCoverage, ReplicationMeaning, share, sum};
 use crate::doc::{Citation, Complete, CountBy, KeptMonth, Missing, StatsPage};
 
 use crate::doc::page::costed;
@@ -18,12 +18,12 @@ costed!(ReplicationDoc: page.cost);
 pub struct ReplicationDoc {
     pub format: ReplicationFormat,
     pub meaning: ReplicationMeaning,
-    /// The question has no read parameter: `{}`.
-    pub params: NoParams,
+    /// `{}` without `compare`.
+    pub params: CompareParams,
     pub count_by: CountBy,
     // docs/spec/statistics.md#rules, rule 7.
-    /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
-    /// month, so no number of it is in the answer; `[]` when none.
+    /// The months of the filter, and with `compare` those that they stand against, that are not recorded: provenance was
+    /// off on an insert day that wrote an event of the month, so no number of it is in the answer; `[]` when none.
     pub not_recorded: Vec<String>,
     // docs/spec/api.md#res-stats, "An empty answer".
     /// Null, with its word, when an empty list would read as "none exist" and it is not known.
@@ -42,8 +42,7 @@ pub struct ReplicationDoc {
     pub page: StatsPage,
 }
 
-/// The events of one month and kind, with the histogram of the relays (or content groups) per event whole: no page cuts
-/// it. `Replication::of` computes the other numbers from it, for every `count_by`.
+/// The events of one month and kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Replication {
     /// `YYYY-MM`.
@@ -53,6 +52,27 @@ pub struct Replication {
     pub as_of: String,
     /// The kind number.
     pub kind: u16,
+    #[serde(flatten)]
+    pub numbers: ReplicationNumbers,
+    #[serde(flatten)]
+    pub against: Option<Against<ReplicationThen>>,
+}
+
+/// The item of the same kind in another month.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReplicationThen {
+    /// `YYYY-MM`.
+    pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`.
+    pub as_of: String,
+    #[serde(flatten)]
+    pub numbers: ReplicationNumbers,
+}
+
+/// The histogram of the relays (or content groups) per event, whole: no page cuts it. `ReplicationNumbers::of` computes
+/// the other numbers from it, for every `count_by`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReplicationNumbers {
     /// The total of the histogram.
     pub events: u64,
     /// The mean number of relays of an event.
@@ -81,15 +101,9 @@ pub struct RelaysBucket {
     pub events: u64,
 }
 
-impl Replication {
-    /// The item of a month (`YYYY-MM`) and kind from its histogram, `(relays, events)`, as of an insert day
-    /// (`YYYY-MM-DD`); `None` with no event.
-    pub fn of(
-        month: String,
-        as_of: String,
-        kind: u16,
-        histogram: &BTreeMap<u32, u64>,
-    ) -> Option<Replication> {
+impl ReplicationNumbers {
+    /// The numbers of a histogram, `(relays, events)`; `None` with no event.
+    pub fn of(histogram: &BTreeMap<u32, u64>) -> Option<ReplicationNumbers> {
         let buckets: Vec<RelaysBucket> = histogram
             .iter()
             .filter(|(_, events)| **events > 0)
@@ -115,10 +129,7 @@ impl Replication {
             .map(|b| u64::from(b.relays_max).checked_mul(b.events))
             .collect::<Option<Vec<u64>>>()?;
         let one_relay = histogram.get(&1).copied().unwrap_or_default();
-        Some(Replication {
-            month,
-            as_of,
-            kind,
+        Some(ReplicationNumbers {
             events,
             relays_mean: share(sum(&on_a_relay)?, events)?,
             relays_p50: nearest_rank(50)?,

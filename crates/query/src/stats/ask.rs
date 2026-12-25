@@ -2,7 +2,7 @@
 //! as the `cite` line prints it.
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::doc::{Compare, ProblemField};
 use bigbrotr_core::shell_word;
 use bigbrotr_core::time::{Date, DayOrMonth};
 use bigbrotr_core::url::RelayUrl;
@@ -14,7 +14,7 @@ use crate::filter::{MAX_VALUES, invalid};
 
 /// The first month that is one: the tables of the monthly job hold the months before 2020 as 0, and those from 2040 on
 /// as 1 (docs/spec/data.md#conventions).
-const FIRST_MONTH: u32 = 197_001;
+pub(super) const FIRST_MONTH: u32 = 197_001;
 /// The last month that a day number of 16 bits holds whole.
 pub(super) const LAST_MONTH: u32 = 214_905;
 
@@ -178,6 +178,8 @@ pub(super) struct Filter {
     object: Option<String>,
     words: Vec<String>,
     args: Vec<String>,
+    /// The answer has numbers of the months that `compare` names too.
+    pub(super) compare: Option<Compare>,
 }
 
 impl Filter {
@@ -232,6 +234,14 @@ impl Filter {
         self.word(format!("{name} {}", url.as_str()));
         let flag = format!("--{}", name.replace('_', "-"));
         self.arg(&flag, &shell_word(url.as_str()));
+    }
+
+    pub(super) fn compare(&mut self, compare: Option<Compare>) {
+        if let Some(compare) = compare {
+            self.word(format!("compare {}", compare.as_str()));
+            self.arg("--compare", compare.as_str());
+        }
+        self.compare = compare;
     }
 
     /// The read parameter `name` when it is not the start value: `cite` names the value of each one beside the filter.

@@ -246,6 +246,7 @@ async fn stats_routes_equal_query() {
         range: month,
         groups: kinds(&[1]),
         period: Some(Period::Month),
+        compare: None,
         as_of: Some(20_796),
         ..EventsAsk::default()
     };
@@ -278,6 +279,7 @@ async fn stats_routes_equal_query() {
         },
         sort: stats::Sort::Events,
         period: Some(Period::Month),
+        compare: None,
         as_of: None,
     };
     let doc = stats::events(q, &ask, page, ANSWER).await;
@@ -321,6 +323,7 @@ async fn stats_routes_equal_query() {
         range: month,
         kinds: vec![1, 5],
         count_by: CountBy::ContentGroups,
+        compare: None,
         as_of: None,
     };
     let doc = stats::replication(q, &ask, page, ANSWER).await;
@@ -330,6 +333,7 @@ async fn stats_routes_equal_query() {
     let ask = AuthorsAsk {
         range: month,
         period: Some(Period::Month),
+        compare: None,
         as_of: None,
     };
     let doc = stats::authors(q, &ask, page, ANSWER).await;

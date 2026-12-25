@@ -282,6 +282,8 @@ pub(crate) enum StatsCmd {
         #[arg(long, value_enum)]
         period: Option<EventsPeriod>,
         #[command(flatten)]
+        against: Against,
+        #[command(flatten)]
         page: Page,
         #[command(flatten)]
         file: AsFile,
@@ -297,6 +299,8 @@ pub(crate) enum StatsCmd {
         #[arg(long, value_enum, default_value_t = CountBy::SeenAtAnyTime)]
         count_by: CountBy,
         #[command(flatten)]
+        against: Against,
+        #[command(flatten)]
         page: Page,
         #[command(flatten)]
         file: AsFile,
@@ -308,6 +312,8 @@ pub(crate) enum StatsCmd {
         /// The period of a row
         #[arg(long, value_enum)]
         period: Option<Period>,
+        #[command(flatten)]
+        against: Against,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
@@ -321,6 +327,8 @@ pub(crate) enum StatsCmd {
         kinds: Kinds,
         #[command(flatten)]
         groups: KindGroups,
+        #[command(flatten)]
+        against: Against,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
@@ -354,6 +362,8 @@ pub(crate) enum StatsCmd {
     Deletions {
         #[command(flatten)]
         asked: Asked,
+        #[command(flatten)]
+        against: Against,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
@@ -563,6 +573,29 @@ impl StatsCmd {
             }
         };
         (question, Some(&asked.range), asked.as_of.as_of)
+    }
+}
+
+/// The other period of a question that has a number for the change.
+#[derive(clap::Args, Debug)]
+pub(crate) struct Against {
+    /// Add the numbers of another period and the change: of the period before, or of the same one a year before
+    #[arg(long, value_enum, value_name = "PERIOD")]
+    pub(crate) compare: Option<Compare>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Compare {
+    Previous,
+    Year,
+}
+
+impl From<Compare> for doc::Compare {
+    fn from(compare: Compare) -> doc::Compare {
+        match compare {
+            Compare::Previous => doc::Compare::Previous,
+            Compare::Year => doc::Compare::Year,
+        }
     }
 }
 
