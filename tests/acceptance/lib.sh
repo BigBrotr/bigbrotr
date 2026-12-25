@@ -411,3 +411,26 @@ no_insert_rejected() {
                OR since >= to_timestamp($t / 1000.0) OR resolved_at >= to_timestamp($t / 1000.0))") || acc_fail "alert_state cannot be read"
   [ "$a" = 0 ] || acc_fail "InsertRejected fired since RUN_START (alert_state)"
 }
+
+# conn_budget DIR FILTER_RELAY FILTER_HOST: the connection budget that refills (docs/spec/collect.md#limits), from the
+# rows of checks that made a connection. In any stretch of m minutes at most 12 + m/5 of them reached one relay and
+# 60 + m one host. One line for a relay and one for a host, the fullest of each: "who id over most at": `over` is the
+# largest count of a stretch less m/5 (or m), so the row passes with 12 (or 60) and `slack` = 5 s for the time between
+# the budget and the `at` of the row. Then one line "unreached relay id most": dials that reached nothing are given back,
+# so they are outside the budget; the most of them to one relay in 60 minutes is said.
+# A dial reached nothing: no name, a closed port, no route, or a time limit with no TCP answer. A row that does not
+# say so (an empty tcp_v4 and tcp_v6) counts as one that reached the relay.
+conn_budget() {
+  d=$1; fr=$2; fh=$3; slack=5
+  lost="(reason IN ('dns', 'no-name', 'port-closed', 'unreachable') OR (type = 'open' AND reason = 'timeout' AND tcp_v4 != 'ok' AND tcp_v6 != 'ok' AND (tcp_v4 != '' OR tcp_v6 != '')))"
+  for w in "relay $fr" "host $fh"; do
+    k=${w%% *}; f=${w#* }; [ "$k" = relay ] && step=300 || step=60
+    ch "$d" "SELECT '$k', id, ceil(over - $slack / $step), toString(toDateTime(t, 'UTC')) FROM (
+        SELECT id, t, n - t / $step - min(n - t / $step) OVER (PARTITION BY id ORDER BY n ROWS UNBOUNDED PRECEDING) + 1 AS over FROM (
+          SELECT toString($k) AS id, toUnixTimestamp64Milli(at) / 1000 AS t, row_number() OVER (PARTITION BY $k ORDER BY at) AS n
+          FROM bigbrotr.checks WHERE ($f) AND NOT $lost)) ORDER BY over DESC, id LIMIT 1 FORMAT TSV" || return 1
+  done
+  ch "$d" "SELECT 'unreached', id, max(c), '' FROM (
+      SELECT toString(relay) AS id, count() OVER (PARTITION BY relay ORDER BY toUnixTimestamp(at) RANGE BETWEEN 3599 PRECEDING AND CURRENT ROW) AS c
+      FROM bigbrotr.checks WHERE ($fr) AND $lost) GROUP BY id ORDER BY max(c) DESC, id LIMIT 1 FORMAT TSV"
+}

@@ -81,15 +81,11 @@
 # - relay_state_log equals the state computed again from the `checks` and `rounds` rows by the rules of
 #   docs/spec/census.md#life-cycle (oracle.py check-states): health, round outcome, and the state changes down-7d,
 #   refused-30d and the return of a dormant relay to active;
-# - new connections per relay and UTC clock hour from the `open` rows of `checks` (census and collect) at most 12,
-#   per host at most 60, every `open` row of the host (relay 0 too: host-level rows; docs/spec/collect.md: the budget
-#   hours are UTC clock hours). A row with status `skip` (the check did not run, docs/spec/census.md: `monitor` while
-#   the host is paused) or reason `blocked-address` (the dial guard made no connection) is not a connection and does
-#   not count. The first and the last clock
-#   hour of the run are cut by RUN_START and RUN_END. The first counts whole (its opens before RUN_START too) when the
-#   collect and census containers of RUN_START started before it began; the last counts whole (its opens after RUN_END
-#   too) when the hour has ended and collect and census are still the containers of RUN_START, not restarted. Else
-#   the script counts the part of the hour in the run and prints the hour as cut, not judged whole;
+# - new connections from the `open` rows of `checks` (census and collect) that reached their relay: in any m minutes of
+#   the run at most 12 + m/5 per relay and 60 + m per host, every `open` row of the host (relay 0 too: host-level
+#   rows; docs/spec/collect.md: the budget refills; lib.sh conn_budget). A row with status `skip` (the check did not
+#   run, docs/spec/census.md: `monitor` while the host is paused) or reason `blocked-address` (the dial guard made no
+#   connection) is no connection and does not count. Dials that reached nothing are said apart;
 # - connections that write no `checks` row, counted from the counter bb_net_connections_opened_total of collect
 #   and census (copied at the start and at RUN_END) less the `open` rows in [RUN_START, RUN_END): the script prints the
 #   number (a failed scrape fails the row); a restart resets a counter, so when the collect or census container or its
@@ -453,33 +449,12 @@ echo "$ACC_NAME: relay_state_log rows since RUN_START: PostgreSQL $pgn, ClickHou
 
 python3 "$ORACLE" check-states --run "$RUN_LOG" || acc_fail "relay_state_log differs from the state computed again from the checks rows"
 
-# The cut clock hours: h0 holds RUN_START, h1 holds RUN_END (Unix s); lo and hi bound the opens that count.
-test -s "$RUN_LOG/marks.start" || acc_fail "no $RUN_LOG/marks.start: the start mode did not mark collect and census"
-h0=$((start / 1000 / 3600 * 3600)); h1=$(((end - 1) / 1000 / 3600 * 3600)); now=$(date +%s)
-{ mark collect && mark census; } > "$RUN_LOG/marks.check" || : > "$RUN_LOG/marks.check"
-lo="$t0"; hi="$t1"
-if [ $((h0 * 1000)) = "$start" ]; then :
-elif [ "$(awk -v h="$h0" '$3 >= h { n++ } END { print n + 0 }' "$RUN_LOG/marks.start")" = 0 ]; then
-  lo="toDateTime64($h0, 3)"; echo "$ACC_NAME: the clock hour from $h0 counts whole: collect and census ran before it began"
-else
-  echo "$ACC_NAME: the clock hour from $h0 is cut by RUN_START and not judged whole: collect or census started inside it"
-fi
-if [ $((h1 * 1000 + 3600000)) = "$end" ]; then :
-elif [ "$now" -ge $((h1 + 3600)) ] && cmp -s "$RUN_LOG/marks.start" "$RUN_LOG/marks.check"; then
-  hi="toDateTime64($((h1 + 3600)), 3)"; echo "$ACC_NAME: the clock hour from $h1 counts whole: collect and census kept their containers"
-else
-  echo "$ACC_NAME: the clock hour from $h1 is cut by RUN_END and not judged whole: it has not ended, or collect or census changed container or restarted"
-fi
 DIALLED="status != 'skip' AND reason != 'blocked-address'"   # an open row that made no connection does not count
-ch "$STAGING" "SELECT 'relay', toString(relay), toString(toStartOfHour(at, 'UTC')), count() FROM bigbrotr.checks
-    WHERE type = 'open' AND relay != 0 AND $DIALLED AND at >= $lo AND at < $hi GROUP BY relay, toStartOfHour(at, 'UTC') HAVING count() > 12
-  UNION ALL
-  SELECT 'host', toString(host), toString(toStartOfHour(at, 'UTC')), count() FROM bigbrotr.checks
-    WHERE type = 'open' AND $DIALLED AND at >= $lo AND at < $hi GROUP BY host, toStartOfHour(at, 'UTC') HAVING count() > 60" \
-  > "$RUN_LOG/connections-over.tsv" || acc_fail "the open rows of checks cannot be read"
-if [ -s "$RUN_LOG/connections-over.tsv" ]; then
-  head -n 20 "$RUN_LOG/connections-over.tsv"; acc_fail "new connections in an hour over 12 for a relay or over 60 for a host"
-fi
+R="type = 'open' AND $DIALLED AND at >= $t0 AND at < $t1"
+conn_budget "$STAGING" "$R AND relay != 0" "$R" > "$RUN_LOG/conn-budget.tsv" || acc_fail "the open rows of checks cannot be read"
+cat "$RUN_LOG/conn-budget.tsv"
+awk -F '\t' '$1 == "relay" { r = 1; if ($3 > 12) bad = 1 } $1 == "host" { h = 1; if ($3 > 60) bad = 1 } END { exit bad || !r || !h }' \
+  "$RUN_LOG/conn-budget.tsv" || acc_fail "new connections over 12 + m/5 for a relay or over 60 + m for a host, or no row of them"
 { test -s "$RUN_LOG/conns.start" && test -s "$RUN_LOG/conns.end"; } || acc_fail "no bb_net_connections_opened_total copies in $RUN_LOG: the connections without a checks row cannot be counted"
 opens=$(ch "$STAGING" "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND $DIALLED AND at >= $t0
                                   AND at < $t1") || acc_fail "the open rows of checks cannot be counted"
