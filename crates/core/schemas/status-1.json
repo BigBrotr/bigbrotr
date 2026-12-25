@@ -1806,7 +1806,7 @@
         },
         "table": {
           "title": "Table",
-          "description": "The statistics table; `statistics`: the daily ones, which go on past the history guard while they fit above the\ncollection guard.",
+          "description": "The statistics table; `statistics`: the daily ones, which go on past the history guard while they fit above the collection guard.",
           "type": "string"
         }
       },
