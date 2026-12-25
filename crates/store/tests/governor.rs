@@ -1091,6 +1091,27 @@ async fn engine_unreadable_halves() {
     assert!(r.reason.contains("engine read failed"), "{}", r.reason);
 }
 
+// Property: a tick whose row PostgreSQL refuses makes collect not ready at once, with that reason, though both engines gave
+// their signals; the next row that it takes makes it ready again. Source of truth: docs/spec/deploy.md#ready; a table that
+// this test takes away and gives back.
+#[tokio::test]
+async fn a_refused_row_is_not_ready() {
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let metrics = metrics::StoreMetrics::default();
+    let (mut g, _w) = new_governor(&pool, metrics.clone());
+    let t = raise_credit(&mut g, &pool, &db, 2_000).await;
+    assert_eq!(metrics.engines.answer(), Ok(()));
+    let sql = async |sql: &str| db.postgres().batch_execute(sql).await.unwrap();
+    sql("ALTER TABLE governor RENAME TO away").await;
+    assert!(g.tick(db.store(), time(t)).await.is_err());
+    let why = metrics.engines.answer().unwrap_err();
+    assert!(why.starts_with("PostgreSQL "), "{why}");
+    sql("ALTER TABLE away RENAME TO governor").await;
+    g.tick(db.store(), time(t + 10)).await.unwrap();
+    assert_eq!(metrics.engines.answer(), Ok(()));
+}
+
 // Property: a ClickHouse that takes each request and never answers holds no tick: the row, the heartbeat of collect, is
 // written with its time and no signal, as for one that refuses. Source of truth: docs/spec/flow.md#governor; a proxy of
 // this test that passes the requests until it is told to hold them; the row by SQL.

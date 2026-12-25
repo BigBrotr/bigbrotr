@@ -1340,6 +1340,43 @@ async fn a_failed_partition_holds_back_no_other() {
     assert!(!waits().await);
 }
 
+// Property: of two partitions whose `OPTIMIZE` fails, the runs try the one, then the other: the one with less harm, which
+// can be rewritten again, is not held back by the one that always fails. Source of truth: docs/spec/data.md#compaction;
+// the error of the engine for an index whose expression divides by zero for the rows of a month alone.
+#[tokio::test]
+async fn failed_partitions_take_turns() {
+    let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let (a, b) = ("2025-01", "2025-02");
+    parts_of_keys(&db, Table::Events, a, 40, 10).await;
+    parts_of_keys(&db, Table::Events, b, 31, 10).await;
+    let sql = async |sql: &str| {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    };
+    let add = "ALTER TABLE events ADD INDEX";
+    sql(&format!(
+        "{add} both intDiv(1, toUInt8(kind = 9)) TYPE minmax"
+    ))
+    .await;
+    let run = || {
+        let run = compact::run_with(db.store(), ROOM, Hooks::bounded(Duration::ZERO));
+        with_go_ahead(&db, &collect, run)
+    };
+    assert!(run().await.is_err());
+    assert!(run().await.is_err());
+
+    sql(&format!(
+        "{add} first intDiv(1, toUInt8(created_at >= {})) TYPE minmax",
+        start(b)
+    ))
+    .await;
+    sql("ALTER TABLE events DROP INDEX both").await;
+    assert!(run().await.is_err());
+    let next = run().await.unwrap();
+    assert_eq!(step(&next).0, Some((Table::Events, part(b))));
+    assert_eq!(keys(&next.waiting), [(Table::Events, part(a))]);
+}
+
 // Property: with two partitions to rewrite, the `OPTIMIZE` of the second starts only after the engine removed the last
 // part that the rewrite of the first replaced, so the old parts of one rewrite and the new part of the next are never on
 // disk together. A run that finds one says so and rewrites nothing, also one in the removal itself: the engine then lists

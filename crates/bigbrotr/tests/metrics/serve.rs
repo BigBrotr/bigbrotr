@@ -266,6 +266,8 @@ async fn health_gives_the_last_look() {
     for says in [
         Some("SSH-2.0-other\r\n"),
         Some("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"),
+        Some("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nHello\n"),
+        Some("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 5\r\n\r\nBusy\n"),
         None,
     ] {
         let program = async {

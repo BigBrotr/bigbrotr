@@ -511,7 +511,6 @@ fn int(x: u64) -> i64 {
 pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) {
     while let Some(at) = clock.tick().await {
         if let Err(e) = governor.tick(store, at).await {
-            governor.metrics.engines.looked(Err::<(), _>(e.line()));
             tracing::warn!(error = %e, "governor row not written");
         }
     }
@@ -771,7 +770,17 @@ impl Governor {
     /// The row gives the `disk_free_min` of the tick, the one source of the thresholds for `status` and the alerts. A
     /// prune takes it from the engine refusal, which reads 0 while no maintain has written it: that 0 is no threshold
     /// to show, so the tick of a job at 0 leaves the value of the row as it was.
+    ///
+    /// The tick is also the look of collect at its engines, which `/readyz` gives.
     pub async fn tick(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
+        let ticked = self.tick_of(store, at).await;
+        if let Err(e) = &ticked {
+            self.metrics.engines.looked(Err::<(), _>(e.line()));
+        }
+        ticked
+    }
+
+    async fn tick_of(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
         let cap = self.limits.transfer_per_month;
         let mut kept_free_min = None;
         let month = match self.month {

@@ -695,6 +695,73 @@ async fn sources_and_hostile_texts() {
     assert_eq!(position(&db, "discover:event").await, None);
 }
 
+// Property: a relay has one write a day for its mentions, and one more when a mention comes after its alias test: the
+// next test asks whether one came since. Source of truth: docs/spec/census.md#sources and #alias-retest; the times here.
+#[tokio::test]
+async fn a_mention_after_an_alias_test_is_written() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let pg = db.postgres();
+    let url = "wss://known.example.com";
+    pg.batch_execute(&format!(
+        "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+         VALUES ('{url}', 1, 'clearnet', 'active', now(), now(), 'operator')"
+    ))
+    .await
+    .unwrap();
+    let mentioned = async || -> i64 {
+        let sql = "SELECT (extract(epoch FROM last_mentioned_at) * 1000)::bigint FROM relay";
+        pg.query_one(sql, &[]).await.unwrap().get(0)
+    };
+    let list = format!("[['r', '{url}']]");
+    // Minutes from `T0`, all of one UTC day: the pass, the test before it, and the write that the row then has.
+    for (byte, minute, tested, wrote) in [(1, 0, None, 0), (2, 40, Some(20), 40), (3, 80, None, 40)]
+    {
+        if let Some(minute) = tested {
+            let tested = at(T0 + minute * MIN);
+            pg.execute("UPDATE relay SET alias_at = $1", &[&tested])
+                .await
+                .unwrap();
+        }
+        event(&db, byte, 10_002, TODAY, &list, "").await;
+        written(&store, T0 + minute * MIN).await;
+        assert_eq!(mentioned().await, T0 + wrote * MIN, "{minute}");
+    }
+}
+
+// Property: `--since` reads an insert day at a time, so the cap of one read is that of one day: two days with 30,000
+// different texts each give all 60,000. Source of truth: the cap per read of docs/spec/census.md#sources, 50,000, and the
+// texts counted here.
+#[tokio::test]
+async fn since_reads_a_day_at_a_time() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    for ins in [TODAY - 1, TODAY] {
+        let lists = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 10002, unhex(repeat('ee', 32)), 1600000000, SHA256(toString(number + {ins} * 1000)), \
+               unhex(repeat('00', 64)), arrayMap(i -> ['r', concat('{ins}-', toString(100 * number + i))], range(100)), \
+               '', 0, 'full', {ins} FROM numbers(300)"
+        );
+        db.clickhouse().query(&lists).execute().await.unwrap();
+    }
+    let since = Some(i32::try_from(TODAY - 1).unwrap());
+    let report = pass(&store, None, None, since, T0).await.unwrap();
+    assert_eq!(
+        (report.read[0].events, report.read[0].distinct),
+        (600, 60_000)
+    );
+    assert_eq!(
+        report.rejected,
+        BTreeMap::from([(Rejection::BadScheme, 60_000)])
+    );
+    let days = (
+        i32::try_from(TODAY - 1).unwrap(),
+        i32::try_from(TODAY).unwrap(),
+    );
+    assert_eq!(report.days, Some(days));
+}
+
 // Property: one pass writes at a time: while one holds the queue a second gets none, and a pass without the queue still
 // reads and writes nothing; a URL that `relay add` entered between the read and the write of a pass keeps its row, and
 // counts as no new candidate. Source of truth: docs/spec/census.md#sources (one pass at a time); the rows read here.

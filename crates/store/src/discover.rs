@@ -459,8 +459,10 @@ pub struct Queue {
 impl Queue {
     /// Writes one part of a pass at `at`, in one transaction: the mention of each URL of `known`, then the candidates
     /// `new`, but those that another writer entered meanwhile (`relay add`, `relay block`, the seed list). A mention
-    /// moves `last_mentioned_at` once a UTC day and nothing else, but for an `expired` candidate past the time that its
-    /// last attempt set: it is `waiting` again, due at once (docs/spec/census.md#validation).
+    /// moves `last_mentioned_at` once a UTC day and nothing else, but for two rows: a relay with an alias test after its
+    /// last mention, as the next test asks whether one came since (docs/spec/census.md#alias-retest), and an `expired`
+    /// candidate past the time that its last attempt set: it is `waiting` again, due at once
+    /// (docs/spec/census.md#validation).
     pub async fn enter(
         &mut self,
         known: &[&str],
@@ -474,7 +476,8 @@ impl Queue {
         // The judgements of a round write the relay rows in id order: this one takes them in the same order.
         tx.execute(
             "UPDATE relay SET last_mentioned_at = $2 WHERE id IN \
-               (SELECT id FROM relay WHERE url = ANY($1) AND coalesce(last_mentioned_at < $3, true) ORDER BY id FOR UPDATE)",
+               (SELECT id FROM relay WHERE url = ANY($1) \
+                  AND (coalesce(last_mentioned_at < $3, true) OR last_mentioned_at <= alias_at) ORDER BY id FOR UPDATE)",
             &[&known, &at, &day],
         )
         .await

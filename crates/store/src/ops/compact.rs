@@ -231,7 +231,8 @@ struct Checkpoint {
     done: Vec<(String, i32)>,
     /// Those whose `OPTIMIZE` merged nothing.
     held: Vec<(String, i32)>,
-    /// Those whose last `OPTIMIZE` failed, in this round or before: they are tried after the others.
+    /// Those whose last `OPTIMIZE` failed, in this round or before, the last one at the end: they are tried after the
+    /// others, in this order, so each has its turn.
     failed: Vec<(String, i32)>,
 }
 
@@ -280,7 +281,8 @@ impl Checkpoint {
             .into_iter()
             .filter(|t| !self.done.contains(&t.name()) && !self.held.contains(&t.name()))
             .collect();
-        left.sort_by_key(|t| self.failed.contains(&t.name()));
+        // `None`, of one that did not fail, is before each `Some`.
+        left.sort_by_key(|t| self.failed.iter().position(|f| *f == t.name()));
         left
     }
 

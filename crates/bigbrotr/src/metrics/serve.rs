@@ -41,6 +41,8 @@ const CLIENT_WAIT: Duration = Duration::from_secs(5);
 const CONNECTIONS: usize = 32;
 /// The longest line of a role that `health` reads.
 const LINE_MAX: usize = 4 * 1024;
+/// The line of `/readyz` when the role is ready.
+const READY: &str = "ready";
 /// At the stop, the connections in flight get this long to end.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
@@ -146,23 +148,32 @@ fn role_at(role: Role, addr: SocketAddr, of_wrapper: bool) -> String {
     }
 }
 
+/// The line of `/readyz` when `role` is not ready.
+fn not_ready(role: Role, why: &str) -> String {
+    format!("{} is not ready: {why}", role.name())
+}
+
 /// The answer of `/readyz` at `at`: ready, or the line that says why not.
 async fn asked(role: Role, at: &str) -> Result<(), String> {
-    let not = |why: &str| Err(format!("{} is not ready: {why}", role.name()));
+    let not = |why: &str| Err(not_ready(role, why));
     let ask = async {
         let request = Request::get(format!("http://{at}/readyz")).body(Full::default());
         let client = crate::https::client().map_err(Some)?;
         let answer = client.request(request.map_err(|e| Some(e.to_string()))?);
         let answer = answer.await.map_err(|_| None)?;
-        match answer.status() {
-            StatusCode::OK => return Ok(Ok(())),
-            StatusCode::SERVICE_UNAVAILABLE => {}
-            _ => return Err(None),
-        }
+        let status = answer.status();
         let body = Limited::new(answer.into_body(), LINE_MAX).collect().await;
         let body = body.map_err(|_| None)?.to_bytes();
-        let line = String::from_utf8_lossy(&body);
-        Ok::<_, Option<String>>(Err(line.lines().next().unwrap_or_default().to_owned()))
+        let body = String::from_utf8_lossy(&body);
+        let line = body.lines().next().unwrap_or_default();
+        // Another program on the port can answer 200 to every path, and its text is not for this terminal.
+        match status {
+            StatusCode::OK if line == READY => Ok::<_, Option<String>>(Ok(())),
+            StatusCode::SERVICE_UNAVAILABLE if line.starts_with(&not_ready(role, "")) => {
+                Ok(Err(line.to_owned()))
+            }
+            _ => Err(None),
+        }
     };
     match timeout(CLIENT_WAIT, ask).await {
         Ok(Ok(said)) => said,
@@ -325,8 +336,8 @@ fn route(head: &Head, state: &State) -> Answer {
         }
         "/healthz" => Answer::text(200, "alive"),
         "/readyz" => match state.engines.answer() {
-            Ok(()) => Answer::text(200, "ready"),
-            Err(why) => Answer::text(503, &format!("{} is not ready: {why}", state.role.name())),
+            Ok(()) => Answer::text(200, READY),
+            Err(why) => Answer::text(503, &not_ready(state.role, &why)),
         },
         _ => Answer::text(404, "the paths: /metrics, /healthz, /readyz"),
     }

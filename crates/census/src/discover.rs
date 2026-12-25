@@ -213,7 +213,10 @@ async fn stored(sorter: &mut Sorter<'_>, since: Option<Day>, at_ms: i64) -> Resu
             sorter.report.row(*source);
         }
         if let Some(from) = since {
-            sorter.read(stream, days(from, today)).await?;
+            // A day at a time: `READ_URLS` and the limits of the login are those of one read.
+            for day in from..=today {
+                sorter.read(stream, whole(day)).await?;
+            }
         } else if stream.by_arrival {
             by_arrival(sorter, stream).await?;
         } else {
@@ -223,10 +226,10 @@ async fn stored(sorter: &mut Sorter<'_>, since: Option<Day>, at_ms: i64) -> Resu
     Ok(())
 }
 
-/// The whole insert days from `from` to `to`.
-fn days(from: Day, to: Day) -> Arrived {
+/// The whole insert day `day`.
+fn whole(day: Day) -> Arrived {
     Arrived {
-        days: (from, to),
+        days: (day, day),
         epochs: None,
     }
 }
@@ -261,7 +264,7 @@ async fn by_closed_day(sorter: &mut Sorter<'_>, stream: &Stream, today: Day) -> 
         }
     };
     while next <= closed {
-        sorter.read(stream, days(next, next)).await?;
+        sorter.read(stream, whole(next)).await?;
         sorter.done(stream.job, UpTo::Ins(next)).await?;
         next += 1;
     }

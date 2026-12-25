@@ -52,6 +52,7 @@ use bigbrotr_net::neg::ListRoom;
 use bigbrotr_store::config_log::{CONTENT_MAX, ConfigStart};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::{Recent, fallback};
+use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
@@ -337,7 +338,9 @@ async fn run(
                 handles.collect.live_lag_seconds.set(0.0);
                 handles.collect.relays_without_live.set(0);
                 tokio::select! {
-                    sign = gone_after_free(|| connect(ch, pg), sign) => waiting = sign,
+                    sign = gone_after_free(|| connect(ch, pg), sign, &handles.store.engines) => {
+                        waiting = sign;
+                    }
                     how = signals.next() => {
                         tracing::info!(reason = how.signal(), "collect stopped in its pause");
                         return Ok(how);
@@ -791,10 +794,14 @@ async fn schema_lost(chain: JoinHandle<Result<(), Error>>, why: Cow<'static, str
 /// Each read that finds no announcement gives the sign of life of this process again on a new session, so its start is
 /// at most one tick old when the pause ends, however long that was; the last one is returned, for the start to hold until
 /// it has the schema lock. While a migration is announced there is none: `status` says then that the roles wait for it.
+///
+/// Each read is the look of the role at its engines too, in place of that of its governor: a paused role is ready
+/// (docs/spec/deploy.md#ready).
 async fn gone<F>(
     store: impl Fn() -> F,
     mut ticks: impl governor::Clock,
     mut sign: Option<Waiting>,
+    engines: &LastLook,
 ) -> Option<Waiting>
 where
     F: Future<Output = Result<Store, Error>>,
@@ -808,7 +815,9 @@ where
             let free = !prune::pause_held(&store).await?;
             Ok::<_, Error>((free, waiting(&store).await))
         };
-        match read.await {
+        let read = read.await;
+        engines.looked(read.as_ref().map_err(Error::line));
+        match read {
             Ok((free, new)) => {
                 sign = new;
                 if free {
@@ -830,11 +839,15 @@ where
 /// announcement or `prune_pause` just gone would let the take come that early. The backend was idle when its
 /// connection closed, so it ends at once; the tick (`governor::TICK`, 10 s) is twice the wait of a take for a backend
 /// of its own (`LOCK_WAIT_MS` of the store).
-async fn gone_after_free<F>(store: impl Fn() -> F, sign: Option<Waiting>) -> Option<Waiting>
+async fn gone_after_free<F>(
+    store: impl Fn() -> F,
+    sign: Option<Waiting>,
+    engines: &LastLook,
+) -> Option<Waiting>
 where
     F: Future<Output = Result<Store, Error>>,
 {
-    gone(store, ticks(Instant::now() + tick()), sign).await
+    gone(store, ticks(Instant::now() + tick()), sign, engines).await
 }
 
 /// The ticks of the governor of the role and of a paused role, the first at `first`.
@@ -1000,7 +1013,8 @@ async fn start(
     migrated(&store).await?;
     // Before the lock: its take clears the mark.
     let clean = store.collect_clean().await?;
-    let (lock, waiting) = collect_lock(&store, waiting, || connect(ch, pg)).await?;
+    let engines = &metrics.engines;
+    let (lock, waiting) = collect_lock(&store, waiting, || connect(ch, pg), engines).await?;
     let schema = schema(&store, flow::ROLE).await?;
     // The session of the schema lock is the sign of life from here on.
     drop(waiting);
@@ -1070,6 +1084,7 @@ async fn collect_lock<F>(
     store: &Store,
     mut sign: Option<Waiting>,
     store_of: impl Fn() -> F,
+    engines: &LastLook,
 ) -> Result<(CollectLock, Option<Waiting>), Error>
 where
     F: Future<Output = Result<Store, Error>>,
@@ -1086,7 +1101,7 @@ where
         tracing::warn!(
             "collect waits for a prune: the collect lock is free, and nothing is written until prune_pause is free"
         );
-        sign = gone_after_free(&store_of, sign).await;
+        sign = gone_after_free(&store_of, sign, engines).await;
     }
 }
 
@@ -1758,7 +1773,8 @@ mod tests {
     }
 
     // Property: a paused role that freed the collect lock reads the announcement and `prune_pause` first one tick of
-    // 10 s later, twice the 5 s that a take waits for a backend of its own, and again at each tick while a read fails.
+    // 10 s later, twice the 5 s that a take waits for a backend of its own, and again at each tick while a read fails;
+    // the role is then not ready, with that error.
     // Hostile: an engine that is lost for the whole wait. Source of truth: docs/spec/collect.md#start-stop-crash ("An
     // upgrade") and #prune-pause (step 4); the paused tokio clock.
     #[tokio::test(start_paused = true)]
@@ -1769,9 +1785,11 @@ mod tests {
             reads.lock().unwrap().push(freed.elapsed().as_secs());
             async { Err(Error::CollectLocked) }
         };
-        let waited =
-            tokio::time::timeout(Duration::from_secs(35), gone_after_free(lost, None)).await;
+        let engines = LastLook::default();
+        let wait = gone_after_free(lost, None, &engines);
+        let waited = tokio::time::timeout(Duration::from_secs(35), wait).await;
         assert!(waited.is_err(), "the wait ended with no read");
+        assert_eq!(engines.answer(), Err(Error::CollectLocked.line()));
         assert_eq!(*reads.lock().unwrap(), [10, 20, 30]);
     }
 }

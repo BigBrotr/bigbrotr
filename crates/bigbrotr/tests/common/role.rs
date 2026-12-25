@@ -397,7 +397,6 @@ pub(crate) async fn get(addr: SocketAddr, path: &str) -> Option<(u16, String)> {
     Some((head[9..12].parse().unwrap(), body.to_owned()))
 }
 
-/// The address of the endpoints, from the log line of the role.
 /// `bigbrotr health <role>` in a process beside the role that listens at `at`, with no variable but that address, so it
 /// can ask no engine: its exit code and its stderr. It prints nothing on stdout.
 pub(crate) fn health(role: &str, at: SocketAddr) -> (Option<i32>, String) {
@@ -417,6 +416,7 @@ pub(crate) fn no_role_at(role: &str, at: SocketAddr) -> (Option<i32>, String) {
     (Some(1), line)
 }
 
+/// The address of the endpoints, from the log line of the role.
 pub(crate) async fn listening(c: &Collect) -> SocketAddr {
     wait_until("the endpoints listen", c, || async {
         c.count("metrics endpoints listen") > 0
