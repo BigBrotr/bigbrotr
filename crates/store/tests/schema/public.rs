@@ -61,7 +61,7 @@ async fn public_reads_scan_views() {
     let day = C1 - C1 % 86_400;
     let event = format!(
         "SELECT formatRowNoNewline('TSV', *) FROM bb.event \
-         WHERE kind = (SELECT any(kind) FROM bb.event_by_id(id = '{E1}')) AND created_at >= {day} \
+         WHERE kind = (SELECT any(kind) FROM bigbrotr.event_found(id = '{E1}')) AND created_at >= {day} \
          AND created_at < {day} + 86400 ORDER BY id"
     );
     let sightings = format!(
