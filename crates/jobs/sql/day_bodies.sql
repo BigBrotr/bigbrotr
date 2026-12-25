@@ -4,6 +4,7 @@
 -- not read. With {facets} true each row has its facets (docs/spec/statistics.md#day-tags), and the copy takes two
 -- sends: with {content} true the kinds whose content is read, with {content} false every other kind, and then no
 -- content is read. With {receipts} true a zap receipt has what it states. {kinds}: only these kinds; none: every kind.
+-- {restricted}: the kinds that a relay serves only to a party: a facet table names no word of them.
 INSERT INTO day_bodies_slice
 WITH
   -- the events that an event refers to: the parent of a note or a comment by its marker, else its last e tag (NIP-10,
@@ -51,7 +52,7 @@ SELECT kind, pubkey, created_at, id, content_len, level,
           tags, []),
        if(level = 'meta', [], arrayConcat(
      -- the facets of the tags
-     if(NOT {facets:Bool} OR kind IN one_time_kinds, [], arrayDistinct(arrayConcat(
+     if(NOT {facets:Bool} OR kind IN one_time_kinds OR has({restricted:Array(UInt16)}, kind), [], arrayDistinct(arrayConcat(
        arrayMap(t -> ('tag', substringUTF8(t[1], 1, 32)), arrayFilter(t -> length(t) >= 1, tags)),
        if(kind = 1, arrayMap(t -> ('hashtag', substringUTF8(lowerUTF8(t[2]), 1, 64)),
                              arrayFilter(t -> t[1] = 't' AND length(t) >= 2 AND t[2] != '', tags)), []),

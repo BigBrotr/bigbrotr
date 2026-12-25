@@ -472,11 +472,11 @@ struct EventRow {
     has_content: bool,
     sig: String,
     level: String,
-    content_bytes: u32,
+    received_bytes: u32,
 }
 
 const EVENT_SQL: &str = "SELECT wrong, id, pubkey, created_at, kind, numbers, tags, content, has_content, sig, level, \
-     content_bytes FROM rows ORDER BY n";
+     received_bytes FROM rows ORDER BY n";
 
 /// The signed event as one JSON line, so a row of a file passes the admission of a line of a dump.
 #[derive(Serialize)]
@@ -517,8 +517,8 @@ impl EventRow {
             "" => match Level::named(&self.level) {
                 Some(Level::Full) if self.has_content => admission.signed(&json),
                 Some(Level::Full) => Err(Reject::MissingField),
-                Some(Level::Lean) => admission.stated(&json, Poorer::Lean, self.content_bytes),
-                Some(Level::Meta) => admission.stated(&json, Poorer::Meta, self.content_bytes),
+                Some(Level::Lean) => admission.stated(&json, Poorer::Lean, self.received_bytes),
+                Some(Level::Meta) => admission.stated(&json, Poorer::Meta, self.received_bytes),
                 Some(Level::Skip) | None => Err(Reject::BadField),
             },
             "missing_field" => Err(Reject::MissingField),

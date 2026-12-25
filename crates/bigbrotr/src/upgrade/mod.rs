@@ -272,7 +272,7 @@ fn backup(tag: String, out: &Out) -> Result<RunDoc, u8> {
     crate::with_store(User::Admin, out, async |store| {
         let begin = &mut |plan: &Plan| crate::begins(plan, out);
         match OpsCmd::Backup(run).run_with(&store, begin).await {
-            Ok(OpsReport::Backup(BackupReport::Run(doc))) => Ok(doc),
+            Ok(OpsReport::Backup(BackupReport::Run(doc))) => Ok(*doc),
             Ok(_) => Err(Failure::internal(
                 "the backup gave another report".into(),
                 "a backup run ends with its own document".into(),

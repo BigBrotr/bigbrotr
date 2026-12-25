@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AccessMode, CallerLimits, SelfLink, Software};
+use super::{AccessMode, SelfLink, Software};
 
 format_word!(IndexFormat, "bigbrotr.index/1");
 format_word!(ResolveFormat, "bigbrotr.resolve/1");
@@ -17,7 +17,6 @@ pub struct IndexDoc {
     pub access_mode: AccessMode,
     /// Every route of `/v1` that this build serves, by path.
     pub routes: Vec<IndexRoute>,
-    pub limits: CallerLimits,
     /// The commands for a read that passes the budget: the API has pages, not a download.
     pub bulk: Vec<String>,
     pub links: IndexLinks,

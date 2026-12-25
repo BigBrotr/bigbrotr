@@ -1931,7 +1931,10 @@ async fn statistics_second_runner_exits() {
     let mut shown = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     shown.read_line(&mut line).unwrap();
-    assert_eq!(line, "waits: the daily job or another rebuild runs now\n");
+    assert_eq!(
+        line,
+        "waits: the daily job, a removal of months or another rebuild runs now\n"
+    );
     assert_eq!((relay_day(&db).await, traces(&db).await), before);
     record::pg(&db, "SELECT pg_advisory_unlock(hashtext('day_pass'))").await;
     let mut rest = String::new();

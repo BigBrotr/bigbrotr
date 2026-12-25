@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
-    AddressCounts, Health, LiveSocket, Missing, MissingWord, Network, RegistryCounts, RelayCount,
-    RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope, RelayState, RelaysBy,
-    RelaysDoc, RelaysFormat, ScopeCounts, SelfLink,
+    AddressCounts, Cost, Health, LiveSocket, Missing, MissingWord, Network, RegistryCounts,
+    RelayCount, RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope, RelayState,
+    RelaysBy, RelaysDoc, RelaysFormat, ScopeCounts, SelfLink,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -35,7 +35,7 @@ pub enum Sort {
     #[default]
     #[serde(rename = "events_30d")]
     Events30d,
-    Url,
+    Relay,
     /// Lowest first, relays with none last.
     OpenP50Ms,
     /// Newest first, relays with none last.
@@ -50,8 +50,7 @@ pub enum Sort {
 pub enum Requires {
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
     Auth,
-    /// The relay asks for a payment: its NIP-11 document says so, read from v0.5 (docs/spec/census.md#checks), so
-    /// before it no relay matches, as with `software`.
+    /// The relay asks for a payment: its NIP-11 document says so (`RelayFilter::of_the_document`).
     Payment,
 }
 
@@ -89,6 +88,19 @@ const LIVE_RELAYS: usize = 8_000;
 type Key = (Option<i64>, RelayPlace);
 
 impl RelayFilter {
+    /// The filters of this one that ask what a relay states in its NIP-11 document. A `RelayItem` has nothing of that
+    /// document, so no relay matches one of them, and a list of none would say something false.
+    pub fn of_the_document(&self) -> Vec<&'static str> {
+        [
+            ("nip", self.nip.is_some_and(|n| !TESTED.contains(&n))),
+            ("software", self.software.is_some()),
+            ("requires", self.requires == Some(Requires::Payment)),
+        ]
+        .into_iter()
+        .filter_map(|(name, is_set)| is_set.then_some(name))
+        .collect()
+    }
+
     fn hash(&self) -> String {
         let mut f = cursor::Fields::new();
         f.insert("scope", word(&self.scope));
@@ -119,7 +131,7 @@ impl RelayFilter {
             f.insert("requires", word(&r));
         }
         if let Some(url) = &self.url {
-            f.insert("url", url.as_str().into());
+            f.insert("relay", url.as_str().into());
         }
         if let Some(q) = &self.q {
             f.insert("q", q.as_str().into());
@@ -166,7 +178,7 @@ impl RelayFilter {
     fn key(&self, id: u32, i: &RelayItem) -> Key {
         let value = match self.sort {
             Sort::Events30d => i.events_30d.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
-            Sort::Url => None,
+            Sort::Relay => None,
             Sort::OpenP50Ms => i.open_p50_ms.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
             Sort::LastCheckMs => i.last_check_ms,
             // the bits of two shares, which are 0 or more, have the order of the shares
@@ -311,6 +323,7 @@ pub(super) async fn relays(
         items: items.into_iter().map(|(_, item)| item).collect(),
         next,
         plan: "relays".to_owned(),
+        cost: Cost::default(),
         as_of_ms: found.as_of_ms,
     })
 }

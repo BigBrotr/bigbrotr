@@ -13,6 +13,7 @@ use bigbrotr_query::stats::{
 };
 use bigbrotr_query::{Budget, By, Collect, CoverageFilter, Query, RelayFilter, Relays};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::testkit::without_cost;
 use clickhouse::Row;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -403,7 +404,8 @@ const WHOLE: Paging<'static> = Paging {
     after: None,
 };
 
-/// The documents of the two questions on what the relays give that keep every insert day, at the end of `as_of`.
+/// The documents of the two questions on what the relays give that keep every insert day, at the end of `as_of`, without
+/// their cost.
 async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 2] {
     let as_of = Some(u16::try_from(as_of).unwrap());
     let spreads = ArrivalSpreadAsk {
@@ -417,8 +419,8 @@ async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 2] {
     let spreads = stats::arrival_spread(q, &spreads, WHOLE, ANSWER).await;
     let checks = stats::spot_checks(q, &checks, WHOLE, ANSWER).await;
     [
-        serde_json::to_value(spreads.unwrap()).unwrap(),
-        serde_json::to_value(checks.unwrap()).unwrap(),
+        without_cost(serde_json::to_value(spreads.unwrap()).unwrap()),
+        without_cost(serde_json::to_value(checks.unwrap()).unwrap()),
     ]
 }
 

@@ -12,12 +12,15 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::ops::backup::manifest::Manifest;
+use bigbrotr_store::ops::backup::list::Unreadable;
+use bigbrotr_store::ops::backup::manifest::{KEEP_DAYS, Manifest};
 use bigbrotr_store::ops::backup::target::Target;
+use bigbrotr_store::ops::backup::verify::{self, Scope};
 use bigbrotr_store::ops::backup::{
     BackupCmd, ConfigFile, Point, Report, Run, RunDoc, run, run_with,
 };
 use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::ops::prune::{self, Action, History, Month};
 use bigbrotr_store::ops::restore;
 use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsReport};
 use bigbrotr_store::pg::rows::job::{self, State};
@@ -265,7 +268,7 @@ async fn a_target_that_goes_away_ends_the_run() {
 
     insert(&db, DEC, 3, 100).await;
     let away = Hooks::awaiting(
-        Point::Counted("events"),
+        Point::Listed("events"),
         own.set("url = 'http://127.0.0.1:1/bigbrotr-test/'"),
     );
     let e = run_with(db.store(), &target, plan(t0 + 60), away)
@@ -340,6 +343,7 @@ pub(crate) fn plan(at: i64) -> Run {
             name: "bigbrotr.toml",
             bytes: b"[collect]\n".to_vec(),
         }],
+        keep_days: Some(KEEP_DAYS),
         take_over: false,
         lock_wait: Duration::from_secs(5),
         daily: false,
@@ -394,7 +398,7 @@ pub(crate) async fn restored(db: &TempDb, piece: &str, name: &str) -> u64 {
 /// table is made first and its merges are stopped, so no merge of repeat rows runs between the restore and the count.
 /// It writes its parts and its metadata file with no fsync: the copy is read once and dropped, and with the settings of
 /// the record table the restore waits for the disk at each part.
-async fn restored_of(db: &TempDb, table: &str, piece: &str, name: &str) -> u64 {
+pub(crate) async fn restored_of(db: &TempDb, table: &str, piece: &str, name: &str) -> u64 {
     let ch = db.clickhouse();
     for query in [
         format!(
@@ -585,10 +589,11 @@ async fn chains_on_manifest() {
     clean(&target).await;
 }
 
-// backup::new_base_after_compaction. Property: a partition that maintain compacted since the start of the newest
-// complete backup is copied whole, with no base, also when that backup already had a chain, so no later backup needs
-// the pieces from before the compaction; the partitions that were not are named again; the backup after it chains on
-// the new base; 36 days later no piece from before the compaction is at the target. Source of truth:
+// backup::new_base_after_compaction. Property: a partition that maintain compacted since the copy that the newest
+// complete backup names is copied whole, with no base, also when that backup already had a chain, so no later backup
+// needs the pieces from before the compaction, and also when a clock that went back dates the compaction before that
+// copy; the partitions that were not are named again; the backup after it chains on the new base; 36 days later no piece
+// from before the compaction is at the target. Source of truth:
 // docs/spec/deploy.md#backup ("Why a new base after a compaction"), and the rows inserted here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_base_after_compaction() {
@@ -599,13 +604,12 @@ async fn new_base_after_compaction() {
     let t0 = start();
     let first = run(db.store(), &target, plan(t0)).await.unwrap();
     insert(&db, DEC, 1, 100).await;
-    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     let compacted = |at: i64| {
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(at).unwrap());
         repeats::reset(db.postgres(), Table::Events, 202_412, 0, None, at)
     };
-    // One that ended before the start of the second backup is in it.
-    compacted(t0 - 60).await.unwrap();
+    compacted(t0 + 30).await.unwrap();
+    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     insert(&db, DEC, 1, 200).await;
     let third = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
     let of = |doc: &RunDoc| {
@@ -613,9 +617,10 @@ async fn new_base_after_compaction() {
         (events.bases.clone(), events.increments.clone())
     };
     let dec = || vec!["202412".to_owned()];
+    assert_eq!(of(&second), (dec(), vec![]));
     assert_eq!(of(&third), (vec![], dec()));
 
-    compacted(t0 + 150).await.unwrap();
+    compacted(t0 + 100).await.unwrap();
     insert(&db, DEC, 1, 300).await;
     let fourth = run(db.store(), &target, plan(t0 + 240)).await.unwrap();
     assert_eq!(of(&fourth), (dec(), vec![]));
@@ -793,7 +798,7 @@ async fn failed_run_keeps_the_newest() {
         &refused,
         plan(t0 + 36 * day),
         Hooks::awaiting(
-            Point::Counted("events"),
+            Point::Listed("events"),
             own.set("secret_access_key = 'wrong'"),
         ),
     )
@@ -933,7 +938,7 @@ fn no_wait<'a>(then: impl Future<Output = ()> + Send + 'a) -> Hooks<'a, Point> {
 }
 
 /// The ids of the complete backups at the target, oldest first.
-async fn ids_at(target: &Target) -> Vec<String> {
+pub(crate) async fn ids_at(target: &Target) -> Vec<String> {
     all_manifests(target)
         .await
         .into_iter()
@@ -1273,9 +1278,11 @@ async fn s3_credentials_not_in_query_log() {
     clean(&target).await;
 }
 
-// Property (hostile): a manifest that names a piece the target lost makes that partition a new base, so the backup
-// passes; a BACKUP.json that is not a manifest stops the run before any write or delete. Source of truth: the rows
-// inserted here, RESTORE, and the listing of the target.
+// Property (hostile; docs/spec/deploy.md#unreadable-backup): a manifest that names a piece the target lost makes that
+// partition a new base, so the backup passes. So does the next one when the newest BACKUP.json is cut: its document names
+// that backup, `backup verify` proves the newest that reads and refuses the other by its name, and the expiry deletes no
+// piece of its time or older, which it can name, but a newer one that no backup names. 36 days later that backup is old
+// as any: its folder and the pieces go. Source of truth: the rows inserted here, RESTORE, and the listing of the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn damaged_target() {
     let db = TempDb::new().await;
@@ -1298,24 +1305,114 @@ async fn damaged_target() {
         5
     );
 
-    let truncated = id_of(&db, t0 + 90).await;
-    target
-        .put(
-            &format!("backups/{truncated}/BACKUP.json"),
-            b"{\"format\":\"bigbrotr.back".to_vec(),
+    let path = format!("backups/{}/BACKUP.json", second.id);
+    let cut = b"{\"format\":\"bigbrotr.back".to_vec();
+    target.put(&path, cut).await.unwrap();
+    // Two pieces that no manifest names: the backup that does not read can hold the older one.
+    let stray = async |at: i64| {
+        let id = id_of(&db, at).await;
+        let file = format!("pieces/events/202412/{id}/.backup");
+        target.put(&file, b"x".to_vec()).await.unwrap();
+        file
+    };
+    let (older, newer) = (stray(t0 + 30).await, stray(t0 + 90).await);
+    let there = async || -> BTreeSet<String> {
+        let all = files(&target).await.into_iter();
+        all.map(|(path, _)| path).collect()
+    };
+    let before = there().await;
+    let third = run(db.store(), &target, plan(t0 + 180)).await.unwrap();
+    let unread = Unreadable {
+        id: second.id.clone(),
+        bigbrotr: None,
+    };
+    assert_eq!(third.unreadable, std::slice::from_ref(&unread));
+    let after = there().await;
+    let gone: Vec<&String> = before.difference(&after).collect();
+    assert_eq!((gone, after.contains(&older)), (vec![&newer], true));
+    let v = super::verify::v();
+    let e = verify::run(db.store(), &target, Some(&second.id), Scope::Next, &v).await;
+    let e = e.unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    let said = e.to_string();
+    assert!(said.contains("is not a bigbrotr.backup/1 manifest"), "{e}");
+
+    let last = run(db.store(), &target, plan(t0 + 36 * 86_400)).await;
+    let last = last.unwrap();
+    assert_eq!(last.expiry_before.backups, 2, "{last:?}");
+    assert_eq!(last.unreadable, []);
+    let left = there().await;
+    let of_old = |path: &&String| path.contains(&second.id) || **path == older;
+    assert_eq!(left.iter().find(of_old), None);
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#backup-changed): what a partition holds says whether it is copied, never a clock or a
+// count. After a backup whose clock was a day ahead, a month that lost one event and got another one is copied, though its
+// rows are as many and its parts older than that backup; the other month is not, though the delete gave its parts new
+// names. A record restored on another host that takes the target over names the same pieces again. Source of truth: the
+// times of the events, read from the record and from a restore of the pieces.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changed_by_content() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, NOV, 5, 0).await;
+    insert(&db, DEC, 5, 0).await;
+    let ahead = start() + 86_400;
+    let first = run(db.store(), &target, plan(ahead)).await.unwrap();
+    let names = async || -> Vec<String> {
+        let names = db.clickhouse().query(
+            "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active \
+             AND partition_id = '202411' ORDER BY name",
+        );
+        names.fetch_all().await.unwrap()
+    };
+    let before = names().await;
+    let gone = format!("DELETE FROM events WHERE created_at = {DEC}");
+    db.clickhouse().query(&gone).execute().await.unwrap();
+    insert(&db, DEC, 1, 100).await;
+    // One part, so no merge changes it on the other host.
+    let merge = "OPTIMIZE TABLE events PARTITION ID '202412' FINAL";
+    db.clickhouse().query(merge).execute().await.unwrap();
+    assert_eq!(rows(&db, "202412").await, 5);
+    assert_ne!(names().await, before);
+
+    let second = run(db.store(), &target, plan(ahead + 60)).await.unwrap();
+    let of = |doc: &RunDoc| {
+        let events = doc.tables.iter().find(|t| t.table == "events").unwrap();
+        (events.bases.clone(), events.increments.clone())
+    };
+    assert_eq!(of(&second), (vec![], vec!["202412".to_owned()]));
+    let (m1, m2) = (
+        manifest(&target, &first.id).await,
+        manifest(&target, &second.id).await,
+    );
+    let nov = entry(&m2, "events", "202411");
+    assert_eq!(nov, entry(&m1, "events", "202411"));
+    let dec = &entry(&m2, "events", "202412").piece;
+    assert_eq!(restored(&db, dec, "r_dec").await, 5);
+    let differ: u64 = db
+        .clickhouse()
+        .query(
+            "SELECT count() FROM (SELECT created_at FROM events WHERE _partition_id = '202412' \
+             EXCEPT SELECT created_at FROM r_dec)",
         )
+        .fetch_one()
         .await
         .unwrap();
-    let before: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
-    let e = run(db.store(), &target, plan(t0 + 120)).await.unwrap_err();
-    assert_eq!(e.exit_code(), 1, "{e}");
-    assert!(
-        e.to_string()
-            .contains("is not a bigbrotr.backup/1 manifest"),
-        "{e}"
-    );
-    let after: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
-    assert_eq!(before, after);
+    assert_eq!(differ, 0);
+
+    let other = TempDb::unmigrated().await;
+    let doc = super::restore::onto(&other, &target, &second.id).await;
+    assert!(doc.unwrap().ok);
+    let over = Run {
+        take_over: true,
+        ..plan(ahead + 120)
+    };
+    let third = run(other.store(), &target, over).await.unwrap();
+    assert_eq!(of(&third), (vec![], vec![]), "{third:?}");
+    let m3 = manifest(&target, &third.id).await;
+    assert_eq!(&entry(&m3, "events", "202412").piece, dec);
     clean(&target).await;
 }
 
@@ -1947,7 +2044,7 @@ async fn partition_dropped_under_the_run() {
         .unwrap();
 
     let other = super::another_store(&db).await;
-    let at = Point::Counted("events");
+    let at = Point::Listed("events");
     let second = run_with(
         &other,
         &target,
@@ -2117,7 +2214,7 @@ async fn rows_are_the_rows_of_the_piece() {
     assert_eq!(parts, 6, "the deleted rows are still in the parts");
     let other = super::another_store(&db).await;
     let t0 = start();
-    let at = Point::Counted("sightings");
+    let at = Point::Listed("sightings");
     let first = run_with(
         &other,
         &target,
@@ -2514,10 +2611,11 @@ fn backup_run(facts: &Facts) -> BackupCmd {
 /// `facts` with a checked configuration: a `disk_free_min` of 1 byte and the ClickHouse share of `"6GB"`.
 fn checked(facts: &Facts) -> Facts {
     Facts {
-        config: Some(Checked {
+        config: Some(Box::new(Checked {
             disk_free_min: DiskFreeMin::Bytes(1),
+            backup_days: KEEP_DAYS,
             clickhouse_share: super::SHARE_6GB,
-        }),
+        })),
         ..facts.clone()
     }
 }
@@ -2930,6 +3028,46 @@ async fn backup_expiry_keeps_bases() {
     clean(&target).await;
 }
 
+// Property (docs/spec/config.md#backups): a backup goes when it is older than the days of the key, and not on the last of
+// them; a run that did not read the configuration removes none for its age. Each run says what it kept to, and the plan
+// of a prune says until when the newest backup stays. Source of truth: the days written here and the listing of the
+// target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_by_the_key() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start();
+    let of = async |days: i64, keep_days: Option<u32>| {
+        let run_of = Run {
+            keep_days,
+            ..plan(t0 + days * 86_400)
+        };
+        let doc = run(db.store(), &target, run_of).await.unwrap();
+        assert_eq!(doc.room.kept_days, keep_days);
+        (doc.id, ids_at(&target).await)
+    };
+    let (first, _) = of(0, Some(60)).await;
+    let (second, _) = of(1, Some(60)).await;
+    let (third, there) = of(60, Some(60)).await;
+    assert_eq!(there, [first.clone(), second.clone(), third.clone()]);
+    let (fourth, there) = of(200, None).await;
+    assert_eq!(there, [first, second, third.clone(), fourth.clone()]);
+
+    let (fifth, there) = of(201, Some(141)).await;
+    assert_eq!(there, [third, fourth, fifth.clone()]);
+    let action = Action::Before {
+        month: Month::parse("2024-01").unwrap(),
+        since: History::LiveOnly,
+    };
+    let plan = prune::apply(db.store(), action, None, true).await.unwrap();
+    let held = plan.held.unwrap();
+    assert_eq!((held.id, held.kept_days), (fifth, 141));
+    let at = t0 + 201 * 86_400;
+    assert_eq!(held.until_ms, (at - at % 60 + 141 * 86_400) * 1_000);
+    clean(&target).await;
+}
+
 /// The committed schema `crates/store/schemas/<file>`.
 pub(crate) fn committed(file: &str) -> Value {
     let path = format!("{}/schemas/{file}", env!("CARGO_MANIFEST_DIR"));
@@ -2964,7 +3102,7 @@ async fn json_matches_schema() {
     let documents = [
         (
             "backup.run-1.json",
-            super::json(&OpsReport::Backup(Report::Run(done))),
+            super::json(&OpsReport::Backup(Report::Run(Box::new(done)))),
         ),
         (
             "backups-1.json",

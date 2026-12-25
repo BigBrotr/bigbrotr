@@ -39,7 +39,7 @@ fn matching(p: &mut Params) -> RelayFilter {
         software: p.one("software", text),
         requires: p.one("requires", params::word),
         country: p.list("country", country_code),
-        url: p.one("url", params::relay),
+        url: p.one("relay", params::relay),
         q: p.one("q", text),
         ..RelayFilter::default()
     };
@@ -62,7 +62,7 @@ async fn relays(caller: Caller, mut p: Params) -> Answer<RelaysDoc> {
 }
 
 /// The number of relays per state, health, network or country, with their distinct addresses
-#[utoipa::path(get, path = "/v1/relays/counts", params(CountedPer, Matching))]
+#[utoipa::path(get, path = "/v1/relays/count", params(CountedPer, Matching))]
 async fn counts(caller: Caller, mut p: Params) -> Answer<RelayCountsDoc> {
     let by = p.one("by", params::word).unwrap_or(RelaysBy::State);
     let filter = matching(&mut p);

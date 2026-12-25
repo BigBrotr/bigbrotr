@@ -259,10 +259,8 @@ impl Bring<'_> {
                 format!("restore: the table {name} has a name no restore can take"),
             ));
         }
-        let target = self.target.patient(self.tries);
-        if let Some(what) = files::damage(&target, self.m, e).await? {
-            still_there(self.target, self.m, (self.left, self.fix)).await?;
-            return Ok(bad(None, format!("file: {what}")));
+        if let Some(what) = self.files(e).await? {
+            return Ok(bad(None, what));
         }
         if let Err(err) = self.restore(e, database, into, make).await {
             let name = format!("{}/{}", e.table, e.partition);
@@ -310,6 +308,16 @@ impl Bring<'_> {
         })
     }
 
+    /// The first step of `prove`, which writes nothing: every file that a `RESTORE` of `e` reads, against its checksum.
+    pub(crate) async fn files(&self, e: &TableEntry) -> Result<Option<String>, Error> {
+        let target = self.target.patient(self.tries);
+        let Some(what) = files::damage(&target, self.m, e).await? else {
+            return Ok(None);
+        };
+        still_there(self.target, self.m, (self.left, self.fix)).await?;
+        Ok(Some(format!("file: {what}")))
+    }
+
     async fn restore(
         &self,
         e: &TableEntry,
@@ -343,32 +351,43 @@ impl Bring<'_> {
         self.ids.tag(self.ch.query(&sql), self.kind).execute().await
     }
 
-    /// `CHECK TABLE` of the partition, one row per part: `None` when every file of every part has its checksum.
     async fn checksums(
         &self,
         e: &TableEntry,
         database: &str,
         into: &str,
     ) -> Result<Option<String>, Error> {
-        let sql = format!(
-            "CHECK TABLE `{database}`.`{into}` PARTITION ID '{}' SETTINGS check_query_single_value_result = 0",
-            e.partition
-        );
-        let parts: Vec<(String, u8, String)> = self
-            .ids
-            .tag(bulk::limited(self.ch).query(&sql), self.kind)
-            .fetch_all()
-            .await
-            .map_err(ch_error(format!("CHECK TABLE of the restored {}", e.table)))?;
-        let bad: Vec<&(String, u8, String)> = parts.iter().filter(|(_, ok, _)| *ok == 0).collect();
-        Ok(bad.first().map(|(part, _, message)| {
-            let fail = match bad.len() {
-                1 => "part ".to_owned(),
-                n => format!("{n} parts fail, first "),
-            };
-            format!("checksum: {fail}{part}: {message}")
-        }))
+        let table = format!("`{database}`.`{into}`");
+        let bad = broken_part(self.ch, (self.ids, self.kind), &table, &e.partition).await;
+        let bad = bad.map_err(ch_error(format!("CHECK TABLE of the restored {}", e.table)))?;
+        Ok(bad.map(|what| format!("checksum: {what}")))
     }
+}
+
+/// `CHECK TABLE` of a partition of `table`, which can be one of the record: it reads the files and no more, and no changed
+/// byte of one ended the server (measured on 26.8.73.10, three bytes in each file of a part). The first bad part and what
+/// is wrong with it; `None` when every file of every part has its checksum.
+pub(super) async fn broken_part(
+    ch: &clickhouse::Client,
+    (ids, kind): (&Ids, &str),
+    table: &str,
+    partition: &str,
+) -> Result<Option<String>, clickhouse::error::Error> {
+    let sql = format!(
+        "CHECK TABLE {table} PARTITION ID '{partition}' SETTINGS check_query_single_value_result = 0"
+    );
+    let parts: Vec<(String, u8, String)> = ids
+        .tag(bulk::limited(ch).query(&sql), kind)
+        .fetch_all()
+        .await?;
+    let bad: Vec<&(String, u8, String)> = parts.iter().filter(|(_, ok, _)| *ok == 0).collect();
+    Ok(bad.first().map(|(part, _, message)| {
+        let fail = match bad.len() {
+            1 => "part ".to_owned(),
+            n => format!("{n} parts fail, first "),
+        };
+        format!("{fail}{part}: {message}")
+    }))
 }
 
 /// The target still holds the backup `m`. A missing file is damage only then: at a disk that is no longer mounted, or
@@ -465,6 +484,8 @@ mod tests {
             partition: "202604".to_owned(),
             rows: 1,
             bytes: 1,
+            content: String::new(),
+            compacted_ms: None,
             piece: piece.to_owned(),
             chain: vec![base.to_owned()],
         };

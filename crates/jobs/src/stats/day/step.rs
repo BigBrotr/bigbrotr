@@ -730,10 +730,7 @@ pub(in crate::stats) async fn fill(
             send(job, session, file, &[&days[..], &range].concat()).await
         }
         Fill::Facets(files) => {
-            let params = [
-                ("least_keys", rows.limits.least_keys.into()),
-                ("most_values", rows.limits.most_values.into()),
-            ];
+            let params = [("most_values", rows.limits.most_values.into())];
             for file in files {
                 send(job, session, file, &params).await?;
             }

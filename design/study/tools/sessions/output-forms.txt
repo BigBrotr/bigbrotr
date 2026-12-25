@@ -16,5 +16,5 @@ wss://relay.primal.net	active	up	paged	71	44880417	0.044
 
 $ bigbrotr relay list --limit 1 --json | jq -c '{format, next: .next[:24], plan}'
 {"format":"bigbrotr.relays/1","next":"eyJrIjpbNTIyMDQxMTgsIndz","plan":"registry"}
-$ bigbrotr relay list --limit 1 --json | jq -c '.items[0] | {url, state, health, class}'
-{"url":"wss://relay.damus.io","state":"active","health":"up","class":"nip77"}
+$ bigbrotr relay list --limit 1 --json | jq -c '.items[0] | {relay, state, health, class}'
+{"relay":"wss://relay.damus.io","state":"active","health":"up","class":"nip77"}

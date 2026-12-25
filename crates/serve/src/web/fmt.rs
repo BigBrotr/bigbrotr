@@ -1,7 +1,9 @@
 //! One form for each value of a page (docs/spec/web.md#conventions). A function that gives `Html` writes the markup of
 //! the design system: digits in the mono face, their unit in the text face, an exact value in the title.
 
+use bigbrotr_core::is_hidden;
 pub(super) use bigbrotr_core::num::float;
+pub(super) use bigbrotr_core::visible_json;
 use std::cmp::Ordering;
 use std::fmt::Write;
 
@@ -14,11 +16,6 @@ use super::html::Html;
 /// line around it, as a visible escape `\u{202e}`. A template still escapes the result.
 pub fn visible(text: &str) -> String {
     escaped(text, |out, c| write!(out, "\\u{{{:04x}}}", u32::from(c)))
-}
-
-/// The same for a JSON text, with the escape of JSON, so a copy of it is the same value.
-pub(super) fn visible_json(json: &str) -> String {
-    escaped(json, |out, c| write!(out, "\\u{:04x}", u32::from(c)))
 }
 
 /// The same as a string literal of ClickHouse, quotes included.
@@ -52,15 +49,6 @@ pub(super) fn field(text: &str) -> Html {
     Html::of(&Field {
         parts: parts.collect(),
     })
-}
-
-/// The controls, and the bidirectional and invisible characters of docs/spec/security.md#output with their kin: the
-/// Arabic letter mark, the line separators, the joiners, the byte order mark. A line feed and a tab are layout.
-fn is_hidden(c: char) -> bool {
-    (c.is_control() && !matches!(c, '\n' | '\t'))
-        || matches!(c,
-            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 /// `text` with `escape` in the place of each hidden character.

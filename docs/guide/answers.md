@@ -35,15 +35,16 @@ Take a URL that your `relay list` prints, in the place of this one:
 ```
 
 The first line says whether the relay is up and whether it is read. Below it: how much it gave, how much of its history is
-covered, the last checks, and on the line `asked` what this installation asked of it today. A read is counted when it ends,
-so a new installation shows 0 for a while. `--sessions` lists each read of the relay, `--checks` each check.
+covered, the last checks, and on the line `asked` what this installation asked of it today. A read is counted when it ends:
+until then the line `received` says `1 session is open, not counted yet`. `--sessions` lists each read of the relay,
+`--checks` each check.
 
 ## Where is this event?
 
-`./bigbrotr event note1…` takes an event as a client shows it: `note1…`, `nevent1…`, `naddr1…` or the hex id. It prints the
-event and on how many relays it was seen, first when. Of the other relays it says one of two things, and the difference
-matters: `absent` when a read of that relay covered the time of the event and did not find it, `unknown` when nothing
-proves it ([Has a relay this event?](presence.md)).
+`./bigbrotr event note1…` takes an event as a client shows it: `note1…`, `nevent1…`, `naddr1…` or the hex id; or the short
+id that a list prints. It prints the event and on how many relays it was seen, first when. Of the other relays it says one of
+two things, and the difference matters: `absent` when a read of that relay covered the time of the event and did not find it,
+`unknown` when nothing proves it ([Has a relay this event?](presence.md)).
 
 In the first minutes the answer can be `cannot answer now: the id index is being rebuilt`. The same command works a little
 later.

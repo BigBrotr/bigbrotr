@@ -8,7 +8,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use bigbrotr_core::doc::{CheckStatus, LimitedAnswer, LimitedRounds, OpenSuccess, RefusedAnswer};
+use bigbrotr_core::doc::{
+    CheckStatus, LimitedAnswer, LimitedRounds, OpenSuccess, RefusedAnswer, RefusedBy,
+};
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::{
     self, Attempt, CheckReason, Failing, LIMITED_503_MS, Open, Outcome, Read, Relay, Round, Slice,
@@ -627,6 +629,42 @@ pub(super) fn refused(lines: &[Line], now_ms: i64) -> (u64, Option<i64>, Option<
         via: l.via.clone(),
     });
     (n, newest.map(|l| l.at_ms), answer)
+}
+
+/// What the relay said no to in the checks of 7 days, by word; `sessions` has the closed ones of collect that ended so.
+pub(super) fn refused_by(lines: &[Line], sessions: RefusedBy, now_ms: i64) -> RefusedBy {
+    let mut by = sessions;
+    let is_of_week = |l: &&Line| l.at_ms >= now_ms - WEEK_MS && l.at_ms <= now_ms;
+    for l in lines
+        .iter()
+        .filter(is_of_week)
+        .filter(|l| l.status == "fail")
+    {
+        let status = l.http_status.filter(|_| l.refused());
+        let n = match (l.kind.as_str(), l.reason.as_str(), status) {
+            ("open", _, Some(401)) => &mut by.login,
+            ("open", _, Some(402)) => &mut by.payment,
+            ("open", _, Some(403 | 451)) => &mut by.blocked,
+            ("open", _, Some(_)) | ("read", "rate-limited", _) => &mut by.rate,
+            ("read", "auth-required" | "restricted", _) => &mut by.login,
+            ("read", "payment-required", _) => &mut by.payment,
+            ("read", "blocked", _) => &mut by.blocked,
+            _ => continue,
+        };
+        *n += 1;
+    }
+    by
+}
+
+/// The newest `read` that the relay answered: when, and whether it asked for a login in the place of an event.
+pub(super) fn last_read(lines: &[Line]) -> Option<(i64, bool)> {
+    let asks = |l: &Line| match (l.status.as_str(), l.reason.as_str()) {
+        ("ok", _) => Some((l.at_ms, false)),
+        ("fail", "auth-required" | "restricted") => Some((l.at_ms, true)),
+        _ => None,
+    };
+    let reads = lines.iter().filter(|l| l.kind == "read");
+    reads.filter_map(asks).max()
 }
 
 /// The run of failed connections of both writers that ends at the newest failed one, with no answered connection

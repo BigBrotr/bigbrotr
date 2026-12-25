@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::manifest::{Manifest, TableEntry};
+use super::manifest::{self, Manifest, TableEntry};
 use super::manifest_of;
 use super::piece::Pieces;
 use super::target::{Target, failed};
@@ -107,16 +107,28 @@ impl Proofs {
     /// The piece of `e` passed its last proof, and nothing that shares a piece with it failed since: a proof reads the
     /// whole chain, so the damage can be in the shared one.
     fn proven(&self, piece: &str, e: Option<&TableEntry>) -> bool {
-        let Some(passed) = self.newest.get(piece).filter(|p| p.ok) else {
-            return false;
-        };
+        self.passed(piece)
+            .is_some_and(|at| !self.failed_since(at, piece, e))
+    }
+
+    /// The damage of a failed proof can be in a piece of `e`: a new copy of the partition stands on none of them.
+    pub(crate) fn doubted(&self, e: &TableEntry) -> bool {
+        self.failed_since(self.passed(&e.piece).unwrap_or(i64::MIN), &e.piece, Some(e))
+    }
+
+    /// When the piece passed its last proof; `None` when that one failed, or with none.
+    fn passed(&self, piece: &str) -> Option<i64> {
+        self.newest.get(piece).filter(|p| p.ok).map(|p| p.at_ms)
+    }
+
+    /// A proof of the time `at_ms` or later failed that read the piece of `e` or one of its chain.
+    fn failed_since(&self, at_ms: i64, piece: &str, e: Option<&TableEntry>) -> bool {
         let mine = |other: &str| {
             other == piece || e.is_some_and(|e| e.chain.iter().any(|under| under == other))
         };
-        !self
-            .newest
+        self.newest
             .values()
-            .filter(|p| !p.ok && p.at_ms >= passed.at_ms)
+            .filter(|p| !p.ok && p.at_ms >= at_ms)
             .any(|p| {
                 let under = self.under.get(&p.piece).into_iter().flatten();
                 mine(&p.piece) || under.into_iter().any(|under| mine(under))
@@ -134,20 +146,27 @@ impl Proofs {
     }
 
     /// Writes what is known of the pieces of `m` beside it, whole or not at all (`Target::put`): a run that is killed
-    /// leaves the file before it or this one. With nothing known there is no file.
+    /// leaves the file before it or this one. A passed proof that no longer counts (`proven`) is not known: the failed one
+    /// that says so can be of a piece that only a backup before its expiry names. With nothing known there is no file.
     pub(crate) async fn write(&self, target: &Target, m: &Manifest) -> Result<(), Error> {
-        let named = m.pieces().filter_map(|(_, piece)| self.newest.get(&piece));
+        let entries = manifest::entries(Some(m));
+        let known = m.pieces().filter_map(|(name, piece)| {
+            let last = self.newest.get(&piece)?;
+            (!last.ok || self.proven(&piece, entries.get(&name))).then(|| last.clone())
+        });
         let doc = ProofDoc {
             format: ProofFormat::V1,
             id: m.id.clone(),
-            proofs: named.cloned().collect(),
+            proofs: known.collect(),
         };
-        if doc.proofs.is_empty() {
-            return Ok(());
-        }
         let json = serde_json::to_vec_pretty(&doc)
             .map_err(|e| failed(format!("the proofs cannot be written: {e}")))?;
-        target.put(&path(&m.id), json).await
+        let path = path(&m.id);
+        match target.get(&path).await? {
+            None if doc.proofs.is_empty() => Ok(()),
+            Some(there) if there == json => Ok(()),
+            _ => target.put(&path, json).await,
+        }
     }
 }
 
@@ -199,12 +218,10 @@ pub(crate) fn known(
     let (mut proven, mut parts) = (0, 0);
     let mut damaged = Vec::new();
     let mut months_only = true;
+    let entries = manifest::entries(Some(m));
     for ((table, partition), piece) in m.pieces() {
         parts += 1;
-        let entry = m
-            .tables
-            .iter()
-            .find(|e| (&e.table, &e.partition) == (&table, &partition));
+        let entry = entries.get(&(table.clone(), partition.clone()));
         let missing = match entry {
             Some(e) => there.missing(m, e),
             None => m
@@ -315,6 +332,8 @@ mod tests {
                 partition: month.to_owned(),
                 rows: 1,
                 bytes: 1,
+                content: String::new(),
+                compacted_ms: None,
                 piece: piece_path("events", month, id),
                 chain: Vec::new(),
             });
@@ -375,6 +394,8 @@ mod tests {
                 partition: "202603".to_owned(),
                 rows: 1,
                 bytes: 1,
+                content: String::new(),
+                compacted_ms: None,
                 piece: piece.clone(),
                 chain,
             };
@@ -418,6 +439,8 @@ mod tests {
             partition: partition.to_owned(),
             rows: 1,
             bytes: 1,
+            content: String::new(),
+            compacted_ms: None,
             piece: piece_path(table, partition, id),
             chain: Vec::new(),
         };

@@ -267,7 +267,7 @@ impl<'a> AuthorPage<'a> {
 
     /// The label for a relay list that this installation cannot have.
     fn no_list(&self) -> Option<&'static str> {
-        state::word("relay_list", &self.doc.missing).map(missing::label)
+        state::word("relay_list", &self.doc.missing).map(MissingWord::label)
     }
 
     /// The relays that the author declares for its own events.
@@ -418,7 +418,7 @@ fn reason(why: Option<OutboxReason>) -> &'static str {
         Some(OutboxReason::Removed) => "removed",
         Some(OutboxReason::NotCovered) => "not covered",
         Some(OutboxReason::BelowRetention) => "below retention",
-        Some(OutboxReason::NotYet) => missing::label(MissingWord::NotYet),
+        Some(OutboxReason::NotYet) => MissingWord::NotYet.label(),
         None => "",
     }
 }
@@ -541,7 +541,7 @@ fn absent(doc: &AuthorDoc, has_months: bool) -> Vec<String> {
         .map(|word| {
             let names = missing.iter().filter(|(of, _)| *of == word);
             let names: Vec<&str> = names.map(|(_, name)| *name).collect();
-            let label = missing::label(word);
+            let label = word.label();
             let why = match word {
                 MissingWord::NotYet => format!(" They are {}.", missing::FIRST_COUNT),
                 _ => String::new(),

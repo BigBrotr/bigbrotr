@@ -30,11 +30,11 @@ use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
-use common::{ANSWER, database, done, query, query_of, query_storing, run};
+use common::{ANSWER, anonymous, database, done, query, query_of, query_storing, run};
 
 /// The insert day 2026-12-09, the newest closed one.
 const D: u16 = 20_796;
@@ -499,7 +499,16 @@ fn url(text: &str) -> RelayUrl {
 }
 
 fn doc_of<T: serde::Serialize>(answer: Result<T, ReadError>) -> Value {
-    serde_json::to_value(answer.unwrap()).unwrap()
+    without_cost(serde_json::to_value(answer.unwrap()).unwrap())
+}
+
+/// `testkit::without_cost` for a document with a path of its own; the index has none.
+fn without_cost(doc: Value) -> Value {
+    if doc.get("plan").is_some() {
+        return testkit::without_cost(doc);
+    }
+    assert_eq!(doc.get("cost"), None, "{doc}");
+    doc
 }
 
 /// The type of the problem of a refusal, and its document.
@@ -754,7 +763,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         }
         other => panic!("{other}"),
     };
-    Ok(answer.unwrap())
+    Ok(without_cost(answer.unwrap()))
 }
 
 /// The answer to `bigbrotr stats <command>`.
@@ -910,7 +919,7 @@ async fn cites(commands: &[&str]) {
                 first["missing"][part] = json!("not_kept_per_insert_day");
             }
         }
-        if command.starts_with("relay ") {
+        if command.starts_with("relay") {
             // its denominator is that of `seen_on_no_other`
             for doc in [&mut again, &mut first] {
                 doc.as_object_mut().unwrap().remove("cite");
@@ -1311,7 +1320,7 @@ async fn overlap_page_holds_a_year() {
 async fn sums_by_hand() {
     let db = world().await;
     let q = query(&db).await;
-    let of = ["start", "kind", "events", "content_bytes"];
+    let of = ["start", "kind", "events", "received_bytes"];
     let doc = whole(&db, &q, "events").await;
     assert_eq!(doc["params"], json!({"by": "kind", "period": "day"}));
     let days = json!([
@@ -1607,14 +1616,14 @@ mod stats_by {
             [30023, "long-form content", "23", "note", 2, 2],
             [5002, "job request", "90", "machine", 1, 5],
         ]);
-        let fields = ["kind", "name", "nip", "family", "events", "content_bytes"];
+        let fields = ["kind", "name", "nip", "family", "events", "received_bytes"];
         assert_eq!(items(&kinds, &fields), want);
         let pages = walk(&db, &q, &of("--sort events"), 1).await;
         let one_by_one: Vec<Value> = pages.iter().map(|p| p["items"][0].clone()).collect();
         assert_eq!(json!(one_by_one), kinds["items"]);
 
         let item = |keys: Value, events: u64, bytes: u64| {
-            let mut item = json!({"start": "2026-09-01", "events": events, "content_bytes": bytes});
+            let mut item = json!({"start": "2026-09-01", "events": events, "received_bytes": bytes, "disk_bytes": 0});
             let keys = keys.as_object().unwrap().clone();
             item.as_object_mut().unwrap().extend(keys);
             item
@@ -1689,6 +1698,80 @@ mod stats_by {
             found.sort();
             assert_eq!(found, direct, "{by}");
         }
+    }
+
+    // Property: `disk_bytes` of a month and kind is the bytes that its events take in the parts of `events`, of a compact
+    // part and of a wide one alike, whatever the daily job has read; `null` for a month that shares its partition, and no
+    // key for a day. Source of truth: `system.parts`, where each of these parts has one kind.
+    #[tokio::test]
+    async fn disk_bytes_are_the_parts() {
+        let db = world().await;
+        kinds_rows(&db).await;
+        // 2019-04-14
+        insert(
+            &db,
+            "kind_day",
+            "day, kind, ins, n, bytes",
+            &["18000, 1, 20793, 5, 9"],
+        )
+        .await;
+        // 20700 is 2026-09-04
+        let of = |kind: u16, n: u32| {
+            let author = "SHA256(toString(number % 90))".to_owned();
+            let content = "hex(SHA256(toString(number)))";
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT {kind}, {author}, 20700 * 86400 + number, SHA256(concat('{kind}', toString(number))), \
+                 unhex(repeat('00', 64)), [], {content}, 64, 'full', 20793 FROM numbers({n})"
+            )
+        };
+        run(&db, "SYSTEM STOP MERGES events").await;
+        run(&db, &of(1, 5_000)).await;
+        run(
+            &db,
+            "ALTER TABLE events MODIFY SETTING min_bytes_for_wide_part = 0",
+        )
+        .await;
+        run(&db, &of(7, 40_000)).await;
+        let mut parts: Vec<(String, u64)> = db
+            .store()
+            .clickhouse()
+            .query(
+                "SELECT toString(part_type), data_compressed_bytes FROM system.parts \
+                 WHERE database = currentDatabase() AND table = 'events' AND active ORDER BY rows",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        let (wide, compact) = (parts.pop().unwrap(), parts.pop().unwrap());
+        assert_eq!((&*compact.0, &*wide.0), ("Compact", "Wide"));
+        for q in [query(&db).await, anonymous(&db).await] {
+            let doc = whole(&db, &q, "events --period month --month 2026-09").await;
+            let of = |kind: u16| {
+                let item = |i: &&Value| i["kind"] == kind;
+                let mut found = doc["items"].as_array().unwrap().iter().filter(item);
+                found.next().unwrap()["disk_bytes"].as_u64()
+            };
+            // the index of a sparse column has a file with no marks of its own
+            for (kind, bytes) in [(1, compact.1), (7, wide.1)] {
+                let (low, high) = (bytes - bytes / 50, bytes);
+                let of = of(kind).unwrap();
+                assert!((low..=high).contains(&of), "{kind}: {of} of {bytes}");
+            }
+            // no block of a part starts with an event of it
+            assert_eq!(of(30023), None);
+            assert_eq!(doc["missing"]["items.disk_bytes"], "not_measured");
+            let old = whole(&db, &q, "events --period month --month 2019-04").await;
+            assert_eq!(
+                items(&old, &["kind", "events", "disk_bytes"]),
+                json!([[1, 5, null]])
+            );
+            assert_eq!(old["missing"]["items.disk_bytes"], "not_measured");
+        }
+        let q = query(&db).await;
+        let days = whole(&db, &q, "events --period day --month 2026-09").await;
+        assert!(!days["items"].as_array().unwrap().is_empty());
+        assert!(!days.to_string().contains("disk_bytes"));
     }
 
     // Property: an author with events of two kinds of one family is one author of the family and one of each kind; an
