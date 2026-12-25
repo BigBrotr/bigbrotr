@@ -28,7 +28,7 @@ use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
 use common::actor::{
     Counter, POOL_BYTES, Run, limits, most_in_a_minute, replay, roomy, spawn, spawn_at, spawn_in,
-    spawn_with, turn,
+    spawn_kept, spawn_with, turn,
 };
 use common::tap::{Frame, Play, Tap, Up, lower_limit};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
@@ -96,8 +96,10 @@ proptest! {
                 .iter()
                 .filter(|e| e.created_at == *s && asked(e, w, kinds))
                 .count();
+            // Or the last second with events, in doubt (`last_second_in_doubt`).
+            let last = !events.iter().any(|e| e.created_at < *s && asked(e, w, kinds));
             prop_assert!(
-                n >= page,
+                n >= page || (last && n >= 20),
                 "the gap {} holds {} events, under the page {}", s, n, page
             );
         }
@@ -152,6 +154,31 @@ proptest! {
         }
         let of_window = drive(Walk::new(whole, None, page), &relay, None, &events, None);
         prop_assert_eq!(of_window.outcome.asked, whole);
+    }
+
+    /// A relay that cuts its answers at 20 to 60 events, which the walk does not know: also in a window of few seconds,
+    /// where no page below the cut one shows it, every event is read or its second is named. Source of truth: the
+    /// generated content.
+    #[test]
+    fn unknown_cut_loses_nothing_in_silence(
+        seconds in proptest::collection::vec(0_u64..90, 1..5),
+        cut in 20_usize..60,
+        (kinds, below) in (1_u16..5, any::<bool>()),
+    ) {
+        let ids = (0_u64..).map(|n| n.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let events: Vec<Ev> = (100_u64..)
+            .zip(&seconds)
+            .flat_map(|(at, n)| std::iter::repeat_n(at, usize::try_from(*n).unwrap()))
+            .zip(ids)
+            .map(|(at, n)| ev(n, at, u16::try_from(n % u64::from(kinds)).unwrap()))
+            .collect();
+        let w = Window { t_from: if below { 0 } else { 100 }, t_to: 1_000 };
+        let relay = FakeRelay::new(&events, cut);
+        let run = drive(Walk::new(w, None, PAGE_START).up_to(5_000), &relay, None, &events, None);
+        for e in &events {
+            let named = run.outcome.saturated.iter().any(|g| g.second == e.created_at);
+            prop_assert!(run.ids.contains(&e.id) || named, "lost {:?}: {:?}", e, run.outcome);
+        }
     }
 
     #[test]
@@ -338,6 +365,53 @@ fn saturated_second() {
             kinds: vec![]
         }]
     );
+}
+
+/// The last second of a window that gives the same 30 events twice, with nothing below, can be one that the relay cut.
+/// Its kinds are asked one by one. The second is named when they bring more events, or when one kind has all 30, as no
+/// request can tell a cut from a second of 30 events there; with two kinds that bring the same 30, it is complete. No
+/// request more goes out when the relay gave a larger answer before, when its cut is known, or for a few events. Source of
+/// truth: docs/spec/collect.md#req-walk ("The saturated second"); the events by hand.
+#[test]
+fn last_second_in_doubt() {
+    let s = 1_000;
+    let of = |n: u64, kinds: u16| -> Vec<Ev> {
+        let kind = |n: u64| u16::try_from(n % u64::from(kinds)).unwrap();
+        (0..n).map(|n| ev(n, s, kind(n))).collect()
+    };
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
+    let from_s = Window { t_from: s, ..w };
+    let gap = |kinds: &[u16]| {
+        vec![Gap {
+            second: s,
+            kinds: kinds.iter().map(|k| Kind(*k)).collect(),
+        }]
+    };
+    let mut after_more = of(30, 1);
+    after_more.extend((0..40).map(|n| ev(1_000 + n, 1_500, 1)));
+    let unknown = |w| Walk::new(w, None, PAGE_START).up_to(5_000);
+    let cases = [
+        ("cut, two kinds", unknown(w), of(50, 2), 30, gap(&[]), 6),
+        ("cut, one kind", unknown(w), of(50, 1), 30, gap(&[0]), 5),
+        ("cut at the bottom", unknown(from_s), of(50, 2), 30, gap(&[]), 4),
+        ("whole, two kinds", unknown(w), of(30, 2), 500, Vec::new(), 6),
+        ("whole, one kind", unknown(w), of(30, 1), 500, gap(&[0]), 5),
+        ("a larger answer before", unknown(w), after_more, 500, Vec::new(), 3),
+        ("a known cut", Walk::new(w, None, 500), of(30, 1), 500, Vec::new(), 3),
+        ("19 events", unknown(w), of(19, 1), 500, Vec::new(), 3),
+    ];
+    for (name, walk, events, cut, gaps, requests) in cases {
+        let run = drive(walk, &FakeRelay::new(&events, cut), None, &events, None);
+        assert_eq!(run.outcome.saturated, gaps, "{name}");
+        assert_eq!(run.requests.len(), requests, "{name}: {:?}", run.requests);
+        assert_eq!((run.outcome.page, run.outcome.cut), (500, None), "{name}");
+        if name == "cut, two kinds" {
+            assert_eq!(run.ids.len(), 50, "{name}");
+        }
+    }
 }
 
 /// Relays that cut at 300, 500, 1,000 and 5,000: a walk of 20,000 seconds finds the page of each from the answers alone,
@@ -653,7 +727,9 @@ fn out_of_filter_counted() {
     let mut events: Vec<Ev> = (0..299).map(|n| ev(n, 1_999 - n, 1)).collect();
     events.push(ev(299, 1_999, 2));
     walk.on_page(&page_of(&events), true);
-    walk.on_page(&page_of(&[ev(300, 1_700, 1)]), true);
+    let mut next: Vec<Ev> = (298..597).map(|n| ev(n, 1_999 - n, 1)).collect();
+    next.push(ev(597, 1_999, 2));
+    walk.on_page(&page_of(&next), true);
     assert_eq!(request(&walk).limit, 300);
 }
 
@@ -3332,4 +3408,256 @@ fn config_replay(
 ) -> bigbrotr_replay::Config {
     let relays = usize::from(hostile.is_empty());
     common::actor::config(corpus, relays, hostile)
+}
+
+/// A walk of `w` from the page `first`, up to `most`: `answers` gives the page of each request, by its place and its
+/// filter, and every spot check passes. Every id, the end and the requests.
+fn answered_by(
+    (w, first, most): (Window, usize, usize),
+    mut answers: impl FnMut(usize, &Filter) -> Vec<(EventId, u64, Kind)>,
+) -> (HashSet<EventId>, bigbrotr_net::walk::Outcome, Vec<Filter>) {
+    let mut walk = Walk::new(w, None, first).up_to(most);
+    let (mut ids, mut asked) = (HashSet::new(), Vec::new());
+    loop {
+        match walk.next() {
+            Step::Request(f) => {
+                let page = answers(asked.len(), &f);
+                asked.push(f);
+                assert!(asked.len() < common::MAX_REQUESTS, "in a loop");
+                walk.on_page(&page, true);
+                ids.extend(page.iter().map(|e| e.0));
+            }
+            Step::Check { .. } => walk.on_check(CheckResult::Passed),
+            Step::Done(outcome) => return (ids, outcome, asked),
+        }
+    }
+}
+
+/// A relay that reads 500 events of its store and then leaves some out (its messages for others, its expired events) gives
+/// short answers of many sizes with more below. They show no smaller cut: walk after walk, each from the page that the one
+/// before keeps, returns every event that the relay shows and asks not much more than there are pages. Source of truth:
+/// docs/spec/collect.md#req-walk, rules 3 and 4; the generated content.
+#[test]
+fn uneven_answers_are_no_cut() {
+    let events: Vec<Ev> = (0..100_000).map(|n| ev(n, n, 1)).collect();
+    let relay = FakeRelay::new(&events, 500);
+    let w = Window {
+        t_from: 0,
+        t_to: 100_000,
+    };
+    for left_out in [1, 5, 20, 100] {
+        let shows = |at: u64| at.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+        let shows = |at: u64| shows(at) % 1_000 >= left_out;
+        let shown = events.iter().filter(|e| shows(e.created_at)).count();
+        let (mut page, mut most) = (PAGE_START, 5_000);
+        for walk in 0..5 {
+            let (ids, out, asked) = answered_by((w, page, most), |_, f| {
+                let mut page = relay.answer(f);
+                page.retain(|e| shows(e.1));
+                page
+            });
+            let case = format!("{left_out} of 1,000 left out, walk {walk}: {out:?}");
+            assert_eq!((out.status, ids.len()), (Status::Ok, shown), "{case}");
+            assert!(asked.len() < 260 && out.page >= 400, "{case}");
+            if let (Some(cut), 5_000) = (out.cut, most) {
+                (page, most) = (cut, cut);
+            }
+        }
+    }
+}
+
+/// An old event that reaches the relay between two requests of a walk, below the oldest event so far, shows no cut: the
+/// next walk asks 500 as before, and no second is a gap. Two events of one second are the smallest window that looks as a
+/// cut one: its second can be a gap of this walk, and the next one asks 500 all the same. Source of truth:
+/// docs/spec/collect.md#req-walk, rule 4; the events by hand.
+#[test]
+fn old_event_between_two_requests() {
+    let w = Window {
+        t_from: 0,
+        t_to: 100_000,
+    };
+    for (have, apart, before) in [
+        (2, 100, 1),
+        (2, 100, 2),
+        (37, 100, 1),
+        (37, 100, 2),
+        (1, 0, 1),
+        (1, 0, 2),
+        (2, 0, 2),
+    ] {
+        let mut events: Vec<Ev> = (0..have).map(|n| ev(n, 50_000 + n * apart, 1)).collect();
+        let (ids, out, _) = answered_by((w, PAGE_START, 5_000), |n, f| {
+            if n == before {
+                events.push(ev(900, 20_000, 1));
+            }
+            FakeRelay::new(&events, 5_000).answer(f)
+        });
+        let case = format!("{have} events {apart} s apart, before the request {before}: {out:?}");
+        assert_eq!(ids.len(), events.len(), "{case}");
+        assert_eq!((out.page, out.cut, out.window), (500, None, w), "{case}");
+        if apart > 0 {
+            assert_eq!(out.status, Status::Ok, "{case}");
+        }
+    }
+}
+
+/// A connection lost at the spot check, after the larger page got its answer, says nothing of the page. Source of truth:
+/// docs/spec/collect.md#req-walk, rule 4.
+#[test]
+fn silence_after_a_larger_answer() {
+    let events: Vec<Ev> = (0..900).map(|n| ev(n, n, 1)).collect();
+    let w = Window {
+        t_from: 0,
+        t_to: 900,
+    };
+    let walk = Walk::new(w, None, PAGE_START).up_to(5_000);
+    let relay = FakeRelay::new(&events, 5_000);
+    let run = drive(walk, &relay, None, &events, Some((3, Stop::Silence)));
+    let limits: Vec<usize> = run.requests.iter().map(|f| f.limit).collect();
+    assert_eq!(
+        (limits.as_slice(), run.checks.len()),
+        (&[500, 1_000, 1_000][..], 0)
+    );
+    let out = run.outcome;
+    assert_eq!(
+        (out.status, out.page, out.cut),
+        (Status::Interrupted, 1_000, None)
+    );
+}
+
+/// A larger page that never went out says nothing of the page: the socket ends while the request waits for its turn, and the
+/// relay is not reached again. Source of truth: docs/spec/collect.md#req-walk, rule 4; the requests on the wire.
+#[tokio::test(start_paused = true)]
+async fn page_that_did_not_go_out() {
+    let net = replay(config_replay(fixtures::synthetic(3_000), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), None).await;
+    let mut run = spawn_in(tap.addr, roomy().0, limits());
+    // The second request of the walk waits a minute.
+    run.table.part(Part {
+        requests_per_minute: 1,
+        requests_per_minute_max: 1,
+        ..Part::default()
+    });
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 3_000,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let mut copies = 0;
+    while copies < 500 {
+        copies += usize::from(matches!(run.next().await, Report::Copy { .. }));
+    }
+    *run.address.lock().unwrap() = None;
+    tap.reset.notify_waiters();
+    let (_, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    assert_eq!(
+        (end.status, limits_of(&tap)),
+        (Status::Interrupted, vec![500])
+    );
+    assert_eq!(run.actor.status().page, None);
+}
+
+/// Under a credit with room for 1,250 events, where the page of the relay would be 5,000, a walk goes to its end with
+/// smaller pages: no request asks more than the room, and none waits. Source of truth: docs/spec/collect.md#req-walk, rule 4;
+/// the requests on the wire; the corpus.
+#[tokio::test(start_paused = true)]
+async fn grown_page_waits_for_no_room() {
+    let net = replay(config_replay(fixtures::synthetic(6_000), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), None).await;
+    let pool = roomy().0;
+    pool.credit()
+        .set(1_250 * u64::try_from(EVENT_BYTES_START).unwrap());
+    let mut run = spawn_in(tap.addr, pool, limits());
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 6_000,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let mut copies = 0;
+    let end = loop {
+        // Each copy gives its bytes back at once, as an acknowledged epoch does.
+        let next = tokio::time::timeout(Duration::from_secs(3_600), run.next());
+        match next
+            .await
+            .expect("the walk waits for room that never comes")
+        {
+            Report::Copy { .. } => copies += 1,
+            Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
+            Report::SessionEnd(e) => break e,
+            _ => {}
+        }
+    };
+    assert_eq!((end.status, end.window, copies), (Status::Ok, w, 6_000));
+    let limits = limits_of(&tap);
+    assert_eq!(limits[..3], [500, 1_000, 1_000]);
+    assert!(limits.iter().all(|l| *l <= 1_250), "{limits:?}");
+}
+
+/// A relay that refuses a page above 500 with a `NOTICE` pauses its host once: the walk after the pause asks 500 and no more,
+/// and goes to its end. Source of truth: docs/spec/collect.md#req-walk, rule 4, and #backoff (a `NOTICE` with the word
+/// `limit` is a refusal); the requests on the wire.
+#[tokio::test(start_paused = true)]
+async fn notice_against_a_larger_page() {
+    let net = replay(config_replay(fixtures::synthetic(3_000), Vec::new())).await;
+    let play = Play {
+        up: Box::new(|text| {
+            let asks = text.starts_with(r#"["REQ","h"#) && !text.contains(r#""limit":500}"#);
+            match asks {
+                true => Up::Answer(r#"["NOTICE","limit too high"]"#.to_owned()),
+                false => Up::Pass(text.to_owned()),
+            }
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_in(tap.addr, roomy().0, limits());
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 3_000,
+    };
+    let mut ends = Vec::new();
+    for n in 0..3 {
+        run.actor.history(w, Class::Paged, SessionId(101 + n), None);
+        let (_, _, end) = walk_to_end(&mut run, SessionId(101 + n), &[]).await;
+        ends.push(end.status);
+        if let Some(pause) = run.table.paused(&run.url) {
+            let left = pause.until_ms - run.clock.unix_ms_at(tokio::time::Instant::now());
+            let left = Duration::from_millis(u64::try_from(left).unwrap());
+            tokio::time::advance(left).await;
+        }
+    }
+    assert_eq!(ends, [Status::Refused, Status::Ok, Status::Ok]);
+    assert_eq!(run.actor.status().page, Some(500));
+}
+
+/// The cut that a start reads from its row asks no more than `page_max`, which the operator or a smaller memory lowered
+/// since. Source of truth: docs/spec/config.md#resources; the requests on the wire.
+#[tokio::test(start_paused = true)]
+async fn kept_page_holds_page_max() {
+    let net = replay(config_replay(fixtures::synthetic(3_000), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), None).await;
+    let limits = Limits {
+        page_max: 600,
+        ..limits()
+    };
+    let mut run = spawn_kept(tap.addr, 2_000, limits);
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 3_000,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let (_, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    assert_eq!((end.status, end.window), (Status::Ok, w));
+    let limits = limits_of(&tap);
+    assert!(limits.iter().all(|l| *l == 600), "{limits:?}");
+    assert_eq!(run.actor.status().page, Some(2_000));
+}
+
+/// The `limit` of each `REQ` of history on the wire.
+fn limits_of(tap: &Tap) -> Vec<usize> {
+    let frames = tap.history();
+    let out = frames.iter().filter(|f| f.out && f.head().0 == "REQ");
+    out.filter_map(|f| f.text.split(r#""limit":"#).nth(1))
+        .map(|rest| rest.split('}').next().unwrap().parse().unwrap())
+        .collect()
 }

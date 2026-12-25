@@ -204,9 +204,9 @@ async fn nip11() {
     assert!(matches!(other, Err(LookupError::Cursor)), "{other:?}");
 }
 
-// Property (`relay::shows_page` of #2648): the relay document has the count at which the relay cut an answer, and `null`
-// while none was cut, also for a relay with no row of collect; the pace of its host, a value of this installation, changes
-// no field. Source of truth: docs/spec/collect.md#page and #pace, and the rows written here.
+// Property: the relay document has the count at which the relay cut an answer, and `null` while none was cut, also for a
+// relay with no row of collect; the pace of its host, a value of this installation, changes no field. Source of truth:
+// docs/spec/collect.md#page and #pace, and the rows written here.
 #[tokio::test]
 async fn relay_shows_page() {
     let db = fixture::database().await;

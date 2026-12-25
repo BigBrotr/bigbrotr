@@ -30,8 +30,15 @@ use serde_json::{Value, json};
 /// The number of the first epoch of a fixture, and the distance of two epochs of collect.
 const E0: u64 = 1_796_100_000_000;
 const STEP: u64 = 2_000;
-/// The 250th epoch of `rising`, the first of the two with the tag.
-const MIDDLE: u64 = E0 + 249 * STEP;
+/// The epochs of `rising`, and those of the same table for a filter on the bodies: a request looks at about 900 of them,
+/// and plans the read of each hundred.
+const RISING: u64 = 500;
+const TAGGED: u64 = 80;
+/// The number of the middle one of `epochs` epochs of `rising`, the first of the two with the tag.
+const fn middle_of(epochs: u64) -> u64 {
+    E0 + (epochs / 2 - 1) * STEP
+}
+const MIDDLE: u64 = middle_of(RISING);
 
 /// An item of a walk: the number of its epoch and its id.
 type Arrived = (u64, String);
@@ -117,20 +124,22 @@ async fn moved(db: &TempDb, cursor: &Cursor, epoch: u64, id: &str) -> Cursor {
     Cursor::parse(text.trim_end_matches('=')).unwrap()
 }
 
-/// 50,000 events of one author in 500 epochs of 100, `created_at` rising by a second, one part a table: kind 7 in the
-/// first and the last epoch, kind 1 in the others; the tag `t` = `x` in the 250th and the last epoch.
-async fn rising() -> TempDb {
+/// Events of one author in `epochs` epochs of 100, `created_at` rising by a second, one part a table: kind 7 in the first
+/// and the last epoch, kind 1 in the others; the tag `t` = `x` in the middle and the last epoch.
+async fn rising(epochs: u64) -> TempDb {
     let db = database().await;
-    fill_rising(&db).await;
+    fill_rising(&db, epochs).await;
     db
 }
 
-async fn fill_rising(db: &TempDb) {
-    let kind = "if(intDiv(number, 100) IN (0, 499), 7, 1)";
+async fn fill_rising(db: &TempDb, epochs: u64) {
+    let last = epochs - 1;
+    let kind = &format!("if(intDiv(number, 100) IN (0, {last}), 7, 1)");
     let author = format!("unhex('{A1}')");
     let at = format!("{T0} + number");
-    let tags = "if(intDiv(number, 100) IN (249, 499), [['t', 'x']], [])";
-    bodies(db, "a", 50_000, [kind, &author, &at, tags]).await;
+    let middle = epochs / 2 - 1;
+    let tags = &format!("if(intDiv(number, 100) IN ({middle}, {last}), [['t', 'x']], [])");
+    bodies(db, "a", epochs * 100, [kind, &author, &at, tags]).await;
     let epoch = format!("{E0} + intDiv(created_at - {T0}, 100) * {STEP}");
     arrive(db, &epoch, "1").await;
     merge(db, &["events", "by_arrival"]).await;
@@ -166,7 +175,7 @@ async fn halves(db: &TempDb) -> (Vec<Arrived>, Vec<Arrived>) {
 // `events` with the epoch computed from `created_at`, and `system.query_log`, as admin.
 #[tokio::test]
 async fn sliced_from_start() {
-    let db = rising().await;
+    let db = rising(RISING).await;
     let q = query(&db).await;
     let (expected, _) = halves(&db).await;
     db.postgres()
@@ -186,7 +195,7 @@ async fn sliced_from_start() {
 // the walk fits the budget of a visitor too, for whom the engine does not take the first epoch from the keys.
 #[tokio::test]
 async fn sliced_from_middle() {
-    let db = rising().await;
+    let db = rising(RISING).await;
     let q = query(&db).await;
     let (_, expected) = halves(&db).await;
     let f = by_arrival("", 500);
@@ -210,7 +219,7 @@ async fn sliced_from_middle() {
 // walk checks it). Source of truth: a direct query over `events` and `by_arrival`.
 #[tokio::test]
 async fn quiet_kind_never_stops() {
-    let db = rising().await;
+    let db = rising(RISING).await;
     let q = query(&db).await;
     let expected = stored(&db, "kind = 7").await;
     assert_eq!(expected.len(), 200);
@@ -221,13 +230,20 @@ async fn quiet_kind_never_stops() {
     }
 }
 
-/// A walk by a tag reads the body of all 50,000 rows, too long for one test: `body_filter_moves` walks up to the end of
-/// the middle epoch, `body_filter_moves_from_middle` from there. Gives the filter and its 200 rows, 100 for each.
+/// A walk by a tag reads the body of every row: `body_filter_moves` walks up to the end of the middle epoch,
+/// `body_filter_moves_from_middle` from there. Gives the filter and its 200 rows, 100 for each.
 async fn tagged(db: &TempDb) -> (Filter, Vec<Arrived>) {
     let expected = stored(db, "tags = [['t', 'x']]").await;
     assert_eq!(expected.len(), 200);
-    assert!(expected[99].0 == MIDDLE && expected[100].0 > MIDDLE);
+    let middle = middle_of(TAGGED);
+    assert!(expected[99].0 == middle && expected[100].0 > middle);
     (by_arrival(r##""#t": ["x"]"##, 500), expected)
+}
+
+/// Several requests of the walk found nothing and moved the cursor.
+fn assert_empty(walk: &Walk) {
+    let empty = walk.pages.iter().filter(|n| **n == 0).count();
+    assert!(empty > 2, "{:?}", walk.pages);
 }
 
 // Property: a tag, which only the body holds, gives its rows once, in order, with no `422`, each request moving `next`
@@ -236,19 +252,20 @@ async fn tagged(db: &TempDb) -> (Filter, Vec<Arrived>) {
 // of truth: a direct query over `events` and `by_arrival`, and docs/spec/api.md#arrival ("A page can be short").
 #[tokio::test]
 async fn body_filter_moves() {
-    let db = rising().await;
+    let db = rising(TAGGED).await;
     let q = query(&db).await;
     let (f, expected) = tagged(&db).await;
     db.postgres()
         .batch_execute(&format!(
             "INSERT INTO open_epoch VALUES ({}, 'import:1')",
-            MIDDLE + 1
+            middle_of(TAGGED) + 1
         ))
         .await
         .unwrap();
     let got = walk(&db, &q, &f, None, 20_000).await;
     assert_eq!(got.items, expected[..100]);
-    let end = moved(&db, &got.next, MIDDLE, &"ff".repeat(32)).await;
+    assert_empty(&got);
+    let end = moved(&db, &got.next, middle_of(TAGGED), &"ff".repeat(32)).await;
     assert_eq!(got.next, end);
 
     let late = Budget {
@@ -269,16 +286,23 @@ async fn body_filter_moves() {
 // Property and source of truth: those of `body_filter_moves`, from its last cursor to the end of the data.
 #[tokio::test]
 async fn body_filter_moves_from_middle() {
-    let db = rising().await;
+    let db = rising(TAGGED).await;
     let q = query(&db).await;
     let (f, expected) = tagged(&db).await;
     let first = q
         .events(&f, Newest::OfAnyDate, None, budget(20_000))
         .await
         .unwrap();
-    let middle = moved(&db, &next_of(&first).unwrap(), MIDDLE, &"ff".repeat(32)).await;
+    let middle = moved(
+        &db,
+        &next_of(&first).unwrap(),
+        middle_of(TAGGED),
+        &"ff".repeat(32),
+    )
+    .await;
     let got = walk(&db, &q, &f, Some(middle), 20_000).await;
     assert_eq!(got.items, expected[100..]);
+    assert_empty(&got);
 }
 
 // Property: the end of the data is the empty page that gives the cursor sent; the same cursor gives the rows of the next
@@ -295,7 +319,7 @@ async fn end_of_data() {
     let first = walk(&db, &q, &f, None, 20_000).await;
     assert!(first.items.is_empty());
 
-    fill_rising(&db).await;
+    fill_rising(&db, RISING).await;
     let last = E0 + 499 * STEP;
     let got = walk(&db, &q, &f, Some(first.next), 20_000).await;
     assert_eq!(got.items, stored(&db, "kind = 7").await);
@@ -1328,8 +1352,9 @@ async fn a_limit_of_the_engine_does_not_stop_the_tail() {
             &db,
             &format!(
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-                 SELECT 1, {author}, {T0} + number, SHA256(concat('{ids}', toString(number))), unhex(repeat('00', 64)), [], \
-                 {content} AS c, length(c), 'full', {INS} FROM numbers({n})"
+                 SELECT 1, {author}, {} + number, SHA256(concat('{ids}', toString(number))), unhex(repeat('00', 64)), [], \
+                 {content} AS c, length(c), 'full', {INS} FROM numbers({n})",
+                E0 / 1_000
             ),
         )
         .await;
@@ -1461,8 +1486,8 @@ async fn the_tail_takes_the_row_that_wins() {
 
 // Property: on any mix of rows whose parts are not merged the tail gives the ids that `FINAL` gives, in the order of
 // arrival and each once: a poorer and a richer row of one id, two of one level with another insert day, a lowered row
-// before and after a `full` one, a deleted row, versions that another one has replaced; events of these seconds beside
-// some of the last 20 years, in pages that end by their rows or by their bytes. Source of truth: `events FINAL` and
+// before and after a `full` one, a deleted row, versions that another one has replaced; new events beside
+// some of the last hours and years, in pages that end by their rows or by their bytes. Source of truth: `events FINAL` and
 // `current` by SQL, over rows that a hash of their number makes.
 #[tokio::test]
 async fn the_tail_gives_what_a_merge_keeps() {
@@ -1479,12 +1504,13 @@ async fn the_tail_gives_what_a_merge_keeps() {
         let sql = format!(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
              SELECT [1, 7, 0, 30023][{kind} % 4 + 1], SHA256(toString({author} % 40)), \
-                    if({time} % 3 = 0, {T0} - {time} % 630720000, {T0} + {time} % 7), SHA256(toString(number)), \
+                    if({time} % 3 = 0, {now} - {time} % 630720000, {now} + 60 - {time} % 7200), SHA256(toString(number)), \
                     unhex(repeat('00', 64)), [['d', toString({author} % 3)]], \
                     if(l = 'full', repeat('x', {size} % 3000), ''), {size} % 3000, l, {INS} - {ins} % 3, \
                     {level} % 11 = 0 AS is_lowered \
              FROM (SELECT number, ['meta', 'lean', 'full', 'full', 'full'][{level} % 5 + 1] AS l FROM numbers({IDS})) \
              WHERE {there} % 3 = 0",
+            now = E0 / 1_000,
             kind = h("kind"),
             author = h("author"),
             time = h("time"),
@@ -1541,11 +1567,14 @@ async fn the_tail_gives_what_a_merge_keeps() {
     }
 }
 
-// Property: a page of new events reads the granules of new events, not one for each author in each older part, though
-// each of these parts has an event that is dated in the future. Source of truth: `read_rows` of `system.query_log`: 4 old
-// parts, in which each of 40 authors fills a granule of 1,024 rows, so by the authors alone the page reads 160,000 rows.
+// Property: a page of new events and one old one reads few granules, not one for each author in each older part for the
+// new ones, and not each one that has the time of the old one. Source of truth: docs/spec/data.md#events ("The index of the
+// times"), and the rows of this table: four older parts of one month, in which each of 40 authors fills a granule of
+// 1,024 rows with the times of three hours and one event is dated in the future. By the authors alone, and by the times
+// alone, the page reads 160,000 rows.
 #[tokio::test]
 async fn new_events_open_no_older_part() {
+    let now = E0 / 1_000;
     let db = database().await;
     let q = query(&db).await;
     let mut at = q.arrivals_end(Lane::Live).await.unwrap();
@@ -1559,18 +1588,18 @@ async fn new_events_open_no_older_part() {
         run(&db, &sql).await;
     };
     for part in 0..4 {
-        let time = format!("if(number = 7, {T0} + 86400, {T0} - number)");
+        let time = format!("if(number = 7, {now} + 3600, {now} - 3600 - number % 10000)");
         write(&format!("old {part} "), &time, 40 * 1_024).await;
     }
-    write("new ", &format!("{T0} + 60 + number"), 40).await;
-    let new = "id IN (SELECT SHA256(concat('new ', toString(number))) FROM numbers(40))";
-    arrive(&db, &E0.to_string(), new).await;
+    write("new ", &format!("{now} + 60 + number"), 40).await;
+    let of_page = "id IN (SELECT SHA256(concat('new ', toString(number))) FROM numbers(40)) OR id = SHA256('old 0 5000')";
+    arrive(&db, &E0.to_string(), of_page).await;
     let reads = Reads::from_now(&db).await;
     let page = q.arrived(Lane::Live, || None, at, 1 << 20, ANSWER).await;
     let page = page.unwrap();
-    assert_eq!(page.events.len(), 40);
+    assert_eq!(page.events.len(), 41);
     let read = rows(&reads.so_far(&db).await);
-    assert!(read < 10 * 1_024, "{read} rows");
+    assert!(read < 20 * 1_024, "{read} rows");
     at = page.at;
     assert_eq!(at, q.arrivals_end(Lane::Live).await.unwrap());
 }

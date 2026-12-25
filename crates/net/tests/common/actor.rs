@@ -307,6 +307,19 @@ pub(crate) fn spawn_in(at: SocketAddr, pool: Pool, limits: Limits) -> Run {
     )
 }
 
+/// As `spawn_in`, on pools of its own, with the cut `page` that collect stored of the relay.
+pub(crate) fn spawn_kept(at: SocketAddr, page: u32, limits: Limits) -> Run {
+    spawn_url(
+        Some(at),
+        Parts::Kept(page),
+        limits,
+        "ws://replay.test",
+        Guard::default(),
+        roomy(),
+        full(),
+    )
+}
+
 /// The actor of a `wss` relay behind the TLS front at `front` (`common::tls`), with `limits`: its URL names
 /// `relay.test`, the name of the front's certificate, and its guard trusts the test CA.
 pub(crate) fn spawn_wss(front: SocketAddr, limits: Limits) -> Run {
@@ -349,11 +362,12 @@ fn full() -> (Arc<KindPolicy>, Fingerprints) {
 }
 
 /// Which parts of an actor run: both, with the start of the live gap (`actor::spawn`), or only the history part
-/// (`actor::spawn_probe`).
+/// (`actor::spawn_probe`), or that part with the stored cut of the relay.
 #[derive(Clone, Copy)]
 enum Parts {
     Both(Option<i64>),
     Probe,
+    Kept(u32),
 }
 
 impl Parts {
@@ -379,6 +393,13 @@ impl Parts {
             }
             Self::Probe => {
                 actor::spawn_probe(relay, url, actor::Stored::default(), shared, pool, sink)
+            }
+            Self::Kept(page) => {
+                let stored = actor::Stored {
+                    page: Some(page),
+                    ..actor::Stored::default()
+                };
+                actor::spawn_probe(relay, url, stored, shared, pool, sink)
             }
         }
     }

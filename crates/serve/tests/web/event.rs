@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 
+use bigbrotr_core::url::escape;
 use bigbrotr_serve::{http, web};
 use serde_json::Value;
 
@@ -47,26 +48,51 @@ async fn page(addr: SocketAddr, target: &str) -> (Answer, Vec<Tag>) {
     (page, tags)
 }
 
-// Property: the page of an event asks for its presence and for its sightings once each, the longest reads that it makes.
-// Source of truth: the statements that ClickHouse logged for two requests.
+// Property: a door of one event sends no statement twice: its page, the page of its relays and the two documents, with the
+// event found by its id and by its address. One read is there twice on purpose, before and after the count of the
+// references: a writer that starts beside the count names a kind at `meta` between the two. Source of truth: the
+// statements that ClickHouse logged for each request.
 #[tokio::test]
-async fn event_page_reads_each_view_once() {
+async fn no_read_is_there_twice() {
     let db = story("mara", "a text").await;
     let addr = start(app(&db).await, http::api(), web::pages()).await;
-    for _ in 0..2 {
-        page(addr, &format!("/events/{}", id(NOTE))).await;
+    let article = format!("30023:{AUTHOR}:{}", escape(ARTICLE));
+    let of = [id(NOTE), id(VERSION), article];
+    let doors: Vec<String> = of
+        .iter()
+        .flat_map(|of| {
+            [
+                format!("/events/{of}"),
+                format!("/events/{of}?presence=served,absent,unknown"),
+                format!("/v1/events/{of}"),
+                format!("/v1/events/{of}/relays"),
+            ]
+        })
+        .collect();
+    let mark = "SELECT 'the next door'";
+    for door in &doors {
+        db.clickhouse().query(mark).execute().await.unwrap();
+        let answer = asked(addr, door, OPS).await;
+        assert_eq!(answer.status, 200, "{door}: {}", answer.text());
     }
-    // the name of the view, or a column that no other view makes: whatever a statement selects of it, it is found
-    for (view, column) in [
-        ("bb_presence", "AS removed_by"),
-        ("bb_sightings_of", "AS delay_ms"),
-    ] {
-        let sql = format!(
-            "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
-             AND query_kind = 'Select' AND multiSearchAny(query, ['{view}', '{column}']) AND query NOT LIKE '%query_log%'"
-        );
-        let asked: Vec<String> = db.query_log(&sql, 2).await;
-        assert_eq!(asked.len(), 2, "{view}: {asked:#?}");
+    let sent: Vec<String> = db
+        .query_log(
+            "SELECT query FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+             AND query_kind = 'Select' AND query NOT LIKE '%query_log%' \
+             ORDER BY query_start_time_microseconds",
+            doors.len() * 5,
+        )
+        .await;
+    let of_doors: Vec<&[String]> = sent.split(|sql| sql.starts_with(mark)).skip(1).collect();
+    assert_eq!(of_doors.len(), doors.len());
+    for (door, sent) in doors.iter().zip(of_doors) {
+        let presence = sent.iter().filter(|sql| sql.contains("AS removed_by"));
+        assert_eq!(presence.count(), 1, "{door}: {sent:#?}");
+        for sql in sent {
+            let times = sent.iter().filter(|other| *other == sql).count();
+            let is_beside = sql.starts_with("SELECT 'config', levels");
+            assert_eq!(times, if is_beside { 2 } else { 1 }, "{door}: {sql}");
+        }
     }
 }
 
