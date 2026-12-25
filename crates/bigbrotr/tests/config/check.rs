@@ -1305,6 +1305,10 @@ fn a_relay_of_the_list_counts_alone() {
             !estimate.contains("size unknown until 24 h of collection"),
             "{tty}"
         );
+        if !size.is_empty() {
+            let large = "of kinds that people do not read: ";
+            assert!(words.contains(&format!("{large}{size}")), "{tty}");
+        }
         assert_eq!(warned(&of(limit + 1).0), [""; 0], "{relays:?}");
     }
 }

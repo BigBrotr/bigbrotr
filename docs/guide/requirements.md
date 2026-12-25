@@ -30,7 +30,7 @@ on, and **history** is what it has from before.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 4 GB of RAM, 1 TB of SSD: room for about 6 months | the memory of the next row available to BigBrotr, and 4 TB of SSD: room for about 9 months (2 TB: about 1 month) |
+| Machine | 4 cores, 4 GB of RAM, 1 TB of SSD: room for about 5 months | the memory of the next row available to BigBrotr, and 4 TB of SSD: room for about 8 months (2 TB: less than a month) |
 | Memory for BigBrotr | 3 GB | 5 GB for the relays of the seed list, 7 GB for 2,000 relays |
 | Disk, the events | about 258 to 367 GB once, then about 47 to 67 GB a month | about 826 GB to 1.17 TB once, then about 152 to 215 GB a month |
 | Disk, the search in their text (`--search off`: none) | about 39 GB once, then about 7.1 GB a month | about 123 GB once, then about 23 GB a month |
@@ -40,9 +40,10 @@ on, and **history** is what it has from before.
 The best 20 relays have about 32 % of the events of the network, by the same measure.
 
 The room of a disk ends when it reaches the free space that BigBrotr keeps: then history stops, and live goes on
-([The disk](disk.md)).
+([The disk](disk.md)). The months are those of a new disk with ext4, of which 93 % is free; `init` counts from the free
+space of yours.
 
-A disk of 250 GB is the smallest, not a comfortable one: it does not hold the first size. It has room for about 3 months of
+A disk of 250 GB is the smallest, not a comfortable one: it does not hold the first size. It has room for about 2 months of
 the best 20 relays with a month of history, no large content and no search, about 47 GB once and 47 GB a month:
 `init --yes --relays seeds:20 --since 30d --content-max 16KiB --search off`. The last table below has what each of these
 answers leaves out.

@@ -49,14 +49,14 @@ list of relays that comes with BigBrotr, the best first. The numbers are those o
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 4 GB of RAM, 1 TB of SSD: room for about 6 months | the memory of the next row available to BigBrotr, and 4 TB of SSD: room for about 9 months (2 TB: about 1 month) |
+| Machine | 4 cores, 4 GB of RAM, 1 TB of SSD: room for about 5 months | the memory of the next row available to BigBrotr, and 4 TB of SSD: room for about 8 months (2 TB: less than a month) |
 | Memory for BigBrotr | 3 GB | 5 GB for the relays of the seed list, 7 GB for 2,000 relays |
 | Disk, the events | about 258 to 367 GB once, then about 47 to 67 GB a month | about 826 GB to 1.17 TB once, then about 152 to 215 GB a month |
 | Disk, the search in their text (`--search off`: none) | about 39 GB once, then about 7.1 GB a month | about 123 GB once, then about 23 GB a month |
 | Traffic | about 0.45 TB a month, and at most 10 to 11 TB once for the history, over 20 to 33 days | about 2.1 TB a month, and at most 56 to 60 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
 
-The smallest supported disk is an SSD of 250 GB. It has room for about 3 months of the best 20 relays with a shorter
+The smallest supported disk is an SSD of 250 GB. It has room for about 2 months of the best 20 relays with a shorter
 history, no large content and no search:
 `init --yes --relays seeds:20 --since 30d --content-max 16KiB --search off`.
 
