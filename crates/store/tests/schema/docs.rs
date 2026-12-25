@@ -213,7 +213,7 @@ async fn reader_reads_what_admin_reads() {
     assert!(!docs(&reader).await.unwrap().contains(db.name()));
 
     // A user that reads the ledger and no view: the engine refuses it the first view of the files.
-    let user = format!("{}_ledger", db.name());
+    let user = db.own("ledger");
     for sql in [
         format!(
             "CREATE USER {user} IDENTIFIED WITH sha256_password BY '{}'",
