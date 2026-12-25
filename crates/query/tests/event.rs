@@ -107,10 +107,10 @@ fn missing(doc: &EventDoc) -> Vec<(&str, MissingWord)> {
 }
 
 /// The parts of an event that a scan does not read, in every answer of it.
-const NOT_READ: [(&str, MissingWord); 3] = [
-    ("sightings", MissingWord::NotRead),
-    ("presence", MissingWord::NotRead),
-    ("write_relays", MissingWord::NotRead),
+const NOT_SCANNED: [(&str, MissingWord); 3] = [
+    ("sightings", MissingWord::NotScanned),
+    ("presence", MissingWord::NotScanned),
+    ("write_relays", MissingWord::NotScanned),
 ];
 
 async fn get(q: &Query, n: u8) -> EventDoc {
@@ -209,7 +209,7 @@ async fn marks_and_references() {
         assert!(scan.sightings.is_none() && scan.presence.is_none());
         assert_eq!(
             (scan.marks, scan.references, missing(&scan)),
-            (want, doc.references, NOT_READ.to_vec()),
+            (want, doc.references, NOT_SCANNED.to_vec()),
             "scan of event {n}"
         );
     }
@@ -382,7 +382,7 @@ async fn not_known_is_null() {
         [deletion, vanish, by_deletion, by_vanish, "references"].map(|field| (field, not_measured));
     assert_eq!(missing(&doc), unknown[1..]);
     let scan = q.event_scan(&EventId(bytes(&id(2))), AT).await.unwrap();
-    for (doc, parts) in [(get(&q, 2).await, &[][..]), (scan, &NOT_READ)] {
+    for (doc, parts) in [(get(&q, 2).await, &[][..]), (scan, &NOT_SCANNED)] {
         assert_eq!((doc.references, doc.marks), (None, unmarked(None, None)));
         assert_eq!(missing(&doc), [parts, &unknown].concat());
     }
@@ -884,7 +884,7 @@ mod lookup {
             let docs = [
                 (get(&q, n).await, &[][..]),
                 (get(&visitor, n).await, &[]),
-                (scan, &NOT_READ),
+                (scan, &NOT_SCANNED),
             ];
             for (doc, parts) in docs {
                 let marks = (doc.marks.deletion_requested, doc.marks.vanish_requested);

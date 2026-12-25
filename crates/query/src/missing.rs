@@ -79,8 +79,8 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
                 .to_owned(),
             None,
         ),
-        (MissingWord::NotRead, _) => (
-            "a scan reads the event only, not its relays".to_owned(),
+        (MissingWord::NotScanned, _) => (
+            "the relays of the event are read by its id".to_owned(),
             None,
         ),
     };

@@ -1188,7 +1188,11 @@ fn scanned_event() -> (EventDoc, EventRelaysDoc) {
     let (mut event, mut page) = attic_event();
     (event.sightings, event.presence, event.write_relays) = (None, None, None);
     let parts = ["sightings", "presence", "write_relays"];
-    event.missing = Missing(parts.map(|f| (f.to_owned(), MissingWord::NotRead)).into());
+    event.missing = Missing(
+        parts
+            .map(|f| (f.to_owned(), MissingWord::NotScanned))
+            .into(),
+    );
     page.items.clear();
     (event, page)
 }
@@ -1196,7 +1200,7 @@ fn scanned_event() -> (EventDoc, EventRelaysDoc) {
 /// Property: the text of a scan says that nobody read where the event was seen, never that this was not recorded: the
 /// scan finds the body only. Source of truth: docs/spec/api.md#res-event ("event --scan").
 #[test]
-fn a_scan_says_not_read() {
+fn a_scan_says_what_it_did_not_read() {
     let (doc, page) = scanned_event();
     let text = event(&doc, &page.items, &TTY);
     assert!(

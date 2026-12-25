@@ -285,7 +285,7 @@ pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found
     (doc.versions, doc.marks.replaced) = reads.coordinate(&doc.event, &d).await?;
     let word = match doc.provenance {
         Provenance::Off => MissingWord::NotRecorded,
-        Provenance::All => MissingWord::NotRead,
+        Provenance::All => MissingWord::NotScanned,
     };
     Seen::without(word).fill(&mut doc);
     Ok(Found {

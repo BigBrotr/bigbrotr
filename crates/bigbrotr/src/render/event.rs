@@ -6,8 +6,8 @@ use std::fmt::Write;
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    EventDoc, EventRelay, EventRelaysDoc, Presence, PresenceWord, Proof, Provenance, RelaySighting,
-    Verified,
+    EventDoc, EventRelay, EventRelaysDoc, MissingWord, Presence, PresenceWord, Proof, Provenance,
+    RelaySighting, Verified,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::KindClass;
@@ -86,9 +86,9 @@ pub(crate) fn event(doc: &EventDoc, relays: &[EventRelay], style: &Style) -> Str
     }
     s.gap();
     let Some(presence) = &doc.presence else {
-        s.line(match doc.provenance {
-            Provenance::Off => NOT_RECORDED,
-            Provenance::All => "provenance not read: a scan gives the event only",
+        s.line(&match doc.provenance {
+            Provenance::Off => NOT_RECORDED.to_owned(),
+            Provenance::All => format!("provenance {}", MissingWord::NotScanned.label()),
         });
         return s.end();
     };

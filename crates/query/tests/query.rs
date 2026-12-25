@@ -526,10 +526,14 @@ async fn scan_under_sql_limits() {
     assert!(found.sightings.is_none() && found.presence.is_none());
     // the relays of the event are recorded, so the answer says that nobody read them
     let parts = ["sightings", "presence", "write_relays"];
-    let not_read = Missing(parts.map(|f| (f.to_owned(), MissingWord::NotRead)).into());
+    let not_scanned = Missing(
+        parts
+            .map(|f| (f.to_owned(), MissingWord::NotScanned))
+            .into(),
+    );
     assert_eq!(
         (found.provenance, found.missing),
-        (Provenance::All, not_read)
+        (Provenance::All, not_scanned)
     );
     for (hex, since) in [("ab".repeat(32), T0), (id, created_at + 1)] {
         let e = q.event_scan(&event_id(&hex), since).await.unwrap_err();

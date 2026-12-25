@@ -543,9 +543,9 @@
           "const": "restricted_kind"
         },
         {
-          "description": "The way that the event was read does not reach it: a scan finds the body only.",
+          "description": "A scan found the event: it reads the body only.",
           "type": "string",
-          "const": "not_read"
+          "const": "not_scanned"
         }
       ]
     },
