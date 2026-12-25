@@ -32,10 +32,11 @@ pub(crate) struct Handles {
     pub(crate) core: bigbrotr_core::metrics::PermitMetrics,
     pub(crate) net: bigbrotr_net::metrics::NetMetrics,
     pub(crate) store: bigbrotr_store::metrics::StoreMetrics,
-    // The reference needs no placeholder series of these two: every series exists from the start.
+    // The reference needs no placeholder series of `collect`, `admission` and `serve`: every series exists from the start.
     pub(crate) collect: CollectMetrics,
     pub(crate) admission: AdmitMetrics,
     pub(crate) census: bigbrotr_census::metrics::CensusMetrics,
+    pub(crate) serve: bigbrotr_serve::metrics::ServeMetrics,
     pub(crate) alerts: AlertMetrics,
     pub(crate) lag: Lag,
 }
@@ -53,6 +54,7 @@ pub(crate) fn registry() -> (Registry, Handles) {
         collect: register(&mut registry),
         admission: crate::collect::metrics::register(&mut registry),
         census: bigbrotr_census::metrics::register(&mut registry),
+        serve: bigbrotr_serve::metrics::register(&mut registry),
         alerts: crate::alerts::metrics::register(&mut registry),
         lag: crate::maintain::lag::register(&mut registry),
     };
@@ -578,12 +580,13 @@ mod tests {
     // docs/spec/code.md#metrics, written here by hand.
     #[test]
     fn names_follow_the_part() {
-        const PARTS: [&str; 6] = [
+        const PARTS: [&str; 7] = [
             "bb_collect_",
             "bb_store_",
             "bb_net_",
             "bb_permits_",
             "bb_census_",
+            "bb_serve_",
             "bb_jobs_",
         ];
         for name in descriptors(&registry().0) {

@@ -13,6 +13,7 @@ use bigbrotr_query::status::serve_fields;
 use bigbrotr_query::{Frame, Installation};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Trust};
+use bigbrotr_serve::metrics::ServeMetrics;
 use bigbrotr_serve::relay;
 use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
@@ -78,8 +79,17 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    crate::metrics::serving(Role::Serve, out, |_| {
-        match runtime.block_on(run(&start, secrets, trust, addr, (&ch, &pg), since)) {
+    crate::metrics::serving(Role::Serve, out, |handles| {
+        let metrics = handles.serve;
+        match runtime.block_on(run(
+            &start,
+            secrets,
+            trust,
+            addr,
+            (&ch, &pg),
+            since,
+            metrics,
+        )) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(failure) => failure.print(out),
@@ -125,6 +135,7 @@ async fn run(
     addr: SocketAddr,
     (ch, pg): (&str, &str),
     since: SystemTime,
+    metrics: ServeMetrics,
 ) -> Result<Stopped, Failure> {
     let config = &start.config;
     let signals = Signals::new().and_then(|ends| Ok((ends, signal(SignalKind::hangup())?)));
@@ -166,6 +177,7 @@ async fn run(
     };
     let bound = start.keys.as_ref().map_or(0, |keys| keys.split.rank);
     let app = app.trusting(trust).allowing(origins).walking(bound);
+    let app = app.measured(metrics);
     let app = Arc::new(app.relaying(relay, relay::Limits::START));
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(

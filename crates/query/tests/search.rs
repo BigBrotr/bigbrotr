@@ -270,7 +270,7 @@ async fn arrived(db: &TempDb, q: &Query) -> Vec<Arrived> {
     let start = q.arrivals_end(Lane::Live).await.unwrap();
     common::arrive(db, "1795000000000", "1").await;
     let page = q
-        .arrived(Lane::Live, None, start, 1 << 20, ANSWER)
+        .arrived(Lane::Live, || None, start, 1 << 20, ANSWER)
         .await
         .unwrap();
     assert_eq!(page.at, q.arrivals_end(Lane::Live).await.unwrap());

@@ -1075,7 +1075,7 @@ async fn the_tail_waits_for_no_other_writer() {
         let mut ids = Vec::new();
         loop {
             let budget = budget(1_000_000);
-            let read = q.arrived(lane, since, at, bytes, budget).await.unwrap();
+            let read = q.arrived(lane, || since, at, bytes, budget).await.unwrap();
             ids.extend(read.events.iter().map(|e| hex::encode(e.id().0)));
             if read.at == at {
                 assert_eq!(at, q.arrivals_end(lane).await.unwrap());
@@ -1121,6 +1121,134 @@ async fn the_tail_waits_for_no_other_writer() {
     for at in [empty, old] {
         assert_eq!(tail(at, 1).await, new);
     }
+}
+
+// Property: a page of the tail takes the same statements whatever its events are, so that it follows what arrives: the
+// rows, one estimate, the bodies, and the versions of those that have any. It has up to 500 events of any number of
+// epochs, or as many as its bytes hold, and no event comes twice. Source of truth: `system.query_log`, as admin, and the
+// epochs written here.
+#[tokio::test]
+async fn a_page_of_the_tail_has_few_statements() {
+    const PAGE: u64 = 1 << 20;
+    let db = database().await;
+    let q = query(&db).await;
+    let mut at = q.arrivals_end(Lane::Live).await.unwrap();
+    let mut number = E0;
+    // 99 events of 10 kB, each with 512 bytes beside its content, are the most in 1 MiB
+    for (kind, epochs, n, bytes, pages, statements) in [
+        (1, 1, 1, 1, 1, 3),
+        (1, 20, 5, 1, 1, 3),
+        (1, 1, 1_200, 1, 3, 3),
+        (30_023, 1, 1_200, 1, 3, 4),
+        (1, 1, 600, 10_000, 7, 3),
+    ] {
+        let what = format!("{epochs} epochs with {n} of kind {kind}, {bytes} bytes each");
+        let first = number;
+        for _ in 0..epochs {
+            run(
+                &db,
+                &format!(
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                     SELECT {kind}, SHA256(toString(number % 97)), {T0} + number % 60, SHA256(concat('{number}-', toString(number))), \
+                     unhex(repeat('00', 64)), [['d', toString(number)]], repeat('x', {bytes}), {bytes}, 'full', {INS} \
+                     FROM numbers({n})"
+                ),
+            )
+            .await;
+            let cond = format!(
+                "id IN (SELECT SHA256(concat('{number}-', toString(number))) FROM numbers({n}))"
+            );
+            arrive(&db, &number.to_string(), &cond).await;
+            number += STEP;
+        }
+        let reads = Reads::from_now(&db).await;
+        let (mut ids, mut taken) = (Vec::new(), 0);
+        loop {
+            let page = q.arrived(Lane::Live, || None, at, PAGE, ANSWER).await;
+            let page = page.unwrap();
+            if page.at == at {
+                break;
+            }
+            assert!(page.events.len() <= 500, "{what}");
+            ids.extend(page.events.iter().map(|e| hex::encode(e.id().0)));
+            at = page.at;
+            taken += 1;
+        }
+        let of = stored(&db, &format!("epoch >= {first}")).await;
+        let of: Vec<String> = of.into_iter().map(|(_, id)| id).collect();
+        assert_eq!(ids, of, "{what}");
+        assert_eq!(taken, pages, "{what}");
+        assert_eq!(reads.statements(&db).await, pages * statements, "{what}");
+    }
+}
+
+// Property: the tail gives the body that a merge would keep, though no part is merged: an event once whose `lean` row came
+// first, and none that the operator has lowered, though its `full` row is still there. Source of truth:
+// docs/spec/data.md#events (the version rule, `lowered`), and the rows written here, each in a part of its own.
+#[tokio::test]
+async fn the_tail_takes_the_row_that_wins() {
+    let db = database().await;
+    let q = query(&db).await;
+    let start = q.arrivals_end(Lane::Live).await.unwrap();
+    run(&db, "SYSTEM STOP MERGES events").await;
+    let mut ids = Vec::new();
+    for (n, rows) in [
+        [("full", 0), ("lean", 1)].as_slice(),
+        &[("lean", 0), ("full", 0)],
+        &[("full", 0), ("full", 0)],
+        &[("lean", 0)],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = format!("{n:02x}").repeat(32);
+        for (level, lowered) in *rows {
+            let content = if *level == "full" { "x" } else { "" };
+            run(
+                &db,
+                &format!(
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+                     VALUES (1, unhex('{A1}'), {T0}, unhex('{id}'), unhex(repeat('00', 64)), [], '{content}', 1, '{level}', {INS}, {lowered})"
+                ),
+            )
+            .await;
+        }
+        ids.push(id);
+    }
+    arrive(&db, &E0.to_string(), "1").await;
+    let page = q.arrived(Lane::Live, || None, start, 1 << 20, ANSWER).await;
+    let page = page.unwrap();
+    let got: Vec<String> = page.events.iter().map(|e| hex::encode(e.id().0)).collect();
+    assert_eq!(got, ids[1..3]);
+    assert_eq!(page.at, q.arrivals_end(Lane::Live).await.unwrap());
+}
+
+// Property: a page of the tail asks from when on it takes events once it knows its epochs: one that is acknowledged in
+// between is in the next page, with the events that a subscription wants which began in between. In the other order its
+// events are passed over. Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and the epochs written
+// here, the second one while the page asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tail_asks_from_when_on_after_its_epochs() {
+    let db = database().await;
+    let q = query(&db).await;
+    let start = q.arrivals_end(Lane::Bulk).await.unwrap();
+    epoch_of(&db, "bulk", E0, 2).await;
+    let since = || {
+        let write = epoch_of(&db, "bulk", E0 + STEP, 2);
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(write));
+        Some(T0 + 60)
+    };
+    let page = q.arrived(Lane::Bulk, since, start, 1 << 20, ANSWER).await;
+    let page = page.unwrap();
+    assert!(page.events.is_empty());
+    let page = q
+        .arrived(Lane::Bulk, || Some(T0), page.at, 1 << 20, ANSWER)
+        .await
+        .unwrap();
+    let ids: Vec<String> = page.events.iter().map(|e| hex::encode(e.id().0)).collect();
+    let of = stored(&db, &format!("epoch = {}", E0 + STEP)).await;
+    assert_eq!(ids, of.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
+    assert_eq!(ids.len(), 2);
 }
 
 // Property: `arrived_since=now` gives no item and the cursor of the end of the data, which gives the next epoch and

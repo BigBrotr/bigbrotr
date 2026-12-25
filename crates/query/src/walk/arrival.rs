@@ -4,10 +4,13 @@
 //! only, so a page that the budget ends early is short and never skips a row. The table holds the arrivals of a window
 //! (docs/spec/data.md#arrival-window): a position before it is refused.
 
+mod tail;
+
 use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventItem;
+use bigbrotr_store::locator::Look;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
@@ -192,15 +195,9 @@ impl Reads<'_> {
         f: &Filter,
         page: Option<Key>,
     ) -> Result<Read, ReadError> {
-        let before = self.q.look(Locator::ByArrival).await?;
-        before.complete()?;
         // An instant is a position; with neither, the walk starts at the first row that the table has.
-        let first_kept = before.first_kept().unwrap_or(0);
-        if let Some(asked) = page.map(|k| k.at).max(f.arrived_since)
-            && asked < first_kept
-        {
-            return Err(ReadError::ArrivalNotKept { from: first_kept });
-        }
+        let asked = page.map(|k| k.at).max(f.arrived_since);
+        let (before, first_kept) = self.kept_arrivals(asked).await?;
         self.keep_for_items();
         let mut out = Arrivals {
             items: Vec::new(),
@@ -234,6 +231,17 @@ impl Reads<'_> {
         })
     }
 
+    /// The look at `by_arrival` before a read of it from the epoch `asked`, and the first epoch that the table keeps.
+    async fn kept_arrivals(&self, asked: Option<u64>) -> Result<(Look, u64), ReadError> {
+        let look = self.q.look(Locator::ByArrival).await?;
+        look.complete()?;
+        let from = look.first_kept().unwrap_or(0);
+        if asked.is_some_and(|asked| asked < from) {
+            return Err(ReadError::ArrivalNotKept { from });
+        }
+        Ok((look, from))
+    }
+
     /// What `f` names and the record does not hold, read before the first slice. Every request reads the ids and the
     /// versions of the coordinates again. They leave half of the budget to the walk, so a list that passes at one cursor
     /// passes at the next one too.
@@ -257,11 +265,7 @@ impl Reads<'_> {
             self.relay = self.relay_addresses(f).await?;
         }
         // Read once: an epoch that ends while the request runs is for the next one.
-        let end = match &self.epochs {
-            Some(epochs) => epochs.last().copied(),
-            None => self.q.end_of_walk().await?,
-        };
-        let Some(end) = end else {
+        let Some(end) = self.q.end_of_walk().await? else {
             // no epoch yet: the start of the data
             let start = Key {
                 at: 0,
@@ -300,12 +304,7 @@ impl Reads<'_> {
             let current = self.current_versions(f).await?;
             Some(current.into_iter().map(|c| c.body.idp).collect())
         };
-        let mut c = Conditions::new(f, current);
-        if let Some(epochs) = &self.epochs {
-            let epochs: Vec<String> = epochs.iter().map(u64::to_string).collect();
-            c.sql
-                .push_str(&format!(" AND {}", one_of("epoch", &epochs)));
-        }
+        let c = Conditions::new(f, current);
         // the slices share what the lists left, so that a quarter of it stays for the bodies and the marks
         let mut epochs = Epochs::new(last, self.budget.max_rows_to_read - self.spent);
         // The first statement takes the rows of the page, the next ones those of the slice; the rows are decided in

@@ -4,12 +4,12 @@
 
 use std::sync::OnceLock;
 
-use bigbrotr_core::doc::{EventBody, Stored};
+use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 pub use bigbrotr_store::writer::{Lane, Lanes};
 
 use crate::cursor::Key;
-use crate::filter::{EventSort, Filter, MAX_LIMIT};
+use crate::filter::Filter;
 use crate::party::Party;
 use crate::plan::Plan;
 use crate::search::{Question, Words};
@@ -76,9 +76,9 @@ impl Watch {
         })
     }
 
-    /// Whether its filter says from when on it wants events.
-    pub fn has_since(&self) -> bool {
-        self.filter.since.is_some()
+    /// From when on its filter wants events; `None`: it does not say.
+    pub fn since(&self) -> Option<u64> {
+        self.filter.since
     }
 
     /// Whether a read of the filter would give `arrived`, whatever its `limit`.
@@ -125,31 +125,27 @@ impl Query {
         )))
     }
 
-    /// The next events after `after` that a relay serves: a page of the arrivals of the epochs of `lane`, those created
-    /// at `since` or later, without those that are not stored `full` and the versions that another one has replaced.
-    /// After the last epoch it has none, and `at` is `after`. An epoch that another writer holds open does not end them,
-    /// unlike the walk of `events`. A page with more than one event has at most `bytes`.
+    /// The next events after `after` that a relay serves: a page of the arrivals of the epochs of `lane`, without those
+    /// that are not stored `full` and the versions that another one has replaced; `since`: only those created then or
+    /// later. After the last epoch it has none, and `at` is `after`. An epoch that another writer holds open does not end
+    /// them, unlike the walk of `events`. A page with more than one event has at most `bytes`.
     pub async fn arrived(
         &self,
         lane: Lane,
-        since: Option<u64>,
+        since: impl FnOnce() -> Option<u64>,
         after: Position,
         bytes: u64,
         budget: Budget,
     ) -> Result<Arrivals, ReadError> {
-        let every = Filter {
-            sort: EventSort::ArrivedMs,
-            limit: MAX_LIMIT,
-            since,
-            ..Filter::default()
-        };
         // the epoch of the position too: a page can end inside it
         let coordination = self.coordination.lock().await;
         let epochs = coordination.epochs(lane, after.0.at, EPOCHS).await?;
         drop(coordination);
-        let reads = walk::Reads::new(self, Plan::Arrival, budget, None);
-        let reads = reads.of_bytes(bytes).of_epochs(epochs);
-        let page = match reads.by_arrival(&every, Some(after.0)).await {
+        // After the epochs: a subscription that begins later and wants older events finds those of these epochs in its
+        // stored part, and one that began before is asked here.
+        let since = since();
+        let reads = walk::Reads::new(self, Plan::Arrival, budget, None).of_bytes(bytes);
+        let (bodies, at) = match reads.tail(since, &epochs, after.0).await {
             // nothing arrived in the lane for longer than the table keeps an arrival
             Err(ReadError::ArrivalNotKept { from }) => {
                 let id = EventId([0; 32]);
@@ -161,13 +157,11 @@ impl Query {
             page => page?,
         };
         let index = self.text_index().await?;
-        let mut events = Vec::with_capacity(page.items.len());
-        for item in page.items {
-            if item.level != Stored::Full || item.marks.replaced {
-                continue;
-            }
-            let json = walk::json(&item.event)?;
-            let Some(event) = signed(&item.event) else {
+        let mut events = Vec::with_capacity(bodies.len());
+        for body in bodies {
+            let body = body.whole();
+            let json = walk::json(&body)?;
+            let Some(event) = signed(&body) else {
                 return Err(ReadError::Row {
                     view: "events",
                     detail: "a full event that lacks a field".to_owned(),
@@ -181,7 +175,9 @@ impl Query {
                 words: OnceLock::new(),
             });
         }
-        let at = page.next.map_or(after, Position);
-        Ok(Arrivals { events, at })
+        Ok(Arrivals {
+            events,
+            at: Position(at),
+        })
     }
 }

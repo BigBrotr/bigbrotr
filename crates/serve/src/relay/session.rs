@@ -28,7 +28,7 @@ use super::frame::{
 };
 use super::history::History;
 use super::sync::{self, Answered, Ended, Rest, Sync};
-use super::tail::{Batch, Batches, LATE_S};
+use super::tail::{BEHIND, Batch, Batches, LATE_S};
 use super::{Reader, auth};
 use crate::http::{Open, Problem};
 
@@ -43,7 +43,8 @@ const PING_EVERY: Duration = Duration::from_secs(30);
 const SILENCE: Duration = Duration::from_secs(90);
 /// The time of a close, which the client may never read.
 const CLOSE_TIME: Duration = Duration::from_secs(2);
-/// The most bytes of live events that still wait for a client when the next ones arrive (start value).
+/// The most bytes of live events that wait for a client: past them its connection takes no batch of the tail (start
+/// value).
 const TAIL_ROOM: usize = 1 << 20;
 /// An event that history gave can come with an epoch that was open then, whose number is the millisecond of its seal: the
 /// ids are kept until the walk of each lane is this long past the end of history (start value).
@@ -269,9 +270,9 @@ struct Sub {
     of: u64,
     /// One for each filter.
     watches: Vec<Watch>,
-    /// The second in which it began. An event that the lane `bulk` brings and that was created before is old, but for a
-    /// filter with a `since`, which takes it up to `LATE_S` older.
-    began: u64,
+    /// The events of the lane `bulk` that it takes were created then or later: the lowest `since` of its filters, at most
+    /// `LATE_S` before it began.
+    since: Arc<u64>,
     /// The events that history gave, while one of them can still arrive.
     sent: HashSet<EventId>,
     phase: Phase,
@@ -301,11 +302,7 @@ impl Sub {
     /// Takes what arrived, and lets the ids that history gave go once each lane is past the seam.
     fn arrive(&mut self, batch: &Batch, out: &mut Out) {
         for event in &batch.events {
-            let is_new = |watch: &Watch| {
-                let late = if watch.has_since() { LATE_S } else { 0 };
-                batch.lane == Lane::Live || event.created_at() >= self.began.saturating_sub(late)
-            };
-            if self.watches.iter().any(|w| is_new(w) && w.takes(event)) {
+            if batch.lane == Lane::Live || event.created_at() >= *self.since {
                 self.take(event, out);
             }
         }
@@ -321,6 +318,9 @@ impl Sub {
 
     /// Sends `event`, or keeps it until history ends.
     fn take(&mut self, event: &Arc<Arrived>, out: &mut Out) {
+        if !self.watches.iter().any(|watch| watch.takes(event)) {
+            return;
+        }
         match &mut self.phase {
             Phase::Stored { held, bytes } => {
                 *bytes += event.json.len();
@@ -383,6 +383,9 @@ where
     let mut heard = Instant::now();
     let mut pace = Pace(heard);
     let goodbye = loop {
+        if session.is_slow() {
+            session.end_subs("error: slow consumer");
+        }
         session.start_next();
         let takes_input = session.out.bytes <= INPUT_ROOM;
         if !takes_input {
@@ -397,7 +400,7 @@ where
                 session.say(job, said);
                 continue;
             }
-            batch = arrived(&mut session.tail) => {
+            batch = arrived(&mut session.tail), if session.has_live_room() => {
                 match batch {
                     Some(batch) => session.arrive(&batch),
                     None => session.end_subs("error: slow consumer"),
@@ -575,14 +578,19 @@ impl Session {
         if let Err(why) = self.reader.is_known() {
             return self.end_subs(&why.text);
         }
-        // What came before has had time to go out. This batch has had none, and it can be for each subscription.
-        let held: usize = self.subs.iter().map(Sub::held).sum();
-        if self.out.live + held > TAIL_ROOM {
-            return self.end_subs("error: slow consumer");
-        }
         for sub in &mut self.subs {
             sub.arrive(batch, &mut self.out);
         }
+    }
+
+    /// Whether it takes the next batch. A batch can be for each subscription, so it goes out before the next one comes.
+    fn has_live_room(&self) -> bool {
+        let held: usize = self.subs.iter().map(Sub::held).sum();
+        self.out.live + held <= TAIL_ROOM
+    }
+
+    fn is_slow(&self) -> bool {
+        self.tail.as_ref().is_some_and(|tail| tail.len() > BEHIND)
     }
 
     /// Ends every subscription: `why` is all that the client still gets of them.
@@ -617,7 +625,8 @@ impl Session {
                 if let Some(of) = self.admit(&sub, &filters) {
                     let party = &self.reader.party;
                     let watch = |filter: &Filter| Watch::new(filter.clone(), party.clone());
-                    let watches = match filters.iter().map(watch).collect() {
+                    let watches: Result<Vec<Watch>, _> = filters.iter().map(watch).collect();
+                    let watches = match watches {
                         Ok(watches) => watches,
                         Err(e) => {
                             let why = reason(&Problem::from(e));
@@ -625,13 +634,15 @@ impl Session {
                         }
                     };
                     let app = &self.reader.app;
-                    self.tail.get_or_insert_with(|| app.relay().tail.join(app));
+                    let tail = &app.relay().tail;
+                    self.tail.get_or_insert_with(|| tail.join(app));
+                    let since = watches.iter().map(|w| w.since().unwrap_or(0)).min();
+                    let late = now_s().saturating_sub(LATE_S);
                     self.subs.push(Sub {
                         name: sub.clone(),
                         of,
                         watches,
-                        // after the join: the walk leaves out nothing of history that is this new
-                        began: now_s(),
+                        since: tail.take_from(since.unwrap_or(0).max(late)),
                         sent: HashSet::new(),
                         phase: Phase::Stored {
                             held: Vec::new(),
@@ -778,7 +789,7 @@ pub(super) fn now_s() -> u64 {
     u64::try_from(now_ms() / 1_000).unwrap_or(0)
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     i64::try_from(since.unwrap_or_default().as_millis()).unwrap_or(i64::MAX)
 }

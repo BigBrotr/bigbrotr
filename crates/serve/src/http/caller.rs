@@ -22,6 +22,7 @@ use super::origins::Operator;
 use super::problem::Problem;
 use super::share::{Limits, Open, Pass, Shares, Standing};
 use crate::access::{Access, Holder, Ticket};
+use crate::metrics::ServeMetrics;
 use crate::rank_from::RankFrom;
 use crate::relay::{self, Relay};
 use crate::settings::Origin;
@@ -46,6 +47,7 @@ pub struct App {
     origins: Vec<Origin>,
     shares: Arc<Shares>,
     relay: Relay,
+    metrics: ServeMetrics,
     pub(crate) rank_from: RankFrom,
 }
 
@@ -65,6 +67,7 @@ impl App {
             origins: Vec::new(),
             shares: Arc::new(Shares::new(Limits::START)),
             relay: Relay::default(),
+            metrics: ServeMetrics::default(),
         }
     }
 
@@ -144,6 +147,16 @@ impl App {
         &self.relay
     }
 
+    /// The metrics of the registry that is served.
+    #[must_use]
+    pub fn measured(self, metrics: ServeMetrics) -> App {
+        App { metrics, ..self }
+    }
+
+    pub(crate) fn metrics(&self) -> &ServeMetrics {
+        &self.metrics
+    }
+
     /// Ends the connections of the archive relay, at the stop of serve: they are no requests that end by themselves.
     pub async fn stop_relay(&self) {
         self.relay.stop().await;
@@ -167,7 +180,7 @@ impl App {
     pub(crate) async fn arrived(
         &self,
         lane: Lane,
-        since: Option<u64>,
+        since: impl FnOnce() -> Option<u64>,
         after: Position,
         bytes: u64,
     ) -> Result<Arrivals, Problem> {

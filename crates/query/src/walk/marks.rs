@@ -92,7 +92,7 @@ impl<'b> Versioned<'b> {
     }
 
     /// Whether `winners` holds another version that comes before this one.
-    fn is_replaced(&self, winners: &Winners) -> bool {
+    pub(super) fn is_replaced(&self, winners: &Winners) -> bool {
         let key = (self.kind, self.pubkey.to_owned(), hash(self.d.as_bytes()));
         winners.get(&key).is_some_and(|(at, id)| {
             (*at, Reverse(id.as_str())) > (self.created_at, Reverse(self.id))
@@ -264,7 +264,7 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
 }
 
 /// The reads of the winners of `versions` from `current`.
-fn winners<'b>(versions: impl Iterator<Item = Versioned<'b>>) -> Vec<String> {
+pub(super) fn winners<'b>(versions: impl Iterator<Item = Versioned<'b>>) -> Vec<String> {
     let terms = versions.map(|v| v.winner()).collect();
     let reads = conditions("kind, pubkey, d", terms).into_iter().map(|c| {
         format!(
@@ -303,7 +303,7 @@ impl Reads<'_> {
     }
 
     /// What the `reads` of `winners` find.
-    async fn winners(&self, f: &Filter, reads: &[String]) -> Result<Winners, ReadError> {
+    pub(super) async fn winners(&self, f: &Filter, reads: &[String]) -> Result<Winners, ReadError> {
         let mut winners = Winners::new();
         for sql in reads {
             let rows = self.fetch::<(u16, String, String, u64, String)>(sql, f);
