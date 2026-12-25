@@ -243,6 +243,13 @@ mod tests {
         let figures = moved.charts.iter().map(|m| m.chart.figure.as_str());
         let gaps: Vec<bool> = figures.map(|f| f.contains("not recorded")).collect();
         assert_eq!(gaps, [false, false, true, false]);
+        // two weeks each from 2026-12-08 on: a tick has its month and its year
+        let long = movement(&doc(Last::All, vec![row(Some(7)); 28]), |_| String::new());
+        let long = long.charts[2].chart.figure.as_str();
+        assert!(
+            long.contains(">Dec 2026<") && long.contains(">Dec 2027<"),
+            "{long}"
+        );
         // a disk of more than 1 TB is in TB
         let large = StatusHour {
             disk_free_bytes: Some(3_204_600_000_000),

@@ -74,8 +74,10 @@ impl Axis {
                 None => key,
             },
             Axis::Days { first } => fmt::day_short(first.saturating_add(step)),
+            // they go over more than a year, so a day with no year would have two meanings
             Axis::TwoWeeks { first } => {
-                fmt::day_short(first.saturating_add(step.saturating_mul(14)))
+                let (year, month, _) = fmt::civil(first.saturating_add(step.saturating_mul(14)));
+                format!("{} {year}", fmt::month_short(month))
             }
             Axis::Months { year, month } => {
                 let month = month.saturating_add(step);
