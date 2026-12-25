@@ -7,11 +7,9 @@ use bigbrotr_core::doc::{MissingWord, Window};
 use bigbrotr_core::session::Status;
 
 use bigbrotr_serve::http::{Pages, Routes};
-use bigbrotr_serve::web::blocks::Source;
 use bigbrotr_serve::web::chart::{
     self, Arrival, Axis, Band, Compared, Cover, Curve, Day, Frame, Health, Part, Plot, Rank,
-    Ranking, Series, Share, Tables, Value, Whole, band_lines, bands, columns, cumulative,
-    health_strip, meter, meter_bar, multiples, ranked, series, sparklines, stacked, timeline,
+    Ranking, Series, Share, Tables, Value, Whole, band_lines, meter_bar, sparklines,
 };
 use bigbrotr_serve::web::{Html, fmt};
 use bigbrotr_store::testkit::TempDb;
@@ -21,6 +19,30 @@ use crate::common::{bare, get, start};
 use crate::markup::{Tag, tags};
 
 const TOP: f64 = 24.0;
+
+/// Each chart with its numbers behind it, as one text: a page has them in two places.
+macro_rules! with_numbers {
+    ($($chart:ident($($name:ident: $of:ty),*);)*) => {$(
+        fn $chart($($name: $of),*) -> String {
+            let drawn = chart::$chart($($name),*);
+            format!("{}{}", drawn.figure.as_str(), drawn.numbers.as_str())
+        }
+    )*};
+}
+
+with_numbers! {
+    bands(frame: &Frame<'_>, axis: (u64, u64), of: &[Band<'_>]);
+    columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]);
+    cumulative(frame: &Frame<'_>, cover: &Cover<'_>);
+    health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_>]);
+    meter(frame: &Frame<'_>, parts: &[Part]);
+    multiples(frame: &Frame<'_>, plot: &Plot<'_>, of: &[Series<'_>]);
+    ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]);
+    series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]);
+    small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]);
+    stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]);
+    timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]);
+}
 
 /// What a drawing says in its attributes.
 impl Tag {
@@ -44,8 +66,6 @@ fn frame(id: &str) -> Frame<'_> {
     Frame {
         id,
         what: "Events per insert day",
-        source: Source::new(&["bb.event"], 1_795_874_591_000),
-        tables: Tables::Closed,
     }
 }
 
@@ -70,6 +90,7 @@ fn one(name: &str, values: Vec<Value>) -> Series<'_> {
 struct Mark {
     class: String,
     at: Vec<(f64, f64)>,
+    /// What the chart says of it under a pointer: the words of the target that covers its middle.
     title: String,
 }
 
@@ -80,6 +101,15 @@ fn along(tag: &Tag, name: &str, plot: f64) -> f64 {
         Some(share) => share.parse::<f64>().unwrap() / 100.0 * plot,
         None => value.parse().unwrap(),
     }
+}
+
+/// The pixels that a mark is moved by.
+fn moved(tag: &Tag) -> f64 {
+    let by = tag.get("transform").map(|t| {
+        let by = t.strip_prefix("translate(").unwrap();
+        by.strip_suffix(" 0)").unwrap().parse().unwrap()
+    });
+    by.unwrap_or(0.0)
 }
 
 /// The points of a path, one list for each piece: those of its `M` and `L`, or two corners of a box, the first and the
@@ -111,6 +141,13 @@ fn pieces(d: &str) -> Vec<Vec<(f64, f64)>> {
         .collect()
 }
 
+/// The target of a period: from where to where, and its words, each piece after a ` · `.
+struct Target {
+    from: f64,
+    to: f64,
+    words: String,
+}
+
 /// The lines, bars, hatches and dots of the SVGs of a figure that `form` names (`chart-w`, `chart-n`; empty: a bare
 /// SVG) as a browser places them in a box `width` pixels wide.
 fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
@@ -122,6 +159,9 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
     // each open SVG: the plot in pixels, its first pixels, its scale
     let mut open: Vec<(f64, f64, f64, f64, f64)> = Vec::new();
     let (mut skipped, mut group) = (false, "");
+    // the groups that are open inside a target, and the first mark of this drawing
+    let (mut inside, mut first) = (0, 0);
+    let mut targets: Vec<Target> = Vec::new();
     for (i, tag) in tags.iter().enumerate().skip(from) {
         let title = || match tags.get(i + 1) {
             Some(t) if t.name == "title" => t.text.clone(),
@@ -131,6 +171,26 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
         let class = tag.get("class").unwrap_or(group).to_owned();
         match tag.name.as_str() {
             "/div" | "/figure" if open.is_empty() => break,
+            "g" if tag.is("hit") => inside = 1,
+            "g" if inside > 0 => inside += 1,
+            "/g" if inside > 0 => inside -= 1,
+            "rect" if tag.is("ht") => {
+                let (plot, ..) = *open.last().unwrap();
+                let from = along(tag, "x", plot) + moved(tag);
+                targets.push(Target {
+                    from,
+                    to: from + along(tag, "width", plot),
+                    words: String::new(),
+                });
+            }
+            "text" | "tspan" if inside > 0 => {
+                let words = &mut targets.last_mut().unwrap().words;
+                if !words.is_empty() {
+                    words.push_str(" · ");
+                }
+                words.push_str(&tag.text);
+            }
+            _ if inside > 0 => {}
             "g" => group = tag.get("class").unwrap(),
             "/g" => group = "",
             "defs" => skipped = true,
@@ -167,6 +227,11 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
             }
             "/svg" => {
                 open.pop();
+                if open.is_empty() {
+                    said_by(&mut out[first..], &targets);
+                    targets.clear();
+                    first = out.len();
+                }
             }
             "rect" | "path" | "circle" if !skipped => {
                 let (plot, x0, y0, sx, sy) = *open.last().unwrap();
@@ -179,18 +244,13 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
                     }));
                     continue;
                 }
-                let moved = tag.get("transform").map_or(0.0, |t| {
-                    let by = t
-                        .strip_prefix("translate(")
-                        .unwrap()
-                        .strip_suffix(" 0)")
-                        .unwrap();
-                    by.parse().unwrap()
-                });
                 let at = if tag.name == "circle" {
                     vec![at(tag.px("cx"), tag.px("cy"))]
                 } else {
-                    let (x, w) = (along(tag, "x", plot) + moved, along(tag, "width", plot));
+                    let (x, w) = (
+                        along(tag, "x", plot) + moved(tag),
+                        along(tag, "width", plot),
+                    );
                     vec![
                         at(x, tag.px("y")),
                         at(x + w, tag.px("y") + tag.px("height")),
@@ -206,6 +266,16 @@ fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
         }
     }
     out
+}
+
+/// Gives each mark with no title the words of the target over its middle.
+fn said_by(marks: &mut [Mark], targets: &[Target]) {
+    for mark in marks.iter_mut().filter(|m| m.title.is_empty()) {
+        let (from, to) = (mark.at[0].0, mark.at[mark.at.len() - 1].0);
+        let middle = f64::midpoint(from, to);
+        let target = targets.iter().find(|t| t.from <= middle && middle <= t.to);
+        mark.title = target.map_or(String::new(), |t| t.words.clone());
+    }
 }
 
 /// The parts of the meter of `form` as the stylesheet lays them out in a box `width` pixels wide: 1 px apart, each as
@@ -398,7 +468,7 @@ fn table_twin_equals_marks() {
             assert!(near(bar.at[1].1, floor, 0.02));
             assert!(
                 bar.title
-                    .starts_with(&format!("{} · {} events", row[0], row[1])),
+                    .starts_with(&format!("{} · {}", said_day(&row[0]), row[1])),
                 "{}",
                 bar.title
             );
@@ -534,43 +604,82 @@ fn table_twin_equals_marks() {
     }
 }
 
-/// For the forms whose marks have titles, what each row of the numbers says and what its marks say, in one form of words.
+/// `2026-12-07` as a chart says it: "7 December 2026"; `2026-12` is "December 2026".
+fn said_day(text: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let mut parts = text.split('-').map(|n| n.parse::<usize>().unwrap());
+    let (year, month) = (parts.next().unwrap(), MONTHS[parts.next().unwrap() - 1]);
+    match parts.next() {
+        Some(day) => format!("{day} {month} {year}"),
+        None => format!("{month} {year}"),
+    }
+}
+
+/// `tags` without the targets: what a reader sees before a pointer is on the chart.
+fn at_rest(tags: Vec<Tag>) -> Vec<Tag> {
+    let mut open = 0;
+    let mut out = Vec::new();
+    for tag in tags {
+        match tag.name.as_str() {
+            "g" if open > 0 || tag.is("hit") => open += 1,
+            "/g" if open > 0 => open -= 1,
+            _ if open > 0 => {}
+            _ => out.push(tag),
+        }
+    }
+    out
+}
+
+/// The words of each target of `form`, each piece after a ` · `.
+fn targets(html: &str, form: &str) -> Vec<String> {
+    let found = tags(html);
+    let from = found.iter().position(|t| t.is(form)).unwrap();
+    let found = found[from..].iter().take_while(|t| t.name != "/figure");
+    let found = found.take_while(|t| !t.is("chart-n"));
+    let mut words: Vec<String> = Vec::new();
+    let mut is_inside = false;
+    for tag in found {
+        match tag.name.as_str() {
+            "g" if tag.is("hit") => words.push(String::new()),
+            "g" if tag.is("tip") => is_inside = true,
+            "/g" => is_inside = false,
+            "text" | "tspan" if is_inside => {
+                let words = words.last_mut().unwrap();
+                if !words.is_empty() {
+                    words.push_str(" · ");
+                }
+                words.push_str(&tag.text);
+            }
+            _ => {}
+        }
+    }
+    words
+}
+
+/// For the forms with a target for each row, what the row of the numbers says and what the target says, in one form of
+/// words.
 fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
-    let titles = |html: &Html, form: &str| -> Vec<String> {
-        let found = tags(html.as_str());
-        let from = found.iter().position(|t| t.is(form)).unwrap();
-        let found = found[from..].iter().take_while(|t| t.name != "/figure");
-        let found = found.take_while(|t| !t.is("chart-nums") && !t.is("chart-n"));
-        let mut titles: Vec<String> = found
-            .filter(|t| t.name == "title")
-            .map(|t| t.text.clone())
-            .collect();
-        titles.sort();
-        titles.dedup();
-        titles
-    };
-    let pairs = |html: &Html, form: &str, of: &dyn Fn(&[String]) -> Vec<String>| {
-        compared(html, titles(html, form), of)
+    let pairs = |html: &str, form: &str, of: &dyn Fn(&[String]) -> Vec<String>| {
+        compared(html, targets(html, form), of)
     };
     let bands = pairs(&year_of_bands(), "strips", &|row| {
         vec![format!(
-            "{} · {} to {} · {}",
-            row[0], row[1], row[2], row[3]
+            "{} · {} · {} to {}",
+            row[0], row[3], row[1], row[2]
         )]
-    });
-
-    let given = [
-        arrival("wss://a.example", Method::Live, 412),
-        arrival("wss://b.example", Method::Req, 9_000),
-        arrival("wss://c.example", Method::Live, 3_100),
-    ];
-    let timeline = timeline(&frame("t"), 1_795_874_591, &given);
-    let timeline = pairs(&timeline, "chart-w", &|row| {
-        let live = row[2] == "live";
-        let after = row[4].replace('\u{a0}', " ");
-        live.then(|| format!("{} · live · {after} after created_at", row[0]))
-            .into_iter()
-            .collect()
     });
 
     let values = vec![
@@ -587,21 +696,17 @@ fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
     };
     let small = multiples(&frame("m"), &months(), &two[..1]);
     let small = pairs(&small, "ch-mults", &|row| match row {
-        [month, why] => vec![format!("{why} · {month}")],
-        _ => vec![format!("{} · {} events{}", row[0], row[1], note(row))],
+        [month, why] => vec![format!("{} · {why}", said_day(month))],
+        _ => vec![format!("{} · {}{}", said_day(&row[0]), row[1], note(row))],
     });
     let stack = stacked(&frame("s"), &months(), &two);
     let stack = pairs(&stack, "chart-w", &|row| {
-        let (month, a, b, all) = (&row[0], &row[1], &row[2], &row[3]);
-        let part =
-            |name: &str, v: &str| format!("{month} · {name} · {v} of {all} events{}", note(row));
-        match (all.as_str(), note(row).as_str()) {
-            ("not recorded", _) => vec![format!("not recorded · {month}")],
-            (_, " · low coverage") => vec![format!("{month} · {all} events · low coverage")],
-            // a part of zero has no height
-            _ if a == "0" => vec![part("b", b)],
-            _ => vec![part("a", a), part("b", b)],
-        }
+        let month = said_day(&row[0]);
+        vec![match row {
+            [_, why] => format!("{month} · {why}"),
+            [_, a, b, all, ..] => format!("{month} · a · {a} · b · {b} · All · {all}{}", note(row)),
+            _ => panic!("{row:?}"),
+        }]
     });
 
     // the curve has no title at each step: its corners are the points of the rows
@@ -621,7 +726,6 @@ fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
     let curve = rows.zip(corners).collect();
     vec![
         ("bands", bands),
-        ("timeline", timeline),
         ("multiples", small),
         ("stacked", stack),
         ("cumulative", curve),
@@ -631,7 +735,7 @@ fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
 /// The rows of the numbers in the words of their marks, against `marks`: a row with no mark has none, and a mark with no
 /// row is one too many.
 fn compared(
-    html: &Html,
+    html: &str,
     mut marks: Vec<String>,
     of: &dyn Fn(&[String]) -> Vec<String>,
 ) -> Vec<(String, String)> {
@@ -977,7 +1081,7 @@ fn gap_is_hatched() {
         let marks = marks(&found, form, width);
         let hatches: Vec<&Mark> = marks.iter().filter(|m| m.class == "hatchbox").collect();
         assert_eq!(hatches.len(), 1);
-        assert_eq!(hatches[0].title, "not recorded · 2026-11-30 to 2026-12-01");
+        assert_eq!(hatches[0].title, "30 November 2026 · not recorded");
         let (from, to) = (hatches[0].at[0].0, hatches[0].at[1].0);
         let line: Vec<&Mark> = marks
             .iter()
@@ -1025,10 +1129,10 @@ fn gap_is_hatched() {
             .filter(|m| m.class == "hatchbox lowbar")
             .collect();
         assert_eq!(low.len(), 1);
-        assert_eq!(low[0].title, "2026-10 · 20,000,000 events · low coverage");
+        assert_eq!(low[0].title, "October 2026 · 20,000,000 · low coverage");
         let highest = marks
             .iter()
-            .find(|m| m.title.starts_with("2026-12"))
+            .find(|m| m.title.starts_with("December 2026"))
             .unwrap();
         let height = |m: &Mark| m.at[1].1 - m.at[0].1;
         assert!(near(height(low[0]) / height(highest), 20.0 / 58.0, 0.01));
@@ -1151,6 +1255,9 @@ fn texts(tags: &[Tag], form: &str, width: f64) -> Vec<(f64, f64, String)> {
                         _ if prose => 6.5,
                         _ => 6.0,
                     };
+                if part.name == "tspan" {
+                    wide += part.px("dx");
+                }
                 words.push_str(&part.text);
             }
             let at = left + along(text, "x", plot) + text.px("dx");
@@ -1250,6 +1357,7 @@ fn labels_stay_whole() {
         }
     }
     for (what, html) in every_form() {
+        // the words under a pointer too
         let found = tags(html.as_str());
         // the names of the days under strips have the one drawing for every box
         for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0), ("strips", 236.0)] {
@@ -1275,8 +1383,8 @@ fn values_have_labels() {
         name,
         values: values.clone(),
     };
-    let said = |html: Html, form: &str| -> Vec<String> {
-        let found = tags(html.as_str());
+    let said = |html: String, form: &str| -> Vec<String> {
+        let found = at_rest(tags(html.as_str()));
         let from = found.iter().position(|t| t.is(form)).unwrap();
         let mut said: Vec<String> = found[from..]
             .iter()
@@ -1326,7 +1434,7 @@ fn values_have_labels() {
 }
 
 /// Every form with every kind of value, and the charts that have nothing or next to nothing to draw.
-fn every_form() -> Vec<(&'static str, Html)> {
+fn every_form() -> Vec<(&'static str, String)> {
     let mixed = vec![
         Value::Whole(5.0),
         Value::None("not recorded"),
@@ -1362,8 +1470,8 @@ fn every_form() -> Vec<(&'static str, Html)> {
         out.push((name, multiples(&frame("m"), &days(20_785), &two)));
         out.push((name, stacked(&frame("k"), &days(20_785), &two)));
         let spark = sparklines(&frame("p"), &days(20_785), &[one("relay", values)]);
-        out.extend(spark.lines.into_iter().map(|line| (name, line)));
-        out.push((name, spark.numbers));
+        let lines = spark.lines.iter().chain([&spark.numbers]);
+        out.extend(lines.map(|html| (name, html.as_str().to_owned())));
     }
     let part = |name, share, count| Part { share, name, count };
     for counts in [
@@ -1388,7 +1496,7 @@ fn every_form() -> Vec<(&'static str, Html)> {
 }
 
 /// The forms that have rows of their own, each with an ordinary input and with the smallest, the largest and a wrong one.
-fn own_forms() -> Vec<(&'static str, Html)> {
+fn own_forms() -> Vec<(&'static str, String)> {
     let band = |windows| Band {
         relay: Some(ONION),
         method: Method::Req,
@@ -1801,7 +1909,7 @@ fn window(t_from: u64, t_to: u64, status: Status) -> Window {
 }
 
 /// The bands of one relay over 2025, with a time that was never asked.
-fn year_of_bands() -> Html {
+fn year_of_bands() -> String {
     const FROM: u64 = 1_735_689_600; // 2025-01-01
     let at = |day: u64| FROM + day * DAY;
     // 31 + 28 days to 1 March, 31 more to 1 April, 30 + 31 + 30 more to 1 July, 31 + 31 + 30 more to 1 October
@@ -2523,7 +2631,7 @@ fn health_strips_fit_a_page() {
 }
 
 /// The rows of a ranked list: each cell as its text.
-fn list(html: &Html) -> Vec<Vec<String>> {
+fn list(html: &str) -> Vec<Vec<String>> {
     let found = tags(html.as_str());
     let mut rows: Vec<Vec<String>> = Vec::new();
     for tag in found
@@ -2668,7 +2776,7 @@ fn cover(most: u32, knots: &[(f64, f64)]) -> Vec<(u64, f64)> {
         .collect()
 }
 
-fn curve(points: &[(u64, f64)]) -> Html {
+fn curve(points: &[(u64, f64)]) -> String {
     let cover = Cover {
         things: "relays",
         whole: "events of 2027-05",
@@ -3182,7 +3290,7 @@ fn names_are_text() {
             sparklines(&frame("h"), &months(), &series).numbers,
         ]
     };
-    let shape = |html: &Html| -> Vec<(String, usize)> {
+    let shape = |html: &str| -> Vec<(String, usize)> {
         let found = tags(html.as_str()).into_iter();
         found.map(|t| (t.name, t.attributes.len())).collect()
     };

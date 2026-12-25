@@ -3048,7 +3048,15 @@ async fn disk_growth() {
     for n in 0..8 {
         let bytes = 400_000_000_000 + n * 1_400_000_000;
         let at = at(NOW - (7 - i64::try_from(n).unwrap()) * day);
-        assert!(c.put_disk_day(at, bytes).await.unwrap());
+        let row = Hour {
+            at,
+            tables: bytes,
+            disk_free: None,
+            memory: None,
+            events: None,
+            delay_ms: None,
+        };
+        assert!(c.put_hour(&row).await.unwrap());
     }
     let (line, disk) = shown(NOW).await;
     let days = (free - disk.history_guard_bytes) / 1_400_000_000;

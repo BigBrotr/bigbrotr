@@ -26,6 +26,7 @@ mod home;
 mod html;
 mod login;
 mod map;
+mod movement;
 mod page;
 mod person;
 mod reference;

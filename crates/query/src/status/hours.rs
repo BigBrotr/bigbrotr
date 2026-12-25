@@ -11,19 +11,42 @@ use crate::{Query, ReadError};
 
 const HOUR_MS: i64 = 3_600_000;
 
-/// The periods of an answer at most, and the hours of one.
-fn span(last: Last) -> (i32, i32) {
-    match last {
-        Last::Day => (24, 1),
-        Last::Month => (30, 24),
-        Last::All => (400, 24),
-    }
+/// The periods of an answer: how many at most, the hours of one, and the hours from 1970-01-01 back to the start of the
+/// one that holds it.
+struct Span {
+    periods: i32,
+    hours: i32,
+    back: i32,
 }
 
-/// The first hour of the oldest period that an answer at `now` can have.
-fn oldest(last: Last, now: SystemTime) -> i32 {
-    let (periods, hours) = span(last);
-    (hour_of(now).div_euclid(hours) - periods + 1) * hours
+impl Span {
+    fn of(last: Last) -> Span {
+        let (periods, hours, back) = match last {
+            Last::Day => (24, 1, 0),
+            Last::Month => (30, 24, 0),
+            // 1970-01-01 was a Thursday, and a week starts on Monday
+            Last::All => (57, 168, 72),
+        };
+        Span {
+            periods,
+            hours,
+            back,
+        }
+    }
+
+    fn period(&self, hour: i32) -> i32 {
+        (hour + self.back).div_euclid(self.hours)
+    }
+
+    /// The first hour of a period.
+    fn start(&self, period: i32) -> i32 {
+        period * self.hours - self.back
+    }
+
+    /// The first hour of the oldest period that an answer at `now` can have.
+    fn oldest(&self, now: SystemTime) -> i32 {
+        self.start(self.period(hour_of(now)) - self.periods + 1)
+    }
 }
 
 impl Query {
@@ -33,30 +56,29 @@ impl Query {
         last: Last,
         now: SystemTime,
     ) -> Result<StatusHoursDoc, ReadError> {
-        let rows = c.hours(oldest(last, now)).await?;
+        let rows = c.hours(Span::of(last).oldest(now)).await?;
         Ok(document(&rows, last, now))
     }
 }
 
 /// The document of `rows`, which are in the order of their hours.
 fn document(rows: &[Hour], last: Last, now: SystemTime) -> StatusHoursDoc {
-    let (_, hours) = span(last);
-    let period = |hour: i32| hour.div_euclid(hours);
-    let newest = period(hour_of(now));
+    let span = Span::of(last);
+    let of = |row: &Hour| span.period(hour_of(row.at));
+    let newest = span.period(hour_of(now));
     // a time before the first row had no installation: it is no gap
-    let first = rows.first().map_or(newest, |row| period(hour_of(row.at)));
-    let first = first.min(newest);
-    let start = |period: i32| i64::from(period) * i64::from(hours) * HOUR_MS;
+    let first = rows.first().map_or(newest, of).min(newest);
     StatusHoursDoc {
         format: StatusHoursFormat::V1,
         as_of_ms: unix_ms(now),
         last,
-        from_ms: start(first),
-        step_ms: i64::from(hours) * HOUR_MS,
+        from_ms: i64::from(span.start(first)) * HOUR_MS,
+        step_ms: i64::from(span.hours) * HOUR_MS,
         items: (first..=newest)
-            .map(|of| {
-                let own = rows.iter().filter(|row| period(hour_of(row.at)) == of);
-                item(own, rows, of * hours, (of < newest).then(|| (of + 1) * hours))
+            .map(|period| {
+                let own = rows.iter().filter(|row| of(row) == period);
+                let to = (period < newest).then(|| span.start(period + 1));
+                item(own, rows, span.start(period), to)
             })
             .collect(),
     }
@@ -75,10 +97,14 @@ fn item<'a>(
     let last = own.clone().last();
     let end = match to {
         Some(to) => counted(to),
-        None => last.filter(|row| hour_of(row.at) > from).and_then(|row| row.events),
+        None => last
+            .filter(|row| hour_of(row.at) > from)
+            .and_then(|row| row.events),
     };
     StatusHour {
-        events: counted(from).zip(end).and_then(|(from, to)| to.checked_sub(from)),
+        events: counted(from)
+            .zip(end)
+            .and_then(|(from, to)| to.checked_sub(from)),
         delay_p95_ms: own.clone().filter_map(|row| row.delay_ms).max(),
         disk_free_bytes: own.clone().filter_map(|row| row.disk_free).min(),
         tables_bytes: last.map(|row| row.tables),
@@ -142,7 +168,9 @@ mod tests {
     #[test]
     fn a_day_is_from_midnight_to_midnight() {
         let first = MIDNIGHT - 24;
-        let mut rows: Vec<Hour> = (0..24).map(|h| row(first + h, 100 + 10 * hour(h))).collect();
+        let mut rows: Vec<Hour> = (0..24)
+            .map(|h| row(first + h, 100 + 10 * hour(h)))
+            .collect();
         rows.extend([row(MIDNIGHT, 400), row(MIDNIGHT + 2, 450)]);
         let doc = document(&rows, Last::Month, at(MIDNIGHT + 2));
         assert_eq!(doc.items.len(), 2);
@@ -161,15 +189,20 @@ mod tests {
         u64::try_from(h).unwrap()
     }
 
-    // Property: with no row there is one item, that of now, and it is null; the longest answer has 400 days. Source of
-    // truth: docs/spec/api.md#res-status-hours.
+    // Property: with no row there is one item, that of now, and it is null; the longest answer has 57 weeks, each from a
+    // Monday on, and every one of them is inside the 400 days that the rows stay. Source of truth:
+    // docs/spec/api.md#res-status-hours, and the calendar (2026-12-07 is a Monday).
     #[test]
     fn no_row_and_every_row() {
         let doc = document(&[], Last::Day, at(MIDNIGHT));
         assert_eq!(doc.items, [StatusHour::default()]);
-        let from = oldest(Last::All, at(MIDNIGHT + 5));
-        assert_eq!(from, MIDNIGHT - 399 * 24);
+        let monday = MIDNIGHT - 24;
+        let from = Span::of(Last::All).oldest(at(MIDNIGHT + 5));
+        assert_eq!(from, monday - 56 * 168);
+        assert!(monday + 167 - from <= 400 * 24);
         let doc = document(&[row(from, 1)], Last::All, at(MIDNIGHT + 5));
-        assert_eq!(doc.items.len(), 400);
+        assert_eq!(doc.items.len(), 57);
+        assert_eq!(doc.from_ms, i64::from(from) * HOUR_MS);
+        assert_eq!(doc.step_ms, 168 * HOUR_MS);
     }
 }

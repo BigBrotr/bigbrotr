@@ -740,7 +740,6 @@ const V03_PG: [&str; 21] = [
     "collect_fence",
     "collect_stop",
     "derived",
-    "disk_day",
     "endpoint",
     "epoch_journal.m",
     "epoch_journal.samples",
@@ -755,6 +754,7 @@ const V03_PG: [&str; 21] = [
     "repeats",
     "role_status",
     "seen",
+    "status_hour",
 ];
 
 /// One table of the schema `public` as the PostgreSQL catalog gives it.

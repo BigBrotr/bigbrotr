@@ -209,7 +209,9 @@ mod tests {
             row(Some(7)),
             row(None),
         ];
-        let moved = movement(&doc(Last::Day, items), |word| format!("/status?last={word}"));
+        let moved = movement(&doc(Last::Day, items), |word| {
+            format!("/status?last={word}")
+        });
         let figures = moved.charts.iter().map(|m| m.chart.figure.as_str());
         let [events, delay, disk, memory] = figures.collect::<Vec<_>>()[..] else {
             panic!("four charts")

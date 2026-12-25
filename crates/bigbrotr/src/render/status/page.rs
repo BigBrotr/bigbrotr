@@ -23,7 +23,11 @@ fn page(doc: &StatusDoc, refresh: bool) -> Vec<Tag> {
         },
         ..Context::default()
     };
-    tags(status::page(context, doc, &lines(doc), refresh).as_str())
+    let shown = status::Shown {
+        refresh,
+        ..status::Shown::default()
+    };
+    tags(status::page(context, doc, &lines(doc), &shown).as_str())
 }
 
 /// `text` without its layout: spaces, the dot between two facts, the head `fix:`, the lens of a state. A sign that the

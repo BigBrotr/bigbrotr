@@ -5,7 +5,7 @@
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     AUTHOR_SHARE, By, CheckType, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy, Headline,
-    Health, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS, RELAY_SHARE,
+    Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS, RELAY_SHARE,
     Reference, RelayScope, RelayState, RelaysBy, words,
 };
 use bigbrotr_core::kinds::Family;
@@ -93,6 +93,8 @@ sets! {
     /// The lines of the kind registry.
     Registry = [kinds(), families("The families of kinds; not beside `kinds`.")];
     Headlines = [query("name", "Headlines", "The numbers. Without it: every one.", list(one_of(words::<Headline>())))];
+    HowFar = [query("last", "How far back", "The last 24 hours by hour, the last 30 days by day, or the last 57 weeks by \
+        week. Without it: `day`.", one_of(words::<Last>()))];
     Grouped = [query("period", "Period", "The length of the period of one item.", one_of(words::<Period>()))];
     CountedBy = [query("count_by", "Counted by", "How a relay counts as one that has the event.",
         one_of(words::<CountBy>()))];

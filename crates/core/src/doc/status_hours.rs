@@ -4,14 +4,12 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Period, every_key_required};
+use super::every_key_required;
 
 format_word!(StatusHoursFormat, "bigbrotr.status.hours/1");
 
 /// How far back the document goes. A closed list.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Last {
     /// The last 24 hours, by hour.
@@ -19,7 +17,7 @@ pub enum Last {
     Day,
     /// The last 30 days, by day.
     Month,
-    /// The last 400 days, by day: every row that is kept.
+    /// The last 57 weeks, each from its Monday on: every whole week that is kept.
     All,
 }
 

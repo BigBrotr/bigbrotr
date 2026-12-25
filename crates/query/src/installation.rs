@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::StatusDoc;
+use bigbrotr_core::doc::{Last, StatusDoc, StatusHoursDoc};
 use bigbrotr_store::coordination::Coordination;
 use tokio::sync::Mutex;
 
@@ -72,6 +72,12 @@ impl Installation {
     pub async fn status(&self) -> Result<StatusDoc, ReadError> {
         let mut coordination = self.coordination.lock().await;
         Query::status(&mut coordination, &self.limits, SystemTime::now()).await
+    }
+
+    /// `bigbrotr.status.hours/1` of now.
+    pub async fn hours(&self, last: Last) -> Result<StatusHoursDoc, ReadError> {
+        let mut coordination = self.coordination.lock().await;
+        Query::status_hours(&mut coordination, last, SystemTime::now()).await
     }
 
     /// `bigbrotr.config/1` of now.

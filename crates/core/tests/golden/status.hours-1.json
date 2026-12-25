@@ -1,0 +1,30 @@
+{
+  "format": "bigbrotr.status.hours/1",
+  "as_of_ms": 1796707800000,
+  "last": "day",
+  "from_ms": 1796698800000,
+  "step_ms": 3600000,
+  "items": [
+    {
+      "events": 412877,
+      "delay_p95_ms": 1240,
+      "disk_free_bytes": 903400000000,
+      "tables_bytes": 312004118000,
+      "memory_bytes": 1250000000
+    },
+    {
+      "events": null,
+      "delay_p95_ms": null,
+      "disk_free_bytes": null,
+      "tables_bytes": null,
+      "memory_bytes": null
+    },
+    {
+      "events": null,
+      "delay_p95_ms": 980,
+      "disk_free_bytes": 903100000000,
+      "tables_bytes": 312311206000,
+      "memory_bytes": 1210000000
+    }
+  ]
+}

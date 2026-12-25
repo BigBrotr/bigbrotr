@@ -3,6 +3,7 @@
 //! stops. `read` takes the rows, `build` judges them with the free space of now, and the `View` holds the document
 //! `bigbrotr.status/1` and what the parts of `bigbrotr status` and the alert rules read beside it.
 
+mod hours;
 pub mod roles;
 pub mod stages;
 

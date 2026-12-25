@@ -163,7 +163,7 @@ async fn run(
         courier,
         loaded: false,
         undelivered: Vec::new(),
-        disk_day: None,
+        hour: None,
         lock: None,
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,

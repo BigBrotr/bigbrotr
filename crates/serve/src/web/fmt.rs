@@ -356,18 +356,20 @@ const MONTHS: [&str; 12] = [
 /// `November 2026`, from a year and a month from 1 on: month 13 is the first one of the year after.
 pub(super) fn month_said(year: i64, month: i64) -> String {
     let months = year.saturating_mul(12).saturating_add(month - 1);
-    let name = usize::try_from(months.rem_euclid(12))
+    format!("{} {}", month_name(month), months.div_euclid(12))
+}
+
+/// `November`, a month from 1 on.
+pub(super) fn month_name(month: i64) -> &'static str {
+    let name = usize::try_from((month - 1).rem_euclid(12))
         .ok()
         .and_then(|m| MONTHS.get(m));
-    format!("{} {}", name.unwrap_or(&""), months.div_euclid(12))
+    name.copied().unwrap_or_default()
 }
 
 /// `Nov`, the month of a tick, where its year stands under it.
 pub(super) fn month_short(month: i64) -> &'static str {
-    let name = usize::try_from((month - 1).rem_euclid(12))
-        .ok()
-        .and_then(|m| MONTHS.get(m));
-    name.and_then(|name| name.get(..3)).unwrap_or_default()
+    month_name(month).get(..3).unwrap_or_default()
 }
 
 /// `8 Dec`, the day of a tick.

@@ -156,7 +156,10 @@ async fn first_hour_has_numbers() {
             format!("{} UTC", &since[11..16]),
             "6.4 new events a second now".to_owned(),
             format!("Relays up, now{up}"),
-            format!("down {down} · not checked yet, or not sure: {others}"),
+            format!(
+                "of {}, {down} down, {others} not checked yet or not sure",
+                count(&relays["total"])
+            ),
             "kind 1 (short text note) 2".to_owned(),
             "kind 0 (user metadata) 1".to_owned(),
             format!(

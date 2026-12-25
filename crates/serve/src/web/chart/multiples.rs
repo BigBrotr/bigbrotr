@@ -69,6 +69,37 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> C
     figure(key(frame, hatches(&drawings)), body, numbers)
 }
 
+/// One small chart with the first and the last of its periods under it, for a place where its name and its last value
+/// stand already: a headline number. Its values are under the pointer and in the numbers.
+pub fn small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
+    #[derive(Template)]
+    #[template(
+        source = r#"{{ svg }}<p class="mult-x"><span>{{ first }}</span><span>{{ last }}</span></p>"#,
+        ext = "html"
+    )]
+    struct Small {
+        svg: Html,
+        first: String,
+        last: String,
+    }
+    let series = Series {
+        name: frame.what,
+        values: values.to_vec(),
+    };
+    let (columns, n) = named(&[series]);
+    let Some(column) = columns.first().filter(|_| n > 0) else {
+        return nothing(frame);
+    };
+    let drawing = draw(plot, column, n);
+    let body = Html::of(&Small {
+        svg: drawing.svg(frame, frame.id, frame.what),
+        first: plot.x.short(0),
+        last: plot.x.short(n - 1),
+    });
+    let numbers = numbers(frame, plot, n, &columns);
+    figure(key(frame, hatches([&drawing])), body, numbers)
+}
+
 /// A value with the words that it never stands without, or why there is none.
 fn said(value: &Value) -> Html {
     #[derive(Template)]
