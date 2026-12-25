@@ -5,7 +5,8 @@
 //! The table of `net::addr` holds collect to those budgets and counts its own connections as it lets each through. This
 //! task writes each of them into PostgreSQL at once, for the other roles, and every 10 s tells the table what all of
 //! them took. Two roles can take the last connection between two reads: the next one is 5 min or 1 min away all the
-//! same (`Conns::taken`).
+//! same (`Conns::taken`). It also keeps in PostgreSQL the pace that the table finds of each host, so a restart does not
+//! find it again.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -66,9 +67,13 @@ impl Budget {
             tokio::select! {
                 _ = &mut stop => break,
                 Some(new) = self.changes.recv() => self.write(new).await,
-                _ = tick.tick() => self.read().await,
+                _ = tick.tick() => {
+                    self.read().await;
+                    self.write_paces().await;
+                }
             }
         }
+        self.write_paces().await;
         while let Ok(new) = self.changes.try_recv() {
             self.write(new).await;
         }
@@ -104,6 +109,17 @@ impl Budget {
         }
     }
 
+    /// Writes the paces that the table found since the last call. A write that fails leaves them to the next change of
+    /// each: a restart then starts from an older one.
+    async fn write_paces(&self) {
+        let paces = self.table.paces();
+        if !paces.is_empty()
+            && let Err(e) = self.coordination.write_paces(&paces).await
+        {
+            tracing::warn!(error = %e, "the pace of a host is not written; its next change writes it");
+        }
+    }
+
     /// Reads the budgets and tells the table. While they cannot be read the table goes on from the last read; the others
     /// open nothing then, as each reads the same rows before it dials.
     async fn read(&mut self) {
@@ -128,6 +144,9 @@ impl Budget {
             if let Some(l) = rows.get(url.as_str()) {
                 let (relay, host) = (full(l.row.conns_full), full(l.host_conns_full));
                 self.table.told(&url, relay, host);
+                if let Some(pace) = l.host_pace {
+                    self.table.told_pace(&url, pace);
+                }
             }
         }
     }

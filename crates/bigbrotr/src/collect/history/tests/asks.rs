@@ -819,14 +819,15 @@ pub(super) async fn runner_alone(
     let (sink, reports) = mpsc::channel(512);
     let spawn: Spawn = {
         let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
-        Box::new(move |id, url, stored| {
-            super::acting(id, url, stored, shared.clone(), pool.clone(), sink.clone())
+        Box::new(move |id, url, stored, live| {
+            let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
+            super::acting(id, url, stored, live, shared, pool, sink)
         })
     };
     let actors: Actors = Arc::new(RwLock::new(
         relays
             .iter()
-            .map(|(id, url)| (*id, spawn(*id, url.clone(), Some(actor::Stored::default()))))
+            .map(|(id, url)| (*id, spawn(*id, url.clone(), actor::Stored::default(), true)))
             .collect(),
     ));
     let board = Board::default();

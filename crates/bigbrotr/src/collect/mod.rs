@@ -549,15 +549,16 @@ impl Inputs<'_> {
                 board,
                 spawn: {
                     let (shared, pool) = (shared.clone(), pool.clone());
-                    Box::new(move |id, url, stored| {
+                    Box::new(move |id, url, stored, live| {
                         let (shared, pool, sinks) = (shared.clone(), pool.clone(), sinks.clone());
-                        match stored {
-                            Some(stored) => flow::Acting::with_live(actor::spawn(
+                        match live {
+                            true => flow::Acting::with_live(actor::spawn(
                                 id, url, stored, shared, pool, sinks,
                             )),
-                            None => flow::Acting::without_live(actor::spawn_probe(
+                            false => flow::Acting::without_live(actor::spawn_probe(
                                 id,
                                 url,
+                                stored.page,
                                 shared,
                                 pool,
                                 sinks.history,

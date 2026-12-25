@@ -18,7 +18,7 @@ use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, EventId, Kind, Method, SessionId, Window};
 use bigbrotr_net::actor::{IdOutcome, Report};
-use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, Step, Walk};
+use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, PAGE_START, Step, Walk};
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
 use common::actor::{Counter, Run, most_in_a_minute, replay, spawn, spawn_at, spawn_with, turn};
@@ -58,12 +58,19 @@ fn page_of(events: &[Ev]) -> Vec<(EventId, u64, Kind)> {
 proptest! {
     #![proptest_config(config("proptest-regressions/walk.txt"))]
 
+    /// Also with a page that grows, up to `grow` times the first one, at a relay that cuts it somewhere on the way.
     #[test]
-    fn boundary_second_not_lost(events in relay_content(), page in page(), w in window(), kinds in kinds()) {
+    fn boundary_second_not_lost(
+        events in relay_content(),
+        page in page(),
+        (grow, more) in (1usize..9, 0usize..12),
+        w in window(),
+        kinds in kinds(),
+    ) {
         let kinds = kinds.as_deref();
-        let relay = FakeRelay::new(&events, page);
+        let relay = FakeRelay::new(&events, page + more);
         let run = drive(
-            Walk::new(w, kinds.map(<[Kind]>::to_vec), page),
+            Walk::new(w, kinds.map(<[Kind]>::to_vec), page).up_to(page * grow),
             &relay,
             kinds,
             &events,
@@ -281,6 +288,104 @@ fn saturated_second() {
     );
 }
 
+/// Relays that cut at 300, 500, 1,000 and 5,000: a walk of 20,000 seconds finds the page of each from the answers alone,
+/// with at most two requests above it, and returns every event. The next walk asks that page at once and no more; one
+/// that knows no cut goes on from the last page. Source of truth: docs/spec/collect.md#req-walk, rule 4, the pages by
+/// hand; the generated content.
+#[test]
+fn page_grows_to_what_comes() {
+    let events: Vec<Ev> = (0..20_000).map(|n| ev(n, n, 1)).collect();
+    let w = Window {
+        t_from: 0,
+        t_to: 20_000,
+    };
+    let walk = |cut: usize, first: usize, most: usize| {
+        let relay = FakeRelay::new(&events, cut);
+        let run = drive(
+            Walk::new(w, None, first).up_to(most),
+            &relay,
+            None,
+            &events,
+            None,
+        );
+        assert_eq!((run.outcome.status, run.ids.len()), (Status::Ok, 20_000));
+        let limits: Vec<usize> = run.requests.iter().map(|f| f.limit).collect();
+        (limits, run.outcome.page, run.outcome.cut)
+    };
+    let cases: [(usize, &[usize], usize, Option<usize>); 4] = [
+        (300, &[500, 500, 300], 300, Some(300)),
+        (500, &[500, 1_000, 1_000, 500], 500, Some(500)),
+        (
+            1_000,
+            &[500, 1_000, 2_000, 2_000, 1_000],
+            1_000,
+            Some(1_000),
+        ),
+        (5_000, &[500, 1_000, 2_000, 4_000, 5_000], 5_000, None),
+    ];
+    for (cut, first, page, found) in cases {
+        let (limits, next, got) = walk(cut, PAGE_START, 5_000);
+        assert_eq!(
+            (&limits[..first.len()], next, got),
+            (first, page, found),
+            "{cut}"
+        );
+        assert!(
+            limits[first.len()..].iter().all(|l| *l == page),
+            "{cut}: {limits:?}"
+        );
+        let (limits, next, _) = walk(cut, page, if found.is_some() { page } else { 5_000 });
+        assert!(
+            limits.iter().all(|l| *l == page),
+            "{cut}, the next walk: {limits:?}"
+        );
+        assert_eq!(next, page, "{cut}");
+    }
+    // A probe forgets the cut: one request above it finds it again.
+    let (limits, page, cut) = walk(1_000, 1_000, 5_000);
+    assert_eq!(
+        (&limits[..4], page, cut),
+        (&[1_000, 2_000, 2_000, 1_000][..], 1_000, Some(1_000))
+    );
+}
+
+/// A relay that gives no answer to a page above 500: it goes silent, or it refuses the request. The page that came full is
+/// the one that the next walk asks, and it asks no more; a relay whose first request gets no answer shows no cut, and the
+/// next walk starts at 500 again. Source of truth: docs/spec/collect.md#req-walk, rule 4.
+#[test]
+fn larger_page_with_no_answer() {
+    let events: Vec<Ev> = (0..5_000).map(|n| ev(n, n, 1)).collect();
+    let w = Window {
+        t_from: 0,
+        t_to: 5_000,
+    };
+    let relay = FakeRelay::new(&events, 5_000);
+    let ends = [Stop::Silence, Stop::Closed("invalid: limit too high")];
+    for end in ends {
+        for (first, at, page, cut) in [
+            (500, 1, 500, Some(500)),
+            (500, 2, 1_000, Some(1_000)),
+            (500, 0, 500, None),
+            (4_000, 0, 500, None),
+        ] {
+            let walk = Walk::new(w, None, first).up_to(5_000);
+            let out = drive(walk, &relay, None, &events, Some((at, end))).outcome;
+            assert_eq!(
+                (out.status, out.page, out.cut),
+                (Status::Interrupted, page, cut),
+                "{end:?} at the request {at} of a walk from {first}"
+            );
+        }
+    }
+    // A refusal says nothing of the page.
+    let walk = Walk::new(w, None, 500).up_to(5_000);
+    let out = drive(walk, &relay, None, &events, Some((1, Stop::Refused))).outcome;
+    assert_eq!(
+        (out.status, out.page, out.cut),
+        (Status::Refused, 1_000, None)
+    );
+}
+
 #[test]
 fn short_page_is_not_end() {
     // One event a second; the relay cuts at 300, the walk asks 500.
@@ -305,7 +410,7 @@ fn short_page_is_not_end() {
         run.requests[2..].iter().all(|f| f.limit == 300),
         "the page after the cut is the measured one"
     );
-    assert_eq!(run.outcome.page, Some(300));
+    assert_eq!((run.outcome.page, run.outcome.cut), (300, Some(300)));
     assert_eq!((run.outcome.status, run.outcome.window), (Status::Ok, w));
     assert_eq!(run.ids.len(), 2_000);
 
@@ -317,7 +422,7 @@ fn short_page_is_not_end() {
         &events,
         None,
     );
-    assert_eq!((run.outcome.status, run.outcome.page), (Status::Ok, None));
+    assert_eq!((run.outcome.status, run.outcome.cut), (Status::Ok, None));
 
     // A relay that cuts at 300 and a top second of 400 events (350 of kind 1, 50 of kind 2, last in id order): its
     // first page is 300 events of that second, and the second page, all seen, looks like a complete second. The next
@@ -362,7 +467,7 @@ fn short_page_is_not_end() {
             kinds: vec![Kind(1)]
         }]
     );
-    assert_eq!(run.outcome.page, Some(300));
+    assert_eq!(run.outcome.cut, Some(300));
     assert!(
         events
             .iter()
@@ -381,7 +486,7 @@ fn short_page_is_not_end() {
         None,
     );
     assert_eq!(
-        (run.outcome.status, run.outcome.page),
+        (run.outcome.status, run.outcome.cut),
         (Status::Ok, Some(300))
     );
     assert_eq!(run.ids.len(), 1_300);
@@ -2855,108 +2960,118 @@ async fn sync_after_page_cut() {
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
-/// The host ceiling and a refusal (docs/spec/collect.md#req-walk rule 6, #backoff rule 4). A replay relay that
-/// answers `CLOSED rate-limited:` past 18 requests in 60 s, counted over every client, behind a tap that cuts its
-/// pages at 50: a walk of 120 pages sends at most 18 a minute and so is never refused, until, past its first spot
-/// check, another client of the host asks once. Then the next request of the walk gets the `CLOSED`, the walk ends `refused` at the point reached (the
-/// checked stretch), the rate of the host halves to 9, and after the pause a walk sends at most 9 a minute.
-/// Source of truth: the request times that the replay relay counts, and its refusal rule.
-#[tokio::test(start_paused = true)]
-async fn host_ceiling() {
-    use futures_util::SinkExt;
-    use tokio_tungstenite::tungstenite::Message;
-
-    let corpus = fixtures::synthetic(6_000);
-    let net = replay(config_replay(
-        corpus,
-        vec![Hostile::Refuse(bigbrotr_replay::Refusal::RateLimited {
-            per_minute: 18,
-        })],
-    ))
-    .await;
-    let tap = Tap::spawn(net.addr(0), Some(50)).await;
+/// The windows of 100 pages of 5 events that `paced` walks one after the other, and what came: each end, the times of the
+/// requests at the relay, and the refusals.
+async fn paced(net: &bigbrotr_replay::Handle, windows: u64) -> (Run, Vec<Status>, usize) {
+    // Four new events a page, as the boundary second is asked twice.
+    let tap = Tap::spawn(net.addr(0), Some(5)).await;
     let mut run = spawn_at(Some(tap.addr), None);
     assert_eq!(run.open().await.method, Method::Live);
-    // The live `REQ` leaves the relay's minute before the walk starts.
-    tokio::time::advance(std::time::Duration::from_secs(61)).await;
-    let w = Window {
-        t_from: SYNTHETIC_BASE,
-        t_to: SYNTHETIC_BASE + 6_000,
-    };
-    run.actor.history(w, Class::Paged, SessionId(101), None);
-    let mut checkpoints = Vec::new();
-    let mut refusals = Vec::new();
-    let mut other = None;
-    let end = loop {
-        match run.next().await {
-            Report::Checkpoint {
-                session, stretch, ..
-            } => {
-                checkpoints.push(stretch);
-                if other.is_none() {
-                    // Another client of the host asks once, while the walk waits at its check.
-                    let asked = net.counters(0).requests.len();
-                    let tcp = tokio::net::TcpStream::connect(net.addr(0)).await.unwrap();
-                    let url = format!("ws://{}/", net.addr(0));
-                    let (mut ws, _) = tokio_tungstenite::client_async(url, tcp).await.unwrap();
-                    ws.send(Message::text(r#"["REQ","x",{"limit":0}]"#))
-                        .await
-                        .unwrap();
-                    while net.counters(0).requests.len() == asked {
-                        turn().await;
-                    }
-                    other = Some((asked, ws));
-                }
-                run.actor.check(session, Vec::new());
+    let (mut ends, mut refusals) = (Vec::new(), 0);
+    for n in 0..windows {
+        let from = SYNTHETIC_BASE + 400 * n;
+        let w = Window {
+            t_from: from,
+            t_to: from + 400,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101 + n), None);
+        let (reports, checkpoints, end) = walk_to_end(&mut run, SessionId(101 + n), &[]).await;
+        let refused = |r: &&Report| matches!(r, Report::Refused { .. });
+        refusals += reports.iter().filter(refused).count();
+        ends.push(end.status);
+        let read = checkpoints.last().map_or(w.t_to, |c| c.t_from);
+        assert_eq!((end.window.t_from, end.window.t_to), (read, w.t_to), "{n}");
+        if let Some(pause) = run.table.paused(&run.url) {
+            let left = pause.until_ms - run.clock.unix_ms_at(tokio::time::Instant::now());
+            let left = Duration::from_millis(u64::try_from(left).unwrap());
+            tokio::time::advance(left).await;
+        }
+    }
+    (run, ends, refusals)
+}
+
+/// The pace of a host (docs/spec/collect.md#limits, "The pace of a host"; #backoff, rule 4), with a replay relay that
+/// refuses past 40 requests in 60 s and one that never refuses. The walks of the first start at 18 a minute and are refused
+/// once, in the minute of the 41st request; from half of it the pace comes back to 40 and stays there. At the other one it
+/// comes to 60 and stays. A walk that is refused ends `refused` at its last passed check, and no window of it is lost.
+/// Source of truth: the request times that the replay relay counts, and its refusal rule.
+#[tokio::test(start_paused = true)]
+async fn pace_grows_and_halves() {
+    let corpus = fixtures::synthetic(4_800);
+    let limited = Hostile::Refuse(bigbrotr_replay::Refusal::RateLimited { per_minute: 40 });
+    let net = replay(config_replay(corpus.clone(), vec![limited])).await;
+    let (run, ends, refusals) = paced(&net, 12).await;
+    assert_eq!(refusals, 1);
+    let refused = ends.iter().filter(|s| **s == Status::Refused).count();
+    assert_eq!((refused, ends.len()), (1, 12));
+    let times = net.counters(0).requests;
+    assert_eq!(most_in_a_minute(&times[..18]), 18);
+    assert_eq!(most_in_a_minute(&times), 41);
+    let minute = Duration::from_secs(60);
+    let over = (40..times.len()).find(|&i| times[i] - times[i - 40] < minute);
+    let after = &times[over.unwrap() + 1..];
+    assert_eq!(most_in_a_minute(&after[..20]), 20);
+    assert_eq!(most_in_a_minute(after), 40);
+    assert_eq!(run.table.pace_of(&run.url), 40);
+
+    let net = replay(config_replay(corpus, Vec::new())).await;
+    let (run, ends, refusals) = paced(&net, 12).await;
+    assert_eq!((ends, refusals), (vec![Status::Ok; 12], 0));
+    let times = net.counters(0).requests;
+    assert_eq!(most_in_a_minute(&times), 60);
+    assert_eq!(most_in_a_minute(&times[times.len() - 200..]), 60);
+    assert_eq!(run.table.pace_of(&run.url), 60);
+}
+
+/// A relay whose answers take 5 s is busy with us for at most half of the time: each request goes out at least 5 s after the
+/// end of the answer before it. The relay answers at once again: the rests go too. Source of truth: the times of the frames at
+/// the relay, and docs/spec/collect.md#limits, "The pace of a host".
+#[tokio::test(start_paused = true)]
+async fn slow_relay_slows_us() {
+    let net = replay(config(Vec::new(), 1, Vec::new())).await;
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let play = {
+        let asked = Arc::clone(&asked);
+        let up = move |text: &str| {
+            if !text.starts_with(r#"["REQ","h"#) {
+                return Up::Pass(text.to_owned());
             }
-            Report::Refused { refusal, .. } => refusals.push(refusal),
-            Report::SessionEnd(e) if e.session == SessionId(101) => break e,
-            _ => {}
+            let mut asked = asked.lock().unwrap();
+            asked.push(tokio::time::Instant::now());
+            let after = Duration::from_secs(if asked.len() <= 6 { 5 } else { 0 });
+            let sub = text.split('"').nth(3).unwrap();
+            Up::Later(vec![(after, format!(r#"["EOSE","{sub}"]"#))])
+        };
+        Play {
+            up: Box::new(up),
+            ..Play::pass()
         }
     };
-    let (outsider, _ws) = other.expect("a spot check before the refusal");
-    assert_eq!(
-        refusals,
-        [bigbrotr_core::refusal::Refusal::ClosedRateLimited]
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    for n in 0..12 {
+        let from = SYNTHETIC_BASE + 100 * n;
+        let w = Window {
+            t_from: from,
+            t_to: from + 100,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101 + n), None);
+        let (_, _, end) = walk_to_end(&mut run, SessionId(101 + n), &[]).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+    }
+    let asked = asked.lock().unwrap().clone();
+    let between: Vec<Duration> = asked.windows(2).map(|p| p[1] - p[0]).collect();
+    let (slow, quick) = between.split_at(6);
+    let ten = Duration::from_secs(10);
+    assert!(
+        slow.iter().all(|d| (ten..ten * 11 / 10).contains(d)),
+        "{slow:?}"
     );
-    assert_eq!(checkpoints.len(), 1);
-    assert_eq!(
-        (end.status, end.window),
-        (
-            Status::Refused,
-            Window {
-                t_from: checkpoints[0].t_from,
-                t_to: w.t_to
-            }
-        )
+    assert!(
+        quick.iter().all(|d| *d < Duration::from_secs(1)),
+        "{quick:?}"
     );
-    assert_eq!(run.table.ceiling(&run.url), 9);
-    let times = net.counters(0).requests;
-    let walk: Vec<_> = (1..times.len())
-        .filter(|&i| i != outsider)
-        .map(|i| times[i])
-        .collect();
-    assert!(walk.len() > usize::try_from(CHECK_EVERY).unwrap());
-    assert_eq!(most_in_a_minute(&walk), 18);
-
-    // After the pause: a walk of 20 pages at the halved rate, which the relay answers in full.
-    let pause = run.table.paused(&run.url).unwrap();
-    let left = pause.until_ms - run.clock.unix_ms_at(tokio::time::Instant::now());
-    tokio::time::advance(std::time::Duration::from_millis(
-        u64::try_from(left).unwrap(),
-    ))
-    .await;
-    let from = net.counters(0).requests.len();
-    let w2 = Window {
-        t_from: SYNTHETIC_BASE,
-        t_to: SYNTHETIC_BASE + 1_000,
-    };
-    run.actor.history(w2, Class::Paged, SessionId(102), None);
-    let (_, _, end) = walk_to_end(&mut run, SessionId(102), &[]).await;
-    assert_eq!((end.status, end.window), (Status::Ok, w2));
-    let times = net.counters(0).requests;
-    assert!(times.len() - from >= 20);
-    assert_eq!(most_in_a_minute(&times[from..]), 9);
 }
 
 /// A replay network of one relay with `corpus`: a normal relay, or the hostile one of `hostile`.

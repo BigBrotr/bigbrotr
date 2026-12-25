@@ -147,6 +147,9 @@ pub struct Status {
     pub credit_bytes: u64,
     /// The last probe flagged the relay `broad filters refused`; `None` before a probe gave a result.
     pub broad_filters_refused: Option<bool>,
+    /// The count at which the relay cut a page (docs/spec/collect.md#req-walk, rule 4); `None`: it cut none since its
+    /// last probe.
+    pub page: Option<u32>,
     /// The relay ignores `limit:0` (`Ctx::limit_zero_ignored`): each live `REQ` to it asks from now, so live misses the
     /// events that come late (docs/spec/collect.md#live), and the daily walk brings them (#recent-walk).
     pub limit_zero_ignored: bool,
@@ -185,6 +188,7 @@ impl Status {
             bucket: 0.0,
             credit_bytes: 0,
             broad_filters_refused: None,
+            page: None,
             limit_zero_ignored: false,
             live_filter: None,
             day: unix_ms.div_euclid(DAY_MS),

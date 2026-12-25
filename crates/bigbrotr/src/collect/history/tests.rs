@@ -278,13 +278,14 @@ const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 fn acting(
     relay: RelayId,
     url: RelayUrl,
-    stored: Option<actor::Stored>,
+    stored: actor::Stored,
+    live: bool,
     shared: actor::Shared<Loopback>,
     pool: Pool,
     sink: mpsc::Sender<Report>,
 ) -> Acting {
-    match stored {
-        Some(stored) => Acting::with_live(actor::spawn(
+    match live {
+        true => Acting::with_live(actor::spawn(
             relay,
             url,
             stored,
@@ -292,7 +293,14 @@ fn acting(
             pool,
             one_sink(sink),
         )),
-        None => Acting::without_live(actor::spawn_probe(relay, url, shared, pool, sink)),
+        false => Acting::without_live(actor::spawn_probe(
+            relay,
+            url,
+            stored.page,
+            shared,
+            pool,
+            sink,
+        )),
     }
 }
 
@@ -895,6 +903,7 @@ impl Role {
                     let stored = actor::Stored {
                         gap_from_ms: None,
                         broad_filters_refused: flagged.contains(id),
+                        page: None,
                     };
                     let a = actor::spawn(
                         *id,
@@ -1037,8 +1046,9 @@ impl Role {
                 board: stage_board.clone(),
                 spawn: {
                     let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
-                    Box::new(move |id, url, stored| {
-                        acting(id, url, stored, shared.clone(), pool.clone(), sink.clone())
+                    Box::new(move |id, url, stored, live| {
+                        let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
+                        acting(id, url, stored, live, shared, pool, sink)
                     })
                 },
                 lookup: Arc::new(|_| Box::pin(async { vec![LOOPBACK] })),

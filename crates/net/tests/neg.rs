@@ -2960,14 +2960,14 @@ fn assert_paused(run: &Run, wait_s: u32) {
         left_ms > wait_ms * 4 / 5 - 1_000 && left_ms <= wait_ms * 6 / 5,
         "{left_ms}"
     );
-    assert_eq!(run.table.ceiling(&run.url), REQUESTS_PER_MINUTE / 2);
+    assert_eq!(run.table.pace_of(&run.url), REQUESTS_PER_MINUTE / 2);
 }
 
 /// No refusal: no report of one, no pause, the full request rate.
 fn assert_not_paused(run: &Run, got: &Session) {
     assert!(got.refused.is_empty(), "{:?}", got.refused);
     assert!(run.table.paused(&run.url).is_none());
-    assert_eq!(run.table.ceiling(&run.url), REQUESTS_PER_MINUTE);
+    assert_eq!(run.table.pace_of(&run.url), REQUESTS_PER_MINUTE);
 }
 
 /// Property (case table): a relay whose `NEG-MSG` is not hex, or larger than the NIP-77 message limit, or that falls
@@ -3779,7 +3779,7 @@ async fn pause_while_waiting_for_a_slot() {
     assert_eq!(end.window.t_from, end.window.t_to);
     assert!(before.is_empty(), "{before:?}");
     assert_eq!(frames(&tap, "COUNT", true).len(), counts);
-    assert_eq!(run.table.ceiling(&run.url), REQUESTS_PER_MINUTE / 2);
+    assert_eq!(run.table.pace_of(&run.url), REQUESTS_PER_MINUTE / 2);
 }
 
 /// Property: `stop` while the session's request waits for room under the host ceiling ends it `interrupted` at the
@@ -3875,7 +3875,7 @@ async fn refused_beside_a_session_in_flight() {
     ));
     let pause = first.table.paused(&first.url).unwrap();
     assert_eq!(pause.wait_s, 60);
-    assert_eq!(first.table.ceiling(&first.url), REQUESTS_PER_MINUTE / 2);
+    assert_eq!(first.table.pace_of(&first.url), REQUESTS_PER_MINUTE / 2);
 
     let (before, end) = second.until_end().await;
     assert_eq!((end.session, end.status), (SessionId(201), Status::Refused));
@@ -3887,7 +3887,7 @@ async fn refused_beside_a_session_in_flight() {
         }]
     ));
     assert_eq!(first.table.paused(&first.url), Some(pause));
-    assert_eq!(first.table.ceiling(&first.url), REQUESTS_PER_MINUTE / 2);
+    assert_eq!(first.table.pace_of(&first.url), REQUESTS_PER_MINUTE / 2);
     assert!(frames(&second_tap, "NEG-OPEN", true).is_empty());
 }
 

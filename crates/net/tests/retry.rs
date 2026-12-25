@@ -208,7 +208,7 @@ mod retry {
         let t0 = net.counters(2).upgrades[0];
         let pause = open.table.paused(&open.url).expect("the host is paused");
         // Budget left: 2 connections of the 60 of the hour, and half of the 18 requests a minute.
-        assert_eq!(open.table.ceiling(&open.url), REQUESTS_PER_MINUTE / 2);
+        assert_eq!(open.table.pace_of(&open.url), REQUESTS_PER_MINUTE / 2);
 
         let mut late = open.beside(net.addr(1), RelayId(8));
         let w = Window {
@@ -560,7 +560,7 @@ mod retry {
         }
         let pause = first.table.paused(&first.url).unwrap();
         assert_eq!(pause.wait_s, 60);
-        assert_eq!(first.table.ceiling(&first.url), REQUESTS_PER_MINUTE / 2);
+        assert_eq!(first.table.pace_of(&first.url), REQUESTS_PER_MINUTE / 2);
         let t = Instant::now();
         assert!(first.stop(Stop::Clean).await.is_empty());
         assert!(second.stop(Stop::Clean).await.is_empty());
@@ -612,7 +612,7 @@ mod retry {
         }
         let pause = first.table.paused(&first.url).unwrap();
         assert_eq!(pause.wait_s, 60);
-        assert_eq!(first.table.ceiling(&first.url), REQUESTS_PER_MINUTE / 2);
+        assert_eq!(first.table.pace_of(&first.url), REQUESTS_PER_MINUTE / 2);
 
         // At the pause end, the flood goes on; then each relay ends the stored answer of the live `REQ`.
         let now = first.clock.unix_ms_at(Instant::now());
@@ -633,7 +633,7 @@ mod retry {
             assert_eq!(refusals(&after), 0, "{after:?}");
         }
         assert_eq!(first.table.paused(&first.url), None);
-        assert_eq!(first.table.ceiling(&first.url), REQUESTS_PER_MINUTE / 2);
+        assert_eq!(first.table.pace_of(&first.url), REQUESTS_PER_MINUTE / 2);
 
         // A stop while a flood comes in.
         for relay in &mut relays {
@@ -820,7 +820,7 @@ mod retry {
         );
         let pause = run.table.paused(&run.url).unwrap();
         assert_eq!(pause.wait_s, 60);
-        assert_eq!(run.table.ceiling(&run.url), REQUESTS_PER_MINUTE / 2);
+        assert_eq!(run.table.pace_of(&run.url), REQUESTS_PER_MINUTE / 2);
 
         let t = Instant::now();
         let rest = run.stop(Stop::Clean).await;
@@ -856,7 +856,7 @@ mod retry {
         assert_eq!(refusals(&closed), 1, "{closed:?}");
         let next = run.table.paused(&run.url).unwrap();
         assert_eq!(next.wait_s, 120);
-        assert_eq!(run.table.ceiling(&run.url), REQUESTS_PER_MINUTE / 4);
+        assert_eq!(run.table.pace_of(&run.url), REQUESTS_PER_MINUTE / 4);
 
         assert_eq!(read(&mut relay).await, LIVE_REQ);
         assert!(run.clock.unix_ms_at(Instant::now()) >= next.until_ms);

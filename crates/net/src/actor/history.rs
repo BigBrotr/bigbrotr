@@ -118,6 +118,9 @@ pub(super) struct History<R> {
     stood: bool,
     /// The request that went out last, while the relay can have closed such a socket before it: until its first frame.
     unheard: Option<Request>,
+    /// The time that the relay took over what it sent since its last rest, and the end of the next one (`rest`).
+    busy: Duration,
+    rests: Duration,
 }
 
 /// One request of the history socket (`History::send`).
@@ -287,6 +290,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             held: Cost::default(),
             stood: false,
             unheard: None,
+            busy: Duration::ZERO,
+            rests: Duration::ZERO,
         }
     }
 
@@ -507,8 +512,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 revisit.is_some(),
             )
             .await;
-        let page = usize::try_from(self.ctx.page.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
-        let mut walk = Walk::new(w, kinds.map(|k| k.to_vec()), page);
+        let mut walk = Walk::new(
+            w,
+            kinds.map(|k| k.to_vec()),
+            self.ctx.page.load(Ordering::Relaxed),
+        );
+        if self.ctx.status.borrow().page.is_none() {
+            walk = walk.up_to(self.ctx.shared.limits.page_max);
+        }
         let mut sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
@@ -531,6 +542,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                     drop(reserve.take());
                     let need = filter.limit.saturating_mul(EVENT_BYTES_START);
+                    // Before it holds the room of a page.
+                    if self.rest().await.is_none() {
+                        walk.on_silence();
+                        continue;
+                    }
                     match self.reserve(need).await {
                         Ok(permit) => reserve = Some(permit),
                         // The credit fell to 0 while the page waited for room: no reservation is left, so a check
@@ -604,9 +620,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         drop(reserve);
         self.credit(&None);
         self.unsubscribe(&sub).await;
-        if let Some(page) = outcome.page {
-            let page = u32::try_from(page).unwrap_or(u32::MAX);
-            self.ctx.page.store(page, Ordering::Relaxed);
+        // A walk that `stop` ended says nothing of the page that was out.
+        if !self.stopping() {
+            self.ctx.page.store(outcome.page, Ordering::Relaxed);
+            if let Some(cut) = outcome.cut {
+                let cut = u32::try_from(cut).unwrap_or(u32::MAX);
+                self.ctx.note(|s| s.page = Some(cut));
+            }
         }
         s.window = outcome.window;
         s.saturated = outcome.saturated;
@@ -1143,6 +1163,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         s: Option<&mut Running>,
         reserve: &mut Option<Permit>,
     ) -> Result<Socket, Answer> {
+        self.rest().await.ok_or(Answer::Lost)?;
         let socket = loop {
             // The permits of the request and of the samples are held from here on, also while it waits for the budget
             // and its slot on an open socket.
@@ -1282,7 +1303,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.credit(reserve);
         let silent = self.ctx.silent();
         let (text, at) = loop {
-            let wait = deadline.saturating_sub(clock.now());
+            let asked = clock.now();
+            let wait = deadline.saturating_sub(asked);
             let starved = socket.ws.get_ref().starved();
             let frame = tokio::select! {
                 biased;
@@ -1291,9 +1313,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 () = clock.sleep(wait) => None,
             };
             // A wait for the budget is not silence: the silence clock starts again after it.
-            if frame.is_none() && starving(socket, starved) {
+            let ours = starving(socket, starved);
+            if frame.is_none() && ours {
                 *deadline = clock.now() + silent;
                 continue;
+            }
+            if !ours {
+                self.busy += clock.now().saturating_sub(asked);
+                self.rests = clock.now() + self.busy;
             }
             let Some(frame) = frame else {
                 return Read::Silent;
@@ -1408,6 +1435,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     fn keep(&mut self, mut socket: Socket) {
         socket.ws.get_mut().settle();
         self.socket = Some(socket);
+    }
+
+    /// Waits until the relay had as long without a request of ours as it took over the last answers, so it is busy with us
+    /// for half of the time at most (docs/spec/collect.md#limits). What our own budget and permits took of an answer
+    /// does not count. `None`: `stop`.
+    async fn rest(&mut self) -> Option<()> {
+        self.busy = Duration::ZERO;
+        let shared = &self.ctx.shared;
+        tokio::select! {
+            biased;
+            () = stop_signal(&mut self.stopped) => None,
+            () = shared.table.history_rest(&self.ctx.url, self.rests) => Some(()),
+        }
     }
 
     /// The first take of a request from the bandwidth budget: `bytes`, at most the budget size, waited for in the

@@ -23,6 +23,40 @@ pub const HOST_CONNS: Conns = Conns {
     every_ms: 60_000,
 };
 
+/// The requests that collect sends to a host in any minute, found from the answers of the host (docs/spec/collect.md#limits,
+/// "The pace of a host").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pace {
+    pub per_minute: u32,
+    /// The pace at which the host refused last, and the time in Unix milliseconds until which it stays below.
+    pub refused: Option<(u32, i64)>,
+}
+
+/// So long after a refusal the pace of a host stays below the one that it refused.
+const REFUSED_MS: i64 = 24 * 3_600_000;
+
+impl Pace {
+    /// The next larger pace, an eighth more, at most `max` a minute; `None`: the host may get no more at `now_ms`.
+    pub fn grown(self, now_ms: i64, max: u32) -> Option<Pace> {
+        let refused = self.refused.filter(|(_, until_ms)| now_ms < *until_ms);
+        let most = refused.map_or(max, |(at, _)| at.saturating_sub(1).min(max));
+        let step = (self.per_minute / 8).max(1);
+        let per_minute = self.per_minute.saturating_add(step).min(most);
+        (per_minute > self.per_minute).then_some(Pace {
+            per_minute,
+            refused,
+        })
+    }
+
+    /// The pace after a refusal at `now_ms`: half, and at least 1.
+    pub fn halved(self, now_ms: i64) -> Pace {
+        Pace {
+            per_minute: (self.per_minute / 2).max(1),
+            refused: Some((self.per_minute, now_ms.saturating_add(REFUSED_MS))),
+        }
+    }
+}
+
 impl Conns {
     /// The time in which all of them come back.
     pub fn whole_ms(self) -> i64 {

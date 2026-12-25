@@ -211,18 +211,21 @@ impl Store {
                     probe: Probe {
                         class: class.map(Class::from),
                         probed_at: r.try_get(2).map_err(get)?,
-                        page: r.try_get(3).map_err(get)?,
                         auth_required: r.try_get(4).map_err(get)?,
                         broad_filters_refused: r.try_get(5).map_err(get)?,
                     },
+                    page: r
+                        .try_get::<_, Option<i32>>(3)
+                        .map_err(get)?
+                        .map(i32::unsigned_abs),
                     depth_limit: r.try_get(6).map_err(get)?,
                 })
             })
             .collect()
     }
 
-    /// Writes the result of a probe of `relay` into its `relay_status` row and clears its depth limit: a new probe
-    /// lets history ask below it again (docs/spec/collect.md#class). Every other column keeps its value; a relay with
+    /// Writes the result of a probe of `relay` into its `relay_status` row and clears its depth limit and its page: a new
+    /// probe lets history ask below the one, and more than the other, again (docs/spec/collect.md#class). Every other column keeps its value; a relay with
     /// no row gets the row of `Tick::new`, at `at`, with the probe fields. One statement: a count or a pause of another
     /// role at the same time keeps its own columns.
     pub async fn write_probe(
@@ -240,11 +243,11 @@ impl Store {
         // The row gets the same values again: the write runs again after an end of its connection.
         self.postgres_run(Again::Always, |pg| async move {
             pg.execute(
-                "INSERT INTO relay_status AS s (relay, at, socket, attempts, failed_run, class, probed_at, page, \
+                "INSERT INTO relay_status AS s (relay, at, socket, attempts, failed_run, class, probed_at, \
                    auth_required, broad_filters_refused, depth_limit) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL) \
                  ON CONFLICT (relay) DO UPDATE SET class = EXCLUDED.class, probed_at = EXCLUDED.probed_at, \
-                   page = EXCLUDED.page, auth_required = EXCLUDED.auth_required, \
+                   page = NULL, auth_required = EXCLUDED.auth_required, \
                    broad_filters_refused = EXCLUDED.broad_filters_refused, depth_limit = NULL",
                 &[
                     &new.relay,
@@ -254,7 +257,6 @@ impl Store {
                     &new.failed_run,
                     &class,
                     &probe.probed_at,
-                    &probe.page,
                     &probe.auth_required,
                     &probe.broad_filters_refused,
                 ],
@@ -885,7 +887,6 @@ text_enum! {
 pub struct Probe {
     pub class: Option<Class>,
     pub probed_at: Option<SystemTime>,
-    pub page: Option<i32>,
     pub auth_required: Option<bool>,
     pub broad_filters_refused: Option<bool>,
 }
@@ -896,6 +897,8 @@ pub struct Probe {
 pub struct Probed {
     pub relay: RelayId,
     pub probe: Probe,
+    /// The count at which the relay cut an answer (`relay_status.page`).
+    pub page: Option<u32>,
     pub depth_limit: Option<i64>,
 }
 

@@ -739,6 +739,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if let Err(status) = self.may_ask() {
             return Reconciled::End(status);
         }
+        if self.rest().await.is_none() {
+            return Reconciled::End(Status::Interrupted);
+        }
         // Held to the end of the reconciliation, whatever ends it.
         let room = match self.room(kept, s).await {
             Ok(room) => room,

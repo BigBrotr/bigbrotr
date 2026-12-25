@@ -11,6 +11,8 @@ use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{EventId, Kind, Window};
 
+/// The first page of a relay that has cut no answer yet (docs/spec/collect.md#req-walk, rule 4).
+pub const PAGE_START: usize = 500;
 /// A spot check of the walked stretch goes out after so many pages, or so many events, whichever comes first
 /// (docs/spec/collect.md#spot-checks, start values).
 pub const CHECK_EVERY: u32 = 100;
@@ -76,12 +78,11 @@ pub struct Outcome {
     pub saturated: Vec<Gap>,
     /// Events outside the asked filter, counted and dropped (rule 9).
     pub out_of_filter: usize,
-    /// The page that the walk ended with: what the next one asks first (rule 4).
+    /// The page that the next walk asks first (rule 4).
     pub page: usize,
-    /// The count at which the relay cut an answer of this walk.
+    /// The count at which the relay cut an answer of this walk; the size of the last full page, when an answer to a
+    /// larger one did not come.
     pub cut: Option<usize>,
-    /// The largest page that came full.
-    pub full: usize,
 }
 
 pub struct Walk {
@@ -90,7 +91,9 @@ pub struct Walk {
     /// The `limit` of the next request, and the most that it grows to.
     page: usize,
     most: usize,
+    /// `Outcome::cut`.
     cut: Option<usize>,
+    /// The largest page that came full.
     full: usize,
     mode: Mode,
     acc: Acc,
@@ -541,6 +544,14 @@ impl Walk {
     }
 
     fn outcome(&self, status: Status) -> Outcome {
+        // Asked for more than it ever gave, the relay gave no whole answer: it can be one that takes no larger page.
+        let (page, cut) = match self.cut {
+            None if status == Status::Interrupted && self.page > self.full.max(PAGE_START) => (
+                self.full.max(PAGE_START),
+                Some(self.full).filter(|full| *full > 0),
+            ),
+            cut => (self.page, cut),
+        };
         let from = if status.covers_nothing() {
             self.window.t_to
         } else {
@@ -560,9 +571,8 @@ impl Walk {
                 .cloned()
                 .collect(),
             out_of_filter: self.out_of_filter,
-            page: self.page,
-            cut: self.cut,
-            full: self.full,
+            page,
+            cut,
         }
     }
 }

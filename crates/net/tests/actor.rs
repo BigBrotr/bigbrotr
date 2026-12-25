@@ -4186,7 +4186,7 @@ mod actor {
             let (_, request_s) = gap_span(&first);
             // Other relays of the host were refused: its ceiling is at the floor, one request a minute, whatever
             // the spread of the host pause. So the new live `REQ` goes out alone, a minute before the recovery.
-            while run.table.ceiling(&run.url) > REQUESTS_FLOOR {
+            while run.table.pace_of(&run.url) > REQUESTS_FLOOR {
                 run.table.on_refused(&run.url);
             }
             write(&mut relay, r#"["CLOSED","live","rate-limited: slow down"]"#).await;

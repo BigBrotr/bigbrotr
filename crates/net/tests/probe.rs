@@ -67,7 +67,6 @@ fn classify() {
     let probe = |class, auth_required, frame_limit, broad_filters_refused| Probe {
         class,
         auth_required,
-        page: 500,
         frame_limit,
         broad_filters_refused,
     };

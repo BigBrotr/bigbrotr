@@ -162,9 +162,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(3_600);
 /// The session of no actor: `Runner::end_actor` asks its samples for the echo alone.
 const NO_SESSION: SessionId = SessionId(u64::MAX);
 
-/// Starts an actor: with a live part from what collect stored of the relay, or with none (`None`), for a relay in
-/// socket state `revisit`.
-pub(super) type Spawn = Box<dyn Fn(RelayId, RelayUrl, Option<Stored>) -> Acting + Send + Sync>;
+/// Starts an actor from what collect stored of the relay: with a live part (`true`), or with none, for a relay in socket
+/// state `revisit`.
+pub(super) type Spawn = Box<dyn Fn(RelayId, RelayUrl, Stored, bool) -> Acting + Send + Sync>;
 
 /// The addresses that a dial of the relay would try now; none when the lookup fails.
 pub(super) type Lookup =
@@ -1028,33 +1028,27 @@ impl Runner {
             return Ok(());
         }
         let ids: Vec<RelayId> = new.iter().map(|(relay, ..)| *relay).collect();
-        let flagged: HashSet<RelayId> = self
-            .parts
-            .store
-            .probes(&ids)
-            .await?
-            .into_iter()
-            .filter(|p| p.probe.broad_filters_refused == Some(true))
-            .map(|p| p.relay)
-            .collect();
+        let probes = self.parts.store.probes(&ids).await?;
+        let probes: HashMap<RelayId, _> = probes.into_iter().map(|p| (p.relay, p)).collect();
         for (relay, url, live) in new {
-            let stored = if live {
-                let gap_from_ms = match self.parts.board.gap_of(relay) {
+            let probed = probes.get(&relay);
+            let mut stored = Stored {
+                gap_from_ms: None,
+                broad_filters_refused: probed
+                    .is_some_and(|p| p.probe.broad_filters_refused == Some(true)),
+                page: probed.and_then(|p| p.page),
+            };
+            if live {
+                stored.gap_from_ms = match self.parts.board.gap_of(relay) {
                     Some(from) => from,
                     None => self.parts.store.cursor(relay).await?,
                 };
-                self.parts.board.gap(relay, gap_from_ms);
-                Some(Stored {
-                    gap_from_ms,
-                    broad_filters_refused: flagged.contains(&relay),
-                })
-            } else {
-                None
-            };
+                self.parts.board.gap(relay, stored.gap_from_ms);
+            }
             if self.started {
                 tracing::debug!(relay_id = relay.0, live, "relay active: its actor starts");
             }
-            let actor = (self.parts.spawn)(relay, url, stored);
+            let actor = (self.parts.spawn)(relay, url, stored, live);
             self.parts
                 .actors
                 .write()
@@ -1860,9 +1854,12 @@ impl Runner {
                 .then(|| self.parts.board.url(r.id))
                 .flatten()
                 .map(|url| url.host().to_owned());
-            let pages = match &host {
-                Some(host) => self.walks.left(host, clock),
-                None => 0,
+            let pages = match (&host, self.parts.board.url(r.id)) {
+                (Some(host), Some(url)) => {
+                    let pace = u64::from(self.parts.table.pace_of(&url));
+                    self.walks.left(host, revisit::quarter(pace), clock)
+                }
+                _ => 0,
             };
             if host
                 .as_ref()
@@ -2017,7 +2014,11 @@ impl Runner {
         count: Option<u64>,
         charge: Charge,
     ) {
-        let Some((part, pages)) = revisit::part(revisit.window, count, revisit.pages) else {
+        let page = read_actors(&self.parts.actors)
+            .get(&relay)
+            .and_then(|a| a.status().page);
+        let page = page.map_or(PAGE_START, |cut| usize::try_from(cut).unwrap_or(usize::MAX));
+        let Some((part, pages)) = revisit::part(revisit.window, count, page, revisit.pages) else {
             return;
         };
         if let Some(host) = &revisit.walks {

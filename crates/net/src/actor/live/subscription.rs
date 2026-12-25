@@ -21,6 +21,7 @@ use crate::addr::RequestSlot;
 use crate::dial::Resolve;
 use crate::live::{Pass, Stored};
 use crate::msg::Filter;
+use crate::walk::PAGE_START;
 
 impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// The live subscription as collect and the no-thrash hour want it: `CLOSE` when one of them closes it, a new
@@ -381,11 +382,13 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         };
         let now_ms = self.ctx.shared.clock.unix_ms();
         let asked = unix_s(now_ms);
+        // At most the first page of a walk: the answer comes on the socket of live, and history asks the window again.
+        let page = self.ctx.page.load(Ordering::Relaxed).min(PAGE_START);
         let filter = Filter {
             kinds: self.kinds(c.live.listed.as_ref()),
             since: Some(unix_s(from_ms).saturating_sub(RECOVERY_MARGIN_S)),
             until: Some(asked.saturating_add(RECOVERY_AHEAD_S)),
-            limit: Some(self.ctx.page.load(Ordering::Relaxed)),
+            limit: u32::try_from(page).ok(),
         };
         if let Some(old) = c.gap.take() {
             self.end(c, old, Status::Interrupted, now_ms).await;

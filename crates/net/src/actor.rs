@@ -26,7 +26,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::asks::Asks;
@@ -53,10 +53,10 @@ use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
 use crate::msg::{Filter, RelayMsg};
 use crate::neg::{self, ListPermit, ListRoom};
-use crate::probe::{self, Probed};
+use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
-use crate::walk::Gap;
+use crate::walk::{Gap, PAGE_START};
 use history::{Check, History, Work};
 use live::Actor;
 use status::Outcome;
@@ -90,6 +90,8 @@ pub struct Limits {
     /// The largest WebSocket message of a socket, and inside a NIP-77 session (docs/spec/flow.md#path, step 2).
     pub message_max: usize,
     pub neg_message_max: usize,
+    /// The most events that a page of a walk asks for (docs/spec/collect.md#req-walk, rule 4).
+    pub page_max: usize,
     /// The largest relay set of one NIP-77 window: a larger window is cut (docs/spec/collect.md#nip77, "Windows").
     pub neg_set_max: usize,
     /// The need and have ids that a reconciliation keeps at most before its window is cut
@@ -115,6 +117,7 @@ impl Limits {
                 .unwrap_or(usize::MAX)
                 .saturating_add(MESSAGE_SLACK),
             neg_message_max: 2 << 20,
+            page_max: 5_000,
             neg_set_max: neg::SET_MAX,
             neg_kept_max: neg::KEPT_MAX,
             silent_s: 30,
@@ -894,6 +897,8 @@ pub struct Stored {
     /// `relay_status.broad_filters_refused` of the last probe: the actor keeps no live socket until a probe clears it
     /// (docs/spec/collect.md#class).
     pub broad_filters_refused: bool,
+    /// `relay_status.page`, which `spawn_probe` takes too: the walks ask no more until a probe forgets it.
+    pub page: Option<u32>,
 }
 
 /// Starts the actor of `relay` from what collect `stored` of it. The final row of each live session and recovery
@@ -910,21 +915,32 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
     sinks: Sinks,
 ) -> Handle {
     let Sinks { live, history } = sinks;
-    start(relay, url, shared, pool, history, Some((stored, live)))
+    let page = stored.page;
+    start(
+        relay,
+        url,
+        page,
+        shared,
+        pool,
+        history,
+        Some((stored, live)),
+    )
 }
 
-/// Starts only the history part of the actor of `relay`: no live socket and no live subscription. For `bigbrotr relay
+/// Starts only the history part of the actor of `relay`, whose pages were cut at `page` (`Stored::page`): no live socket
+/// and no live subscription. For `bigbrotr relay
 /// check`, which runs `Handle::probe` once and stops (docs/spec/collect.md#class): the probe's requests go out on the
 /// one history socket, so a relay that allows one connection per address gives its class, where a live socket beside
 /// it could take the only place. A probe writes no session row and takes no session id.
 pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
+    page: Option<u32>,
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
 ) -> Handle {
-    start(relay, url, shared, pool, sink, None)
+    start(relay, url, page, shared, pool, sink, None)
 }
 
 /// The tasks of one actor: the history part, whose reports go to `sink`, and with `live` the live part, from what
@@ -932,6 +948,7 @@ pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(
 fn start<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
+    page: Option<u32>,
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
@@ -953,6 +970,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
     if broad {
         first.broad_filters_refused = Some(true);
     }
+    first.page = page;
     let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
     let limit_zero_ignored = Arc::new(AtomicBool::new(false));
@@ -965,7 +983,9 @@ fn start<R: Resolve + Send + Sync + 'static>(
         broad: Arc::new(watch::channel(broad).0),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         probed: Arc::new(AtomicBool::new(false)),
-        page: Arc::new(AtomicU32::new(probe::PAGE_START)),
+        page: Arc::new(AtomicUsize::new(
+            page.map_or(PAGE_START, |cut| usize::try_from(cut).unwrap_or(usize::MAX)),
+        )),
         kinds,
         history_kinds,
         skips_stored,
@@ -1021,9 +1041,9 @@ struct Ctx<R> {
     limit_zero_ignored: Arc<AtomicBool>,
     /// A probe gave a result since the last live `REQ`: the next one tries the known kinds again (`Actor::filter`).
     probed: Arc<AtomicBool>,
-    /// The relay's page (docs/spec/collect.md#class), the `limit` of each page of a walk and of the live recovery: the
-    /// history part lowers it to the cut that a walk measured, and a probe sets it back.
-    page: Arc<AtomicU32>,
+    /// The `limit` of the first page of the next walk (docs/spec/collect.md#req-walk, rule 4), and of the live recovery,
+    /// at most `PAGE_START` there: the end of each walk sets it.
+    page: Arc<AtomicUsize>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
     /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind

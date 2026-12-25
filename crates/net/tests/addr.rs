@@ -226,13 +226,13 @@ mod addr {
             if refused {
                 table.on_refused(&refuser);
             }
-            assert_eq!(table.ceiling(&refuser), want, "step {n}");
-            assert_eq!(table.ceiling(&other), want, "step {n}: same host");
-            assert_eq!(table.ceiling(&elsewhere), 18, "step {n}: another host");
+            assert_eq!(table.pace_of(&refuser), want, "step {n}");
+            assert_eq!(table.pace_of(&other), want, "step {n}: same host");
+            assert_eq!(table.pace_of(&elsewhere), 18, "step {n}: another host");
         }
         // The ceiling bounds the requests of the minute: at 5, five go out and the sixth waits a whole minute.
         clock.advance(MINUTE);
-        assert_eq!(table.ceiling(&refuser), 5);
+        assert_eq!(table.pace_of(&refuser), 5);
         for relay in [&refuser, &other, &refuser, &other, &refuser] {
             let _slot = table.try_request(relay).unwrap();
         }
@@ -1442,7 +1442,7 @@ mod addr {
             }
         );
         assert_eq!(second, first);
-        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 2);
+        assert_eq!(table.pace_of(&r), REQUESTS_PER_MINUTE / 2);
         // A relay's own value during the pause lengthens it to that value, from now; the wait of the run stays.
         clock.advance(Duration::from_secs(30));
         let longer = table.refused(&other, Refusal::Http(503), Some(90), 0);
@@ -1458,7 +1458,7 @@ mod addr {
             longer
         );
         assert_eq!(table.paused(&other), Some(longer));
-        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 2);
+        assert_eq!(table.pace_of(&r), REQUESTS_PER_MINUTE / 2);
 
         // One millisecond before the end the pause still runs; at the end the next refusal doubles it.
         clock.advance(Duration::from_millis(89_999));
@@ -1473,7 +1473,7 @@ mod addr {
                 wait_s: 120
             }
         );
-        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 4);
+        assert_eq!(table.pace_of(&r), REQUESTS_PER_MINUTE / 4);
 
         // Every refused answer counts, by its answer; the host counts once in the paused hosts.
         let count = |answer: &str| {
@@ -1509,7 +1509,7 @@ mod addr {
         assert_eq!(table.paused(&r), pause);
         clock.advance(MINUTE);
         assert_eq!(refused(None), 120, "at the end of the pause");
-        assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 4);
+        assert_eq!(table.pace_of(&r), REQUESTS_PER_MINUTE / 4);
 
         // The pause of 120 s, then its quiet time less 1 ms.
         clock.advance(2 * MINUTE);
@@ -1784,7 +1784,7 @@ mod addr {
         let refuser = relay(0, 3);
         let pause = table.refused(&refuser, Refusal::Http(429), None, 0);
         table.on_refused(&refuser);
-        assert_eq!(table.ceiling(&refuser), 2);
+        assert_eq!(table.pace_of(&refuser), 2);
         let left = u64::try_from(pause.until_ms - clock.unix_ms()).unwrap();
         clock.advance(Duration::from_millis(left) + SECOND);
         assert_eq!(table.paused(&refuser), None);
@@ -1792,7 +1792,7 @@ mod addr {
             let _slot = table.try_request(&refuser).unwrap();
         }
         assert_eq!(table.try_request(&refuser).unwrap_err(), MINUTE);
-        assert_eq!(table.ceiling(&refuser), 2);
+        assert_eq!(table.pace_of(&refuser), 2);
 
         // A collect table lowered to the part of the census while it holds 6 places of an address.
         let lowered = Table::new(clock.clone(), &NetMetrics::default());

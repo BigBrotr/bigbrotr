@@ -164,7 +164,7 @@ async fn steps_printed() {
             let found = shown.lines().filter(|l| l.starts_with(&line)).count();
             assert_eq!(found, 1, "{line:?} in {shown}");
         }
-        let class = format!("  class    {word} · access anon · page 500 · broad filters ");
+        let class = format!("  class    {word} · access anon · broad filters ");
         assert!(shown.contains(&class), "{shown}");
         assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
     }
