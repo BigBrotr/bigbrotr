@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
     Announced, Asked, Discovered, Health, HealthDay, Latency, Latest, Limited, LimitedRounds, Live,
-    Missing, MissingWord, OpenSuccess, Pace, PaceFields, Received, Refused, RelayAlert, RelayDoc,
-    RelayFormat, RelayLinks, RelayState, RuleError, Sockets, Vantage,
+    Missing, MissingWord, OpenSuccess, Pace, PaceFields, Received, Refused, RefusedBy, RelayAlert,
+    RelayDoc, RelayFormat, RelayLinks, RelayState, RuleError, Sockets, Vantage,
 };
 use bigbrotr_core::pace::{LIVE_OPEN_READ_S, OPEN_READ_S, host_part};
 use bigbrotr_core::relay_state::{LIMITED_503_MS, Words};
@@ -78,10 +78,10 @@ pub(super) async fn relay(
         Measured::read(
             &reads,
             &r,
-            url.port(),
+            (url.port(), host_active),
             collect,
             vantage,
-            host_active,
+            &sessions,
             now_ms,
         )
         .await?
@@ -171,6 +171,8 @@ impl Measured {
                 last_ms: None,
                 paused_until_ms: None,
                 since_ms: None,
+                by: RefusedBy::default(),
+                login_ms: None,
                 words: None,
                 answer: None,
             },
@@ -198,20 +200,21 @@ impl Measured {
         })
     }
 
+    /// `host`: the port of the relay, and the `active` relays of its host.
     async fn read(
         reads: &Reads<'_>,
         r: &Registered,
-        port: u16,
+        host: (u16, u64),
         collect: &Collect,
         vantage: Vantage,
-        host_active: u64,
+        sessions: &Sessions,
         now_ms: i64,
     ) -> Result<Measured, LookupError> {
         let key = (r.id, r.host.0);
         let facts = evidence::facts(reads, &Rows::Relay(r.id, r.host.0), now_ms)
             .await?
             .pop();
-        let latest = check::latest(reads, key, port).await?;
+        let latest = check::latest(reads, key, host.0).await?;
         // the rows from the last answered round that the 503 rule reads in the 7 days, and from the run of refusals
         let from = (now_ms - WEEK_MS - LIMITED_503_MS).min(r.refused_since_ms.unwrap_or(i64::MAX));
         let lines = evidence::lines(reads, key, from, now_ms).await?;
@@ -225,7 +228,7 @@ impl Measured {
         );
         let (count, last_ms, answer) = evidence::refused(&lines, now_ms);
         let delivers = evidence::delivers(&rounds, &lines);
-        let pace = pace(r, collect, words, &lines, (host_active, delivers))?;
+        let pace = pace(r, collect, words, &lines, (host.1, delivers))?;
         Ok(Measured {
             refused: Refused {
                 last: "7d".to_owned(),
@@ -233,6 +236,8 @@ impl Measured {
                 last_ms,
                 paused_until_ms: r.refused_until_ms.filter(|u| *u > now_ms),
                 since_ms: r.refused_since_ms,
+                by: evidence::refused_by(&lines, sessions.refused_7d(), now_ms),
+                login_ms: sessions.login_ms(evidence::last_read(&lines)),
                 words,
                 answer,
             },
@@ -552,6 +557,12 @@ struct Sessions {
     rejected: u64,
     announced_24h: u64,
     announced_total: u64,
+    login_7d: u64,
+    rate_7d: u64,
+    /// The end of the last session in which the relay asked for a login, and of the last one that brought something or
+    /// ended well; 0 with none.
+    login_ms: i64,
+    gave_ms: i64,
 }
 
 impl Sessions {
@@ -559,6 +570,7 @@ impl Sessions {
         let open = "status = 'open'";
         // no time for an open session: `ended` is NULL
         let day = format!("ended >= fromUnixTimestamp64Milli({})", now_ms - DAY_MS);
+        let week = format!("ended >= fromUnixTimestamp64Milli({})", now_ms - WEEK_MS);
         reads
             .query(&format!(
                 "SELECT countIf({open} AND method = 'live') AS live, countIf({open} AND method != 'live') AS history, \
@@ -568,7 +580,12 @@ impl Sessions {
                    sumIf(found, status != 'open' AND method != 'neg') AS total, \
                    sumIf(arraySum(mapValues(rejected)), status != 'open') AS rejected, \
                    sumIf(found, {day} AND method = 'neg') AS announced_24h, \
-                   sumIf(found, status != 'open' AND method = 'neg') AS announced_total \
+                   sumIf(found, status != 'open' AND method = 'neg') AS announced_total, \
+                   countIf({week} AND status = 'refused_auth') AS login_7d, \
+                   countIf({week} AND status = 'refused') AS rate_7d, \
+                   toUnixTimestamp64Milli(maxIf(assumeNotNull(ended), status = 'refused_auth')) AS login_ms, \
+                   toUnixTimestamp64Milli(maxIf(assumeNotNull(ended), \
+                     status = 'ok' OR status NOT IN ('open', 'refused_auth') AND found > 0)) AS gave_ms \
                  FROM bb.session WHERE relay_id = ?"
             ))
             .bind(relay)
@@ -593,8 +610,27 @@ impl Sessions {
         }
     }
 
+    /// The sessions of 7 days that ended with a refusal.
+    fn refused_7d(&self) -> RefusedBy {
+        RefusedBy {
+            login: self.login_7d,
+            rate: self.rate_7d,
+            ..RefusedBy::default()
+        }
+    }
+
+    /// When the relay last asked for a login, if it gave nothing since: no session, no `read` of the census (`read`:
+    /// the newest, and whether it asked too), and no live session that it has let open.
+    fn login_ms(&self, read: Option<(i64, bool)>) -> Option<i64> {
+        let (at, asked) = read.unwrap_or_default();
+        let login = self.login_ms.max(if asked { at } else { 0 });
+        let gave = self.gave_ms.max(if asked { 0 } else { at });
+        (login > gave.max(self.since_ms)).then_some(login)
+    }
+
     fn received(&self) -> Received {
         Received {
+            open_sessions: self.live + self.history,
             last_24h: self.last_24h,
             total: self.total,
             rejected: self.rejected,

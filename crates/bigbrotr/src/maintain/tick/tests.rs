@@ -9,6 +9,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
+use bigbrotr_store::pg::rows::derived as checkpoint;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::pg::rows::role_status::{self, Role, State};
@@ -29,10 +30,14 @@ mod schema;
 
 const HOUR: i64 = 3_600_000;
 
+/// The key `backups` of a test: another number than the default.
+pub(in crate::maintain) const BACKUP_DAYS: u32 = 141;
+
 /// What the jobs of a test take from the configuration, with a guard that the disk of the test engine never meets.
 pub(in crate::maintain) fn checked() -> Checked {
     Checked {
         disk_free_min: DiskFreeMin::Bytes(1),
+        backup_days: BACKUP_DAYS,
         clickhouse_share: derived().split.clickhouse,
     }
 }
@@ -81,6 +86,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         silent_ms: None,
         evaluated_ms: None,
         lag: Lag::default(),
+        behind: None,
         jobs: Jobs::new(
             &[],
             admin(db).await,
@@ -945,6 +951,69 @@ async fn record_part_broken() {
         (r.state, r.since, r.resolved_at),
         (alert_state::State::Resolved, Some(at(NOW)), Some(at(last)))
     );
+    unlock(m).await;
+}
+
+// alerts::derived_lag. Property: a read index that is not whole for more than 24 h fires `DerivedLag`, severity `warn`,
+// after its 60 minutes and not before; the time counts from the first failure, also over a try in between, so a table
+// that failed two hours ago is not named. A marked day of a read index that waits longer than 24 h is named beside it.
+// Both ways end it: the rebuild that writes `ok` and the mark that goes. Source of truth: docs/spec/flow.md#alerts
+// (`DerivedLag`), the rows and times written here.
+#[tokio::test]
+async fn derived_lag() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let put = async |tbl: &str, state: checkpoint::State, ms: i64| {
+        let row = checkpoint::Derived {
+            tbl: tbl.to_owned(),
+            done_ins: 0,
+            epoch: 1,
+            canon: 0,
+            canon_removed: None,
+            kept_months: Vec::new(),
+            rolled: 0,
+            state,
+            updated: at(ms),
+        };
+        checkpoint::put(db.postgres(), &row).await.unwrap();
+    };
+    put("tags", checkpoint::State::Failed, NOW - 25 * HOUR).await;
+    put("tags", checkpoint::State::Rebuilding, NOW - 60_000).await;
+    put("id_index", checkpoint::State::Failed, NOW - 2 * HOUR).await;
+    let mark = "INSERT INTO marked_day (tbl, ins, since) VALUES ('by_time', 20000, $1)";
+    pg.execute(mark, &[&at(NOW - 72 * HOUR)]).await.unwrap();
+
+    let url = db.postgres_url();
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    let mut tick = async |ms: i64| {
+        row::upsert(db.postgres(), &collect(ms, ms)).await.unwrap();
+        m.tick(at(ms)).await;
+        firing(&db).await
+    };
+    // The first tick reads how far the tables are, the second one judges it.
+    let none: [&str; 0] = [];
+    assert_eq!(tick(NOW).await, none);
+    let from = NOW + 10_000;
+    assert_eq!(tick(from).await, none);
+    assert_eq!(tick(from + HOUR - 10_000).await, none);
+    assert_eq!(tick(from + HOUR).await, ["DerivedLag"]);
+    let r = stored_row(&db, "DerivedLag").await;
+    assert_eq!(r.severity, alert_state::Severity::Warn);
+    assert_eq!(
+        r.value.as_deref(),
+        Some("tags not whole for 26 h, marked days of a read index wait for 3 d 1 h")
+    );
+
+    put("tags", checkpoint::State::Ok, from + HOUR).await;
+    assert_eq!(tick(from + HOUR + 10_000).await, ["DerivedLag"]);
+    assert_eq!(
+        tick(from + HOUR + 20_000).await,
+        ["DerivedLag"],
+        "the marked day waits"
+    );
+    pg.execute("DELETE FROM marked_day", &[]).await.unwrap();
+    tick(from + HOUR + 30_000).await;
+    assert_eq!(tick(from + HOUR + 40_000).await, none);
     unlock(m).await;
 }
 

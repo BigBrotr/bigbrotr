@@ -2,7 +2,6 @@
 //! then one line for each group of checks, with the mark of the group first. In a pipe each check is a record of its
 //! own: the word of its mark, the group, the check and its value.
 
-use bigbrotr_query::missing::label;
 use bigbrotr_store::ops::doctor::{
     CensusRounds, ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, NotChecked,
     ROLES_STOPPED, Severity,
@@ -398,7 +397,7 @@ fn data(d: &Data) -> Group {
     // With no count the line of the sightings has said why.
     let why = of.count.and_then(|_| of.no_relays());
     arrivals.extend(why.map(|word| {
-        let why = format!("their relays and times {}", label(word));
+        let why = format!("their relays and times {}", word.label());
         Item::fact("relays_with_sightings", why.clone(), why)
     }));
     arrivals.extend(of.relays.map(|n| {

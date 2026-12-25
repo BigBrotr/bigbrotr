@@ -130,8 +130,8 @@ impl std::error::Error for LookupError {
     }
 }
 
-/// One event with its presence summary at `at_ms` (default: `as_of`, the W of the newest `batch` row of collect; before
-/// the first epoch of collect `now_ms`, the time of the caller).
+/// One event with its presence summary at `at_ms` (default: W, so what live brought is in it at once; before the first
+/// epoch of collect `now_ms`, the time of the caller).
 /// An id goes through `bb.event_by_id`; an address gives the current version of its coordinate
 /// (docs/spec/data.md#current-state, future rule included).
 pub async fn event(
@@ -473,6 +473,11 @@ struct Body {
 const BODY: &str =
     "id, pubkey, kind, created_at, tags, content, sig, toString(level) AS level, insert_day";
 
+/// The same of a row of `event_found`, which has no marks: `bb.event_by_id` costs the plans of their reads too.
+const FOUND: &str = "lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at, \
+     e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content, \
+     if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, toString(e.level) AS level, toDate(e.ins) AS insert_day";
+
 /// The bytes of one list of texts in a statement, whose text the engine takes up to 262,144 bytes (`max_query_size`).
 const LIST_BYTES: usize = 196_608;
 
@@ -547,7 +552,7 @@ impl<'s> Reads<'s> {
     }
 
     async fn as_of(&self) -> Result<i64, Error> {
-        Ok(self.door.store.w_ms().await?.unwrap_or(0))
+        Ok(self.door.store.as_of_ms().await?.unwrap_or(0))
     }
 
     /// The instant of an answer (`Reads::at`), and the look at `id_index` before the reads through it.
@@ -568,7 +573,9 @@ impl<'s> Reads<'s> {
     /// The body of the id `hex` through `id_index`, after the look `before`.
     async fn by_id(&self, hex: &str, before: &Look) -> Result<Body, LookupError> {
         let found: Option<Body> = self
-            .query(&format!("SELECT {BODY} FROM bb.event_by_id(id = '{hex}')"))
+            .query(&format!(
+                "SELECT {FOUND} FROM bigbrotr.event_found(id = '{hex}') AS e"
+            ))
             .fetch_optional()
             .await
             .map_err(ch_error("read the event by id"))?;

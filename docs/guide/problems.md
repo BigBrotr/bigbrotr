@@ -48,7 +48,8 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | It says | Why | What to do |
 |---|---|---|
 | waiting (rate limit) | the relay asked for a pause | nothing: BigBrotr asks again later, and less often |
-| refuses this installation | the relay blocks it, or wants a login or a payment | nothing, or talk to its operator; [what they see](https://bigbrotr.com/operators) |
+| asks for a login | the relay gives events only after a login (NIP-42), and this version answers none | nothing |
+| refuses this installation | the relay blocks it, or wants a payment | nothing, or talk to its operator; [what they see](https://bigbrotr.com/operators) |
 | is down | no connection from this host for some checks | nothing: it is checked again. If other hosts reach it, look at the next line |
 | `timeout` at every try, and others reach it | `BIGBROTR_MTU` in `.env` is larger than your path to the internet carries | delete that line, then apply |
 | only an IPv6 address | this host has no IPv6 | nothing, until the host has it |

@@ -63,10 +63,6 @@ impl Head {
     pub fn doc(&self) -> &EventDoc {
         &self.doc
     }
-
-    pub fn plan(&self) -> Plan {
-        self.plan
-    }
 }
 
 /// The parts of the document of an event that say where it was seen, with the words of those that are missing.
@@ -271,6 +267,7 @@ impl Reads<'_> {
                 vanish_requested: None,
                 replaced,
             },
+            marks_as_of_ms: None,
             deletion_request: None,
             vanish_request: None,
             versions,

@@ -27,7 +27,9 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
-use crate::alerts::{self, Backup, Beside, Change, Evaluation, Inputs, Previous, RelayDown};
+use crate::alerts::{
+    self, Backup, Behind, Beside, Change, Evaluation, Inputs, Previous, RelayDown,
+};
 use crate::config::FromKeys;
 use crate::date::unix_ms;
 use crate::maintain::jobs::Jobs;
@@ -92,6 +94,8 @@ pub(crate) struct Maintain<'a> {
     /// The last tick that evaluated the rules, Unix ms: `status` says `ok` only beside a new one.
     pub(crate) evaluated_ms: Option<i64>,
     pub(crate) lag: Lag,
+    /// What `lag` read at the tick before; `None` when it read nothing.
+    pub(crate) behind: Option<Behind>,
     pub(crate) jobs: Jobs,
 }
 
@@ -258,9 +262,12 @@ impl Maintain<'_> {
         let lag = self
             .lag
             .read(self.store, &self.coordination, self.target.is_some(), now);
-        if let Some(Err(e)) = engine.of(lag).await {
-            tracing::warn!(error = %e, "how far the jobs are was not read; the next tick reads it");
-        }
+        self.behind = engine.of(lag).await.and_then(|read| {
+            read.map_err(|e| {
+                tracing::warn!(error = %e, "how far the jobs are was not read; the next tick reads it");
+            })
+            .ok()
+        });
         engine.of(self.jobs.start(self.store, now)).await;
     }
 
@@ -441,6 +448,7 @@ impl Maintain<'_> {
                 .map(|t| unix_ms(now).saturating_sub(unix_ms(t))),
             none_done: facts.done_at.is_none(),
             chain_bad: Some(facts.bad_chains),
+            record_bad: facts.record_bad,
             late_proof: facts
                 .cycle
                 .and_then(|cycle| verify::late(&cycle, unix_ms(now))),
@@ -547,6 +555,7 @@ impl Maintain<'_> {
                 None => None,
             },
             scrub_failed: self.jobs.scrub_failed(),
+            behind: self.behind.clone(),
             growth_per_day: self.growth(now, engine).await.map_err(|e| e.to_string())?,
         };
         let inputs = alerts::inputs(&rows, &relays, &self.keys, &beside, now_ms)

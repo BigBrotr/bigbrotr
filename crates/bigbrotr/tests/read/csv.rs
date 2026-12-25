@@ -39,7 +39,7 @@ async fn says_when_more_follows() {
     );
     record::ch(&db, &kinds).await;
     for args in [
-        &["relay", "list", "--sort", "url"][..],
+        &["relay", "list", "--sort", "relay"][..],
         &[
             "stats",
             "events",
@@ -54,7 +54,7 @@ async fn says_when_more_follows() {
         let page = pages::printed(&[args, &["--limit", "100", "--json"]].concat(), &env);
         let page: Value = serde_json::from_str(&page).unwrap();
         for (row, item) in first[1..].iter().zip(page["items"].as_array().unwrap()) {
-            let named = item["url"].as_str().map(|url| format!("\"{url}\","));
+            let named = item["relay"].as_str().map(|url| format!("\"{url}\","));
             let kind = || format!("\"2026-11-28\",{},", item["kind"]);
             assert!(
                 row.starts_with(&named.unwrap_or_else(kind)),

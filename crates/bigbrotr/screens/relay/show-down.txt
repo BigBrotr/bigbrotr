@@ -14,8 +14,9 @@ live        socket backoff · sockets live 0, history 0
             4 attempts failed · next attempt 2026-12-09 10:45:17 UTC
             last error: timeout: no TCP connect in 10 s
             0.4 % of the new events of the last 24 h came from no other relay
-received    544,918 in the sessions of the last 24 h · 0 announced
-            1,733,207 in all sessions · 9,104,331 announced · 0 rejected
+received    544,918 in the sessions that ended in the last 24 h · 0 announced
+            1,733,207 in all that ended · 9,104,331 announced · 0 rejected
+            1 session is open, not counted yet
 history     from 2021-01-01 · 98.0 % of the window covered
             last history session ok
 checks      14:05 UTC · open 187 ms fail timeout: no TCP connect in 10 s · v4
@@ -25,3 +26,5 @@ latency     24 h median from this installation · 48 checks
 rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
 asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals
 alerts      none
+more:       bigbrotr stats relay wss://relay.example.com
+            bigbrotr relay show wss://relay.example.com -v

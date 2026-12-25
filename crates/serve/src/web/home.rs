@@ -252,7 +252,7 @@ impl HomePage {
                 .and_then(|doc| up_tile(context, doc, known.collects)),
         ];
         let as_of_ms = known.up.as_ref().map_or(now_ms, |doc| doc.as_of_ms);
-        let mut json = vec!["/v1/relays/counts?by=health".to_owned()];
+        let mut json = vec!["/v1/relays/count?by=health".to_owned()];
         if known.status.is_some() && context.reader.is_ops() {
             json.push("/v1/status".to_owned());
         }
@@ -520,9 +520,9 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
         ));
     }
     Some(note(
-        "This installation has just started",
+        "No day is counted here yet",
         vec![fmt::said(&format!(
-            "The numbers on this page are what it has so far, not yet numbers of the network. The first whole day is \
+            "The numbers on this page are what this installation has so far, not yet numbers of the network. A day is \
              counted after midnight UTC: come back at {at} UTC."
         ))],
     ))

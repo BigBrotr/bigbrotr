@@ -486,7 +486,7 @@ Every surface reads the word through one expression (`store::pg::rows::health`),
 | `unknown`, "not checked yet" | the last heartbeat of the census is older than 3 ticks (30 s), or `health_until` is over or was never written: a relay that only collect has reached has no word yet. Also a relay that has refused this installation for 7 days ([refusals](#refusals)), whose own words stand in the place of this one |
 | `up`, `down` | else, the stored word |
 
-So `up`, `down` and `unknown` add up to the `active` relays that the census measures, and `status`, `/v1/status`, `status census`, `relay list --count-by health`, `/v1/relays/counts` and the home page give the same three numbers. "Down" is a word of the census alone. What collect says of its sockets has words of its own: a relay whose last connection failed "does not connect now".
+So `up`, `down` and `unknown` add up to the `active` relays that the census measures, and `status`, `/v1/status`, `status census`, `relay list --count-by health`, `/v1/relays/count` and the home page give the same three numbers. "Down" is a word of the census alone. What collect says of its sockets has words of its own: a relay whose last connection failed "does not connect now".
 
 <a id="failing"></a>
 **One failure is a fact, not a word.** In the test corpus 95.3% of single failures recover (measured), so a failed round changes no health until it is the third in a row. The surfaces say it beside the word: `failing` of the relay document has the census `open` + `read` checks of the last 24 h from the first failed one on. `since_ms` is the time of that one, `checks` counts those that the relay answered or failed, and `failed` the failed ones: "2 of 3 checks failed since 14:05". A refused, a skipped and an `unknown` check are not among them. It is `null` with no failed check in 24 h, and for a relay that is not `up`.
@@ -499,6 +499,7 @@ So `up`, `down` and `unknown` add up to the `active` relays that the census meas
 | `alias` | "it is a copy of wss://relay.example.com" |
 | `blocked` | "you blocked it" |
 | in a run of refusals ([refusals](#refusals)) | "it refuses this installation since 2026-11-02 14:05 UTC (HTTP 403)", from the first refused round, with the last answer |
+| `active`, `up` or `unknown` or with the census off, that asked for a login the last time that a session or a check read it | "it asks for a login (NIP-42): nothing can be read without it"; `relay show` adds that this version answers no such request, until collect applies `[collect] auth` ([collect.md#auth](collect.md#auth)) |
 | `active`, `up` | "it answers", or "it answers, but 2 of 3 checks failed since 2026-12-09 14:05 UTC" ([a failure](#failing)) |
 | `active`, `down`, and `dormant` | "it does not answer since 2026-12-09 14:05 UTC", from the first failed round after its last answer; without the time when no round tells it |
 | `active`, `unknown` | "not known yet" |
@@ -688,7 +689,7 @@ wss://relay.example.com · clearnet · relay 4127 · active (up)
   net     skip    no-database (asn_database empty)
   geo     skip    no-database (geo_database empty)
   canary  ok      3 of 3 canary relays and DNS reachable
-one-off check: printed, not stored. Add --store to write it as a round.
+one-off check: printed, not stored.
 ```
 
 Release: v0.3 (`open`, `read`), v0.5 (the other checks).
@@ -1178,7 +1179,7 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
 
 ```json
 {
-  "url": "wss://relay.example.com", "network": "clearnet",
+  "relay": "wss://relay.example.com", "network": "clearnet",
   "state": "active", "health": "up", "collected": true,
   "aliases": ["wss://relay.example.com/inbox", "wss://relay.example.com/nostr"],
   "discovered": { "at_ms": 1710144171000, "source": "event" },

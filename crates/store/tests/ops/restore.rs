@@ -48,7 +48,7 @@ use super::{W_MS, clean_stop, copy, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 9] = [
+const RANDOM: [&str; 10] = [
     "checks",
     "rounds",
     "relay_state_log",
@@ -58,6 +58,7 @@ const RANDOM: [&str; 9] = [
     "headline_log",
     "kind_lists",
     "prune_kept",
+    "prune_stats",
 ];
 
 /// A folder of the test under the target folder of cargo, removed when the test ends.
@@ -252,6 +253,21 @@ async fn as_postgres_user(b: &TempDb, user: &str, password: &str) -> Store {
 pub(crate) async fn on_a_new_host(target: &Target, id: &str) -> RestoreDoc {
     let b = TempDb::unmigrated().await;
     onto(&b, target, id).await.unwrap()
+}
+
+/// The times at which collect read an address, one row a time, by the rows of the record and by `collect_span`
+/// (docs/spec/data.md#collect-span).
+pub(crate) const OF_ROWS: &str = "SELECT relay, started AS a, greatest(started, ended) AS b FROM sessions UNION ALL \
+     SELECT relay, at, at FROM checks WHERE type IN ('open', 'read') AND method = 128 AND relay != 0";
+pub(crate) const KEPT: &str = "SELECT relay, first_at AS a, last_at AS b FROM collect_span";
+
+/// The first and the last of the times `from`, `OF_ROWS` or `KEPT`, for each address.
+pub(crate) async fn read_times(db: &TempDb, from: &str) -> Vec<(u32, i64, i64)> {
+    let sql = format!(
+        "SELECT relay, toUnixTimestamp64Milli(min(a)), toUnixTimestamp64Milli(max(b)) FROM ({from}) \
+         GROUP BY relay ORDER BY relay"
+    );
+    db.clickhouse().query(&sql).fetch_all().await.unwrap()
 }
 
 /// The restore of the backup `id` at `target` into the pair of `b`, as `on_a_new_host` runs it.
@@ -460,6 +476,7 @@ async fn backup_verify_restores_counts() {
         "config_log",
         "prune_kept",
         "prune_log",
+        "prune_stats",
         "retention",
         "imports",
         "headline_log",
@@ -485,6 +502,11 @@ async fn backup_verify_restores_counts() {
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
+    // No piece holds `collect_span`: it is computed from the rows that came back.
+    let there = read_times(&a, OF_ROWS).await;
+    assert!(!there.is_empty() && !named.contains(&"collect_span"));
+    assert_eq!(read_times(&a, KEPT).await, there);
+    assert_eq!(read_times(&b, KEPT).await, there);
     let pg = pg_rows(&b).await;
     for f in &m.postgres {
         let n = pg
@@ -851,7 +873,7 @@ async fn rows_written_during_the_backup() {
         a.store(),
         &target,
         plan(start()),
-        Hooks::awaiting(Point::Counted("sessions"), plant),
+        Hooks::awaiting(Point::Listed("sessions"), plant),
     )
     .await
     .unwrap();

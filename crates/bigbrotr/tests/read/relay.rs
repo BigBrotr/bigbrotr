@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use bigbrotr_replay::{Config, Rate, Server};
 use bigbrotr_store::testkit::TempDb;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::common::role::{RELAYS_AT, hosts, urls};
 use super::common::schema::validate;
@@ -51,12 +51,72 @@ fn document(args: &[&str], env: &[(&str, String)]) -> Value {
     doc
 }
 
+// Property: a relay that asks for a login in the place of an event is named so, and not as one that nobody checked; its
+// refusals are counted by word, those of collect with those of the census. A login that was asked before the relay gave
+// something is no wall. A session that is open is not counted yet, and is no 0.
+// Source of truth: docs/spec/api.md#res-relay (`refused`, `received`), docs/spec/census.md#sentence and the rows written
+// here.
+#[tokio::test]
+async fn login_wall_is_named() {
+    let (db, env) = installed().await;
+    let now = record::now_ms();
+    let session = async |id: u32, relay: u32, ended: Option<i64>, status: &str, found: u32| {
+        let at = |ms: i64| format!("fromUnixTimestamp64Milli({ms})");
+        let end = ended.map_or("NULL".to_owned(), at);
+        let row = format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, status) \
+             VALUES ({id}, {relay}, 'anon', 'req', '{{}}', 1, 2, {}, {end}, {found}, 0, '{status}')",
+            at(ended.unwrap_or(now) - MIN)
+        );
+        record::ch(&db, &row).await;
+    };
+    // 17 asks each time; 18 asked once, and gave three events later; 20 is read now
+    for (id, hours) in [(1, 50), (2, 5), (3, 1)] {
+        session(id, 17, Some(now - hours * HOUR), "refused_auth", 0).await;
+    }
+    session(4, 17, Some(now - 9 * DAY), "refused_auth", 0).await;
+    session(5, 18, Some(now - 5 * HOUR), "refused_auth", 0).await;
+    session(6, 18, Some(now - 2 * HOUR), "ok", 3).await;
+    session(7, 20, None, "open", 0).await;
+    let rows = [
+        record::Chk::census("read", 17, 1, now - 2 * HOUR, "fail").reason("auth-required"),
+        record::Chk::census("read", 17, 1, now - 3 * HOUR, "fail").reason("payment-required"),
+        record::Chk::census("open", 20, 2, now - 2 * HOUR, "fail")
+            .reason("http")
+            .http(403),
+    ];
+    record::checks(&db, &rows).await;
+
+    let wall = document(&["relay", "show", "17"], &env);
+    let by = serde_json::json!({ "login": 4, "rate": 0, "payment": 1, "blocked": 0 });
+    assert_eq!(wall["refused"]["by"], by);
+    assert_eq!(wall["refused"]["login_ms"], now - HOUR);
+    let shown = pages::printed(&["relay", "show", "17"], &env);
+    let answer = shown.lines().next().unwrap();
+    assert!(answer.contains("asks for a login (NIP-42)"), "{shown}");
+    assert!(!shown.contains("not checked yet"), "{shown}");
+    assert!(shown.contains("in 7 d: login 4, payment 1"), "{shown}");
+
+    let gave = document(&["relay", "show", "18"], &env);
+    assert_eq!(gave["refused"]["login_ms"], Value::Null);
+    assert_eq!(gave["refused"]["by"]["login"], 1);
+    let gave = pages::printed(&["relay", "show", "18"], &env);
+    assert!(!gave.contains("asks for a login"), "{gave}");
+
+    let open = document(&["relay", "show", "20"], &env);
+    assert_eq!(open["received"]["open_sessions"], 1);
+    assert_eq!(open["refused"]["by"]["blocked"], 1);
+    let open = pages::printed(&["relay", "show", "20"], &env);
+    let received = open.lines().find(|l| l.starts_with("received")).unwrap();
+    assert_eq!(received, "received\t1 session is open, not counted yet");
+}
+
 // Property: a relay is named by its URL, its host (`host[:port][/path]`, read as `wss://`, the host in any case) or
-// its number, and each form gives the document of the same relay: another port or path is another relay, never a guess
-// among the relays of a host. A number of no relay, one with more digits than a number can have, and the number of the
-// pseudo relay of an import exit 4 as a URL of no relay does; a text of no form exits 2, and `://` in a path makes no
-// scheme. `relay add` takes the bare host too. Source of truth: docs/spec/cli.md#grammar and
-// #exit-codes, docs/spec/census.md#url-rules, and the rows written here.
+// its number, and each form gives the document of the same relay, and names the same relay to `query`: another port or
+// path is another relay, never a guess among the relays of a host. A number of no relay, one with more digits than a
+// number can have, and the number of the pseudo relay of an import exit 4 as a URL of no relay does; a text of no form
+// exits 2, and `://` in a path makes no scheme. `relay add` takes the bare host too. Source of truth:
+// docs/spec/cli.md#grammar and #exit-codes, docs/spec/census.md#url-rules, and the rows written here.
 #[tokio::test]
 async fn reference_forms() {
     let (db, env) = installed().await;
@@ -75,6 +135,7 @@ async fn reference_forms() {
                 "NOS.lol/",
                 " Nos.Lol:443 ",
                 "17",
+                " 17 ",
                 "0017",
             ][..],
             "wss://nos.lol",
@@ -87,10 +148,17 @@ async fn reference_forms() {
             .iter()
             .map(|name| document(&["relay", "show", name], &env))
             .collect();
-        assert_eq!(docs[0]["url"], url);
+        assert_eq!(docs[0]["relay"], url);
         assert_eq!(docs[0]["relay_id"], id);
         for (doc, name) in docs.iter().zip(names) {
             assert_eq!(doc, &docs[0], "{name}");
+            // the citation names the relay that `query` read
+            let count = document(&["query", "--relay", name, "--count"], &env);
+            let cite = count["cite"].as_str().unwrap();
+            assert!(
+                cite.contains(&format!(" · count on {url} · ")),
+                "{name}: {cite}"
+            );
         }
     }
     for name in [
@@ -141,7 +209,7 @@ async fn reference_forms() {
         "",
     );
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["items"][0]["url"], "wss://nos.lol/Inbox", "{doc}");
+    assert_eq!(doc["items"][0]["relay"], "wss://nos.lol/Inbox", "{doc}");
 }
 
 // Property: `relay show`, `relay block`, `relay unblock` and the question of `relay block` print the canonical URL and
@@ -203,7 +271,8 @@ async fn header_names_url_and_number() {
 
 // Property: `relay show` of a relay that collect does not read says why in its first sentence and exits 0; a URL that a
 // discovery named and the census has not checked exits 4 with the command that checks it, not with the one that adds it.
-// Source of truth: docs/spec/cli.md#relay and docs/spec/census.md#life-cycle, and the rows written here.
+// Such a URL can be blocked as one that nobody named: the plan and the question come before anything is written. Source of
+// truth: docs/spec/cli.md#relay and docs/spec/census.md#life-cycle, and the rows written here.
 #[tokio::test]
 async fn show_says_why_a_relay_is_not_read() {
     let (db, env) = installed().await;
@@ -243,6 +312,17 @@ async fn show_says_why_a_relay_is_not_read() {
             said.contains(&format!("\n    bigbrotr relay {fix} {of}\n")),
             "{said}"
         );
+        let plan = document(&["relay", "block", of, "--dry-run"], &env);
+        assert_eq!(
+            (&plan["relay"], &plan["was"], &plan["relay_id"]),
+            (&json!(of), &json!("unknown"), &Value::Null)
+        );
+        let (code, question) = terminal::run(&["relay", "block", of], "", |script| {
+            script.envs(env.iter().map(|(k, v)| (*k, v)));
+        });
+        assert_eq!(code, Some(2), "{question}");
+        let asks = format!("Block {of} (no relay of the registry)?");
+        assert_eq!(question.lines().next(), Some(asks.as_str()), "{question}");
     }
 }
 
@@ -288,7 +368,7 @@ async fn check_replaces_probe() {
     .await;
     let doc = document(&["relay", "check", "7"], &env);
     assert_eq!(
-        (&doc["url"], &doc["relay_id"]),
+        (&doc["relay"], &doc["relay_id"]),
         (&url.as_str().into(), &7.into())
     );
     let out = bigbrotr(&["relay", "check", "7"], &env, "");
@@ -399,7 +479,7 @@ async fn block_refusal_and_dry_run() {
     assert_eq!(
         doc,
         serde_json::json!({
-            "format": "bigbrotr.relay.block/1", "ok": true, "url": "wss://nos.lol", "relay_id": 17, "was": "active",
+            "format": "bigbrotr.relay.block/1", "ok": true, "relay": "wss://nos.lol", "relay_id": 17, "was": "active",
             "changed": false, "dry_run": true, "plan": {"health": null, "sockets": 2, "received": 3}
         })
     );
@@ -659,7 +739,7 @@ async fn alias_and_undo() {
     assert_eq!(
         doc,
         serde_json::json!({
-            "format": "bigbrotr.relay.alias/1", "ok": true, "url": INBOX, "relay": 19, "state": "alias", "was": "active",
+            "format": "bigbrotr.relay.alias/1", "ok": true, "relay": INBOX, "relay_id": 19, "state": "alias", "was": "active",
             "alias_of": ROOT, "map_version": 1, "map_loaded": false
         })
     );
@@ -727,7 +807,7 @@ fn normalize_in_words() {
 async fn list_all_pages() {
     let (_db, env) = pages::installed(250, record::now_ms()).await;
     let urls: Vec<String> = pages::relays(250).into_iter().map(|r| r.url).collect();
-    let list = ["relay", "list", "--sort", "url"];
+    let list = ["relay", "list", "--sort", "relay"];
 
     let shown = pages::printed(&[&list[..], &["--all", "-q"]].concat(), &env);
     assert_eq!(shown.lines().collect::<Vec<_>>(), urls);
@@ -743,7 +823,7 @@ async fn list_all_pages() {
     assert_eq!(pages::sizes(&walk), [100, 100, 50]);
     let listed: Vec<Value> = pages::items(&walk)
         .iter()
-        .map(|i| i["url"].clone())
+        .map(|i| i["relay"].clone())
         .collect();
     assert_eq!(listed, urls);
     assert_eq!(pages::items(&walk), pages::by_hand(&limit("100"), &env));
@@ -774,7 +854,7 @@ async fn list_all_pages() {
     let lines: Vec<&str> = shown.lines().collect();
     // The header, the rows, and the four lines of the footer.
     assert_eq!(lines.len(), 255, "{shown}");
-    assert!(lines[0].starts_with("URL "), "{shown}");
+    assert!(lines[0].starts_with("RELAY "), "{shown}");
     assert!(
         lines[1].starts_with("wss://r001.example ")
             && lines[250].starts_with("wss://r250.example ")
@@ -798,7 +878,7 @@ async fn a_row_enters_between_two_pages() {
     let now = record::now_ms();
     let (db, env) = pages::installed(250, now).await;
     let args = [
-        "relay", "list", "--scope", "known", "--sort", "url", "--json", "--all", "--limit", "1",
+        "relay", "list", "--scope", "known", "--sort", "relay", "--json", "--all", "--limit", "1",
     ];
     let walk = || {
         Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
@@ -829,7 +909,7 @@ async fn a_row_enters_between_two_pages() {
         .collect();
     let walked: Vec<Value> = pages::items(&walked)
         .iter()
-        .map(|i| i["url"].clone())
+        .map(|i| i["relay"].clone())
         .collect();
     let mut want: Vec<String> = pages::relays(250).into_iter().map(|r| r.url).collect();
     want.push("wss://z.example".to_owned());

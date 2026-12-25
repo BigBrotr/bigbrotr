@@ -24,7 +24,7 @@ use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::Role;
 
 use crate::config::FromKeys;
-use crate::render::form::{age, size};
+use crate::render::form::{age, few, size};
 use crate::site::here;
 use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, PARTS_HOT};
 use crate::status::{self, PRUNE, Rows, STALE_MS, Unread};
@@ -53,6 +53,8 @@ const STARTS_MS: i64 = 10 * 60_000;
 const GROWTH: &str = "history guard in";
 /// `BackupLate`: the last good backup is older than this (start value).
 pub(crate) const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
+/// `DerivedLag`: longer than any rebuild or day job takes on a machine that keeps up (start value).
+const DERIVED_MS: i64 = DAY_MS;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
 const DISK_DAYS: u64 = 14;
 
@@ -111,8 +113,21 @@ pub(crate) struct Backup {
     pub(crate) none_done: bool,
     /// The partitions whose backup chain a failed verify marked bad; `None` while not read.
     pub(crate) chain_bad: Option<u64>,
+    /// The partitions of the record that a verify found damaged on the data disk of this host.
+    pub(crate) record_bad: u64,
     /// How many partitions of the newest backup have no proof of the last 33 days (`verify::late`); `None` with none.
     pub(crate) late_proof: Option<String>,
+}
+
+/// How far the derived tables are behind the record, ms.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Behind {
+    /// Since the end of the oldest closed insert day that a table of the statistics lacks; 0 with none.
+    pub(crate) statistics_ms: i64,
+    /// The tables and read indexes that are not whole, each for how long, the oldest first.
+    pub(crate) incomplete: Vec<(String, i64)>,
+    /// Since the oldest mark of an insert day whose rows a read index can lack; 0 with none.
+    pub(crate) marked_ms: i64,
 }
 
 /// The values that the conditions read, from the status rows: `None` where the rows hold no value, and no condition
@@ -180,6 +195,8 @@ pub(crate) struct Inputs {
     pub(crate) record_parts_broken: Option<u64>,
     /// The events of maintain's last weekly scrub sample whose id or signature does not verify; `None` before one.
     pub(crate) scrub_failed: Option<u64>,
+    /// `None` while not read.
+    pub(crate) behind: Option<Behind>,
     /// Why maintain stopped the text index; `None` while it runs, or with the key off.
     pub(crate) index_stop: Option<TextIndexStop>,
 }
@@ -216,6 +233,7 @@ pub(crate) struct Beside {
     pub(crate) map_broken: Vec<u32>,
     pub(crate) record_parts_broken: Option<u64>,
     pub(crate) scrub_failed: Option<u64>,
+    pub(crate) behind: Option<Behind>,
     pub(crate) growth_per_day: Option<u64>,
 }
 
@@ -253,6 +271,8 @@ fn with_target(i: &Inputs) -> bool {
 
 /// How many addresses `RelayMapCycle` names.
 const NAMED: usize = 20;
+/// How many tables `DerivedLag` names: after a restore each of them waits.
+const TABLES_NAMED: usize = 3;
 
 /// The rules, those of a full disk, of a dead engine and of no live relay first: they are the cause of others. The
 /// conditions are start values.
@@ -358,6 +378,44 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.rejected_total.is_some(),
         says: "the engine refused an insert: its last defence fired",
         fix: "`bigbrotr status disk`; free space with `bigbrotr prune --before <YYYY-MM>` or more disk",
+    },
+    // The hold is for the first hour after a pause of the host: the days of the pause close at once and are counted then.
+    Rule {
+        name: "DerivedLag",
+        severity: Severity::Warn,
+        when: "a closed insert day that the statistics lack ended more than 24 h ago, or a table of them or a read index \
+               is not whole for more than 24 h, or a marked day of a read index waits longer, for 60 min",
+        condition: |i| {
+            let behind = i.behind.as_ref()?;
+            let is_late = |ms: i64| ms > DERIVED_MS;
+            let for_ms = |ms: i64| age(u64::try_from(ms).unwrap_or(0));
+            let mut facts = Vec::new();
+            if is_late(behind.statistics_ms) {
+                facts.push(format!(
+                    "statistics {} behind",
+                    for_ms(behind.statistics_ms)
+                ));
+            }
+            let late = behind.incomplete.iter().filter(|(_, ms)| is_late(*ms));
+            let late: Vec<(&str, i64)> = late.map(|(table, ms)| (table.as_str(), *ms)).collect();
+            if let Some((_, oldest)) = late.first() {
+                let named = few(late.iter().map(|(table, _)| *table), TABLES_NAMED);
+                facts.push(format!("{named} not whole for {}", for_ms(*oldest)));
+            }
+            if is_late(behind.marked_ms) {
+                let waits = for_ms(behind.marked_ms);
+                facts.push(format!("marked days of a read index wait for {waits}"));
+            }
+            (!facts.is_empty()).then(|| facts.join(", "))
+        },
+        hold_s: 60 * 60,
+        at_once: None,
+        exists: always,
+        because: &[COLLECTION_PAUSED, ENGINE_DOWN],
+        read: |i, _| i.behind.is_some(),
+        says: "searches by id or tag, or statistics, are incomplete",
+        fix: "`bigbrotr doctor` names what is not whole; `docker compose logs maintain --tail 50` has the error of a job \
+              that fails each time",
     },
     Rule {
         name: "DiskLow",
@@ -529,17 +587,8 @@ pub(crate) const RULES: &[Rule] = &[
         when: "the relay map holds an alias chain longer than 8 steps or a cycle",
         condition: |i| {
             // An import can bring any number of them.
-            let named: Vec<String> = i
-                .map_broken
-                .iter()
-                .take(NAMED)
-                .map(|relay| format!("relay {relay}"))
-                .collect();
-            let more = match i.map_broken.len().saturating_sub(NAMED) {
-                0 => String::new(),
-                n => format!(" and {n} more"),
-            };
-            (!named.is_empty()).then(|| format!("{}{more}", named.join(", ")))
+            let broken = i.map_broken.iter().map(|relay| format!("relay {relay}"));
+            (broken.len() > 0).then(|| few(broken, NAMED))
         },
         hold_s: 0,
         at_once: None,
@@ -552,7 +601,8 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "BackupVerifyFailed",
         severity: Severity::Warn,
-        when: "a step of `bigbrotr backup verify` found a piece that does not restore, or counts that differ",
+        when: "a step of `bigbrotr backup verify` found a piece that does not restore, or counts that differ, and the \
+               partition of the record is whole",
         condition: |i| {
             let n = i.backup.as_ref()?.chain_bad.filter(|n| *n > 0)?;
             Some(format!("the backup chain of {n} partitions is marked bad"))
@@ -570,17 +620,30 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RecordPartBroken",
         severity: Severity::Critical,
-        when: "`system.detached_parts` holds a broken or unexpected part of a record table",
+        when: "`system.detached_parts` holds a broken or unexpected part of a record table, or a step of `bigbrotr backup \
+               verify` found a damaged one on the data disk",
         condition: |i| {
-            let n = i.record_parts_broken.filter(|n| *n > 0)?;
-            Some(format!("{n} broken or unexpected parts of record tables"))
+            let damaged = i.backup.as_ref().map_or(0, |b| b.record_bad);
+            let facts = [
+                (
+                    i.record_parts_broken?,
+                    "broken or unexpected parts of record tables",
+                ),
+                (
+                    damaged,
+                    "partitions of the record with damaged files on the data disk",
+                ),
+            ];
+            let facts = facts.iter().filter(|(n, _)| *n > 0);
+            let facts: Vec<String> = facts.map(|(n, what)| format!("{n} {what}")).collect();
+            (!facts.is_empty()).then(|| facts.join(", "))
         },
         hold_s: 0,
         at_once: None,
         exists: always,
         because: &[],
         read: |i, _| i.record_parts_broken.is_some(),
-        says: "the engine set record rows aside; a record row cannot be rebuilt",
+        says: "record rows are damaged on the data disk, or the engine set them aside; a record row cannot be rebuilt",
         fix: "delete nothing; `bigbrotr doctor --report` into an issue; if the rows matter, restore a backup into \
               a new data folder",
     },
@@ -861,6 +924,7 @@ pub(crate) fn inputs(
         map_broken: beside.map_broken.clone(),
         record_parts_broken: beside.record_parts_broken,
         scrub_failed: beside.scrub_failed,
+        behind: beside.behind.clone(),
         index_stop: rows
             .roles
             .iter()

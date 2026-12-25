@@ -392,7 +392,7 @@ async fn relays_and_backup_parts() {
     };
     let doc = document("relays");
     let revisit: Vec<&Value> = doc["revisit"].as_array().unwrap().iter().collect();
-    let urls: Vec<&Value> = revisit.iter().map(|r| &r["url"]).collect();
+    let urls: Vec<&Value> = revisit.iter().map(|r| &r["relay"]).collect();
     assert_eq!(urls, ["wss://small.example.net", "wss://over.example.net"]);
     let reasons: Vec<&Value> = revisit.iter().map(|r| &r["reason"]).collect();
     assert_eq!(reasons, [&json!("address_cap"), &Value::Null]);

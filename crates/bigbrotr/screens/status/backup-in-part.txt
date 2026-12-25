@@ -2,7 +2,7 @@ $ bigbrotr status backup
 The newest backup is 7 h old and proven in part: 42 of 112 partitions. Each day
 proves a part of it. Nothing to do.
 target    s3
-room      1.20 TB used · about 1.31 TB in 30 days
+room      1.20 TB used · about 1.31 TB in 30 days · each kept 90 days
 last ok   7 h ago · 2027-05-12 01:54 UTC · 2027-05-12T0140Z
 proven    70 of 112 partitions not proven
 backup    ✓ ended 7 h ago

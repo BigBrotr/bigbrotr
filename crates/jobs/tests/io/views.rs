@@ -349,7 +349,7 @@ pub(crate) fn every(view: &str, sign: &str) -> String {
 const BOTH: [Case; 10] = [
     case(
         "kind_day",
-        "day, kind, name, nip, family, events, content_bytes, as_of",
+        "day, kind, name, nip, family, events, received_bytes, as_of",
         "SELECT {day} AS day, kind, {name} AS n, {nip}, if(n IS NULL, 'other', {family}), count(), sum(content_len), {as_of} \
          FROM {events} GROUP BY day, kind",
     ),
@@ -1091,7 +1091,7 @@ async fn lookup_views_same_on_both() {
     assert_eq!(done.0.unwrap().cut.as_of.to_string(), "2026-12-09");
     let in_duckdb = has_duckdb();
 
-    let columns = "id, pubkey, kind, created_at, level, content_bytes, insert_day";
+    let columns = "id, pubkey, kind, created_at, level, received_bytes, insert_day";
     let row = |e: &Ev| {
         format!(
             "{} {} {} {} full 1 2026-12-09",

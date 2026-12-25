@@ -11,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::migrations::users::USERS;
+use bigbrotr_store::migrations::{CLICKHOUSE, Target, statements};
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::Value;
 
@@ -183,8 +184,9 @@ enum From {
 
 // Property: the settings of the generated config.d are those of the server: the two storage policies, the disk of a
 // file:// target, on which a BACKUP arrives in the folder of the host, owned by the operator, and the overlay of a small
-// machine. Source of truth: the server's own system tables, the folder on the host, and the values of
-// docs/spec/deploy.md#sizing and #backup.
+// machine, whose merge pool takes every table of the schema and every view that writes one. Source of truth: the schema
+// file, the server's own system tables, the folder on the host, and the values of docs/spec/deploy.md#sizing and
+// #backup.
 fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
     let names = stack
         .admin("SELECT DISTINCT policy_name FROM system.storage_policies ORDER BY 1 FORMAT TSV");
@@ -201,6 +203,26 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
          NOT LIKE '%cleanup%' ORDER BY name",
     );
     assert_eq!(threads, "2\n3\n1\n");
+    stack.admin("CREATE DATABASE small");
+    let small = Target {
+        database: "small".into(),
+        reads_threads: 1,
+    };
+    let schema = CLICKHOUSE.iter().flat_map(|m| statements(m.sql));
+    let tables = schema.filter_map(|sql| {
+        let at = ["CREATE TABLE ", "CREATE MATERIALIZED VIEW "].map(|head| sql.find(head));
+        let at = at.into_iter().flatten().min()?;
+        Some(small.statement(&sql[at..]))
+    });
+    let tables: Vec<String> = tables.collect();
+    assert!(tables.len() > 90, "{}", tables.len());
+    for some in tables.chunks(30) {
+        stack.admin(&format!(
+            "USE small; SET fsync_metadata = 0; {}",
+            some.join(";\n")
+        ));
+    }
+    stack.admin("DROP DATABASE small");
     for sql in [
         "CREATE TABLE bigbrotr.relay_canon (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record'",
         "CREATE TABLE bigbrotr.other (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'derived'",

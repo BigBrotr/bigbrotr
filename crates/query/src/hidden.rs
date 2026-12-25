@@ -33,6 +33,12 @@ impl Query {
         f
     }
 
+    /// Whether an answer tells this caller how many rows it took. The rows are counted before the policy hides some of them:
+    /// the id of a hidden event that starts a granule takes one more than the ids beside it that nothing has.
+    pub(crate) fn is_told_rows(&self) -> bool {
+        self.whole.is_none()
+    }
+
     /// Whether this caller gets no event of `kind`.
     pub(crate) fn hides(&self, kind: Kind) -> bool {
         self.whole.is_some() && kind.is_restricted()

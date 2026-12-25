@@ -82,7 +82,7 @@ impl Installation {
             for text in BufReader::new(out).lines() {
                 let doc = serde_json::from_str(&text.map_err(failed)?)
                     .map_err(|_| format!("{asked}: a line that is no JSON document"))?;
-                line(doc)?;
+                line(doc).map_err(|e| format!("{asked}: {e}"))?;
             }
         }
         // 3: a finding of a command that did its work, as one URL that `relay add` refused (docs/spec/cli.md#exit-codes).
@@ -96,21 +96,15 @@ impl Installation {
     pub fn meta(&self) -> Result<Meta, String> {
         let mut meta = None;
         self.run(&["meta", "--json"], None, |doc| {
-            let roles = &doc["collection"]["roles"];
-            let runs = |role: &str| {
-                roles
-                    .as_array()
-                    .is_some_and(|r| r.iter().any(|r| r == role))
-            };
-            let version = doc["software"]["version"]
-                .as_str()
-                .ok_or("meta names no version")?;
+            let roles = field(&doc, "collection.roles", Value::as_array)?;
+            let runs = |role: &str| roles.iter().any(|r| r == role);
+            let version = field(&doc, "software.version", Value::as_str)?;
+            let commit = field(&doc, "software.commit", or_null(Value::as_str))?;
+            let scope = field(&doc, "collection.scope", Value::as_str)?;
             meta = Some(Meta {
                 version: version.split('+').next().unwrap_or(version).to_owned(),
-                commit: doc["software"]["commit"].as_str().map(str::to_owned),
-                reads_registry: runs("collect")
-                    && runs("census")
-                    && doc["collection"]["scope"] == "registry",
+                commit: commit.map(str::to_owned),
+                reads_registry: runs("collect") && runs("census") && scope == "registry",
             });
             Ok(())
         })?;
@@ -126,9 +120,12 @@ impl Installation {
         ];
         let (mut events, mut skipped, mut urls) = (0u64, false, Vec::new());
         self.run(&args, None, |page| {
-            skipped |= page["missing"]["items"] == "not_collected";
-            for item in page["items"].as_array().into_iter().flatten() {
+            let missing = field(&page, "missing", Value::as_object)?;
+            skipped |= missing.get("items").is_some_and(|w| w == "not_collected");
+            let items = field(&page, "items", or_null(Value::as_array))?;
+            for item in items.into_iter().flatten() {
                 events += 1;
+                field(item, "event.tags", or_null(Value::as_array))?;
                 urls.extend(d_tags(&item["event"]));
             }
             Ok(())
@@ -167,8 +164,9 @@ impl Installation {
         ];
         let mut urls = Vec::new();
         self.run(&args, None, |page| {
-            let items = page["items"].as_array().into_iter().flatten();
-            urls.extend(items.filter_map(|i| i["url"].as_str().map(str::to_owned)));
+            for item in field(&page, "items", Value::as_array)? {
+                urls.push(field(item, "relay", Value::as_str)?.to_owned());
+            }
             Ok(())
         })?;
         Ok(urls)
@@ -182,16 +180,38 @@ impl Installation {
             &["relay", "add", "--file", "-", "--json"],
             Some(&(urls.join("\n") + "\n")),
             |doc| {
-                let n = |key: &str| doc["counts"][key].as_u64().unwrap_or(0);
+                let n = |path: &str| field(&doc, path, Value::as_u64);
                 added = Some(Added {
-                    added: n("added"),
-                    known: n("known"),
-                    waiting: n("waiting") + n("failed") + n("taken"),
+                    added: n("counts.added")?,
+                    known: n("counts.known")?,
+                    waiting: n("counts.waiting")? + n("counts.failed")? + n("counts.taken")?,
                 });
                 Ok(())
             },
         )?;
         added.ok_or_else(|| "bigbrotr relay add printed nothing".to_owned())
+    }
+}
+
+/// The value of `doc` at `path`, as `read` takes it. One that is not there or has another form is an error with its name:
+/// a document that changed never reads as one that says nothing.
+fn field<'a, T>(
+    doc: &'a Value,
+    path: &str,
+    read: impl FnOnce(&'a Value) -> Option<T>,
+) -> Result<T, String> {
+    let at = path.split('.').try_fold(doc, |at, key| at.get(key));
+    at.and_then(read)
+        .ok_or_else(|| format!("the field {path} is missing or has another form"))
+}
+
+/// The form of a field that can be null.
+fn or_null<'a, T>(
+    read: impl FnOnce(&'a Value) -> Option<T>,
+) -> impl FnOnce(&'a Value) -> Option<Option<T>> {
+    |value| match value {
+        Value::Null => Some(None),
+        value => read(value).map(Some),
     }
 }
 

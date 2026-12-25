@@ -22,7 +22,6 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::service::Service;
 use bigbrotr_core::sign::may_sign;
-use bigbrotr_query::missing::label;
 use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
 
@@ -747,7 +746,7 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
 /// no number: the one text of the count.
 pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String {
     let Some(count) = n.count else {
-        let why = label(n.no_count().unwrap_or(MissingWord::NotRead));
+        let why = n.no_count().unwrap_or(MissingWord::NotRead).label();
         return format!("sightings {why}");
     };
     let noun = if count == 1 { "sighting" } else { "sightings" };

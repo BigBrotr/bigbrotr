@@ -5,7 +5,7 @@
 use std::net::Ipv6Addr;
 
 use bigbrotr_core::doc::{
-    CheckItem, CheckType, ChecksDoc, ChecksFormat, SessionItem, SessionsDoc, SessionsFormat,
+    CheckItem, CheckType, ChecksDoc, ChecksFormat, Cost, SessionItem, SessionsDoc, SessionsFormat,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Time;
@@ -143,6 +143,7 @@ pub(super) async fn checks(
         items,
         next,
         plan: "checks".to_owned(),
+        cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
     })
 }
@@ -247,6 +248,7 @@ pub(super) async fn sessions(
         items,
         next,
         plan: "sessions".to_owned(),
+        cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
     })
 }

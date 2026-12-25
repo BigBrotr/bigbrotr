@@ -17,7 +17,7 @@ const RELAYS: [(&str, &str); 7] = [
 ];
 
 /// Property: `status`, `/v1/status`, `status census`, `relay list --count-by health`,
-/// `/v1/relays/counts` and the home give the same number of relays up, down and unknown, and the three add up to the
+/// `/v1/relays/count` and the home give the same number of relays up, down and unknown, and the three add up to the
 /// active relays that the census measures. Hostile: a relay that refuses since 8 days and one whose evidence is too old
 /// are `unknown` everywhere, whatever word their row holds. Race: with the heartbeat of the census too old every relay
 /// is `unknown`, on all of them at once. Restricted: with the census stopped none of them gives a number, and a relay
@@ -106,8 +106,8 @@ async fn one_count_everywhere() {
                 ])),
             ),
             (
-                "/v1/relays/counts",
-                of_counts(&served("/v1/relays/counts?by=health&state=active")),
+                "/v1/relays/count",
+                of_counts(&served("/v1/relays/count?by=health&state=active")),
             ),
         ]
     };
