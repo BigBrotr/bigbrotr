@@ -17,6 +17,7 @@ use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{Class, EventId, Kind, Method, SessionId, Window};
 use bigbrotr_net::actor::{IdOutcome, Limits, LocalSet, Report};
 use bigbrotr_net::addr::Part;
@@ -107,6 +108,50 @@ proptest! {
             Status::Saturated
         };
         prop_assert_eq!((run.outcome.status, run.outcome.window), (status, w));
+    }
+
+    /// Rule 12: the walks of a range of five months, each from where the one before ended, down to its bottom. A walk
+    /// asks in the end the newest months of its range, whole months but at the bottom, returns every event of them or names
+    /// its second in a gap, and covers exactly them, so the range of the next one leaves no event out. The answer is whole
+    /// exactly when the events of the range are fewer than a page; then the walk asks the range as it is. A walk that is no
+    /// range asks all of its window. The events lie near the borders of the months, on both sides.
+    #[test]
+    fn range_ends_at_the_month_it_reached(
+        events in relay_content(),
+        page in page(),
+        from in 0_u64..40 * 86_400,
+    ) {
+        let start = |n: u64| Partition::new(202_001 + u32::try_from(n).unwrap()).unwrap().start();
+        let events: Vec<Ev> = events
+            .iter()
+            .map(|e| {
+                let (n, second) = (e.created_at % 5, e.created_at % 86_400 / 5);
+                let at = if second.is_multiple_of(2) { start(n) + second } else { start(n + 1) - second };
+                Ev { created_at: at, ..*e }
+            })
+            .collect();
+        let relay = FakeRelay::new(&events, page);
+        let whole = Window { t_from: start(0) + from, t_to: start(5) };
+        let (mut left, mut ids) = (whole, HashSet::new());
+        let mut gaps = HashSet::new();
+        while !left.is_empty() {
+            let run = drive(Walk::new(left, None, page).by_month(), &relay, None, &events, None);
+            let asked_window = run.outcome.asked;
+            prop_assert_eq!((run.outcome.window, asked_window.t_to), (asked_window, left.t_to));
+            let bottom = asked_window.t_from;
+            prop_assert!(bottom == left.t_from || (0..5).any(|n| bottom == start(n)), "{}", bottom);
+            let held = events.iter().filter(|e| asked(e, left, None)).count();
+            prop_assert_eq!(run.outcome.whole, held < page);
+            prop_assert!(!run.outcome.whole || asked_window == left);
+            ids.extend(run.ids);
+            gaps.extend(run.outcome.saturated.iter().map(|g| g.second));
+            left.t_to = bottom;
+        }
+        for e in events.iter().filter(|e| asked(e, whole, None)) {
+            prop_assert!(ids.contains(&e.id) || gaps.contains(&e.created_at), "lost {:?}", e);
+        }
+        let of_window = drive(Walk::new(whole, None, page), &relay, None, &events, None);
+        prop_assert_eq!(of_window.outcome.asked, whole);
     }
 
     #[test]
