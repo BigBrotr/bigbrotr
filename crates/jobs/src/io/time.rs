@@ -6,6 +6,9 @@ use bigbrotr_core::time::{self, Axis, Date, End};
 pub(super) const DAY_S: u64 = 86_400;
 /// The first second of the year 10000, whose days have no `YYYY-MM-DD`.
 const YEAR_10000: u64 = 253_402_300_800;
+/// What to write in place of a text that `seconds` does not read.
+pub(super) const FORMS: &str = "write Unix seconds, a day 2026-11-28, a month 2026-11, an instant \
+                                2026-11-28T14:03:11Z, a span back from now as 24h or 30d, or now";
 
 /// `YYYY-MM-DD` of a day number, days since 1970-01-01.
 pub(super) fn date(days: u64) -> String {
@@ -34,8 +37,8 @@ pub(super) fn day(text: &str) -> Option<u64> {
     u64::try_from(Date::parse_day(text)?.days()).ok()
 }
 
-/// Both ends of a time on `created_at`, in seconds: the first and the last second that it names. `now` is the end of
-/// a span back.
+/// Both ends of a time on `created_at`, in seconds: the first and the last second that it names. `now` is the time of
+/// the request.
 pub(super) fn seconds(text: &str, now: u64) -> Option<(u64, u64)> {
     let now_ms = i64::try_from(now.saturating_mul(1000)).unwrap_or(i64::MAX);
     let at = |end| {
@@ -70,9 +73,9 @@ mod tests {
 
     use super::{date, day, instant, month_ends, month_of, seconds};
 
-    // Property: a time gives the first and the last second that it names, a span back one instant that is never before
-    // 1970, and a text in no form of docs/spec/api.md#time-values nothing. Source of truth: `date -u -d` of coreutils for
-    // the seconds; the forms have their own test in `core::time`.
+    // Property: a time gives the first and the last second that it names, `now` that of the request, a span back one
+    // instant that is never before 1970, and a text in no form of docs/spec/api.md#time-values nothing. Source of truth:
+    // `date -u -d` of coreutils for the seconds; the forms have their own test in `core::time`.
     #[test]
     fn both_ends_of_a_time() {
         let now = 1_796_860_800; // 2026-12-10
@@ -84,6 +87,7 @@ mod tests {
             ("24h", 1_796_774_400, 1_796_774_400),
             ("30 days", 1_794_268_800, 1_794_268_800),
             ("999999d", 0, 0),
+            ("now", now, now),
         ] {
             assert_eq!(seconds(text, now), Some((from, to)), "{text}");
         }
@@ -100,7 +104,7 @@ mod tests {
             "2026-11-28T14:03:11.5Z",
             "0d",
             "5m",
-            "now",
+            "Now",
             "é",
         ] {
             assert_eq!(seconds(text, now), None, "{text:?}");

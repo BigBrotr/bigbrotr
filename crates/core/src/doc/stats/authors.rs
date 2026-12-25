@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::{AuthorsMeaning, MonthCoverage, PeriodParams};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
+use crate::doc::page::costed;
 format_word!(AuthorsFormat, "bigbrotr.stats.authors/1");
+costed!(AuthorsDoc: page.cost);
 
 /// A page of the active authors per day, week or month, and the one-time keys apart.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

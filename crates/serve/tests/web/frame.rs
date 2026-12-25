@@ -290,7 +290,7 @@ async fn robots_and_noindex() {
     assert_eq!((open.len(), closed.len()), (7, 5), "{row}");
     for path in &open {
         assert!(allows(robots, path), "{path}: {robots}");
-        assert!(!allows(robots, &format!("{path}?sort=url")), "{path}");
+        assert!(!allows(robots, &format!("{path}?sort=relay")), "{path}");
     }
     for path in &closed {
         assert!(!allows(robots, path), "{path}: {robots}");

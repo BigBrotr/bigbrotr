@@ -92,5 +92,9 @@
   "missing": {},
   "next": "eyJrIjpbbnVsbCwid3NzOi8vYml0Y29pbmVyLnNvY2lhbCJdLCJmIjoiYzhhMWYwZTI3YjkzZDRhNiJ9",
   "plan": "id_index",
+  "cost": {
+    "rows": 31932,
+    "ms": 48
+  },
   "as_of_ms": 1796812937104
 }

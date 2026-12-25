@@ -213,7 +213,7 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 13] = [
+const BY_HAND: [(&str, Edit, Edit); 16] = [
     (
         "CollectionPaused",
         |i| i.paused = Some(false),
@@ -228,6 +228,22 @@ const BY_HAND: [(&str, Edit, Edit); 13] = [
         "NothingLive",
         |i| i.live = Some((1, 3)),
         |i| i.live = Some((0, 3)),
+    ),
+    // The three clauses: the days of the statistics, a table that is not whole, a marked day.
+    (
+        "DerivedLag",
+        |i| i.behind.get_or_insert_default().statistics_ms = 86_400_000,
+        |i| i.behind.get_or_insert_default().statistics_ms = 86_400_001,
+    ),
+    (
+        "DerivedLag",
+        |i| i.behind = whole_but(&[("tags", 86_400_000)]),
+        |i| i.behind = whole_but(&[("tags", 86_400_001), ("kind_day", 5)]),
+    ),
+    (
+        "DerivedLag",
+        |i| i.behind.get_or_insert_default().marked_ms = 86_400_000,
+        |i| i.behind.get_or_insert_default().marked_ms = 86_400_001,
     ),
     (
         "RoleLate",
@@ -247,6 +263,7 @@ const BY_HAND: [(&str, Edit, Edit); 13] = [
                 age_ms: Some(26 * 3_600_000),
                 none_done: false,
                 chain_bad: None,
+                record_bad: 0,
                 late_proof: None,
             })
         },
@@ -255,6 +272,7 @@ const BY_HAND: [(&str, Edit, Edit); 13] = [
                 age_ms: Some(26 * 3_600_000 + 1),
                 none_done: false,
                 chain_bad: None,
+                record_bad: 0,
                 late_proof: None,
             })
         },
@@ -294,6 +312,7 @@ const BY_HAND: [(&str, Edit, Edit); 13] = [
                 age_ms: Some(0),
                 none_done: false,
                 chain_bad: Some(0),
+                record_bad: 0,
                 late_proof: None,
             })
         },
@@ -302,6 +321,7 @@ const BY_HAND: [(&str, Edit, Edit); 13] = [
                 age_ms: Some(0),
                 none_done: false,
                 chain_bad: Some(1),
+                record_bad: 0,
                 late_proof: None,
             })
         },
@@ -334,10 +354,20 @@ const BY_HAND: [(&str, Edit, Edit); 13] = [
     ),
 ];
 
-/// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", `NothingLive` "for
-/// 10 min", `RoleLate` "for 1 min", the others at once.
+/// The derived tables `incomplete`, each for so many ms, with nothing else behind.
+pub(super) fn whole_but(incomplete: &[(&str, i64)]) -> Option<Behind> {
+    let incomplete = incomplete.iter().map(|(t, ms)| ((*t).to_owned(), *ms));
+    Some(Behind {
+        incomplete: incomplete.collect(),
+        ..Behind::default()
+    })
+}
+
+/// The hold of each rule of `BY_HAND`, in seconds, from its cell: `DerivedLag` "for 60 min", `ListedRelayDown` "for
+/// 5 min", `NothingLive` "for 10 min", `RoleLate` "for 1 min", the others at once.
 fn hold_by_hand(name: &str) -> u64 {
     match name {
+        "DerivedLag" => 3_600,
         "ListedRelayDown" => 300,
         "NothingLive" => 600,
         "RoleLate" => 60,
@@ -347,10 +377,10 @@ fn hold_by_hand(name: &str) -> u64 {
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
-// `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`) and `RelayMapCycle` of v0.4, once each; each has the
-// severity, what it says and the fix of its row, and the hold time and the start value of its condition: at the start
-// value the condition does not hold, past it, it does; its sentence for `schema alerts` has the same numbers. `TextIndexStopped` is of v0.9,
-// `DerivedLag` a row of a later release. Source of truth: the alerts table and the warnings table of
+// `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`), `RelayMapCycle` and `DerivedLag` of v0.4 and
+// `TextIndexStopped` of v0.9, once each; each has the severity, what it says and the fix of its row, and the hold time and
+// the start value of its condition: at the start value the condition does not hold, past it, it does; its sentence for
+// `schema alerts` has the same numbers. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {
@@ -564,7 +594,7 @@ fn conditions_at_start_values() {
             "ChainSlow",
             |i| i.chain = Some(0.51),
             |i| i.chain = Some(0.5),
-            "chain 51% of the epoch",
+            "chain of history 51% of its epoch",
         ),
         (
             "CommitSlow",
@@ -1251,6 +1281,26 @@ fn listed_relay_down_names_the_id() {
     assert_eq!(
         (rule("ListedRelayDown").condition)(&i).as_deref(),
         Some("relay 912 failing, relay 13 down")
+    );
+}
+
+// Property: `DerivedLag` names three of the tables that are not whole for more than 24 h, the oldest first, and the count
+// of the others: after a restore each of them waits. Source of truth: the tables and times written here.
+#[test]
+fn derived_lag_names_three() {
+    let mut i = calm();
+    let late = |h: i64| h * 3_600_000;
+    i.behind = whole_but(&[
+        ("by_time", late(50)),
+        ("tags", late(40)),
+        ("id_index", late(30)),
+        ("kind_day", late(26)),
+        ("relay_day", late(25)),
+        ("author_day", late(23)),
+    ]);
+    assert_eq!(
+        (rule("DerivedLag").condition)(&i).as_deref(),
+        Some("by_time, tags, id_index and 2 more not whole for 2 d 2 h")
     );
 }
 

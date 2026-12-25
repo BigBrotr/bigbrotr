@@ -227,17 +227,9 @@ fn on_a_full_disk_to_an_object_store() {
     on_a_full_disk(&release, &Target::Bucket);
 }
 
-// Property (docs/spec/deploy.md#backup-verify, "The files first"): no damaged file at the target ends a ClickHouse server
-// that runs. Each month of `events` has one damaged file: a changed byte in one kind of file of a part after the other,
-// a changed byte in the list `.backup`, a file that is cut, a file that is gone; the first month is whole. `backup verify`
-// fails the proof of each and names its file; `restore` into new engines brings back the whole month and leaves the
-// others empty, exit 3, with the same names. The server of each command is the one of its start. Source of truth: the
-// files that ClickHouse wrote and the bytes changed here, the start and the restarts of the container as Docker gives
-// them. Red: without `files::damage` the restore reads the changed byte of `skp_idx.packed` after it counted a month, and
-// ClickHouse 26.8.73.10 ends with signal 6 (`MergeTreeData::Transaction::commit`).
-#[test]
-fn a_damaged_file_ends_no_server() {
-    // A backup on the file system of the data is refused, so the data is on one of its own.
+/// The two engines with an empty record, and the folder of its backups. A backup on the file system of the data is
+/// refused, so the data is on one of its own.
+fn to_a_folder() -> (Release, PathBuf) {
     let relay = ["--relay", "wss://relay.example.com"];
     let release = Release::beside_services(&relay, &[], &small_disk());
     let folder = release.dir.with_file_name("backups");
@@ -248,6 +240,20 @@ fn a_damaged_file_ends_no_server() {
     release.bigbrotr(&["config", "env"]);
     release.wait_for(&["clickhouse", "postgres"]);
     release.bigbrotr(&["migrate"]);
+    (release, folder)
+}
+
+// Property (docs/spec/deploy.md#backup-verify, "The files first"): no damaged file at the target ends a ClickHouse server
+// that runs. Each month of `events` has one damaged file: a changed byte in one kind of file of a part after the other,
+// a changed byte in the list `.backup`, a file that is cut, a file that is gone; the first month is whole. `backup verify`
+// fails the proof of each and names its file; `restore` into new engines brings back the whole month and leaves the
+// others empty, exit 3, with the same names. The server of each command is the one of its start. Source of truth: the
+// files that ClickHouse wrote and the bytes changed here, the start and the restarts of the container as Docker gives
+// them. Red: without `files::damage` the restore reads the changed byte of `skp_idx.packed` after it counted a month, and
+// ClickHouse 26.8.73.10 ends with signal 6 (`MergeTreeData::Transaction::commit`).
+#[test]
+fn a_damaged_file_ends_no_server() {
+    let (release, folder) = to_a_folder();
     // 40 months from 2021-01 on, 20 rows in each, in parts as an installation with search off has them: with the index
     // `search_text` in a part, its load reads `skp_idx.packed` first, at a place that catches the error.
     release.admin(
@@ -351,4 +357,80 @@ fn a_damaged_file_ends_no_server() {
     let whole = (0..40).map(&months).filter(|m| !expected.contains_key(m));
     let whole: String = whole.map(|m| format!("{m}\t20\n")).collect();
     assert_eq!(rows, whole);
+}
+
+// Property (docs/spec/deploy.md#record-bad): a proof that fails says where the damage is. Of three months one has a changed
+// byte in the part on the data disk, before its first backup, and one in its piece at the target. The proof of the first
+// names the data disk and the part of the record, and the next backup copies nothing of that month; the proof of the
+// second says nothing of the record, and the next backup copies that month whole; the third passes. `doctor` tells the
+// person to delete nothing. The check of the record ends no server. Source of truth: the bytes changed here, and the
+// name of the part as ClickHouse gives it.
+#[test]
+fn a_damaged_record_is_named() {
+    let (release, folder) = to_a_folder();
+    release.admin(
+        "INSERT INTO bigbrotr.events (id, created_at) \
+         SELECT toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32), \
+                toUnixTimestamp(addMonths(toDateTime('2021-01-01 00:00:00', 'UTC'), number % 3)) + number \
+         FROM numbers(3000)",
+    );
+    let part = |column: &str| {
+        let read = release.admin(&format!(
+            "SELECT {column} FROM system.parts WHERE table = 'events' AND partition_id = '202101' AND active"
+        ));
+        read.trim().to_owned()
+    };
+    let (name, path) = (part("name"), part("path"));
+    let flip = format!(
+        "cd {path} && at=$(($(stat -c %s data.bin) / 2)) \
+         && byte=$(od -An -tu1 -j $at -N1 data.bin) \
+         && printf \"\\\\$(printf %03o $((byte ^ 1)))\" | dd of=data.bin bs=1 seek=$at conv=notrunc"
+    );
+    let out = release.compose(&[&EXEC[..], &["clickhouse", "bash", "-c", &flip]].concat());
+    text(&out, "change a byte of the record");
+    let server = || release.inspect("clickhouse")["State"]["StartedAt"].clone();
+    let started = server();
+
+    let first = backup(&release);
+    let id = first["id"].as_str().unwrap();
+    let parts = folder.join(format!("pieces/events/202102/{id}/data/bigbrotr/events"));
+    let file = fs::read_dir(&parts).unwrap().next().unwrap().unwrap();
+    let file = file.path().join("data.bin");
+    let mut bytes = fs::read(&file).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    fs::write(&file, bytes).unwrap();
+
+    let (code, proof) = verify(&release, &[id, "--all"]);
+    assert_eq!(code, Some(3), "{proof}");
+    let detail = |month: &str| {
+        let all = proof["partitions"].as_array().unwrap();
+        let of = |p: &&Value| p["table"] == "events" && p["partition"] == month;
+        all.iter().find(of).unwrap()["detail"].clone()
+    };
+    let bad = detail("202101");
+    let bad = bad.as_str().unwrap();
+    let on_disk = format!("this partition of the record is bad too: part {name}");
+    assert!(bad.starts_with("file: ") && bad.contains(&on_disk), "{bad}");
+    let at_target = detail("202102");
+    let at_target = at_target.as_str().unwrap();
+    assert!(
+        at_target.starts_with("file: ") && !at_target.contains("record"),
+        "{at_target}"
+    );
+    assert_eq!(detail("202103"), Value::Null);
+
+    let mut doctor = release.command("./bigbrotr", &["doctor", "--json"]);
+    let doctor: Value = serde_json::from_slice(&doctor.output().unwrap().stdout).unwrap();
+    let findings = doctor["findings"].as_array().unwrap();
+    let of = findings.iter().find(|f| f["key"] == "backup.verify");
+    let fix = &of.unwrap()["fix"];
+    assert!(
+        fix[0].as_str().unwrap().starts_with("delete nothing"),
+        "{fix}"
+    );
+
+    let second = backup(&release);
+    assert_eq!(copied(&second), [&json!(["202102"]), &json!([])]);
+    assert_eq!(server(), started);
 }

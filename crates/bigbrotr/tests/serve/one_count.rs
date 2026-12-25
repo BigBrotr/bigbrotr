@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::Lane;
 use serde_json::{Value, json};
 
 use super::common;
@@ -116,7 +117,7 @@ async fn collected(db: &TempDb) {
         ins: u16::try_from(record::now_ms() / DAY).unwrap(),
         at: SystemTime::now(),
     };
-    seen::add(db.postgres(), &added).await.unwrap();
+    seen::add(db.postgres(), Lane::Live, &added).await.unwrap();
 }
 
 /// The UTC day of `ms`, by PostgreSQL.

@@ -7,18 +7,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
 use bigbrotr_store::Store;
-use bigbrotr_store::chain::{self, Inputs};
+use bigbrotr_store::chain::Inputs;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
 use bigbrotr_store::governor::{
-    self as gov, Bulk, ChainTimes, Disk, EPOCH_MIN, Governor, Limits, Live, Neg, Signals, State,
-    WANTED_MAX, step,
+    self as gov, Bulk, ChainTimes, Disk, Governor, Limits, Live, Neg, Signals, State, WANTED_MAX,
+    step,
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::wanted;
-use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::transfer::{MonthCount, Received};
+use bigbrotr_store::writer::Lane;
 use prometheus_client::registry::Registry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -49,15 +50,13 @@ fn sig(parts: u64, merge_pool: f64, chain_ratio: f64) -> Signals {
         rejected_inserts: 0,
         disk_free: 1_000 * GB,
         wanted: 0,
-        chain_floor: gov::EPOCH_MIN,
     }
 }
 
 /// A state after a read of `wanted` under its bound.
-fn state(credit: u64, epoch_s: u64, bulk: Bulk) -> State {
+fn state(credit: u64, bulk: Bulk) -> State {
     State {
         credit,
-        epoch: Duration::from_secs(epoch_s),
         bulk,
         neg: Neg::MayStart,
         ..State::START
@@ -74,14 +73,13 @@ fn held(now: State) -> State {
 
 // Property: each branch of the rule gives the state the spec names for it: calm adds 5% of the cap (up to the cap)
 // and lets bulk start, the dead band changes nothing, each hot signal alone halves, P > 600 stops history and bulk,
-// a halving below 1% of the cap is 0 and pauses bulk, a calm tick with a long epoch halves the epoch first. The
-// first read after the start lets NIP-77 sessions start when `wanted` is under its bound.
-// Source of truth: the sketch and the credit law of docs/spec/flow.md#governor; thresholds 150/300/600 parts,
-// 0.7/0.9 merges, 0.25/0.5 chain, delayed > 0.
+// a halving below 1% of the cap is 0 and pauses bulk. The first read after the start lets NIP-77 sessions start when
+// `wanted` is under its bound. Source of truth: the sketch and the credit law of docs/spec/flow.md#governor; thresholds
+// 150/300/600 parts, 0.7/0.9 merges, 0.25/0.5 chain, delayed > 0.
 #[test]
 fn decide() {
     let calm = sig(100, 0.5, 0.1);
-    let at = |c| state(c, 2, Bulk::MayStart);
+    let at = |c| state(c, Bulk::MayStart);
     let with = |f: fn(&mut Signals)| {
         let mut s = calm;
         f(&mut s);
@@ -119,7 +117,7 @@ fn decide() {
             "dead band keeps a pause",
             with(|s| s.parts = 300),
             State::START,
-            state(0, 2, Bulk::Pause),
+            state(0, Bulk::Pause),
         ),
         (
             "hot by parts",
@@ -161,34 +159,19 @@ fn decide() {
             "hot below the 1% floor",
             with(|s| s.parts = 400),
             at(19 * MB),
-            state(0, 2, Bulk::Pause),
+            state(0, Bulk::Pause),
         ),
         (
             "P > 600",
             with(|s| s.parts = 601),
             at(MAX),
-            state(0, 2, Bulk::Pause),
+            state(0, Bulk::Pause),
         ),
         (
             "P = 600 is hot only",
             with(|s| s.parts = 600),
             at(MAX),
             at(500 * MB),
-        ),
-        (
-            "calm halves the epoch first",
-            calm,
-            state(0, 8, Bulk::Pause),
-            state(0, 4, Bulk::Pause),
-        ),
-        (
-            "the epoch never goes below 2 s",
-            calm,
-            State {
-                epoch: Duration::from_millis(2_500),
-                ..State::START
-            },
-            state(0, 2, Bulk::Pause),
         ),
     ];
     for (name, s, now, want) in cases {
@@ -210,7 +193,7 @@ fn decide() {
 #[test]
 fn wanted_holds_nip77_not_the_credit() {
     let calm = sig(100, 0.5, 0.1);
-    let at = |c| state(c, 2, Bulk::MayStart);
+    let at = |c| state(c, Bulk::MayStart);
     let with = |parts: u64, wanted: u64| Signals {
         parts,
         wanted,
@@ -219,7 +202,7 @@ fn wanted_holds_nip77_not_the_credit() {
     let no_other = State {
         live: Live::NoOtherClosed,
         disk: Disk::History,
-        ..state(0, 2, Bulk::Pause)
+        ..state(0, Bulk::Pause)
     };
     // (name, signals, state before, bound, state after)
     let cases: Vec<(&str, Signals, State, u64, State)> = vec![
@@ -240,7 +223,7 @@ fn wanted_holds_nip77_not_the_credit() {
         (
             "the staging state of #1783: credit 0",
             with(100, 5_274_600),
-            held(state(0, 2, Bulk::Pause)),
+            held(state(0, Bulk::Pause)),
             WANTED_MAX,
             held(at(50 * MB)),
         ),
@@ -284,7 +267,7 @@ fn wanted_holds_nip77_not_the_credit() {
             with(601, 6_000_000),
             at(400 * MB),
             WANTED_MAX,
-            held(state(0, 2, Bulk::Pause)),
+            held(state(0, Bulk::Pause)),
         ),
         (
             "above the bound past the history guard",
@@ -315,8 +298,7 @@ fn wanted_holds_nip77_not_the_credit() {
         assert_eq!(gov::decide(&s, &now, MAX, bound, &GUARDS), want, "{name}");
     }
 
-    let reason =
-        |s: Signals, now: State| step(&s, &now, false, MAX, WANTED_MAX, &GUARDS, false).reason;
+    let reason = |s: Signals, now: State| step(&s, &now, MAX, WANTED_MAX, &GUARDS, false).reason;
     let up = reason(with(100, 5_000_001), at(400 * MB)).unwrap();
     assert!(
         up.contains("+5%") && up.contains("wanted 5000001 > 5000000: no new NIP-77 session"),
@@ -327,371 +309,36 @@ fn wanted_holds_nip77_not_the_credit() {
     assert_eq!(back, "wanted 4000000 <= 5000000: NIP-77 sessions may start");
 }
 
-// Property: the caller doubles the epoch when the credit is 0 and P > 300 for two ticks in a row, up to 10 s; one
-// such tick, or a second tick with P <= 300, does not double. Calm ticks halve the epoch back to 2 s before the
-// credit rises.
-// Source of truth: "The caller remembers the previous tick" and "Epoch return" of docs/spec/flow.md#governor.
-#[test]
-fn decide_epoch_rule() {
-    let hot = sig(400, 0.95, 0.3);
-    let zero = state(0, 2, Bulk::Pause);
-    let first = step(&hot, &zero, false, MAX, WANTED_MAX, &GUARDS, false);
-    assert_eq!((first.state.epoch, first.pressed), (EPOCH_MIN, true));
-    let mut now = first.state;
-    for want in [4, 8, 10, 10] {
-        let s = step(&hot, &now, true, MAX, WANTED_MAX, &GUARDS, false);
-        assert_eq!(s.state.epoch, Duration::from_secs(want));
-        now = s.state;
-    }
-    // A pressed tick, then one at 300 parts: no doubling.
-    let s = step(
-        &sig(300, 0.95, 0.3),
-        &zero,
-        true,
-        MAX,
-        WANTED_MAX,
-        &GUARDS,
-        false,
-    );
-    assert_eq!((s.state.epoch, s.pressed), (EPOCH_MIN, false));
-    // Credit above 0 after the halving: not pressed.
-    let s = step(
-        &hot,
-        &state(400 * MB, 2, Bulk::MayStart),
-        true,
-        MAX,
-        WANTED_MAX,
-        &GUARDS,
-        false,
-    );
-    assert_eq!((s.state.epoch, s.pressed), (EPOCH_MIN, false));
-    // Back: 10 s, 5 s, 2.5 s, 2 s, then the credit.
-    let calm = sig(100, 0.5, 0.1);
-    let mut now = state(0, 10, Bulk::Pause);
-    for want in [5_000, 2_500, 2_000] {
-        now = step(&calm, &now, false, MAX, WANTED_MAX, &GUARDS, false).state;
-        assert_eq!((now.epoch.as_millis(), now.credit), (want, 0));
-    }
-    now = step(&calm, &now, false, MAX, WANTED_MAX, &GUARDS, false).state;
-    assert_eq!(now, state(50 * MB, 2, Bulk::MayStart));
-}
+/// tick, P, M, L, credit after, bulk after, a word of the reason when the state changed.
+type Tick = (u32, u64, f64, f64, u64, Bulk, Option<&'static str>);
 
-// Property: the epoch is never below the chain floor: a tick at a shorter epoch raises it to the floor in every branch
-// and names the floor in its reason; calm ticks halve a longer epoch only down to the floor, then the credit rises
-// and bulk may start; the doubling of a pressed engine starts from the floor and stops at 10 s.
-// Source of truth: "The epoch follows the chain" of docs/spec/flow.md#governor, applied by hand to each case.
-#[test]
-fn epoch_never_below_the_chain_floor() {
-    let floor = |s: Signals, ms: u64| Signals {
-        chain_floor: Duration::from_millis(ms),
-        ..s
-    };
-    let calm = sig(100, 0.5, 0.1);
-    // Calm at 2 s with a floor of 3 s: the epoch goes to 3 s and, at the floor, the credit rises in the same tick.
-    let s = step(
-        &floor(calm, 3_000),
-        &state(0, 2, Bulk::Pause),
-        false,
-        MAX,
-        WANTED_MAX,
-        &GUARDS,
-        false,
-    );
-    assert_eq!(s.state, state(50 * MB, 3, Bulk::MayStart));
-    let reason = s.reason.unwrap();
-    assert!(reason.contains("chain floor 3.0 s"), "{reason}");
-    // Calm at 10 s with a floor of 3 s: 5 s, then 3 s, then the credit.
-    let mut now = state(0, 10, Bulk::Pause);
-    for want in [5_000, 3_000] {
-        now = step(
-            &floor(calm, 3_000),
-            &now,
-            false,
-            MAX,
-            WANTED_MAX,
-            &GUARDS,
-            false,
-        )
-        .state;
-        assert_eq!(
-            (now.epoch.as_millis(), now.credit, now.bulk),
-            (want, 0, Bulk::Pause)
-        );
-    }
-    now = step(
-        &floor(calm, 3_000),
-        &now,
-        false,
-        MAX,
-        WANTED_MAX,
-        &GUARDS,
-        false,
-    )
-    .state;
-    assert_eq!(now, state(50 * MB, 3, Bulk::MayStart));
-    // Dead band, hot, P > 600 and the collection guard: each raises the epoch to the floor and keeps its own rule.
-    let raised =
-        |s: Signals, now: State| gov::decide(&floor(s, 4_500), &now, MAX, WANTED_MAX, &GUARDS);
-    assert_eq!(
-        raised(sig(200, 0.5, 0.1), state(0, 2, Bulk::Pause))
-            .epoch
-            .as_millis(),
-        4_500
-    );
-    let hot = raised(sig(320, 0.5, 0.1), state(400 * MB, 2, Bulk::MayStart));
-    assert_eq!((hot.epoch.as_millis(), hot.credit), (4_500, 200 * MB));
-    let stop = raised(sig(700, 0.5, 0.1), state(400 * MB, 2, Bulk::MayStart));
-    assert_eq!(
-        (stop.epoch.as_millis(), stop.credit, stop.bulk),
-        (4_500, 0, Bulk::Pause)
-    );
-    let guard = Signals {
-        disk_free: 200 * GB,
-        ..sig(100, 0.5, 0.1)
-    };
-    let closed = raised(guard, state(400 * MB, 2, Bulk::MayStart));
-    assert_eq!(
-        (closed.epoch.as_millis(), closed.disk),
-        (4_500, Disk::Collection)
-    );
-    // Pressed at the floor of 3 s: 6 s, then 10 s; a floor of 10 s holds 10 s.
-    let pressed = floor(sig(400, 0.95, 0.3), 3_000);
-    let first = step(
-        &pressed,
-        &state(0, 2, Bulk::Pause),
-        false,
-        MAX,
-        WANTED_MAX,
-        &GUARDS,
-        false,
-    );
-    assert_eq!(
-        (first.state.epoch.as_millis(), first.pressed),
-        (3_000, true)
-    );
-    let second = step(
-        &pressed,
-        &first.state,
-        true,
-        MAX,
-        WANTED_MAX,
-        &GUARDS,
-        false,
-    );
-    assert_eq!(second.state.epoch.as_millis(), 6_000);
-    let third = step(
-        &pressed,
-        &second.state,
-        true,
-        MAX,
-        WANTED_MAX,
-        &GUARDS,
-        false,
-    );
-    assert_eq!(third.state.epoch.as_millis(), 10_000);
-    let at_max = step(
-        &floor(calm, 10_000),
-        &state(0, 10, Bulk::Pause),
-        false,
-        MAX,
-        WANTED_MAX,
-        &GUARDS,
-        false,
-    );
-    assert_eq!(at_max.state, state(50 * MB, 10, Bulk::MayStart));
-}
-
-/// The chain time of each epoch on the slow disk of the test of a slow chain, ms: 0.4 of a 2 s epoch, between the calm
-/// 0.25 and the hot 0.5.
-const SLOW_CHAIN_MS: u64 = 800;
-
-// Property: on a disk where each chain takes a fixed 0.8 s, the epoch follows the chain and bulk work gets its
-// go-ahead: the governor gets a chain time for each epoch of a real chain, after five of the same
-// time, so that the first tick has its median and is no calm one; from the 20th it
-// raises the epoch to 5 x the p95 chain time, 4 s, the chain opens its next epoch at that length, L falls to 0.2, under
-// the calm 0.25, and a calm tick gives `may_start` (at the 16th tick on an engine that no other test loads). Before the
-// chain floor, L stayed at 0.4 of the 2 s epoch: a dead band at every tick of 50, and bulk work never started. The
-// chain times are given, not measured: the verdict does not hang on the speed of the engine. Source of truth: the
-// deadlines that the chain asks of its clock, the `governor` row read by SQL, and docs/spec/flow.md#governor ("The
-// epoch follows the chain", L, the calm 0.25), by hand: 5 x 800 ms.
-#[tokio::test]
-async fn slow_chain_lets_bulk_start() {
-    /// 2026-12-10 00:00:00 UTC.
-    const START_MS: i64 = 1_796_860_800_000;
-    let db = TempDb::new().await;
-    let url = bigbrotr_core::url::canonical("wss://slow.example.com").unwrap();
-    let relay = db.store().relay_id(&url, "operator").await.unwrap();
-    let pool = Pool::new(MB, MAX, MB);
-    let clock = Manual::new(START_MS);
-    let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
-    let writer = db.writer().await.with_inputs(Inputs {
-        epoch,
-        clock: Arc::new(clock.clone()),
-        ..Inputs::default()
-    });
-    let (ended_tx, ended) = watch::channel(ChainTimes::default());
-    let (_collect, collect) = watch::channel(serde_json::Value::Null);
-    let mut g = Governor::new(
-        pool.credit(),
-        Limits {
-            max: MAX,
-            disk_free_min: DiskFreeMin::Bytes(0),
-            transfer_per_month: 0,
-        },
-        Received::default(),
-        ended,
-        writer.chain_running(),
-        epoch_tx,
-        collect,
-        metrics::StoreMetrics::default(),
-    );
-    let (tx, rx) = mpsc::channel(4);
-    let (acks_tx, mut acks) = watch::channel(None);
-    let chain = tokio::spawn(chain::run(
-        rx,
-        writer,
-        acks_tx,
-        tokio::sync::mpsc::unbounded_channel().0,
-    ));
-    let mut deadline = clock.deadline();
-    let mut tick_s = u64::try_from(START_MS / 1_000).unwrap();
-    let mut lengths = Vec::new();
-    let mut last_due = START_MS;
-    let mut started = None;
-    for _ in 0..5 {
-        ended_tx.send_modify(|t| t.push(Duration::from_millis(SLOW_CHAIN_MS)));
-    }
-    for n in 1..=50_u64 {
-        // One epoch with a final row.
-        let row = bigbrotr_store::writer::SessionRow {
-            id: bigbrotr_core::SessionId(n),
-            relay,
-            access: bigbrotr_core::Access::Anon,
-            method: bigbrotr_store::writer::SessionMethod::Req,
-            filter: "{}".to_owned(),
-            t_from: 100,
-            t_to: 200,
-            started_ms: START_MS,
-            ended_ms: START_MS + 1,
-            found: 0,
-            missing: 0,
-            remote_ids: 0,
-            bytes: 0,
-            messages: 0,
-            pages: 1,
-            rejected: Vec::new(),
-            unserved: Vec::new(),
-            tls: false,
-            status: bigbrotr_core::session::Status::Ok,
-            compared: 0,
-            missing_known: 0,
-        };
-        tx.send(chain::Item::Session(
-            row,
-            bigbrotr_store::writer::Stream::History,
-            bigbrotr_store::writer::Change::Keep,
-        ))
-        .await
-        .unwrap();
-        // The chain takes the row into the open epoch before the clock seals it: the test runtime has one thread.
-        while tx.capacity() < tx.max_capacity() {
-            tokio::task::yield_now().await;
-        }
-        let due = *deadline
-            .wait_for(|d| d.is_some_and(|d| d > last_due))
-            .await
-            .unwrap();
-        let due = due.unwrap();
-        lengths.push(due - last_due);
-        last_due = due;
-        clock.set(due);
-        let number = u64::try_from(due).unwrap();
-        acks.wait_for(|a| a.as_ref().is_some_and(|a| a.epoch == number))
-            .await
-            .unwrap();
-        // As the writer publishes the time of a chain.
-        ended_tx.send_modify(|t| t.push(Duration::from_millis(SLOW_CHAIN_MS)));
-        tick_s += 10;
-        let state = g.tick(db.store(), time(tick_s)).await.unwrap();
-        if state.bulk == Bulk::MayStart {
-            started = Some((n, state));
-            break;
-        }
-    }
-    drop(tx);
-    let (n, state) =
-        started.unwrap_or_else(|| panic!("no go-ahead in 50 epochs: epoch lengths {lengths:?} ms"));
-    // The first epoch ran at 2 s; the governor raised the epoch to the chain floor, and the chain opened its next
-    // epoch at that length. Other tests make the shared engine delay inserts (`DelayedInserts` counts for the whole
-    // server), which the governor reads as pressure: then the epoch can be longer, and the go-ahead later.
-    let floor = Duration::from_millis(5 * SLOW_CHAIN_MS);
-    assert_eq!(lengths[0], 2_000, "{lengths:?}");
-    assert!(state.epoch >= floor, "{state:?}");
-    let next = deadline.borrow().unwrap() - last_due;
-    assert!(
-        u128::try_from(next).unwrap() >= floor.as_millis(),
-        "the chain's next epoch: {next} ms"
-    );
-    let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.bulk, Bulk::MayStart);
-    assert!(r.l.unwrap() < 0.25, "L {:?} after {n} epochs", r.l);
-    assert_eq!(
-        i64::from(r.epoch_ms),
-        i64::try_from(state.epoch.as_millis()).unwrap()
-    );
-    chain.abort();
-}
-
-/// tick, P, M, L, credit after, epoch after in s, bulk after, a word of the reason when the state changed.
-type Tick = (u32, u64, f64, f64, u64, u64, Bulk, Option<&'static str>);
-
-// Property: the worked example gives, tick by tick, the credit, the epoch and the import state of its table, and the
+// Property: the worked example gives, tick by tick, the credit and the import state of its table, and the
 // log reasons of its lines.
 // Source of truth: the table "Worked example" and its log lines in docs/spec/flow.md#give-up-order (cap 1 GB);
 // the ranges of ticks 1-2, 4-8 and 12-14 are filled inside the ranges of the table.
 #[test]
 fn decide_worked_example() {
     let table: [Tick; 18] = [
-        (0, 92, 0.41, 0.17, MAX, 2, Bulk::MayStart, Some("+5%")),
-        (1, 164, 0.66, 0.19, MAX, 2, Bulk::MayStart, None),
-        (2, 238, 0.84, 0.22, MAX, 2, Bulk::MayStart, None),
+        (0, 92, 0.41, 0.17, MAX, Bulk::MayStart, Some("+5%")),
+        (1, 164, 0.66, 0.19, MAX, Bulk::MayStart, None),
+        (2, 238, 0.84, 0.22, MAX, Bulk::MayStart, None),
         (
             3,
             312,
             0.93,
             0.26,
             500 * MB,
-            2,
             Bulk::MayStart,
             Some("halve: parts 312 > 300, merges 0.93 > 0.9"),
         ),
-        (
-            4,
-            356,
-            0.95,
-            0.30,
-            250 * MB,
-            2,
-            Bulk::MayStart,
-            Some("halve"),
-        ),
-        (
-            5,
-            380,
-            0.96,
-            0.32,
-            125 * MB,
-            2,
-            Bulk::MayStart,
-            Some("halve"),
-        ),
+        (4, 356, 0.95, 0.30, 250 * MB, Bulk::MayStart, Some("halve")),
+        (5, 380, 0.96, 0.32, 125 * MB, Bulk::MayStart, Some("halve")),
         (
             6,
             410,
             0.97,
             0.33,
             62_500_000,
-            2,
             Bulk::MayStart,
             Some("halve"),
         ),
@@ -701,7 +348,6 @@ fn decide_worked_example() {
             0.97,
             0.35,
             31_250_000,
-            2,
             Bulk::MayStart,
             Some("halve"),
         ),
@@ -711,7 +357,6 @@ fn decide_worked_example() {
             0.98,
             0.36,
             15_625_000,
-            2,
             Bulk::MayStart,
             Some("halve"),
         ),
@@ -721,67 +366,37 @@ fn decide_worked_example() {
             0.98,
             0.37,
             0,
-            2,
             Bulk::Pause,
             Some("halve below 1% of max"),
         ),
-        (
-            10,
-            433,
-            0.97,
-            0.31,
-            0,
-            4,
-            Bulk::Pause,
-            Some("credit 0 and parts 433 > 300 for 2 ticks"),
-        ),
-        (
-            11,
-            362,
-            0.93,
-            0.22,
-            0,
-            8,
-            Bulk::Pause,
-            Some("credit 0 and parts 362 > 300 for 2 ticks"),
-        ),
-        (12, 288, 0.88, 0.12, 0, 8, Bulk::Pause, None),
-        (13, 220, 0.80, 0.10, 0, 8, Bulk::Pause, None),
-        (14, 163, 0.72, 0.09, 0, 8, Bulk::Pause, None),
+        (10, 433, 0.97, 0.31, 0, Bulk::Pause, None),
+        (11, 362, 0.93, 0.22, 0, Bulk::Pause, None),
+        (12, 288, 0.88, 0.12, 0, Bulk::Pause, None),
+        (13, 220, 0.80, 0.10, 0, Bulk::Pause, None),
+        (14, 163, 0.72, 0.09, 0, Bulk::Pause, None),
         (
             15,
             141,
             0.67,
             0.09,
-            0,
-            4,
-            Bulk::Pause,
-            Some("calm: parts 141, merges 0.67, chain 0.09"),
+            50 * MB,
+            Bulk::MayStart,
+            Some("+5% (calm: parts 141, merges 0.67, chain 0.09)"),
         ),
-        (16, 128, 0.61, 0.14, 0, 2, Bulk::Pause, Some("calm")),
-        (17, 119, 0.58, 0.16, 50 * MB, 2, Bulk::MayStart, Some("+5%")),
+        (16, 128, 0.61, 0.14, 100 * MB, Bulk::MayStart, Some("+5%")),
+        (17, 119, 0.58, 0.16, 150 * MB, Bulk::MayStart, Some("+5%")),
     ];
     // Before tick 0 the credit is at the cap and the import has not started.
-    let mut now = state(MAX, 2, Bulk::Pause);
-    let mut pressed = false;
-    for (tick, p, m, l, credit, epoch, bulk, reason) in table {
-        let s = step(
-            &sig(p, m, l),
-            &now,
-            pressed,
-            MAX,
-            WANTED_MAX,
-            &GUARDS,
-            false,
-        );
-        assert_eq!(s.state, state(credit, epoch, bulk), "tick {tick}");
+    let mut now = state(MAX, Bulk::Pause);
+    for (tick, p, m, l, credit, bulk, reason) in table {
+        let s = step(&sig(p, m, l), &now, MAX, WANTED_MAX, &GUARDS, false);
+        assert_eq!(s.state, state(credit, bulk), "tick {tick}");
         match (reason, &s.reason) {
             (None, None) => {}
             (Some(want), Some(got)) => assert!(got.contains(want), "tick {tick}: {got}"),
             (want, got) => panic!("tick {tick}: reason {got:?}, want {want:?}"),
         }
         now = s.state;
-        pressed = s.pressed;
     }
 }
 
@@ -796,28 +411,28 @@ fn no_other_closes_first() {
         disk_free: gb * GB,
         ..sig(100, 0.5, 0.1)
     };
-    let full = state(MAX, 2, Bulk::MayStart);
+    let full = state(MAX, Bulk::MayStart);
     // (free GB, the guard before, the state after)
     let no_other = State {
         live: Live::NoOtherClosed,
         disk: Disk::History,
-        ..state(0, 2, Bulk::Pause)
+        ..state(0, Bulk::Pause)
     };
     let closed = State {
         live: Live::Closed,
         disk: Disk::Collection,
-        ..state(0, 2, Bulk::Stop)
+        ..state(0, Bulk::Stop)
     };
     let cases = [
         (299, full, no_other),
         (300, full, full),
         (311, no_other, no_other),
-        (312, no_other, state(50 * MB, 2, Bulk::MayStart)),
+        (312, no_other, state(50 * MB, Bulk::MayStart)),
         (239, no_other, closed),
         (239, full, closed),
         (251, closed, closed),
         (252, closed, no_other),
-        (400, closed, state(50 * MB, 2, Bulk::MayStart)),
+        (400, closed, state(50 * MB, Bulk::MayStart)),
     ];
     for (gb, now, want) in cases {
         assert_eq!(
@@ -832,33 +447,23 @@ fn no_other_closes_first() {
         ..free(239)
     };
     assert_eq!(gov::decide(&flood, &full, MAX, WANTED_MAX, &GUARDS), closed);
-    let reason = step(&free(299), &full, false, MAX, WANTED_MAX, &GUARDS, false)
+    let reason = step(&free(299), &full, MAX, WANTED_MAX, &GUARDS, false)
         .reason
         .unwrap();
     assert!(reason.contains("history guard"), "{reason}");
-    let reason = step(
-        &free(239),
-        &no_other,
-        false,
-        MAX,
-        WANTED_MAX,
-        &GUARDS,
-        false,
-    )
-    .reason
-    .unwrap();
+    let reason = step(&free(239), &no_other, MAX, WANTED_MAX, &GUARDS, false)
+        .reason
+        .unwrap();
     assert!(reason.contains("collection guard"), "{reason}");
 }
 
-/// The chain time of a calm epoch: 0.1 of the 2 s epoch.
-const CALM_CHAIN: Duration = Duration::from_millis(200);
+/// The chain time of a calm epoch: 0.1 of the 10 s epoch of the bulk lane.
+const CALM_CHAIN: Duration = Duration::from_secs(1);
 
-/// The writer's side of a governor: the chain times, the chain in flight, the epoch length it reads; and the summary
-/// that collect gives it.
+/// The side of the bulk lane: the chain times and the chain in flight; and the summary that collect gives the governor.
 struct Writer {
     ended: watch::Sender<ChainTimes>,
     running: watch::Sender<Option<SystemTime>>,
-    epoch: watch::Receiver<Duration>,
     collect: watch::Sender<serde_json::Value>,
 }
 
@@ -891,7 +496,6 @@ fn governor_of(
 ) -> (Governor, Writer) {
     let (ended, ended_rx) = watch::channel(ChainTimes::default());
     let (running, running_rx) = watch::channel(None);
-    let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
     let (collect, collect_rx) = watch::channel(serde_json::Value::Null);
     let g = Governor::new(
         pool.credit(),
@@ -899,14 +503,12 @@ fn governor_of(
         received,
         ended_rx,
         running_rx,
-        epoch_tx,
         collect_rx,
         m,
     );
     let w = Writer {
         ended,
         running,
-        epoch,
         collect,
     };
     (g, w)
@@ -949,7 +551,7 @@ async fn run(g: &mut Governor, db: &TempDb, at: &[u64]) {
 
 // Property: with merges stopped, 320 one-row insert blocks into one partition give P = 320 in the governor row and in
 // `bb_store_parts_max{table}`; the next tick halves the credit, sets it on the history pool and the row names the
-// reason; the epoch stays 2 s on the writer's channel; `bb_store_days_marked` counts the marked insert days.
+// reason; `bb_store_days_marked` counts the marked insert days.
 // Source of truth: the number of insert blocks (one part each while merges stop), the credit law of
 // docs/spec/flow.md#governor, the marks the test wrote, and for the free bytes of the row the disk `default` in
 // system.disks (`TempDb::between_free_reads`).
@@ -968,7 +570,6 @@ async fn signals_from_engine() {
     let pool = Pool::new(MB, MAX, MB);
     let mut registry = Registry::default();
     let (mut g, w) = new_governor(&pool, metrics::register(&mut registry));
-    assert_eq!(*w.epoch.borrow(), EPOCH_MIN);
     let t = raise_credit(&mut g, &pool, &db, 1_000).await;
     let before = pool.credit().get();
 
@@ -1003,10 +604,7 @@ async fn signals_from_engine() {
     assert_eq!(r.at, time(t));
     assert_eq!(r.l, Some(0.1));
     assert_eq!(r.credit, i64::try_from(before / 2).unwrap());
-    assert_eq!(
-        (r.cap, r.epoch_ms, r.p),
-        (i64::try_from(MAX).unwrap(), 2_000, Some(320.0))
-    );
+    assert_eq!((r.cap, r.p), (i64::try_from(MAX).unwrap(), Some(320.0)));
     assert_eq!(
         (r.live, r.bulk, r.guard),
         (Live::Reading, Bulk::MayStart, Disk::None)
@@ -1016,7 +614,6 @@ async fn signals_from_engine() {
         "{}",
         r.reason
     );
-    assert_eq!(*w.epoch.borrow(), EPOCH_MIN);
 
     let mut text = String::new();
     prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
@@ -1026,7 +623,6 @@ async fn signals_from_engine() {
     );
     for name in [
         "bb_store_governor_credit_ratio",
-        "bb_store_epoch_seconds",
         "bb_store_parts_max",
         "bb_store_merge_pool_ratio",
         "bb_store_inserts_delayed_total",
@@ -1048,7 +644,6 @@ async fn signals_from_engine() {
             "{name}: {text}"
         );
     }
-    assert!(text.contains("bb_store_epoch_seconds 2.0\n"), "{text}");
     assert!(text.contains("bb_store_days_marked 3\n"), "{text}");
 
     db.between_free_reads(async || {
@@ -1449,7 +1044,7 @@ async fn wanted_counts_are_the_committed_rows() {
 }
 
 // Property: one slow chain among quick ones holds nothing: the credit does not fall and bulk work goes on, also when it
-// took 15 epochs; six slow chains halve the credit, and so does one chain in flight that is older than its epoch, by
+// took 3 epochs; six slow chains halve the credit, and so does one chain in flight that is older than its epoch, by
 // more at each tick while it stays stuck; a chain in flight at a third of its epoch holds nothing. The first chain of a
 // start, slow or not, is no signal.
 // Source of truth: docs/spec/flow.md#governor (L, the hot threshold 0.5, the credit law) and the disk stall of
@@ -1489,11 +1084,11 @@ async fn one_slow_chain_holds_nothing() {
 
     // A chain in flight at a third of its epoch.
     w.running
-        .send_replace(Some(time(t) - Duration::from_millis(600)));
+        .send_replace(Some(time(t) - Duration::from_secs(3)));
     run(&mut g, &db, &[t]).await;
     assert_eq!(l_and_reason(&db).await.0, 0.15);
-    // The same one, stuck: 11 s, then 21 s of a 2 s epoch, half of each.
-    for (at, l) in [(t + 10, 2.65), (t + 20, 5.15)] {
+    // The same one, stuck: 13 s, then 23 s of a 10 s epoch, half of each.
+    for (at, l) in [(t + 10, 0.65), (t + 20, 1.15)] {
         let before = pool.credit().get();
         run(&mut g, &db, &[at]).await;
         let (got, reason) = l_and_reason(&db).await;
@@ -1514,19 +1109,17 @@ async fn one_slow_chain_holds_nothing() {
     }
     run(&mut g, &db, &[t]).await;
     let (l, reason) = l_and_reason(&db).await;
-    assert_eq!(l, 15.0, "{reason}");
+    assert_eq!(l, 3.0, "{reason}");
     assert_eq!(pool.credit().get(), before / 2, "{reason}");
 }
 
-/// A governor of `pool` on the writer of `db`, whose chain has the clock `clock`; and that writer.
+/// A governor of `pool` on the writer of the bulk lane of `db`, whose chain has the clock `clock`; and that writer.
 async fn fed_governor(
     db: &TempDb,
     pool: &Pool,
     clock: &Manual,
 ) -> (Governor, bigbrotr_store::writer::Writer) {
-    let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
-    let writer = db.writer().await.with_inputs(Inputs {
-        epoch,
+    let writer = db.writers().await.bulk.with_inputs(Inputs {
         clock: Arc::new(clock.clone()),
         ..Inputs::default()
     });
@@ -1541,7 +1134,6 @@ async fn fed_governor(
         Received::default(),
         writer.chain_times(),
         writer.chain_running(),
-        epoch_tx,
         watch::channel(serde_json::Value::Null).1,
         metrics::StoreMetrics::default(),
     );
@@ -1551,7 +1143,7 @@ async fn fed_governor(
 // Property: a tick that comes late misses no chain: 8 epochs of a real chain end with no tick among them, and the next
 // tick reads L from the median of the last 6, so it is no calm one by default; a tick after which no chain ended, with
 // none in flight, reads 0. Source of truth: `chain_ms` of the `batch` rows, read by SQL, and docs/spec/flow.md#governor
-// (L: the nearest rank, by hand the third of 6, over the epoch of 2 s).
+// (L: the nearest rank, by hand the third of 6, over the epoch of 10 s).
 #[tokio::test]
 async fn late_tick_reads_every_chain() {
     /// 2026-12-10 00:00:00 UTC.
@@ -1562,12 +1154,7 @@ async fn late_tick_reads_every_chain() {
     let (mut g, writer) = fed_governor(&db, &pool, &clock).await;
     let (tx, rx) = mpsc::channel(1);
     let (acks_tx, mut acks) = watch::channel(None);
-    let chain = tokio::spawn(chain::run(
-        rx,
-        writer,
-        acks_tx,
-        tokio::sync::mpsc::unbounded_channel().0,
-    ));
+    let chain = tokio::spawn(testkit::one_lane(rx, writer, acks_tx));
     let mut deadline = clock.deadline();
     let mut due = START_MS;
     for _ in 0..8 {
@@ -1587,10 +1174,9 @@ async fn late_tick_reads_every_chain() {
     let last = db.postgres().query(last, &[]).await.unwrap();
     let mut last: Vec<i32> = last.iter().map(|r| r.get(0)).collect();
     last.sort_unstable();
-    let want = f64::from(last[2]) / 2_000.0;
+    let want = f64::from(last[2]) / 10_000.0;
     let got = f64::from(r.l.unwrap());
     assert!((got - want).abs() < 1e-6, "L {got}, want {want}: {last:?}");
-    assert_eq!(r.epoch_ms, 2_000);
 
     tick(&mut g, &db, at + 10).await;
     let r = row::read(db.postgres()).await.unwrap().unwrap();
@@ -1600,11 +1186,11 @@ async fn late_tick_reads_every_chain() {
 }
 
 // Property: in a disk stall the chain of a real writer feeds the governor its age: while a second session holds
-// `batch`, the epoch transaction waits, `Writer::chain_running` keeps the time of the take, and with the clock 3 s
-// past it a tick reads L = 0.75, half that age over the 2 s epoch, and halves the credit; after the hold ends the value
-// goes at the acknowledgement. Source of truth: the clock the test sets, the lock wait in `pg_locks`, the `governor`
-// row read by SQL, and docs/spec/flow.md#governor ("only the age of the stuck chain shows it, at the first tick at
-// which the chain is older than an epoch"; the hot threshold 0.5 and the credit law).
+// `batch`, the epoch transaction waits, `Writer::chain_running` keeps the time of the take, and with the clock 15 s
+// past it a tick reads L = 0.75, half that age over the 10 s epoch, and halves the credit; after the hold ends the
+// value goes at the acknowledgement. Source of truth: the clock the test sets, the lock wait in `pg_locks`, the
+// `governor` row read by SQL, and docs/spec/flow.md#governor ("only the age of the stuck chain shows it, at the first
+// tick at which the chain is older than an epoch"; the hot threshold 0.5 and the credit law).
 #[tokio::test]
 async fn held_epoch_halves_credit() {
     /// 2026-12-10 00:00:00 UTC.
@@ -1627,12 +1213,7 @@ async fn held_epoch_halves_credit() {
 
     let (tx, rx) = mpsc::channel(1);
     let (acks_tx, mut acks) = watch::channel(None);
-    let chain = tokio::spawn(chain::run(
-        rx,
-        writer,
-        acks_tx,
-        tokio::sync::mpsc::unbounded_channel().0,
-    ));
+    let chain = tokio::spawn(testkit::one_lane(rx, writer, acks_tx));
     db.postgres()
         .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
         .await
@@ -1643,7 +1224,7 @@ async fn held_epoch_halves_credit() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(due, START_MS + 2_000);
+    assert_eq!(due, START_MS + 10_000);
     clock.set(due);
     let waiting =
         "SELECT count(*) FROM pg_locks WHERE relation = 'batch'::regclass AND NOT granted";
@@ -1661,12 +1242,12 @@ async fn held_epoch_halves_credit() {
     .unwrap_or_else(|_| panic!("no epoch transaction waits for batch in 600 s"));
     assert_eq!(*running.borrow(), Some(ms_time(due)));
 
-    let stalled = due + 3_000;
+    let stalled = due + 15_000;
     clock.set(stalled);
     g.tick(db.store(), ms_time(stalled)).await.unwrap();
     assert_eq!(pool.credit().get(), before / 2);
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(0.75), "half of 3 s in flight / the 2 s epoch");
+    assert_eq!(r.l, Some(0.75), "half of 15 s in flight / the 10 s epoch");
     assert_eq!(r.credit, i64::try_from(before / 2).unwrap());
     assert!(r.reason.contains("chain 0.75 > 0.5"), "{}", r.reason);
     assert_eq!(*running.borrow(), Some(ms_time(due)));
@@ -1698,10 +1279,10 @@ async fn unfed_governor_lets_bulk_start() {
     );
 }
 
-// Property: bulk work gets `may_start` only from a calm tick at the 2 s epoch. P > 600, a hot tick that takes the
+// Property: bulk work gets `may_start` only from a calm tick. P > 600, a hot tick that takes the
 // credit below 1% of the cap and the history guard give `pause`; a hot tick that leaves credit keeps the go-ahead (the
 // import of the worked example runs through ticks 3 to 8); the collection guard gives `stop`, which holds only while
-// that guard holds: after it a dead band or an epoch halving gives `pause`, not `stop` and not `may_start`.
+// that guard holds: after it a dead band gives `pause`, not `stop` and not `may_start`.
 // Source of truth: the `bulk` paragraph and the rule of docs/spec/flow.md#governor, step 3 and the worked example of
 // docs/spec/flow.md#give-up-order; the guards of docs/spec/flow.md#disk at 180 GB (collection 240, history 300 GB).
 #[test]
@@ -1712,14 +1293,14 @@ fn bulk_go_ahead() {
     };
     let calm = sig(100, 0.5, 0.1);
     let dead = sig(200, 0.5, 0.1);
-    let going = state(400 * MB, 2, Bulk::MayStart);
+    let going = state(400 * MB, Bulk::MayStart);
     // (name, signals, state before, bulk after)
     let cases = [
         ("P > 600", sig(601, 0.5, 0.1), going, Bulk::Pause),
         (
             "hot below 1%",
             sig(400, 0.5, 0.1),
-            state(19 * MB, 2, Bulk::MayStart),
+            state(19 * MB, Bulk::MayStart),
             Bulk::Pause,
         ),
         (
@@ -1733,21 +1314,10 @@ fn bulk_go_ahead() {
         (
             "dead band keeps a pause",
             dead,
-            state(0, 2, Bulk::Pause),
+            state(0, Bulk::Pause),
             Bulk::Pause,
         ),
-        (
-            "calm at a 4 s epoch",
-            calm,
-            state(0, 4, Bulk::Pause),
-            Bulk::Pause,
-        ),
-        (
-            "calm at the 2 s epoch",
-            calm,
-            state(0, 2, Bulk::Pause),
-            Bulk::MayStart,
-        ),
+        ("calm", calm, state(0, Bulk::Pause), Bulk::MayStart),
     ];
     for (name, s, now, want) in cases {
         assert_eq!(
@@ -1756,25 +1326,20 @@ fn bulk_go_ahead() {
             "{name}"
         );
     }
-    // After the collection guard, 400 GB free: a dead band, an epoch halving, then a calm tick at 2 s.
+    // After the collection guard, 400 GB free: a dead band, then a calm tick.
     let closed = gov::decide(
         &on(calm, 239),
-        &state(0, 4, Bulk::Pause),
+        &state(0, Bulk::Pause),
         MAX,
         WANTED_MAX,
         &GUARDS,
     );
     assert_eq!((closed.bulk, closed.disk), (Bulk::Stop, Disk::Collection));
     let mut now = closed;
-    for (s, want) in [
-        (dead, Bulk::Pause),
-        (calm, Bulk::Pause),
-        (calm, Bulk::MayStart),
-    ] {
+    for (s, want) in [(dead, Bulk::Pause), (calm, Bulk::MayStart)] {
         now = gov::decide(&on(s, 400), &now, MAX, WANTED_MAX, &GUARDS);
         assert_eq!(now.bulk, want, "{now:?}");
     }
-    assert_eq!(now.epoch, EPOCH_MIN);
 }
 
 /// A row of the governor written at `at` with `bulk`.
@@ -1783,7 +1348,6 @@ fn row_at(at: SystemTime, bulk: Bulk) -> row::Governor {
         at,
         credit: 0,
         cap: 1,
-        epoch_ms: 2_000,
         live: Live::Reading,
         bulk,
         guard: Disk::None,
@@ -2067,7 +1631,8 @@ async fn alone_tick_keeps_collect_part() {
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
     let m = metrics::StoreMetrics::default();
-    m.epoch_commit_limit_seconds.set(5.0);
+    let live = metrics::LaneLabel::of(Lane::Live);
+    m.epoch_commit_limit_seconds.get_or_create(&live).set(5.0);
     let (mut g, w) = new_governor(&pool, m);
     let part = serde_json::json!({"at_ms": 7, "relays": {"collected": 3}});
     w.collect.send_replace(part.clone());
@@ -2260,27 +1825,21 @@ async fn go_ahead_alone_needs_its_row() {
 }
 
 // Property: a day whose history quota is used sets the credit to 0 whatever the engine says, and names the reason
-// once; the rest of the state (bulk, the epoch rule) follows the rule as without it: two hot ticks at credit 0
-// double the epoch.
+// once; the rest of the state (bulk) follows the rule as without it.
 // Source of truth: "When the day's quota runs out: credit 0 until 00:00 UTC" and "Live is never cut" of
-// docs/spec/flow.md#transfer; the epoch rule of docs/spec/flow.md#governor.
+// docs/spec/flow.md#transfer.
 #[test]
 fn day_spent_cuts_the_credit() {
     let calm = sig(100, 0.5, 0.1);
-    let going = state(400 * MB, 2, Bulk::MayStart);
-    let first = step(&calm, &going, false, MAX, WANTED_MAX, &GUARDS, true);
-    assert_eq!(first.state, state(0, 2, Bulk::MayStart));
+    let going = state(400 * MB, Bulk::MayStart);
+    let first = step(&calm, &going, MAX, WANTED_MAX, &GUARDS, true);
+    assert_eq!(first.state, state(0, Bulk::MayStart));
     let reason = first.reason.unwrap();
     assert!(reason.contains("transfer_per_month"), "{reason}");
     assert!(!reason.contains("+5%"), "{reason}");
-    let again = step(&calm, &first.state, false, MAX, WANTED_MAX, &GUARDS, true);
+    let again = step(&calm, &first.state, MAX, WANTED_MAX, &GUARDS, true);
     assert_eq!((again.state, again.reason), (first.state, None));
-    let hot = sig(400, 0.5, 0.1);
-    let pressed = step(&hot, &going, false, MAX, WANTED_MAX, &GUARDS, true);
-    assert!(pressed.pressed);
-    let doubled = step(&hot, &pressed.state, true, MAX, WANTED_MAX, &GUARDS, true);
-    assert_eq!(doubled.state.epoch, Duration::from_secs(4));
-    let free = step(&calm, &first.state, false, MAX, WANTED_MAX, &GUARDS, false);
+    let free = step(&calm, &first.state, MAX, WANTED_MAX, &GUARDS, false);
     assert_eq!(free.state.credit, 50 * MB);
 }
 

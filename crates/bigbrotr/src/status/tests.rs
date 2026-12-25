@@ -12,6 +12,7 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::Lanes;
 use serde_json::{Value, json};
 
 use bigbrotr_core::doc::{
@@ -119,7 +120,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
             "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "received_per_s": 27970.0, "new_share": 0.021,
                            "verify_busy_share": 0.2 },
             "dedupe": { "waiting": 1204, "oldest_ms": 41 },
-            "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64 },
+            "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64, "cold_holds": false },
             "wanted": { "oldest_ms": 360_000u64, "fetch_per_s": 8000.0 },
             "derived": { "tables": ["id_index", "tags"], "oldest_ms": 1400 }
         }
@@ -140,7 +141,6 @@ pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
         at: at(row_ms),
         credit: 640_000_000,
         cap: 640_000_000,
-        epoch_ms: 2000,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
@@ -193,7 +193,7 @@ pub(crate) fn rows(g: Governor) -> Rows {
         postgres_schema: Some(5),
         roles: well(at_ms),
         sessions: Sessions::new(),
-        open_epoch: None,
+        open_epoch: Lanes::default(),
         alerts: Vec::new(),
         growth_per_day: None,
         backup: BackupStatus::default(),
@@ -426,7 +426,7 @@ fn wanted_against_the_bound_of_the_row() {
 }
 
 // Property: `status history` marks exactly the inputs past their threshold, and gives for each cause a sentence and a
-// command; with the cold total at its quota it names the old months. Source of truth: the thresholds of
+// command; with the cold total of history at its quota it names the old months. Source of truth: the thresholds of
 // docs/spec/flow.md#governor (parts 412 and merges 0.94 are past them, the writes, the ids and the disk not) and docs/spec/flow.md#cold-quota.
 #[test]
 fn history_part_names_what_holds() {
@@ -453,7 +453,7 @@ fn history_part_names_what_holds() {
     );
 
     let mut cold = part(NOW);
-    cold["stages"]["writer"]["cold_bytes"] = json!(d.collect.cold_total);
+    cold["stages"]["writer"]["cold_holds"] = json!(true);
     let v = build(&rows(governor(NOW, Some(cold))), &d.limits(), NOW).unwrap();
     let out = text::history(&v.history_part(), &PIPE);
     let marked: Vec<&str> = out
@@ -1090,7 +1090,7 @@ async fn one_tick_per_read() {
             row::upsert(pg, &write(v)).await.unwrap();
             let chain = i32::try_from(v).unwrap();
             pg.execute(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), 0, 1, $2)",
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'live', now(), 0, 1, $2)",
                 &[&v, &chain],
             )
             .await
@@ -1221,10 +1221,10 @@ async fn thresholds_of_the_governor_row() {
     }
 }
 
-// Property: the chain row names the last acknowledged epoch of collect by the time of its seal, as a time of day in
-// UTC, also while an import wrote a later epoch; with no `batch` row of collect it says "no epoch". Source of truth:
-// the sample of docs/spec/flow.md#status (`epoch 10:42:08Z`), and the rows written here: 2026-12-09 10:42:08.212 UTC is
-// 1,796,812,928,212 ms.
+// Property: the chain row names the last acknowledged epoch of the live lane by the time of its seal, as a time of day
+// in UTC, also while history or an import wrote a later epoch; with no `batch` row of that lane it says "no epoch".
+// Source of truth: the sample of docs/spec/flow.md#status (`epoch 10:42:08Z`), and the rows written here: 2026-12-09
+// 10:42:08.212 UTC is 1,796,812,928,212 ms.
 #[tokio::test]
 async fn chain_row_shows_the_seal_time() {
     let db = TempDb::new().await;
@@ -1261,8 +1261,10 @@ async fn chain_row_shows_the_seal_time() {
     };
     insert("2026-12-09 10:43:00+00", "import:1").await;
     assert!(chain().await.contains("no epoch"));
-    insert("2026-12-09 10:42:06.199+00", "collect").await;
-    insert("2026-12-09 10:42:08.212+00", "collect").await;
+    insert("2026-12-09 10:42:20+00", "bulk").await;
+    assert!(chain().await.contains("no epoch"));
+    insert("2026-12-09 10:42:06.199+00", "live").await;
+    insert("2026-12-09 10:42:08.212+00", "live").await;
     let row = chain().await;
     assert!(row.contains("epoch 10:42:08Z"), "{row}");
 }
@@ -1290,12 +1292,13 @@ fn not_read_lines() {
             .replace('\t', " · ")
     };
     let stages = text::collect(&v.collect_part(), &PIPE);
+    assert!(stages.contains("\nchain\thistory\t—\t—\t—\n"), "{stages}");
     for (label, want) in [
         (
             "governor",
             "governor · credit — · parts — · merges — · wanted 12408",
         ),
-        ("chain", "chain · — of the 2 s epoch (—)"),
+        ("chain", "chain · live — of its 2 s epoch (—)"),
     ] {
         assert_eq!(line(&stages, label), want, "{stages}");
     }
@@ -1331,7 +1334,7 @@ fn not_read_lines() {
             "governor",
             "governor · credit 100 % · parts 87 · merges 31 % · wanted 12408",
         ),
-        ("chain", "chain · 0.31 s of the 2 s epoch (16 %)"),
+        ("chain", "chain · live 0.31 s of its 2 s epoch (16 %)"),
     ] {
         assert_eq!(line(&stages, label), want, "{stages}");
     }
@@ -2323,6 +2326,84 @@ fn starts_of_a_clock_ahead() {
     }
 }
 
+// status::a_lane_that_stands_still_says_so. Property: collect ticks, no live copy waits and the last epochs were fast.
+// An epoch of live open for more than 5 s is the lag of live, in the document and in the rule `LiveLagHigh`, and the
+// time of its chain: `status collect` says that collect is behind because of the database, and names the chain. An epoch
+// of history open for as long is no lag of live: its share L names the chain, holds `ChainSlow`, and is on the line of
+// history. An epoch at the bound, one sealed after this instant (a clock that was set back) and one of a collect whose
+// process is gone, which `RoleDown` judges, change no number. Source of truth: docs/spec/flow.md#status (the
+// bottleneck, step 2), docs/spec/api.md#res-status (`lag`); the ages written here, one ms at each side of the bound.
+#[test]
+fn a_lane_that_stands_still_says_so() {
+    const CALM: &str = "Collect keeps up: a new event is stored 310 ms after it arrives.";
+    let of = |open: Lanes<Option<i64>>, share: f32, alive: bool| {
+        let mut part = part(NOW);
+        part["lag"]["live_p95_s"] = json!(0.31);
+        let mut g = governor(NOW, Some(part));
+        g.l = Some(share);
+        let mut rows = rows(g);
+        rows.epochs = vec![Batch {
+            epoch: NOW - 60_000,
+            w: at(NOW - 60_000),
+            ins: 0,
+            rows: 1,
+            chain_ms: 310,
+        }];
+        rows.open_epoch = open;
+        if alive {
+            let session = Some(at(NOW - 86_400_000));
+            rows.sessions.live.insert("collect".to_owned(), session);
+        }
+        let v = build(&rows, &derived().limits(), NOW).unwrap();
+        let i = alerts::inputs(&rows, &[], &derived(), &alerts::Beside::default(), NOW).unwrap();
+        let holds: Vec<&str> = (alerts::RULES.iter())
+            .filter(|r| (r.condition)(&i).is_some())
+            .map(|r| r.name)
+            .collect();
+        let screen = text::collect(&v.collect_part(), &PIPE);
+        let answer = screen.lines().next().unwrap().to_owned();
+        (v.doc.lag, answer, screen, holds)
+    };
+    let live = |age_ms| Lanes {
+        live: Some(NOW - age_ms),
+        bulk: None,
+    };
+
+    let (lag, answer, screen, holds) = of(live(40_000), 0.16, true);
+    assert_eq!((lag.live_p95_s, lag.chain_s), (Some(40.0), Some(40.0)));
+    assert!(
+        answer.contains("Collect is behind: a new event is stored 40 s after it arrives. The database writes too slowly"),
+        "{answer}"
+    );
+    assert!(screen.ends_with("bottleneck now: chain.\n"), "{screen}");
+    assert_eq!(holds, ["LiveLagHigh"]);
+
+    let bulk = Lanes {
+        live: None,
+        bulk: Some(NOW - 40_000),
+    };
+    let (lag, answer, screen, holds) = of(bulk, 2.0, true);
+    assert_eq!((lag.live_p95_s, lag.chain_s), (Some(0.31), Some(0.31)));
+    assert!(answer.contains(CALM), "{answer}");
+    assert!(screen.ends_with("bottleneck now: chain.\n"), "{screen}");
+    assert!(screen.contains("\nchain\thistory\t"), "{screen}");
+    assert!(screen.contains("200 % of 10 s"), "{screen}");
+    assert_eq!(holds, ["ChainSlow"]);
+
+    for (open, alive) in [
+        (live(5_000), true),
+        (live(-3_600_000), true),
+        (live(40_000), false),
+    ] {
+        let (lag, answer, _, holds) = of(open, 0.16, alive);
+        assert_eq!((lag.live_p95_s, lag.chain_s), (Some(0.31), Some(0.31)));
+        assert!(answer.contains(CALM), "{open:?}: {answer}");
+        assert_eq!(holds, [""; 0], "{open:?}");
+    }
+    let (lag, ..) = of(live(5_001), 0.16, true);
+    assert_eq!((lag.live_p95_s, lag.chain_s), (Some(5.001), Some(5.001)));
+}
+
 // status::a_late_role_is_not_down. Property: at a fixed reading time, a collect whose process lives (its session holds
 // the schema lock) and whose last tick is older than 30 s is `late` with the verdict `warn` and the stage that holds it;
 // after 10 min the verdict is `RoleDown` with a restart as its fix, and no line starts a role that runs. One with no
@@ -2333,7 +2414,7 @@ fn starts_of_a_clock_ahead() {
 fn a_late_role_is_not_down() {
     let of = |age_ms: i64, session_ms: Option<i64>| {
         let mut rows = rows(governor(NOW, Some(part(NOW - age_ms))));
-        rows.open_epoch = Some(NOW - age_ms);
+        rows.open_epoch.live = Some(NOW - age_ms);
         if let Some(age) = session_ms {
             rows.sessions
                 .live

@@ -1144,7 +1144,7 @@
         },
         "chain_s": {
           "title": "Write",
-          "description": "The seconds of the write of an epoch.",
+          "description": "The seconds of the write of an epoch of live events: the p95 of the last ones, or the time that the one in flight has taken when that is longer and above 5 s.",
           "type": [
             "number",
             "null"
@@ -1162,7 +1162,7 @@
         },
         "epoch_s": {
           "title": "Epoch",
-          "description": "The seconds that an epoch is open.",
+          "description": "The seconds that an epoch of live events is open.",
           "type": [
             "number",
             "null"
@@ -1171,7 +1171,7 @@
         },
         "live_p95_s": {
           "title": "Live lag, p95",
-          "description": "The seconds from the receipt of a live event to its acknowledged write.",
+          "description": "The seconds from the receipt of a live event to its acknowledged write, and at least the time of a write above 5 s that has not ended.",
           "type": [
             "number",
             "null"

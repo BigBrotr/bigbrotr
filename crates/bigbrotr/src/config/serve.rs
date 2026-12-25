@@ -121,7 +121,7 @@ impl File {
         let fix = "write the URL at which clients reach the relay, as \"wss://observatory.example.org/relay\"";
         let read = match item.get_ref() {
             DeValue::String(text) if text.trim().is_empty() => return None,
-            DeValue::String(text) => url::typed(text).map_err(|e| match e {
+            DeValue::String(text) => url::reference(text).map_err(|e| match e {
                 UrlError::Userinfo => ("credentials", e.to_string()),
                 _ => ("url-rules", e.to_string()),
             }),

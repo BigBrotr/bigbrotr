@@ -11,6 +11,7 @@ use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
 use crate::engines::LastLook;
+use crate::writer::Lane;
 
 /// The label of a metric per ClickHouse table.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -18,12 +19,27 @@ pub struct TableLabel {
     pub table: String,
 }
 
-/// The label of a step of the chain: the table it inserts into, `open_epoch` for the number of the epoch with its
-/// journal row, `journal` for the journal row of an epoch that is sent again, `unsure` for the read of the `Unsure`
-/// keys, or `postgres` for the epoch transaction.
+/// The label of a step of the chain: whose chain it is, a lane of collect (`writer::Lane`) or `census`, and the table
+/// it inserts into, `open_epoch` for the number of the epoch with its journal row, `journal` for the journal row of an
+/// epoch that is sent again, `unsure` for the read of the `Unsure` keys, or `postgres` for the epoch transaction.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct StepLabel {
+    pub lane: String,
     pub step: String,
+}
+
+/// The label of a metric per lane of the writer of collect.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct LaneLabel {
+    pub lane: String,
+}
+
+impl LaneLabel {
+    pub fn of(lane: Lane) -> LaneLabel {
+        LaneLabel {
+            lane: lane.as_str().to_owned(),
+        }
+    }
 }
 
 /// The time of one chain step: 5 ms to about 10 s, doubling, around the target of a whole chain at p95 1 s
@@ -38,8 +54,7 @@ pub struct StoreMetrics {
     pub chain_seconds: Family<StepLabel, Histogram, fn() -> Histogram>,
     pub epoch_rows_total: Family<TableLabel, Counter>,
     pub governor_credit_ratio: Gauge<f64, AtomicU64>,
-    pub epoch_seconds: Gauge<f64, AtomicU64>,
-    pub epoch_commit_limit_seconds: Gauge<f64, AtomicU64>,
+    pub epoch_commit_limit_seconds: Family<LaneLabel, Gauge<f64, AtomicU64>>,
     pub parts_max: Family<TableLabel, Gauge>,
     pub merge_pool_ratio: Gauge<f64, AtomicU64>,
     pub inserts_delayed_total: Counter,
@@ -60,8 +75,7 @@ impl Default for StoreMetrics {
             chain_seconds: Family::new_with_constructor(step_histogram),
             epoch_rows_total: Family::default(),
             governor_credit_ratio: Gauge::default(),
-            epoch_seconds: Gauge::default(),
-            epoch_commit_limit_seconds: Gauge::default(),
+            epoch_commit_limit_seconds: Family::default(),
             parts_max: Family::default(),
             merge_pool_ratio: Gauge::default(),
             inserts_delayed_total: Counter::default(),
@@ -83,7 +97,7 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
     let r = r.sub_registry_with_prefix("bb_store");
     r.register(
         "chain_seconds",
-        "The time of each step of the chain of an epoch, a failed step included",
+        "The time of each step of the chain of an epoch, by lane, a failed step included",
         m.chain_seconds.clone(),
     );
     // The text encoder adds `_total` to a counter name.
@@ -98,13 +112,8 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         m.governor_credit_ratio.clone(),
     );
     r.register(
-        "epoch_seconds",
-        "The epoch length that the governor sends to the writer",
-        m.epoch_seconds.clone(),
-    );
-    r.register(
         "epoch_commit_limit_seconds",
-        "The time limit of the epoch transaction in PostgreSQL: 3 x the p99 of the last 100, 5 to 60 s",
+        "The time limit of the epoch transaction in PostgreSQL, by lane: 3 x the p99 of the last 100, 5 to 60 s",
         m.epoch_commit_limit_seconds.clone(),
     );
     r.register(

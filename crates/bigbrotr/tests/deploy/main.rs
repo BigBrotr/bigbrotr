@@ -19,6 +19,7 @@ use std::process::Command;
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::testkit::fresh_name;
+use serde_json::json;
 
 mod apply;
 mod backup;
@@ -310,6 +311,14 @@ fn shares(memory: &str) -> (u64, u64, u64) {
     (rest * 62 / 100, rest * 28 / 100, rest * 3 / 100)
 }
 
+/// The cores of this process, as the `cpuset` of a service: the containers of a test stay on them too, because the others
+/// can be those of another stack of the host (docs/spec/deploy.md, "Cores").
+fn cores() -> String {
+    let status = read("/proc/self/status");
+    let list = |l: &str| Some(l.strip_prefix("Cpus_allowed_list:")?.trim().to_owned());
+    status.lines().find_map(list).unwrap()
+}
+
 /// A Compose project of a test: the Compose files `files`, then an override file of the test (no published port), its
 /// own name (docs/spec/code.md#isolation), stopped with its volumes on drop, also when the test fails.
 struct Project {
@@ -334,7 +343,15 @@ impl Project {
             overrides: dir.join("overrides.yaml"),
         };
         project.set_overrides(overrides);
+        let engines = json!({"cpuset": cores()});
+        let own = json!({"services": {"clickhouse": engines, "postgres": engines}});
+        std::fs::write(project.cpusets(), own.to_string()).unwrap();
         project
+    }
+
+    /// The file that keeps the engines on the cores of this process.
+    fn cpusets(&self) -> PathBuf {
+        self.overrides.with_file_name("cores.yaml")
     }
 
     /// Replace the overrides of the test: the next `up` starts the services as the files now say, on the same volumes.
@@ -349,6 +366,8 @@ impl Project {
             cmd.args(["-f", file]);
         }
         cmd.arg("-f")
+            .arg(self.cpusets())
+            .arg("-f")
             .arg(&self.overrides)
             .args(args)
             .current_dir(root())

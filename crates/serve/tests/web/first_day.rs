@@ -12,6 +12,7 @@ use bigbrotr_serve::web;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::{governor, seen};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::Lane;
 
 use crate::common::{
     HOUR, OPS, access, app, asked, get, installation, private, query, query_storing, start, tick,
@@ -105,7 +106,7 @@ pub(crate) async fn first_hour() -> TempDb {
         ins: D,
         at: SystemTime::now() - Duration::from_secs(3_600),
     };
-    seen::add(db.postgres(), &hour).await.unwrap();
+    seen::add(db.postgres(), Lane::Live, &hour).await.unwrap();
     db
 }
 
@@ -121,14 +122,14 @@ fn count(n: &serde_json::Value) -> String {
 // Property (`web::first_hour_has_numbers`): in the first hour the home shows the events, their rate, the largest kinds,
 // the relays in parts that add up, and how far the past is read, each number a field of the status document or of the
 // counts of the relays, with the time since when; no page says that nothing was asked or seen when something was, and no
-// word of the project stands on it. Source of truth: `/v1/status` and `/v1/relays/counts` over the same socket, and the
+// word of the project stands on it. Source of truth: `/v1/status` and `/v1/relays/count` over the same socket, and the
 // events written here.
 #[tokio::test]
 async fn first_hour_has_numbers() {
     let db = first_hour().await;
     let addr = serve(&db).await;
     let status = asked(addr, "/v1/status", OPS).await.ok();
-    let relays = asked(addr, "/v1/relays/counts?by=health", OPS).await.ok();
+    let relays = asked(addr, "/v1/relays/count?by=health", OPS).await.ok();
     let health = |word: &str| {
         let items = relays["items"].as_array().unwrap();
         let item = items.iter().find(|item| item["value"] == word);
@@ -265,7 +266,9 @@ async fn list_ends_at_now() {
     assert_eq!(shown.len(), 6, "{shown:?}");
     assert!(!shown.contains(&ahead), "{shown:?}");
     let text = words(within(&all, "list"));
-    assert!(text.contains("6 events 1 event is dated later"), "{text}");
+    let total =
+        "6 events, stored here so far; no relay was read for this time 1 event is dated later";
+    assert!(text.contains(total), "{text}");
     assert!(text.contains("1 event is dated later than"), "{text}");
     let link = all.iter().find(|t| t.text == "show it").unwrap();
     let later = page(get(addr, link.get("href").unwrap()).await);

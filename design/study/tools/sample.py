@@ -204,7 +204,7 @@ DIRECTORY = {
 assert set(DIRECTORY) == set(ROW)
 for _u, _dir in DIRECTORY.items():
     assert (_dir["keeps"] is None) == (ROW[_u]["removals"] is None), _u       # a measured horizon needs an audit
-# the relay counts by country and network (GET /v1/relays/counts, scope collected): relays, addresses
+# the relay counts by country and network (GET /v1/relays/count, scope collected): relays, addresses
 NETWORKS = [("clearnet", 1388, 1009, 58), ("tor", 89, 89, 0), ("i2p", 4, 4, 0), ("loki", 1, 1, 0)]
 assert sum(r for _, r, _, _ in NETWORKS) == COLLECTED and sum(a for _, _, a, _ in NETWORKS) == ADDRESSES
 COUNTRIES = [("US", "United States", 402, 340), ("DE", "Germany", 291, 228), ("FI", "Finland", 94, 61),

@@ -1,5 +1,5 @@
 //! `batch`: one row per acknowledged epoch, the history of W. The epoch transaction writes it (`pg::commit_epoch`);
-//! `status` reads the newest rows of collect (docs/spec/flow.md#status, docs/spec/data.md#postgresql).
+//! `status` reads the newest rows of the live lane (docs/spec/flow.md#status, docs/spec/data.md#postgresql).
 
 use std::time::SystemTime;
 
@@ -168,12 +168,16 @@ pub(crate) async fn first_day(c: &impl GenericClient) -> Result<Option<i32>, Err
 
 /// The `n` rows of `writer` with the highest epochs, the highest first. The first epoch after a restart can have a
 /// lower `w` than the one before it (`pg::w_ms`), so the order is by epoch, never by `w`.
-pub async fn newest(c: &impl GenericClient, writer: &str, n: u32) -> Result<Vec<Batch>, Error> {
+pub async fn newest(
+    c: &impl GenericClient,
+    writer: BodyWriter,
+    n: u32,
+) -> Result<Vec<Batch>, Error> {
     let at = "read the newest batch rows";
     let rows = c
         .query(
             "SELECT epoch, w, ins, rows, chain_ms FROM batch WHERE writer = $1 ORDER BY epoch DESC LIMIT $2",
-            &[&writer, &i64::from(n)],
+            &[&writer.to_string(), &i64::from(n)],
         )
         .await
         .map_err(pg_error(at))?;

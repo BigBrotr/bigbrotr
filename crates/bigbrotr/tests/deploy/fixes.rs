@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::apply::set;
 use super::stack::{Release, text};
-use super::until;
+use super::{cores, until};
 
 /// What a person can stop, with the command whose answer names it then: the roles at once, and each engine.
 const STOPPED: [(&[&str], &str); 3] = [
@@ -77,6 +77,10 @@ fn ended_and_repaired(release: &Release, how: &str, services: &[&str], command: 
 fn installed() -> Release {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
     release.up();
+    for service in containers(&release).into_keys() {
+        let set = &release.inspect(service)["HostConfig"]["CpusetCpus"];
+        assert_eq!(*set, cores(), "{service}");
+    }
     release
 }
 

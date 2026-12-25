@@ -64,5 +64,5 @@ Only in the phase `build` (`DECISIONS.md`, "Build first, harden after").
 ## Facts outside the code
 
 - Development VM, 28 cores, 70 GB. Scratch: `/work/scratch`, never `/tmp` (RAM); `rm` by literal path; never kill by pattern; servers bind 127.0.0.1.
-- The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. `/data`: Docker data, builds, staging (`/data/staging`). No production credential here.
+- The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. `/data`: Docker data, staging (`/data/staging`). No production credential here.
 - Simple Technical English. No AI attribution anywhere.

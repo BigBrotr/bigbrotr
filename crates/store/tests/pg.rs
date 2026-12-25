@@ -16,13 +16,14 @@ use bigbrotr_core::{EventId, RelayId, unix_ms};
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self as gov, ChainTimes, Governor, Limits};
-use bigbrotr_store::metrics::StoreMetrics;
+use bigbrotr_store::metrics::{LaneLabel, StoreMetrics};
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::pg::rows::relay_status::Tick;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State as RoleState};
 use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
+use bigbrotr_store::writer::Lane;
 use bigbrotr_store::{Error, Store};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -2301,7 +2302,6 @@ async fn reopens_after_terminate() {
     let pool = Pool::new(1 << 20, 1 << 30, 1 << 20);
     let (_ended, ended_rx) = watch::channel(ChainTimes::default());
     let (_running, running_rx) = watch::channel(None);
-    let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
     let (_collect, collect_rx) = watch::channel(serde_json::Value::Null);
     let mut governor = Governor::new(
         pool.credit(),
@@ -2313,7 +2313,6 @@ async fn reopens_after_terminate() {
         Received::default(),
         ended_rx,
         running_rx,
-        epoch_tx,
         collect_rx,
         StoreMetrics::default(),
     );
@@ -2769,7 +2768,7 @@ async fn held_commit_raises_the_limit() {
             if source.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {}
         other => panic!("the held attempt: {other:?}"),
     }
-    assert_eq!(m.epoch_commit_limit_seconds.get(), 15.0);
+    assert_eq!(limit_of(&m), 15.0);
     db.postgres().batch_execute("COMMIT").await.unwrap();
     let ack = w.commit(&epoch).await.unwrap();
     assert_eq!(ack.epoch, 1);
@@ -2780,11 +2779,7 @@ async fn held_commit_raises_the_limit() {
         .unwrap()
         .get(0);
     assert_eq!(batch, 1, "the held attempt confirmed nothing");
-    assert!(
-        m.epoch_commit_limit_seconds.get() >= 15.0,
-        "{}",
-        m.epoch_commit_limit_seconds.get()
-    );
+    assert!(limit_of(&m) >= 15.0, "{}", limit_of(&m));
 }
 
 // Property: a limit that follows a committed time is one whole number of ms for both timers, rounded up: after a
@@ -2817,17 +2812,20 @@ async fn held_commit_past_a_limit_rounded_up() {
             if source.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED) => {}
         other => panic!("the held attempt: {other:?}"),
     }
-    assert_eq!(
-        m.epoch_commit_limit_seconds.get(),
-        Duration::from_millis(15_003).as_secs_f64()
-    );
+    assert_eq!(limit_of(&m), Duration::from_millis(15_003).as_secs_f64());
     db.postgres().batch_execute("COMMIT").await.unwrap();
     assert_eq!(w.commit(&epoch).await.unwrap().epoch, 1);
 }
 
-// Property: the `governor` row carries the limit of the epoch transaction as `stages.store.commit_limit_ms`, the value
-// that the writer set on the metrics that collect gives both, and no such key while no transaction ran (0). Source of
-// truth: the value set on the metric handle, the row read by SQL.
+/// The limit of the epoch transaction of the live lane, as its writer shows it.
+fn limit_of(m: &StoreMetrics) -> f64 {
+    let live = LaneLabel::of(Lane::Live);
+    m.epoch_commit_limit_seconds.get_or_create(&live).get()
+}
+
+// Property: the `governor` row carries the longer of the limits of the epoch transactions of the two lanes as
+// `stages.store.commit_limit_ms`, the values that the writers set on the metrics that collect gives them too, and no
+// such key while no transaction ran (0). Source of truth: the value set on the metric handle, the row read by SQL.
 #[tokio::test]
 async fn governor_row_carries_the_commit_limit() {
     let db = TempDb::new().await;
@@ -2835,7 +2833,6 @@ async fn governor_row_carries_the_commit_limit() {
     let pool = Pool::new(1_000_000, 1_000_000_000, 1_000_000);
     let (_ended, ended) = watch::channel(ChainTimes::default());
     let (_running, running) = watch::channel(None);
-    let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
     let (_collect, collect) = watch::channel(serde_json::Value::Null);
     let mut g = Governor::new(
         pool.credit(),
@@ -2847,7 +2844,6 @@ async fn governor_row_carries_the_commit_limit() {
         Received::default(),
         ended,
         running,
-        epoch_tx,
         collect,
         m.clone(),
     );
@@ -2862,7 +2858,12 @@ async fn governor_row_carries_the_commit_limit() {
     };
     g.tick(db.store(), t(DAY_START)).await.unwrap();
     assert_eq!(store_part().await.get("commit_limit_ms"), None);
-    m.epoch_commit_limit_seconds.set(21.042);
+    let limit = |lane| {
+        m.epoch_commit_limit_seconds
+            .get_or_create_owned(&LaneLabel::of(lane))
+    };
+    limit(Lane::Bulk).set(21.042);
+    limit(Lane::Live).set(5.0);
     g.tick(db.store(), t(DAY_START + 10)).await.unwrap();
     assert_eq!(store_part().await["commit_limit_ms"], 21_042);
 }

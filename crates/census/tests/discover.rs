@@ -207,11 +207,12 @@ async fn body(
     .await;
 }
 
-/// Collect has acknowledged an epoch of the insert day `ins`: the days before it are closed.
+/// Each lane of collect has acknowledged an epoch of the insert day `ins`: the days before it are closed.
 async fn collected(db: &TempDb, ins: i64) {
     db.postgres()
         .batch_execute(&format!(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'collect', now(), {ins}, 0, 0)"
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'live', now(), {ins}, 0, 0), \
+             (1000000 + {ins}, 'bulk', now(), {ins}, 0, 0)"
         ))
         .await
         .unwrap();
@@ -478,7 +479,8 @@ async fn insert_day_position() {
 
 // Property: a pass reads each event that arrived once. The next pass, with nothing new, reads no source and writes no
 // row. A pass takes no event of an epoch that is not acknowledged, nor of one after it, and the next pass after the
-// acknowledgement takes both: an import holds a lower number than an epoch of collect that ended before it. A relay that
+// acknowledgement takes both: a lane of collect holds a lower number than an epoch of another writer that ended before
+// it. A relay that
 // is mentioned twice in a day is written once. Source of truth: docs/spec/census.md#sources, docs/spec/flow.md#epoch-number
 // and the events counted here.
 #[tokio::test]
@@ -510,7 +512,7 @@ async fn each_arrival_is_read_once() {
 
     let open = third + 1;
     pg.execute(
-        "INSERT INTO open_epoch (epoch, writer) VALUES ($1, 'import:8')",
+        "INSERT INTO open_epoch (epoch, writer) VALUES ($1, 'bulk')",
         &[&open],
     )
     .await
@@ -524,7 +526,7 @@ async fn each_arrival_is_read_once() {
 
     pg.batch_execute(&format!(
         "DELETE FROM open_epoch; \
-         INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({open}, 'import:8', now(), {TODAY}, 1, 0)"
+         INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({open}, 'bulk', now(), {TODAY}, 1, 0)"
     ))
     .await
     .unwrap();

@@ -205,6 +205,8 @@ pub struct Writer {
     pub oldest_ms: u64,
     /// The total of the cold buffers, bytes.
     pub cold_bytes: u64,
+    /// Those of history are at their quota: it gets no new permit.
+    pub cold_holds: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -331,6 +333,8 @@ pub const MERGES_HOT: f64 = 0.9;
 pub const MERGES_CALM: f64 = 0.7;
 pub const CHAIN_HOT: f64 = 0.5;
 pub const CHAIN_CALM: f64 = 0.25;
+/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
+pub const LIVE_LAG_S: f64 = 5.0;
 
 /// The answer of the rule: a name of the `STAGE` column of `status collect` (`derived` is in the column but never
 /// an answer: it is past the writer), or one of the two answers that are no stage.
@@ -382,10 +386,12 @@ pub struct Inputs {
     pub merges: Option<f64>,
     /// Delayed inserts in the last governor tick; `None` when the tick did not measure them.
     pub delayed: Option<u64>,
-    /// L.
+    /// L, of the chain of history.
     pub chain: Option<f64>,
-    pub cold_bytes: u64,
-    pub cold_quota: u64,
+    /// The time of the chain of live, seconds (`lag.chain_s`).
+    pub live_chain_s: Option<f64>,
+    /// The cold quota holds history (docs/spec/flow.md#cold-quota).
+    pub cold_holds: bool,
     pub waiting: u64,
     /// `None` when it was not measured: then the verify pool is not at its limit.
     pub verify_busy: Option<f64>,
@@ -426,13 +432,13 @@ impl Inputs {
             || self.delayed.is_some_and(|d| d > 0)
     }
 
-    pub fn chain_hot(&self) -> bool {
-        above(self.chain, CHAIN_HOT)
+    /// The chain of live alone makes live late.
+    fn live_chain_hot(&self) -> bool {
+        above(self.live_chain_s, LIVE_LAG_S)
     }
 
-    /// The total cold quota holds history (docs/spec/flow.md#cold-quota).
-    pub fn cold_full(&self) -> bool {
-        self.cold_quota > 0 && self.cold_bytes >= self.cold_quota
+    pub fn chain_hot(&self) -> bool {
+        above(self.chain, CHAIN_HOT) || self.live_chain_hot()
     }
 
     /// Step 2: the stage at its limit furthest down the path.
@@ -440,7 +446,7 @@ impl Inputs {
         let checks = [
             (Stage::Engine, self.engine_hot()),
             (Stage::Chain, self.chain_hot()),
-            (Stage::Writer, self.cold_full()),
+            (Stage::Writer, self.cold_holds),
             (Stage::Dedupe, ninety(self.waiting, DEDUPE_WAITING)),
             (
                 Stage::Admission,
@@ -460,7 +466,8 @@ impl Inputs {
 
     /// The rule of docs/spec/flow.md#status, in its order.
     pub fn bottleneck(&self) -> Stage {
-        if at_bandwidth(self.history_bytes_60s, self.bandwidth) {
+        // The bandwidth of history makes no live event late.
+        if !self.live_chain_hot() && at_bandwidth(self.history_bytes_60s, self.bandwidth) {
             return if self.work_left {
                 Stage::Sockets
             } else {
@@ -496,8 +503,8 @@ mod tests {
             merges: Some(0.31),
             delayed: Some(0),
             chain: Some(0.16),
-            cold_bytes: 41 * MB,
-            cold_quota: 512 * MB,
+            live_chain_s: Some(0.31),
+            cold_holds: false,
             waiting: 1_204,
             verify_busy: Some(0.2),
             wanted: 12_408,
@@ -590,9 +597,29 @@ mod tests {
                 false,
             ),
             (
+                "the chain of live above 5 s, with history at 95% of bandwidth",
+                Inputs {
+                    live_chain_s: Some(5.01),
+                    history_bytes_60s: at_95,
+                    ..calm()
+                },
+                Stage::Chain,
+                false,
+            ),
+            (
+                "the chain of live at 5 s, with history at 95% of bandwidth",
+                Inputs {
+                    live_chain_s: Some(5.0),
+                    history_bytes_60s: at_95,
+                    ..calm()
+                },
+                Stage::Sockets,
+                true,
+            ),
+            (
                 "cold total at its quota",
                 Inputs {
-                    cold_bytes: 512 * MB,
+                    cold_holds: true,
                     ..calm()
                 },
                 Stage::Writer,
@@ -761,10 +788,10 @@ mod tests {
                 share(),
                 prop_oneof![Just(None), (0..3u64).prop_map(Some)],
                 share(),
+                prop_oneof![Just(None), (0.0..10.0f64).prop_map(Some)],
             ),
             (
-                big(),
-                big(),
+                any::<bool>(),
                 0..100_000u64,
                 share(),
                 (big(), 0..=5_000_000u64),
@@ -785,12 +812,12 @@ mod tests {
                 merges: b.1,
                 delayed: b.2,
                 chain: b.3,
-                cold_bytes: c.0,
-                cold_quota: c.1,
-                waiting: c.2,
-                verify_busy: c.3,
-                wanted: c.4.0,
-                wanted_max: c.4.1,
+                live_chain_s: b.4,
+                cold_holds: c.0,
+                waiting: c.1,
+                verify_busy: c.2,
+                wanted: c.3.0,
+                wanted_max: c.3.1,
                 live_bytes: d.0,
                 live_pool: d.1,
                 history_bytes: d.2,

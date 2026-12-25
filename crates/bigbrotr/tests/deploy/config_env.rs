@@ -300,8 +300,7 @@ fn config_env_golden() {
     assert_eq!(&end[8..], "\n# <<< bigbrotr config env\n");
 
     let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
-    let memory = "[resources]\nmemory = \"11GB\"\n";
-    let machine = format!("{memory}cores = 2\n");
+    let machine = "[resources]\nmemory = \"11GB\"\ncores = 2\n";
     let target = ("backup_url", &*format!("file://{backups}"));
     let of_maintain = [
         target,
@@ -310,10 +309,10 @@ fn config_env_golden() {
         ("secret", "heartbeat_url"),
     ];
     let roles = [
-        ("migrate", machine.clone(), &[target][..]),
+        ("migrate", machine.to_owned(), &[target][..]),
         ("collect", format!("{relays}{machine}"), &[]),
         ("census", relays.to_owned(), &[]),
-        ("maintain", format!("{relays}{memory}"), &of_maintain),
+        ("maintain", format!("{relays}{machine}"), &of_maintain),
         ("serve", format!("{relays}{machine}"), &[]),
     ];
     let hashes = roles.each_ref();

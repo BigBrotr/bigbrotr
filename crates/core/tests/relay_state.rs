@@ -729,6 +729,7 @@ fn says(r: &Relay, checks: &[Round]) -> String {
         copy_of: Some("wss://real.example"),
         silent_since_ms: tried.iter().find(|c| c.1).map(|c| c.0),
         refused: r.refused_since_ms.map(|since| (since, "HTTP 402")),
+        login: false,
         failing: Failing::of(&tried),
     })
 }
@@ -804,12 +805,31 @@ fn three_words() {
         copy_of: None,
         silent_since_ms: None,
         refused: None,
+        login: false,
         failing: None,
     });
     assert_eq!(
         census_off,
         "its health is not measured by this installation"
     );
+    // The answer of the relay says more than a health that no check measured, and less than a relay that is down.
+    let asks = |health| {
+        let of = Standing {
+            state: RelayState::Active,
+            health,
+            copy_of: None,
+            silent_since_ms: None,
+            refused: None,
+            login: true,
+            failing: None,
+        };
+        sentence(&of)
+    };
+    for health in [None, Some(Health::Unknown), Some(Health::Up)] {
+        let login = "it asks for a login (NIP-42): nothing can be read without it";
+        assert_eq!(asks(health), login, "{health:?}");
+    }
+    assert_eq!(asks(Some(Health::Down)), "it does not answer");
 }
 
 #[test]

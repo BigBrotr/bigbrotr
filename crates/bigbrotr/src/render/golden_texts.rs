@@ -153,6 +153,7 @@ fn relay_references() -> Vec<Reference> {
             &alias(),
             relay,
         ),
+        Reference::new("relay/show-login", show, &login_relay(), relay),
         Reference::new("relay/show-limited", show, &limited_relay(), relay),
         Reference::new(
             "relay/show-dormant",
@@ -200,6 +201,17 @@ fn empty_page() -> RelaysDoc {
     page
 }
 
+/// A relay that asked for a login each time that it was read, and has a session open.
+fn login_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["health"] = "unknown".into();
+    relay["refused"]["by"] = json!({ "login": 9, "rate": 0, "payment": 1, "blocked": 0 });
+    relay["refused"]["login_ms"] = (READ_AT - 12 * MINUTE).into();
+    relay["received"] = json!({ "last_24h": 0, "total": 0, "rejected": 0,
+        "announced": { "last_24h": 0, "total": 0 }, "open_sessions": 1 });
+    shown(serde_json::from_value(relay).unwrap())
+}
+
 /// A relay that refuses this installation, with a failed check, an alert and the answer of its refusal.
 fn refused_relay(words: &str) -> RelayShown {
     let mut relay: Value = golden("relay");
@@ -212,7 +224,8 @@ fn refused_relay(words: &str) -> RelayShown {
         "last": "24h", "count": 1, "answer": { "reason": "timeout", "http_status": null, "retry_after": null }
     });
     relay["refused"] = json!({
-        "last": "7d", "count": 3, "last_ms": READ_AT - 12 * MINUTE, "paused_until_ms": READ_AT + 48 * MINUTE,
+        "last": "7d", "count": 3, "by": { "login": 0, "rate": 3, "payment": 0, "blocked": 0 }, "login_ms": null,
+        "last_ms": READ_AT - 12 * MINUTE, "paused_until_ms": READ_AT + 48 * MINUTE,
         "since_ms": READ_AT - 160 * MINUTE, "words": words,
         "answer": { "http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": "challenge",
                     "via": "1.1 proxy" }
@@ -368,6 +381,7 @@ fn event_references() -> Vec<Reference> {
 
     vec![
         Reference::new("event/event", attic, &attic_event(), both),
+        Reference::new("event/deleted", attic, &deleted_event(), both),
         Reference::new(
             "event/coordinate",
             format!("bigbrotr event 30023:{author}:attic-log"),
@@ -577,7 +591,7 @@ fn relay_item(
                 "relays_covered": 1294, "relays_collected": 1482, "weighted_share": 0.91, "low_coverage": false })
     });
     json!({
-        "url": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
+        "relay": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
         "down_since_ms": null, "failing": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
         "tested_nips": [], "open_p50_ms": rtt, "last_check_ms": 1_796_812_800_000_i64, "last_check_reason": null,
         "country": null, "cdn": null, "events_30d": seen.map(|(n, _)| n), "seen_on_no_other": no_other,
@@ -638,7 +652,7 @@ fn relay_page(v04: bool) -> RelaysDoc {
     ];
     serde_json::from_value(json!({
         "format": "bigbrotr.relays/1", "matching": 1482, "counts": excerpt["counts"], "items": items,
-        "next": excerpt["next"], "plan": "relays", "as_of_ms": 1_796_812_937_104_i64
+        "next": excerpt["next"], "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64
     }))
     .unwrap()
 }
@@ -653,7 +667,7 @@ fn labels_in_one_place() {
         title.as_str().unwrap().to_uppercase()
     };
     let fields = [
-        "url",
+        "relay",
         "state",
         "health",
         "class",
@@ -680,7 +694,7 @@ fn wider_terminal_adds_columns() {
     let mut page = relay_page(true);
     page.items[1].url = format!("wss://relay.example.org/{}", "a".repeat(176));
     let titles = [
-        "URL",
+        "RELAY",
         "STATE",
         "HEALTH",
         "CLASS",
@@ -750,7 +764,7 @@ fn socket_page(matching: u64, rows: &[(&str, &str, Option<i64>, Value)]) -> Rela
         "format": "bigbrotr.relays/1", "matching": matching,
         "counts": { "collected": 1812, "known": 21604, "paused": 5, "refusing": 3, "candidates": 1184, "aliases": 27,
                     "addresses": { "collected": 1186, "collected_cdn": 64, "known": 11870, "known_cdn": 476 } },
-        "items": items, "next": null, "plan": "relays", "as_of_ms": 0
+        "items": items, "next": null, "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 0
     }))
     .unwrap()
 }
@@ -844,12 +858,40 @@ fn relay_sockets_in_a_pipe_and_with_no_status() {
     assert_eq!(
         shown.lines().take(4).collect::<Vec<_>>(),
         [
-            "URL              STATE     HEALTH   SOCKET     ATTEMPTS  NEXT UTC",
+            "RELAY            STATE     HEALTH   SOCKET     ATTEMPTS  NEXT UTC",
             "wss://a.example  ◌ active  unknown  —                 —  —",
             "wss://b.example  ● active  up       connected         0  —",
             "2 matching",
         ]
     );
+}
+
+/// Property: a row says that its relay asks for a login while collect is kept out by one, for each word of such a
+/// refusal, and not once the socket is open again: a relay that gives events is behind no wall. Source of truth: the
+/// refusals that end a session `refused_auth` (docs/spec/collect.md#backoff), and docs/spec/census.md#sentence.
+#[test]
+fn login_of_a_row_ends_with_the_next_connection() {
+    let asks = "it asks for a login (NIP-42)";
+    for (state, error, wall) in [
+        ("backoff", "auth-required", true),
+        ("backoff", "restricted", true),
+        ("backoff", "timeout", false),
+        ("connected", "auth-required", false),
+        ("connected", "restricted", false),
+    ] {
+        let live = socket(state, 1, MINUTE, None, error);
+        let mut page = socket_page(1, &[("wss://a.example", "up", None, live)]);
+        page.items[0].failing = serde_json::from_value(
+            json!({ "failed": 1, "checks": 2, "since_ms": READ_AT - 60 * MINUTE }),
+        )
+        .unwrap();
+        for text in [relays(&page, &TTY), sockets(&page, &TTY)] {
+            let text = content(&text).join(" ");
+            assert_eq!(text.contains(asks), wall, "{state} {error}: {text}");
+            let fails = "it answers, but 1 of 2 checks failed";
+            assert_eq!(text.contains(fails), !wall, "{state} {error}: {text}");
+        }
+    }
 }
 
 fn candidate(
@@ -1126,7 +1168,25 @@ fn provenance_off_not_recorded() {
     (doc.sightings, doc.presence, doc.write_relays) = (None, None, None);
     let text = event(&doc, &page, &TTY);
     let (_, after) = text.split_once("client nostrudel").unwrap();
+    let (marks, after) = after.split_once("\n\n").unwrap();
+    assert!(
+        marks.contains("no request of its author to delete it"),
+        "{marks}"
+    );
     assert_eq!(after.trim(), "provenance not recorded in this period");
+}
+
+/// That note after its author asked for its deletion, and every relay to forget its events.
+fn deleted_event() -> (EventDoc, EventRelaysDoc) {
+    let (mut event, page) = attic_event();
+    event.marks.deletion_requested = Some(true);
+    event.marks.vanish_requested = Some(true);
+    let request = |id: &str, created_at: u64| {
+        serde_json::from_value(json!({ "id": id.repeat(32), "created_at": created_at })).unwrap()
+    };
+    event.deletion_request = Some(request("5e", 1_810_285_199));
+    event.vanish_request = Some(request("62", 1_810_286_400));
+    (event, page)
 }
 
 /// The documents behind the first `event` text of docs/spec/cli.md#event, built from its lines: the event, its
@@ -1173,6 +1233,7 @@ fn attic_event() -> (EventDoc, EventRelaysDoc) {
             seen("wss://relay.snort.social", "announced", "neg", 1_810_287_067_112, None),
         ],
         "provenance": "all", "presence": presence, "missing": {}, "next": null, "plan": "id_index",
+        "cost": { "rows": 1_204, "ms": 18 },
         "as_of_ms": at_ms
     });
     (
@@ -1571,6 +1632,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
         rows: 15_925_021,
         bytes: 12_300_000_000,
         held: None,
+        not_counted_by: Vec::new(),
         id: None,
         finished: Vec::new(),
         rebuilds: Vec::new(),
@@ -1594,6 +1656,7 @@ fn pruned_marked(to: &str) -> PruneDoc {
         held: (to == "lean").then(|| HeldDoc {
             id: "2027-05-16T0911Z".to_owned(),
             // 2027-06-20 09:11 UTC, 35 days after its start.
+            kept_days: 35,
             until_ms: 1_813_482_660_000,
             partitions: 126,
             unproven: 114,
@@ -1639,6 +1702,7 @@ fn pruned_import() -> PruneDoc {
         samples_months: Vec::new(),
         events: Some(3_103_208),
         held: None,
+        not_counted_by: Vec::new(),
         rows: 12_983_167,
         bytes: 2_100_000_000,
         id: Some(9),

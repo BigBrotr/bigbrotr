@@ -28,7 +28,9 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
-use crate::alerts::{self, Backup, Beside, Change, Evaluation, Inputs, Previous, RelayDown};
+use crate::alerts::{
+    self, Backup, Behind, Beside, Change, Evaluation, Inputs, Previous, RelayDown,
+};
 use crate::config::FromKeys;
 use crate::date::unix_ms;
 use crate::heartbeat::silent;
@@ -43,9 +45,6 @@ use crate::status::{
 const ROLE: &str = "maintain";
 /// The longest wait for the schema lock in a tick: a `migrate` that applies holds it, and the tick never waits for it.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(1);
-/// How long ClickHouse may take to answer a statement that reads nothing (start value). An engine that is held and not
-/// stopped takes the connection and never answers.
-pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// Before the ledgers of the migrations are read under the schema lock.
 pub(crate) const NOT_READ: &str = "it has not read the schema under its lock yet";
 const DAY_MS: i64 = 86_400_000;
@@ -88,7 +87,7 @@ pub(crate) struct Maintain<'a> {
     pub(crate) locked_ms: i64,
     /// The longest wait for the lock in one tick (`LOCK_WAIT`), and for the cancel of a job before the lock goes.
     pub(crate) lock_wait: Duration,
-    /// `ANSWER_WAIT`.
+    /// `heartbeat::ANSWER_WAIT`.
     pub(crate) answer_wait: Duration,
     /// The first of the last ticks that ClickHouse did not answer, Unix ms; `None` after one that it answered. Counted
     /// over ticks, so the time that maintain itself was held is no silence of the engine.
@@ -100,6 +99,8 @@ pub(crate) struct Maintain<'a> {
     pub(crate) engines: LastLook,
     /// Why the schema is not known to be that of this binary: read at each tick of a hold of `lock` until it is.
     pub(crate) unproven: Option<String>,
+    /// What `lag` read at the tick before; `None` when it read nothing.
+    pub(crate) behind: Option<Behind>,
     pub(crate) jobs: Jobs,
 }
 
@@ -291,9 +292,12 @@ impl Maintain<'_> {
         let lag = self
             .lag
             .read(self.store, &self.coordination, self.target.is_some(), now);
-        if let Some(Err(e)) = engine.of(lag).await {
-            tracing::warn!(error = %e, "how far the jobs are was not read; the next tick reads it");
-        }
+        self.behind = engine.of(lag).await.and_then(|read| {
+            read.map_err(|e| {
+                tracing::warn!(error = %e, "how far the jobs are was not read; the next tick reads it");
+            })
+            .ok()
+        });
         engine.of(self.jobs.start(self.store, now)).await;
     }
 
@@ -477,6 +481,7 @@ impl Maintain<'_> {
                 .map(|t| unix_ms(now).saturating_sub(unix_ms(t))),
             none_done: facts.done_at.is_none(),
             chain_bad: Some(facts.bad_chains),
+            record_bad: facts.record_bad,
             late_proof: facts
                 .cycle
                 .and_then(|cycle| verify::late(&cycle, unix_ms(now))),
@@ -583,6 +588,7 @@ impl Maintain<'_> {
                 None => None,
             },
             scrub_failed: self.jobs.scrub_failed(),
+            behind: self.behind.clone(),
             growth_per_day: self.growth(now, engine).await.map_err(|e| e.to_string())?,
         };
         let inputs = alerts::inputs(&rows, &relays, &self.keys, &beside, now_ms)

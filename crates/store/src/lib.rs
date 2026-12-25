@@ -130,9 +130,10 @@ pub enum Error {
     /// PostgreSQL did not answer a step in `after_s` seconds: the transaction of an epoch (5 s,
     /// docs/spec/flow.md#epoch) or a new connection (its connect timeout).
     Timeout { at: String, after_s: u64 },
-    /// Collect holds this database and acknowledged no epoch after `after` in `waited_s` seconds, so `doctor` cannot
-    /// tell the bodies of the epoch in flight from a fault (docs/spec/data.md#write-chain).
-    EpochInFlight { after: i64, waited_s: u64 },
+    /// An epoch of collect is not over after `waited_s` seconds, so `doctor` cannot tell its bodies from a fault
+    /// (docs/spec/data.md#write-chain). `epoch`: the oldest one in flight at the call; `None` when no number is open and
+    /// an insert of a collect that is gone still runs.
+    EpochInFlight { epoch: Option<i64>, waited_s: u64 },
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
@@ -248,11 +249,17 @@ impl fmt::Display for Error {
             Error::Import { run, reason } => write!(f, "import {run}: {reason}"),
             Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
             Error::Timeout { at, after_s } => write!(f, "postgres: {at}: no answer in {after_s} s"),
-            Error::EpochInFlight { after, waited_s } => write!(
-                f,
-                "collect acknowledged no epoch after epoch {after} in {waited_s} s: the epoch in flight can have its \
-                 events written and its sightings not yet, so the events without sighting cannot be counted now"
-            ),
+            Error::EpochInFlight { epoch, waited_s } => {
+                match epoch {
+                    Some(epoch) => write!(f, "epoch {epoch} of collect")?,
+                    None => f.write_str("an insert of a collect that is gone")?,
+                }
+                write!(
+                    f,
+                    " is still in flight after {waited_s} s: its events can be written and its sightings not yet, so \
+                     the events without sighting cannot be counted now"
+                )
+            }
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
             Error::NoBackupTarget => f.write_str(
                 "no backup target is set: BIGBROTR_BACKUP_URL in .env is empty",
@@ -509,7 +516,7 @@ impl Store {
             ch: client,
             pg: shared,
             pg_config: pg.clone(),
-            pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), false)),
+            pg_tx: pg::Slot::new(pg::Connection::new(pg.clone(), None)),
             ch_password: ch.password.clone(),
             ch_url: ClickHouseUrl {
                 password: String::new(),
@@ -520,14 +527,19 @@ impl Store {
 
     /// The writer of the record, with the ClickHouse user of this store and a PostgreSQL connection of its own.
     pub async fn writer(&self) -> Result<writer::Writer, Error> {
-        let pg = pg::Connection::new(self.pg_config.clone(), false);
+        let pg = pg::Connection::new(self.pg_config.clone(), None);
         writer::Writer::open(self.ch.clone(), pg).await
     }
 
-    /// The writer of collect: its connection holds the collect lock of `lock` and takes it again on each new connection
-    /// (`Store::collect_lock`, docs/spec/collect.md#role).
-    pub async fn collect_writer(&self, lock: pg::CollectLock) -> Result<writer::Writer, Error> {
-        writer::Writer::open(self.ch.clone(), lock.0).await
+    /// The writers of the two lanes of collect: the connection of each holds the collect lock of `lock` and takes it
+    /// again when it is a new one (`Store::collect_lock`, docs/spec/collect.md#role).
+    pub async fn collect_writers(
+        &self,
+        lock: pg::CollectLock,
+    ) -> Result<writer::Lanes<writer::Writer>, Error> {
+        let bulk = lock.beside();
+        let connections = writer::Lanes { live: lock.0, bulk };
+        writer::Writer::lanes(self.ch.clone(), connections).await
     }
 
     /// The queries with a chain id of this installation that run now: the writer of collect has stopped only when this
@@ -536,7 +548,7 @@ impl Store {
     pub async fn chain_inserts_running(&self) -> Result<u64, Error> {
         self.pg
             .run(pg::Again::Always, |c| {
-                writer::ChainIds::read(&self.ch, c, writer::Form::Collect)
+                writer::ChainIds::read(&self.ch, c, writer::Form::Collect(writer::Lane::Live))
             })
             .await?
             .running(&self.ch)

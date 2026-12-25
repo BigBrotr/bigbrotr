@@ -9,10 +9,10 @@ use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, Scope};
 use bigbrotr_store::ops::backup::{Point, Run, run, run_with};
-use bigbrotr_store::pg::rows::job::State;
+use bigbrotr_store::pg::rows::job::{BACKUP_RUN, BACKUP_VERIFY, State};
 use bigbrotr_store::testkit::TempDb;
 
-use super::backup::{DEC, NOV, clean, entry, insert, manifest, plan, start, target};
+use super::backup::{DEC, NOV, clean, entry, ids_at, insert, manifest, plan, start, target};
 use super::restore::onto;
 
 const OWNER: &str = "INSTALLATION.json";
@@ -187,6 +187,32 @@ async fn two_installations_at_once() {
     clean(&target).await;
 }
 
+// Property (race; docs/spec/deploy.md#target-owner): an installation that takes the target over in the middle of the
+// expiry of another one loses no backup from then on: the run of the other ends at its next delete. Source of truth: the
+// folders at the target; of the two that the expiry would remove, the one before the take-over is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn taken_over_in_an_expiry() {
+    let (a, b) = (TempDb::new().await, TempDb::new().await);
+    let target = target(&a).await;
+    insert(&a, NOV, 4, 0).await;
+    insert(&b, DEC, 3, 0).await;
+    let t0 = start();
+    let mut ids = Vec::new();
+    for at in [t0, t0 + 60, t0 + 120] {
+        ids.push(run(a.store(), &target, plan(at)).await.unwrap().id);
+    }
+    let taken = Hooks::awaiting(Point::Removed, async {
+        let doc = run(b.store(), &target, over(t0 + 180)).await.unwrap();
+        ids.push(doc.id);
+    });
+    let e = run_with(a.store(), &target, plan(t0 + 40 * 86_400), taken).await;
+    let e = e.unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert!(e.to_string().contains("another installation took"), "{e}");
+    assert_eq!(ids_at(&target).await, ids[1..]);
+    clean(&target).await;
+}
+
 // Property (docs/spec/deploy.md#backup, "A refused run"): a `backup run` at a target of another installation is refused
 // with exit 2, also in the minute of a complete backup there: it does not wait for the next minute first. It is no failed
 // backup: the last run is the complete one, the refusal stands apart with its reason and its ways on, no alert sees a
@@ -215,6 +241,7 @@ async fn refused_run_is_no_failure() {
     assert!(e.to_string().contains("another installation"), "{e}");
     let got = c.backup_status(now()).await.unwrap();
     let refusal = got.refused.clone().unwrap();
+    assert_eq!(refusal.by, BACKUP_RUN);
     assert!(
         refusal.error.contains("another installation"),
         "{refusal:?}"
@@ -226,8 +253,24 @@ async fn refused_run_is_no_failure() {
     );
     assert_eq!(c.backup_facts(now()).await.unwrap(), facts);
 
+    // The same of `backup verify`.
+    let v = super::verify::v();
+    refused(
+        &verify::run(a.store(), &of_b, None, Scope::Next, &v)
+            .await
+            .unwrap_err(),
+    );
+    let got = c.backup_status(now()).await.unwrap();
+    let refusal = got.refused.clone().unwrap();
+    assert_eq!(refusal.by, BACKUP_VERIFY);
+    assert!(refusal.fix[0].contains("--take-over"), "{refusal:?}");
+    assert_eq!((&got.runs, &got.cycle), (&good.runs, &good.cycle));
+    assert_eq!(c.backup_facts(now()).await.unwrap(), facts);
+
+    // The refusal of the check stays until a check ends.
     run(a.store(), &target, plan(t0 + 120)).await.unwrap();
-    assert_eq!(c.backup_status(now()).await.unwrap().refused, None);
+    let left = c.backup_status(now()).await.unwrap().refused.unwrap();
+    assert_eq!(left.by, BACKUP_VERIFY);
     clean(&of_b).await;
     clean(&target).await;
 }

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    MIN_CHECKS, Missing, MissingWord, Network, Question, REACH_DAYS, Reach, RelayReach,
+    Cost, MIN_CHECKS, Missing, MissingWord, Network, Question, REACH_DAYS, Reach, RelayReach,
     RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams,
     StatsPage, share,
 };
@@ -16,6 +16,7 @@ use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, canonical};
 use super::months::broken;
 use super::place::{ADDRESSES, Place, of_relays, place_of, urls};
+use crate::cost::costed;
 use crate::doors::USE_SQL;
 use crate::error::date;
 use crate::{Budget, Query, ReadError, Rest};
@@ -130,66 +131,71 @@ pub async fn relay_reach(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<RelayReachDoc, ReadError> {
-    if !(1..=MAX_REACH_DAYS.into()).contains(&ask.days) {
-        return Err(bad("days", "not a number of days from 1 to 366"));
-    }
-    let mut filter = Filter::default();
-    filter.read("days", &ask.days, &REACH_DAYS);
-    filter.read("min_checks", &ask.min_checks, &MIN_CHECKS);
-    if let Some(network) = ask.network {
-        filter.arg("--network", network.as_str());
-    }
-    if let Some(url) = &ask.relay {
-        filter.relay("relay", url);
-    }
+    costed(q, budget, async {
+        if !(1..=MAX_REACH_DAYS.into()).contains(&ask.days) {
+            return Err(bad("days", "not a number of days from 1 to 366"));
+        }
+        let mut filter = Filter::default();
+        filter.read("days", &ask.days, &REACH_DAYS);
+        filter.read("min_checks", &ask.min_checks, &MIN_CHECKS);
+        if let Some(network) = ask.network {
+            filter.arg("--network", network.as_str());
+        }
+        if let Some(url) = &ask.relay {
+            filter.relay("relay", url);
+        }
 
-    let r = Reads::new(q, budget).with_fix(&["fewer days", USE_SQL]);
-    let asked = (filter, &Range::default());
-    let start = Start::Page(ask.as_of, page);
-    let mut frame: Frame<2> = Frame::open(r, Question::RelayReach, asked, &TABLES, start).await?;
-    let days = Days {
-        last: frame.day,
-        count: ask.days,
-    };
-    let (first, last) = (date(days.first().into()), date(days.last.into()));
-    frame.word(format!("{first}..{last}"));
-    let relay = match &ask.relay {
-        Some(url) => Some(canonical(r, url).await?.0),
-        None => None,
-    };
+        let r = Reads::new(q, budget).with_fix(&["fewer days", USE_SQL]);
+        let asked = (filter, &Range::default());
+        let start = Start::Page(ask.as_of, page);
+        let mut frame: Frame<2> =
+            Frame::open(r, Question::RelayReach, asked, &TABLES, start).await?;
+        let days = Days {
+            last: frame.day,
+            count: ask.days,
+        };
+        let (first, last) = (date(days.first().into()), date(days.last.into()));
+        frame.word(format!("{first}..{last}"));
+        let relay = match &ask.relay {
+            Some(url) => Some(canonical(r, url).await?.0),
+            None => None,
+        };
 
-    // with the census off there is no list, so no page of one
-    let mut found = if frame.is_off {
-        Vec::new()
-    } else {
-        times(r, ask, (relay, days), &frame).await?
-    };
-    let has_next = found.len() > frame.limit;
-    found.truncate(frame.limit);
-    let next = found.last().filter(|_| has_next);
-    let next = next.map(|t| frame.next([t.rank, t.id.into()]));
-    let items = items(r, found, days, ask.min_checks).await?;
-    let mut missing = Missing::default();
-    let items = frame.known(q, items, ("items", &[]), &mut missing);
-    let params = RelayReachParams {
-        days: ask.days,
-        min_checks: ask.min_checks,
-        network: ask.network,
-    };
-    let doc = RelayReachDoc::try_from(RelayReachDocFields {
-        format: RelayReachFormat::V1,
-        meaning: RelayReachMeaning::Sentence,
-        params,
-        items,
-        missing,
-        complete: frame.complete(),
-        citation: frame.citation_with(&params)?,
-        page: StatsPage {
-            next,
-            plan: "stats.relay_reach".to_owned(),
-        },
-    });
-    Ok(q.give(doc.map_err(broken(VIEW))?))
+        // with the census off there is no list, so no page of one
+        let mut found = if frame.is_off {
+            Vec::new()
+        } else {
+            times(r, ask, (relay, days), &frame).await?
+        };
+        let has_next = found.len() > frame.limit;
+        found.truncate(frame.limit);
+        let next = found.last().filter(|_| has_next);
+        let next = next.map(|t| frame.next([t.rank, t.id.into()]));
+        let items = items(r, found, days, ask.min_checks).await?;
+        let mut missing = Missing::default();
+        let items = frame.known(q, items, ("items", &[]), &mut missing);
+        let params = RelayReachParams {
+            days: ask.days,
+            min_checks: ask.min_checks,
+            network: ask.network,
+        };
+        let doc = RelayReachDoc::try_from(RelayReachDocFields {
+            format: RelayReachFormat::V1,
+            meaning: RelayReachMeaning::Sentence,
+            params,
+            items,
+            missing,
+            complete: frame.complete(),
+            citation: frame.citation_with(&params)?,
+            page: StatsPage {
+                next,
+                plan: "stats.relay_reach".to_owned(),
+                cost: Cost::default(),
+            },
+        });
+        Ok(q.give(doc.map_err(broken(VIEW))?))
+    })
+    .await
 }
 
 /// The times of the page of `frame`, and one more when others follow.

@@ -22,7 +22,6 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::service::Service;
 use bigbrotr_core::sign::may_sign;
-use bigbrotr_query::missing::label;
 use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
 
@@ -37,6 +36,7 @@ use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
+use crate::status::stages::LIVE_LAG_S;
 use crate::status::{PRUNE, index_stopped};
 
 /// The column of the text of the first screen and of each part.
@@ -48,8 +48,6 @@ const DISK: &str = "bigbrotr status disk";
 const DAY_MS: i64 = 86_400_000;
 /// The rule of an installation that asks relays and reads none.
 const NOTHING_LIVE: &str = "NothingLive";
-/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
-const LIVE_LAG_S: f64 = 5.0;
 /// What a stop at a disk guard and a pause leave as it was.
 pub(super) const NOTHING_LOST: &str = "Nothing was deleted, and nothing stored was lost.";
 
@@ -748,7 +746,7 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
 /// no number: the one text of the count.
 pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String {
     let Some(count) = n.count else {
-        let why = label(n.no_count().unwrap_or(MissingWord::NotRead));
+        let why = n.no_count().unwrap_or(MissingWord::NotRead).label();
         return format!("sightings {why}");
     };
     let noun = if count == 1 { "sighting" } else { "sightings" };

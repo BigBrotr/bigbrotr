@@ -3,6 +3,7 @@
 
 use std::ops::RangeInclusive;
 
+use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_store::ops::doctor::{Day, off_days};
 use bigbrotr_store::pg::rows::invariant_day::Invariant;
 
@@ -92,6 +93,7 @@ pub(in crate::stats) async fn fill(
         ("pairs", pairs.into()),
         ("off", off.into()),
         ("unseen", unseen.into()),
+        ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into()),
     ];
     let whole = Slice::new(*range.start(), *range.end());
     let copy = |content: bool| [&params[..], &[("content", content.into())]].concat();

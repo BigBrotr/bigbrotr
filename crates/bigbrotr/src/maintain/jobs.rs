@@ -15,7 +15,7 @@ use bigbrotr_core::doc::{
     TextIndex,
 };
 use bigbrotr_core::sign::may_sign;
-use bigbrotr_jobs::graph::{self, Outcome, Standing, View};
+use bigbrotr_jobs::graph::{self, Due, Outcome, Standing, View};
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::io::refetch::{self, Step};
 use bigbrotr_jobs::nip85;
@@ -110,7 +110,7 @@ enum Every {
     /// Every so many days at `[resources] quiet_hour`; a run that maintain missed is due at once.
     Days(i64),
     /// From 00:15 UTC, then every 5 min. The two jobs of the statistics tables, the ranking and its publication start
-    /// then only when they have work (`Jobs::wanted`).
+    /// then only when they have work (`Jobs::wanted`), and the ranking of a day not before the quiet hour.
     Checks,
     /// At once, while there is work for it (`Jobs::exists`).
     Needed,
@@ -144,8 +144,9 @@ impl Job {
 }
 
 /// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
-/// behind at most, one pass at a time, with the job that is due after them between two; then the ranking, minutes at
-/// most, which reads the last of these days, and the seconds in which its assertions are signed; then the backup,
+/// behind at most, one pass at a time, with the job that is due after them between two; then the ranking at the quiet
+/// hour, minutes at most, which reads the last of these days, and the seconds in which its assertions are signed; then
+/// the backup,
 /// before the jobs that can run for hours, and its verify after it. A backup that is due while a job with `turns` runs
 /// goes between two steps of it. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole
 /// locator wait for no more than the run of `locators` that goes on. `keep` waits for the go-ahead itself, but not
@@ -426,7 +427,7 @@ impl Jobs {
         settings: Settings,
     ) -> Jobs {
         let facts = Facts {
-            config: Some(config.clone()),
+            config: Some(Box::new(config.clone())),
             daily: true,
             ..facts
         };
@@ -739,8 +740,8 @@ impl Jobs {
     }
 
     /// Whether a job that is due has work: a job of the statistics tables runs only while a day, or a rebuild, waits for
-    /// it, the ranking only while the last day has no run, and its publication only while a run is not signed and the
-    /// clock is right. With none, and after a read that failed, it is asked again at its next check. The reads are on
+    /// it, the ranking only from the quiet hour on while the last day has no run, and its publication only while a run is
+    /// not signed and the clock is right. With none, and after a read that failed, it is asked again at its next check. The reads are on
     /// `store`, the one of the tick.
     async fn wanted(&mut self, job: &Job, store: &Store, now: SystemTime) -> bool {
         let of = self.with.job(store);
@@ -750,7 +751,7 @@ impl Jobs {
                 due => due,
             },
             Work::Rebuilds => tables::due(of, now).await,
-            Work::Rank => ranking_due(of, self.with.rank.as_ref()).await,
+            Work::Rank => ranking_due(of, &self.with, now).await,
             Work::Nip85 => signing_due(of, self.with.rank.as_ref(), self.clock_offset_s).await,
             _ => return true,
         };
@@ -1152,8 +1153,22 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
     let Some(round) = keep::round(with.job(&with.store), &with.keep, at).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
+    if let Some(tables) = round.waits {
+        tracing::info!(
+            ?tables,
+            "the removal of a month waits: the statistics do not hold all of it yet"
+        );
+        return Ok(End::Again(TAKEN_MS));
+    }
     if let Some((month, _)) = round.removed {
         tracing::info!(%month, keep = with.keep.written, "the oldest month is removed");
+        if !round.not_counted_by.is_empty() {
+            tracing::warn!(
+                %month,
+                tables = ?round.not_counted_by,
+                "the disk is too full to wait for the statistics: these tables were not built, and never count the month"
+            );
+        }
     }
     if let Some(next) = round.plan.next.filter(|_| round.plan.asked) {
         tracing::info!(month = %next.month, at_ms = next.at_ms, "the removal of a month is announced");
@@ -1195,12 +1210,17 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     })
 }
 
-async fn ranking_due(job: block::Job<'_>, view: Option<&View>) -> Result<bool, Error> {
-    let Some(view) = view else {
+/// Whether the ranking has a run to make at `now`: that of a day from the first quiet hour after the day, and at once
+/// that of a view that has none yet.
+async fn ranking_due(job: block::Job<'_>, with: &With, now: SystemTime) -> Result<bool, Error> {
+    let Some(view) = &with.rank else {
         return Ok(false);
     };
     let session = Session::open(job).await?;
-    Ok(graph::due(job, &session, view).await?.is_some())
+    let due = graph::due(job, &session, view).await?;
+    Ok(due.is_some_and(|due| {
+        due.new_view || unix_ms(now) >= (i64::from(due.cut) + 1) * DAY_MS + with.quiet_ms
+    }))
 }
 
 /// The ranking of the last insert day that its tables hold (docs/spec/statistics.md#rank, "The job").
@@ -1209,7 +1229,7 @@ async fn rank(with: &With) -> Result<End, Error> {
         return Ok(End::Done);
     };
     let (job, session) = (with.in_turns(), with.session().await?);
-    let Some(cut) = graph::due(job, &session, view).await? else {
+    let Some(Due { cut, .. }) = graph::due(job, &session, view).await? else {
         return Ok(End::Done);
     };
     let day = Date::from_days(cut.into());

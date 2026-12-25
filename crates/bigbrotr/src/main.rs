@@ -232,9 +232,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health { role: Some(role) } => metrics::health(role, out),
         Command::Health { role: None } => status::health(global, out),
         Command::Census(CensusCmd::Census) => census::role(global, out),
-        Command::Relay(RelayCmd::Check { relay, store }) => {
-            probe::command(&relay, store, global, out)
-        }
+        Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, global, out),
         Command::Status(args) => status::command(args, global, out),
         Command::Upgrade(args) => upgrade::command(&args, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
@@ -310,24 +308,30 @@ fn config_check(
 
 /// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the
 /// input: it can be a secret key (docs/spec/security.md#output).
-fn event_reference(text: &str) -> Result<bigbrotr_core::nip19::Input, Failure> {
-    use bigbrotr_core::nip19::{Input, decode};
+fn event_reference(text: &str) -> Result<event::Named, Failure> {
+    use bigbrotr_core::nip19::{Input, ShortId, decode};
+    use event::Named;
     let refuse = |reason: String| {
         Failure::usage(
             "the event reference is not valid".into(),
             reason,
-            vec!["write the event as hex, note1…, nevent1…, naddr1… or kind:pubkey:d".into()],
+            vec![
+                "write the event as hex, its short form c25bcd77…ea93, note1…, nevent1…, naddr1… or kind:pubkey:d"
+                    .into(),
+            ],
         )
     };
+    if let Some(short) = ShortId::read(text.trim()) {
+        return Ok(Named::Short(short));
+    }
     match decode(text.trim()) {
         Ok(Input::Author(_)) => Err(refuse(
-            "an author reference names no event: bigbrotr author takes it (v0.4)".into(),
+            "an author reference names no event: bigbrotr author takes it".into(),
         )),
-        Ok(input) => Ok(input),
-        Err(bad) => {
-            let forms = ["an id", "note1…, nevent1… or naddr1…"];
-            Err(refuse(read::refused_reference(text.trim(), bad, forms)))
-        }
+        Ok(input) => Ok(Named::Whole(input)),
+        Err(bad) => Err(refuse(
+            bad.words(text.trim(), bigbrotr_core::nip19::EVENT_FORMS),
+        )),
     }
 }
 
@@ -386,9 +390,10 @@ fn schema_json(name: Option<&str>, rest: &[String], out: &Out) -> u8 {
     }
 }
 
-/// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup verify`;
+/// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup run`, `backup verify`;
 /// docs/spec/deploy.md#backup-verify): `of_store`, and for `doctor` whether a public serve has a proxy in front.
-/// Without a checked file `backup verify` refuses and `doctor` shows no guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
+/// Without a checked file `backup verify` refuses, `backup run` removes no backup for its age and `doctor` shows no
+/// guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
 /// may ship none.
 fn with_file(
     mut cmd: StoreCmd,
@@ -403,7 +408,9 @@ fn with_file(
         facts.file = deploy::file(&global.config).map(Box::new);
     }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
-    | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. }))) = &mut cmd
+    | StoreCmd::Ops(OpsCmd::Backup(
+        BackupCmd::Run { facts, .. } | BackupCmd::Verify { facts, .. },
+    ))) = &mut cmd
     else {
         return cmd;
     };
@@ -415,12 +422,12 @@ fn with_file(
     facts.public_without_proxy = checked.config().is_some_and(|config| {
         config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
     });
-    facts.config = of_store(checked);
+    facts.config = of_store(checked).map(Box::new);
     cmd
 }
 
 /// What the store takes from the file of `-c`: the `disk_free_min` that collect's governor runs with, read by the same
-/// check, and the ClickHouse share. `None`: the file was not read or did not pass its check.
+/// check, the days that a backup is kept, and the ClickHouse share. `None`: the file was not read or did not pass its check.
 fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
@@ -430,10 +437,16 @@ fn file_of_store(
 
 fn of_store(checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
     let file = checked.sound();
-    file.map(|(config, keys)| bigbrotr_store::ops::Checked {
+    file.map(|(config, keys)| for_store(&config, &keys))
+}
+
+/// The keys that the store works with, of a file that passed its check: for a command and for the jobs of maintain.
+fn for_store(config: &config::Config, keys: &config::FromKeys) -> bigbrotr_store::ops::Checked {
+    bigbrotr_store::ops::Checked {
         disk_free_min: config.disk_free_min.of_store(),
+        backup_days: config.backups,
         clickhouse_share: keys.split.clickhouse,
-    })
+    }
 }
 
 /// What the user step of `migrate` sets the reader limits from (docs/spec/flow.md#reader-limits): the ClickHouse share
@@ -528,8 +541,8 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
                 }
             }
             match out.document(&report, |style| render::ops(&report, style)) {
-                0 => report.exit_code(),
-                failed => failed,
+            0 => report.exit_code(),
+            failed => failed,
             }
         }
         Ok(Report::Sql(answer)) => match runtime.block_on(render::sql::print(answer, out)) {
@@ -742,12 +755,14 @@ fn refused_record(out: &Out) -> Option<bigbrotr_store::Error> {
 
 /// The async runtime of a command that talks to the engines or the relays.
 fn runtime(out: &Out) -> Result<tokio::runtime::Runtime, u8> {
-    tokio::runtime::Builder::new_multi_thread()
+    started().map_err(|failure| failure.print(out))
+}
+
+fn started() -> Result<tokio::runtime::Runtime, Failure> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()
-        .map_err(|e| {
-            Failure::internal("the async runtime does not start".into(), e.to_string()).print(out)
-        })
+        .build();
+    runtime.map_err(|e| Failure::internal("the async runtime does not start".into(), e.to_string()))
 }
 
 /// The engine URLs and the runtime of a command that talks to the engines: the preamble of every such command. `Err`
@@ -863,7 +878,7 @@ mod tests {
             fix: "run it again".into(),
         };
         let in_flight = Error::EpochInFlight {
-            after: 1,
+            epoch: Some(1),
             waited_s: 300,
         };
         for (e, class) in [
@@ -921,7 +936,7 @@ mod tests {
                 after_s: 5,
             },
             Error::EpochInFlight {
-                after: 1,
+                epoch: Some(1),
                 waited_s: 300,
             },
             Error::Behind { details: vec![] },
@@ -1069,14 +1084,14 @@ mod tests {
         }
     }
 
-    // Property: `backup verify` gets `disk_free_min` of the file of `-c` (or `BIGBROTR_CONFIG`, the same argument):
-    // "200GB" gives 200 × 10^9 bytes; no file and a file with a malformed value give none, and
-    // `Facts::disk_free_min` then refuses with exit 2 and names the key. The `-c` of each parse wins over a
+    // Property: a command of the backups gets `disk_free_min` and `backups` of the file of `-c` (or `BIGBROTR_CONFIG`, the
+    // same argument): "200GB" gives 200 × 10^9 bytes, and "141 days" 141; no file and a file with a malformed value give
+    // none, and `Facts::disk_free_min` then refuses with exit 2 and names the key. The `-c` of each parse wins over a
     // `BIGBROTR_CONFIG` of the test process. Source of truth: the files written here, docs/spec/config.md#resources
     // ("`GB` = 10^9 bytes", "A bare number is an error"), its row `"6GB"` of the shares (ClickHouse 2.39 GB), and the
     // exit 2 of a refusal in docs/spec/cli.md#exit-codes.
     #[test]
-    fn backup_verify_takes_disk_free_min_of_the_file() {
+    fn the_backups_take_the_keys_of_the_file() {
         use bigbrotr_store::disk::DiskFreeMin;
         let example = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1089,7 +1104,7 @@ mod tests {
         let write = |case: &str, value: &str| {
             let text = example.replacen(
                 "memory = \"6GB\"",
-                &format!("memory = \"6GB\"\ndisk_free_min = {value}"),
+                &format!("memory = \"6GB\"\nbackups = \"141 days\"\ndisk_free_min = {value}"),
                 1,
             );
             assert_ne!(text, example, "the example has no memory = \"6GB\" line");
@@ -1111,6 +1126,7 @@ mod tests {
             );
             if let Some(checked) = &facts.config {
                 assert_eq!((checked.clickhouse_share + 5_000_000) / 10_000_000, 239);
+                assert_eq!(checked.backup_days, 141);
             }
             if want.is_none() {
                 let refused = facts.config("backup verify").unwrap_err();

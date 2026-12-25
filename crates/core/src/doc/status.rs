@@ -666,16 +666,18 @@ pub struct Lag {
     /// The seconds from the receipt of an event to its admission.
     #[schemars(title = "Admission")]
     pub admit_s: Option<f64>,
-    /// The seconds that an epoch is open.
+    /// The seconds that an epoch of live events is open.
     #[schemars(title = "Epoch")]
     pub epoch_s: Option<f64>,
-    /// The seconds of the write of an epoch.
+    /// The seconds of the write of an epoch of live events: the p95 of the last ones, or the time that the one in
+    /// flight has taken when that is longer and above 5 s.
     #[schemars(title = "Write")]
     pub chain_s: Option<f64>,
     /// The seconds until the lookup tables hold an epoch.
     #[schemars(title = "Lookup tables")]
     pub derived_s: Option<f64>,
-    /// The seconds from the receipt of a live event to its acknowledged write.
+    /// The seconds from the receipt of a live event to its acknowledged write, and at least the time of a write above
+    /// 5 s that has not ended.
     #[schemars(title = "Live lag, p95")]
     pub live_p95_s: Option<f64>,
 }

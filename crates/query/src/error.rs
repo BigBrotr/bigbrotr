@@ -394,6 +394,9 @@ impl ReadError {
                     Sought::Nip11 => {
                         "this relay never gave a NIP-11 document with this sha256".to_owned()
                     }
+                    Sought::Relay => {
+                        "collect read no relay with this URL up to this instant".to_owned()
+                    }
                     what => format!(
                         "no {} with this reference, and the index is complete",
                         what.as_str()
@@ -660,7 +663,7 @@ mod tests {
         let long = problem(&format!(r#"{{"{}":1}}"#, "é".repeat(10_000)));
         let (cut, reason) = (
             "é".repeat(256),
-            "an unknown field; a tag is # and one letter",
+            "an unknown field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin",
         );
         assert_eq!(long.detail, format!("{cut}: {reason}"));
         assert_eq!(

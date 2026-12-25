@@ -144,7 +144,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             );
             let mut how = None;
             let stop = async { how = Some(signals.next().await) };
-            let ended = cycle::run(
+            let ended = Box::pin(cycle::run(
                 &store,
                 held,
                 &net,
@@ -160,7 +160,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 &handles.census,
                 Every::new(),
                 stop,
-            )
+            ))
             .await;
             if ended.is_ok() {
                 // `stopped` is the last write of the run. A run that failed drops `clean`: it writes none.

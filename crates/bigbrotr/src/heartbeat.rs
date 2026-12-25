@@ -16,9 +16,10 @@ use bigbrotr_store::{Error, Store};
 use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 
-/// The longest wait for the answer of an engine. A write with none (a lost link, a stalled disk) is given up, and the
-/// next tick writes again: one lost tick leaves the row 20 s old, under the 30 s of a stale role. A stop waits at most
-/// twice this time: for the tick in flight, then for its own write.
+/// The longest wait for the answer of an engine (start value): one that is held and not stopped takes the connection and
+/// never answers. A write with none (a lost link, a stalled disk) is given up, and the next tick writes again: one lost
+/// tick leaves the row 20 s old, under the 30 s of a stale role. A stop waits at most twice this time: for the tick in
+/// flight, then for its own write.
 pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// The row has two connections of its own, because PostgreSQL goes on with a write that its client gave up. PostgreSQL

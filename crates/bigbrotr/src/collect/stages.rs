@@ -28,7 +28,7 @@ use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, Window};
 use bigbrotr_net::verify::Verify;
-use bigbrotr_store::writer::{Ack, UnsureBodies};
+use bigbrotr_store::writer::{Ack, Lane, Lanes, UnsureBodies};
 
 use super::rows::Seen;
 use super::scheduler::plan::{HISTORY_MONTHS, partition};
@@ -115,6 +115,8 @@ pub(super) struct Reading {
     pub(super) history_bytes: u64,
     /// The total of the cold buffers on its quota, and the oldest `pinned` time, Unix ms.
     pub(super) cold_bytes: u64,
+    /// The cold total of history is at its quota.
+    pub(super) cold_holds: bool,
     pub(super) pinned_ms: Option<i64>,
     /// The time at which the chain took the epoch in flight, Unix ms; `None` with none in flight.
     pub(super) chain_ms: Option<i64>,
@@ -237,10 +239,10 @@ struct Run {
     wanted_since_ms: Option<i64>,
     /// The bodies of this run: those that the stage found new, and those that the chain found so.
     bodies: u64,
-    /// The last acknowledged epoch.
-    acked: Option<u64>,
-    /// Its `Ack::unsure`, a total of the chain of this run.
-    unsure: UnsureBodies,
+    /// The last acknowledged epoch of each lane.
+    acked: Lanes<Option<u64>>,
+    /// Its `Ack::unsure`, a total of the chain of its lane of this run.
+    unsure: Lanes<UnsureBodies>,
     /// The verify pool at the tick before: each run has a pool of its own.
     verify: Option<Worked>,
 }
@@ -476,19 +478,22 @@ impl Tally {
         self.inner().run.queue = q;
     }
 
-    /// An epoch acknowledged at `at_ms`: each live copy that its W covers is acknowledged now
-    /// (docs/spec/flow.md#metrics, the stage `record`). Returns how many of the live copies whose keys the chain read since
-    /// the last one were known, and how many new. An epoch told twice counts once.
-    pub(super) fn ack(&self, at_ms: i64, ack: &Ack) -> (u64, u64) {
+    /// An epoch of `lane` acknowledged at `at_ms`: each live copy that the W of the live lane covers is acknowledged
+    /// now (docs/spec/flow.md#metrics, the stage `record`). Returns how many of the copies whose keys the chain of the
+    /// lane read since its last one were known, and how many new. An epoch told twice counts once.
+    pub(super) fn ack(&self, at_ms: i64, lane: Lane, ack: &Ack) -> (u64, u64) {
         let mut t = self.inner();
-        if t.run.acked.replace(ack.epoch) == Some(ack.epoch) {
+        if t.run.acked.of_mut(lane).replace(ack.epoch) == Some(ack.epoch) {
             return (0, 0);
         }
-        let before = std::mem::replace(&mut t.run.unsure, ack.unsure);
+        let before = std::mem::replace(t.run.unsure.of_mut(lane), ack.unsure);
         let (known, new) = ack.unsure.since(&before);
         t.by_read += known;
         t.run.bodies += new;
         t.new.add(at_ms, new);
+        if lane == Lane::Bulk {
+            return (known, new);
+        }
         let later = t.run.live_waiting.split_off(&ack.w_ms.saturating_add(1));
         let covered = std::mem::replace(&mut t.run.live_waiting, later);
         for (recv_ms, n) in covered {
@@ -629,7 +634,10 @@ impl Tally {
                 } else {
                     ratio(t.by_map, t.by_map + t.by_read)
                 },
-                repeated_bodies_share: ratio(t.run.unsure.repeated, t.run.bodies),
+                repeated_bodies_share: ratio(
+                    t.run.unsure.both().iter().map(|u| u.repeated).sum(),
+                    t.run.bodies,
+                ),
             },
             lag: Lag {
                 admit_s: t.admit.p95(at_ms),
@@ -694,6 +702,7 @@ impl Tally {
                     hot_months: hot_months(&t.run.windows, at_ms),
                     oldest_ms: age(reading.pinned_ms),
                     cold_bytes: reading.cold_bytes,
+                    cold_holds: reading.cold_holds,
                 },
                 wanted: Wanted {
                     oldest_ms: age(t.run.wanted_since_ms),
@@ -840,7 +849,7 @@ mod tests {
             t.copy(r + 5, r - 50_000, Decided::New);
         }
         for (at, w) in acks {
-            t.ack(at, &acked(w));
+            t.ack(at, Lane::Live, &acked(w));
         }
         let lags: Vec<i64> = recv
             .iter()
@@ -937,10 +946,10 @@ mod tests {
                 epoch: s.unsigned_abs(),
                 ..acked(base - 1)
             };
-            t.ack(base + s * 1_000, &epoch);
+            t.ack(base + s * 1_000, Lane::Live, &epoch);
             assert_eq!(live(base + s * 1_000), float(s.unsigned_abs()));
         }
-        t.ack(base + 301_000, &acked(base));
+        t.ack(base + 301_000, Lane::Live, &acked(base));
         assert_eq!(live(base + 302_000), 301.0);
         t.live(base + 303_000);
         assert_eq!(live(base + 310_000), 301.0);
@@ -998,7 +1007,7 @@ mod tests {
             t.live(r);
             t.copy(r + 5, r, Decided::Map);
         }
-        t.ack(base + 52_000, &acked(base + 51_500));
+        t.ack(base + 52_000, Lane::Live, &acked(base + 51_500));
         // The tail of the clean stop, and the state of the stage and of the runner at that stop.
         for i in 0..20 {
             let r = base + 59_000 + i;
@@ -1029,7 +1038,7 @@ mod tests {
             next.live(*r);
             next.copy(r + 5, *r, Decided::Map);
         }
-        next.ack(base + 191_000, &acked(base + 190_000));
+        next.ack(base + 191_000, Lane::Live, &acked(base + 190_000));
         let lags: Vec<i64> = recv.iter().map(|r| base + 191_000 - r).collect();
         let at = base + 195_000;
         let c = t.collect(at, &Reading::default());
@@ -1079,17 +1088,22 @@ mod tests {
                 t.copy(now, now - 3, how);
             }
         }
-        t.ack(
-            now + 500,
-            &Ack {
-                unsure: UnsureBodies {
-                    asked: 3,
-                    known: 1,
-                    repeated: 1,
-                },
-                ..acked(now)
+        let of_live = Ack {
+            unsure: UnsureBodies {
+                asked: 3,
+                known: 1,
+                repeated: 1,
             },
-        );
+            ..acked(now)
+        };
+        t.ack(now + 500, Lane::Live, &of_live);
+        // Each lane has totals of its own: an epoch of history that read no key is no new start of those of live.
+        t.ack(now + 600, Lane::Bulk, &acked(now));
+        let next = Ack {
+            epoch: of_live.epoch + 1,
+            ..of_live
+        };
+        t.ack(now + 700, Lane::Live, &next);
         let c = t.collect(now + 1_000, &Reading::default());
         let hits = 6.0 / 9.0;
         assert_eq!(c.ingest.dedupe_hit_share, hits);

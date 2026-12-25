@@ -44,7 +44,6 @@ pub struct Governor {
     /// History credit, bytes.
     pub credit: i64,
     pub cap: i64,
-    pub epoch_ms: i32,
     pub live: Live,
     pub bulk: Bulk,
     pub guard: Guard,
@@ -73,11 +72,11 @@ pub struct Governor {
 pub async fn upsert(c: &impl GenericClient, g: &Governor) -> Result<(), Error> {
     let stages = json_text(Some(&g.stages));
     c.execute(
-        "INSERT INTO governor (id, at, credit, cap, epoch_ms, live, bulk, guard, p, m, l, delayed, rejected, \
+        "INSERT INTO governor (id, at, credit, cap, live, bulk, guard, p, m, l, delayed, rejected, \
            disk_free, wanted, reason, stages) \
-         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::text::jsonb) \
+         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text::jsonb) \
          ON CONFLICT (id) DO UPDATE SET at = EXCLUDED.at, credit = EXCLUDED.credit, cap = EXCLUDED.cap, \
-           epoch_ms = EXCLUDED.epoch_ms, live = EXCLUDED.live, bulk = EXCLUDED.bulk, guard = EXCLUDED.guard, \
+           live = EXCLUDED.live, bulk = EXCLUDED.bulk, guard = EXCLUDED.guard, \
            p = EXCLUDED.p, m = EXCLUDED.m, l = EXCLUDED.l, delayed = EXCLUDED.delayed, \
            rejected = EXCLUDED.rejected, disk_free = EXCLUDED.disk_free, wanted = EXCLUDED.wanted, \
            reason = EXCLUDED.reason, \
@@ -89,7 +88,6 @@ pub async fn upsert(c: &impl GenericClient, g: &Governor) -> Result<(), Error> {
             &g.at,
             &g.credit,
             &g.cap,
-            &g.epoch_ms,
             &g.live.as_str(),
             &g.bulk.as_str(),
             &g.guard.as_str(),
@@ -149,7 +147,7 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Governor>, Error> {
     let at = "read the governor row";
     let row = c
         .query_opt(
-            "SELECT at, credit, cap, epoch_ms, live, bulk, guard, p, m, l, delayed, rejected, disk_free, wanted, \
+            "SELECT at, credit, cap, live, bulk, guard, p, m, l, delayed, rejected, disk_free, wanted, \
                reason, stages FROM governor WHERE id = 1",
             &[],
         )
@@ -160,18 +158,17 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Governor>, Error> {
         at: get(&r, 0, at)?,
         credit: get(&r, 1, at)?,
         cap: get(&r, 2, at)?,
-        epoch_ms: get(&r, 3, at)?,
-        live: get(&r, 4, at)?,
-        bulk: get(&r, 5, at)?,
-        guard: get(&r, 6, at)?,
-        p: get(&r, 7, at)?,
-        m: get(&r, 8, at)?,
-        l: get(&r, 9, at)?,
-        delayed: get(&r, 10, at)?,
-        rejected: get(&r, 11, at)?,
-        disk_free: get(&r, 12, at)?,
-        wanted: get(&r, 13, at)?,
-        reason: get(&r, 14, at)?,
-        stages: get::<Json>(&r, 15, at)?.0,
+        live: get(&r, 3, at)?,
+        bulk: get(&r, 4, at)?,
+        guard: get(&r, 5, at)?,
+        p: get(&r, 6, at)?,
+        m: get(&r, 7, at)?,
+        l: get(&r, 8, at)?,
+        delayed: get(&r, 9, at)?,
+        rejected: get(&r, 10, at)?,
+        disk_free: get(&r, 11, at)?,
+        wanted: get(&r, 12, at)?,
+        reason: get(&r, 13, at)?,
+        stages: get::<Json>(&r, 14, at)?.0,
     }))
 }

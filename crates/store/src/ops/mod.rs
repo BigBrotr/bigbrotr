@@ -4,6 +4,7 @@
 
 pub mod backup;
 pub mod bulk;
+mod collect_span;
 pub mod compact;
 pub mod doctor;
 pub mod large;
@@ -56,11 +57,13 @@ pub fn apply_steps() -> Vec<String> {
 }
 
 /// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
-/// found no error (docs/spec/deploy.md#backup): its path, its `[resources] disk_free_min` and the ClickHouse share of
+/// found no error (docs/spec/deploy.md#backup): `[resources] disk_free_min` and `backups`, and the ClickHouse share of
 /// its `memory`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub disk_free_min: DiskFreeMin,
+    /// `[resources] backups`: the days that a backup is kept.
+    pub backup_days: u32,
     /// The ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares): `doctor` reads the record
     /// checks with half of it as their memory limit, at most 8 GB (docs/spec/data.md#write-chain).
     pub clickhouse_share: u64,
@@ -75,7 +78,7 @@ pub struct Checked {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
     /// `None`: the app did not read the file, or it did not pass the check. `backup verify` then refuses; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
-    pub config: Option<Checked>,
+    pub config: Option<Box<Checked>>,
     /// The file of `-c` for the `config` line of `doctor`; `None`: the app did not read it, or it is not there.
     pub file: Option<Box<applied::File>>,
     /// Serve answers without a token and nothing stands in front of it (docs/spec/security.md#public-mode), as the app
@@ -184,7 +187,7 @@ impl Facts {
     /// The checked configuration file, or the refusal of a command that needs its `disk_free_min` (exit 2). The
     /// reason names both causes of `None`: the store cannot tell them apart (review of #1813).
     pub fn config(&self, command: &str) -> Result<&Checked, Error> {
-        self.config.as_ref().ok_or_else(|| Error::BackupRefused {
+        self.config.as_deref().ok_or_else(|| Error::BackupRefused {
             reason: format!(
                 "{command} needs disk_free_min of [resources], and the configuration file was not read or did not \
                  pass its check"

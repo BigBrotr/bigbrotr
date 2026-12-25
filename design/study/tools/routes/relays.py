@@ -43,7 +43,7 @@ DIR_CURSOR = W.cursor([round(reach_share(_LAST_DIR["url"]), 4), _LAST_DIR["url"]
 CENSUS_OFF = ('The census is off (<code>surfaces.census</code> is <code>"off"</code> in <code>/v1/meta</code>): the '
               "<code>census</code> role does not run, so no relay is checked from here.")
 CENSUS_WAYS = ["docker compose up -d --no-recreate census", "bigbrotr status census"]
-KNOWN_QUERY = "view=collection&scope=known&network=tor&sort=url"
+KNOWN_QUERY = "view=collection&scope=known&network=tor&sort=relay"
 SORT_UNEXPLAINED = f"/relays?view=collection&{BASE_Q}&state=active&sort=unexplained_share"
 MATCH = S.COLLECTED - 5                     # the collected relays on clearnet and Tor: not the 4 i2p and 1 loki
 HEALTH_RULE = ("the word that the census wrote: up when the relay answered and no 3 rounds in a row failed since; down after "
@@ -536,7 +536,7 @@ def known():
                     "WHERE r.network = 'tor' AND r.url = r.canonical_url\nORDER BY r.url;")
     body = (head(json, f"{json}&format=csv") + '<div class="listpage">' + presets("collection")
             + phone_filters("Collection, known, tor")
-            + filter_rows("collection", "known", current={"network": ["tor"], "sort": ["url"]}, directory_fields=False)
+            + filter_rows("collection", "known", current={"network": ["tor"], "sort": ["relay"]}, directory_fields=False)
             + W.block("list", "Every relay of the registry",
                       W.say(f'{n(KNOWN_MATCH)} match{SEP}sorted by URL{SEP}<a href="{W.esc(json)}&format=csv">Export CSV</a>')
                       + W.say("Known relays are every relay of the registry, the collected ones included. Collect reads "
@@ -549,10 +549,10 @@ def known():
                                 f"/relays?{query}&cursor={W.cursor([KNOWN_ROWS[-1][0]], query)}"),
                       source=src) + "</div>")
     return W.Page("relays-known.html", "/relays?scope=known", "Known relays", body, place="Relays", json=json,
-                  cli="bigbrotr relay list --scope known --network tor --sort url", state="a token holder, scope known")
+                  cli="bigbrotr relay list --scope known --network tor --sort relay", state="a token holder, scope known")
 
 
-MONITOR_QUERY = "scope=known&state=active&sort=url"
+MONITOR_QUERY = "scope=known&state=active&sort=relay"
 
 
 def monitor_only():
@@ -586,7 +586,7 @@ def monitor_only():
                                 f"/relays?{MONITOR_QUERY}&cursor={W.cursor([max(r['url'] for r in S.RELAY_ROWS)], MONITOR_QUERY)}"),
                       source=src))
     return W.Page("relays-monitor-only.html", "/relays", "Relays", body, place="Relays", json=json,
-                  cli="bigbrotr relay list --scope known --state active --sort url", disabled=W.MONITOR_OFF,
+                  cli="bigbrotr relay list --scope known --state active --sort relay", disabled=W.MONITOR_OFF,
                   state="monitor only: scope collected is empty, the list opens on scope known")
 
 

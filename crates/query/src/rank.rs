@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    EstimateMeaning, EstimateRun, EstimatedKey, Instead, Page, RankDoc, RankEstimateDoc,
+    Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Page, RankDoc, RankEstimateDoc,
     RankEstimateFormat, RankFormat, RankOver, RankStatus, RankSurface, RankedKey, Sought,
 };
 use bigbrotr_core::nip19::{Input, encode};
@@ -19,6 +19,7 @@ use bigbrotr_store::rank::Edges;
 use clickhouse::Row;
 use serde::Deserialize;
 
+use crate::cost::costed;
 use crate::cursor::{self, Fields, not_one};
 use crate::doors::{Rest, SQL, USE_SQL, refused, rows, unread};
 use crate::error::date;
@@ -190,72 +191,76 @@ impl Query {
         after: Option<&str>,
         budget: Budget,
     ) -> Result<RankDoc, ReadError> {
-        if let Some(day) = ask.as_of {
-            return Err(ReadError::CutNotKept {
-                as_of: date(day.into()),
-                available: None,
-                instead: Instead::Methods("/docs/methods#rank"),
-            });
-        }
-        let limit = u32::try_from(rows(limit)?).unwrap_or(u32::MAX);
-        let mut filter = Fields::new();
-        if let Some(least) = ask.min_rank {
-            filter.insert("min_rank", least.into());
-        }
-        if let Some(key) = ask.pubkey {
-            filter.insert("pubkey", hex::encode(key.0).into());
-        }
-        let after: Option<(u32, u32)> = after.map(|c| cursor::read(c, &filter)).transpose()?;
+        costed(self, budget, async {
+            if let Some(day) = ask.as_of {
+                return Err(ReadError::CutNotKept {
+                    as_of: date(day.into()),
+                    available: None,
+                    instead: Instead::Methods("/docs/methods#rank"),
+                });
+            }
+            let limit = u32::try_from(rows(limit)?).unwrap_or(u32::MAX);
+            let mut filter = Fields::new();
+            if let Some(least) = ask.min_rank {
+                filter.insert("min_rank", least.into());
+            }
+            if let Some(key) = ask.pubkey {
+                filter.insert("pubkey", hex::encode(key.0).into());
+            }
+            let after: Option<(u32, u32)> = after.map(|c| cursor::read(c, &filter)).transpose()?;
 
-        let rest = Rest::of(budget);
-        let as_of_ms = self.as_of().await?;
-        let mut runs = self.converged(rest).await?;
-        let run = match after {
-            None => runs.remove(0),
-            Some((run, _)) => runs
-                .into_iter()
-                .find(|kept| kept.run == run)
-                .ok_or(ReadError::CursorFilterMismatch)?,
-        };
-        let least = ask.min_rank.unwrap_or(0);
-        let (keys, next) = match ask.pubkey {
-            Some(key) => {
-                let key = self.key(run.run, &key, rest).await?;
-                let kept = key.rank >= least;
-                (Vec::from_iter(kept.then_some(key)), None)
-            }
-            None => {
-                let from = after.map(|(_, position)| position);
-                self.keys(&run, least, from, limit, rest).await?
-            }
-        };
-        Ok(RankDoc {
-            format: RankFormat::V1,
-            run: run.run,
-            as_of: date(run.as_of.into()),
-            started_ms: run.started_ms,
-            ended_ms: run.ended_ms,
-            seeds: run.seeds(),
-            seeds_hash: hex::encode(run.seeds_hash),
-            algorithm: run.algorithm,
-            nodes: run.nodes,
-            listed: run.listed,
-            dangling: run.dangling,
-            edges: run.edges,
-            aged_lists: run.aged_lists,
-            passes: run.passes,
-            l1: run.l1,
-            converged: true,
-            floor: run.floor,
-            max_score: run.max_score,
-            service_key: (run.service_key != [0; 32]).then(|| npub(run.service_key)),
-            items: keys.into_iter().map(RankedKey::from).collect(),
-            page: Page {
-                next: next.map(|position| cursor::next(&(run.run, position), &filter)),
-                plan: "rank".to_owned(),
-                as_of_ms,
-            },
+            let rest = Rest::of(budget);
+            let as_of_ms = self.as_of().await?;
+            let mut runs = self.converged(rest).await?;
+            let run = match after {
+                None => runs.remove(0),
+                Some((run, _)) => runs
+                    .into_iter()
+                    .find(|kept| kept.run == run)
+                    .ok_or(ReadError::CursorFilterMismatch)?,
+            };
+            let least = ask.min_rank.unwrap_or(0);
+            let (keys, next) = match ask.pubkey {
+                Some(key) => {
+                    let key = self.key(run.run, &key, rest).await?;
+                    let kept = key.rank >= least;
+                    (Vec::from_iter(kept.then_some(key)), None)
+                }
+                None => {
+                    let from = after.map(|(_, position)| position);
+                    self.keys(&run, least, from, limit, rest).await?
+                }
+            };
+            Ok(RankDoc {
+                format: RankFormat::V1,
+                run: run.run,
+                as_of: date(run.as_of.into()),
+                started_ms: run.started_ms,
+                ended_ms: run.ended_ms,
+                seeds: run.seeds(),
+                seeds_hash: hex::encode(run.seeds_hash),
+                algorithm: run.algorithm,
+                nodes: run.nodes,
+                listed: run.listed,
+                dangling: run.dangling,
+                edges: run.edges,
+                aged_lists: run.aged_lists,
+                passes: run.passes,
+                l1: run.l1,
+                converged: true,
+                floor: run.floor,
+                max_score: run.max_score,
+                service_key: (run.service_key != [0; 32]).then(|| npub(run.service_key)),
+                items: keys.into_iter().map(RankedKey::from).collect(),
+                page: Page {
+                    next: next.map(|position| cursor::next(&(run.run, position), &filter)),
+                    plan: "rank".to_owned(),
+                    cost: Cost::default(),
+                    as_of_ms,
+                },
+            })
         })
+        .await
     }
 
     /// The runs whose graphs can be walked now, the newest first and at least one: `404` and `503` as `rank`.

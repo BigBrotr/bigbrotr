@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::CitedMeaning;
 use crate::doc::{Citation, Complete, EventBody, Marks, Missing, StatsPage, Stored};
 
+use crate::doc::page::costed;
 format_word!(CitedFormat, "bigbrotr.stats.cited/1");
+costed!(CitedDoc: page.cost);
 
 /// A page of the most cited events of the insert day `cut.as_of`, the one with the most different authors first, then by
 /// id.

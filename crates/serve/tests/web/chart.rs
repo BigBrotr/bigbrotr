@@ -5,7 +5,7 @@ use axum::routing::get as on_get;
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{MissingWord, Window};
 use bigbrotr_core::session::Status;
-use bigbrotr_query::missing::label;
+
 use bigbrotr_serve::http::{Pages, Routes};
 use bigbrotr_serve::web::blocks::Source;
 use bigbrotr_serve::web::chart::{
@@ -963,7 +963,7 @@ fn same_marks_as_reference() {
 // crosses a gap", "a time with no data is hatched and named" and the two meanings of a hatch in docs/spec/web.md#charts.
 #[test]
 fn gap_is_hatched() {
-    let unrecorded = label(MissingWord::NotRecorded);
+    let unrecorded = MissingWord::NotRecorded.label();
     assert_eq!(unrecorded, "not recorded");
     let mut values = whole(&[5.0, 6.0, 0.0, 0.0, 7.0, 8.0, 9.0]);
     values[2] = Value::None(unrecorded);

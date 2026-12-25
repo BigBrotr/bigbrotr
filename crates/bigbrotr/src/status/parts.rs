@@ -5,13 +5,14 @@ use bigbrotr_core::doc::{CollectStatus, Lag, Memory, Verdict, every_key_required
 use bigbrotr_query::status::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above};
 use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
+use bigbrotr_store::writer::Lane;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::backup::BackupDoc;
 use crate::config::{DiskFreeMin, size};
 use crate::date::Date;
-use crate::render::form::{float, whole};
+use crate::render::form::whole;
 
 /// `bigbrotr.status.collect/1`: each stage of the flow with its limits, and what the engine feels of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -33,6 +34,10 @@ pub(crate) struct CollectDoc {
     /// The newest acknowledged epoch: its number is the time of its seal, Unix ms; null with none.
     pub(crate) epoch: Option<i64>,
     pub(crate) lag: Lag,
+    /// The chain time of history as a share of its epoch; null when no governor of collect measured it.
+    pub(crate) history_chain_share: Option<f64>,
+    /// The time that an epoch of history is open, in seconds.
+    pub(crate) history_epoch_s: f64,
     pub(crate) memory: Memory,
     /// The history credit, bytes.
     pub(crate) credit_bytes: u64,
@@ -100,9 +105,9 @@ pub(crate) struct HistoryDoc {
     pub(crate) most_parts: Option<PartitionName>,
     /// The part of the merge threads of ClickHouse that work, 0 to 1; null when it was not read.
     pub(crate) merge_pool_share: Option<f64>,
-    /// The chain time as a share of the epoch.
+    /// The chain time of history as a share of its epoch.
     pub(crate) chain_share: Option<f64>,
-    /// The time that an epoch is open, in seconds.
+    /// The time that an epoch of history is open, in seconds.
     pub(crate) epoch_s: f64,
     /// Null when the tick did not measure them.
     pub(crate) delayed_inserts: Option<u64>,
@@ -116,7 +121,7 @@ pub(crate) struct HistoryDoc {
     pub(crate) history_guard_bytes: u64,
     /// The rows that wait in RAM for a cold month; null before the first tick of collect.
     pub(crate) cold_bytes: Option<u64>,
-    /// The most such bytes.
+    /// The most such bytes, half of them for live and half for history.
     pub(crate) cold_quota_bytes: u64,
     /// Null with no `transfer_per_month`, or when the row holds no count.
     pub(crate) transfer: Option<DayTransfer>,
@@ -136,7 +141,7 @@ pub(crate) enum Input {
     Wanted,
     Disk,
     // docs/spec/flow.md#cold-quota.
-    /// The total cold quota.
+    /// The cold quota of history.
     Cold,
     // docs/spec/flow.md#history-memory, "The hold".
     /// The memory of history.
@@ -276,6 +281,8 @@ impl Parts for View {
             stages: self.collect.as_ref().map(|c| c.stages.clone()),
             epoch: self.epoch,
             lag: self.doc.lag,
+            history_chain_share: self.governor.chain,
+            history_epoch_s: Lane::Bulk.epoch().as_secs_f64(),
             memory: self.doc.memory,
             credit_bytes: self.governor.credit,
             marked_days: self.marked_days,
@@ -313,7 +320,7 @@ impl Parts for View {
             (Input::Delayed, g.delayed.is_some_and(|d| d > 0)),
             (Input::Wanted, g.wanted > g.wanted_max),
             (Input::Disk, g.guard != "none"),
-            (Input::Cold, self.inputs().is_some_and(|i| i.cold_full())),
+            (Input::Cold, self.inputs().is_some_and(|i| i.cold_holds)),
             (Input::Memory, c.is_some_and(|c| c.history.memory_hold)),
             (
                 Input::Transfer,
@@ -345,7 +352,7 @@ impl Parts for View {
             most_parts: g.most_parts.clone(),
             merge_pool_share: g.merges,
             chain_share: g.chain,
-            epoch_s: float(g.epoch_ms) / 1000.0,
+            epoch_s: Lane::Bulk.epoch().as_secs_f64(),
             delayed_inserts: g.delayed,
             wanted: g.wanted,
             wanted_max: g.wanted_max,
