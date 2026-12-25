@@ -1720,8 +1720,8 @@ impl File {
                 DeValue::String(text) => url::reference(&format!("wss://{text}"))
                     .ok()
                     .map(|u| u.host().to_owned())
-                    // A port, a path or a login is more than a host.
-                    .filter(|host| host.eq_ignore_ascii_case(text)),
+                    // A port, a path or a login is more than a host, and the URL rules take a `*`.
+                    .filter(|host| host.eq_ignore_ascii_case(text) && !host.contains('*')),
                 _ => None,
             };
             match host {

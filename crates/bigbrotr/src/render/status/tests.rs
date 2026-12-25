@@ -1264,7 +1264,7 @@ fn a_wait_for_space_on_the_maintain_line() {
 // line. The ranking is named only where there is one. Source of truth: docs/spec/flow.md#days, the guards in the document.
 #[test]
 fn a_disk_guard_names_the_jobs_that_wait() {
-    let lines = |free: u64, ranks: bool| {
+    let said = |free: u64, ranks: bool, line: &str| {
         let mut doc = cli_status();
         doc["disk"]["free_bytes"] = json!(free);
         doc["disk"]["history_guard_bytes"] = json!(50_000_000_000_u64);
@@ -1272,18 +1272,26 @@ fn a_disk_guard_names_the_jobs_that_wait() {
         if !ranks {
             doc["roles"]["maintain"]["rank"] = json!(null);
         }
+        // A line that is longer than the screen goes on in the next one.
         let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
-        let said = text.lines().filter(|l| l.contains(" wait for more than "));
-        said.map(|l| l.trim().to_owned()).collect::<Vec<_>>()
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.join(" ").contains(line)
     };
     let days = "daily statistics wait for more than 40 GB of free space";
     let others =
         "monthly statistics, rebuilds and compaction wait for more than 50 GB of free space";
     let ranking = format!("ranking, {others}");
-    assert_eq!(lines(50_000_000_000, true), Vec::<String>::new());
-    assert_eq!(lines(49_999_999_999, true), [ranking.as_str()]);
-    assert_eq!(lines(40_000_000_000, false), [others]);
-    assert_eq!(lines(39_999_999_999, true), [days, ranking.as_str()]);
+    for (free, of_days, of_others) in [
+        (50_000_000_000, false, false),
+        (49_999_999_999, false, true),
+        (40_000_000_000, false, true),
+        (39_999_999_999, true, true),
+    ] {
+        assert_eq!(said(free, true, days), of_days, "{free}");
+        assert_eq!(said(free, true, &ranking), of_others, "{free}");
+        assert_eq!(said(free, false, others), of_others, "{free}");
+        assert!(!said(free, false, "ranking, monthly"), "{free}");
+    }
 }
 
 // Property: the lines of the census name a clock that is off by more than 60 s, ahead or behind, with the offset, and

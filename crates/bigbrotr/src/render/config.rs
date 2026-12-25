@@ -240,6 +240,7 @@ fn value_text(v: &Setting, relays: &str, style: &Style) -> (String, Vec<String>)
             first_items("relay", &texts(list))
         }
         ("rank.seeds", Value::Array(list)) if list.is_empty() => "none: no ranking".to_owned(),
+        ("resources.own_hosts", Value::Array(list)) if list.is_empty() => "none".to_owned(),
         ("rank.seeds", Value::Array(list)) if style.tty => plural(list.len(), "key"),
         (_, Value::Array(list)) => texts(list).join(if style.tty { ", " } else { "," }),
         // The day that a duration means today.

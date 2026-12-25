@@ -827,6 +827,7 @@ async fn daily_statistics_go_on_past_the_history_guard() {
 
     // A collect that ticks from here on: a ranking that runs, and then the guard.
     let _lock = db.store().collect_lock().await.unwrap();
+    clean_stop(&db).await;
     disk(&mut m, 1);
     let with = Arc::clone(&m.jobs.with);
     let turn = with.turns.take().await;
