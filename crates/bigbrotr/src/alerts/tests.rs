@@ -412,12 +412,10 @@ fn busy_names_the_roles_and_the_users() {
         ("f", 4),
         ("g", 1),
     ];
-    let of_many = value(runs(&many));
-    assert!(
-        of_many.contains("runs 40 of 40 statements (a 9, b 8, c 7, d 6, e 5"),
-        "{of_many}"
+    assert_eq!(
+        value(runs(&many)),
+        "collect waits 6 min, census waits 45 s: clickhouse runs 40 of 40 statements (a 9, b 8, c 7, d 6, e 5 and 2 more)"
     );
-    assert!(!of_many.contains("f 4"), "{of_many}");
     assert_eq!(value(None), "collect waits 6 min, census waits 45 s");
 }
 
