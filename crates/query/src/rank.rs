@@ -294,7 +294,7 @@ impl Query {
                 run.run
             );
             let read = self.statement(&sql, SQL.max_time, None, format!("query {WHAT}"));
-            let mut pairs = read.stream().map_err(failed)?;
+            let mut pairs = read.stream();
             edges.take(&mut pairs).await.map_err(failed)?;
         }
         let wrong = |detail: String| ReadError::Row {

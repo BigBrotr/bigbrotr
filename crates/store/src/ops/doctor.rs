@@ -33,6 +33,7 @@ use super::stop::Stop;
 use super::{Facts, PER_PARTITION, rebuild, reconcile, restore};
 use crate::applied::{self, Applied, File};
 use crate::calendar;
+use crate::client::Client;
 use crate::migrations::{self, Mode, Step};
 use crate::pg::Again;
 use crate::pg::lock;
@@ -1215,11 +1216,7 @@ async fn invariants(
 }
 
 /// The highest number of an import, with or without the read of every sighting.
-async fn import_max(
-    ch: &clickhouse::Client,
-    sightings: bool,
-    limits: Limits,
-) -> Result<u16, Error> {
+async fn import_max(ch: &Client, sightings: bool, limits: Limits) -> Result<u16, Error> {
     let highest = reconcile::highest_import(sightings);
     ch.query(&limits.on(&format!("SELECT {highest}")))
         .fetch_one()
@@ -1344,7 +1341,7 @@ async fn room(store: &Store) -> Result<(), Error> {
 
 /// The relays that `sightings` and `sessions` name and `relays` does not hold. Over the bound those of `sessions` alone:
 /// a relay gives a sighting only in a session, and `sessions` has one row for thousands of sightings.
-async fn relays_missing(ch: &clickhouse::Client, limits: Limits) -> Result<u64, Error> {
+async fn relays_missing(ch: &Client, limits: Limits) -> Result<u64, Error> {
     let count = |rows: &str, limits: Limits| {
         let sql = limits.on(&format!(
             "SELECT uniqExact(relay) FROM ({rows}) WHERE relay NOT IN (SELECT id FROM relays)"
@@ -1366,7 +1363,7 @@ async fn relays_missing(ch: &clickhouse::Client, limits: Limits) -> Result<u64, 
 }
 
 /// The `created_at` partitions of `events` and `sightings`, as the values of `PARTITION BY` (0, 1 or `YYYYMM`).
-async fn record_partitions(ch: &clickhouse::Client) -> Result<Vec<u32>, Error> {
+async fn record_partitions(ch: &Client) -> Result<Vec<u32>, Error> {
     ch.query(
         "SELECT DISTINCT toUInt32(partition_id) AS p FROM system.parts \
          WHERE active AND database = currentDatabase() AND table IN ('events', 'sightings') ORDER BY p",
@@ -1461,7 +1458,7 @@ const ACK_POLL: Duration = Duration::from_millis(100);
 /// file: doctor prints counts only. The keys of the first read are held in this process, about 50 to 90 B each in the
 /// set; the second read streams. A healthy record has none but the epoch in flight and the rows that a crash cut.
 async fn keys(
-    ch: &clickhouse::Client,
+    ch: &Client,
     check: DayCheck,
     days: Days,
     limits: Limits,
@@ -1477,7 +1474,7 @@ async fn keys(
 
 /// The keys of `first` that a read of `check` on `days`, with `limits`, now finds again, each once.
 async fn still(
-    ch: &clickhouse::Client,
+    ch: &Client,
     mut first: HashSet<Key>,
     check: DayCheck,
     days: Days,
@@ -1489,8 +1486,7 @@ async fn still(
     }
     let mut again = ch
         .query(&limits.on(&day::keys_sql(check, days)))
-        .fetch::<Key>()
-        .map_err(ch_error(read_at(check, limits.memory)))?;
+        .fetch::<Key>();
     while let Some(key) = again
         .next()
         .await

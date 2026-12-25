@@ -9,9 +9,11 @@ use bigbrotr_core::doc::{
     RankSurface, Sought,
 };
 use bigbrotr_core::service::Service;
+use bigbrotr_core::time::age;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::locator::Incomplete;
 
+use crate::status::roles::FIRST_TICK_MS;
 use crate::status::{Unread, setup_gaps};
 use crate::{Budget, Plan};
 
@@ -429,8 +431,9 @@ impl ReadError {
                 ProblemType::NoStatus,
                 format!("{} has written no status row yet", writer.name()),
                 format!(
-                    "{} writes the first one about 10 s after its start",
-                    writer.name()
+                    "{} writes the first one up to {} after its start",
+                    writer.name(),
+                    age(u64::try_from(FIRST_TICK_MS).unwrap_or(0))
                 ),
                 vec![writer.start(), writer.log()],
             ),

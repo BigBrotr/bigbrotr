@@ -520,20 +520,16 @@ async fn an_installation_with_no_collect() {
         assert_eq!(doc["type"], "/docs/problems#no-status");
         doc
     };
-    // Each waits for the first row for some seconds, all at one time.
-    let parts = [
+    for part in [
         &["status"][..],
         &["status", "backup"],
         &["status", "relays"],
-    ];
-    std::thread::scope(|scope| {
-        let runs = parts.map(|part| scope.spawn(|| refused(part)));
-        for doc in runs.map(|run| run.join().unwrap()) {
-            assert_eq!(doc["title"], "maintain has written no status row yet");
-            let fix = [Service::Maintain.start(), Service::Maintain.log()];
-            assert_eq!(doc["fix"], json!(fix));
-        }
-    });
+    ] {
+        let doc = refused(part);
+        assert_eq!(doc["title"], "maintain has written no status row yet");
+        let fix = [Service::Maintain.start(), Service::Maintain.log()];
+        assert_eq!(doc["fix"], json!(fix));
+    }
 
     let mut ticks = Vec::new();
     for (url, socket) in [

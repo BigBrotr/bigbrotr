@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 use bigbrotr_core::url::HIDDEN_PATH;
 use bigbrotr_core::verify::Reject;
 use bigbrotr_core::{Access, EventId, Kind, KindPolicy, Level, Method};
+use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::writer::{Block, ImportSighting};
-use clickhouse::query::{Query, RowCursor};
+use clickhouse::insert_formatted::InsertFormatted;
 use clickhouse::{RowOwned, RowRead};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -336,15 +337,11 @@ impl Source {
             .execute()
             .await
             .map_err(|e| loaded.failed(e))?;
-        let path = self.root.join(&file.path);
-        let (sql, mut text): (_, Box<dyn Read + Send>) = if file.path.ends_with(LINES) {
-            let dump = Dump::open(&path).map_err(Stop::Disk)?;
-            let text = dump.text(0).await.map_err(Stop::Disk)?;
-            (table.load_lines(), Box::new(text))
+        let sql = if file.path.ends_with(LINES) {
+            table.load_lines()
         } else {
             let shape = self.shapes.get(&file.path);
-            let file = File::open(&path).map_err(Stop::Disk)?;
-            (shape.map(|shape| table.load_parquet(shape)), Box::new(file))
+            shape.map(|shape| table.load_parquet(shape))
         };
         let sql = sql.ok_or_else(|| {
             Stop::Text(format!(
@@ -352,10 +349,38 @@ impl Source {
                 file.path, table.name
             ))
         })?;
-        let mut insert = job
-            .store
-            .job_insert(&sql, kind)
-            .map_err(crate::Error::from)?
+        let send = |insert| self.send(&loaded, file, insert);
+        match job.store.job_insert(&sql, kind, send).await {
+            Ok(sent) => sent?,
+            Err(bigbrotr_store::Error::ClickHouse { source, .. }) => {
+                return Err(loaded.failed(source));
+            }
+            Err(e) => return Err(crate::Error::from(e).into()),
+        }
+        Ok(loaded)
+    }
+
+    /// Sends the bytes of `file` to `insert`, that of the session of `loaded`. The outer error is an answer of the engine.
+    async fn send(
+        &self,
+        loaded: &Loaded<'_>,
+        file: &FileEntry,
+        insert: InsertFormatted,
+    ) -> Result<Result<(), Stop>, clickhouse::error::Error> {
+        let path = self.root.join(&file.path);
+        let text = async {
+            let text: Box<dyn Read + Send> = if file.path.ends_with(LINES) {
+                Box::new(Dump::open(&path)?.text(0).await?)
+            } else {
+                Box::new(File::open(&path)?)
+            };
+            Ok(text)
+        };
+        let mut text = match text.await {
+            Ok(text) => text,
+            Err(e) => return Ok(Err(Stop::Disk(e))),
+        };
+        let mut insert = insert
             .with_setting("session_id", &loaded.session)
             .with_setting("async_insert", "0")
             // With one thread the rows come in the order of the file: `rejects/` numbers them.
@@ -371,7 +396,10 @@ impl Source {
         let mut last = Vec::new();
         loop {
             let mut part = vec![0; 1 << 20];
-            let n = text.read(&mut part).map_err(Stop::Disk)?;
+            let n = match text.read(&mut part) {
+                Ok(n) => n,
+                Err(e) => return Ok(Err(Stop::Disk(e))),
+            };
             part.truncate(n);
             if let Some(sum) = &mut sum {
                 sum.update(&part);
@@ -382,24 +410,20 @@ impl Source {
                     .take()
                     .is_some_and(|sum| hex::encode(sum.finalize()) != file.sha256)
             {
-                return Err(Stop::Text(format!(
+                return Ok(Err(Stop::Text(format!(
                     "{} changed while the import ran: its SHA-256 is no longer that of the {MANIFEST}",
                     file.path
-                )));
+                ))));
             }
             let ready = std::mem::replace(&mut last, part);
             if !ready.is_empty() {
-                insert
-                    .send(ready.into())
-                    .await
-                    .map_err(|e| loaded.failed(e))?;
+                insert.send(ready.into()).await?;
             }
             if is_end {
                 break;
             }
         }
-        insert.end().await.map_err(|e| loaded.failed(e))?;
-        Ok(loaded)
+        insert.end().await.map(Ok)
     }
 }
 
@@ -423,11 +447,9 @@ impl Loaded<'_> {
     }
 
     /// The rows of the last statement of the session, as they come.
-    fn cursor<T: RowOwned + RowRead>(&self, sql: &str) -> Result<RowCursor<T>, Stop> {
-        self.query(sql)?
-            .with_setting("close_session", "1")
-            .fetch::<T>()
-            .map_err(|e| self.failed(e))
+    fn cursor<T>(&self, sql: &str) -> Result<RowStream<T>, Stop> {
+        let query = self.query(sql)?.with_setting("close_session", "1");
+        Ok(query.fetch())
     }
 
     /// Every row of the last statement of the session.

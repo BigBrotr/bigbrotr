@@ -60,7 +60,9 @@
 <dt>delayed inserts</dt><dd class="w">{% if let Some(n) = c.governor.delayed_inserts %}{{ fmt::number(n) }} in the last tick{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>ids waiting for a body</dt><dd class="w">{{ fmt::number(c.governor.wanted) }}</dd>
 <dt>time left</dt><dd class="w">{% if let Some(days) = c.history.days_left %}about {{ fmt::number(days) }} days <span class="muted">est</span>{% if let Some(end) = c.history.end %}<span class="note">set by <code>{{ fmt::visible(end) }}</code></span>{% endif %}{% else %}{{ self.dash() }}{% endif %}</dd>
-<dt>history guard</dt><dd class="w">history stops below {{ self.size(doc.disk.history_guard_bytes) }} free<span class="note">{{ self.size(doc.disk.free_bytes) }} free now</span></dd></dl>
+{%- if let Some(d) = doc.disk %}
+<dt>history guard</dt><dd class="w">history stops below {{ self.size(d.history_guard_bytes) }} free<span class="note">{{ self.size(d.free_bytes) }} free now</span></dd>
+{%- endif %}</dl>
 {% endcall %}
 {% call part("relays", "Relays", "bigbrotr status relays", tick) %}
 <dl class="facts">
@@ -82,13 +84,13 @@
 <dt>addresses</dt><dd class="w">{{ self.count(c.relays.addresses) }} and {{ self.count(c.relays.addresses_cdn) }} CDN addresses</dd></dl>
 {% endcall %}
 {%- endif %}
-{%- if let Some((tick, _)) = collect %}
+{%- if let (Some((tick, _)), Some(d)) = (collect, doc.disk) %}
 {% call part("disk", "Disk", "bigbrotr status disk", tick) %}
-<p class="disk-line"><span class="fig-num">{{ self.size(doc.disk.free_bytes) }}</span> <span class="muted">free of</span> {{ self.size(doc.disk.volume_bytes) }}</p>
-<dl class="facts"><dt>used</dt><dd class="w">{{ self.size(doc.disk.used_bytes) }}<span class="note">by ClickHouse</span></dd>
-<dt>days to the history guard</dt><dd class="w">{% if let Some(days) = doc.disk.days_to_history_guard %}about {{ fmt::number(days) }} days <span class="muted">est</span><span class="note">at the growth of the last week</span>{% else %}{{ self.dash() }}{% endif %}</dd></dl>
+<p class="disk-line"><span class="fig-num">{{ self.size(d.free_bytes) }}</span> <span class="muted">free of</span> {{ self.size(d.volume_bytes) }}</p>
+<dl class="facts"><dt>used</dt><dd class="w">{{ self.size(d.used_bytes) }}<span class="note">by ClickHouse</span></dd>
+<dt>days to the history guard</dt><dd class="w">{% if let Some(days) = d.days_to_history_guard %}about {{ fmt::number(days) }} days <span class="muted">est</span><span class="note">at the growth of the last week</span>{% else %}{{ self.dash() }}{% endif %}</dd></dl>
 <table class="tbl own rows mid dense"><thead><tr><th>Guard</th><th class="num">Stops below, free</th><th>What stops</th></tr></thead><tbody>
-{%- for (guard, bytes, stops) in self.guards() -%}
+{%- for (guard, bytes, stops) in self.guards(d) -%}
 <tr><td class="lead">{{ guard }}</td><td class="num r">{{ self.size(bytes) }}</td><td class="w br" data-k="what stops"><span class="say">{{ stops }}</span></td></tr>
 {%- endfor -%}
 </tbody></table>

@@ -1,6 +1,7 @@
 //! The endpoints of a role (docs/spec/deploy.md#monitoring): `/metrics`, `/healthz` and `/readyz` on a port of their
 //! own, one small HTTP/1.1 server with one request per connection. It runs on a thread of its own beside the role, so
-//! it answers during the start and the clean stop of the role. It never echoes a byte of a request.
+//! it answers during the start and the clean stop of the role: the census opens its port once it has its lock
+//! (docs/spec/census.md#life-cycle). It never echoes a byte of a request.
 //!
 //! The listen address is `BIGBROTR_METRICS_LISTEN`, default `0.0.0.0:<port of the role>`: in Compose that is the
 //! address of the container on its internal network, never published on the host.
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_store::engines::LastLook;
+use bigbrotr_store::governor::Every;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, StatusCode};
 use prometheus_client::registry::Registry;
@@ -23,6 +25,7 @@ use tokio::time::timeout;
 use crate::cli::{Class, Failure, Out, Role};
 
 use super::Handles;
+use crate::waits;
 
 /// The metrics ports of the roles (docs/spec/deploy.md, the table of services). Above 1023: a role binds them with no
 /// capability.
@@ -46,46 +49,73 @@ const READY: &str = "ready";
 /// At the stop, the connections in flight get this long to end.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
-/// Runs `run`, the role `role`, with the endpoints on the port of the role beside it, and stops them after it. The
-/// role gets the handles of the registry that `/metrics` serves, and `/readyz` gives its last look at its engines.
-/// A listen address that cannot be read exits 2 and one that cannot be bound exits 1, before the role starts.
-pub(crate) fn serving(role: Role, out: &Out, run: impl FnOnce(Handles) -> u8) -> u8 {
-    let Some(addr) = listen_addr(std::env::var(LISTEN).ok().as_deref(), port(role)) else {
-        return no_address(role).print(out);
-    };
-    let listener = match std::net::TcpListener::bind(addr).and_then(|l| {
-        l.set_nonblocking(true)?;
-        Ok(l)
-    }) {
-        Ok(l) => l,
-        Err(e) => {
-            return Failure::new(
+/// The port of the endpoints of a role, which nothing has bound yet.
+pub(crate) struct Port {
+    addr: SocketAddr,
+    listener: oneshot::Sender<std::net::TcpListener>,
+}
+
+impl Port {
+    /// Binds the port, and the endpoints answer from here on. One that cannot be bound is said on `out`: the role ends
+    /// with this exit code.
+    pub(crate) fn open(self, out: &Out) -> Result<(), u8> {
+        let addr = self.addr;
+        let listener = std::net::TcpListener::bind(addr).and_then(|l| {
+            l.set_nonblocking(true)?;
+            Ok(l)
+        });
+        let listener = listener.map_err(|e| {
+            Failure::new(
                 Class::Runtime,
                 ProblemType::Internal,
                 format!("the metrics port {addr} cannot be bound"),
                 e.to_string(),
                 vec![format!("set {LISTEN} to a free address and port")],
             )
-            .print(out);
+            .print(out)
+        })?;
+        if let Ok(local) = listener.local_addr() {
+            tracing::info!(addr = %local, "metrics endpoints listen");
         }
-    };
-    if let Ok(local) = listener.local_addr() {
-        tracing::info!(addr = %local, "metrics endpoints listen");
+        // With no thread to take it the role runs without its endpoints: the log has the reason.
+        let _ = self.listener.send(listener);
+        Ok(())
     }
-    beside(listener, role, run)
 }
 
-/// Serves the endpoints of `role` on `listener` on a thread of their own while `run` runs, with the handles of the served
-/// registry. The port is bound before the role starts, so a scrape during the start waits in the listen queue and
-/// is answered.
-fn beside(listener: std::net::TcpListener, role: Role, run: impl FnOnce(Handles) -> u8) -> u8 {
+/// Runs `run`, the role `role`, with the endpoints on the port of the role beside it, and stops them after it. The
+/// role gets the handles of the registry that `/metrics` serves, and `/readyz` gives its last look at its engines.
+/// A listen address that cannot be read exits 2 and one that cannot be bound exits 1, before the role starts: a scrape
+/// during the start is answered.
+pub(crate) fn serving(role: Role, out: &Out, run: impl FnOnce(Handles) -> u8) -> u8 {
+    with_port(role, out, |handles, port| match port.open(out) {
+        Ok(()) => run(handles),
+        Err(code) => code,
+    })
+}
+
+/// `serving` for a role that opens its port itself, once it holds what a second process of the role must not touch. Its
+/// waits for ClickHouse are told from the start.
+pub(crate) fn with_port(role: Role, out: &Out, run: impl FnOnce(Handles, Port) -> u8) -> u8 {
+    match listen_addr(std::env::var(LISTEN).ok().as_deref(), port(role)) {
+        Some(addr) => beside(role, addr, run),
+        None => no_address(role).print(out),
+    }
+}
+
+/// `run` with the thread of the endpoints of `role` beside it: it tells the waits of the role from the start, and
+/// answers on the listener that the role gives it with its `Port` at `addr`.
+fn beside(role: Role, addr: SocketAddr, run: impl FnOnce(Handles, Port) -> u8) -> u8 {
     let (registry, handles) = super::registry();
     let state = State {
         registry,
         role,
         engines: handles.store.engines.clone(),
     };
-    let (stop, stopped) = oneshot::channel();
+    let (stop, mut stopped) = oneshot::channel();
+    let (listener, opened) = oneshot::channel();
+    // A role with no login says so itself.
+    let (postgres, refusals) = (crate::postgres_url().ok(), handles.store.refusals.clone());
     let server = std::thread::Builder::new()
         .name("endpoints".into())
         .spawn(move || {
@@ -94,6 +124,15 @@ fn beside(listener: std::net::TcpListener, role: Role, run: impl FnOnce(Handles)
                 .build();
             match runtime {
                 Ok(rt) => rt.block_on(async move {
+                    if let Some(postgres) = postgres {
+                        tokio::spawn(async move {
+                            waits::tell(role.name(), refusals, &postgres, Every::new()).await;
+                        });
+                    }
+                    let listener = tokio::select! {
+                        Ok(listener) = opened => listener,
+                        _ = &mut stopped => return,
+                    };
                     match TcpListener::from_std(listener) {
                         Ok(l) => serve(l, state, stopped).await,
                         Err(e) => tracing::error!(error = %e, "the metrics endpoints do not start"),
@@ -105,7 +144,7 @@ fn beside(listener: std::net::TcpListener, role: Role, run: impl FnOnce(Handles)
     let server = server
         .inspect_err(|e| tracing::error!(error = %e, "the metrics endpoints do not start"))
         .ok();
-    let code = run(handles);
+    let code = run(handles, Port { addr, listener });
     let _ = stop.send(());
     if let Some(thread) = server {
         let _ = thread.join();

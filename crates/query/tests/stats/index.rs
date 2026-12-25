@@ -10,7 +10,7 @@ const LOG: &str = include_str!("../../../jobs/sql/headline.sql");
 
 /// The job of the log on the closed insert day `day`, for every headline.
 async fn log(db: &TempDb, day: u16) {
-    let target = Target::of(db.clickhouse()).await.unwrap();
+    let target = Target::of(db.store().clickhouse()).await.unwrap();
     let names = Headline::ALL.map(Headline::as_str).join("', '");
     let sql = LOG
         .replace("{d:UInt16}", &day.to_string())
@@ -35,7 +35,7 @@ fn headlines_of_the_job() {
 #[tokio::test]
 async fn views_are_there() {
     let db = database().await;
-    let target = Target::of(db.clickhouse()).await.unwrap();
+    let target = Target::of(db.store().clickhouse()).await.unwrap();
     let help = target.statement("SELECT view, ifNull(parameters, '') FROM bb.help");
     let help: Vec<(String, String)> = db.clickhouse().query(&help).fetch_all().await.unwrap();
     let help: BTreeSet<String> = help

@@ -683,7 +683,8 @@ So NIP-77 is the first history method on every relay that serves it, and paged R
 |---|---|---|---|
 | `cpus` of ClickHouse and of collect | 3/4 and 1/4 of the cores | 2.25 and 0.75 | 20.25 and 6.75 |
 | ClickHouse, merge threads (`background_pool_size`) | the cores, from 2 to 16; at most 4 with a part below 10 GB | 3 | 16 |
-| ClickHouse, with a part below 10 GB | a mark cache of an eighth of the part, at most 256 MiB, no uncompressed cache, 20 queries at once | these, 179 MB of marks | the defaults of ClickHouse |
+| ClickHouse, with a part below 10 GB | a mark cache of an eighth of the part, at most 256 MiB, no uncompressed cache | these, 179 MB of marks | the defaults of ClickHouse |
+| ClickHouse, statements at one time (`max_concurrent_queries`) | the places of every part of the program together ([below](#places)) | 46 | 64 |
 | PostgreSQL `shared_buffers` | an eighth of its part ([config.md#shares](config.md#shares)): shared memory counts in the limit of the container, beside the connections | 32 MB of 256 MiB | the same |
 | PostgreSQL `work_mem`, `hash_mem_multiplier` | a 256th of its part, 1: a large sort or hash in every session at once fits the part, and what does not fit in one goes to disk | 1 MB | the same |
 | PostgreSQL `maintenance_work_mem` | a 16th of its part, for each of 2 autovacuum workers | 16 MB | the same |
@@ -691,6 +692,30 @@ So NIP-77 is the first history method on every relay that serves it, and paged R
 | PostgreSQL `max_connections`, parallel workers, JIT | 50 (30 are open at rest), none, off: each takes memory of its own, and no statement of the product needs one | these | these |
 
 The merge tree of ClickHouse counts the free slots of the pool, two for each merge thread, in three thresholds (`number_of_free_entries_in_pool_to_execute_mutation`, `…_to_lower_max_size_of_merge`, `…_to_execute_optimize_entire_partition`). Their defaults, 20, 8 and 25, are those of 32 slots, and with fewer slots ClickHouse 26.8 does not start (measured), so each keeps its part of the slots. The defaults of PostgreSQL do not fit in its part: 128 MB of `shared_buffers` and 64 MB of `maintenance_work_mem` for each of 3 autovacuum workers. The limits of reads follow the same two keys ([flow.md#reader-limits](flow.md#reader-limits)). A clean stop has its time: 45 s for the roles, which end within 30 s ([collect.md#start-stop-crash](collect.md#start-stop-crash)), and 2 minutes for the engines, where the 10 s of Docker end a slow disk with a kill. The parts of memory are measured ([config.md#shares-measured](config.md#shares-measured)); the thresholds are start values. Test: `config_env::engine_settings_follow_the_machine`.
+
+<a id="places"></a>**Each part of the program has places of its own in ClickHouse.** ClickHouse runs a number of statements at one time and refuses the next one, whose it is, with code 202. So a role that sends hundreds at once takes the places of all the others. Each part therefore sends at most this many at one time (start values), and its next statement waits in the process, in the order of arrival. No part waits for another one: live goes on while history fills its places, and the ticks while the jobs do.
+
+| Part | At `"3GB"`, 4 cores | At `"24GB"`, 28 cores |
+|---|---|---|
+| collect: the chain of live | 6 | 6 |
+| collect: the chain of history | 8 | 8 |
+| collect: the reads of history | 4 | 4 |
+| collect: the known reads | 2 | 2 |
+| collect: its ticks | 2 | 2 |
+| census | 4 | 4 |
+| maintain: its ticks | 2 | 2 |
+| maintain: its jobs | 4 | 4 |
+| serve: the requests with a token | 3 | 12 |
+| serve: the requests without a token | 2 | 8 |
+| people who read as `reader` beside serve | 1 | 4 |
+| commands | 8 | 8 |
+| the sum: `max_concurrent_queries` | 46 | 64 |
+
+The places of the two reader users follow the memory ([flow.md#reader-limits](flow.md#reader-limits)): serve takes three quarters of those of `reader`, and all of `reader_public`, which it alone has. The places of the commands are for a command, for the start of a role and its look at the engines, and for a statement that ClickHouse has not ended yet when its role has died.
+
+**A refusal is a wait.** With the sum as its limit, ClickHouse refuses a statement only when another program takes places. A refused statement never ran. It keeps its place in its part and goes out again after 0.1 s, then after twice as long each time, at most 2 s (start values), until ClickHouse takes it or the role stops; so it does at the start of a role too, and a stop never waits for it. Three callers do not wait that long: a request of serve, with a token or without, gets `503 busy` at the end of its time budget ([api.md#budget](api.md#budget)); a locator insert is skipped after its 2 s and its day marked ([flow.md#epoch](flow.md#epoch)); and a statement inside a transaction of PostgreSQL, whose rows hold up other roles, gives up after 5 s (start value), with nothing written, and its role makes the work again. `bb_store_statements_refused_total` counts each refusal ([flow.md#metrics](flow.md#metrics)), and the log says it after 5 s, then once a minute. After 60 s the alert `ClickHouseBusy` names the roles that wait and the users whose statements run ([flow.md#alerts](flow.md#alerts)).
+
+Tests: `chain::a_locator_waits_for_no_place_of_its_lane`, `walk::a_refused_read_is_busy`, `places::the_table_is_the_program`, `places::a_full_part_waits_alone`, `places::a_refused_statement_goes_out_again`, `places::a_transaction_waits_five_seconds`, `stop::a_busy_engine_ends_no_collect` (at its start, in its work and at its stop), `cycle::a_busy_engine_ends_no_census` (at its start), `maintain::a_busy_engine_is_named`.
 
 Release: v0.3 (`init` and `config check` print the same arithmetic)
 
@@ -1221,6 +1246,7 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | The release cannot use the record: `SchemaRefused` | `status`, `config env` | an upgrade that skipped what its notes say, or a build of another schema | the fix that `status` prints: the `compose.yaml` that ran before, kept as `compose.yaml.<version>`, then `bigbrotr config env` and `docker compose up -d`; nothing of the record was changed |
 | collect restarts again and again | `RoleDown`; `docker compose ps`: restarting | out of memory for the relays and the rate | `bigbrotr config check` shows the need; raise `memory`, or narrow `relays` |
 | An engine starts again and again, and every role loses its connections | `PostgresRestarts`, `ClickHouseRestarts`; the log of the engine (`terminated by signal 9` in that of PostgreSQL) | the engine works beyond its part of `memory`, so the kernel ends its processes | the part of that engine by hand in `[resources.memory_parts]` ([config.md#shares](config.md#shares)), or a larger `memory`; then `bigbrotr config env`, `docker compose up -d` |
+| ClickHouse answers, and a role stores or reads nothing | `ClickHouseBusy`, with the users whose statements run | another program runs statements in this ClickHouse, more than the places that are free ([Places](#places)) | stop that program; `docker compose restart clickhouse` ends every statement, and no stored row is lost |
 | Rejected inserts | `InsertRejected` | free space below `disk_free_min`, or too many parts | free disk; collection resumes by itself |
 | No backup target | the `setup` line of `status` and `doctor` | the default install sets none | set `BIGBROTR_BACKUP_URL` in `.env`, `bigbrotr config env`, `docker compose up -d` ([Backup](#backup)) |
 | Backup late | `BackupLate` (only with a target) | a full target, wrong S3 credentials, the target disk not mounted, a backup that keeps waiting for the job lock | `bigbrotr backup run` prints the error; `bigbrotr doctor`. Target disk not mounted: `config check` and `doctor` name the folder that Docker made in its place, owned by uid 0, and ask first `is its disk mounted?`: mount the disk, then `docker compose restart clickhouse maintain`, because a running container keeps the folder that it started with; the `chown` is for a folder that is on the right disk |

@@ -22,6 +22,7 @@ use super::proof::{PieceProof, Proofs};
 use super::target::{Target, VERIFY_TRIES, failed, safe_segment};
 use super::{Backups, Lock, refused};
 use crate::Engine;
+use crate::client::Client;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::governor::{self, Bulk};
 use crate::migrations;
@@ -647,7 +648,7 @@ fn longest_ago<'a>(
 
 /// What a restore of the backup `m` depends on besides the files of a piece: the version of ClickHouse, the settings that
 /// its configuration gives every table, and the schema files that made the tables.
-async fn engine(ch: &clickhouse::Client, m: &Manifest) -> Result<String, Error> {
+async fn engine(ch: &Client, m: &Manifest) -> Result<String, Error> {
     let of: Vec<String> = ch
         .query(
             "SELECT version() UNION ALL SELECT concat(name, ' ', value) FROM system.merge_tree_settings WHERE changed",
@@ -779,7 +780,7 @@ fn fits(free: u64, needs: u64, guard: u64) -> Option<Wait> {
 /// `RESTORE`, `CHECK TABLE` and scrub read of a step.
 struct Scratch {
     database: String,
-    ch: clickhouse::Client,
+    ch: Client,
     ids: Ids,
 }
 

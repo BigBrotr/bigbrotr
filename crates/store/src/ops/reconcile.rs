@@ -122,14 +122,9 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
         .filter(|c| !ch_ids.contains(&c.id))
         .collect();
     if !to_clickhouse.is_empty() {
-        let mut insert = ch
-            .insert::<RelayCopy>("relays")
+        ch.insert::<RelayCopy>("relays", &to_clickhouse, &[])
             .await
             .map_err(ch_error("insert relays"))?;
-        for c in &to_clickhouse {
-            insert.write(c).await.map_err(ch_error("insert relays"))?;
-        }
-        insert.end().await.map_err(ch_error("insert relays"))?;
         copied.to_clickhouse = u64::try_from(to_clickhouse.len()).unwrap_or(u64::MAX);
     }
 

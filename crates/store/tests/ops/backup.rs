@@ -1577,11 +1577,11 @@ async fn collection_follows_the_secret_file() {
     insert(&db, DEC, 3, 0).await;
     let own = OwnCollection::new(&db);
     let right = own.target(&db, SECRET).await;
-    let ch = db.clickhouse();
+    let (ch, client) = (db.clickhouse(), db.store().clickhouse());
 
     // a. No collection yet: the write creates it, with the three keys, and a BACKUP through it passes.
     assert_eq!(own.keys().await, None);
-    right.write_collection(ch).await.unwrap();
+    right.write_collection(client).await.unwrap();
     assert_eq!(own.keys().await, Some(three_keys()));
     backup_through(&db, &right, 0).await.unwrap();
 
@@ -1590,13 +1590,16 @@ async fn collection_follows_the_secret_file() {
     own.set(r"region = 'x', `my-key` = 'y', `\xFF` = 'z', `a` = '1', `a.b` = '2'")
         .await;
     assert_eq!(own.keys().await.unwrap().len(), 8);
-    right.write_collection(ch).await.unwrap();
+    right.write_collection(client).await.unwrap();
     assert_eq!(own.keys().await, Some(three_keys()));
 
     // c. Two writers at once, each deleting the same stale key: the one that loses reads the keys again and passes.
     for round in 0..20 {
         own.set("region = 'x'").await;
-        let (one, two) = tokio::join!(right.write_collection(ch), right.write_collection(ch));
+        let (one, two) = tokio::join!(
+            right.write_collection(client),
+            right.write_collection(client)
+        );
         one.unwrap();
         two.unwrap();
         assert_eq!(own.keys().await, Some(three_keys()), "round {round}");
@@ -1606,7 +1609,7 @@ async fn collection_follows_the_secret_file() {
     // the type ACCESS_DENIED, never `(ACCESS_DENIED)`, code 497, a missing grant. The binary's own client is refused
     // too: there a `backup run` with this secret ends, exit 1.
     let wrong = own.target(&db, "wrong-secret").await;
-    wrong.write_collection(ch).await.unwrap();
+    wrong.write_collection(client).await.unwrap();
     let e = backup_through(&db, &wrong, 1)
         .await
         .unwrap_err()
@@ -1620,7 +1623,7 @@ async fn collection_follows_the_secret_file() {
     assert_eq!(e.exit_code(), 1);
 
     // e. The right secret again: the next BACKUP uses it, with no restart.
-    right.write_collection(ch).await.unwrap();
+    right.write_collection(client).await.unwrap();
     backup_through(&db, &right, 2).await.unwrap();
 
     // f. A key that no ALTER removes: `url[0]` beside `url`. The write fails after its second try, exit 1, and names
@@ -1631,7 +1634,7 @@ async fn collection_follows_the_secret_file() {
         .await
         .unwrap();
     own.set("`url[0]` = 'x'").await;
-    let e = right.write_collection(ch).await.unwrap_err();
+    let e = right.write_collection(client).await.unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
     let Error::BackupFailed { detail, fix } = &e else {
         panic!("{e}")
@@ -1712,13 +1715,19 @@ async fn collection_write_under_backup() {
     let own = OwnCollection::new(&db);
     let target = own.target(&db, SECRET).await;
     let ch = db.clickhouse();
-    target.write_collection(ch).await.unwrap();
+    target
+        .write_collection(db.store().clickhouse())
+        .await
+        .unwrap();
 
     // a.
     let stop = std::sync::atomic::AtomicBool::new(false);
     let writes = async {
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            target.write_collection(ch).await.unwrap();
+            target
+                .write_collection(db.store().clickhouse())
+                .await
+                .unwrap();
         }
     };
     let backups = async {
@@ -1775,7 +1784,10 @@ async fn collection_write_under_backup() {
                 tokio::task::yield_now().await;
                 continue;
             };
-            target.write_collection(ch).await.unwrap();
+            target
+                .write_collection(db.store().clickhouse())
+                .await
+                .unwrap();
             let still: u64 = ch
                 .query("SELECT count() FROM system.processes WHERE query_id = ?")
                 .bind(&backup)

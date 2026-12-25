@@ -16,17 +16,17 @@ use super::{Folder, closed_port, installed, ops, page, serving, with};
 type Env = Vec<(&'static str, String)>;
 
 /// An installation with its command and its serve on one record.
-struct Surfaces {
+pub(super) struct Surfaces {
     folder: Folder,
     env: Env,
     /// That of `doctor`, which checks the record with the login of the operator.
     admin: Env,
-    addr: SocketAddr,
+    pub(super) addr: SocketAddr,
     _role: Role,
 }
 
 impl Surfaces {
-    async fn new(db: &TempDb) -> Surfaces {
+    pub(super) async fn new(db: &TempDb) -> Surfaces {
         let (folder, env) = installed(db, "").await;
         let (role, addr, _) = serving(&env).await;
         wait_until("serve has its row", &role, || async {
@@ -48,7 +48,7 @@ impl Surfaces {
         self.folder.run(args, &env)
     }
 
-    fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
+    pub(super) fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
         let env = match args[0] {
             "doctor" => &self.admin,
             _ => &self.env,
@@ -103,7 +103,7 @@ impl Surfaces {
 }
 
 /// The text of a page, with no tag in it.
-fn words(html: &str) -> String {
+pub(super) fn words(html: &str) -> String {
     let parts = html.split('<');
     let text = parts.map(|part| part.split_once('>').map_or(part, |(_, text)| text));
     text.collect::<String>().replace("&nbsp;", " ")

@@ -17,6 +17,7 @@ use bigbrotr_jobs::io::INSTALL;
 use bigbrotr_store::Error;
 use bigbrotr_store::applied::{self, SETTING};
 use bigbrotr_store::disk::Volume;
+use bigbrotr_store::migrations;
 use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
 use bigbrotr_store::ops::backup::{COPIED, COPIES, COPIES_MOUNTED};
 use bigbrotr_store::pg::server_settings;
@@ -1085,22 +1086,27 @@ fn storage_xml(backups: bool) -> String {
     )
 }
 
-/// The settings of ClickHouse that follow the machine (docs/spec/deploy.md#sizing): no more merge threads than cores,
-/// and with a part of `memory` below 10 GB four at most, small caches and fewer queries. The merge tree counts free slots of the pool, two for
+/// The settings of ClickHouse that follow the machine (docs/spec/deploy.md#sizing): as many statements at one time as the
+/// parts of the program send, no more merge threads than cores, and with a part of `memory` below 10 GB four at most and
+/// small caches. The merge tree counts free slots of the pool, two for
 /// each thread: its defaults, 20, 8 and 25, are those of 32 slots, and ClickHouse does not start with one that is over
 /// the slots, so each keeps its part.
 fn machine_xml(part: u64, cores: u64) -> String {
     let small = part < SMALL;
     let threads = cores.clamp(2, if small { 4 } else { 16 });
     let slots = |of_32: u64| threads * 2 * of_32 / 32;
-    let mut text = "<clickhouse>\n".to_owned();
+    let statements = migrations::most_statements(migrations::Machine {
+        clickhouse_share: part,
+        cores,
+    });
+    let mut text =
+        format!("<clickhouse>\n  <max_concurrent_queries>{statements}</max_concurrent_queries>\n");
     if small {
         let marks = (part / 8).min(MARKS);
         let _ = write!(
             text,
             "  <mark_cache_size>{marks}</mark_cache_size>\n  \
-             <uncompressed_cache_size>0</uncompressed_cache_size>\n  \
-             <max_concurrent_queries>20</max_concurrent_queries>\n",
+             <uncompressed_cache_size>0</uncompressed_cache_size>\n",
         );
     }
     let _ = write!(

@@ -232,7 +232,14 @@ fn missing_role_file(release: &Release) {
 
 /// What `status` says of the files: the roles that do not run them, and whether the generated files are current.
 fn said(release: &Release) -> (Vec<String>, bool) {
-    let doc: Value = serde_json::from_str(&release.bigbrotr(&["status", "--json"])).unwrap();
+    // `null` until the first tick of a role that has just started: its row has no hash of this run yet. No role is there
+    // before the first row of collect.
+    let mut doc = Value::Null;
+    until("each role has said its hash", || {
+        doc = serde_json::from_str(&release.bigbrotr(&["status", "--json"])).unwrap();
+        let mut roles = doc["roles"].as_object().unwrap().values();
+        !doc["disk"].is_null() && !roles.any(|role| role["config_applied"].is_null())
+    });
     let roles = doc["roles"].as_object().unwrap().iter();
     let not = roles.filter(|(_, role)| role["config_applied"] == false);
     let not: Vec<String> = not.map(|(name, _)| name.clone()).collect();

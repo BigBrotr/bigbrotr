@@ -450,7 +450,7 @@ fn ended(case: Option<Result<(), JoinError>>) {
 /// the statements of the file up to it run again and change nothing.
 async fn run_again(share: usize, whole: Arc<Vec<(String, String)>>) {
     let db = TempDb::unmigrated().await;
-    let target = Target::of(db.clickhouse()).await.unwrap();
+    let target = Target::of(db.store().clickhouse()).await.unwrap();
     let run = |sql: &str| {
         db.clickhouse()
             .query_raw(&target.statement(sql))
@@ -489,7 +489,7 @@ async fn stopped_at(
     let db = TempDb::unmigrated().await;
     // As migrate runs a statement: a name inside a string, such as the source query of a dictionary, names
     // the database of the test, and the views go where the test database keeps them.
-    let target = Target::of(db.clickhouse()).await.unwrap();
+    let target = Target::of(db.store().clickhouse()).await.unwrap();
     let run = |sql: &str| {
         db.clickhouse()
             .query_raw(&target.statement(sql))

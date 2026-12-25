@@ -311,6 +311,15 @@ fn loopback() -> (std::net::TcpListener, SocketAddr) {
     (listener, addr)
 }
 
+/// `run` as a role whose port is open from its start, on `listener`.
+fn beside(listener: std::net::TcpListener, role: Role, run: impl FnOnce(Handles) -> u8) -> u8 {
+    let addr = listener.local_addr().unwrap();
+    super::beside(role, addr, |handles, port| {
+        port.listener.send(listener).unwrap();
+        run(handles)
+    })
+}
+
 /// A scrape from the thread of the role, which has no runtime: the body of a 200 answer.
 fn scrape(addr: SocketAddr) -> String {
     let (status, body) = ask(addr, "/metrics");
@@ -418,6 +427,7 @@ fn handles_reach_the_role() {
             disk_free_min_bytes,
             epoch_commit_limit_seconds,
             dedupe_entries,
+            refusals: _, // the client of the store is its one writer
             engines,
         } = store;
         let events = TableLabel {
@@ -513,6 +523,7 @@ fn handles_reach_the_role() {
             ("bb_net_sockets{state=\"connected\"}", 17.0),
             ("bb_store_epoch_commit_limit_seconds{lane=\"bulk\"}", 7.5),
             ("bb_store_dedupe_entries", 30.0),
+            ("bb_store_statements_refused_total", 0.0),
             (
                 "bb_store_chain_seconds_count{lane=\"live\",step=\"events\"}",
                 1.0,

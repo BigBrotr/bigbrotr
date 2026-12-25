@@ -105,7 +105,10 @@ async fn status_without_clickhouse() {
     assert_eq!(doc.roles.maintain.unwrap().state, RoleState::Stale);
     assert_eq!(doc.verdict.state, VerdictState::Fail);
     assert_eq!(doc.verdict.reason.as_deref(), Some("RoleDown"));
-    assert_eq!((doc.collects, doc.disk.used_bytes), (false, 312_004_118));
+    assert_eq!(
+        (doc.collects, doc.disk.unwrap().used_bytes),
+        (false, 312_004_118)
+    );
     let keys = (doc.config_hash, doc.config_applied, doc.generated_current);
     assert_eq!(keys, (None, None, None));
 

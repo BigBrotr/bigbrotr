@@ -139,7 +139,7 @@ async fn undeclared_rewrites(db: &TempDb, list: &[Migration]) -> Vec<String> {
             .await
             .unwrap()
     };
-    let target = Target::of(ch).await.unwrap();
+    let target = Target::of(db.store().clickhouse()).await.unwrap();
     let mut out = Vec::new();
     for m in list {
         let before = mutations().await;

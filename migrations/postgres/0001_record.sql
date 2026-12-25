@@ -391,6 +391,12 @@ CREATE TABLE role_start (                -- one row per role that ever started a
   unclean timestamptz[] NOT NULL         -- those starts, the oldest first: the newest one and those of the 10 min before it
 );
 
+CREATE TABLE statement_wait (            -- one row per role that ever waited for ClickHouse to take a statement (flow.md#alerts, ClickHouseBusy); written each 10 s of a wait
+  role  text PRIMARY KEY CHECK (role IN ('collect', 'census', 'serve', 'maintain')),
+  since timestamptz NOT NULL,            -- since when the oldest statement that ClickHouse refuses waits
+  at    timestamptz NOT NULL             -- when the role last said so: a row older than 30 s is of a wait that is over
+);
+
 -- Only the rows that the census has not copied to ClickHouse yet, so the read of each round stays small
 -- (docs/spec/census.md#registry-writes).
 CREATE INDEX relay_state_log_not_copied ON relay_state_log (relay, at) WHERE NOT copied;

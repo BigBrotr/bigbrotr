@@ -512,14 +512,15 @@ impl Query {
     }
 
     /// Whether one of `locators` can still have the rows of events that a prune removed: until maintain has rebuilt it
-    /// (docs/spec/data.md#prune).
-    async fn has_removed(&self, locators: &[Locator]) -> Result<bool, ReadError> {
+    /// (docs/spec/data.md#prune). `left`: the time of the request.
+    async fn has_removed(&self, locators: &[Locator], left: Duration) -> Result<bool, ReadError> {
         if locators.is_empty() {
             return Ok(false);
         }
         // a prune queues the rebuilds after its deletes, before the end of its row
         let sql = "SELECT count() > 0 FROM bigbrotr.prune_log FINAL WHERE state = 'running'";
-        let is_running = self.store.reading().query(&self.target.statement(sql));
+        let reading = self.store.reading().within(left);
+        let is_running = reading.query(&self.target.statement(sql));
         let is_running: bool = is_running.fetch_one().await.map_err(|source| {
             ReadError::Store(bigbrotr_store::Error::ClickHouse {
                 at: "read the running prunes".to_owned(),
@@ -535,7 +536,7 @@ impl Query {
     fn statement(&self, sql: &str, left: Duration, rows: Option<u64>, log: String) -> Read {
         let (reading, sql) = (self.store.reading(), self.target.statement(sql));
         if self.limits_in_profile {
-            return reading.query(&sql);
+            return reading.within(left).query(&sql);
         }
         let query = reading.limited(left, rows).query(&sql);
         query.with_setting("log_comment", log)

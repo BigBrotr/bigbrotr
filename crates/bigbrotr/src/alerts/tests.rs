@@ -213,7 +213,7 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 18] = [
+const BY_HAND: [(&str, Edit, Edit); 19] = [
     (
         "CollectionPaused",
         |i| i.paused = Some(false),
@@ -233,6 +233,11 @@ const BY_HAND: [(&str, Edit, Edit); 18] = [
         "ClickHouseRestarts",
         |i| i.clickhouse_restarts = Some(1),
         |i| i.clickhouse_restarts = Some(2),
+    ),
+    (
+        "ClickHouseBusy",
+        |i| i.busy.waits = vec![("collect".into(), 60_000)],
+        |i| i.busy.waits = vec![("collect".into(), 60_001), ("census".into(), 9)],
     ),
     (
         "NothingLive",
@@ -373,6 +378,47 @@ pub(super) fn whole_but(incomplete: &[(&str, i64)]) -> Option<Behind> {
     })
 }
 
+// Property: `ClickHouseBusy` names each role that waits with its time, then how many statements run and take a place,
+// and the users whose they are, five at most; with no answer about them it names the roles. Source of truth: the value
+// in docs/spec/flow.md#alerts, worked by hand.
+#[test]
+fn busy_names_the_roles_and_the_users() {
+    let waits = vec![
+        ("collect".to_owned(), 360_000),
+        ("census".to_owned(), 45_000),
+    ];
+    let runs = |users: &[(&str, u64)]| {
+        let users = users.iter().map(|(user, n)| ((*user).to_owned(), *n));
+        Some((40, users.collect()))
+    };
+    let value = |runs| {
+        Busy {
+            waits: waits.clone(),
+            runs,
+        }
+        .value()
+        .unwrap()
+    };
+    assert_eq!(
+        value(runs(&[("default", 35), ("census", 5)])),
+        "collect waits 6 min, census waits 45 s: clickhouse runs 40 of 40 statements (default 35, census 5)"
+    );
+    let many = [
+        ("a", 9),
+        ("b", 8),
+        ("c", 7),
+        ("d", 6),
+        ("e", 5),
+        ("f", 4),
+        ("g", 1),
+    ];
+    assert_eq!(
+        value(runs(&many)),
+        "collect waits 6 min, census waits 45 s: clickhouse runs 40 of 40 statements (a 9, b 8, c 7, d 6, e 5 and 2 more)"
+    );
+    assert_eq!(value(None), "collect waits 6 min, census waits 45 s");
+}
+
 /// The hold of each rule of `BY_HAND`, in seconds, from its cell: `DerivedLag` "for 60 min", `ListedRelayDown` "for
 /// 5 min", `NothingLive` "for 10 min", `RoleLate` "for 1 min", the others at once.
 fn hold_by_hand(name: &str) -> u64 {
@@ -387,8 +433,8 @@ fn hold_by_hand(name: &str) -> u64 {
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
-// `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`), `RelayMapCycle` and `DerivedLag` of v0.4 and
-// `TextIndexStopped` of v0.9, once each; each has the severity, what it says and the fix of its row, and the hold time and
+// `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`), `RelayMapCycle` and `DerivedLag` of v0.4,
+// `TextIndexStopped` of v0.9 and `ClickHouseBusy` of v1.0, once each; each has the severity, what it says and the fix of its row, and the hold time and
 // the start value of its condition: at the start value the condition does not hold, past it, it does; its sentence for
 // `schema alerts` has the same numbers. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
@@ -441,7 +487,7 @@ fn rules_match_spec() {
             NOW,
         )
         .unwrap();
-        view.governor.disk_free_min_bytes as f64
+        view.governor.unwrap().disk_free_min_bytes as f64
     };
     for (name, index, set) in PROBES {
         let r = rule(name);
@@ -1198,6 +1244,7 @@ async fn commit_slow_reads_the_governor_row() {
         let at_ms = status::build(&rows, &d.limits(), NOW)
             .unwrap()
             .governor
+            .unwrap()
             .at_ms;
         assert!(
             [(NOW - 10_000, Some(15_000)), (NOW, Some(5_000))]

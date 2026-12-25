@@ -53,6 +53,7 @@ use transitions::{RetentionRecord, TransitionRecord};
 
 use crate::calendar::{day, partition};
 use crate::chain::Inputs;
+use crate::client::Client;
 use crate::coverage::{self, Closed};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::dedupe::{KnownId, Seen};
@@ -832,7 +833,7 @@ pub struct Writer {
     pub(crate) lane: Lane,
     /// The bodies that the lanes of collect have not acknowledged. A writer alone has one of its own.
     pub(crate) bodies: Bodies,
-    ch: clickhouse::Client,
+    ch: Client,
     /// Shared with the `SessionIds` of the writer; the one of a lane of collect holds the collect lock.
     pg: Arc<Mutex<pg::Connection>>,
     /// The relays that have their `relays` copy.
@@ -1028,28 +1029,25 @@ impl Written {
 
 impl Writer {
     /// The writer of the live lane, or of the census, with no lane beside it.
-    pub(crate) async fn open(
-        ch: clickhouse::Client,
-        connection: pg::Connection,
-    ) -> Result<Writer, Error> {
+    pub(crate) async fn open(ch: Client, connection: pg::Connection) -> Result<Writer, Error> {
         Writer::of_lane(ch, connection, Lane::Live, Bodies::new()).await
     }
 
     /// The two writers of collect, each with the connection of its lane.
     pub(crate) async fn lanes(
-        ch: clickhouse::Client,
+        clients: Lanes<Client>,
         connections: Lanes<pg::Connection>,
     ) -> Result<Lanes<Writer>, Error> {
         let bodies = Bodies::new();
         let Lanes { live, bulk } = connections;
         Ok(Lanes {
-            live: Writer::of_lane(ch.clone(), live, Lane::Live, bodies.clone()).await?,
-            bulk: Writer::of_lane(ch, bulk, Lane::Bulk, bodies).await?,
+            live: Writer::of_lane(clients.live, live, Lane::Live, bodies.clone()).await?,
+            bulk: Writer::of_lane(clients.bulk, bulk, Lane::Bulk, bodies).await?,
         })
     }
 
     async fn of_lane(
-        ch: clickhouse::Client,
+        ch: Client,
         mut connection: pg::Connection,
         lane: Lane,
         bodies: Bodies,
@@ -2032,7 +2030,7 @@ impl Writer {
     /// lock to another one goes no further.
     async fn chain_send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
         &self,
-        ch: &clickhouse::Client,
+        ch: &Client,
         table: &'static str,
         at: &str,
         rows: &[&T],
@@ -2104,10 +2102,7 @@ fn entry_key(e: &Entry) -> Key {
 
 /// The sessions of `samples` that have a final row in `sessions`, as `(relay, id)`: a row of any status but `open`.
 /// One read per `FINALS_READ` sessions; none for no sample.
-async fn final_rows(
-    ch: &clickhouse::Client,
-    samples: &[Sample],
-) -> Result<HashSet<(u32, u64)>, Error> {
+async fn final_rows(ch: &Client, samples: &[Sample]) -> Result<HashSet<(u32, u64)>, Error> {
     let asked: BTreeSet<(u32, u64)> = samples.iter().map(|s| (s.relay, s.session)).collect();
     let asked: Vec<(u32, u64)> = asked.into_iter().collect();
     let mut finals = HashSet::new();
@@ -2125,7 +2120,7 @@ async fn final_rows(
 
 /// One INSERT of all `rows` into `table`, with no query id; none when there is no row. Returns the rows inserted.
 async fn insert_all<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
-    ch: &clickhouse::Client,
+    ch: &Client,
     table: &'static str,
     rows: impl Iterator<Item = &'a T>,
 ) -> Result<u64, Error> {
@@ -2141,33 +2136,26 @@ async fn insert_all<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
 
 /// One INSERT of `rows` into `table`, with the query id `id` when there is one.
 async fn send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
-    ch: &clickhouse::Client,
+    ch: &Client,
     table: &'static str,
     rows: &[&T],
     id: Option<String>,
 ) -> Result<(), clickhouse::error::Error> {
-    let mut insert = ch.insert::<T>(table).await?;
-    if let Some(id) = id {
-        // On the insert, not the client: the describe query of the insert then gets an id of its own.
-        insert = insert.with_setting("query_id", id);
-    }
-    for r in rows {
-        insert.write(r).await?;
-    }
-    insert.end().await
+    let id = id.as_deref().map(|id| ("query_id", id));
+    ch.insert::<T>(table, rows, id.as_slice()).await
 }
 
 /// `ch` for the inserts of a writer of bodies. Each insert is acknowledged after its part is on disk, never from a buffer
 /// (docs/spec/flow.md#epoch). ClickHouse refuses an insert into more than 100 partitions by default, and an epoch has no
 /// bound on its months: one relay can send valid events of every month in one epoch, and the chain would send it again
 /// for ever. `sightings` and `events` have at most 242 partitions (docs/spec/data.md#partitions).
-fn insert_client(ch: clickhouse::Client) -> clickhouse::Client {
+fn insert_client(ch: Client) -> Client {
     ch.with_setting("async_insert", "0")
         .with_setting("max_partitions_per_insert_block", "0")
 }
 
 /// The relays and the hosts that have a copy in ClickHouse.
-async fn copied_ids(ch: &clickhouse::Client) -> Result<(HashSet<u32>, HashSet<u32>), Error> {
+async fn copied_ids(ch: &Client) -> Result<(HashSet<u32>, HashSet<u32>), Error> {
     let relays: Vec<u32> = ch
         .query("SELECT DISTINCT id FROM relays")
         .fetch_all()

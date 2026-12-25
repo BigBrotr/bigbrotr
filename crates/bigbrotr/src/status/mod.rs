@@ -403,10 +403,6 @@ async fn installation(
 /// The time between two screens of `--watch`.
 const WATCH: Duration = Duration::from_secs(2);
 
-/// How long `status` waits for the first row of a new installation: collect writes it in the seconds after its start,
-/// and `init` gives `docker compose up -d` and `status` as one block. Once it is there it stays.
-const FIRST_ROW: Duration = Duration::from_secs(10);
-
 /// What a run of `status` reads again at each screen of `--watch`.
 struct Source {
     part: Option<StatusPart>,
@@ -476,8 +472,12 @@ impl Source {
         let v = view.await?;
         Ok(match self.part {
             None | Some(StatusPart::Census) => Reading::First(Box::new(v.doc)),
-            Some(StatusPart::Collect) => Reading::Collect(Box::new(v.collect_part())),
-            Some(StatusPart::History) => Reading::History(Box::new(v.history_part())),
+            Some(StatusPart::Collect) => {
+                Reading::Collect(Box::new(v.collect_part().map_err(Failed::Read)?))
+            }
+            Some(StatusPart::History) => {
+                Reading::History(Box::new(v.history_part().map_err(Failed::Read)?))
+            }
             Some(StatusPart::Relays) => {
                 let only = match &config.relays {
                     Relays::Discovered => None,
@@ -488,7 +488,10 @@ impl Source {
                 let doc = out_of_live(&self.engines.postgres, &v, only.as_ref()).await?;
                 Reading::Relays(Box::new(doc))
             }
-            Some(StatusPart::Disk) => Reading::Disk(Box::new(v.disk_part(config.disk_free_min))),
+            Some(StatusPart::Disk) => {
+                let doc = v.disk_part(config.disk_free_min);
+                Reading::Disk(Box::new(doc.map_err(Failed::Read)?))
+            }
             Some(StatusPart::Backup) => Reading::Backup(Box::new(v.backup_part())),
         })
     }
@@ -540,15 +543,8 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
     };
     let screens = async {
         let mut printed = false;
-        let start = tokio::time::Instant::now();
         loop {
             match source.read().await {
-                Err(Failed::Read(ReadError::Status {
-                    why: Unread::NoRow, ..
-                })) if start.elapsed() < FIRST_ROW => {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    continue;
-                }
                 Ok(reading) => match reading.print(out, args.watch) {
                     Ok(0) if args.watch => printed = true,
                     Ok(code) | Err(code) => return code,

@@ -49,6 +49,7 @@ use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
+use bigbrotr_store::client::Places;
 use bigbrotr_store::config_log::{CONTENT_MAX, ConfigStart};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::{Recent, fallback};
@@ -338,7 +339,7 @@ async fn run(
                 handles.collect.live_lag_seconds.set(0.0);
                 handles.collect.relays_without_live.set(0);
                 tokio::select! {
-                    sign = gone_after_free(|| connect(ch, pg), sign, &handles.store.engines) => {
+                    sign = gone_after_free(|| look(ch, pg, &handles.store), sign, &handles.store.engines) => {
                         waiting = sign;
                     }
                     how = signals.next() => {
@@ -377,11 +378,15 @@ impl Inputs<'_> {
             // The governor, the relay status rows and the connection budget have connections of their own, so a row
             // never waits behind an epoch transaction, nor a count behind a tick.
             let of_governor = (
-                connect(ch, pg).await?,
+                look(ch, pg, &handles.store).await?,
                 Coordination::connect(pg).await?,
                 Coordination::connect(pg).await?,
             );
-            let of_stage = (connect(ch, pg).await?, connect(ch, pg).await?);
+            // The second one asks PostgreSQL alone.
+            let of_stage = (
+                known_reads(ch, pg, &handles.store).await?,
+                connect(ch, pg).await?,
+            );
             // After `start`, so only the holder of the collect lock writes the rows of the lists.
             let live_lists = lists::read(&started.store, &self.admitting.1).await?;
             // After `start`: the engines answered, so a name of the Compose network has its address now.
@@ -995,12 +1000,13 @@ async fn start(
     metrics: &StoreMetrics,
     waiting: Option<Waiting>,
 ) -> Result<Started, Error> {
-    let store = connect(ch, pg).await?;
+    let store = connect(ch, pg).await?.with_metrics(metrics);
+    let store = store.with_places(Places::HISTORY_READS);
     migrated(&store).await?;
     // Before the lock: its take clears the mark.
     let clean = store.collect_clean().await?;
     let engines = &metrics.engines;
-    let (lock, waiting) = collect_lock(&store, waiting, || connect(ch, pg), engines).await?;
+    let (lock, waiting) = collect_lock(&store, waiting, || look(ch, pg, metrics), engines).await?;
     let schema = schema(&store, flow::ROLE).await?;
     // The session of the schema lock is the sign of life from here on.
     drop(waiting);
@@ -1159,6 +1165,18 @@ async fn connect(ch: &str, pg: &str) -> Result<Store, Error> {
             }
         }
     }
+}
+
+/// `connect` for what collect looks at beside its work: the ticks of the governor, and the wait for a prune.
+async fn look(ch: &str, pg: &str, metrics: &StoreMetrics) -> Result<Store, Error> {
+    let store = connect(ch, pg).await?.with_metrics(metrics);
+    Ok(store.with_places(Places::COLLECT_TICKS))
+}
+
+/// `connect` for the known reads, which wait for no read of the history runner (docs/spec/collect.md#wanted-line).
+async fn known_reads(ch: &str, pg: &str, metrics: &StoreMetrics) -> Result<Store, Error> {
+    let store = connect(ch, pg).await?.with_metrics(metrics);
+    Ok(store.with_places(Places::KNOWN_READS))
 }
 
 /// Start step 2 before the first take of the collect lock: the take writes `collect_fence` and `collect_stop`, which a
@@ -1574,6 +1592,33 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let errors: Vec<&str> = checked.errors.iter().map(|f| f.message.as_str()).collect();
         checked.valid.unwrap_or_else(|| panic!("{errors:?}"))
+    }
+
+    // Property: a known read waits for no read of the history runner, which can take minutes: with every place of the runner
+    // taken it answers. Source of truth: docs/spec/collect.md#wanted-line; the reads that take the places end with the
+    // test alone.
+    #[tokio::test]
+    async fn a_known_read_waits_for_no_read_of_the_runner() {
+        let db = TempDb::new().await;
+        let runner = db.store_as("collect").await;
+        let runner = runner.with_places(Places::HISTORY_READS);
+        let mut held = Vec::new();
+        for _ in 0..Places::HISTORY_READS.most {
+            let long = "SELECT number FROM numbers(1000000000000)";
+            let mut rows = runner.clickhouse().query(long).fetch::<u64>();
+            rows.next().await.unwrap();
+            held.push(rows);
+        }
+        let ch = std::env::var("BB_TEST_CLICKHOUSE")
+            .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
+        let ch = format!("{ch}/{}", db.name());
+        let (pg, metrics) = (db.postgres_url(), StoreMetrics::default());
+        let known = known_reads(&ch, &pg, &metrics);
+        let known = known.await.unwrap();
+        let ids = [bigbrotr_core::EventId([1; 32])];
+        let read = bigbrotr_store::dedupe::known::known_ids(&known, Provenance::All, &ids);
+        assert!(read.await.unwrap().is_empty());
+        assert_eq!(held.len(), Places::HISTORY_READS.most);
     }
 
     // Property: each run of the role, the first or one after a pause, starts its tally with none of the state that the

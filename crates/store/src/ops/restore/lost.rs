@@ -18,6 +18,7 @@ use super::super::prune::kept;
 use super::super::sighted;
 use super::command;
 use crate::calendar::{BEFORE_2020, FROM_2040, partition_bounds, partition_words};
+use crate::client::Client;
 use crate::pg::rows::backup_proof::{self, Outcome, Proof};
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -273,7 +274,7 @@ async fn without_sighting(store: &Store, month: u32) -> Result<(), Error> {
 }
 
 /// Deletes the rows `gone` of the partition `month` of `table`; no row, no statement that writes.
-async fn delete(ch: &clickhouse::Client, table: &str, month: u32, gone: &str) -> Result<(), Error> {
+async fn delete(ch: &Client, table: &str, month: u32, gone: &str) -> Result<(), Error> {
     let at = || ch_error(format!("remove the rows of {table} that the month lost"));
     let row: Option<u8> = ch
         .query(&format!("SELECT 1 FROM {table} WHERE {gone} LIMIT 1"))
@@ -298,11 +299,7 @@ fn unsighted(day: &str) -> String {
 }
 
 /// Drops one partition of a table, whatever its size (docs/spec/data.md#drop-limits).
-pub(super) async fn empty(
-    ch: &clickhouse::Client,
-    table: &str,
-    partition: &str,
-) -> Result<(), Error> {
+pub(super) async fn empty(ch: &Client, table: &str, partition: &str) -> Result<(), Error> {
     ch.query(&format!(
         "ALTER TABLE {table} DROP PARTITION ID '{partition}' {NO_DROP_LIMIT}"
     ))

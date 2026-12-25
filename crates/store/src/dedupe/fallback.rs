@@ -17,6 +17,7 @@
 use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
 use serde::Deserialize;
 
+use crate::client::{Client, Query};
 use crate::{Error, Store, ch_error};
 
 /// The most keys of one read: the size of the queue of the known read.
@@ -103,7 +104,7 @@ pub async fn resolve(store: &Store, keys: &[Key]) -> Result<Vec<Found>, Error> {
 }
 
 /// `resolve` with the client `ch`: the writer reads with its own user (`Writer::complete_journal`).
-pub(crate) async fn read(ch: &clickhouse::Client, keys: &[Key]) -> Result<Vec<Found>, Error> {
+pub(crate) async fn read(ch: &Client, keys: &[Key]) -> Result<Vec<Found>, Error> {
     let rows: Vec<Row> = rows(ch, keys, "kind, pubkey, created_at, id, min(ins) AS ins").await?;
     Ok(rows
         .into_iter()
@@ -126,13 +127,13 @@ pub async fn resolve_levels(store: &Store, keys: &[Key]) -> Result<Vec<Stored>, 
 
 /// `read` with the stored level of each key: an import and a refetch write a body again only at a richer level
 /// (docs/spec/data.md#import).
-pub(crate) async fn stored(ch: &clickhouse::Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
+pub(crate) async fn stored(ch: &Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
     let columns = "id, max(level) AS level, min(ins) AS ins, max(lowered) AS lowered";
     rows(ch, keys, columns).await
 }
 
 /// `columns` of each key of `keys` that `events` holds, one row a key.
-async fn rows<R>(ch: &clickhouse::Client, keys: &[Key], columns: &str) -> Result<Vec<R>, Error>
+async fn rows<R>(ch: &Client, keys: &[Key], columns: &str) -> Result<Vec<R>, Error>
 where
     R: clickhouse::RowOwned + clickhouse::RowRead,
 {
@@ -185,10 +186,7 @@ pub(super) fn bytes_of(data: &[u8]) -> (String, Vec<String>) {
 }
 
 /// `query` with the `fields` of `bytes_of`.
-pub(super) fn with_fields(
-    mut query: clickhouse::query::Query,
-    fields: &[String],
-) -> clickhouse::query::Query {
+pub(super) fn with_fields(mut query: Query, fields: &[String]) -> Query {
     for (n, field) in fields.iter().enumerate() {
         query = query.param(&format!("k{n}"), field);
     }
