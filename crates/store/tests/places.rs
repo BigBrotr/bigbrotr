@@ -1,11 +1,11 @@
 //! The places of each part of the program in ClickHouse, and the wait after a refusal (docs/spec/deploy.md#places).
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
 
 use std::path::Path;
 use std::pin::pin;
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_store::Store;
 use bigbrotr_store::alias::{AliasTest, Step, Verdict};

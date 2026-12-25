@@ -75,7 +75,9 @@ fn an_engine_is_applied_by_what_it_starts_with() {
 /// docs/spec/deploy.md#engine-settings: PostgreSQL has the same settings at every size, those of its part, ClickHouse and
 /// collect get together the cores of the installation, and each threshold of the merge tree is at most the slots of its
 /// pool, two for a thread, without which ClickHouse does not start. One core is the least; a number over the cores of
-/// the machine is refused. Source of truth: the numbers here, computed by hand from that table.
+/// the machine is refused. The statements at one time are the 34 places that no part of memory moves, with those of the
+/// two reader users: half of the part over 256 MiB, from 4 to 16, and an eighth of it over 128 MiB, from 2 to 8. Source of
+/// truth: the numbers here, computed by hand from that table.
 #[test]
 fn engine_settings_follow_the_machine() {
     // 256 MiB: an eighth, a 16th and a 256th.
@@ -87,7 +89,7 @@ fn engine_settings_follow_the_machine() {
         file.unwrap_or_else(|| panic!("{path}")).text.clone()
     };
     let auto = "\"auto\"";
-    for (memory, cores, machine, cpus, threads, thresholds, marks) in [
+    for (memory, cores, machine, cpus, threads, thresholds, marks, statements) in [
         // 1,434,299,808 / 8: the ClickHouse part of the smallest memory.
         (
             3,
@@ -97,6 +99,7 @@ fn engine_settings_follow_the_machine() {
             3,
             [3, 1, 4],
             Some(179_287_476),
+            40,
         ),
         (
             3,
@@ -106,14 +109,51 @@ fn engine_settings_follow_the_machine() {
             4,
             [5, 2, 6],
             Some(179_287_476),
+            40,
         ),
-        (6, auto, 4, ["2.25", "0.75"], 3, [3, 1, 4], Some(256 << 20)),
-        (24, auto, 4, ["2.25", "0.75"], 3, [3, 1, 4], None),
-        (24, auto, 28, ["20.25", "6.75"], 16, [20, 8, 25], None),
-        (24, "2", 28, ["1.50", "0.50"], 2, [2, 1, 3], None),
-        (11, "4", 4, ["3.00", "1.00"], 4, [5, 2, 6], Some(256 << 20)),
-        (11, auto, 1, ["0.75", "0.25"], 2, [2, 1, 3], Some(256 << 20)),
-        (11, auto, 2, ["0.75", "0.25"], 2, [2, 1, 3], Some(256 << 20)),
+        (
+            6,
+            auto,
+            4,
+            ["2.25", "0.75"],
+            3,
+            [3, 1, 4],
+            Some(256 << 20),
+            43,
+        ),
+        (24, auto, 4, ["2.25", "0.75"], 3, [3, 1, 4], None, 58),
+        (24, auto, 28, ["20.25", "6.75"], 16, [20, 8, 25], None, 58),
+        (24, "2", 28, ["1.50", "0.50"], 2, [2, 1, 3], None, 58),
+        (
+            11,
+            "4",
+            4,
+            ["3.00", "1.00"],
+            4,
+            [5, 2, 6],
+            Some(256 << 20),
+            52,
+        ),
+        (
+            11,
+            auto,
+            1,
+            ["0.75", "0.25"],
+            2,
+            [2, 1, 3],
+            Some(256 << 20),
+            52,
+        ),
+        (
+            11,
+            auto,
+            2,
+            ["0.75", "0.25"],
+            2,
+            [2, 1, 3],
+            Some(256 << 20),
+            52,
+        ),
     ] {
         let case = format!("{memory}GB, cores = {cores} of {machine}");
         let keys = format!("memory = \"{memory}GB\"\ncores = {cores}");
@@ -151,7 +191,7 @@ fn engine_settings_follow_the_machine() {
             assert!(slots <= 2 * threads, "{case}: {name}");
         }
         assert_eq!(value("mark_cache_size"), marks, "{case}");
-        assert_eq!(value("max_concurrent_queries"), marks.map(|_| 20), "{case}");
+        assert_eq!(value("max_concurrent_queries"), Some(statements), "{case}");
     }
     // A part by hand moves the settings of its engine.
     let keys = "memory = \"11GB\"\nmemory_parts = { postgres = \"1GiB\", clickhouse = \"2GiB\" }";
