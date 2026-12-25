@@ -96,15 +96,20 @@ pub(crate) async fn clear_marks(db: &TempDb) {
         .unwrap();
 }
 
-// Property: a start of the engine or of the host gives `collect_span` the rows that it lost, from those of `sessions` and
-// `checks`, and adds nothing to the rows that are there; a check with no start since the last one does not. Source of
-// truth: docs/spec/data.md#collect-span, and the times of the rows written here.
+// Property: a start of the engine or of the host gives the small tables of the views, `collect_span` and `session_span`,
+// the rows that they lost, from those of `sessions` and `checks`, and adds nothing to the rows that are there; a check
+// with no start since the last one does not. Source of truth: docs/spec/data.md#collect-span and #session-span, and the
+// rows written here.
 #[tokio::test]
-async fn collect_span_is_whole_after_a_restart() {
+async fn the_tables_of_the_views_are_whole_after_a_restart() {
     let db = TempDb::new().await;
     let (ch, now) = (db.clickhouse(), at(noon(D)));
     let run = async |sql: &str| ch.query(sql).execute().await.unwrap();
-    run("INSERT INTO sessions (id, relay, method, started, ended) VALUES (1, 7, 'live', 1000, 0), (2, 7, 'req', 2000, 3000)").await;
+    run(
+        "INSERT INTO sessions (id, relay, method, started, ended, t_from, t_to, status) VALUES \
+         (1, 7, 'live', 1000, 0, 0, 0, 'open'), (2, 7, 'req', 2000, 3000, 50, 60, 'ok')",
+    )
+    .await;
     run("INSERT INTO checks (type, relay, at, method) VALUES ('open', 8, 5000, 128), ('live', 9, 6000, 128), \
          ('open', 7, 9000, 1)")
     .await;
@@ -117,8 +122,15 @@ async fn collect_span_is_whole_after_a_restart() {
         .await
         .unwrap()
     };
+    let spans = async || -> Vec<(u32, u64, u64)> {
+        ch.query("SELECT DISTINCT relay, s.1, s.2 FROM session_span ARRAY JOIN spans AS s")
+            .fetch_all()
+            .await
+            .unwrap()
+    };
     let whole = vec![(7, 1000, 3000), (8, 5000, 5000)];
     assert_eq!(rows().await, whole);
+    assert_eq!(spans().await, [(7, 50, 60)]);
     for (boot, lost, found) in [
         ("boot-a", true, whole.clone()),
         ("boot-a", true, Vec::new()),
@@ -127,9 +139,11 @@ async fn collect_span_is_whole_after_a_restart() {
     ] {
         if lost {
             run("TRUNCATE TABLE collect_span").await;
+            run("TRUNCATE TABLE session_span").await;
         }
         repair::run(db.store(), boot, now).await.unwrap();
         assert_eq!(rows().await, found, "{boot}");
+        assert_eq!(spans().await.is_empty(), found.is_empty(), "{boot}");
     }
 }
 

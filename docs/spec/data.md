@@ -80,7 +80,8 @@ Release: v0.1
 | `by_arrival` | ClickHouse | derived, synced | a body row in acknowledged order, of a window of arrivals ([#arrival-window](#arrival-window)) | 1 in the window, 0 after it | 15.6 (measured) | v0.4 |
 | `relay_latest` | ClickHouse | derived | latest check per relay and type | — | — | v0.3 |
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
-| `collect_span` | ClickHouse | derived | the first and the last time that collect read one address ([#collect-span](#collect-span)) | — | — | v0.6 |
+| `collect_span` | ClickHouse | derived | the first and the last time that collect read one address, and its newest sessions ([#collect-span](#collect-span)) | — | — | v0.6 |
+| `session_span` | ClickHouse | derived | the windows that the history sessions of one day covered ([#session-span](#session-span)) | — | 0.6 M rows, 9 MB for 2.4 M sessions of a year (synthetic, measured) | v0.6 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
 | `rank_runs`, `rank`, `rank_edges` | ClickHouse | record | one computation of the ranking; one key, and one follow, of one of the two newest converged runs ([statistics.md#rank](statistics.md#rank)): no rebuild gives them again, so a backup holds them | — | — | v0.10 |
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
@@ -383,7 +384,7 @@ ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
 
-<a id="sessions-key"></a>The key starts with the month of `started`, and `ended` has an index: so the sessions since a day, and the open ones, are found without the months before, in the biggest part too. Every count asks for those ([api.md#counts](api.md#counts)): with 2.4 million sessions of a year its read of the coverage takes 116 ms of CPU, and 594 with the key `(relay, method, id)`; a read of all sessions of one relay takes a granule of each month, 22 in place of 11 (measured). A last row replaces its open row only in one month, so **every writer gives both rows of a session the same `started`**, also when the session ends in a later month: collect takes it once, when the session opens, and the start after a crash or a stop that gave up copies it from the open row. Test: `chain_1::a_session_over_the_end_of_a_month`.
+<a id="sessions-key"></a>The key starts with the month of `started`, and `ended` has an index: so the sessions of an hour, and the open ones, are found without the months before, in the biggest part too. The page of an event asks for those, to name the session of each sighting: with 2.4 million sessions of a year and an event of the last hour on 700 relays that read takes 60 ms of CPU, and 215 with the key `(relay, method, id)`; a read of all sessions of one relay takes a granule of each month, 22 in place of 11 (measured). Test: `versions::older_sessions_cost_nothing`. A last row replaces its open row only in one month, so **every writer gives both rows of a session the same `started`**, also when the session ends in a later month: collect takes it once, when the session opens, and the start after a crash or a stop that gave up copies it from the open row. Test: `chain_1::a_session_over_the_end_of_a_month`.
 
 | `status` | What happened | Does it cover the window? |
 |---|---|---|
@@ -1072,32 +1073,57 @@ Release: `relay_latest` v0.3; `relay_health_day` v0.5
 <a id="collect-span"></a>
 ## collect_span: when collect read each address
 
-One row per address that collect ever asked, with the first and the last time at which it surely read it: from the start of a session to its end, live or history, or at a connection that it tried, also one that failed (an `open` or `read` row of collect in `checks`). It says which relays collect reads since a time, and since when it reads each one. `sessions` and `checks` grow with every year of history, and the times of a relay lie between those of all others; this table has a few rows for each address.
+One row per address that collect ever asked, with the first and the last time at which it surely read it: from the start of a session to its end, live or history, or at a connection that it tried, also one that failed (an `open` or `read` row of collect in `checks`). It also has the newest session of each of the two sockets of the address, live and history, and whether that one has ended. So it says which relays collect reads since a time, which it reads now, and since when it reads each one. `sessions` and `checks` grow with every year of history, and the times of a relay lie between those of all others; this table has a few rows for each address.
 
 ```sql
 CREATE TABLE bigbrotr.collect_span (
   relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
   first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),
-  last_at  SimpleAggregateFunction(max, DateTime64(3))  CODEC(LZ4)
+  last_at  SimpleAggregateFunction(max, DateTime64(3))  CODEC(LZ4),
+  live     SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4), -- the newest live session; id 0: none
+  history  SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4)  -- the newest req or neg session
 ) ENGINE = AggregatingMergeTree ORDER BY relay
 SETTINGS storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.collect_span_of_sessions TO bigbrotr.collect_span SQL SECURITY NONE AS
-SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at FROM bigbrotr.sessions
-WHERE NOT JSONExtractBool(filter, 'lost') GROUP BY relay;
+SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at,
+       maxIf((id, status != 'open'), method = 'live') AS live, maxIf((id, status != 'open'), method != 'live') AS history
+FROM bigbrotr.sessions WHERE NOT JSONExtractBool(filter, 'lost') GROUP BY relay;
 
 CREATE MATERIALIZED VIEW bigbrotr.collect_span_of_checks TO bigbrotr.collect_span SQL SECURITY NONE AS
-SELECT relay, min(at) AS first_at, max(at) AS last_at FROM bigbrotr.checks
+SELECT relay, min(at) AS first_at, max(at) AS last_at, (0, 0) AS live, (0, 0) AS history FROM bigbrotr.checks
 WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay;
 ```
 
 - **Kept at insert.** Each insert into `sessions` or `checks` writes its addresses here too, whoever sends it: collect, the census, the close of the open sessions at a start. The rows of the census, and the `live` rows of collect, say nothing here. Neither does the row that a restore writes for a lost month ([#lost-month](#lost-month)): its times are the end of the month and the end of the record, and no relay was read then. A least and a greatest time are right for a row that came twice, so the reason against a view for a sum ([statistics.md#rejected](statistics.md#rejected)) does not hold.
-- **An open session has only its start here.** Its row has no end yet, and a live session goes on for a day: a relay that is read at this moment can have a `last_at` of yesterday. So "read since T" is `last_at` at or after T, or a session of the address that is open (`sessions FINAL`, `ended` at 0, which its index finds: [#sessions-key](#sessions-key)), as `covered_window.sql` asks it. A session that a crash left open counts as open until the next start of collect closes it, at the time up to which its rows are acknowledged ([#sessions](#sessions)).
-- **A read** takes `min(first_at)` and `max(last_at)` by `relay`, because merges come late. A comparison with a time needs neither: one row of the address with `last_at` at or after T, or `first_at` at or before it, is enough. The address is that of `sessions.relay`; a reader maps it to its canonical relay ([#canonical](#canonical)).
+- **An open session has only its start in the two times.** Its row has no end yet, and a live session goes on for a day: a relay that is read at this moment can have a `last_at` of yesterday. So "read since T" is `last_at` at or after T, or a newest session that is open, as `covered_window.sql` asks it. Each socket has one session after the other, their ids grow, and the row of the end is greater than the one of the start: so `max` gives the state of the newest one, in any order of the rows and with no `FINAL`. The recovery of a live gap is a `req` session beside the history socket: while an older history session goes on after it, on an address with no live session, the address counts as read up to `last_at` only. A session that a crash left open counts as open until the next start of collect closes it, at the time up to which its rows are acknowledged ([#sessions](#sessions)).
+- **A read** takes `min(first_at)`, and `max` of the others, by `relay`, because merges come late. A comparison with a time needs neither: one row of the address with `last_at` at or after T, or `first_at` at or before it, is enough. The address is that of `sessions.relay`; a reader maps it to its canonical relay ([#canonical](#canonical)).
 - **Who writes.** The two views alone. They write with the rights of no user (`SQL SECURITY NONE`), so the right to insert into `sessions` or `checks` is enough, and no writer has `INSERT` on this table.
 - **When a view fails,** the insert is refused as a whole to its writer, but the engine can have stored the rows of `sessions` or `checks` already (measured on 26.8.73). The chain sends the step again, as after a lost answer ([#writer-stopped](#writer-stopped)), and the address is here then; a row of `checks` can be there twice.
 - **Computed again.** It has no fsync, as the locators: with it an insert took 2 to 3 times as long (0.4 s to 1.0 s on a loaded disk), without it the difference was below the noise. So a power loss can drop the rows of its last seconds, and nothing else can: a stop of ClickHouse or a kill leaves them in the page cache of the host. After each start of ClickHouse or of the host `maintain` sends the `SELECT` of both views over all rows, at its first tick ([#unclean-stop](#unclean-stop)). Until then only an address that collect read in those last seconds, and at no other time of the question, is missing from an answer. Cost, measured on 26.8.73 with 3 cores: 2.4 M sessions and the 41.9 M `open` and `read` rows of a year take 0.4 s, and 1.6 s with nothing in the page cache, in 5 MB of memory; the `live` rows, the most of `checks`, are not read, because the key starts with `type`. `restore` does the same before it ends, because a backup does not hold the table and the parts that it brings back pass no view.
 - **What a removal changes: nothing.** `prune`, `keep` and an alias of a relay leave `sessions` and `checks` as they are ([#prune](#prune)), so the two times are always those of stored rows, and "read since then" stays true when the events of that time are gone. An import brings no session and no check, so the relays of a folder have no row until collect asks them.
+
+Release: v0.6
+
+<a id="session-span"></a>
+## session_span: what the sessions of a day covered
+
+The windows that the closed `req` and `neg` sessions wrote, by the UTC day on which they ended. `coverage_span` has the days that the statistics closed ([statistics.md#coverage](statistics.md#coverage)); a count takes the days since then from here ([api.md#counts](api.md#counts)), so it reads no session: with 2.4 million sessions of a year its read of the coverage takes 7,535 rows and 23 ms of CPU, and from `sessions` itself 248,993 rows and 132 ms (measured).
+
+```sql
+CREATE TABLE bigbrotr.session_span (
+  day    UInt16                                         CODEC(LZ4),
+  relay  UInt32                                         CODEC(LZ4), -- the address asked, as sessions.relay
+  access Enum8('anon' = 1, 'auth' = 2)                  CODEC(LZ4),
+  method Enum8('live' = 1, 'req' = 2, 'neg' = 3)        CODEC(LZ4),
+  -- one of each session, as its row has them; skipped: the runs of the kinds that it did not ask for
+  spans  SimpleAggregateFunction(groupUniqArrayArray,
+           Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt64))) CODEC(ZSTD(3))
+) ENGINE = AggregatingMergeTree ORDER BY (day, relay, access, method)
+SETTINGS storage_policy = 'derived';
+```
+
+Its view `session_span_of_sessions` writes it at each insert into `sessions`: a session that covered nothing and found nothing has no window here. A window that comes twice is there once, so a row that is sent again, or unmerged rows, change no answer. All that [#collect-span](#collect-span) says of its writers, of a view that fails, of the start of ClickHouse and of a restore holds here too: `maintain` fills both tables at the same tick, this one in 1.6 s for the 2.4 million sessions.
 
 Release: v0.6
 
@@ -1627,7 +1653,7 @@ The locators other than `by_arrival` are not synced, but the epoch that wrote th
 
 1. writes a `marked_day` row for each insert day of the last 24 h for each locator, so those days are rebuilt from `events` (seconds per day; an open mark answers "index incomplete", never "not found", [#locators](#locators));
 2. reads `system.detached_parts`: a broken part of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)) and writes its state `rebuilding` in the same transaction, because the part can hold rows of any insert day: until the whole rebuild ends, a miss in a locator answers "index incomplete", and a statistics table gets no day ([statistics.md#lost-rows](statistics.md#lost-rows)); a broken part of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts));
-3. fills `collect_span` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span)).
+3. fills `collect_span` and `session_span` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span), [#session-span](#session-span)).
 
 The steps are idempotent, and they cost seconds. No statistics table is rebuilt for a restart alone: a `sum` table whose step was cut is found by its mark at the next run of the day job, and rebuilt then ([statistics.md#sum-once](statistics.md#sum-once), with the cost of that rebuild). The engine keeps the source parts of a merge for 480 s (the 26.8 default of the MergeTree setting for the lifetime of merged-away parts) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
 

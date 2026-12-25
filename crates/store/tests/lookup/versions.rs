@@ -388,3 +388,60 @@ async fn long_relay_urls() {
     want.sort();
     assert_eq!(got, want);
 }
+
+// Property: the sessions that prove the sightings of an event cost no read of the months before them: with 300,000 of
+// 1,500 relays in one part with the later ones, the page of an event on 200 of these relays names the session of each
+// sighting. Source of truth: the rows below, and `read_rows` of ClickHouse's own `system.query_log`.
+#[tokio::test]
+async fn older_sessions_cost_nothing() {
+    let db = fixture::database().await;
+    let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
+    let on: Vec<u32> = (1..=200).map(|n| n * 7).collect();
+    let rec = Rec {
+        relays: on.iter().map(|n| super::relay(*n)).collect(),
+        events: vec![e.clone()],
+        sightings: on.iter().map(|n| Sg::of(&e, *n, "req", S0)).collect(),
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let of = |first: u64, at: &str, rows: u32| {
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT {first} + number, 1 + number % 1500, 'anon', 'req', '{{}}', 0, 1, {at} AS s, s + 5, 'ok' FROM numbers({rows})"
+        )
+    };
+    let second = S0 / 1_000;
+    for sql in [
+        of(
+            10_000,
+            &format!("{} + number * 86", second - 300 * 86_400),
+            300_000,
+        ),
+        of(1_000_000, &format!("{second} - 1"), 1_500),
+        "OPTIMIZE TABLE sessions FINAL".to_owned(),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let store = db.store_as(&db.reader().await).await;
+    let filter = EventRelayFilter::default();
+    let page = lookup::event_relays(&store, &id(&e.id), instant(AT), NOW_MS, &filter, 200, None)
+        .await
+        .unwrap();
+    let mut got: Vec<(String, Option<u64>)> = page
+        .items
+        .iter()
+        .map(|i| (i.relay.clone(), i.sightings[0].session))
+        .collect();
+    let mut want: Vec<(String, Option<u64>)> = on
+        .iter()
+        .map(|n| (super::relay(*n).1, Some(1_000_000 + u64::from(*n) - 1)))
+        .collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+    let asked = "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+                 AND query_kind = 'Select' AND query LIKE '%FROM %sessions FINAL WHERE has(address.1, relay)%' \
+                 AND query NOT LIKE '%query_log%'";
+    let read: Vec<u64> = db.query_log(asked, 1).await;
+    assert!(matches!(read[..], [rows] if rows < 60_000), "{read:?}");
+}

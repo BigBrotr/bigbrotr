@@ -737,7 +737,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 | The migration ledgers ([data.md#migrations](data.md#migrations)) | copied: the ClickHouse ledger `bigbrotr.schema_migrations` as a piece like a record table, the PostgreSQL ledger `schema_migrations` in the PostgreSQL copy like every PostgreSQL table; so the restored tables and their ledger come from one backup, and `migrate` after a restore sees the backup's own migrations and fingerprints | daily |
 | The working tables: `prune_keys`, and those of the statistics jobs, which [statistics.md#working-new](statistics.md#working-new) names | not copied: a run deletes its rows of `prune_keys` when it ends, and makes each of the others new at its start | — |
 | `relay_latest`, `relay_health_day`, `derived_state` | not copied; written again by their writers after a restore: census writes `relay_latest` after each round, maintain writes `relay_health_day` for each ended day and `derived_state` after each job ([data.md#tables](data.md#tables)); `restore` writes the rows of the locators ([Restore](#restore), step 8) | — |
-| `collect_span` | not copied; `restore` computes it from the restored `sessions` and `checks` ([data.md#collect-span](data.md#collect-span)) | — |
+| `collect_span`, `session_span` | not copied; `restore` computes them from the restored `sessions` and `checks` ([data.md#collect-span](data.md#collect-span)) | — |
 | Secrets and keys | never in a backup | — |
 
 **Layout and manifest.** A backup is a manifest plus pieces:

@@ -4,7 +4,6 @@
 
 pub mod backup;
 pub mod bulk;
-mod collect_span;
 pub mod compact;
 pub mod doctor;
 pub mod large;
@@ -19,6 +18,7 @@ pub mod restore;
 pub mod scrub;
 pub mod stop;
 pub mod text_index;
+mod view_tables;
 
 use std::future::Future;
 use std::path::PathBuf;

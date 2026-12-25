@@ -461,7 +461,7 @@ SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at
 FROM sessions WHERE NOT JSONExtractBool(filter, 'lost') GROUP BY relay;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_checks TO collect_span SQL SECURITY NONE AS
-SELECT relay, min(at) AS first_at, max(at) AS last_at FROM checks
+SELECT relay, min(at) AS first_at, max(at) AS last_at, (0, 0) AS live, (0, 0) AS history FROM checks
 WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay;
 
 -- The windows that the history sessions covered, by the UTC day on which they ended: a count takes the days that

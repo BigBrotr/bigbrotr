@@ -328,11 +328,11 @@ async fn session(db: &TempDb, relay: u32, to: u64, found: u64, status: &str) {
     .await;
 }
 
-// Property: how complete a number is costs no more in a record with a long past: the checks of the census, the most rows
-// of `checks`, are not read, nor the sessions of the months before the day that the statistics have closed, which lie in
-// one part with the later ones; and a relay that collect tried without a session is among the read ones from its last
-// try on. Source of truth: the rows written here, 259,200 of the census in the month and 300,000 sessions of the ten
-// months before it, each over a budget of 200,000.
+// Property: how complete a number is costs no more in a record with a long past: neither the checks nor the sessions are
+// read, and of the windows that the sessions covered only those of the days that the statistics have not closed; and a
+// relay that collect tried without a session is among the read ones from its last try on. Source of truth: the rows
+// written here, 259,200 checks of the census in the month and 300,000 sessions of the ten months before it, each over a
+// budget of 50,000.
 #[tokio::test]
 async fn how_complete_reads_no_past() {
     let db = database().await;
@@ -360,7 +360,7 @@ async fn how_complete_reads_no_past() {
                     {past} + number * 86 + 5, 'ok' FROM numbers(300000)",
             past = NOV - 300 * DAY
         ),
-        // each of those relays goes on: a key that starts with the relay has a later session beside every past one
+        // each of those relays goes on
         format!(
             "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
              SELECT 400000 + number, 5 + number, 'anon', 'req', '{{}}', 0, 1, {late}, {late} + 5, 'ok' FROM numbers(1500)",
@@ -391,7 +391,7 @@ async fn how_complete_reads_no_past() {
                 r#"{{"kinds": [1], "since": {since}, "until": {}}}"#,
                 until.max(since + DAY)
             ));
-            let doc = q.count(&f, None, budget(200_000)).await.unwrap();
+            let doc = q.count(&f, None, budget(50_000)).await.unwrap();
             let found = doc.coverage.map(|c| (c.relays_collected, c.relays_covered));
             assert_eq!(found, Some((read, whole)), "{since}: {:?}", doc.missing);
         }
@@ -566,8 +566,7 @@ async fn says_how_complete() {
 
     run(
         &db,
-        "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
-         SELECT 100 + number, 1, 'anon', 'req', now64(3), now64(3), 'ok' FROM numbers(100000)",
+        "INSERT INTO collect_span (relay, first_at, last_at) SELECT 100 + number, now64(3), now64(3) FROM numbers(100000)",
     )
     .await;
     let doc = q
@@ -602,7 +601,7 @@ async fn no_number_no_coverage() {
     assert_ne!(behind.await.unwrap(), Behind(Err(None)));
 }
 
-// Property: a relay whose live session began before the time of a count and went on into it was read in that time, also
+// Property: a relay whose session began before the time of a count and went on into it was read in that time, also
 // while the session is open, whose row has no end yet; one whose session ended before that time was not. So a count of
 // the last hour does not say that no relay was read while collect reads. Source of truth: the sessions written here as
 // collect writes them (docs/spec/data.md#sessions), and docs/spec/api.md#counts ("at any time since `since`").
@@ -619,23 +618,26 @@ async fn a_session_that_goes_on_was_read() {
     }
     let now = common::now();
     let hour = 3_600;
-    let live = async |id: u32, relay: u32, started: u64, ended: Option<u64>| {
+    let session = async |id: u32, relay: u32, method: &str, started: u64, ended: Option<u64>| {
         let (ended, status) = ended.map_or((0, "open"), |ended| (ended, "ok"));
         let sql = format!(
             "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
-             VALUES ({id}, {relay}, 'anon', 'live', {started}, {ended}, '{status}')"
+             VALUES ({id}, {relay}, 'anon', '{method}', {started}, {ended}, '{status}')"
         );
         run(&db, &sql).await;
     };
     // still open; ended in the hour; ended before it, with the row of its start beside the last one; begun in it
-    live(1, 1, now - 20 * hour, None).await;
-    live(2, 2, now - 20 * hour, Some(now - 600)).await;
-    live(3, 3, now - 20 * hour, None).await;
-    live(3, 3, now - 20 * hour, Some(now - 2 * hour)).await;
-    live(4, 4, now - 600, None).await;
+    session(1, 1, "live", now - 20 * hour, None).await;
+    session(2, 2, "live", now - 20 * hour, Some(now - 600)).await;
+    session(3, 3, "live", now - 20 * hour, None).await;
+    session(3, 3, "live", now - 20 * hour, Some(now - 2 * hour)).await;
+    session(4, 4, "live", now - 600, None).await;
+    // history goes on beside a live session that ended
+    session(5, 5, "neg", now - 20 * hour, None).await;
+    session(6, 5, "live", now - 19 * hour, Some(now - 2 * hour)).await;
     let since = |back: u64| filter(&format!(r#"{{"kinds": [1], "since": {}}}"#, now - back));
     for q in [query(&db).await, anonymous(&db).await] {
-        for (back, collected) in [(hour, 3), (3 * hour, 4), (21 * hour, 4)] {
+        for (back, collected) in [(hour, 4), (3 * hour, 5), (21 * hour, 5)] {
             let doc = q.count(&since(back), None, ANSWER).await.unwrap();
             let read = doc.coverage.map(|c| c.relays_collected);
             assert_eq!(read, Some(collected), "{back}: {}", doc.said());
