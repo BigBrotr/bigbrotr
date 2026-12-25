@@ -1469,6 +1469,12 @@ CREATE TABLE role_start (                -- one row per role that ever started a
   unclean timestamptz[] NOT NULL         -- those starts, the oldest first: the newest one and those of the 10 min before it
 );
 
+CREATE TABLE statement_wait (            -- one row per role that ever waited for ClickHouse to take a statement (flow.md#alerts, ClickHouseBusy); written each 10 s of a wait
+  role  text PRIMARY KEY CHECK (role IN ('collect', 'census', 'serve', 'maintain')),
+  since timestamptz NOT NULL,            -- since when the oldest statement that ClickHouse refuses waits
+  at    timestamptz NOT NULL             -- when the role last said so: a row older than 30 s is of a wait that is over
+);
+
 CREATE TABLE alert_state (               -- one row per alert rule, written by maintain at each tick (flow.md#alerts)
   alert          text PRIMARY KEY,       -- the rule name, e.g. 'DiskLow'; the row 'heartbeat' holds the last heartbeat request
   severity       text NOT NULL CHECK (severity IN ('critical', 'warn')),

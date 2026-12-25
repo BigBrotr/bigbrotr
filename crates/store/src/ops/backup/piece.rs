@@ -11,6 +11,7 @@ use super::files;
 use super::manifest::{Manifest, TableEntry};
 use super::manifest_of;
 use super::target::{Target, s3_tries, safe_segment};
+use crate::client::Client;
 use crate::ops::bulk::{self, Ids};
 use crate::ops::thousands;
 use crate::{Error, ch_error};
@@ -206,7 +207,7 @@ fn of_clickhouse(name: &str) -> bool {
 
 /// The way that brings partitions of the backup `m` back into the engine.
 pub(crate) struct Bring<'a> {
-    pub(crate) ch: &'a clickhouse::Client,
+    pub(crate) ch: &'a Client,
     pub(crate) ids: &'a Ids,
     /// The kind of the bulk ids: `verify` or `restore`.
     pub(crate) kind: &'static str,
@@ -368,7 +369,7 @@ impl Bring<'_> {
 /// byte of one ended the server (measured on 26.8.73.10, three bytes in each file of a part). The first bad part and what
 /// is wrong with it; `None` when every file of every part has its checksum.
 pub(super) async fn broken_part(
-    ch: &clickhouse::Client,
+    ch: &Client,
     (ids, kind): (&Ids, &str),
     table: &str,
     partition: &str,

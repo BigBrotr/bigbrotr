@@ -14,8 +14,9 @@ use bigbrotr_core::rank::Stop;
 use bigbrotr_core::sign::Nip85Secret;
 use bigbrotr_jobs::graph::View;
 use bigbrotr_jobs::nip85::Publishing;
+use bigbrotr_store::client::Places;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::engines::LastLook;
+use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::ops::backup::target::Address;
 use bigbrotr_store::ops::{Facts, prune, repair};
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -93,7 +94,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        let given = (secret, courier, handles.lag, handles.store.engines);
+        let given = (secret, courier, handles.lag, handles.store);
         match runtime.block_on(run(&config, keys, (&ch, &pg), given, (since, loaded))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
@@ -124,10 +125,28 @@ async fn run(
     config: &config::Config,
     keys: config::FromKeys,
     (ch, pg): (&str, &str),
-    (secret, courier, lag, engines): (Option<Nip85Secret>, Courier, Lag, LastLook),
+    (secret, courier, lag, metrics): (Option<Nip85Secret>, Courier, Lag, StoreMetrics),
     (since, loaded): (SystemTime, String),
 ) -> Result<Stopped, Ended> {
-    let store = Store::connect(ch, pg).await?;
+    // Before any step: a signal ends also a start that waits for an engine.
+    let mut signals = Signals::new().map_err(Ended::Signals)?;
+    let begun = async {
+        let of = async |places| {
+            let store = Store::connect(ch, pg).await?.with_metrics(&metrics);
+            Ok::<_, Error>(store.with_places(places))
+        };
+        let store = of(Places::MAINTAIN_TICKS).await?;
+        let own = of(Places::JOBS).await?;
+        start(&store).await?;
+        Ok::<_, Error>((store, own))
+    };
+    let (store, own) = tokio::select! {
+        begun = begun => begun?,
+        how = signals.next() => {
+            tracing::info!(reason = how.signal(), "maintain stopped before its start ended");
+            return Ok(how);
+        }
+    };
     let listed = match &config.relays {
         config::Relays::Discovered => None,
         config::Relays::Listed(urls) => Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
@@ -142,7 +161,6 @@ async fn run(
     let mut facts = Facts::default();
     facts.backup_url = facts.backup_url.filter(|v| !v.trim().is_empty());
     let checked = crate::for_store(config, &keys);
-    let own = Store::connect(ch, pg).await?;
     let rank = ranking(config, &keys, secret, machine::cores());
     let mut m = Maintain {
         store: &store,
@@ -172,7 +190,7 @@ async fn run(
         silent_ms: None,
         evaluated_ms: None,
         lag,
-        engines,
+        engines: metrics.engines,
         unproven: Some(tick::NOT_READ.to_owned()),
         behind: None,
         jobs: Jobs::new(
@@ -190,8 +208,6 @@ async fn run(
             },
         ),
     };
-    start(&store).await?;
-    let mut signals = Signals::new().map_err(Ended::Signals)?;
     tracing::info!("maintain starts");
     let mut every = tokio::time::interval(TICK);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

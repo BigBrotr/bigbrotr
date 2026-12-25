@@ -30,18 +30,16 @@ impl Store {
     /// record. A list written again is the same row.
     pub async fn log_kind_lists(&self, lists: &[&KindList]) -> Result<(), Error> {
         let at = "insert the kind_lists rows";
-        let mut insert = self
-            .clickhouse()
-            .insert::<Row<'_>>("kind_lists")
-            .await
-            .map_err(ch_error(at))?;
+        let mut rows = Vec::with_capacity(lists.len());
         for list in lists {
-            let row = Row {
+            rows.push(Row {
                 name: list.name(),
                 kinds: list.kinds().iter().map(|k| k.0).collect(),
-            };
-            insert.write(&row).await.map_err(ch_error(at))?;
+            });
         }
-        insert.end().await.map_err(ch_error(at))
+        self.clickhouse()
+            .insert::<Row<'_>>("kind_lists", &rows.iter().collect::<Vec<_>>(), &[])
+            .await
+            .map_err(ch_error(at))
     }
 }

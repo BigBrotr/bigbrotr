@@ -14,9 +14,9 @@ mod slices;
 use std::time::Duration;
 
 use bigbrotr_store::Store;
+use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, Turn, Turns};
-use clickhouse::query::{Query, RowCursor};
 use clickhouse::{RowOwned, RowRead};
 use serde_json::Value;
 
@@ -118,15 +118,14 @@ pub async fn rows<T: RowOwned + RowRead>(
 
 /// The rows of `sql`, a `SELECT` sent as a block (`statement`), one after the other: for an answer that no memory holds
 /// whole. The block ends with the last row: the caller holds its turn up to there.
-pub(crate) async fn stream<'s, T: RowOwned + RowRead>(
+pub(crate) async fn stream<'s, T>(
     job: Job<'s>,
     sql: &str,
     params: Params<'_>,
     kind: &str,
-) -> Result<(Option<Turn<'s>>, RowCursor<T>), Error> {
+) -> Result<(Option<Turn<'s>>, RowStream<T>), Error> {
     let turn = may_start(job).await;
-    let rows = open(job.store, sql, params, kind)?.fetch();
-    Ok((turn, rows.map_err(failed(kind))?))
+    Ok((turn, open(job.store, sql, params, kind)?.fetch()))
 }
 
 /// The rows of `sql`, a `SELECT` that waits for no go-ahead: a small table, or what a person reads before a question.

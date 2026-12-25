@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_store::engines::LastLook;
+use bigbrotr_store::governor::Every;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, StatusCode};
 use prometheus_client::registry::Registry;
@@ -23,6 +24,7 @@ use tokio::time::timeout;
 use crate::cli::{Class, Failure, Out, Role};
 
 use super::Handles;
+use crate::waits;
 
 /// The metrics ports of the roles (docs/spec/deploy.md, the table of services). Above 1023: a role binds them with no
 /// capability.
@@ -86,6 +88,8 @@ fn beside(listener: std::net::TcpListener, role: Role, run: impl FnOnce(Handles)
         engines: handles.store.engines.clone(),
     };
     let (stop, stopped) = oneshot::channel();
+    // A role with no login says so itself.
+    let (postgres, refusals) = (crate::postgres_url().ok(), handles.store.refusals.clone());
     let server = std::thread::Builder::new()
         .name("endpoints".into())
         .spawn(move || {
@@ -94,6 +98,11 @@ fn beside(listener: std::net::TcpListener, role: Role, run: impl FnOnce(Handles)
                 .build();
             match runtime {
                 Ok(rt) => rt.block_on(async move {
+                    if let Some(postgres) = postgres {
+                        tokio::spawn(async move {
+                            waits::tell(role.name(), refusals, &postgres, Every::new()).await;
+                        });
+                    }
                     match TcpListener::from_std(listener) {
                         Ok(l) => serve(l, state, stopped).await,
                         Err(e) => tracing::error!(error = %e, "the metrics endpoints do not start"),

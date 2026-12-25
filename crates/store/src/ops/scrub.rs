@@ -15,6 +15,7 @@ use super::PER_PARTITION;
 use super::bulk::{self, Ids};
 use super::progress::{self, Bar};
 use super::stop::Stop;
+use crate::client::{Client, Query};
 use crate::{Error, Store, ch_error};
 
 // docs/spec/api.md#documents.
@@ -179,7 +180,7 @@ impl Rows<'_> {
         sql
     }
 
-    fn bind(&self, mut query: clickhouse::query::Query) -> clickhouse::query::Query {
+    fn bind(&self, mut query: Query) -> Query {
         query = query.bind(self.partition);
         let Of::Between { after, last } = self.of else {
             return query;
@@ -253,7 +254,7 @@ pub async fn check<W: Write>(
 /// `check` on the `events` of the database of `ch`: the record, or the scratch database of `backup verify`. Its reads
 /// of the rows carry the bulk ids `ids` of the record.
 pub(crate) async fn check_in<W: Write>(
-    ch: &clickhouse::Client,
+    ch: &Client,
     ids: &Ids,
     sample: Option<u64>,
     bar: Option<Bar<W>>,
@@ -290,11 +291,7 @@ fn is_sample(n: u64, parts: &[Part]) -> bool {
 /// Every row. Each partition is read in pages of keys, in key order: `FINAL` on the key columns alone chooses the rows,
 /// and a second read takes their bodies part by part. So the order is the same on each run over the same record, and so
 /// are the first 100 bad ids.
-async fn every<W: Write>(
-    ch: &clickhouse::Client,
-    ids: &Ids,
-    run: &mut Run<W>,
-) -> Result<(), Error> {
+async fn every<W: Write>(ch: &Client, ids: &Ids, run: &mut Run<W>) -> Result<(), Error> {
     // From `events` itself, so a missing table is an error and never a scrub of no row. ClickHouse answers it from the
     // metadata of the parts (`_minmax_count_projection`): measured, 39 rows read for 39 parts of 274,511 rows.
     let partitions = ch
@@ -330,12 +327,7 @@ async fn every<W: Write>(
 ///
 /// A place can give fewer rows than its run (`meta` rows, the end of a part, a part that a merge took away since the
 /// list): more places follow, twice as many each time, until `n` rows are checked or every place of the record is read.
-async fn some<W: Write>(
-    ch: &clickhouse::Client,
-    ids: &Ids,
-    n: u64,
-    run: &mut Run<W>,
-) -> Result<(), Error> {
+async fn some<W: Write>(ch: &Client, ids: &Ids, n: u64, run: &mut Run<W>) -> Result<(), Error> {
     let len = n.div_ceil(PLACES);
     let mut seen: HashSet<[u8; 32]> = HashSet::new();
     let mut read = 0;
@@ -412,7 +404,7 @@ fn coprime(n: u64) -> u64 {
 /// The rows of the places `at`, runs of `len` rows, of `part`: each is checked, until `n` are, but for those `seen`
 /// before. Gives the keys of the bad ones.
 async fn in_part<W: Write>(
-    ch: &clickhouse::Client,
+    ch: &Client,
     ids: &Ids,
     part: &Part,
     (len, at): (u64, &[u64]),
@@ -430,8 +422,7 @@ async fn in_part<W: Write>(
         .bind(&part.name)
         .bind(len)
         .bind(at)
-        .fetch::<StoredRow>()
-        .map_err(ch_error("read a sample of the events"))?;
+        .fetch::<StoredRow>();
     let mut bad = Vec::new();
     while run.doc.checked < n {
         let row = rows.next().await;
@@ -458,7 +449,7 @@ async fn in_part<W: Write>(
 }
 
 /// The active parts of `events`.
-async fn parts(ch: &clickhouse::Client) -> Result<Vec<Part>, Error> {
+async fn parts(ch: &Client) -> Result<Vec<Part>, Error> {
     ch.query(
         "SELECT partition_id AS partition, name, rows FROM system.parts \
          WHERE active AND database = currentDatabase() AND table = 'events' ORDER BY name",
@@ -469,11 +460,7 @@ async fn parts(ch: &clickhouse::Client) -> Result<Vec<Part>, Error> {
 }
 
 /// The next `PAGE` of `rows` that `FINAL` keeps, in key order, each with its verdict.
-async fn page(
-    ch: &clickhouse::Client,
-    ids: &Ids,
-    rows: Rows<'_>,
-) -> Result<Vec<(Kept, Verdict)>, Error> {
+async fn page(ch: &Client, ids: &Ids, rows: Rows<'_>) -> Result<Vec<(Kept, Verdict)>, Error> {
     // A merge or a mutation that ends between the two reads replaces a part of the page: read it again.
     loop {
         let page = keys(ch, ids, rows).await?;
@@ -483,7 +470,7 @@ async fn page(
     }
 }
 
-async fn keys(ch: &clickhouse::Client, ids: &Ids, rows: Rows<'_>) -> Result<Vec<Kept>, Error> {
+async fn keys(ch: &Client, ids: &Ids, rows: Rows<'_>) -> Result<Vec<Kept>, Error> {
     let query = ids.tag(
         ch.query(&format!(
             "SELECT kind, pubkey, created_at, id, _part AS part, _part_offset AS offset FROM events FINAL \
@@ -501,7 +488,7 @@ async fn keys(ch: &clickhouse::Client, ids: &Ids, rows: Rows<'_>) -> Result<Vec<
 /// The verdict of each row of `page`, the keys that `rows` gave, in its order. `None`: a row of the page is no longer
 /// in an active part.
 async fn bodies(
-    ch: &clickhouse::Client,
+    ch: &Client,
     ids: &Ids,
     mut rows: Rows<'_>,
     page: &[Kept],
@@ -528,10 +515,7 @@ async fn bodies(
         "scrub",
     );
     let mut verdicts: Vec<Option<Verdict>> = vec![None; page.len()];
-    let mut read = rows
-        .bind(query)
-        .fetch::<StoredRow>()
-        .map_err(ch_error("read the events"))?;
+    let mut read = rows.bind(query).fetch::<StoredRow>();
     while let Some(row) = read.next().await.map_err(ch_error("read the events"))? {
         // A row that `FINAL` does not keep: another copy of a key of the page, or a row written after the key read.
         if let Some(&i) = at.get(&(row.part.as_str(), row.offset)) {

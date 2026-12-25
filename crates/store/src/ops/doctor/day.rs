@@ -6,9 +6,8 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clickhouse::query::Query;
-
 use crate::calendar;
+use crate::client::{Client, Query};
 use crate::lookup::Limit;
 use crate::ops::prune::kept;
 use crate::ops::{OFF_DAYS, sighted};
@@ -72,7 +71,7 @@ impl Limits {
     }
 
     /// `ch` with the memory limit and the CPU share, and no bound: for the statements of another module.
-    pub(super) fn client(self, ch: &clickhouse::Client) -> clickhouse::Client {
+    pub(super) fn client(self, ch: &Client) -> Client {
         ch.clone()
             .with_setting("max_memory_usage", self.memory.to_string())
             .with_setting("workload", WORKLOAD)

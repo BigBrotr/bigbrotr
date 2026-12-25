@@ -10,15 +10,16 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_query::status::serve_fields;
-use bigbrotr_query::{Frame, Installation};
+use bigbrotr_query::{Frame, Installation, Query};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Trust};
 use bigbrotr_serve::relay;
 use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
+use bigbrotr_store::client::Places;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor::{Every, TICK};
+use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
 use bigbrotr_store::pg::rows::role_status;
@@ -49,6 +50,8 @@ const EDGE: &str = "BIGBROTR_EDGE_SUBNET";
 const COOKIE_KEY: &str = "serve_cookie_key";
 /// The ClickHouse user of the requests without a token, whose password is the file `ch_reader_public`.
 const PUBLIC_USER: &str = "reader_public";
+/// What a login takes that has no limit: that of `reader` on a large machine (docs/spec/flow.md#reader-limits).
+const UNLIMITED: usize = 16;
 /// At the stop, the answers in flight get this long: under the 10 s after which Compose kills the process.
 const STOP_WAIT: Duration = Duration::from_secs(8);
 
@@ -90,14 +93,13 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     crate::metrics::serving(Role::Serve, out, |handles| {
-        let engines = handles.store.engines;
         match runtime.block_on(run(
             &start,
             secrets,
             trust,
             addr,
             (&ch, &pg),
-            (since, engines),
+            (since, handles.store),
         )) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
@@ -143,26 +145,37 @@ async fn run(
     trust: Trust,
     addr: SocketAddr,
     (ch, pg): (&str, &str),
-    (since, engines): (SystemTime, LastLook),
+    (since, metrics): (SystemTime, StoreMetrics),
 ) -> Result<Stopped, Failure> {
     let config = &start.config;
     let signals = Signals::new().and_then(|ends| Ok((ends, signal(SignalKind::hangup())?)));
     let (mut signals, mut again) = signals
         .map_err(|e| Failure::internal("the signal handlers do not start".into(), e.to_string()))?;
-    let store = Store::connect(ch, pg)
-        .await
-        .map_err(|e| Failure::store(&e))?;
-    let store = Arc::new(store);
-    let lock = tokio::select! {
-        lock = schema(&store, ROLE) => lock.map_err(|e| Failure::store(&e))?,
+    let begun = async {
+        let failed = |e: Error| Failure::store(&e);
+        let store = Store::connect(ch, pg).await.map_err(failed)?;
+        let store = Arc::new(store.with_metrics(&metrics));
+        let lock = schema(&store, ROLE).await.map_err(failed)?;
+        let reads = Store::connect(ch, pg).await.map_err(failed)?;
+        let reads = reads.with_metrics(&metrics).ending_dropped_reads();
+        let operator = readers(reads, Places::operator, pg, config).await?;
+        let visitors = match &secrets.public {
+            None => None,
+            Some(password) => {
+                let store = Store::connect_as(ch, pg, PUBLIC_USER, password).await;
+                let store = store.map_err(|e| public_user(&e))?.with_metrics(&metrics);
+                Some(readers(store, Places::visitors, pg, config).await?)
+            }
+        };
+        let installation = installation(start, pg).await?;
+        Ok::<_, Failure>((store, lock, operator, visitors, installation))
+    };
+    let (store, lock, (operator, operator_slots), visitors, installation) = tokio::select! {
+        begun = begun => begun?,
         how = signals.next() => return Ok(how),
     };
     let names = names(&secrets.tokens);
     let access = Access::new(secrets.tokens, secrets.cookie_key);
-    let operator = read::open(ch, pg, config)
-        .await
-        .map_err(|e| Failure::read(&e))?;
-    let installation = installation(start, pg).await?;
     if start.derived.is_none() {
         tracing::warn!(
             "serve has no seed list that it can read ({}): /v1/config and its page have no plan of collect",
@@ -170,16 +183,18 @@ async fn run(
         );
     }
     let edge = trust.edge.is_some();
-    let app = match &secrets.public {
+    let mut limits = http::Limits {
+        operator_slots,
+        ..http::Limits::START
+    };
+    let app = match visitors {
         None => App::private(access, operator, installation),
-        Some(password) => {
-            let store = Store::connect_as(ch, pg, PUBLIC_USER, password).await;
-            let store = store.map_err(|e| public_user(&e))?;
-            let anonymous = read::on(store, pg, config).await;
-            let anonymous = anonymous.map_err(|e| Failure::read(&e))?;
+        Some((anonymous, slots)) => {
+            limits.anonymous_slots = slots;
             App::public(access, operator, anonymous, installation)
         }
     };
+    let app = app.limited(limits);
     let origins = config.serve.allowed_origins.clone();
     let relay = relay::Settings {
         url: config.serve.url.clone(),
@@ -209,7 +224,7 @@ async fn run(
     let heartbeat = Heartbeat::connect(pg, asked, of_run, fields, ANSWER_WAIT).await;
     let heartbeat = heartbeat.map_err(|e| Failure::store(&e))?;
     let (clean, ended) = oneshot::channel();
-    let heartbeat = tokio::spawn(heartbeat.run(Every::new(), engines, ended));
+    let heartbeat = tokio::spawn(heartbeat.run(Every::new(), metrics.engines, ended));
     let (stop, stopped) = oneshot::channel::<()>();
     let router = bigbrotr_serve::router(Arc::clone(&app), &config.serve.surfaces);
     let mut served = tokio::spawn(http::serve(listener, router, async {
@@ -248,6 +263,20 @@ async fn run(
     }
     tracing::info!("serve stopped");
     Ok(how)
+}
+
+/// The query core on `store`, in the places that `of` gives on its login, and as many slots for requests: one that finds
+/// none waits in the queue of serve, never at the engine (docs/spec/api.md#public-slots).
+async fn readers(
+    store: Store,
+    of: fn(usize) -> Places,
+    pg: &str,
+    config: &Config,
+) -> Result<(Query, usize), Failure> {
+    let most = store.login_most().await.map_err(|e| Failure::store(&e))?;
+    let places = of(most.unwrap_or(UNLIMITED));
+    let core = read::on(store.with_places(places), pg, config).await;
+    Ok((core.map_err(|e| Failure::read(&e))?, places.most))
 }
 
 /// What the operator resources say of this serve, over a connection of its own to PostgreSQL.

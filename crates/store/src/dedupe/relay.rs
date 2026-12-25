@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::{EventId, Kind, RelayId};
-use clickhouse::query::RowCursor;
 use serde::Deserialize;
 
+use crate::client::RowStream;
 use crate::{Error, Store, ch_error};
 
 /// The ids of the newest part of a range of `created_at`, down to `from`, a whole number of seconds: each once, sorted by
@@ -127,8 +127,7 @@ async fn relay_rows(
     if removals.lost_none() {
         return listed(read("created_at, id").fetch(), at).await;
     }
-    let rows = read("created_at, id, kind, method, first_seen").fetch::<Sighting>();
-    let mut rows = rows.map_err(ch_error(at))?;
+    let mut rows = read("created_at, id, kind, method, first_seen").fetch::<Sighting>();
     let (mut got, mut open) = (Rows::default(), Open::default());
     while let Some(s) = rows.next().await.map_err(ch_error(at))? {
         got.count(s.created_at);
@@ -180,11 +179,7 @@ struct Held {
 }
 
 /// Every row of `rows` is an id of the list.
-async fn listed(
-    rows: Result<RowCursor<Held>, clickhouse::error::Error>,
-    at: &'static str,
-) -> Result<Rows, Error> {
-    let mut rows = rows.map_err(ch_error(at))?;
+async fn listed(mut rows: RowStream<Held>, at: &'static str) -> Result<Rows, Error> {
     let mut got = Rows::default();
     while let Some(k) = rows.next().await.map_err(ch_error(at))? {
         got.count(k.created_at);

@@ -10,6 +10,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
+use crate::client::Refusals;
 use crate::engines::LastLook;
 use crate::writer::Lane;
 
@@ -65,6 +66,8 @@ pub struct StoreMetrics {
     pub disk_free_ratio: Gauge<f64, AtomicU64>,
     pub disk_free_min_bytes: Gauge,
     pub dedupe_entries: Gauge,
+    /// What ClickHouse refused to the stores of `Store::with_metrics`.
+    pub refusals: Refusals,
     /// No series: `/readyz` reads it.
     pub engines: LastLook,
 }
@@ -86,6 +89,7 @@ impl Default for StoreMetrics {
             disk_free_ratio: Gauge::default(),
             disk_free_min_bytes: Gauge::default(),
             dedupe_entries: Gauge::default(),
+            refusals: Refusals::default(),
             engines: LastLook::default(),
         }
     }
@@ -167,6 +171,12 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         "dedupe_entries",
         "The ids that the dedupe map of collect holds, read at the 10 s tick of collect",
         m.dedupe_entries.clone(),
+    );
+    // The text encoder adds `_total` to a counter name.
+    r.register(
+        "statements_refused",
+        "Statements that ClickHouse refused because it ran as many as it takes (code 202); each waits and goes out again",
+        m.refusals.counter(),
     );
     m
 }

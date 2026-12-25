@@ -38,6 +38,7 @@ use self::verify::{Scope, Verify, VerifyDoc};
 use super::bulk::{self, Ids};
 use super::page::Page;
 use super::{APPLY, Begin, Facts, Hooks, Plan, restore};
+use crate::client::Client;
 use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job::{BackupEnd, BackupError, TargetRoom};
@@ -1308,7 +1309,7 @@ const OF_REMOVALS: [&str; 2] = ["prune_log", "prune_stats"];
 
 /// The tables of the record that hold a part, in the order of the copy (`ORDER`), then `OF_REMOVALS`: a removal can write
 /// their first row while the run copies.
-async fn tables_in_order(ch: &clickhouse::Client) -> Result<Vec<String>, Error> {
+async fn tables_in_order(ch: &Client) -> Result<Vec<String>, Error> {
     let mut tables: Vec<String> = ch
         .query(&format!(
             "SELECT DISTINCT table {RECORD_PARTS} ORDER BY table"
@@ -1323,7 +1324,7 @@ async fn tables_in_order(ch: &clickhouse::Client) -> Result<Vec<String>, Error> 
 }
 
 /// The second read of the partitions: the lowest block number of the parts of each one, by its table and its id.
-async fn lowest_blocks(ch: &clickhouse::Client) -> Result<BTreeMap<(String, String), i64>, Error> {
+async fn lowest_blocks(ch: &Client) -> Result<BTreeMap<(String, String), i64>, Error> {
     let read: Vec<(String, String, i64)> = ch
         .query(&format!(
             "SELECT table, partition_id, min(min_block_number) {RECORD_PARTS} GROUP BY table, partition_id"

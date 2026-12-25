@@ -7,10 +7,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use clickhouse::error::{Error, Result};
-use clickhouse::query::RowCursor;
 use clickhouse::sql::Bind;
 use clickhouse::{RowOwned, RowRead};
 use serde::Serialize;
+
+use crate::client::{Client, Query, RowStream};
 
 tokio::task_local! {
     static COUNT: RowCount;
@@ -119,7 +120,7 @@ impl Sent {
         }
     }
 
-    fn answered<T>(&mut self, cursor: &RowCursor<T>) {
+    fn answered<T>(&mut self, cursor: &RowStream<T>) {
         let read = cursor.summary().and_then(|s| s.read_rows());
         self.answered = Some(read.unwrap_or(0));
     }
@@ -143,10 +144,10 @@ impl Drop for Sent {
 
 /// A client whose statements give rows and nothing else.
 #[derive(Clone)]
-pub struct Reading(clickhouse::Client);
+pub struct Reading(Client);
 
-impl From<clickhouse::Client> for Reading {
-    fn from(client: clickhouse::Client) -> Reading {
+impl From<Client> for Reading {
+    fn from(client: Client) -> Reading {
         Reading(client)
     }
 }
@@ -155,13 +156,15 @@ impl Reading {
     /// The client for a statement of `reader` with the limits of its request (docs/spec/api.md#budget): the time `left`,
     /// and the `rows` that it may read, none for an estimate, which reads none. It takes at most 4 threads, where the SQL
     /// of the owner may take half of the cores: many requests run side by side. It ends with its client, so a request whose
-    /// reader went away frees its slot. `reader_public` has all this in its profile, which takes no setting.
+    /// reader went away frees its slot. A statement that ClickHouse refuses waits as long as the request may, then the
+    /// request ends as busy. `reader_public` has the limits in its profile, which takes no setting.
     #[must_use]
     pub fn limited(self, left: Duration, rows: Option<u64>) -> Reading {
         // whole seconds, at least 1: 0 is no limit, and the profile of `reader` refuses it
         let seconds = left.as_secs_f64().ceil().max(1.0);
         let client = self
             .0
+            .with_patience(left)
             .with_setting("max_execution_time", format!("{seconds}"))
             .with_setting("timeout_overflow_mode", "throw")
             .with_setting("max_threads", "4")
@@ -182,19 +185,16 @@ impl Reading {
     }
 }
 
-/// One statement, with the methods of `clickhouse::query::Query` that a read uses.
+/// One statement, with the methods of `Query` that a read uses.
 #[must_use]
 pub struct Read {
-    query: clickhouse::query::Query,
+    query: Query,
     /// Its text, with the names of its parameters and no value.
     sql: String,
 }
 
 impl Read {
-    fn with(
-        self,
-        change: impl FnOnce(clickhouse::query::Query) -> clickhouse::query::Query,
-    ) -> Read {
+    fn with(self, change: impl FnOnce(Query) -> Query) -> Read {
         Read {
             query: change(self.query),
             sql: self.sql,
@@ -215,13 +215,13 @@ impl Read {
 
     /// The rows one after the other, for an answer that no memory holds whole. It is no read of a request: a count of a
     /// request (`RowCount::over`) does not see its rows.
-    pub fn stream<T: RowOwned + RowRead>(self) -> Result<RowCursor<T>> {
+    pub fn stream<T>(self) -> RowStream<T> {
         self.query.fetch()
     }
 
     pub async fn fetch_all<T: RowOwned + RowRead>(self) -> Result<Vec<T>> {
         let mut sent = Sent::now(self.sql.clone());
-        let mut cursor = self.fetch::<T>(&sent)?;
+        let mut cursor = self.fetch::<T>(&sent);
         let mut rows = Vec::new();
         while let Some(row) = cursor.next().await? {
             rows.push(row);
@@ -232,7 +232,7 @@ impl Read {
 
     pub async fn fetch_optional<T: RowOwned + RowRead>(self) -> Result<Option<T>> {
         let mut sent = Sent::now(self.sql.clone());
-        let mut cursor = self.fetch::<T>(&sent)?;
+        let mut cursor = self.fetch::<T>(&sent);
         let row = cursor.next().await?;
         sent.answered(&cursor);
         Ok(row)
@@ -242,7 +242,7 @@ impl Read {
         self.fetch_optional().await?.ok_or(Error::RowNotFound)
     }
 
-    fn fetch<T: RowOwned + RowRead>(self, sent: &Sent) -> Result<RowCursor<T>> {
+    fn fetch<T>(self, sent: &Sent) -> RowStream<T> {
         // The head of an answer holds the rows read so far. With this parameter, which is no setting, the answer waits
         // for the end of the statement, and they are all of them.
         let query = if sent.count.is_some() {

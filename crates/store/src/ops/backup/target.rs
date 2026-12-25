@@ -340,7 +340,7 @@ impl Target {
     /// collection belongs to the whole host, and a process whose `BIGBROTR_BACKUP_URL` names another target (`.env`
     /// edited while maintain runs with the old one) would else send the next `BACKUP` of a running backup there
     /// (docs/spec/deploy.md#backup). A command that only reads the target reads it through this process.
-    pub async fn write_collection(&self, ch: &clickhouse::Client) -> Result<(), Error> {
+    pub async fn write_collection(&self, ch: &crate::client::Client) -> Result<(), Error> {
         let Target::S3(s3) = self else {
             return Ok(());
         };

@@ -117,7 +117,7 @@ pub struct ImportWriter {
     run: NonZeroU16,
     job: i64,
     checkpoint: Checkpoint,
-    ch: clickhouse::Client,
+    ch: crate::client::Client,
     clock: Arc<dyn Clock>,
     ids: ImportIds,
     /// The session of the job lock: every PostgreSQL request of the run goes on it. `None` once the run has ended.

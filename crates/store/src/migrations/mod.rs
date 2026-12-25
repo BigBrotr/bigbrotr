@@ -35,10 +35,11 @@ pub use self::cmd::{
     Applied, BackupCheck, BackupResult, MigrateCmd, MigrateDoc, MigrateFormat, Planned, Rewrite,
     SchemaAfter,
 };
-pub use self::limits::Machine;
+pub use self::limits::{Machine, most_statements};
 pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use crate::chain::{Clock, Wall};
+use crate::client::Client;
 use crate::coordination::Coordination;
 use crate::ops::backup::target::Target as BackupTarget;
 use crate::pg::Again;
@@ -448,7 +449,7 @@ fn mark(m: &Migration) -> String {
 
 /// Writes `mark` as the comment of the ledger table; the empty text takes the mark away. The text is a file name of
 /// this binary and hex digits, so it goes into the statement as it is.
-async fn set_mark(ch: &clickhouse::Client, mark: &str) -> Result<(), Error> {
+async fn set_mark(ch: &Client, mark: &str) -> Result<(), Error> {
     ch.query_raw(&format!(
         "ALTER TABLE schema_migrations MODIFY COMMENT '{mark}'"
     ))
@@ -458,7 +459,7 @@ async fn set_mark(ch: &clickhouse::Client, mark: &str) -> Result<(), Error> {
 }
 
 /// The mark of the ClickHouse ledger, empty with none, and the number of the other tables of the database.
-async fn clickhouse_open(ch: &clickhouse::Client) -> Result<(String, u64), Error> {
+async fn clickhouse_open(ch: &Client) -> Result<(String, u64), Error> {
     ch.query(
         "SELECT anyIf(comment, name = 'schema_migrations'), countIf(name != 'schema_migrations') \
              FROM system.tables WHERE database = currentDatabase()",
@@ -585,7 +586,7 @@ pub struct Target {
 impl Target {
     /// The current database of `ch` and the cores of its host. The default of `max_threads` is `auto(<cores>)`: the
     /// cores the server uses, its container limit included, whatever a profile or a session sets.
-    pub async fn of(ch: &clickhouse::Client) -> Result<Target, Error> {
+    pub async fn of(ch: &Client) -> Result<Target, Error> {
         let (database, cores): (String, u64) = ch
             .query(
                 "SELECT currentDatabase(), toUInt64(extract(default, '[0-9]+')) FROM system.settings \
@@ -735,7 +736,7 @@ async fn apply_postgres(store: &Store, m: &Migration) -> Result<(), Error> {
     done.map_err(pg_error(at))
 }
 
-async fn clickhouse_ledger(ch: &clickhouse::Client) -> Result<Vec<Row>, Error> {
+async fn clickhouse_ledger(ch: &Client) -> Result<Vec<Row>, Error> {
     let exists: u64 = ch
         .query("SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'schema_migrations'")
         .fetch_one()
