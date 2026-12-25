@@ -111,6 +111,7 @@ pub(super) async fn relay(
         seen_up_by,
         collected,
         class: r.class,
+        page: r.page,
         aliases: aliases(&reads, &r.url).await?,
         twin: twin(store, &r.url).await?,
         alias_of: r.alias_of.clone(),

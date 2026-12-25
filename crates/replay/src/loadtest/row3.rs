@@ -36,7 +36,7 @@ pub const QUICK_ROW_S: u64 = 240;
 /// The settle time of the credit (docs/spec/flow.md#credit-settles) is this part of the row: 300 s of the hour, and
 /// the same part, 20 s, of the 4 minutes of `--quick`, so its row has every measure.
 const SETTLE_PART: u64 = 12;
-/// The requests a minute that collect asks of one host (`net::addr::REQUESTS_PER_MINUTE`): replay depends on core
+/// The requests a minute at which collect starts with a host (`net::addr::REQUESTS_PER_MINUTE`): replay depends on core
 /// only, so the number is written here.
 const REQUESTS_PER_MINUTE: f64 = 18.0;
 /// The history, audit and body fetch sockets that collect holds on one address (docs/spec/collect.md#limits).
@@ -81,9 +81,9 @@ pub fn least_bytes_target(row_s: u64, bandwidth: u64) -> u64 {
     2 * row_s * bandwidth
 }
 
-/// The history range in bytes a second that the layout can give (docs/spec/code.md#load-row3): collect asks at most
-/// `REQUESTS_PER_MINUTE` of each host and holds at most `SOCKETS_PER_ADDRESS` history sockets on one address, a page
-/// carries at most `PAGE_EVENTS` events of `mean_json` bytes, and the NIP-77 rounds take no request, so their
+/// The history range in bytes a second that the layout gives (docs/spec/code.md#load-row3): collect starts at
+/// `REQUESTS_PER_MINUTE` with each host and holds at most `SOCKETS_PER_ADDRESS` history sockets on one address, its first
+/// pages carry `PAGE_EVENTS` events of `mean_json` bytes, and the NIP-77 rounds take no request, so their
 /// `nip77_id_bytes` come over the `seconds` of the measure on top.
 pub fn capacity(
     relays: usize,

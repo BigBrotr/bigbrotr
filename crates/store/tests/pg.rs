@@ -1235,11 +1235,11 @@ fn without_probe(
     row
 }
 
-// Property: one call reads the probe fields and the depth limit of given relays as stored, also extreme values, and
-// leaves out a relay with no row; one call writes the fields of one relay, clears its depth limit and keeps every
+// Property: one call reads the probe fields, the page and the depth limit of given relays as stored, also extreme values, and
+// leaves out a relay with no row; one call writes the fields of one relay, clears its page and its depth limit and keeps every
 // other column (the whole row by SQL before and after), also while another connection counts on the same row; a
 // relay with no row gets the row of `Tick::new` with them. Source of truth: the rows by SQL, and `Tick::new` with the
-// meaning of docs/spec/collect.md#class ("A new probe clears the depth limit").
+// meaning of docs/spec/collect.md#class ("A new probe clears the depth limit") and #page.
 #[tokio::test]
 async fn probe_fields_read_and_write() {
     use bigbrotr_core::Class;
@@ -1258,7 +1258,7 @@ async fn probe_fields_read_and_write() {
                spot_checks_day, broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
                bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, pinned, wanted, invalid, \
                silence_closes, seen_on_no_other) \
-             VALUES ($1, '2026-12-01 00:00:00+00', 'connected', 'live', '1900-01-01 00:00:00+00', -2147483648, \
+             VALUES ($1, '2026-12-01 00:00:00+00', 'connected', 'live', '1900-01-01 00:00:00+00', 300, \
                9223372036854775807, true, '2026-12-02 00:00:00+00', 60, true, '2026-12-01 00:00:00+00', 'refused', \
                'rate-limited: slow down', '2026-12-01 00:00:01+00', 7, '2026-12-01 00:25:00+00', \
                '2026-12-01', 9, 11, '{\"429\": 2}', '{\"absence\": {\"pass\": 3}}', false, 4, \
@@ -1277,17 +1277,18 @@ async fn probe_fields_read_and_write() {
         Probe {
             class: Some(Class::Live),
             probed_at: Some(UNIX_EPOCH - Duration::from_secs(2_208_988_800)),
-            page: Some(i32::MIN),
             auth_required: Some(true),
             broad_filters_refused: Some(false),
         }
     );
-    assert_eq!(read[0].depth_limit, Some(i64::MAX));
+    assert_eq!(
+        (read[0].page, read[0].depth_limit),
+        (Some(300), Some(i64::MAX))
+    );
 
     let probe = Probe {
         class: Some(Class::Nip77),
         probed_at: Some(t(DAY_START + 1)),
-        page: Some(300),
         auth_required: Some(false),
         broad_filters_refused: Some(true),
     };
@@ -1300,7 +1301,7 @@ async fn probe_fields_read_and_write() {
     let written = (
         Some("nip77".to_owned()),
         probe.probed_at,
-        Some(300),
+        None,
         Some(false),
         Some(true),
         None,
@@ -1331,8 +1332,8 @@ async fn probe_fields_read_and_write() {
     assert_eq!(&after["conns_day"], &serde_json::json!(50));
     let read = collect.probes(&[full]).await.unwrap();
     assert_eq!(
-        (read[0].probe.clone(), read[0].depth_limit),
-        (probe.clone(), None)
+        (read[0].probe.clone(), read[0].page, read[0].depth_limit),
+        (probe.clone(), None, None)
     );
 
     // A relay with no row gets the row of `Tick::new` with the probe fields, at the time of the write.
@@ -1350,7 +1351,6 @@ async fn probe_fields_read_and_write() {
         Tick {
             class: Some(relay_status::Class::Nip77),
             probed_at: probe.probed_at,
-            page: Some(300),
             auth_required: Some(false),
             broad_filters_refused: Some(true),
             ..Tick::new(key(none))
@@ -1374,7 +1374,6 @@ async fn probe_fields_read_and_write() {
     let unknown = Probe {
         class: None,
         probed_at: None,
-        page: None,
         auth_required: None,
         broad_filters_refused: None,
     };
@@ -2221,7 +2220,6 @@ async fn reopens_after_terminate() {
     let probe = Probe {
         class: None,
         probed_at: Some(at),
-        page: Some(500),
         auth_required: Some(false),
         broad_filters_refused: None,
     };

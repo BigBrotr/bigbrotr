@@ -46,10 +46,11 @@ For one installation, all of these together:
 | Limit | One relay | All relays of one host |
 |---|---|---|
 | New connections | 12, and one more each 5 minutes | 60, and one more each minute |
-| Requests in a minute | 20 | 20 |
+| Requests in a minute | 20 at the start, up to 62 | the same, for all of them together |
 | Open sockets | 1 for live, 1 for history, and a check now and then | the same for each relay |
 
-When a limit is reached, BigBrotr waits. It reads each event once, then only new ones. These are start values: they can
+The requests grow only while your relay answers all of them, and BigBrotr sends the next one after the answer to the
+last. When a limit is reached, it waits. It reads each event once, then only new ones. These are start values: they can
 become lower.
 
 ## How to slow it
@@ -60,11 +61,11 @@ Answer with one of these, and add how long to wait if you like:
 - `CLOSED` with `rate-limited:` and the milliseconds to wait, as NIP-01 has it
 
 BigBrotr then asks nothing new of the whole host, for the time that you gave or at least 60 seconds. Each further refusal
-doubles the pause, up to 6 hours, and halves its rate of requests. It never reads this as "down". An open subscription
+doubles the pause, up to 6 hours, and halves its rate of requests, which stays below the refused one for a day. It never reads this as "down". An open subscription
 stays open until you close it.
 
-It reads the usual words of a `NOTICE` (`rate`, `limit`, `slow`) in the same way, the maximum of a `NEG-ERR blocked`, and
-`max_limit` of your NIP-11 document.
+It reads the usual words of a `NOTICE` (`rate`, `limit`, `slow`) in the same way, and the maximum of a `NEG-ERR blocked`. It
+asks for as many events in one request as your relay gives in one answer.
 
 ## How to block it
 

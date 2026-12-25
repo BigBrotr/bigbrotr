@@ -445,6 +445,8 @@ mod schema {
             ("bandwidth", "bytes per second"),
             ("transfer_per_month", "bytes per month"),
             ("new_connections_per_second", "connections per second"),
+            ("requests_per_minute", "requests per minute"),
+            ("page_max", "events"),
             ("arrivals", "days"),
             ("backups", "days"),
             // The keys of `[resources.memory_parts]`.

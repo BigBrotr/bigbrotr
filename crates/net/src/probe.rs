@@ -6,18 +6,13 @@ use bigbrotr_core::Class;
 
 use crate::neg::{FRAME_MAX, FRAME_MIN};
 
-/// The page of a relay until a walk measures a lower cut (docs/spec/collect.md#class, start value).
-pub const PAGE_START: u32 = 500;
-
-/// The result of the probe, which the actor keeps in RAM: a walk lowers `page` to the cut that it measures, and
-/// `frame_limit` halves after a close or a `NOTICE` right after one of our NIP-77 frames, until the next probe.
+/// The result of the probe, which the actor keeps in RAM: `frame_limit` halves after a close or a `NOTICE` right after
+/// one of our NIP-77 frames, until the next probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Probe {
     pub class: Class,
     /// Step 1 got `CLOSED auth-required:` or `restricted:`.
     pub auth_required: bool,
-    /// The page of the walks and of the live recovery.
-    pub page: u32,
     /// The largest negentropy frame of the client, in bytes before hex.
     pub frame_limit: u32,
     /// Step 3 got an empty `EOSE` and step 4 an id served: the relay answers broad filters with nothing. It gets no
@@ -190,7 +185,6 @@ impl Answers {
 /// Step 5 (docs/spec/collect.md#class): step 2 passed → `nip77`; else step 3 passed → `paged`; else `live`. An id
 /// served at step 4, after an empty step 3, flags `broad filters refused`. The frame limit is the largest frame of
 /// step 2, held between `FRAME_MIN` (the smallest the negentropy reference takes) and `FRAME_MAX` (the strfry frame).
-/// `page` is `PAGE_START`: the probe does not measure it, and a real cut shows again at the first short page of a walk.
 pub fn classify(answers: &Answers) -> Probe {
     let class = if answers.nip77.is_some() {
         Class::Nip77
@@ -203,7 +197,6 @@ pub fn classify(answers: &Answers) -> Probe {
     Probe {
         class,
         auth_required: answers.live == Live::AuthRequired,
-        page: PAGE_START,
         frame_limit: u32::try_from(largest).unwrap_or(u32::MAX),
         broad_filters_refused: answers.history == History::Empty(Some(true)),
     }

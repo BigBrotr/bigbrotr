@@ -497,7 +497,6 @@ async fn paged(
     let probe = Probe {
         class: Some(bigbrotr_core::Class::Paged),
         probed_at: Some(SystemTime::now()),
-        page: Some(500),
         auth_required: Some(false),
         broad_filters_refused: None,
     };

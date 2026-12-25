@@ -12,7 +12,10 @@ CREATE TABLE host (                      -- one row per host name; relay.host re
   id      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   name    text NOT NULL UNIQUE,          -- lower case, IDN in punycode
   network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki')),
-  conns_full timestamptz               -- when all 60 new connections of the budget of the host are back, one each minute (collect.md#limits); NULL = none taken yet
+  conns_full timestamptz,              -- when all 60 new connections of the budget of the host are back, one each minute (collect.md#limits); NULL = none taken yet
+  pace       smallint,                 -- the requests a minute of collect that the host takes, from its answers (collect.md#limits); NULL = the start value
+  pace_refused       smallint,         -- the pace that the host refused last
+  pace_refused_until timestamptz       -- until then the pace stays below pace_refused
 );
 
 CREATE TABLE relay (
@@ -120,7 +123,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   socket         text NOT NULL,          -- socket state of collect.md
   class          text CHECK (class IN ('nip77', 'paged', 'live')),  -- history class from the probe; NULL = not probed
   probed_at      timestamptz,
-  page           integer,                -- page size: at most 500, measured by the probe and the walk (collect.md#class); never from NIP-11 before v0.5
+  page           integer,                -- the count at which the relay cut an answer (collect.md#req-walk, rule 4); NULL = no answer was cut since the last probe
   depth_limit    bigint,                 -- created_at top of the deepest window the relay refuses (collect.md#spot-checks); NULL = none; a probe clears it
   auth_required  boolean,                -- the relay refused an anonymous read
   refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)

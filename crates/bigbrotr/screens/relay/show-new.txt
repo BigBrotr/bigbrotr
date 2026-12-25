@@ -1,7 +1,7 @@
 $ bigbrotr relay show wss://relay.example.com
 This relay was not checked yet, and collect connects to it now.
 relay       wss://relay.example.com
-            204 · clearnet
+            204 · clearnet · at most 500 events an answer
 state       ◌ active    not known yet
 discovered  2024-03-11 08:02:51 UTC · source event
 live        socket probe · sockets live 0, history 0

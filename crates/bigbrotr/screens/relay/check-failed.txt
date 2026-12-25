@@ -4,5 +4,5 @@ wss://nos.lol · relay 17 · clearnet
   nip-77   ✗ NEG-OPEN last 1 h, empty set → not reconciled in 30 s
   history  ✗ REQ until now−1h limit 1 → EOSE, no event in 40 ms
   by id    ! REQ 20 ids → EOSE, 7 served in 41 ms
-  class    live · auth required · page 500 · broad filters refused
+  class    live · auth required · broad filters refused
            not written: a collect runs and uses this relay

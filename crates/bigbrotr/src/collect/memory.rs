@@ -8,8 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use bigbrotr_net::probe::PAGE_START;
-use bigbrotr_net::walk::CHECK_EVERY;
+use bigbrotr_net::walk::{CHECK_EVENTS, PAGE_START};
 
 use super::scheduler::unserved::WANTED_BYTES;
 
@@ -19,14 +18,14 @@ pub(super) const ANNOUNCED: u64 = 48;
 /// A row of a spot check (`store::writer::SampleRow`), which the stage keeps until the final row of its session.
 pub(super) const SAMPLE: u64 = 64;
 /// What a walk takes from its start to its end: the copies of the pages between two spot checks.
-#[allow(clippy::as_conversions)] // from u32, in a const
-pub(super) const WALK: u64 = CHECK_EVERY as u64 * PAGE_START as u64 * WALKED;
+#[allow(clippy::as_conversions)] // from usize, in a const
+pub(super) const WALK: u64 = CHECK_EVENTS as u64 * WALKED;
 /// An id of the local set of a NIP-77 session, which its actor holds: `created_at` and the id. The client of each piece
 /// reads the set in place (`net::neg::Local`).
 pub(super) const LOCAL_ID: u64 = 40;
 /// What a NIP-77 session takes from its start to its end beside its local set: the wanted ids of one body request. So
 /// each session can want some ids, however little is left.
-#[allow(clippy::as_conversions)] // from u32, in a const
+#[allow(clippy::as_conversions)] // from usize, in a const
 pub(super) const FIRST: u64 = PAGE_START as u64 * WANTED_BYTES;
 /// What a NIP-77 session with a local set of `ids` takes at its start.
 pub(super) fn of_set(ids: usize) -> u64 {

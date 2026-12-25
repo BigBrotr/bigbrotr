@@ -104,7 +104,6 @@ async fn relay(
     let probe = Probe {
         class: Some(class),
         probed_at: Some(SystemTime::now()),
-        page: Some(500),
         auth_required: Some(false),
         broad_filters_refused: None,
     };

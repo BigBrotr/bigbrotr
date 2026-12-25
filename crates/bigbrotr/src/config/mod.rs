@@ -26,7 +26,7 @@ pub(crate) mod size;
 use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
-use std::ops::Deref;
+use std::ops::{Deref, RangeInclusive};
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -55,6 +55,7 @@ use crate::alerts;
 use crate::cli::{COPY_FILE, out_of_sight};
 use crate::date::Date;
 use crate::key::{KeyFile, Needs};
+use crate::render::form::thousands;
 pub(crate) use bigbrotr_core::service::Service;
 pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
@@ -136,6 +137,10 @@ pub(crate) struct Config {
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
     pub(crate) new_connections_per_second: usize,
+    /// The most that the pace of a host grows to (`Part::requests_per_minute_max`).
+    pub(crate) requests_per_minute: u32,
+    /// The most events that a page of a walk asks for; the memory can lower it (`derived::Collect::page_max`).
+    pub(crate) page_max: usize,
     pub(crate) search: Search,
     /// When the daily jobs of maintain start.
     pub(crate) quiet_hour: QuietHour,
@@ -169,6 +174,8 @@ impl Default for Config {
             transfer_per_month: None,
             connections: Connections::Auto,
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
+            requests_per_minute: bigbrotr_net::addr::REQUESTS_PER_MINUTE_MAX,
+            page_max: bigbrotr_net::walk::PAGE_MAX,
             search: Search::default(),
             quiet_hour: QuietHour::default(),
             arrivals: ARRIVALS,
@@ -741,6 +748,10 @@ const TOP_LEVEL: &str = "the top level";
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
+/// The most of `requests_per_minute`: two a second to one host.
+const REQUESTS_MAX: u32 = 120;
+/// The most of `page_max`: an answer of 25 MB at the start size of an event.
+const PAGE_MOST: usize = 10_000;
 /// The most of `cores`: above every machine.
 const CORES_MAX: u64 = 1024;
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).
@@ -1689,27 +1700,34 @@ impl File {
         None
     }
 
-    /// `new_connections_per_second`: a whole number from 1 to `NEW_CONNECTIONS_MAX`. 0 would open no connection.
-    fn new_connections(&mut self, item: &Item<'_>) -> Option<usize> {
+    /// The key `key`: a whole number of `what` in `range`.
+    fn count<N>(
+        &mut self,
+        key: &str,
+        item: &Item<'_>,
+        what: &str,
+        range: RangeInclusive<N>,
+    ) -> Option<N>
+    where
+        N: Copy + PartialOrd + TryFrom<i64> + TryInto<u64>,
+    {
         if let DeValue::Integer(i) = item.get_ref()
             && let Some(n) = i64::from_str_radix(i.as_str(), i.radix())
                 .ok()
-                .and_then(|n| usize::try_from(n).ok())
-                .filter(|n| (1..=NEW_CONNECTIONS_MAX).contains(n))
+                .and_then(|n| N::try_from(n).ok())
+                .filter(|n| range.contains(n))
         {
             return Some(n);
         }
+        let name = key.rsplit('.').next().unwrap_or(key);
+        let n = |n: N| thousands(n.try_into().unwrap_or(u64::MAX));
         let message = format!(
-            "new_connections_per_second = {}: write a whole number of new connections a second from 1 to \
-             {NEW_CONNECTIONS_MAX}",
-            self.written(item)
+            "{name} = {}: write a whole number of {what} from {} to {}",
+            self.written(item),
+            n(*range.start()),
+            n(*range.end())
         );
-        self.error_at(
-            "resources.new_connections_per_second",
-            item.span().start,
-            "type",
-            message,
-        );
+        self.error_at(key, item.span().start, "type", message);
         None
     }
 
