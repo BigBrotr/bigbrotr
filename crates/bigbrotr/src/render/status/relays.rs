@@ -56,7 +56,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
         group(
             &mut s,
             style,
-            "down",
+            "backoff",
             &format!(
                 "{} after a failed connection",
                 relay_count(style, n(doc.backoff.len()))

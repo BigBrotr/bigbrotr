@@ -1,6 +1,7 @@
 $ bigbrotr status disk
 verdict   warn · RoleLate: collect late 47 s: a write takes long
-          fix: docker compose logs collect --tail 50
+          fix: bigbrotr status collect
+               docker compose logs collect --tail 50
 The disk has room, for about 6 years at this growth. Collect runs, and its last
 tick was 47 s ago: a write takes long.
 disk      3.19 TB free of 3.64 TB

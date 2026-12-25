@@ -516,6 +516,7 @@ Rules:
 
 - Nothing of the installation lives under `/var/lib/docker`: no named volume. So the disk guard measures the disk that holds the record, and a copy of the folder is a copy of the installation, with one secret in it: the credential of an `s3://` backup target, which ClickHouse stores in `clickhouse/named_collections/` ([Backup](#backup)).
 - The data folder is never edited by hand while the stack runs. To move it: [Move the data to another disk](#move-clickhouse).
+- `clickhouse/`, `postgres/` and `disk/` are on the file system of the data folder, with no other disk mounted below it: the guards come from the size of the disk of ClickHouse, and each reader compares them with the free space of this folder ([flow.md#disk](flow.md#disk)).
 - The backup target is on another file system ([Backup](#backup)).
 
 Release: v0.3

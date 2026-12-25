@@ -18,6 +18,7 @@ use super::super::mark::Mark;
 use super::super::screen::{WIDTH, width};
 use super::super::screens::{PIPE, Reference, TTY};
 use super::*;
+use crate::alerts::rule as rule_of;
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
 use crate::status::backup::{BackupDoc, FailedProof, RefusedRun, Running};
@@ -327,13 +328,18 @@ fn late(collect: &mut Option<CollectStatus>) {
     c.held_by = Some("chain".to_owned());
 }
 
-/// The verdict beside a fault of the role `of`.
+/// The verdict beside a fault of the role `of`, with the repairs of its rule.
 fn role_verdict(of: Service, state: VerdictState, rule: &str, value: &str) -> Verdict {
     Verdict {
         state,
         reason: Some(rule.to_owned()),
         value: Some(value.to_owned()),
-        fix: vec![of.log()],
+        fix: rule_of(rule)
+            .unwrap()
+            .commands()
+            .iter()
+            .map(|command| command.replace("<role>", of.name()))
+            .collect(),
     }
 }
 
@@ -350,14 +356,21 @@ fn waits(collect: &mut Option<CollectStatus>) {
     c.held_by = Some(PRUNE.to_owned());
 }
 
+/// The verdict beside `waits`.
+fn prune_verdict() -> Verdict {
+    Verdict {
+        state: VerdictState::Warn,
+        reason: None,
+        value: Some("collect waits for a prune: no relay is read until it ends".to_owned()),
+        fix: Vec::new(),
+    }
+}
+
 /// The first screen while a prune runs, with the verdict that `status` gives then.
 pub(super) fn a_prune_runs() -> StatusDoc {
     let mut doc = first_screen();
     waits(&mut doc.roles.collect);
-    doc.verdict.state = VerdictState::Warn;
-    doc.verdict.reason = None;
-    doc.verdict.value =
-        Some("collect waits for a prune: no relay is read until it ends".to_owned());
+    doc.verdict = prune_verdict();
     doc
 }
 
@@ -587,8 +600,8 @@ fn refused_backup() -> BackupDoc {
 fn late_proof() -> BackupDoc {
     let mut doc = good_backup(false);
     doc.verdict = backup_verdict(
-        "BackupVerifyFailed",
-        "a partition has had no proof for 34 d",
+        "BackupLate",
+        "1 partition of the backup has had no passed proof for 34 days",
     );
     (doc.last_proven_ms, doc.late_proof_ms) = (None, Some(NOW - 34 * 86_400_000));
     doc.cycle.as_mut().unwrap().unproven = 1;
@@ -609,7 +622,7 @@ fn no_backup() -> BackupDoc {
     doc
 }
 
-/// The first hour of the census, and a census that does not run.
+/// The first hour of the census, and a census that its operator stopped, which is no fault of the installation.
 fn census_now(running: bool) -> CensusStatusDoc {
     let mut doc = census_doc();
     if running {
@@ -623,13 +636,6 @@ fn census_now(running: bool) -> CensusStatusDoc {
             (of.up, of.down, of.unknown) = (None, None, None);
         }
         doc.active.refusing = 0;
-        let value = "census does not run";
-        doc.verdict = Some(role_verdict(
-            Service::Census,
-            VerdictState::Fail,
-            "RoleDown",
-            value,
-        ));
     }
     doc
 }
@@ -716,6 +722,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     late_stages.verdict = late_verdict();
     let mut waiting = stages();
     waits(&mut waiting.collect);
+    waiting.verdict = prune_verdict();
     for (name, typed, doc) in [
         ("status/collect-late", part, late_stages),
         ("status/collect-prune-runs", part, waiting),
@@ -998,6 +1005,13 @@ fn largest_stages() -> CollectDoc {
 
 fn largest_census() -> CensusStatusDoc {
     let mut doc = census_doc();
+    let late = "census late 47 s";
+    doc.verdict = Some(role_verdict(
+        Service::Census,
+        VerdictState::Warn,
+        "RoleLate",
+        late,
+    ));
     let r = &mut doc.registry;
     (r.relays, r.candidates, r.expired, r.aliases) = (LARGEST, LARGEST, LARGEST, LARGEST);
     for pair in &mut doc.relays {
@@ -1113,7 +1127,7 @@ fn largest_relays() -> RelaysDoc {
         Service::Collect,
         VerdictState::Fail,
         "RoleDown",
-        "collect does not run",
+        "collect status row 9999999999999 s old",
     );
     doc.revisit[0].url.clone_from(&far);
     let paused = &mut doc.paused[0];
@@ -1158,14 +1172,14 @@ fn long_groups_are_cut() {
         doc.backoff = vec![one.clone(); n];
         let tty = relays_part(&doc, &TTY);
         assert!(
-            tty.contains("\ndaily     none\nwaiting   none\ndown      1"),
+            tty.contains("\ndaily     none\nwaiting   none\nbackoff   1"),
             "{tty}"
         );
         assert_eq!(tty.matches(&one.url).count(), 10);
         let rest = "\n  1,001 more: bigbrotr status relays --json\n";
         assert_eq!(tty.contains(rest), more, "{tty}");
         let pipe = relays_part(&doc, &PIPE);
-        assert_eq!(pipe.matches("\ndown\twss://").count(), n);
+        assert_eq!(pipe.matches("\nbackoff\twss://").count(), n);
     }
 }
 
@@ -1547,7 +1561,7 @@ fn no_collect_is_to_run() {
         let relays = relays_part(&relays, &TTY);
         assert!(answer(&relays).starts_with(NO_COLLECT), "{relays}");
         assert_eq!(lines_of(&relays, "waiting").len(), 1, "{relays}");
-        for label in ["daily", "down"] {
+        for label in ["daily", "backoff"] {
             assert_eq!(lines_of(&relays, label), Vec::<&str>::new(), "{relays}");
         }
         for text in [&screen, &disk, &relays] {

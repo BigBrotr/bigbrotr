@@ -1,6 +1,7 @@
 $ bigbrotr status collect
+verdict   warn · collect waits for a prune: no relay is read until it ends
 Collect waits for a prune: no relay is read until it ends, and then collect goes
-on by itself. Nothing to do.
+on by itself.
 collect   ○ paused    up 6 d 3 h · last tick 30 min ago
 relays    1,642 of 1,812 relays answer · 3 connect now · 155 do not connect now
           9 wait · 3 refuse

@@ -674,6 +674,25 @@ fn a_cause_speaks_alone() {
         );
         assert_eq!(firing(&prev)[0], cause);
     }
+
+    // The lag fires for a while before the disk is full: it goes on beside the cause, and its own value ends it.
+    let mut i = calm();
+    i.live_lag_p95_s = Some(9.0);
+    let mut prev = Previous::default();
+    let mut said = Vec::new();
+    for k in 0..=240 {
+        match k {
+            90 => i.disk_free = Some(0),
+            180 => i.live_lag_p95_s = Some(0.3),
+            _ => {}
+        }
+        prev = evaluate(&i, &prev, NOW + k * 10_000).next;
+        if matches!(k, 89 | 179 | 240) {
+            said.push(firing(&prev).join(" "));
+        }
+    }
+    let both = "CollectionPaused LiveLagHigh";
+    assert_eq!(said, ["LiveLagHigh", both, "CollectionPaused"]);
 }
 
 // alerts::refusals_of_a_cause_end_with_it. Property: the inserts that the engine refuses while the disk is full start
