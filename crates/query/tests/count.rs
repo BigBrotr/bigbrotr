@@ -398,6 +398,64 @@ async fn how_complete_reads_no_past() {
     }
 }
 
+// Property: with no closed day, as after a restore of a long record until its statistics are there again, how complete a
+// number is comes to the caller in a few rows for each relay, not in one for each day of its past; and it says the same as
+// with few sessions. Source of truth: the rows written here, three relays with a window for each of 100,000 past
+// sessions, and `result_rows` of ClickHouse's own `system.query_log`.
+#[tokio::test]
+async fn a_long_past_with_no_closed_day() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{NOV} + number");
+    bodies(&db, "a", 3, ["1", &author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    let past = NOV - 1000 * DAY;
+    for sql in [
+        "TRUNCATE TABLE config_log".to_owned(),
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)"
+            .to_owned(),
+        "TRUNCATE TABLE derived_state".to_owned(),
+        "TRUNCATE TABLE coverage_span".to_owned(),
+        "TRUNCATE TABLE relay_span".to_owned(),
+        // each session covers 860 s, with a second in common with the one before it
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, status) \
+             SELECT 1000 + number, 1 + number % 3, 'anon', 'req', '{{}}', {past} + intDiv(number, 3) * 859, \
+                    {past} + intDiv(number, 3) * 859 + 860, {past} + number * 280, {past} + number * 280 + 5, 1, 'ok' \
+             FROM numbers(300000)"
+        ),
+        // one of the first relay that covered nothing, found an event and did not ask for kind 1: it takes nothing away
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, status) \
+             VALUES (900000, 1, 'anon', 'req', '{{\"skipped\":[[1,1]]}}', {past} + 5, {past} + 5, {past}, {past} + 5, 1, 'ok')"
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+    let (q, visitor) = (query(&db).await, anonymous(&db).await);
+    for q in [&q, &visitor] {
+        // all of the past, and a day that no session covered
+        for (since, until, whole) in [(past, past + 990 * DAY, 3), (NOV - DAY, NOV - 1, 0)] {
+            let f = filter(&format!(
+                r#"{{"kinds": [1], "since": {since}, "until": {until}}}"#
+            ));
+            let doc = q.count(&f, None, ANSWER).await.unwrap();
+            let found = doc.coverage.map(|c| (c.relays_collected, c.relays_covered));
+            let read = if since == past { 3 } else { 0 };
+            assert_eq!(found, Some((read, whole)), "{since}: {:?}", doc.missing);
+        }
+    }
+    let given: Vec<u64> = db
+        .query_log(
+            "SELECT result_rows FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND query_kind = 'Select' AND query LIKE '%FROM session_span%' AND query NOT LIKE '%query_log%'",
+            4,
+        )
+        .await;
+    assert_eq!(given.len(), 4, "{given:?}");
+    assert!(given.iter().all(|rows| *rows <= 9), "{given:?}");
+}
+
 // Property: a count says for its own time how many relays were read and how many gave all of it: a relay that gave the
 // half of the month, and one whose session is still open, are among the read ones and gave none; so says the line to cite
 // it with. It is so before the first closed day of the statistics and after it, when the closed spans say it; a relay

@@ -9,7 +9,6 @@ use bigbrotr_core::Window;
 use clickhouse::Row;
 use serde::Deserialize;
 
-use super::history::cover;
 use crate::lookup::{Door, LookupError};
 use crate::{ch_error, config_log};
 
@@ -34,9 +33,8 @@ type Run = (u16, u16);
 struct Part {
     part: String,
     canonical: u32,
-    access: u8,
-    method: u8,
-    spans: Vec<(u64, u64, Vec<Run>)>,
+    covered: u64,
+    skipped: Vec<Run>,
     n: u64,
 }
 
@@ -47,8 +45,9 @@ struct Relay {
     is_gone: bool,
     has_found: bool,
     oldest: Option<u64>,
-    /// By access and method: what its sessions covered of the window, and the kinds that one of them did not ask for.
-    spans: BTreeMap<(u8, u8), (Vec<Window>, Vec<Run>)>,
+    /// Of each access and method: the seconds of the window that its sessions covered, and the kinds that one of them did
+    /// not ask for.
+    spans: Vec<(u64, Vec<Run>)>,
 }
 
 impl Relay {
@@ -58,37 +57,26 @@ impl Relay {
     /// then found.
     fn gave(&self, asked: Window, is_let_out: impl Fn(Run) -> bool) -> bool {
         let held = self.oldest.map_or(self.has_found, |o| o < asked.t_to);
-        let is_whole = |(covered, skipped): &(Vec<Window>, Vec<Run>)| {
-            let seconds: u64 = covered.iter().map(|w| w.t_to - w.t_from).sum();
-            u128::from(seconds) * 10 >= u128::from(asked.t_to - asked.t_from) * 9
+        let is_whole = |(covered, skipped): &(u64, Vec<Run>)| {
+            u128::from(*covered) * 10 >= u128::from(asked.t_to - asked.t_from) * 9
                 && skipped.iter().all(|&run| is_let_out(run))
         };
-        held && !self.is_gone && self.spans.values().any(is_whole)
+        held && !self.is_gone && self.spans.iter().any(is_whole)
     }
 }
 
 /// The relays that `parts` name, each once.
-fn relays(parts: Vec<Part>, asked: Window) -> BTreeMap<u32, Relay> {
+fn relays(parts: Vec<Part>) -> BTreeMap<u32, Relay> {
     let mut relays = BTreeMap::<u32, Relay>::new();
     for p in parts {
         let relay = relays.entry(p.canonical).or_default();
         match p.part.as_str() {
             "read" => relay.is_read = true,
             "gone" => relay.is_gone = true,
-            "held" => relay.oldest = Some(relay.oldest.map_or(p.n, |o| o.min(p.n))),
+            "held" => relay.oldest = Some(p.n),
             _ => {
                 relay.has_found |= p.n > 0;
-                let (covered, skipped) = relay.spans.entry((p.access, p.method)).or_default();
-                for (from, to, runs) in p.spans {
-                    let window = Window {
-                        t_from: from.max(asked.t_from),
-                        t_to: to.min(asked.t_to),
-                    };
-                    if !window.is_empty() {
-                        cover(covered, window);
-                        skipped.extend(runs);
-                    }
-                }
+                relay.spans.push((p.covered, p.skipped));
             }
         }
     }
@@ -137,7 +125,7 @@ pub async fn window(
             .fetch_all()
             .await
             .map_err(ch_error("read how complete the history of a window is"))?;
-        let relays = relays(parts, asked_for);
+        let relays = relays(parts);
         let (mut relays_collected, mut relays_covered) = (0, 0);
         for relay in relays.values().filter(|r| r.is_read) {
             relays_collected += 1;
