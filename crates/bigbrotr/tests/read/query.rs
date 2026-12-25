@@ -4,7 +4,8 @@
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{TempDb, without_cost};
+use bigbrotr_store::writer::Lane;
 use serde_json::Value;
 
 use super::common::terminal;
@@ -49,12 +50,12 @@ async fn events(db: &TempDb) -> Vec<Ev> {
     events
 }
 
-/// The one document of `args`, without the time of its answer.
+/// The one document of `args`, without the time of its answer and what the answer took.
 fn document(args: &[&str], env: &Env) -> Value {
     let mut doc: Value =
         serde_json::from_str(&pages::printed(&[args, &["--json"]].concat(), env)).unwrap();
     assert!(doc["as_of_ms"].take().is_i64(), "{doc}");
-    doc
+    without_cost(doc)
 }
 
 /// The 32 bytes of 64 hex digits.
@@ -249,10 +250,9 @@ async fn query_escapes_the_content() {
     let args = ["query", "--ids", &events[1].id];
     let shown = pages::printed(&args, &env);
     assert_eq!(shown.lines().count(), 1, "{shown:?}");
-    assert!(
-        shown.starts_with("2026-11-30 23:59:59\t1\tfull\t"),
-        "{shown:?}"
-    );
+    let author = nip19::encode(&Input::Author(PubKey(bytes(&events[1].pubkey))));
+    let row = format!("{}\t{author}\t2026-11-30 23:59:59\t1\tfull\t", events[1].id);
+    assert!(shown.starts_with(&row), "{shown:?}");
     let (_, on_terminal) = terminal::run(&args, "", |command| {
         command.envs(env.iter().map(|(k, v)| (*k, v)));
     });
@@ -265,6 +265,60 @@ async fn query_escapes_the_content() {
     }
     assert!(shown.contains("second"), "{shown:?}");
     assert!(on_terminal.contains("…"), "{on_terminal:?}");
+}
+
+// Property: a row of `query` begins with the event and its author, and what stands there is what `event` takes: the whole
+// id in a pipe, its short form on a terminal of 80 columns, where the content is cut first. A short id of two events
+// names both, exit 2, and one of no event is not found, exit 4. Source of truth: docs/spec/cli.md#author-coverage-query
+// and the ids written here.
+#[tokio::test]
+async fn row_leads_to_event() {
+    let (db, env) = pages::installed(2, record::now_ms()).await;
+    let mut events = events(&db).await;
+    let twin = Ev {
+        // the ends of the short form of the last event, and another middle
+        id: format!("{}7{}", &events[5].id[..20], &events[5].id[21..]),
+        ..note(7, 1, 1, NOVEMBER.1 + 60, "a twin")
+    };
+    record::event(&db, &twin).await;
+    let filter = ["query", "--kinds", "1", "--month", "2026-11"];
+
+    let shown = pages::printed(&filter, &env);
+    let first = shown.split('\t').next().unwrap();
+    assert_eq!(first, events[1].id);
+    let named = |reference: &str| -> Value {
+        serde_json::from_str(&pages::printed(&["event", reference, "--json"], &env)).unwrap()
+    };
+    assert_eq!(named(first)["event"]["id"], events[1].id.as_str());
+
+    let (_, on_terminal) = terminal::run(&filter, "", |command| {
+        command
+            .envs(env.iter().map(|(k, v)| (*k, v)))
+            .env("COLUMNS", "80");
+    });
+    let lines: Vec<&str> = on_terminal.lines().map(str::trim_end).collect();
+    assert!(
+        lines[0].contains("ID") && lines[0].contains("AUTHOR"),
+        "{on_terminal}"
+    );
+    for line in &lines {
+        assert!(line.chars().count() <= 80, "{line}");
+    }
+    let row = lines.iter().find(|l| l.contains("relay two")).unwrap();
+    let short = row.split_whitespace().next().unwrap();
+    assert!(short.contains('…') && row.contains("npub1"), "{row}");
+    assert_eq!(named(short)["event"]["id"], events[2].id.as_str());
+
+    let refused = |reference: &str| {
+        let out = bigbrotr(&["event", reference], &env, "");
+        (out.status.code(), text(&out.stderr))
+    };
+    let last = events.pop().unwrap().id;
+    let (code, said) = refused(&nip19::short(&last));
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains(&last) && said.contains(&twin.id), "{said}");
+    let (code, said) = refused("fffffff0…0001");
+    assert_eq!(code, Some(4), "{said}");
 }
 
 // Property: `query` with no `--until` ends at now: an event of 2100 is not in it, a line on stderr counts it, and the
@@ -301,7 +355,7 @@ async fn query_ends_at_now() {
     );
     let flags = words.iter().position(|w| *w == "--since").unwrap();
     let (later, said) = shown(&[&["query"], &words[flags..flags + 4]].concat());
-    assert!(later.starts_with("2100-01-01 00:00:00\t"), "{later:?}");
+    assert!(later.contains("\t2100-01-01 00:00:00\t"), "{later:?}");
     assert_eq!((later.lines().count(), said.as_str()), (1, ""));
     assert_eq!(shown(&["query", "--kinds", "1", "--quiet"]).1, "");
     let (_, on_terminal) = terminal::run(&["query", "--kinds", "1"], "", |command| {
@@ -333,6 +387,7 @@ async fn time_values_one_grammar() {
         ("2026-11", (1_793_491_200, 1_796_083_199), 1),
         ("24h", (day, day), slack),
         ("1d", (day, day), slack),
+        ("now", (now / 1000, now / 1000), slack),
     ];
     let mut seconds: Vec<i64> = Vec::new();
     let mut instants: Vec<i64> = Vec::new();
@@ -376,11 +431,13 @@ async fn time_values_one_grammar() {
             }
             // The row at the instant of a span itself is on one side or the other of the clock of the command.
             let sharp = |at: i64, instant: i64| apart == 1 || (at - instant).abs() > slack / 2;
+            // A list with no end ends at now (docs/spec/api.md#newest).
             let want: Vec<i64> = seconds
                 .iter()
                 .rev()
                 .copied()
                 .filter(|at| sharp(*at, first) && inside(*at, first, last))
+                .filter(|at| name == "until" || *at <= now / 1000)
                 .collect();
             for args in asked {
                 let got: Vec<i64> = document(&args, &env)["items"]
@@ -421,9 +478,8 @@ async fn time_values_one_grammar() {
     let checks = ["relay", "show", "1", "--checks"];
     for (command, form, want) in [
         (&["query"][..], fraction, "invalid-filter"),
-        (&["query"], "now", "invalid-filter"),
         (&["query"], "all", "invalid-filter"),
-        (&checks, "now", "usage"),
+        (&checks, "all", "usage"),
         (&checks, "1795874591250", "usage"),
         (&["stats", "events"], "1795874591", "usage"),
         (&["stats", "events"], "2026-11-28T14:03:11Z", "usage"),
@@ -480,13 +536,13 @@ async fn arrival_waits_for_an_open_epoch() {
             .unwrap()
     };
 
-    let first = take(BodyWriter::Collect, now - 60_000).await;
-    acknowledged(&db, BodyWriter::Collect, first, &[of(1)]).await;
+    let first = take(BodyWriter::Collect(Lane::Live), now - 60_000).await;
+    acknowledged(&db, BodyWriter::Collect(Lane::Live), first, &[of(1)]).await;
     let open = take(import, now - 50_000).await;
     for (n, seal_ms) in [(4, now - 40_000), (5, now - 30_000)] {
-        let epoch = take(BodyWriter::Collect, seal_ms).await;
+        let epoch = take(BodyWriter::Collect(Lane::Live), seal_ms).await;
         assert!(epoch > open);
-        acknowledged(&db, BodyWriter::Collect, epoch, &[of(n)]).await;
+        acknowledged(&db, BodyWriter::Collect(Lane::Live), epoch, &[of(n)]).await;
     }
 
     let walk = |cursor: Option<&str>| {

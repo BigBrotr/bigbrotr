@@ -1,6 +1,6 @@
-//! The repair after an unclean stop of ClickHouse or of the host (docs/spec/data.md#unclean-stop, steps 1 and 2), and
+//! The repair after an unclean stop of ClickHouse or of the host (docs/spec/data.md#unclean-stop), and
 //! the rebuild of each marked insert day of a locator from `events` (docs/spec/data.md#locators). maintain calls `run`
-//! at each tick and rebuilds what it finds in two of its jobs (docs/spec/code.md#maintain-jobs); step 3 is v0.4.
+//! at each tick and rebuilds what it finds in two of its jobs (docs/spec/code.md#maintain-jobs).
 
 use std::time::SystemTime;
 
@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::bulk::{self, Ids};
 use super::rebuild::{self, Left, Rows};
-use super::{Hooks, LOCATORS, REBUILT, open_postgres};
+use super::{Hooks, LOCATORS, REBUILT, collect_span, open_postgres};
 use crate::calendar::day;
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
@@ -75,8 +75,9 @@ pub struct Checked {
     pub queued: Vec<String>,
 }
 
-/// Steps 1 and 2 when ClickHouse or the host started since the last check (`check`): the marks of the last 24 h, and a
-/// `rebuild:<table>` job for each derived table with a part that the engine set aside as broken; a broken part of a
+/// The steps when ClickHouse or the host started since the last check (`check`): `collect_span` filled again, broken
+/// parts or not, the marks of the last 24 h, and a `rebuild:<table>` job for each other derived table with a part that
+/// the engine set aside as broken; a broken part of a
 /// record table is `doctor`'s (`RecordPartBroken`), as no rebuild can give its rows. A broken part of a locator can hold
 /// the rows of any insert day, so its state is `rebuilding` from here on (`rebuild::lost`), as is that of a statistics
 /// table, whose numbers lack the rows of the part (`rebuild::statistics_lost`). The marks, the jobs, the
@@ -96,16 +97,20 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
     };
     let stored = checkpoint(store).await?;
     let now_ms = unix_ms(now);
-    let marks = check(stored.as_ref().map(|c| &c.seen), &now_seen, now_ms);
+    let mut marks = check(stored.as_ref().map(|c| &c.seen), &now_seen, now_ms);
+    // The order of `Writer::mark_days`: an epoch of collect that marks the same days waits for this transaction, never
+    // in a cycle with it.
+    marks.sort_unstable_by_key(|&(tbl, ins)| (ins, tbl.as_str()));
     if marks.is_empty() {
         return Ok(Checked::default());
     }
+    collect_span::fill(ch).await?;
     let broken: Vec<(String, String)> = ch
         .query(
             "SELECT table, name FROM system.detached_parts WHERE database = currentDatabase() \
              AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected')) \
              AND table IN (SELECT name FROM system.tables \
-               WHERE database = currentDatabase() AND storage_policy = 'derived') \
+               WHERE database = currentDatabase() AND storage_policy = 'derived' AND name != 'collect_span') \
              ORDER BY table, name",
         )
         .fetch_all()
@@ -126,7 +131,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         "broken": parts,
     });
     let at = "write the repair after a start";
-    let mut connection = Connection::new(store.pg_config.clone(), false);
+    let mut connection = Connection::new(store.pg_config.clone(), None);
     let tx = connection
         .client()
         .await?
@@ -194,7 +199,7 @@ pub async fn rebuild_marked_with(
     if marks.is_empty() {
         return Ok(Vec::new());
     }
-    let mut connection = Connection::new(store.pg_config.clone(), false);
+    let mut connection = Connection::new(store.pg_config.clone(), None);
     let ids = Ids::of(store.clickhouse()).await?;
     let (mut done, mut failed) = (Vec::new(), None);
     for mark in marks {

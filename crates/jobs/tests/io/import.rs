@@ -350,6 +350,7 @@ async fn round_trip() {
         "sessions",
         "samples",
         "checks",
+        "collect_span",
         "relay_state_log",
         "config_log",
     ] {
@@ -543,7 +544,6 @@ async fn governor(pg: &Client, bulk: Bulk) {
         at: SystemTime::now(),
         credit: 0,
         cap: 1,
-        epoch_ms: 2_000,
         live: Live::Reading,
         bulk,
         guard: Guard::None,
@@ -2065,7 +2065,7 @@ async fn a_folder_proves_what_it_marks() {
     let row = |e: &Stored, id: &str, bytes: u32| {
         format!(
             "SELECT id, pubkey, kind, created_at, tags, CAST(NULL, 'Nullable(String)') AS content, sig, 'lean' AS level, \
-                    {bytes} AS content_bytes FROM ({})",
+                    {bytes} AS received_bytes FROM ({})",
             rows_of_events(&[with(e, "id", json!(id))])
         )
     };
@@ -2138,6 +2138,71 @@ async fn a_folder_proves_what_it_marks() {
         "{stopped}"
     );
     assert_eq!(here.rejects(2).len(), 2);
+}
+
+// Property: the size of a content that a folder does not hold is stated or the row stays out: with no `received_bytes`,
+// and with none in the row, a `lean` and a `meta` row are `missing_field`, never stored with the size 0, and a `full` row
+// has the size of its content. A size that is no size is a `bad_field`. Source of truth: the lengths written here, and
+// SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_size_that_no_row_states_is_not_zero() {
+    let here = Here::new().await;
+    let [full, lean, meta] =
+        ["whole", "dropped", "gone"].map(|text| stored(1, NOV, 1, &[], text, CUT));
+    let row = |e: &Stored, level: &str, more: &str| {
+        let content = match level {
+            "full" => "content",
+            _ => "CAST(NULL, 'Nullable(String)') AS content",
+        };
+        format!(
+            "SELECT id, pubkey, kind, created_at, tags, {content}, sig, '{level}' AS level{more} FROM ({})",
+            rows_of_events(&[line(e)])
+        )
+    };
+    let by = |reasons: &[(&str, u64)]| -> BTreeMap<String, u64> {
+        reasons
+            .iter()
+            .map(|(why, n)| ((*why).to_owned(), *n))
+            .collect()
+    };
+    let sizes = "SELECT concat(lower(hex(id)), ' ', toString(level), ' ', toString(content_len)) FROM events FINAL";
+    let import = async |name: &str, rows: [String; 3]| {
+        let events = parquet(&here, &rows.join(" UNION ALL ")).await;
+        let folder = own_folder(&here, name, &[("events/part-0000.parquet", events, 3)]);
+        here.import(&folder, None).await.unwrap().0
+    };
+
+    let none =
+        [(&full, "full"), (&lean, "lean"), (&meta, "meta")].map(|(e, level)| row(e, level, ""));
+    let report = import("no-column", none).await;
+    assert_eq!(report.events.rejected_by, by(&[("missing_field", 2)]));
+    assert_eq!(here.ch(sizes).await, [format!("{} full 5", full.id())]);
+
+    let said = |value: &str| format!(", CAST({value}, 'Nullable(Int64)') AS received_bytes");
+    let some = [
+        row(&full, "full", &said("NULL")),
+        row(&lean, "lean", &said("NULL")),
+        row(&meta, "meta", &said("-1")),
+    ];
+    let report = import("no-value", some).await;
+    let wrong = by(&[("bad_field", 1), ("missing_field", 1)]);
+    assert_eq!((report.events.known, report.events.rejected_by), (1, wrong));
+
+    let all = [
+        (&full, "full", "5"),
+        (&lean, "lean", "7"),
+        (&meta, "meta", "4"),
+    ]
+    .map(|(e, level, bytes)| row(e, level, &said(bytes)));
+    let report = import("stated", all).await;
+    assert_eq!((report.events.known, report.events.new), (1, 2));
+    let mut stored = [
+        format!("{} full 5", full.id()),
+        format!("{} lean 7", lean.id()),
+        format!("{} meta 4", meta.id()),
+    ];
+    stored.sort();
+    assert_eq!(here.ch(sizes).await, stored);
 }
 
 /// The rows of `lines`, events as JSON, with the columns of docs/spec/data.md#own-folder.
@@ -3342,7 +3407,7 @@ async fn the_number_of_a_rejected_row() {
             "SELECT if(number % 1000 = 999, concat('row ', toString(number + 1)), leftPad(lower(hex(number)), 64, '0')) AS id, \
                repeat('00', 32) AS pubkey, 9::UInt16 AS kind, {NOV}::UInt64 AS created_at, \
                []::Array(Array(String)) AS tags, NULL::Nullable(String) AS content, repeat('00', 64)::Nullable(String) AS sig, \
-               'meta' AS level, 0::UInt32 AS content_bytes FROM numbers({ROWS}) ORDER BY number \
+               'meta' AS level, 0::UInt32 AS received_bytes FROM numbers({ROWS}) ORDER BY number \
              SETTINGS output_format_parquet_row_group_size = {group}, output_format_parquet_parallel_encoding = 0"
         );
         let query = here.db.store().job_query(&sql, "test").unwrap();

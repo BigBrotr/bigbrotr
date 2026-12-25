@@ -161,7 +161,7 @@ One row per event id. Files: `events/month=YYYY-MM/part-NNNN.parquet`.
 | `content` | VARCHAR | The content; NULL unless level = full. |
 | `sig` | VARCHAR | Signature, lower-case hex; zeros at level meta. |
 | `level` | VARCHAR | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
-| `content_bytes` | UINTEGER | Bytes of content as received, at every level. |
+| `received_bytes` | UINTEGER | Bytes of content as received, at every level. |
 | `insert_day` | DATE | The UTC day the row entered the installation that made the folder. |
 | `deletion_requested` | BOOLEAN | The author asked to delete it (kind 5) up to the cut of the folder. |
 | `expired` | BOOLEAN | Its expiration tag (NIP-40) is at or before the last second of the cut. |
@@ -181,7 +181,7 @@ One row per request to delete (kind 5) or to vanish (kind 62) that is no row of 
 | `content` | VARCHAR | The content; NULL unless level = full. |
 | `sig` | VARCHAR | Signature, lower-case hex; zeros at level meta. |
 | `level` | VARCHAR | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
-| `content_bytes` | UINTEGER | Bytes of content as received, at every level. |
+| `received_bytes` | UINTEGER | Bytes of content as received, at every level. |
 | `insert_day` | DATE | The UTC day the row entered the installation that made the folder. |
 | `deletion_requested` | BOOLEAN | The author asked to delete it (kind 5) up to the cut of the folder. |
 | `expired` | BOOLEAN | Its expiration tag (NIP-40) is at or before the last second of the cut. |
@@ -230,7 +230,7 @@ Distinct events seen per UTC day of `created_at` and kind, on the whole installa
 | `nip` | VARCHAR | The NIP that defines the kind, such as 01 or B0; NULL: none. |
 | `family` | VARCHAR | Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine, or other, also for a kind with no name. |
 | `events` | UBIGINT | Distinct events seen. |
-| `content_bytes` | UBIGINT | Bytes of their content as received. |
+| `received_bytes` | UBIGINT | Bytes of their content as received. |
 | `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
 
 ## stats/relay_day

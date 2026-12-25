@@ -1,5 +1,5 @@
-//! The helpers that the test binaries `chain_1` to `chain_4` share: the writer and the chain on the engines of
-//! compose.yaml (docs/spec/flow.md#epoch, docs/spec/data.md#write-chain). The tests are split into four binaries so
+//! The helpers that the test binaries `chain_1` to `chain_5` share: the writer and the chain on the engines of
+//! compose.yaml (docs/spec/flow.md#epoch, docs/spec/data.md#write-chain). The tests are split into five binaries so
 //! that the CI shares of `tools/gate` balance them (#1586).
 
 // Each test binary uses a part of this module.
@@ -15,9 +15,10 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
-use bigbrotr_store::chain::{EPOCH_MIN, Inputs, Item};
+use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor;
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
     Ack, Acked, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Retention, SessionMethod,
@@ -302,6 +303,29 @@ pub(crate) async fn pg_count(db: &TempDb, sql: &str) -> i64 {
     db.postgres().query_one(sql, &[]).await.unwrap().get(0)
 }
 
+/// Stops the merges of `table` and gives it 301 parts in one partition, one per insert block.
+pub(crate) async fn above_300_parts(db: &TempDb, table: Locator) {
+    let ch = db.clickhouse();
+    let table = table.as_str();
+    ch.query(&format!("SYSTEM STOP MERGES {table}"))
+        .execute()
+        .await
+        .unwrap();
+    let columns = match table {
+        "id_index" => "'zzzzzzzz', number, 1, 'zzzz'",
+        "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz'",
+        "by_time" => "1, number, 'zzzzzzzz', 'zzzz'",
+        _ => "'zzzzzzzz', number, 1, 'zzzzzzzz'",
+    };
+    ch.query(&format!(
+        "INSERT INTO {table} SELECT {columns} FROM numbers(301) SETTINGS max_block_size = 1, \
+         max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0"
+    ))
+    .execute()
+    .await
+    .unwrap();
+}
+
 /// `sightings_without_event`: a sighting whose id has no body (docs/spec/data.md#write-chain).
 pub(crate) async fn sightings_without_event(db: &TempDb) -> u64 {
     ch_count(
@@ -365,7 +389,9 @@ pub(crate) async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     let doc = doctor::run_with(db.store(), args).await.unwrap();
     assert!(
         doc.invariants_part.is_none() && doc.invariants_not_checked.is_none(),
-        "a day or a part of one was not read"
+        "a day or a part of one was not read: {:?}, {:?}",
+        doc.invariants_part,
+        doc.invariants_not_checked
     );
     doc.invariants.unwrap().list().to_vec()
 }
@@ -473,14 +499,13 @@ pub(crate) async fn pinned_of(db: &TempDb, relay: RelayId) -> Option<i64> {
         .and_then(|r| r.get(0))
 }
 
-/// A chain on the engines, with the clock, the epoch length and the hot months of the test.
+/// The chain of the live lane alone on the engines, with the clock and the hot months of the test.
 pub(crate) struct Run {
     pub(crate) tx: tokio::sync::mpsc::Sender<bigbrotr_store::chain::Item>,
     pub(crate) acks: tokio::sync::watch::Receiver<Option<Ack>>,
     pub(crate) clock: Manual,
     pub(crate) deadline: tokio::sync::watch::Receiver<Option<i64>>,
     pub(crate) cold: tokio::sync::watch::Receiver<ColdBytes>,
-    pub(crate) length: tokio::sync::watch::Sender<Duration>,
     /// What each acknowledged epoch tells, as collect gets it.
     pub(crate) acked: tokio::sync::mpsc::UnboundedReceiver<Acked>,
     /// `Writer::chain_running` of the chain's writer; a test takes it to drop it.
@@ -497,14 +522,23 @@ impl Run {
 
     /// `start` with the hot months `hot`.
     pub(crate) async fn start_hot(db: &TempDb, clock_ms: i64, cold_quota: u64, hot: Hot) -> Run {
+        Run::of(db, db.writer().await, clock_ms, cold_quota, hot).await
+    }
+
+    /// The chain of `w`, of either lane.
+    pub(crate) async fn of(
+        db: &TempDb,
+        w: Writer,
+        clock_ms: i64,
+        cold_quota: u64,
+        hot: Hot,
+    ) -> Run {
         let clock = Manual::new(clock_ms);
-        let (length, epoch) = tokio::sync::watch::channel(EPOCH_MIN);
         let (told, acked) = tokio::sync::mpsc::unbounded_channel();
         let (_hot, hot) = tokio::sync::watch::channel(hot);
         let mut registry = prometheus_client::registry::Registry::default();
         let metrics = bigbrotr_store::metrics::register(&mut registry);
-        let w = db.writer().await.with_metrics(metrics).with_inputs(Inputs {
-            epoch,
+        let w = w.with_metrics(metrics).with_inputs(Inputs {
             hot,
             cold_quota,
             clock: Arc::new(clock.clone()),
@@ -515,14 +549,13 @@ impl Run {
         let (acks_tx, acks) = tokio::sync::watch::channel(None);
         let last =
             u64::try_from(pg_count(db, "SELECT coalesce(max(epoch), 0) FROM batch").await).unwrap();
-        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx, told));
+        let chain = tokio::spawn(testkit::one_lane_to(rx, w, acks_tx, told));
         Run {
             tx,
             acks,
             deadline: clock.deadline(),
             clock,
             cold,
-            length,
             acked,
             running,
             chain,
@@ -657,9 +690,9 @@ pub(crate) async fn token(db: &TempDb) -> String {
         .get(0)
 }
 
-/// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
+/// The chain id of `table` in the live lane, in the form of docs/spec/data.md#writer-stopped, built here.
 pub(crate) fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
-    format!("chain:{}:{table}:{token}", db.name())
+    format!("chain:{}:{table}:live:{token}", db.name())
 }
 
 /// The queries with the id `id` that run, as the admin user reads `system.processes`.

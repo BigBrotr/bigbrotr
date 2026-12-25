@@ -22,7 +22,7 @@ use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options, POSTGRES};
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::prune::{self, Action, Poorer, PruneDoc};
+use bigbrotr_store::ops::prune::{self, Action, Month, Poorer, PruneDoc, statistics};
 use bigbrotr_store::ops::restore;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
@@ -36,7 +36,7 @@ use super::*;
 use crate::alerts::notify::tests::courier;
 use crate::config::ARRIVALS;
 use crate::maintain::tick::Maintain;
-use crate::maintain::tick::tests::{checked, log_lines, maintain, stored_row, unlock};
+use crate::maintain::tick::tests::{BACKUP_DAYS, checked, log_lines, maintain, stored_row, unlock};
 use crate::status::tests::{NOW, at, derived_of, governor, part};
 
 const TICK_MS: i64 = 10_000;
@@ -219,11 +219,17 @@ const JANUARY: u64 = 1_735_689_600;
 const FEBRUARY: u64 = 1_738_368_000;
 
 /// The known repeats that make January of `events` due for compaction (docs/spec/data.md#compaction, rule 2).
-/// The engine removes the parts that a rewrite replaced after 1 s, in place of 480 s: a compaction waits for that.
+/// The engine removes the parts that a rewrite replaced after 1 s, in place of 480 s: a compaction waits for that. The
+/// cleanup takes its period at the start of the table, so the table is loaded again.
 async fn repeats(db: &TempDb) {
-    let soon = "ALTER TABLE events MODIFY SETTING old_parts_lifetime = 1, cleanup_delay_period = 1, \
-                max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0";
-    db.clickhouse().query_raw(soon).execute().await.unwrap();
+    for sql in [
+        "ALTER TABLE events MODIFY SETTING old_parts_lifetime = 1, cleanup_delay_period = 1, \
+         max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0",
+        "DETACH TABLE events SYNC",
+        "ATTACH TABLE events",
+    ] {
+        db.clickhouse().query_raw(sql).execute().await.unwrap();
+    }
     let sql = "INSERT INTO repeats (tbl, part, rows) VALUES ('events', 202501, 1000)";
     db.postgres().batch_execute(sql).await.unwrap();
 }
@@ -469,7 +475,8 @@ static MARKS: AtomicU64 = AtomicU64::new(0);
 // statement of maintain reaches the engine while a collect runs and its `governor` row is missing, is 31 s old, or
 // gives `pause` or `stop`; the relay map and the part snapshot, which need no go-ahead, are written. With a fresh
 // go-ahead each due job runs once, one after the other, and no two heavy statements overlap. The daily backup has no
-// tag, so it does not take the place of a tagged one in the kept set (docs/spec/deploy.md#backup). Source of truth:
+// tag, so it does not take the place of a tagged one in the kept set (docs/spec/deploy.md#backup), and it keeps to the
+// days of the key `backups` (docs/spec/config.md#backups). Source of truth:
 // docs/spec/flow.md#give-up-order (step 3) and #governor (a row older than 30 s), `system.query_log` of the engine.
 #[tokio::test]
 async fn no_heavy_step_without_go_ahead() {
@@ -484,7 +491,8 @@ async fn no_heavy_step_without_go_ahead() {
     queue(&db, Locator::Tags).await;
     mark(&db, Locator::ByTime).await;
     let _lock = db.store().collect_lock().await.unwrap();
-    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)";
+    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                 VALUES ($1, 'live', now(), $2, 0, 1), ($1 + 1, 'bulk', now(), $2, 0, 1)";
     let today = i32::try_from(TODAY).unwrap();
     db.postgres()
         .execute(epoch, &[&(NOW - HOUR_MS), &today])
@@ -556,6 +564,9 @@ async fn no_heavy_step_without_go_ahead() {
     let manifest = s3.target.get(&manifest).await.unwrap().unwrap();
     let manifest: Value = serde_json::from_slice(&manifest).unwrap();
     assert_eq!(manifest["tag"], Value::Null);
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let room = c.backup_status(SystemTime::now()).await.unwrap().room;
+    assert_eq!(room.unwrap().kept_days, Some(BACKUP_DAYS));
     s3.clean().await;
 }
 
@@ -840,7 +851,14 @@ async fn nightly_copies_the_install_files() {
         }
         let ran = with_go_ahead(&db, step(&mut m, NOW + day * DAY_MS)).await;
         assert_eq!(ran, Some("backup"));
-        let ids = s3.target.children("backups").await.unwrap();
+        // The object store still lists the folder of a removed backup, with nothing in it.
+        let mut ids = Vec::new();
+        for id in s3.target.children("backups").await.unwrap() {
+            let manifest = format!("backups/{id}/BACKUP.json");
+            if s3.target.get(&manifest).await.unwrap().is_some() {
+                ids.push(id);
+            }
+        }
         assert_eq!(ids.len(), 1, "{ids:?}");
         for (name, text) in files {
             let path = format!("backups/{}/config/{name}", ids[0]);
@@ -936,7 +954,7 @@ async fn a_lost_lock_holds_back_no_alert() {
 /// A new pair with the record of `a`, by a backup at `kept` and its restore.
 async fn on_a_new_host(a: &TempDb, kept: &S3) -> TempDb {
     let facts = Facts {
-        config: Some(checked()),
+        config: Some(Box::new(checked())),
         users: Vec::new(),
         restored: std::env::temp_dir().join(format!("{}-restored.toml", a.name())),
         ..kept.facts.clone()
@@ -1106,7 +1124,7 @@ async fn queued_locator_is_rebuilt() {
     db.postgres()
         .batch_execute(
             "ALTER TABLE governor RENAME TO governor_row; \
-             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, epoch_ms, live, \
+             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, live, \
                CASE WHEN EXISTS (SELECT 1 FROM derived WHERE state = 'rebuilding') THEN 'pause' ELSE bulk END AS bulk, \
                guard, p, m, l, delayed, rejected, disk_free, wanted, reason, stages FROM governor_row",
         )
@@ -1968,8 +1986,9 @@ async fn backup_between_steps_of_the_ranking() {
     s3.clean().await;
 }
 
-// maintain::rank_daily_after_follow_span. Property: the ranking runs once for each closed insert day, right after the
-// step of the day in `list_span`; no run starts while the governor says stop, and it starts when that ends. The status
+// maintain::rank_daily_after_follow_span. Property: the ranking runs once for each closed insert day, after the step of
+// the day in `list_span`, at the first check of the quiet hour; that of a view with no run, or with another bound, starts at the next check.
+// No run starts while the governor says stop, and it starts when that ends. The status
 // row says which run is in force, and with a bound below its graph the job loads nothing and the line of `status` has
 // the nodes, the edges, the need and the bound. Without seeds it is no job. Source of truth:
 // docs/spec/statistics.md#rank ("The job"), docs/spec/api.md#res-status (`maintain.rank`), docs/spec/cli.md#status; 4
@@ -1998,7 +2017,8 @@ async fn rank_daily_after_follow_span() {
     with.rank = Some(seed(0));
     let watch = async |m: &mut Maintain<'_>, from: i64| {
         let mut starts = Vec::new();
-        for minute in [14, 15, 25, 1430] {
+        // The check of minute 179 comes before the quiet hour, the next one 5 minutes later.
+        for minute in [14, 15, 25, 179, 184, 1430] {
             let (names, _) = until_idle(m, from + minute * MINUTE_MS).await;
             starts.extend(names.into_iter().map(|name| (minute, name)));
         }
@@ -2009,20 +2029,22 @@ async fn rank_daily_after_follow_span() {
         let rows: Vec<(i64, u64, u64)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
         rows
     };
-    let once = [(15, "statistics"), (15, "rank")];
-    assert_eq!(watch(&mut m, day(0)).await, once);
+    let first = [(15, "statistics"), (15, "rank")];
+    assert_eq!(watch(&mut m, day(0)).await, first);
     let one = (day(-1) / DAY_MS, 3, 2);
     assert_eq!(runs().await, [one]);
 
     bring(list(1, second(0), &[0]), 0).await;
-    assert_eq!(watch(&mut m, day(1)).await, once);
+    let quiet = [(15, "statistics"), (184, "rank")];
+    assert_eq!(watch(&mut m, day(1)).await, quiet);
     let two = (day(0) / DAY_MS, 3, 3);
     assert_eq!(runs().await, [one, two]);
 
-    // The third day: the governor stops the bulk work when the day job has ended.
+    // The third day: the governor stops the bulk work at the quiet hour.
     bring(list(2, second(1), &[0]), 1).await;
     let _lock = db.store().collect_lock().await.unwrap();
-    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)";
+    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                 VALUES ($1, 'live', now(), $2, 0, 1), ($1 + 1, 'bulk', now(), $2, 0, 1)";
     let today = i32::try_from(day(2) / DAY_MS).unwrap();
     db.postgres()
         .execute(epoch, &[&(NOW + 400 * DAY_MS), &today])
@@ -2031,6 +2053,7 @@ async fn rank_daily_after_follow_span() {
     let from = day(2) + 15 * MINUTE_MS;
     let started = with_go_ahead(&db, step(&mut m, from)).await;
     assert_eq!(started, Some("statistics"));
+    let from = day(2) + 180 * MINUTE_MS;
     collect(&db, 0, Bulk::Stop, NOW).await;
     assert_eq!(step(&mut m, from + TICK_MS).await, None);
     assert_eq!(runs().await, [one, two]);
@@ -2204,9 +2227,119 @@ async fn statistics_after_a_restore() {
     }
 
     bring(&b, relay(&b, "a").await, 1, Vec::new()).await;
-    let (started, _) = until_idle(&mut m, day(2) + 15 * MINUTE_MS).await;
+    let (started, _) = until_idle(&mut m, day(2) + 3 * HOUR_MS).await;
     assert_eq!(started, ["statistics", "rank"]);
     assert_eq!(logged_days().await, [first + 2]);
+}
+
+// maintain::statistics_of_a_removed_month (#2751). Property: the statistics of a month that `keep` removed are the same in
+// each table before a backup and after its restore into new engines, also what the month got again after its removal,
+// which counts in `readded` alone, and the checks of the ids that `samples` lost with it. The backup names the copy of the
+// month as a partition like any other, and proves it. A second removal of the month on the new host changes nothing
+// either. Source of truth: the rows of the tables of the first host, read with SQL; the events written here.
+#[tokio::test]
+async fn statistics_of_a_removed_month() {
+    const GONE: &str = "2026-01";
+    let day = |n: i64| JUNE_2026 + n * DAY_MS;
+    let second = |n: i64| u64::try_from(day(n) / 1000).unwrap();
+    // January, and March to May: `keep` never removes the three newest months of the record.
+    let old = synthetic_at(6, second(-130));
+    let jobs: &'static [Job] = TABLE
+        .into_iter()
+        .filter(|job| ["statistics", "rebuilds"].contains(&job.name))
+        .collect::<Vec<Job>>()
+        .leak();
+    let month = Month::parse(GONE).unwrap();
+    // The rows of January in each table that keeps them: the days of the tables are in them.
+    let january = async |db: &TempDb| -> BTreeMap<&str, Vec<String>> {
+        let mut rows = BTreeMap::new();
+        for table in &statistics::TABLES {
+            let sql = format!(
+                "SELECT toValidUTF8(toString(tuple(*))) AS r FROM {} WHERE {} = 202601 ORDER BY r SETTINGS final = 1",
+                table.table, table.month
+            );
+            let of: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+            rows.insert(table.table, of);
+        }
+        rows
+    };
+    let readded = async |db: &TempDb| -> (u64, u64) {
+        let sql = "SELECT toUInt64(sum(n)), toUInt64(sum(readded)) FROM kind_day FINAL WHERE toYYYYMM(day) = 202601";
+        db.clickhouse().query(sql).fetch_one().await.unwrap()
+    };
+
+    let a = TempDb::new().await;
+    let kept = s3(&a).await;
+    admin(&a, 0).await;
+    let on_a = relay(&a, "a").await;
+    let mut blocks = vec![seen(&old, on_a)];
+    blocks.extend([-70, -40, -20].map(|n| seen(&synthetic_at(5, second(n)), on_a)));
+    Box::pin(import_at(&a, day(-1) + 12 * HOUR_MS, blocks)).await;
+    let asked = format!(
+        "INSERT INTO samples VALUES ({}, 1, unhex('{}'), {}, 1, 'known', 'served', {}, {})",
+        on_a.0,
+        hex::encode(old[0].id.0),
+        old[0].created_at,
+        second(-130) + 3_600,
+        day(-1) / DAY_MS,
+    );
+    a.clickhouse().query(&asked).execute().await.unwrap();
+    let mut m = with_table(&a, &no_target(), jobs, 1).await;
+    until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
+    let counted = january(&a).await;
+    for table in [
+        "kind_day",
+        "relay_day",
+        "author_day",
+        "seen_day",
+        "id_checks",
+    ] {
+        assert!(!counted[table].is_empty(), "{table}: {counted:?}");
+    }
+
+    prune::keep(a.store(), month).await.unwrap();
+    assert_eq!(january(&a).await, counted);
+    // Two events of January come again.
+    Box::pin(import_at(
+        &a,
+        day(0) + 12 * HOUR_MS,
+        [seen(&old[..2], on_a)],
+    ))
+    .await;
+    until_idle(&mut m, day(1) + 15 * MINUTE_MS).await;
+    let before = january(&a).await;
+    assert_eq!(readded(&a).await, (6, 2));
+    assert_ne!(before, counted);
+
+    let b = on_a_new_host(&a, &kept).await;
+    let copies = "SELECT count() FROM prune_stats WHERE row = ''";
+    let of =
+        async |db: &TempDb| -> u64 { db.clickhouse().query(copies).fetch_one().await.unwrap() };
+    assert!(of(&b).await > 0);
+    assert_eq!(of(&b).await, of(&a).await);
+    let mut m = with_table(&b, &no_target(), jobs, 1).await;
+    let (_, later) = until_idle(&mut m, day(1) + 20 * MINUTE_MS).await;
+    until_idle(&mut m, later + 10 * MINUTE_MS).await;
+    let after = january(&b).await;
+    for (table, before) in &before {
+        assert_eq!(after[table], *before, "{table}");
+    }
+
+    prune::keep(b.store(), month).await.unwrap();
+    let some = ["kind_day", "relay_day", "author_day", "seen_day"];
+    let job = m.jobs.with.job(b.store());
+    let now = at(day(1) + 40 * MINUTE_MS);
+    let again = tables::run(job, &some, tables::Removed::Keep, now, m.jobs.with.k());
+    let again = Box::pin(again).await.unwrap().unwrap();
+    assert!(again.failed.is_empty(), "{:?}", again.failed);
+    let after = january(&b).await;
+    for table in some {
+        assert_eq!(
+            after[table], before[table],
+            "{table} after the second removal"
+        );
+    }
+    kept.clean().await;
 }
 
 /// Every byte that a signing leaves in the database and in the status row, as text and in hex.
@@ -2312,7 +2445,7 @@ async fn nip85_after_converged_run_only() {
         passes: 1,
     };
     Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(view(never));
-    let now = day(1) + 15 * MINUTE_MS;
+    let now = day(1) + 3 * HOUR_MS;
     clock(now, 0).await;
     let (ran, now) = until_idle(&mut m, now).await;
     assert_eq!(ran, ["statistics", "rank"]);

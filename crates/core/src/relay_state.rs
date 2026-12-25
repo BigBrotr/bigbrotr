@@ -147,6 +147,8 @@ pub struct Standing<'a> {
     pub silent_since_ms: Option<i64>,
     /// The first round of the run of refusals, and what the relay said last.
     pub refused: Option<(i64, &'a str)>,
+    /// It asked for a login the last time that this installation read, and gave nothing since.
+    pub login: bool,
     pub failing: Option<Failing>,
 }
 
@@ -160,6 +162,9 @@ pub fn sentence(s: &Standing<'_>) -> String {
         (RelayState::Blocked, _) => return "you blocked it".to_owned(),
         (_, Some((since, said))) => {
             return format!("it refuses this installation since {} ({said})", utc(since));
+        }
+        (RelayState::Active, _) if s.login && s.health != Some(Health::Down) => {
+            return "it asks for a login (NIP-42): nothing can be read without it".to_owned();
         }
         _ => {}
     }

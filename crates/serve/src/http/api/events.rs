@@ -2,7 +2,7 @@
 
 use axum::extract::Path;
 use bigbrotr_core::doc::{CountDoc, EventDoc, EventRelaysDoc, EventsDoc};
-use bigbrotr_core::nip19::{Input, decode};
+use bigbrotr_core::nip19::{EVENT_FORMS, Input, decode};
 use bigbrotr_core::time::Axis;
 use bigbrotr_query::{EventRelayFilter, Newest};
 
@@ -76,7 +76,8 @@ async fn query(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
     events(caller, asked).await
 }
 
-/// The exact number of the events of a filter, and of each day, month or kind
+/// The number of the events of any filter that are stored now, and of each day, month or kind; `/v1/stats/events` has the
+/// closed days
 #[utoipa::path(
     get,
     path = "/v1/events/count",
@@ -93,6 +94,6 @@ pub(crate) fn reference(text: &str) -> Result<Input, String> {
     match decode(text) {
         Ok(Input::Author(_)) => Err("an author, not an event".to_owned()),
         Ok(input) => Ok(input),
-        Err(bad) => Err(bad.to_string()),
+        Err(bad) => Err(bad.words(text, EVENT_FORMS)),
     }
 }

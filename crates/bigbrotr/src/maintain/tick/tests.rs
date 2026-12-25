@@ -9,6 +9,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
+use bigbrotr_store::pg::rows::derived as checkpoint;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::pg::rows::role_status::{self, Role, State};
@@ -28,10 +29,14 @@ mod schema;
 
 const HOUR: i64 = 3_600_000;
 
+/// The key `backups` of a test: another number than the default.
+pub(in crate::maintain) const BACKUP_DAYS: u32 = 141;
+
 /// What the jobs of a test take from the configuration, with a guard that the disk of the test engine never meets.
 pub(in crate::maintain) fn checked() -> Checked {
     Checked {
         disk_free_min: DiskFreeMin::Bytes(1),
+        backup_days: BACKUP_DAYS,
         clickhouse_share: derived().split.clickhouse,
     }
 }
@@ -78,6 +83,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         silent_ms: None,
         evaluated_ms: None,
         lag: Lag::default(),
+        behind: None,
         jobs: Jobs::new(
             &[],
             admin(db).await,
@@ -387,7 +393,6 @@ async fn collection_paused_is_critical() {
             rejected_inserts: 0,
             disk_free: free,
             wanted: 0,
-            chain_floor: governor::EPOCH_MIN,
         };
         state = governor::decide(&signals, &state, 640_000_000, 1_000_000, &guards);
         let now = NOW + tick * 300_000;
@@ -933,6 +938,69 @@ async fn record_part_broken() {
     unlock(m).await;
 }
 
+// alerts::derived_lag. Property: a read index that is not whole for more than 24 h fires `DerivedLag`, severity `warn`,
+// after its 60 minutes and not before; the time counts from the first failure, also over a try in between, so a table
+// that failed two hours ago is not named. A marked day of a read index that waits longer than 24 h is named beside it.
+// Both ways end it: the rebuild that writes `ok` and the mark that goes. Source of truth: docs/spec/flow.md#alerts
+// (`DerivedLag`), the rows and times written here.
+#[tokio::test]
+async fn derived_lag() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let put = async |tbl: &str, state: checkpoint::State, ms: i64| {
+        let row = checkpoint::Derived {
+            tbl: tbl.to_owned(),
+            done_ins: 0,
+            epoch: 1,
+            canon: 0,
+            canon_removed: None,
+            kept_months: Vec::new(),
+            rolled: 0,
+            state,
+            updated: at(ms),
+        };
+        checkpoint::put(db.postgres(), &row).await.unwrap();
+    };
+    put("tags", checkpoint::State::Failed, NOW - 25 * HOUR).await;
+    put("tags", checkpoint::State::Rebuilding, NOW - 60_000).await;
+    put("id_index", checkpoint::State::Failed, NOW - 2 * HOUR).await;
+    let mark = "INSERT INTO marked_day (tbl, ins, since) VALUES ('by_time', 20000, $1)";
+    pg.execute(mark, &[&at(NOW - 72 * HOUR)]).await.unwrap();
+
+    let url = db.postgres_url();
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    let mut tick = async |ms: i64| {
+        row::upsert(db.postgres(), &collect(ms, ms)).await.unwrap();
+        m.tick(at(ms)).await;
+        firing(&db).await
+    };
+    // The first tick reads how far the tables are, the second one judges it.
+    let none: [&str; 0] = [];
+    assert_eq!(tick(NOW).await, none);
+    let from = NOW + 10_000;
+    assert_eq!(tick(from).await, none);
+    assert_eq!(tick(from + HOUR - 10_000).await, none);
+    assert_eq!(tick(from + HOUR).await, ["DerivedLag"]);
+    let r = stored_row(&db, "DerivedLag").await;
+    assert_eq!(r.severity, alert_state::Severity::Warn);
+    assert_eq!(
+        r.value.as_deref(),
+        Some("tags not whole for 26 h, marked days of a read index wait for 3 d 1 h")
+    );
+
+    put("tags", checkpoint::State::Ok, from + HOUR).await;
+    assert_eq!(tick(from + HOUR + 10_000).await, ["DerivedLag"]);
+    assert_eq!(
+        tick(from + HOUR + 20_000).await,
+        ["DerivedLag"],
+        "the marked day waits"
+    );
+    pg.execute("DELETE FROM marked_day", &[]).await.unwrap();
+    tick(from + HOUR + 30_000).await;
+    assert_eq!(tick(from + HOUR + 40_000).await, none);
+    unlock(m).await;
+}
+
 // alert::relay_map_cycle. Property: two decisions of an import that make a cycle fire `RelayMapCycle` at the next tick,
 // with both addresses named by their ids; `relay alias --none` on one of them, which leaves the other a plain alias,
 // ends it. An alias of a relay that is none is in no value. Source of truth: docs/spec/flow.md#alerts
@@ -1130,7 +1198,7 @@ async fn warnings_wake_nobody() {
         severity: alert_state::Severity::Warn,
         state: alert_state::State::Firing,
         since: Some(at(NOW - 60_000)),
-        value: Some("chain 60% of the epoch".to_owned()),
+        value: Some("chain of history 60% of its epoch".to_owned()),
         resolved_at: None,
         notified_at: None,
         notify_error: None,
@@ -1940,22 +2008,22 @@ async fn collect_is_free(db: &TempDb) -> bool {
     .get(0)
 }
 
-// maintain::tick_frees_a_dead_collect. Property: an open row of `collect` stays, and the fence token with it, while a
-// session holds the collect lock, or while the heartbeat of collect is at most 10 min old. With the lock free and a
-// heartbeat 11 min old, in a `governor` row that is new, one tick deletes the row and replaces the token, and the writer
-// that had lost its session ends with `collect-fenced` at its next take of the lock. A database with no `governor` row
-// has no heartbeat, so its row goes too. Source of truth: the heartbeats and the row written here, `open_epoch` and
-// `collect_fence` by SQL, docs/spec/flow.md#epoch-number, rule 3.
+// maintain::tick_frees_a_dead_collect. Property: an open row of a lane of collect stays, and the fence token with it,
+// while a session holds the collect lock, or while the heartbeat of collect is at most 10 min old. With the lock free
+// and a heartbeat 11 min old, in a `governor` row that is new, one tick deletes the row and replaces the token, and the
+// writer that had lost its session ends with `collect-fenced` at its next take of the lock. A database with no
+// `governor` row has no heartbeat, so its row goes too. Source of truth: the heartbeats and the row written here,
+// `open_epoch` and `collect_fence` by SQL, docs/spec/flow.md#epoch-number, rule 3.
 #[tokio::test]
 async fn tick_frees_a_dead_collect() {
     const MINUTE: i64 = 60_000;
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut writer = db.store().collect_writer(lock).await.unwrap();
-    let open = "INSERT INTO open_epoch VALUES (21, 'collect')";
+    let mut writer = db.store().collect_writers(lock).await.unwrap().live;
+    let open = "INSERT INTO open_epoch VALUES (21, 'live')";
     db.postgres().batch_execute(open).await.unwrap();
     let held = open_and_token(&db).await;
-    assert_eq!(held.0, [(21, "collect".to_owned())]);
+    assert_eq!(held.0, [(21, "live".to_owned())]);
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     let mut now = NOW;
     let mut tick = async |heartbeat_age: i64| {

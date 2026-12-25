@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use super::{MonthKindCoverage, NoParams, ReplicationMeaning, share, sum};
 use crate::doc::{Citation, Complete, CountBy, KeptMonth, Missing, StatsPage};
 
+use crate::doc::page::costed;
 format_word!(ReplicationFormat, "bigbrotr.stats.replication/1");
+costed!(ReplicationDoc: page.cost);
 
 /// A page of the events of each month and kind by the number of relays that held them, by `count_by`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

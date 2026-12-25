@@ -60,7 +60,7 @@ use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::ops::{LOCATORS, prune, reconcile};
 use bigbrotr_store::pg::{CollectLock, SessionIds, State};
 use bigbrotr_store::transfer::Received;
-use bigbrotr_store::writer::{Hot, Writer};
+use bigbrotr_store::writer::{Hot, Lane, Lanes, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
@@ -115,11 +115,11 @@ enum Ended {
     /// The schema lock was lost with its connection and its hold cannot be proven again (`flow::Asked::Lost`): collect
     /// ends with no clean stop (docs/spec/collect.md#start-stop-crash, "An upgrade").
     SchemaLost(Cow<'static, str>),
-    /// The last epoch was not acknowledged `GIVE_UP` after the signal: an engine is away.
+    /// The last epochs of the two lanes were not both acknowledged `GIVE_UP` after the signal: an engine is away.
     NotStored,
 }
 
-/// How long a stop waits for its last epoch, from the signal: under the 30 s that a clean stop may take, with room for
+/// How long a stop waits for its last epochs, from the signal: under the 30 s that a clean stop may take, with room for
 /// the exit (docs/spec/collect.md#start-stop-crash).
 const GIVE_UP: Duration = Duration::from_secs(25);
 
@@ -131,7 +131,7 @@ impl fmt::Display for Ended {
             Ended::Engine(host) => write!(f, "the engine host {host} has no address"),
             Ended::SchemaLost(why) => write!(f, "{why}"),
             Ended::NotStored => {
-                f.write_str("one epoch not stored, the next start asks for it again")
+                f.write_str("the newest rows are not stored, the next start asks for them again")
             }
         }
     }
@@ -260,7 +260,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
 /// the actors, at its first read of the registry.
 struct Started {
     store: Store,
-    writer: Writer,
+    writers: Lanes<Writer>,
     schema: SchemaLock,
     /// The live `pos` of each `active` relay that collect reads, when it has one: the start of the gap that its first
     /// live subscription asks.
@@ -398,7 +398,7 @@ impl Inputs<'_> {
         };
         let Started {
             store,
-            writer,
+            writers,
             schema,
             gaps,
         } = started;
@@ -418,7 +418,7 @@ impl Inputs<'_> {
             Arc::clone(&self.resolver),
             guard.clone(),
             Arc::new(StoreIds {
-                block: Mutex::new(writer.session_ids()),
+                block: Mutex::new(writers.live.session_ids()),
             }),
             (self.admitting.clone(), live_lists),
             admit::fingerprints(&map),
@@ -428,35 +428,30 @@ impl Inputs<'_> {
         let verify = shared.verify.clone();
 
         let (sinks, inbox) = admit::Inbox::new(QUEUE);
-        let (items, items_rx) = mpsc::channel(QUEUE);
         // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
-        let (acks, acks_rx) = watch::channel(None);
-        // The inputs of the chain (docs/spec/flow.md#epoch): the epoch length of the governor, the hot months of the
-        // history windows, the cold quota of the collector share and the wall clock.
-        let (epoch, epoch_rx) = watch::channel(governor::EPOCH_MIN);
+        let acks = Lanes::each(|_| watch::Sender::new(None));
+        let acks_rx = Lanes::each(|lane| acks.of(lane).subscribe());
+        // The inputs of the chains (docs/spec/flow.md#epoch): the hot months of the history windows, half of the
+        // cold quota of the collector share each, and the wall clock.
         let (hot, hot_rx) = watch::channel(Hot::History(BTreeSet::new()));
         // The scheduler counts a session of an acknowledged epoch as the record does.
         let (told, acked) = mpsc::unbounded_channel();
         // With provenance `off` the chain writes no sighting and counts each copy after the first of its id
         // (docs/spec/config.md#provenance).
-        let writer = writer
-            .with_inputs(chain::Inputs {
-                epoch: epoch_rx,
-                hot: hot_rx,
-                cold_quota: share.cold_total,
+        let writers = writers.map(|w| {
+            w.with_inputs(chain::Inputs {
+                hot: hot_rx.clone(),
+                cold_quota: share.cold_total / 2,
                 clock: Arc::new(chain::Wall),
             })
-            .with_provenance(self.logged.provenance);
-        let chain_out = flow::ChainOut {
-            cold: writer.cold(),
-            times: writer.chain_times(),
-            running: writer.chain_running(),
-            cold_per_relay: share.cold_per_relay,
-        };
-        let keys = writer.wanted_keys();
+            .with_provenance(self.logged.provenance)
+        });
+        let chain_out = flow::ChainOut::of(&writers, share.cold_per_relay);
+        let keys = writers.bulk.wanted_keys();
+        let (to_chains, items) = chain::queues(&writers);
         // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
         let (neg, neg_rx) = watch::channel(governor::State::START.neg);
-        let mut chain = tokio::spawn(chain::run(items_rx, writer, acks, told));
+        let mut chain = tokio::spawn(chain::run(items, writers, acks, told));
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
         let account = memory::Account::new(share.lists);
@@ -534,7 +529,7 @@ impl Inputs<'_> {
                 (governed, self.setup.wanted.total),
                 Arc::clone(&actors),
                 shares.clone(),
-                (chain_out, epoch, neg),
+                (chain_out, neg),
                 (rows, refused_rx),
                 &handles.store,
                 summary,
@@ -592,7 +587,7 @@ impl Inputs<'_> {
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
             inbox,
-            items,
+            to_chains,
             acks_rx.clone(),
             admission,
             stopping_rx,
@@ -650,13 +645,16 @@ impl Inputs<'_> {
                 joined(stage).await;
                 last
             };
-            let last_ack = || {
-                if let Some(ack) = *acks_rx.borrow() {
-                    admit::acknowledged(&of_stop, &handles.admission, crate::date::now_ms(), &ack);
+            let last_acks = || {
+                for lane in Lane::ALL {
+                    if let Some(ack) = *acks_rx.of(lane).borrow() {
+                        let at_ms = crate::date::now_ms();
+                        admit::acknowledged(&of_stop, &handles.admission, at_ms, lane, &ack);
+                    }
                 }
             };
             let schema = schema.map(|s| (s, &store));
-            stop_end(how, stopped, chain, last_ack, rows, schema).await
+            stop_end(how, stopped, chain, last_acks, rows, schema).await
         });
         // The chain sends an epoch again for as long as its engine is away. A pause waits for that; a signal does not,
         // also one that comes during the pause.
@@ -688,13 +686,13 @@ impl Inputs<'_> {
 /// them. So only an error of the chain ends the stop before the joins: it wrote no last epoch then
 /// (docs/spec/collect.md#role, #collect-fence). So does a hold of the schema lock that cannot be proven again before
 /// the chain ends (`schema`: the lock of the role and the store on which a lost hold is taken again): the chain is
-/// stopped with no last epoch (docs/spec/collect.md#start-stop-crash, "An upgrade"). `last_ack` counts the last
-/// acknowledgement: the stage had ended before it.
+/// stopped with no last epoch (docs/spec/collect.md#start-stop-crash, "An upgrade"). `last_acks` counts the last
+/// acknowledgement of each lane: the stage had ended before it.
 async fn stop_end(
     how: Result<Stopped, flow::Pause>,
     stopped: impl Future<Output = Vec<(RelayId, net_status::Status)>>,
     mut chain: JoinHandle<Result<(), Error>>,
-    last_ack: impl FnOnce(),
+    last_acks: impl FnOnce(),
     rows: Option<rows::Writing>,
     mut schema: Option<(flow::Schema, &Arc<Store>)>,
 ) -> Result<Outcome, Ended> {
@@ -730,7 +728,7 @@ async fn stop_end(
     // session ids: those of the actors and the runner, which have ended. So the lock is free once this returns, and a
     // prune that waits for the writer of collect goes on (docs/spec/collect.md#prune-pause, step 3).
     chain_ended(ended)?;
-    last_ack();
+    last_acks();
     let why = match how {
         Ok(how) => {
             tracing::info!(
@@ -918,18 +916,14 @@ pub(super) fn shared<R>(
 /// credit starts at 0 (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at
 /// each tick (docs/spec/flow.md#neg).
 /// `rows` writes the relay status rows of its tick and the pause of each relay that `refused` names, in a task of its
-/// own. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row at each
-/// tick from `summary` (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary`
-/// give them, go into its monthly transfer before each tick (docs/spec/flow.md#transfer).
+/// own. It builds the `collect` part of the row at each tick from `summary` (docs/spec/flow.md#status). The bytes that
+/// the sockets received, as the counters of `summary` give them, go into its monthly transfer before each tick
+/// (docs/spec/flow.md#transfer).
 fn governed_flow(
     (limits, wanted_max): (governor::Limits, u64),
     actors: flow::Actors,
     shares: flow::Shares,
-    (chain, epoch, neg): (
-        flow::ChainOut,
-        watch::Sender<Duration>,
-        watch::Sender<governor::Neg>,
-    ),
+    (chain, neg): (flow::ChainOut, watch::Sender<governor::Neg>),
     (rows, refused): (rows::Rows, mpsc::UnboundedReceiver<RelayId>),
     metrics: &StoreMetrics,
     summary: flow::Summary,
@@ -944,8 +938,7 @@ fn governed_flow(
         limits,
         received,
         chain.times,
-        chain.running.clone(),
-        epoch,
+        chain.running.bulk.clone(),
         collect_rx,
         metrics.clone(),
     )
@@ -1010,16 +1003,18 @@ async fn start(
     let schema = schema(&store, flow::ROLE).await?;
     // The session of the schema lock is the sign of life from here on.
     drop(waiting);
-    let mut writer = store
-        .collect_writer(lock)
+    let mut writers = store
+        .collect_writers(lock)
         .await?
-        .with_metrics(metrics.clone());
+        .map(|w| w.with_metrics(metrics.clone()));
+    // The repair of both lanes runs on one connection (`Writer::complete_journal`).
+    let writer = &mut writers.live;
     let now_ms = crate::date::now_ms();
     // A kill (the memory limit, a crash of the host) lets no process write why it ends, so the next start says it.
     if !clean {
         tracing::warn!("the last run ended without a stop line");
     }
-    repair(&store, &mut writer).await?;
+    repair(&store, writer).await?;
     store
         .log_config(&ConfigStart {
             at_ms: now_ms,
@@ -1047,7 +1042,7 @@ async fn start(
         .collect();
     Ok(Started {
         store,
-        writer,
+        writers,
         schema,
         gaps,
     })
@@ -1357,8 +1352,8 @@ mod tests {
     use bigbrotr_core::EventId;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::dial::{DialError, Why};
-    use bigbrotr_store::testkit::TempDb;
-    use bigbrotr_store::writer::{Ack, Claim, SampleOutcome, SampleRow};
+    use bigbrotr_store::testkit::{self, TempDb};
+    use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
 
     use super::*;
 
@@ -1424,39 +1419,29 @@ mod tests {
         assert!(first.elapsed() >= ENGINES_WAIT);
     }
 
-    /// The chain of collect on a writer of `db` with `provenance`, the sender of its rows, which the stage holds, and
-    /// its acknowledgements.
+    /// The chains of collect on the writers of `db` with `provenance`, and the sender of its rows, which the stage
+    /// holds.
     async fn chain_of(
         db: &TempDb,
         provenance: Provenance,
-    ) -> (
-        mpsc::Sender<chain::Item>,
-        JoinHandle<Result<(), Error>>,
-        watch::Receiver<Option<Ack>>,
-    ) {
+    ) -> (chain::Rows, JoinHandle<Result<(), Error>>) {
         let store = db.store();
         let lock = store.collect_lock().await.unwrap();
-        let writer = store
-            .collect_writer(lock)
+        let writers = store
+            .collect_writers(lock)
             .await
             .unwrap()
-            .with_provenance(provenance);
-        let (items, items_rx) = mpsc::channel(1);
-        let (acks, acks_rx) = watch::channel(None);
-        let chain = tokio::spawn(chain::run(
-            items_rx,
-            writer,
-            acks,
-            tokio::sync::mpsc::unbounded_channel().0,
-        ));
-        (items, chain, acks_rx)
+            .map(|w| w.with_provenance(provenance));
+        let chains = testkit::chains(writers);
+        (chains.rows, chains.run)
     }
 
-    /// Waits until the chain of `acks` has ended, a fact and no wall-clock bound (#2204): `chain::run` drops the sender
-    /// of the acknowledgements as it returns, in the last poll of its task. A test of one thread polls this only after
-    /// that poll, so its task has ended then.
-    async fn chain_end(mut acks: watch::Receiver<Option<Ack>>) {
-        while acks.changed().await.is_ok() {}
+    /// Waits until `chain::run` has ended, a fact and no wall-clock bound: it sets the clean-stop mark after its last
+    /// acknowledgement, so the end of those tells nothing of it.
+    async fn chain_end(chain: &JoinHandle<Result<(), Error>>) {
+        while !chain.is_finished() {
+            tokio::task::yield_now().await;
+        }
     }
 
     /// The end of `stop_end` with `how` on a chain of `db` that has committed its last epoch and ended while the join
@@ -1466,11 +1451,10 @@ mod tests {
         db: &TempDb,
         how: Result<Stopped, flow::Pause>,
     ) -> (Result<Outcome, Ended>, (bool, i64)) {
-        let (items, chain, acks) = chain_of(db, Provenance::All).await;
+        let (items, chain) = chain_of(db, Provenance::All).await;
         // The stage has ended: the chain writes its last epoch and its mark, then ends.
         drop(items);
-        chain_end(acks).await;
-        assert!(chain.is_finished());
+        chain_end(&chain).await;
         // The join of one actor, held until the test lets it end.
         let (release, held) = oneshot::channel::<()>();
         let actor = tokio::spawn(async move {
@@ -1495,7 +1479,7 @@ mod tests {
             .unwrap()
             .get(0);
         let epochs: i64 = pg
-            .query_one("SELECT count(*) FROM batch WHERE writer = 'collect'", &[])
+            .query_one("SELECT count(*) FROM batch WHERE writer = 'live'", &[])
             .await
             .unwrap()
             .get(0);
@@ -1507,7 +1491,7 @@ mod tests {
     /// the task budget of tokio can hold a join handle that is ready for one poll; a stop that waits for the joins
     /// never ends, so the verdict is by polls, not by the wall clock (#2204).
     async fn chain_error(db: &TempDb) -> Result<Outcome, Ended> {
-        let (items, chain, acks) = chain_of(db, Provenance::Off).await;
+        let (items, chain) = chain_of(db, Provenance::Off).await;
         let sample = SampleRow {
             relay: RelayId(1),
             session: SessionId(1),
@@ -1518,8 +1502,8 @@ mod tests {
             outcome: SampleOutcome::Served,
             asked_at_ms: 1_796_860_000_000,
         };
-        items.send(chain::Item::Sample(sample)).await.unwrap();
-        chain_end(acks).await;
+        items.send(chain::Item::Sample(sample)).unwrap();
+        chain_end(&chain).await;
         let end = tokio::select! {
             biased;
             end = stop_end(Ok(Stopped::Term), std::future::pending(), chain, || {}, None, None) => end,

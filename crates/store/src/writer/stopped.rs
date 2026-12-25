@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
-use super::{ChainIds, Form, ImportIds};
+use super::{ChainIds, Form, ImportIds, Lane};
 use crate::pg::Again;
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -43,11 +43,17 @@ impl Store {
         Ok(self.what_runs(writer).await? == Runs::Nothing)
     }
 
-    /// What still runs of `writer`. The lock first: a process that takes it after this read reads `prune_pause` before it
+    /// What still runs of collect, of either lane.
+    pub(crate) async fn collect_writer_runs(&self) -> Result<Runs, Error> {
+        self.what_runs(BodyWriter::Collect(Lane::Live)).await
+    }
+
+    /// What still runs of `writer`; for a lane of collect of both lanes, as one process has them, one lock and the
+    /// chain ids. The lock first: a process that takes it after this read reads `prune_pause` before it
     /// writes, and waits for the inserts that run.
     pub(crate) async fn what_runs(&self, writer: BodyWriter) -> Result<Runs, Error> {
         let key = &match writer {
-            BodyWriter::Collect => Key::COLLECT,
+            BodyWriter::Collect(_) => Key::COLLECT,
             BodyWriter::Import(run) => Key::import(run),
         };
         let held = |pg| async move { lock::held(pg, key).await };
@@ -60,7 +66,7 @@ impl Store {
     /// What still runs of `writer` when no process of it holds its lock: the inserts of one that went before its end.
     async fn inserts_of(&self, writer: BodyWriter) -> Result<Runs, Error> {
         let inserts = match writer {
-            BodyWriter::Collect => self.chain_inserts_running().await?,
+            BodyWriter::Collect(_) => self.chain_inserts_running().await?,
             BodyWriter::Import(run) => {
                 let ids = self
                     .postgres_run(Again::Always, |pg| {
@@ -153,11 +159,12 @@ impl Store {
         slot.run(Again::Always, seen, |mut c| async move {
             let freed = async {
                 let tx = c.transaction().await.map_err(pg_error(at))?;
-                if writer == BodyWriter::Collect && !collect_silent(&tx, now).await? {
+                let of_collect = matches!(writer, BodyWriter::Collect(_));
+                if of_collect && !collect_silent(&tx, now).await? {
                     return Ok(0);
                 }
                 let key = match writer {
-                    BodyWriter::Collect => Key::COLLECT,
+                    BodyWriter::Collect(_) => Key::COLLECT,
                     BodyWriter::Import(run) => Key::import(run),
                 };
                 if !lock::try_in_transaction(&tx, &key).await?
@@ -165,7 +172,7 @@ impl Store {
                 {
                     return Ok(0);
                 }
-                if writer == BodyWriter::Collect {
+                if of_collect {
                     collect_fence::replace(&tx).await?;
                 }
                 let numbers = open_epoch::release(&tx, writer).await?;
@@ -187,8 +194,8 @@ impl Store {
         let ch = self.clickhouse();
         let running = async {
             match writer {
-                BodyWriter::Collect => {
-                    let ids = ChainIds::read(ch, tx.client(), Form::Collect).await?;
+                BodyWriter::Collect(_) => {
+                    let ids = ChainIds::read(ch, tx.client(), Form::Collect(Lane::Live)).await?;
                     ids.running(ch).await
                 }
                 BodyWriter::Import(run) => {

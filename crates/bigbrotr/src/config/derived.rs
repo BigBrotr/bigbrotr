@@ -31,7 +31,7 @@ pub(crate) const HISTORY_FLOOR: u64 = 20;
 /// History sockets per MB/s of `bandwidth`.
 const HISTORY_PER_MBS: u64 = 80;
 const MB: u64 = 1_000_000;
-/// The most cold bytes of one relay (`Collect::cold_per_relay`).
+/// The most cold bytes of one relay in a lane (`Collect::cold_per_relay`).
 pub(crate) const COLD_PER_RELAY: u64 = 32 * MB;
 /// The least: four events of the largest size (`max_event_size` is at most 512 KiB), so a relay over its quota has
 /// sent more than a few events of old months.
@@ -79,7 +79,7 @@ pub(crate) enum Cores {
 
 /// What ClickHouse and collect may use of the processor, in hundredths of a core: together the cores of the
 /// installation. PostgreSQL and the other roles have no limit: they use a few hundredths, and maintain a quarter of the
-/// machine while it computes the ranking (docs/spec/statistics.md#rank).
+/// cores while it computes the ranking (docs/spec/statistics.md#rank).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cpus {
     pub(crate) clickhouse: u64,
@@ -233,8 +233,9 @@ pub(crate) struct Collect {
     pub(crate) history_cap: u64,
     pub(crate) cold_total: u64,
     pub(crate) lists: u64,
-    /// The cold bytes one relay may hold before it is not read: a part of `cold_total`, so at a small memory 8
-    /// relays with old months fill the total only together, never one alone.
+    /// The cold bytes that one relay may hold in each lane, live and history, before the work of the lane stops for it:
+    /// 1/8 of the half of `cold_total` that the lane has, so at a small memory 8 relays with old months fill it only
+    /// together, never one alone.
     pub(crate) cold_per_relay: u64,
 }
 
@@ -280,7 +281,7 @@ impl Collect {
             history_cap: rest / 4,
             cold_total,
             lists: rest / 4,
-            cold_per_relay: (cold_total / 8).clamp(COLD_PER_RELAY_MIN, COLD_PER_RELAY),
+            cold_per_relay: (cold_total / 16).clamp(COLD_PER_RELAY_MIN, COLD_PER_RELAY),
         }
     }
 }

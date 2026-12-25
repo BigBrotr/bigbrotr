@@ -1,12 +1,14 @@
-//! `seen`: the one row with what collect has written since its first epoch (docs/spec/data.md#postgresql,
-//! docs/spec/api.md#res-status). The epoch transaction adds to it, so it counts each acknowledged epoch once and no
-//! other. `migrate` writes no row: a `restore` finds the engines of a new installation empty.
+//! `seen`: what collect has written since its first epoch (docs/spec/data.md#postgresql, docs/spec/api.md#res-status),
+//! one row for each lane, so the epoch transactions of the two never wait for one row. The epoch transaction adds to
+//! the row of its lane, so it counts each acknowledged epoch once and no other. `migrate` writes no row: a `restore`
+//! finds the engines of a new installation empty.
 
 use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
 use super::get;
+use crate::writer::Lane;
 use crate::{Error, pg_error};
 
 /// What one epoch adds.
@@ -22,14 +24,15 @@ pub struct Added {
     pub at: SystemTime,
 }
 
-/// Adds an epoch; the first one makes the row. The two day counts are of `ins` and of the day before it: an epoch of
-/// the next day moves them, and one of an earlier day, after the clock of the host was set back, starts them again.
-pub async fn add(c: &impl GenericClient, e: &Added) -> Result<(), Error> {
+/// Adds an epoch of `lane`; the first one makes the row. The two day counts are of `ins` and of the day before it: an
+/// epoch of the next day moves them, and one of an earlier day, after the clock of the host was set back, starts them
+/// again.
+pub async fn add(c: &impl GenericClient, lane: Lane, e: &Added) -> Result<(), Error> {
     let bigint = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
     c.execute(
-        "INSERT INTO seen AS s (id, events, sightings, relays, since, ins, events_ins, events_before) \
-         VALUES (1, $1, $2, ARRAY(SELECT DISTINCT r FROM unnest($3::integer[]) r ORDER BY r), $4, $5, $1, 0) \
-         ON CONFLICT (id) DO UPDATE SET \
+        "INSERT INTO seen AS s (lane, events, sightings, relays, since, ins, events_ins, events_before) \
+         VALUES ($6, $1, $2, ARRAY(SELECT DISTINCT r FROM unnest($3::integer[]) r ORDER BY r), $4, $5, $1, 0) \
+         ON CONFLICT (lane) DO UPDATE SET \
            events = s.events + EXCLUDED.events, sightings = s.sightings + EXCLUDED.sightings, \
            relays = CASE WHEN cardinality(EXCLUDED.relays) = 0 THEN s.relays ELSE \
              ARRAY(SELECT r FROM unnest(s.relays) r UNION SELECT r FROM unnest(EXCLUDED.relays) r ORDER BY 1) END, \
@@ -42,6 +45,7 @@ pub async fn add(c: &impl GenericClient, e: &Added) -> Result<(), Error> {
             &e.relays,
             &e.at,
             &i32::from(e.ins),
+            &lane.as_str(),
         ],
     )
     .await
@@ -49,12 +53,12 @@ pub async fn add(c: &impl GenericClient, e: &Added) -> Result<(), Error> {
     Ok(())
 }
 
-/// The row as it is read.
+/// The rows of both lanes as one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub events: i64,
     pub sightings: i64,
-    /// The relays that gave a sighting.
+    /// The relays that gave a sighting, in either lane.
     pub relays: i32,
     /// The seal of the first epoch.
     pub since: SystemTime,
@@ -76,11 +80,17 @@ impl Seen {
     }
 }
 
-/// `None` before the first acknowledged epoch.
+/// `None` before the first acknowledged epoch. The newest insert day is that of the lane which is further: the counts
+/// of the other lane move with it.
 pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
     let at = "read what collect has seen";
     c.query_opt(
-        "SELECT events, sightings, cardinality(relays), since, ins, events_ins, events_before FROM seen",
+        "WITH newest AS (SELECT max(ins) AS ins FROM seen) \
+         SELECT sum(events)::bigint, sum(sightings)::bigint, \
+           (SELECT count(DISTINCT r)::integer FROM seen, unnest(relays) AS r), min(since), newest.ins, \
+           sum(CASE WHEN s.ins = newest.ins THEN events_ins ELSE 0 END)::bigint, \
+           sum(CASE s.ins WHEN newest.ins THEN events_before WHEN newest.ins - 1 THEN events_ins ELSE 0 END)::bigint \
+         FROM seen AS s, newest GROUP BY newest.ins",
         &[],
     )
     .await

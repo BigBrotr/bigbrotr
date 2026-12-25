@@ -12,7 +12,7 @@ use bigbrotr_core::{Event, Level, RelayId, SessionId};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::testkit::{self, INSERT_INTO, TempDb};
 use bigbrotr_store::writer::{Ack, Change, CursorMove, Epoch, Stream};
 
 use chain_common::*;
@@ -27,7 +27,7 @@ mod chain {
 
     use super::*;
 
-    // The whole chain: hosts and checks in step 1 and 3, by_arrival before the bodies, by_time and by_author beside the
+    // The whole chain: hosts and checks in step 1 and 3, by_arrival beside the bodies, by_time and by_author beside the
     // other locators, samples beside the final rows, and the repeated rows of an epoch in its transaction.
 
     use bigbrotr_core::doc::CheckStatus;
@@ -36,7 +36,7 @@ mod chain {
     use bigbrotr_store::ops::{Hooks, repair};
     use bigbrotr_store::pg::rows::marked_day::{self as marks, Locator as Loc};
     use bigbrotr_store::writer::{
-        CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow, Transition,
+        CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow, SessionRow, Transition,
         UnsureBodies,
     };
 
@@ -233,7 +233,7 @@ mod chain {
 
     // Property: a commit stopped at any step of the chain (the right to insert into the table of that step revoked for
     // real, or the `batch` insert refused) acknowledges nothing: no `batch` row, so W does not move, no cursor, no
-    // sighting without its body, and no body of an epoch whose `by_arrival` rows were refused. After the grant, the same epoch leaves the record of a run with no fault,
+    // sighting without its body. After the grant, the same epoch leaves the record of a run with no fault,
     // row for row in every table before any merge: a step that the engine acknowledged is not sent again; and its `Ack`
     // counts the rows of the epoch once. A step is a case, with an epoch of its own events, hosts and relays on one
     // pair; the rows that its epoch added are compared, so a wrong step does not make the next one wrong. Source of
@@ -276,7 +276,7 @@ mod chain {
                 "a cursor moved",
             );
             t.eq(sightings_without_event(&db).await, 0);
-            if ["hosts", "relays", "by_arrival", "events"].contains(&step) {
+            if ["hosts", "relays", "events"].contains(&step) {
                 let bodies = ch_count(&db, "SELECT count() FROM events").await;
                 t.eq(bodies, (n - 1) * u64::try_from(EVENTS).unwrap());
             }
@@ -406,6 +406,138 @@ mod chain {
         w.commit(&bare).await.unwrap();
         assert_eq!(final_samples(&db).await, (1, 2));
         assert_eq!(journal_samples(&db).await, []);
+    }
+
+    /// `collect_span`, merged: a relay, and its first and last time in Unix milliseconds.
+    async fn collect_span(db: &TempDb) -> Vec<(u32, i64, i64)> {
+        db.clickhouse()
+            .query(
+                "SELECT relay, toUnixTimestamp64Milli(min(first_at)), toUnixTimestamp64Milli(max(last_at)) \
+                 FROM collect_span GROUP BY relay ORDER BY relay",
+            )
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    /// A session of `relay` that started at `at_ms`.
+    fn started(id: u64, relay: RelayId, at_ms: i64, status: Status) -> SessionRow {
+        SessionRow {
+            started_ms: at_ms,
+            ..session(id, relay, 0, 1, status)
+        }
+    }
+
+    /// A connection that collect tried.
+    fn tried(kind: CheckKind, host: u32, relay: RelayId, at_ms: i64) -> CheckRow {
+        let mut c = CheckRow::new(kind, host, relay.0, at_ms, CheckStatus::Fail);
+        c.method = 128;
+        c
+    }
+
+    // Property: `collect_span` has the first and the last time at which collect read each address, from what its own
+    // writer sends: a session from its start to its end, and a connection that failed; a `live` row and the checks of the
+    // census say nothing. A session that a crash left open has its start alone, and its end from the close of the next
+    // start on. A row that comes twice changes nothing, and neither writer can insert here by itself. Source of truth:
+    // docs/spec/data.md#collect-span, and the times written here.
+    #[tokio::test]
+    async fn collect_span_is_the_times_of_the_rows() {
+        const T: i64 = 1_796_860_000_000;
+        let db = TempDb::without_fsync().await;
+        let r = relays(&db, 5).await;
+        let h = hosts_of(&db, &r).await;
+        let mut e = testkit::epoch(1);
+        for s in [
+            started(1, r[0], T, Status::Open),
+            started(1, r[0], T, Status::Ok),
+            started(2, r[0], T - 5_000, Status::Interrupted),
+            started(3, r[4], W_MS - 50_000, Status::Open),
+        ] {
+            e.push_session(s);
+        }
+        for c in [
+            tried(CheckKind::Read, h[0], r[0], T + 7),
+            tried(CheckKind::Open, h[1], r[1], T + 70),
+            tried(CheckKind::Open, h[1], r[1], T + 90),
+            collect_check(h[2], r[2], T),
+        ] {
+            e.push_check(c).unwrap();
+        }
+        testkit::seal(&mut e, SEAL_MS, W_MS);
+        let mut w = db.writer().await;
+        w.commit(&e).await.unwrap();
+        let census = db.clickhouse_as("census");
+        for relay in [r[0], r[3]] {
+            census
+                .query("INSERT INTO checks (type, host, relay, at, round, method) VALUES ('open', 1, ?, 1000, 1, 1)")
+                .bind(relay.0)
+                .execute()
+                .await
+                .unwrap();
+        }
+        let mut want = [
+            (r[0].0, T - 5_000, ENDED_MS),
+            (r[1].0, T + 70, T + 90),
+            (r[4].0, W_MS - 50_000, W_MS - 50_000),
+        ];
+        assert_eq!(collect_span(&db).await, want);
+        assert_eq!(w.close_open_sessions().await.unwrap(), 1);
+        want[2].2 = W_MS;
+        assert_eq!(collect_span(&db).await, want);
+
+        for table in ["sessions", "checks"] {
+            let again = format!("INSERT INTO {table} SELECT * FROM {table}");
+            db.clickhouse().query(&again).execute().await.unwrap();
+        }
+        assert_eq!(collect_span(&db).await, want);
+        for user in ["collect", "census"] {
+            let by_hand = "INSERT INTO collect_span VALUES (9, now64(3), now64(3))";
+            let refused = db.clickhouse_as(user).query(by_hand).execute().await;
+            let refused = refused.expect_err(user).to_string();
+            assert!(refused.contains("ACCESS_DENIED"), "{user}: {refused}");
+        }
+        assert_eq!(collect_span(&db).await, want);
+    }
+
+    // Property: a row that `collect_span` refuses is refused to the chain, for a session and for a check: the epoch is
+    // not acknowledged, and sent again it is stored once more under the same key and is in `collect_span` then. Source of
+    // truth: docs/spec/data.md#collect-span ("When a view fails"), and the rows read by SQL.
+    #[tokio::test]
+    async fn a_time_that_collect_span_refuses_comes_again() {
+        const T: i64 = 1_796_860_000_000;
+        for table in ["sessions", "checks"] {
+            let db = TempDb::without_fsync().await;
+            let r = relays(&db, 1).await[0];
+            let h = hosts_of(&db, &[r]).await[0];
+            let mut e = testkit::epoch(1);
+            if table == "sessions" {
+                e.push_session(started(1, r, T, Status::Ok));
+            } else {
+                e.push_check(tried(CheckKind::Open, h, r, T)).unwrap();
+            }
+            testkit::seal(&mut e, SEAL_MS, W_MS);
+            let mut w = db.writer().await;
+            let rule = async |sql: &str| {
+                let sql = format!("ALTER TABLE collect_span {sql}");
+                db.clickhouse().query(&sql).execute().await.unwrap();
+            };
+            rule("ADD CONSTRAINT none CHECK relay = 0").await;
+            assert!(w.commit(&e).await.is_err(), "{table}");
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+            assert_eq!(collect_span(&db).await, []);
+            rule("DROP CONSTRAINT none").await;
+            w.commit(&e).await.unwrap();
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+            let last = if table == "sessions" { ENDED_MS } else { T };
+            assert_eq!(collect_span(&db).await, [(r.0, T, last)], "{table}");
+            let keys: u64 = db
+                .clickhouse()
+                .query(&format!("SELECT uniqExact(relay) FROM {table}"))
+                .fetch_one()
+                .await
+                .unwrap();
+            assert_eq!(keys, 1, "{table}");
+        }
     }
 
     // Property: an epoch with 3 `gone`, 1 `back` and 1 horizon, committed twice, leaves 4 `transitions` rows after
@@ -831,6 +963,11 @@ mod chain {
                 .is_err()
         );
         drop(w);
+        // As a chain leaves it: its number is open, so the completion keeps it.
+        db.postgres()
+            .batch_execute("INSERT INTO open_epoch (epoch, writer) VALUES (2, 'live')")
+            .await
+            .unwrap();
         let want = walked_samples(&events, &relays, 1_000);
 
         // Its `samples` insert refused: no sample, the row stays.
@@ -1010,29 +1147,6 @@ mod chain {
     }
 
     const LOCATORS: [Loc; 4] = [Loc::IdIndex, Loc::Tags, Loc::ByTime, Loc::ByAuthor];
-
-    /// Stops the merges of `table` and gives it 301 parts in one partition, one per insert block.
-    async fn above_300_parts(db: &TempDb, table: Loc) {
-        let ch = db.clickhouse();
-        let table = table.as_str();
-        ch.query(&format!("SYSTEM STOP MERGES {table}"))
-            .execute()
-            .await
-            .unwrap();
-        let columns = match table {
-            "id_index" => "'zzzzzzzz', number, 1, 'zzzz'",
-            "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz'",
-            "by_time" => "1, number, 'zzzzzzzz', 'zzzz'",
-            _ => "'zzzzzzzz', number, 1, 'zzzzzzzz'",
-        };
-        ch.query(&format!(
-            "INSERT INTO {table} SELECT {columns} FROM numbers(301) SETTINGS max_block_size = 1, \
-             max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0"
-        ))
-        .execute()
-        .await
-        .unwrap();
-    }
 
     // Property: `by_arrival` has one row for every body row of every acknowledged epoch, under the number of that epoch,
     // and no other row, while each other locator skips its insert (above 300 parts in a partition) and `by_arrival` has
@@ -2078,12 +2192,13 @@ mod chain {
     // Property: a locator insert has no chain id, so the `id_index` insert of epoch n, skipped at its deadline and
     // still running on the server, does not fail epoch n + 1: its first commit returns `Ok` while both `id_index`
     // inserts run, and `marked_day` holds the day of n. The inserts of relays, by_arrival, events, sightings and
-    // sessions carry the chain id of their table; the inserts of the four other locators carry none. Source of truth: a materialized view of `id_index`
-    // into a PostgreSQL table that a second session of this test holds locked, so each `id_index` insert waits on
-    // that lock until the test ends the session, never on a clock (an insert delay of the table runs out under load,
-    // and KILL does not end it); `system.processes`, `system.query_log` and `pg_stat_activity` as the admin user, the
-    // ids built here, and the marks read by SQL. The hang guard of each commit fails a writer that waits for the held
-    // insert of the epoch before.
+    // sessions carry the chain id of their table; the inserts of the four other locators carry none. What a view writes
+    // belongs to the insert of its table: `collect_span` is in the insert of sessions, under its id, and has none of its
+    // own. Source of truth: a materialized view of `id_index` into a PostgreSQL table that a second session of this test
+    // holds locked, so each `id_index` insert waits on that lock until the test ends the session, never on a clock (an
+    // insert delay of the table runs out under load, and KILL does not end it); `system.processes`, `system.query_log`
+    // and `pg_stat_activity` as the admin user, the ids built here, and the marks read by SQL. The hang guard of each
+    // commit fails a writer that waits for the held insert of the epoch before.
     #[tokio::test]
     async fn skipped_locator_runs_beside_next_epoch() {
         use bigbrotr_store::pg::rows::marked_day::{self, Locator};
@@ -2114,11 +2229,11 @@ mod chain {
         let ch = db.clickhouse();
         ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
         let ids: Vec<(String, String)> = ch
-            .query(
-                "SELECT DISTINCT splitByChar('.', tables[1])[2], query_id FROM system.query_log \
+            .query(&format!(
+                "SELECT DISTINCT {INSERT_INTO}, query_id FROM system.query_log \
                  WHERE current_database = currentDatabase() AND endsWith(user, '_collect') AND query_kind = 'Insert' \
-                 AND type = 'QueryStart'",
-            )
+                 AND type = 'QueryStart'"
+            ))
             .fetch_all()
             .await
             .unwrap();
@@ -2468,10 +2583,11 @@ mod chain {
     }
 
     // Property: a writer of collect that lost its lock session while it waited at code 216 sends nothing more: once
-    // the held id goes, its request on the lock session fails (or, when it saw the end first, the lock of the other
-    // process refuses its new session: `CollectLocked`), and no sighting of that epoch is written. So a live insert of another writer with
-    // the id stops this one, and the wait never lets a writer without the lock go on. Source of truth:
-    // `pg_terminate_backend`, the lock taken here by a second store, and `sightings` and the batch rows read by SQL.
+    // the held id goes, its request on the lock session fails (or, when it saw the end first, its new session finds the
+    // token of the other collect: `CollectFenced`), and no sighting of that epoch is written. So a live insert of
+    // another writer with the id stops this one, and the wait never lets a writer without the lock go on. Source of
+    // truth: `pg_terminate_backend`, the lock taken here by a second store, and `sightings` and the batch rows read by
+    // SQL.
     #[tokio::test]
     async fn lost_lock_in_the_wait_sends_nothing() {
         let db = TempDb::without_fsync().await;
@@ -2480,9 +2596,10 @@ mod chain {
         let relays = relays(&db, 2).await;
         let collect = db.store_as("collect").await;
         let mut a = collect
-            .collect_writer(collect.collect_lock().await.unwrap())
+            .collect_writers(collect.collect_lock().await.unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .live;
         a.stop_earlier_inserts().await.unwrap();
         a.commit(&walk(1, &synthetic(10), &relays, 100))
             .await
@@ -2510,10 +2627,10 @@ mod chain {
         kill_held(&db, &id).await;
         assert!(held.await.unwrap().is_err());
 
-        // The request on the ended session fails, or the writer already saw the end and its new session is refused.
+        // The request on the ended session fails, or the writer already saw the end and its new session is fenced.
         let e = task.await.unwrap().unwrap_err();
         assert!(
-            matches!(e, bigbrotr_store::Error::CollectLocked)
+            matches!(e, bigbrotr_store::Error::CollectFenced)
                 || matches!(&e, bigbrotr_store::Error::Postgres { at, .. } if at == "prove the collect lock"),
             "{e}"
         );

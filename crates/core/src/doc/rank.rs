@@ -6,8 +6,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Page;
+use super::page::costed;
 
 format_word!(RankFormat, "bigbrotr.rank/1");
+costed!(RankDoc: page.cost);
 format_word!(RankEstimateFormat, "bigbrotr.rank_estimate/1");
 
 // docs/spec/statistics.md#rank.

@@ -35,13 +35,13 @@ struct Column {
     codec: String,
 }
 
-/// Every table of `database`, read from the engine. A dictionary is no table: [`dictionaries`] reads it. A view holds
-/// no row: its contract is data.md#views, which the view tests check.
+/// Every table of `database`, read from the engine. A dictionary is no table, nor is a view that writes one:
+/// [`wholes`] reads them. Another view holds no row: its contract is data.md#views, which the view tests check.
 async fn tables(ch: &clickhouse::Client, database: &str) -> BTreeMap<String, Table> {
     let rows: Vec<(String, String, String, String, String, String)> = ch
         .query(
             "SELECT name, engine, engine_full, sorting_key, primary_key, partition_key FROM system.tables \
-             WHERE database = ? AND engine NOT IN ('Dictionary', 'View')",
+             WHERE database = ? AND engine NOT IN ('Dictionary', 'View', 'MaterializedView')",
         )
         .bind(database)
         .fetch_all()
@@ -110,12 +110,13 @@ async fn tables(ch: &clickhouse::Client, database: &str) -> BTreeMap<String, Tab
     out
 }
 
-/// Every dictionary of `database`: name to its `CREATE DICTIONARY` as the engine writes it, with the database name
-/// taken out, so two databases compare.
-async fn dictionaries(ch: &clickhouse::Client, database: &str) -> BTreeMap<String, String> {
+/// Every dictionary and every view that writes a table of `database`: name to its `CREATE` as the engine writes it, with
+/// the database name taken out, so two databases compare.
+async fn wholes(ch: &clickhouse::Client, database: &str) -> BTreeMap<String, String> {
     let rows: Vec<(String, String)> = ch
         .query(
-            "SELECT name, create_table_query FROM system.tables WHERE database = ? AND engine = 'Dictionary'",
+            "SELECT name, create_table_query FROM system.tables WHERE database = ? \
+             AND engine IN ('Dictionary', 'MaterializedView')",
         )
         .bind(database)
         .fetch_all()
@@ -146,14 +147,18 @@ fn engine_with_arguments(engine: &str, full: &str) -> String {
     full.to_owned()
 }
 
-/// Object name to its `CREATE TABLE bigbrotr.<name>` or `CREATE DICTIONARY bigbrotr.<name>` statement in the `sql`
+/// Object name to its `CREATE TABLE bigbrotr.<name>`, or that of a dictionary or a materialized view, in the `sql`
 /// blocks of `md`, with `bigbrotr.` left for [`Target::statement`] to replace, as `migrate` does.
 fn data_md_objects(md: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for block in md.split("```sql").skip(1) {
         let block = block.split("```").next().unwrap_or("");
         for statement in statements(block) {
-            for head in ["CREATE TABLE bigbrotr.", "CREATE DICTIONARY bigbrotr."] {
+            for head in [
+                "CREATE TABLE bigbrotr.",
+                "CREATE DICTIONARY bigbrotr.",
+                "CREATE MATERIALIZED VIEW bigbrotr.",
+            ] {
                 let Some(at) = statement.find(head) else {
                     continue;
                 };
@@ -192,11 +197,11 @@ fn compare_maps(
     }
 }
 
-/// Every difference between the tables and dictionaries of the migrated `db` and their DDL in `md`, one line each,
+/// Every difference between the tables, dictionaries and kept views of the migrated `db` and their DDL in `md`, one line each,
 /// naming the table and the column. The DDL of `md` is built in the empty pair `spec_db`, so the engine reads both
 /// texts the same way. Compared: the engine with its arguments, the sorting key, the primary key, the partition
 /// expression, the settings (index granularity, fsync, storage policy, merges), the data skipping indexes, and per
-/// column the type (with the enum values), the default and the codec; a dictionary by its whole definition. A column of
+/// column the type (with the enum values), the default and the codec; a dictionary and a view by the whole definition. A column of
 /// `md` with a `DEFAULT` that the migrated table lacks is an additive column of a later stage, not built yet. With
 /// `changed_from`, only the objects whose text differs between it and `md` are built and compared.
 async fn differences(
@@ -206,14 +211,14 @@ async fn differences(
     changed_from: Option<&str>,
 ) -> Vec<String> {
     let mut migrated = tables(db.clickhouse(), db.name()).await;
-    let mut migrated_dictionaries = dictionaries(db.clickhouse(), db.name()).await;
+    let mut migrated_wholes = wholes(db.clickhouse(), db.name()).await;
     let ddl = data_md_objects(md);
     if let Some(from) = changed_from.map(data_md_objects) {
         migrated.retain(|name, _| ddl.get(name) != from.get(name));
-        migrated_dictionaries.retain(|name, _| ddl.get(name) != from.get(name));
+        migrated_wholes.retain(|name, _| ddl.get(name) != from.get(name));
     }
     let mut out = Vec::new();
-    for name in migrated.keys().chain(migrated_dictionaries.keys()) {
+    for name in migrated.keys().chain(migrated_wholes.keys()) {
         match ddl.get(name) {
             None => out.push(format!("{name}: no CREATE bigbrotr.{name} in data.md")),
             Some(sql) => {
@@ -228,11 +233,11 @@ async fn differences(
         }
     }
     let spec = tables(spec_db.clickhouse(), spec_db.name()).await;
-    let spec_dictionaries = dictionaries(spec_db.clickhouse(), spec_db.name()).await;
-    for (name, m) in &migrated_dictionaries {
-        if let Some(s) = spec_dictionaries.get(name).filter(|s| *s != m) {
+    let spec_wholes = wholes(spec_db.clickhouse(), spec_db.name()).await;
+    for (name, m) in &migrated_wholes {
+        if let Some(s) = spec_wholes.get(name).filter(|s| *s != m) {
             out.push(format!(
-                "{name}: the dictionary {m} in the migrated engine, {s} in data.md"
+                "{name}: {m} in the migrated engine, {s} in data.md"
             ));
         }
     }
@@ -328,7 +333,13 @@ const V03: [&str; 15] = [
 
 /// The tables of v0.4 beside the statistics and working tables. Source of truth: the release lines of
 /// docs/spec/data.md (#transitions, #small-record, #locators).
-const V04: [&str; 4] = ["by_arrival", "imports", "prune_kept", "retention"];
+const V04: [&str; 5] = [
+    "by_arrival",
+    "imports",
+    "prune_kept",
+    "prune_stats",
+    "retention",
+];
 
 /// The tables and the column of v0.5 beside the statistics tables. Source of truth: the release lines of
 /// docs/spec/data.md (#sessions, #transitions, #census-tables, #census-derived).
@@ -550,7 +561,7 @@ async fn tables_match_data_md() {
             "SOURCE(CLICKHOUSE(USER 'canon_loader'",
             "SOURCE(CLICKHOUSE(USER 'reader'",
             &[
-                "canon: the dictionary CREATE DICTIONARY canon (`relay` UInt64, `canonical` UInt32) PRIMARY KEY \
+                "canon: CREATE DICTIONARY canon (`relay` UInt64, `canonical` UInt32) PRIMARY KEY \
                  relay SOURCE(CLICKHOUSE(USER 'canon_loader' QUERY 'SELECT toUInt64(relay), argMax(canonical, \
                  version) FROM relay_canon GROUP BY relay')) LIFETIME(MIN 0 MAX 0) LAYOUT(HASHED()) in the migrated \
                  engine, CREATE DICTIONARY canon (`relay` UInt64, `canonical` UInt32) PRIMARY KEY relay \
@@ -681,7 +692,7 @@ async fn tables_match_data_md() {
         ),
         (
             "  ins      integer NOT NULL,             -- insert day of the epoch's sightings and samples\n  \
-             n        integer NOT NULL,             -- sightings in rows",
+             n        integer NOT NULL,             -- entries in rows",
             "  n        integer NOT NULL,\n  ins      integer NOT NULL,",
             &[
                 "epoch_journal: columns epoch, ins, n, rows, m, samples in the migrated table only",

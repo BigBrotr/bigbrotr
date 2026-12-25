@@ -28,9 +28,9 @@ use super::common::role::{
 };
 use super::served::{ADMITTED_KNOWN, listening, scrape};
 use super::{
-    UNANSWERED_GAP, assert_doctor_zero, assert_invariants_zero, copies, doctor, env, gap_since,
-    invariants, live_only, live_only_ticking, live_pos, lock_free, lock_holder, pairs,
-    recovery_since, relay_ids, w_ms,
+    COLLECT, UNANSWERED_GAP, assert_doctor_zero, assert_invariants_zero, copies, doctor, env,
+    exited, gap_since, holders, invariants, live_only, live_only_ticking, live_pos, lock_free,
+    pairs, recovery_since, relay_ids, w_ms,
 };
 
 pub(super) fn now_ms() -> i64 {
@@ -86,7 +86,7 @@ async fn seed(db: &TempDb) -> Seeded {
     let w_ms = now_ms() - 600_000;
     pg.execute(
         "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-         VALUES (1, 'collect', timestamptz 'epoch' + $1::bigint * interval '1 millisecond', $2, 0, 0)",
+         VALUES (1, 'live', timestamptz 'epoch' + $1::bigint * interval '1 millisecond', $2, 0, 0)",
         &[&w_ms, &i32::try_from(w_ms / 86_400_000).unwrap()],
     )
     .await
@@ -163,21 +163,6 @@ async fn seeded_ids(db: &TempDb) -> Vec<u64> {
         .fetch_all()
         .await
         .unwrap()
-}
-
-/// Waits until the process has ended by itself, then reads its exit: a SIGTERM to a process that has exited and is
-/// not yet reaped is delivered to nothing, and `term` reaps it.
-async fn exited(c: Collect) -> (std::process::ExitStatus, String) {
-    let first = Instant::now();
-    while !c.ended() {
-        assert!(
-            first.elapsed() < DEADLINE,
-            "collect did not end; log:\n{}",
-            c.log()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    c.term().await
 }
 
 // start::killed_run_is_named_once. Property: a run that ends with no line of a clean stop is named by the next start, once,
@@ -301,9 +286,10 @@ async fn clean_stop_is_no_fault() {
 
 // Property: after an unclean stop, a cursor after W moves back to W, one with no position gets W, where the stop ended
 // live, and one before W, an older gap, does not move. The log says how many moved back; no session, cursor or relay
-// row is deleted; the `open` row is closed `interrupted` and covers nothing. Source of truth:
-// docs/spec/collect.md#start-stop-crash (step 3) and #sessions (the written window of a closed session is what it
-// covers; `open` covers nothing yet); the seeded rows of this test.
+// row is deleted; the `open` row is closed `interrupted` and covers nothing. After the clean stop of that start
+// `collect_span` has the times of every session: of the one that the start closed, and of those that the stop ended.
+// Source of truth: docs/spec/collect.md#start-stop-crash (step 3) and #sessions (the written window of a closed session
+// is what it covers; `open` covers nothing yet), docs/spec/data.md#collect-span; the seeded rows of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repair_after_unclean_stop() {
     let db = TempDb::new().await;
@@ -339,6 +325,61 @@ async fn repair_after_unclean_stop() {
         .unwrap()
         .get(0);
     assert_eq!(relay_rows, 3);
+
+    let read = async |from: &str| -> Vec<(u32, i64, i64)> {
+        let sql = format!(
+            "SELECT relay, toUnixTimestamp64Milli(min(a)), toUnixTimestamp64Milli(max(b)) FROM ({from}) \
+             GROUP BY relay ORDER BY relay"
+        );
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    };
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count() FROM sessions FINAL WHERE status = 'open'"
+        )
+        .await,
+        0
+    );
+    let rows = read(
+        "SELECT relay, started AS a, greatest(started, ended) AS b FROM sessions UNION ALL SELECT relay, at, at \
+         FROM checks WHERE type IN ('open', 'read') AND method = 128 AND relay != 0",
+    )
+    .await;
+    assert!(rows.iter().any(|r| r.2 > s.w_ms), "{rows:?}");
+    assert_eq!(
+        read("SELECT relay, first_at AS a, last_at AS b FROM collect_span").await,
+        rows
+    );
+}
+
+// Property: with history off the lane of history has nothing to write, and the time up to which an answer is whole goes on
+// all the same: the lane seals its epochs with no row, and each brings its W. Source of truth: the clock of the test,
+// the `batch` rows of the lane read by SQL, and docs/spec/flow.md#lanes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn as_of_goes_on_with_history_off() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 1).await;
+    for _ in 0..2 {
+        let now = now_ms();
+        wait_until("a W of the lane of history after now", &c, || async {
+            let sql = "SELECT count(*) FROM batch WHERE writer = 'bulk' AND w > to_timestamp($1::bigint / 1000.0)";
+            let after = db.postgres().query_one(sql, &[&now]).await.unwrap();
+            after.get::<_, i64>(0) > 0
+        })
+        .await;
+        // the last epoch of live can be older than this one: its next brings the rest
+        wait_until("an answer whole up to after now", &c, || async {
+            db.store().as_of_ms().await.unwrap() > Some(now)
+        })
+        .await;
+    }
+    let of_history = "SELECT count() FROM sessions WHERE method = 'neg' OR method = 'req' AND NOT JSONHas(filter, 'limit')";
+    assert_eq!(count(&db, of_history).await, 0);
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
 }
 
 // Property: a stop between the writes of the repair loses no part of it. A stop inside the completion of a cut epoch
@@ -360,7 +401,16 @@ async fn repair_stopped_midway_runs_again() {
     // ClickHouse: the completion writes it first.
     let relay = u32::try_from(s.held).unwrap();
     let mut entries = planted_bodies(&db, 1_000, 10, relay, 2).await;
-    let absent = (1, entries[0].1, 1_700_000_500, [7; 32], relay, 2, now_ms());
+    let absent = (
+        1,
+        entries[0].1,
+        1_700_000_500,
+        [7; 32],
+        relay,
+        2,
+        now_ms(),
+        10,
+    );
     entries.push(absent);
     let ins = today();
     put_journal(&db, 2, ins, &entries).await;
@@ -406,8 +456,8 @@ async fn repair_stopped_midway_runs_again() {
 }
 
 /// One journal entry as docs/spec/data.md#postgresql lays out `epoch_journal.rows`: kind, pubkey, created_at, id,
-/// relay, method, first_seen (ms).
-type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64);
+/// relay, method, first_seen (ms), the level at which the body arrives (0: it does not).
+type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64, i8);
 
 /// The rows of `epoch_journal`, read with SQL: epoch, ins, and the entries cut from the bytes here; `n` is checked.
 async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
@@ -423,9 +473,9 @@ async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
         .map(|r| {
             let bytes: Vec<u8> = r.get(3);
             let n: i32 = r.get(2);
-            assert_eq!(bytes.len(), usize::try_from(n).unwrap() * 87);
+            assert_eq!(bytes.len(), usize::try_from(n).unwrap() * 88);
             let entries = bytes
-                .chunks(87)
+                .chunks(88)
                 .map(|b| {
                     (
                         u16::from_le_bytes(b[0..2].try_into().unwrap()),
@@ -435,6 +485,7 @@ async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
                         u32::from_le_bytes(b[74..78].try_into().unwrap()),
                         i8::from_le_bytes(b[78..79].try_into().unwrap()),
                         i64::from_le_bytes(b[79..87].try_into().unwrap()),
+                        i8::from_le_bytes(b[87..88].try_into().unwrap()),
                     )
                 })
                 .collect();
@@ -443,11 +494,11 @@ async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
         .collect()
 }
 
-/// A journal row of `epoch` with `entries`, written with SQL in the layout of docs/spec/data.md#postgresql, as a
-/// crash leaves it.
+/// A journal row of `epoch` with `entries` and the open number of that epoch, taken by the live lane, written with SQL
+/// in the layout of docs/spec/data.md#postgresql, as a crash leaves them.
 async fn put_journal(db: &TempDb, epoch: i64, ins: i32, entries: &[Journaled]) {
     let mut bytes = Vec::new();
-    for (kind, pubkey, created_at, id, relay, method, first_seen) in entries {
+    for (kind, pubkey, created_at, id, relay, method, first_seen, level) in entries {
         bytes.extend_from_slice(&kind.to_le_bytes());
         bytes.extend_from_slice(pubkey);
         bytes.extend_from_slice(&created_at.to_le_bytes());
@@ -455,12 +506,20 @@ async fn put_journal(db: &TempDb, epoch: i64, ins: i32, entries: &[Journaled]) {
         bytes.extend_from_slice(&relay.to_le_bytes());
         bytes.extend_from_slice(&method.to_le_bytes());
         bytes.extend_from_slice(&first_seen.to_le_bytes());
+        bytes.extend_from_slice(&level.to_le_bytes());
     }
     let n = i32::try_from(entries.len()).unwrap();
     db.postgres()
         .execute(
             "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES ($1, $2, $3, $4)",
             &[&epoch, &ins, &n, &bytes],
+        )
+        .await
+        .unwrap();
+    db.postgres()
+        .execute(
+            "INSERT INTO open_epoch (epoch, writer) VALUES ($1, 'live')",
+            &[&epoch],
         )
         .await
         .unwrap();
@@ -502,7 +561,7 @@ async fn body_entries(db: &TempDb, from: u64, n: u64, relay: u32, method: i8) ->
         .map(|((pubkey, id, created_at), i)| {
             let pubkey: [u8; 32] = hex::decode(pubkey).unwrap().try_into().unwrap();
             let id: [u8; 32] = hex::decode(id).unwrap().try_into().unwrap();
-            (1, pubkey, *created_at, id, relay, method, seen + i)
+            (1, pubkey, *created_at, id, relay, method, seen + i, 10)
         })
         .collect()
 }
@@ -543,7 +602,7 @@ fn sighting_rows(entries: &[Journaled], ins: i32) -> Vec<SightingOf> {
     }
     let mut out: Vec<SightingOf> = first
         .values()
-        .map(|(kind, _, created_at, id, relay, method, seen)| {
+        .map(|(kind, _, created_at, id, relay, method, seen, _)| {
             let id = hex::encode_upper(id);
             (*created_at, id, *relay, *method, 0, *seen, ins, *kind)
         })
@@ -623,9 +682,9 @@ async fn token(db: &TempDb) -> String {
         .get(0)
 }
 
-/// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
+/// The chain id of the live lane for `table`, in the form of docs/spec/data.md#writer-stopped, built here.
 fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
-    format!("chain:{}:{table}:{token}", db.name())
+    format!("chain:{}:{table}:live:{token}", db.name())
 }
 
 /// The queries with the id `id` whose text holds `text`, as the admin user reads `system.processes`.
@@ -892,6 +951,8 @@ async fn replace_refused_stops_the_start() {
                 "SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100",
             )
             .with_setting("query_id", id)
+            // A test that ends before its KILL leaves no sleeping query: that one holds the CPU slots of every reader.
+            .with_setting("cancel_http_readonly_queries_on_client_close", "1")
             .execute()
             .await
         }
@@ -1305,7 +1366,7 @@ async fn sigterm_closes_history_at_w() {
     let w: i64 = db
         .postgres()
         .query_one(
-            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'collect'",
+            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'live'",
             &[],
         )
         .await
@@ -1688,7 +1749,11 @@ async fn unmigrated_waits_then_starts() {
     for c in &waiting {
         logged(c, older, 1).await;
     }
-    assert_eq!(lock_holder(&db).await, None, "empty: no lock");
+    assert_eq!(
+        holders(&db, COLLECT).await,
+        BTreeSet::new(),
+        "empty: no lock"
+    );
     assert_eq!(postgres_tables(&db).await, 0, "empty: nothing written");
 
     let half = Options {
@@ -1702,7 +1767,11 @@ async fn unmigrated_waits_then_starts() {
     waiting.push(live_only(&db, &urls(&net)));
     logged(&waiting[2], older, 1).await;
     assert!(waiting.iter().all(|c| !c.ended()));
-    assert_eq!(lock_holder(&db).await, None, "half: no lock");
+    assert_eq!(
+        holders(&db, COLLECT).await,
+        BTreeSet::new(),
+        "half: no lock"
+    );
     assert_eq!(postgres_tables(&db).await, 0, "half: nothing written");
 
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
@@ -1760,7 +1829,7 @@ async fn start_waits_for_an_apply() {
             == 1
     })
     .await;
-    assert_eq!(lock_holder(&db).await, None);
+    assert_eq!(holders(&db, COLLECT).await, BTreeSet::new());
     sql(format!(
         "INSERT INTO schema_migrations (version, name, sha256, applied) \
          VALUES (9999, 'from_a_later_release', '{sha}', now64(3))"
@@ -1969,7 +2038,7 @@ async fn exclusive_after_lost_hold(db: &TempDb) {
 /// The highest epoch of the `batch` rows of collect.
 async fn last_batch(db: &TempDb) -> Option<i64> {
     db.postgres()
-        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'collect'", &[])
+        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'live'", &[])
         .await
         .unwrap()
         .get(0)

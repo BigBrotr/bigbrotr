@@ -14,12 +14,13 @@ use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::LOCATORS;
-use bigbrotr_store::ops::prune::{self, History, Kept, Month};
+use bigbrotr_store::ops::prune::{self, History, Kept, Month, statistics};
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::{Store, disk};
 
 use crate::Error;
+use crate::stats::day::LOCK;
 use crate::stats::run::{self, FROM_EVENTS, Job, Session, pg_failed};
 
 /// The job row of the announcement, and the job lock of a round.
@@ -102,6 +103,11 @@ pub struct Round {
     /// The `prune_log` ids of the actions that had stopped in the middle and that the round finished first.
     pub finished: Vec<u64>,
     pub removed: Option<(Month, Kept)>,
+    /// The tables that never count the removed month: under a disk guard it went before they were built.
+    pub not_counted_by: Vec<&'static str>,
+    /// A month is due and stays for now, because the statistics do not hold all of it yet: the tables that wait for their
+    /// rebuild, or none of them when a day of the day job or a rebuild runs now.
+    pub waits: Option<Vec<&'static str>>,
     /// The plan after the removal; its `next` is announced when it is `asked`.
     pub plan: Plan,
 }
@@ -128,17 +134,33 @@ pub async fn round(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Option<
         // The wait can take hours, in which a person can free the space by hand.
         plan = read(job, &session, keep, now).await?;
     }
-    let mut removed = None;
+    let (mut removed, mut not_counted_by, mut waits) = (None, Vec::new(), None);
     if let Some(month) = plan.due(now) {
-        removed = Some((month, prune::keep(job.store, month).await?));
-        end(&session).await?;
-        plan = read(job, &session, keep, now).await?;
+        // With the lock no day of the day job and no rebuild changes the rows that the removal copies.
+        let alone = session.try_lock(LOCK).await?;
+        let not_built = statistics::not_whole(job.store).await?;
+        // A disk guard holds a rebuild back too, and only a removal ends it.
+        if (alone && not_built.is_empty())
+            || governor::disk_guarded(job.store, job.disk_free_min).await?
+        {
+            removed = Some((month, prune::keep(job.store, month).await?));
+            not_counted_by = not_built;
+            end(&session).await?;
+            plan = read(job, &session, keep, now).await?;
+        } else {
+            waits = Some(not_built);
+        }
+        if alone {
+            session.unlock(LOCK).await?;
+        }
     }
     announce(&session, keep, &plan).await?;
     session.unlock(JOB).await?;
     Ok(Some(Round {
         finished,
         removed,
+        not_counted_by,
+        waits,
         plan,
     }))
 }
