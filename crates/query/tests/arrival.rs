@@ -1179,19 +1179,20 @@ async fn a_position_before_the_window_is_refused() {
     }
 }
 
-// Property: the tail of the relay gives each event of the epochs of live once and in their order, in pages of any size,
-// and none of history or of an import; an epoch that one of these two holds open below them delays nothing, though the
-// walk of `events` waits for it; a tail whose position is older than the arrivals that are kept goes on at the first
-// one. Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and the epochs written here.
+// Property: the tail of the relay gives each event of the epochs of a lane once and in their order, in pages of any
+// size, and none of the other lane or of an import; an epoch that one of these holds open below them delays nothing,
+// though the walk of `events` waits for it; with a `since` it gives the events created then or later alone, and reaches
+// the same end; a tail whose position is older than the arrivals that are kept goes on at the first one. Source of
+// truth: docs/spec/api.md#archive-relay ("The live tail"), and the epochs written here.
 #[tokio::test]
 async fn the_tail_waits_for_no_other_writer() {
     const WEEK: u64 = 604_800_000;
     let db = database().await;
     let q = query(&db).await;
     let start = E0 / WEEK * WEEK;
-    let empty = q.arrivals_end().await.unwrap();
+    let empty = q.arrivals_end(Lane::Live).await.unwrap();
     epoch_of(&db, "live", start - 5, 3).await;
-    let old = q.arrivals_end().await.unwrap();
+    let old = q.arrivals_end(Lane::Live).await.unwrap();
     db.postgres()
         .batch_execute(&format!(
             "INSERT INTO open_epoch VALUES ({start}, 'import:7'), ({start} + 1, 'bulk')"
@@ -1202,17 +1203,20 @@ async fn the_tail_waits_for_no_other_writer() {
     epoch_of(&db, "live", start + 3, 3).await;
     epoch_of(&db, "bulk", start + 4, 2).await;
     epoch_of(&db, "live", start + 5, 3).await;
-    let tail = async |mut at, bytes| {
+    let tail_of = async |lane, since, mut at, bytes| {
         let mut ids = Vec::new();
         loop {
-            let read = q.arrived(at, bytes, budget(1_000_000)).await.unwrap();
+            let budget = budget(1_000_000);
+            let read = q.arrived(lane, || since, at, bytes, budget).await.unwrap();
             ids.extend(read.events.iter().map(|e| hex::encode(e.id().0)));
             if read.at == at {
+                assert_eq!(at, q.arrivals_end(lane).await.unwrap());
                 return ids;
             }
             at = read.at;
         }
     };
+    let tail = async |at, bytes| tail_of(Lane::Live, None, at, bytes).await;
     let ids = async |of: String| -> Vec<String> {
         let rows = stored(&db, &of).await;
         rows.into_iter().map(|(_, id)| id).collect()
@@ -1224,6 +1228,22 @@ async fn the_tail_waits_for_no_other_writer() {
     }
     let all = [ids(format!("epoch = {}", start - 5)).await, new.clone()].concat();
     assert_eq!(tail(empty, 1).await, all);
+    // the lane with an open epoch below; its events were created at `T0` and one second later
+    let of_bulk = ids(format!("epoch = {}", start + 4)).await;
+    let later = ids(format!("epoch = {} AND e.created_at > {T0}", start + 4)).await;
+    assert_eq!((of_bulk.len(), later.len()), (2, 1));
+    for (since, want) in [
+        (None, of_bulk.clone()),
+        (Some(T0), of_bulk),
+        (Some(T0 + 1), later),
+        (Some(T0 + 2), vec![]),
+    ] {
+        assert_eq!(
+            tail_of(Lane::Bulk, since, empty, 1).await,
+            want,
+            "{since:?}"
+        );
+    }
     // the walk of `events` ends below the open epoch
     let (items, _) = to_its_end(&q, &by_arrival("", 500)).await;
     assert_eq!(items.len(), 3);
@@ -1233,6 +1253,354 @@ async fn the_tail_waits_for_no_other_writer() {
     for at in [empty, old] {
         assert_eq!(tail(at, 1).await, new);
     }
+}
+
+// Property: a page of the tail takes the same statements whatever its events are, so that it follows what arrives: the
+// rows, the bodies, and the versions of those that have any. It has up to 500 events of any number of
+// epochs, or as many as its bytes hold, and no event comes twice. Source of truth: `system.query_log`, as admin, and the
+// epochs written here.
+#[tokio::test]
+async fn a_page_of_the_tail_has_few_statements() {
+    const PAGE: u64 = 1 << 20;
+    let db = database().await;
+    let q = query(&db).await;
+    let mut at = q.arrivals_end(Lane::Live).await.unwrap();
+    let mut number = E0;
+    // 99 events of 10 kB, each with 512 bytes beside its content, are the most in 1 MiB
+    for (kind, epochs, n, bytes, pages, statements) in [
+        (1, 1, 1, 1, 1, 2),
+        (1, 20, 5, 1, 1, 2),
+        (1, 1, 1_200, 1, 3, 2),
+        (30_023, 1, 1_200, 1, 3, 3),
+        (1, 1, 600, 10_000, 7, 2),
+    ] {
+        let what = format!("{epochs} epochs with {n} of kind {kind}, {bytes} bytes each");
+        let first = number;
+        for _ in 0..epochs {
+            run(
+                &db,
+                &format!(
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                     SELECT {kind}, SHA256(toString(number % 97)), {T0} + number % 60, SHA256(concat('{number}-', toString(number))), \
+                     unhex(repeat('00', 64)), [['d', toString(number)]], repeat('x', {bytes}), {bytes}, 'full', {INS} \
+                     FROM numbers({n})"
+                ),
+            )
+            .await;
+            let cond = format!(
+                "id IN (SELECT SHA256(concat('{number}-', toString(number))) FROM numbers({n}))"
+            );
+            arrive(&db, &number.to_string(), &cond).await;
+            number += STEP;
+        }
+        let reads = Reads::from_now(&db).await;
+        let (mut ids, mut taken) = (Vec::new(), 0);
+        loop {
+            let page = q.arrived(Lane::Live, || None, at, PAGE, ANSWER).await;
+            let page = page.unwrap();
+            if page.at == at {
+                break;
+            }
+            assert!(page.events.len() <= 500, "{what}");
+            ids.extend(page.events.iter().map(|e| hex::encode(e.id().0)));
+            at = page.at;
+            taken += 1;
+        }
+        let of = stored(&db, &format!("epoch >= {first}")).await;
+        let of: Vec<String> = of.into_iter().map(|(_, id)| id).collect();
+        assert_eq!(ids, of, "{what}");
+        assert_eq!(taken, pages, "{what}");
+        assert_eq!(reads.statements(&db).await, pages * statements, "{what}");
+    }
+}
+
+// Property: a limit of the engine does not stop the tail. While the bodies of a page are too large together for the memory
+// of one statement, or read too many rows, the page gets smaller and each event comes once. Source of truth: the events
+// written here: 200 of 100 kB, of which a statement with 50 MB cannot read half; then 40 authors in 20 granules, with a
+// budget of 12.
+#[tokio::test]
+async fn a_limit_of_the_engine_does_not_stop_the_tail() {
+    let db = database().await;
+    let q = query(&db).await;
+    let start = q.arrivals_end(Lane::Live).await.unwrap();
+    let write = async |ids: &str, author: &str, content: &str, n: u64| {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, {author}, {T0} + number, SHA256(concat('{ids}', toString(number))), unhex(repeat('00', 64)), [], \
+                 {content} AS c, length(c), 'full', {INS} FROM numbers({n})"
+            ),
+        )
+        .await;
+    };
+    let tail = async |mut at, max: u64| {
+        let mut ids = Vec::new();
+        loop {
+            let page = q.arrived(Lane::Live, || None, at, 1 << 20, budget(max));
+            let page = page.await.unwrap();
+            if page.at == at {
+                return (at, ids);
+            }
+            ids.extend(page.events.iter().map(|e| hex::encode(e.id().0)));
+            at = page.at;
+        }
+    };
+    let one = format!("unhex('{A1}')");
+    write("large", &one, "repeat('x', 100000)", 200).await;
+    arrive(&db, &E0.to_string(), "1").await;
+    let reader = db.reader().await;
+    let limit = async |bytes: u64| {
+        let sql = format!("ALTER USER {reader} MODIFY SETTINGS max_memory_usage = {bytes}");
+        run(&db, &sql).await;
+    };
+    limit(50_000_000).await;
+    let (at, ids) = tail(start, 1_000_000).await;
+    let of = stored(&db, "1").await;
+    assert_eq!(ids, of.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
+    assert_eq!(ids.len(), 200);
+
+    limit(1_000_000_000).await;
+    write("many", "SHA256(toString(number))", "'x'", 20 * 1_024).await;
+    let few = "id IN (SELECT SHA256(concat('many', toString(number * 500))) FROM numbers(40))";
+    arrive(&db, &(E0 + STEP).to_string(), few).await;
+    let (_, ids) = tail(at, 12 * 1_024).await;
+    let of = stored(&db, &format!("a.epoch = {}", E0 + STEP)).await;
+    assert_eq!(ids, of.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
+    assert_eq!(ids.len(), 40);
+}
+
+// Property: a page of large events asks for the bodies that have room, not for 500 at each step: after a page that its
+// bytes ended the next one has at most twice its rows, and 500 again once no row waits. Source of truth: the 40 events of
+// 500 kB written here, two for each page of 1 MiB, and `system.query_log`, as admin, for the rows that each page asks for.
+#[tokio::test]
+async fn a_page_of_large_events_asks_for_few() {
+    let db = database().await;
+    let q = query(&db).await;
+    let mut at = q.arrivals_end(Lane::Live).await.unwrap();
+    let write = async |number: u64, n: u64| {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, unhex('{A1}'), {T0} + number, SHA256(concat('{number}-', toString(number))), \
+                 unhex(repeat('00', 64)), [], repeat('x', 500000), 500000, 'full', {INS} FROM numbers({n})"
+            ),
+        )
+        .await;
+        let of = format!(
+            "id IN (SELECT SHA256(concat('{number}-', toString(number))) FROM numbers({n}))"
+        );
+        arrive(&db, &number.to_string(), &of).await;
+    };
+    let mut pages = Vec::new();
+    for (number, n) in [(E0, 40), (E0 + STEP, 1)] {
+        write(number, n).await;
+        loop {
+            let page = q.arrived(Lane::Live, || None, at, 1 << 20, ANSWER).await;
+            let page = page.unwrap();
+            if page.at == at {
+                break;
+            }
+            pages.push(page.events.len());
+            at = page.at;
+        }
+    }
+    assert_eq!(pages, [vec![2; 20], vec![1]].concat());
+    let asked: Vec<u64> = db
+        .query_log(
+            "SELECT toUInt64(extract(query, 'LIMIT ([0-9]+) WITH TIES')) FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryFinish' AND log_comment = 'query arrival read' \
+             AND query LIKE '%by_arrival%' ORDER BY event_time_microseconds",
+            pages.len(),
+        )
+        .await;
+    assert_eq!(asked, [vec![500], vec![4; 19], vec![500]].concat());
+}
+
+// Property: the tail gives the body that a merge would keep, though no part is merged: an event once whose `lean` row came
+// first, and none that the operator has lowered, though its `full` row is still there. Source of truth:
+// docs/spec/data.md#events (the version rule, `lowered`), and the rows written here, each in a part of its own.
+#[tokio::test]
+async fn the_tail_takes_the_row_that_wins() {
+    let db = database().await;
+    let q = query(&db).await;
+    let start = q.arrivals_end(Lane::Live).await.unwrap();
+    run(&db, "SYSTEM STOP MERGES events").await;
+    let mut ids = Vec::new();
+    for (n, rows) in [
+        [("full", 0), ("lean", 1)].as_slice(),
+        &[("lean", 0), ("full", 0)],
+        &[("full", 0), ("full", 0)],
+        &[("lean", 0)],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = format!("{n:02x}").repeat(32);
+        for (level, lowered) in *rows {
+            let content = if *level == "full" { "x" } else { "" };
+            run(
+                &db,
+                &format!(
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+                     VALUES (1, unhex('{A1}'), {T0}, unhex('{id}'), unhex(repeat('00', 64)), [], '{content}', 1, '{level}', {INS}, {lowered})"
+                ),
+            )
+            .await;
+        }
+        ids.push(id);
+    }
+    arrive(&db, &E0.to_string(), "1").await;
+    let page = q.arrived(Lane::Live, || None, start, 1 << 20, ANSWER).await;
+    let page = page.unwrap();
+    let got: Vec<String> = page.events.iter().map(|e| hex::encode(e.id().0)).collect();
+    assert_eq!(got, ids[1..3]);
+    assert_eq!(page.at, q.arrivals_end(Lane::Live).await.unwrap());
+}
+
+// Property: on any mix of rows whose parts are not merged the tail gives the ids that `FINAL` gives, in the order of
+// arrival and each once: a poorer and a richer row of one id, two of one level with another insert day, a lowered row
+// before and after a `full` one, a deleted row, versions that another one has replaced; events of these seconds beside
+// some of the last 20 years, in pages that end by their rows or by their bytes. Source of truth: `events FINAL` and
+// `current` by SQL, over rows that a hash of their number makes.
+#[tokio::test]
+async fn the_tail_gives_what_a_merge_keeps() {
+    const IDS: u64 = 1_500;
+    let db = database().await;
+    let q = query(&db).await;
+    let start = q.arrivals_end(Lane::Live).await.unwrap();
+    // No merge, but the mutation of a delete.
+    let no_merge = "ALTER TABLE events MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1";
+    run(&db, no_merge).await;
+    let h = |of: &str| format!("cityHash64(number, '{of}')");
+    for part in 0..6 {
+        let level = h(&format!("level {part}"));
+        let sql = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+             SELECT [1, 7, 0, 30023][{kind} % 4 + 1], SHA256(toString({author} % 40)), \
+                    if({time} % 3 = 0, {T0} - {time} % 630720000, {T0} + {time} % 7), SHA256(toString(number)), \
+                    unhex(repeat('00', 64)), [['d', toString({author} % 3)]], \
+                    if(l = 'full', repeat('x', {size} % 3000), ''), {size} % 3000, l, {INS} - {ins} % 3, \
+                    {level} % 11 = 0 AS is_lowered \
+             FROM (SELECT number, ['meta', 'lean', 'full', 'full', 'full'][{level} % 5 + 1] AS l FROM numbers({IDS})) \
+             WHERE {there} % 3 = 0",
+            kind = h("kind"),
+            author = h("author"),
+            time = h("time"),
+            size = h("size"),
+            ins = h(&format!("ins {part}")),
+            there = h(&format!("there {part}")),
+        );
+        run(&db, &sql).await;
+    }
+    run(
+        &db,
+        "DELETE FROM events WHERE cityHash64(id, 'gone') % 20 = 0 AND level = 'full'",
+    )
+    .await;
+    let coordinate = "kind, pubkey, if(kind = 0, '', tags[1][2])";
+    run(
+        &db,
+        &format!(
+            "INSERT INTO current SELECT {coordinate} AS d, max((created_at, bitNot(id))), 1 FROM events FINAL \
+             WHERE kind IN (0, 30023) GROUP BY kind, pubkey, d"
+        ),
+    )
+    .await;
+    let epoch = format!("{E0} + cityHash64(id, 'epoch') % 5 * {STEP}");
+    arrive(&db, &epoch, "1").await;
+
+    let of = stored(
+        &db,
+        &format!(
+            "e.level = 'full' AND (e.kind NOT IN (0, 30023) OR (e.created_at, bitNot(e.id)) IN \
+             (SELECT max((created_at, bitNot(id))) FROM events FINAL WHERE kind IN (0, 30023) GROUP BY {coordinate}))"
+        ),
+    )
+    .await;
+    let of: Vec<String> = of.into_iter().map(|(_, id)| id).collect();
+    assert!((400..1_000).contains(&of.len()), "{}", of.len());
+    // the last one has no room for a read by the times
+    for (bytes, budget) in [
+        (1 << 20, ANSWER),
+        (50_000, ANSWER),
+        (1 << 20, budget(3_000)),
+    ] {
+        let (mut ids, mut at) = (Vec::new(), start);
+        loop {
+            let page = q.arrived(Lane::Live, || None, at, bytes, budget).await;
+            let page = page.unwrap();
+            if page.at == at {
+                break;
+            }
+            ids.extend(page.events.iter().map(|e| hex::encode(e.id().0)));
+            at = page.at;
+        }
+        assert_eq!(ids, of, "pages of {bytes} bytes, {budget:?}");
+    }
+}
+
+// Property: a page of new events reads the granules of new events, not one for each author in each older part, though
+// each of these parts has an event that is dated in the future. Source of truth: `read_rows` of `system.query_log`: 4 old
+// parts, in which each of 40 authors fills a granule of 1,024 rows, so by the authors alone the page reads 160,000 rows.
+#[tokio::test]
+async fn new_events_open_no_older_part() {
+    let db = database().await;
+    let q = query(&db).await;
+    let mut at = q.arrivals_end(Lane::Live).await.unwrap();
+    run(&db, "SYSTEM STOP MERGES events").await;
+    let write = async |ids: &str, time: &str, n: u64| {
+        let sql = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, SHA256(toString(number % 40)), {time}, SHA256(concat('{ids}', toString(number))), \
+             unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS} FROM numbers({n})"
+        );
+        run(&db, &sql).await;
+    };
+    for part in 0..4 {
+        let time = format!("if(number = 7, {T0} + 86400, {T0} - number)");
+        write(&format!("old {part} "), &time, 40 * 1_024).await;
+    }
+    write("new ", &format!("{T0} + 60 + number"), 40).await;
+    let new = "id IN (SELECT SHA256(concat('new ', toString(number))) FROM numbers(40))";
+    arrive(&db, &E0.to_string(), new).await;
+    let reads = Reads::from_now(&db).await;
+    let page = q.arrived(Lane::Live, || None, at, 1 << 20, ANSWER).await;
+    let page = page.unwrap();
+    assert_eq!(page.events.len(), 40);
+    let read = rows(&reads.so_far(&db).await);
+    assert!(read < 10 * 1_024, "{read} rows");
+    at = page.at;
+    assert_eq!(at, q.arrivals_end(Lane::Live).await.unwrap());
+}
+
+// Property: a page of the tail asks from when on it takes events once it knows its epochs: one that is acknowledged in
+// between is in the next page, with the events that a subscription wants which began in between. In the other order its
+// events are passed over. Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and the epochs written
+// here, the second one while the page asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tail_asks_from_when_on_after_its_epochs() {
+    let db = database().await;
+    let q = query(&db).await;
+    let start = q.arrivals_end(Lane::Bulk).await.unwrap();
+    epoch_of(&db, "bulk", E0, 2).await;
+    let since = || {
+        let write = epoch_of(&db, "bulk", E0 + STEP, 2);
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(write));
+        Some(T0 + 60)
+    };
+    let page = q.arrived(Lane::Bulk, since, start, 1 << 20, ANSWER).await;
+    let page = page.unwrap();
+    assert!(page.events.is_empty());
+    let page = q
+        .arrived(Lane::Bulk, || Some(T0), page.at, 1 << 20, ANSWER)
+        .await
+        .unwrap();
+    let ids: Vec<String> = page.events.iter().map(|e| hex::encode(e.id().0)).collect();
+    let of = stored(&db, &format!("epoch = {}", E0 + STEP)).await;
+    assert_eq!(ids, of.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
+    assert_eq!(ids.len(), 2);
 }
 
 // Property: `arrived_since=now` gives no item and the cursor of the end of the data, which gives the next epoch and

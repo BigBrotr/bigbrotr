@@ -201,7 +201,7 @@ impl Body {
     }
 
     /// The event of a row at the level `full`: as its author signed it.
-    fn whole(self) -> EventBody {
+    pub(crate) fn whole(self) -> EventBody {
         EventBody {
             id: self.id,
             pubkey: self.pubkey,
@@ -844,8 +844,6 @@ pub(crate) struct Reads<'q> {
     share: Share,
     /// The ids of a filter of a relay that no part has found yet.
     unfound: Option<Unfound>,
-    /// The epochs that a walk by arrival reads; `None`: each one up to its end.
-    epochs: Option<Vec<u64>>,
     /// The most bytes of the events of a page.
     page_bytes: u64,
     /// The end of the time of the budget.
@@ -954,7 +952,6 @@ impl<'q> Reads<'q> {
             is_served: false,
             share: Share::Open,
             unfound: None,
-            epochs: None,
             page_bytes: PAGE_BYTES,
             deadline: Instant::now() + budget.max_time,
         }
@@ -964,13 +961,6 @@ impl<'q> Reads<'q> {
     #[must_use]
     pub(crate) fn of_bytes(self, page_bytes: u64) -> Self {
         Reads { page_bytes, ..self }
-    }
-
-    /// The same for a walk by arrival over `epochs` alone, in their order.
-    #[must_use]
-    pub(crate) fn of_epochs(self, epochs: Vec<u64>) -> Self {
-        let epochs = Some(epochs);
-        Reads { epochs, ..self }
     }
 
     /// The page of `f` after `page`, newest first, on `path` or on the cheapest ones. A request that a limit of its budget
@@ -2033,6 +2023,18 @@ fn own_locs(table: Table, f: &Filter) -> (String, usize) {
     (sql, rows.bytes)
 }
 
+/// The rows of `events AS e` that stand, of the `runs`: each the `PREWHERE` and the `WHERE` of a read of its own. Their
+/// conditions are on the key, so each version of a body is there, and the highest one is the row of the table after every
+/// merge: `FINAL` gives the same, in twice the time. The engine reads those of the columns that the outer statement names.
+fn standing_of(runs: impl Iterator<Item = String>) -> String {
+    let read = |run| format!("SELECT {KEY}, {BODY}, ver FROM bigbrotr.events AS e {run}");
+    let runs: Vec<String> = runs.map(read).collect();
+    format!(
+        "(SELECT {KEY}, {BODY} FROM ({}) ORDER BY {KEY}, ver DESC LIMIT 1 BY {KEY})",
+        runs.join(" UNION ALL ")
+    )
+}
+
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
 /// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of `run` neighbours. `words`: the
 /// condition of its search (`Reads::words`).
@@ -2083,23 +2085,15 @@ fn body_reads<T: Item>(
             }
             Member::Filter => String::new(),
         };
-        format!(
-            "SELECT {KEY}, {BODY}, ver FROM bigbrotr.events AS e {member}WHERE {}",
-            terms.join(" OR "),
-        )
+        format!("{member}WHERE {}", terms.join(" OR "))
     };
     let read = |chunk: &[Loc]| {
         let mut chunk: Vec<&Loc> = chunk.iter().collect();
         chunk.sort_by(|a, b| (a.kind, &a.pk, a.created_at).cmp(&(b.kind, &b.pk, b.created_at)));
-        let runs: Vec<String> = chunk.chunks(run).map(rows).collect();
-        // The conditions of a run are on the key, so each version of a body is there, and the highest one is the row of
-        // the table after every merge: `FINAL` gives the same, in twice the time. The engine reads those of the columns
-        // that the outer statement names.
         format!(
-            "SELECT {} FROM (SELECT {KEY}, {BODY} FROM ({}) ORDER BY {KEY}, ver DESC LIMIT 1 BY {KEY}) AS e \
-             WHERE {}{words}{cut} ORDER BY created_at DESC, id",
+            "SELECT {} FROM {} AS e WHERE {}{words}{cut} ORDER BY created_at DESC, id",
             T::COLUMNS,
-            runs.join(" UNION ALL "),
+            standing_of(chunk.chunks(run).map(rows)),
             exact(f, page)
         )
     };
