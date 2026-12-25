@@ -3,13 +3,13 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    EventDoc, EventRelay, EventRelaysDoc, PresenceWord, Proof, RemovalCause, UnknownReason,
+    EventRelay, EventRelaysDoc, PresenceWord, Proof, RemovalCause, UnknownReason,
 };
 use bigbrotr_core::url::escape;
-use bigbrotr_query::{EventRelayFilter, Query};
+use bigbrotr_query::{EventRelayFilter, FoundEvent};
 
 use super::blocks::Source;
-use super::event::{cause, event_id, reason, reasons, same_instant, title, word};
+use super::event::{cause, reason, reasons, same_instant, title, word};
 use super::fmt::{self, To};
 use super::head::{Context, Visit};
 use super::html::Html;
@@ -19,21 +19,22 @@ use super::state;
 use crate::http::Problem;
 use crate::http::params;
 
-/// The page of the relays of `doc` with one of `words`.
+/// The page of the relays of the event `found` with one of `words`.
 pub(super) async fn page(
     visit: &Visit,
-    doc: &EventDoc,
+    found: &FoundEvent,
     at_ms: Option<i64>,
     words: Vec<PresenceWord>,
     asked: &params::Page,
 ) -> Result<Html, Problem> {
-    let q: &Query = visit.query();
-    let id = event_id(&doc.event.id).ok_or_else(Problem::internal)?;
+    let doc = found.doc();
     let names: Vec<&str> = words.iter().map(|w| w.as_str()).collect();
     let names = names.join(",");
     let filter = EventRelayFilter::Words(words.clone());
     let at = at_ms.and_then(same_instant);
-    let list = q.event_relays(&id, at, &filter, asked.limit, asked.after(), visit.budget());
+    let list = visit
+        .query()
+        .event_relays(found, at, &filter, asked.limit, asked.after());
     let list = list.await?;
     // `at` binds each cursor, so the next page has it only when the reader gave it
     let query = |limit: u16| {

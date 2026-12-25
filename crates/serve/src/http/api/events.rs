@@ -30,7 +30,12 @@ async fn event(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer<
     p.done()?;
     let id = params::part("id", &id, reference)?;
     let at_ms = at.map(|t| i64::try_from(t.resolve(Axis::Clock, now_ms())).unwrap_or(i64::MAX));
-    let doc = caller.query().event(&id, at_ms, caller.budget()).await?;
+    let core = caller.query();
+    let found = core.event_found(&id, at_ms, caller.budget()).await?;
+    let (seen, marked) = caller
+        .both(core.event_seen(&found, None), core.event_marked(&found))
+        .await;
+    let (doc, _) = seen?.complete(marked?);
     Ok(Document(doc))
 }
 
@@ -54,8 +59,8 @@ async fn relays(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer
     let input = params::part("id", &id, reference)?;
     let (limit, after) = (page.limit, page.after());
     let core = caller.query();
-    let id = core.id_of(&input, caller.budget()).await?;
-    let doc = core.event_relays(&id, at, &filter, limit, after, caller.budget());
+    let found = core.event_found(&input, None, caller.budget()).await?;
+    let doc = core.event_relays(&found, at, &filter, limit, after);
     Ok(Document(doc.await?))
 }
 
