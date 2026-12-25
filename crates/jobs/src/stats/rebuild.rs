@@ -16,7 +16,7 @@ use bigbrotr_store::pg::rows::job;
 
 use crate::Error;
 use crate::stats::day::step::{self, Place, Rows, STEPS, Step, ZAPS, census_days};
-use crate::stats::day::{Failure, LOCK, last_closed, pass};
+use crate::stats::day::{self, Failure, LOCK, last_closed, pass};
 use crate::stats::monthly::{self, whole};
 use crate::stats::run::place::{self, Next};
 use crate::stats::run::{self, FROM_EVENTS, FROM_SIGHTINGS, Job, Limits, Session, removed};
@@ -51,6 +51,8 @@ pub struct Report {
     pub ended: Vec<Ended>,
     /// The tables that failed. Each one stays `rebuilding`, so the next `trigger` starts it again.
     pub failed: Vec<Failure>,
+    /// What failed in the days that the run counted for the other tables. The next run of their jobs tries it again.
+    pub beside: Vec<Error>,
 }
 
 /// A table after its rebuild.
@@ -466,10 +468,16 @@ async fn told(
         let taken = job::take(&session.pg, &lock_of(table.name()), SystemTime::now()).await?;
         rows.push((table.name(), taken));
     }
+    let held = (wanted.iter())
+        .flat_map(|table| table.after().iter().copied().chain([table.name()]))
+        .collect();
     let report = Rebuild {
         job,
         session: &session,
         removed,
+        held,
+        now,
+        start: Instant::now(),
         last: insert_day(day.unwrap_or(0))?,
         census: census.unwrap_or(0),
         canon: loaded(&session).await?,
@@ -705,6 +713,12 @@ struct Rebuild<'a> {
     job: Job<'a>,
     session: &'a Session,
     removed: Removed<'a>,
+    /// The tables that the run writes, and those that it reads: a part of its rows would have a day of a source that the
+    /// other parts lack.
+    held: Vec<&'static str>,
+    /// The time at the `start` of the run.
+    now: SystemTime,
+    start: Instant,
     /// The last closed insert day; 0 when no table of the run needs one.
     last: u16,
     /// The last day that has ended for the census (`census_days`); 0 when no table of the run is of these days.
@@ -723,6 +737,7 @@ impl Rebuild<'_> {
             months: Vec::new(),
             ended: Vec::new(),
             failed: Vec::new(),
+            beside: Vec::new(),
         };
         let mut old = BTreeMap::new();
         for table in wanted {
@@ -792,12 +807,18 @@ impl Rebuild<'_> {
                     continue;
                 }
                 (_, Some(failed)) => Err(not_built(failed)),
-                (Table::Day(step), None) => self.by_step(step, step.after, &old[name]).await,
+                (Table::Day(step), None) => {
+                    self.days_beside(&mut report).await;
+                    self.by_step(step, step.after, &old[name]).await
+                }
                 (Table::Month(table), None) => {
                     self.monthly(&[table], &old, &mut report).await?;
                     continue;
                 }
-                (Table::Whole(table), None) => self.whole(table, &old[name]).await,
+                (Table::Whole(table), None) => {
+                    self.days_beside(&mut report).await;
+                    self.whole(table, &old[name]).await
+                }
             };
             match ran {
                 Ok(ended) => report.ended.push(ended),
@@ -807,21 +828,26 @@ impl Rebuild<'_> {
         Ok(report)
     }
 
+    /// Counts the days that have closed meanwhile for the tables that the run neither writes nor reads: it holds the lock
+    /// of the day job to its end. A failure there ends no rebuild.
+    async fn days_beside(&self, report: &mut Report) {
+        let now = self.now + self.start.elapsed();
+        let health = Box::pin(health::run(self.job, now)).await;
+        report.beside.extend(health.err());
+        let days = day::days(self.job, self.session, now, self.limits, &self.held);
+        match Box::pin(days).await {
+            Ok(days) => report
+                .beside
+                .extend(days.failed.into_iter().map(|failure| failure.error)),
+            Err(error) => report.beside.push(error),
+        }
+    }
+
     /// Step 1: the table is `rebuilding`. Returns its checkpoint before that; a table with none holds no row.
     async fn begin(&self, table: &str) -> Result<Derived, Error> {
         let updated = SystemTime::now();
         let old = derived::get(&self.session.pg, table).await?;
-        let old = old.unwrap_or_else(|| Derived {
-            tbl: table.to_owned(),
-            done_ins: 0,
-            epoch: 0,
-            canon: 0,
-            canon_removed: None,
-            kept_months: Vec::new(),
-            rolled: 0,
-            state: State::Rebuilding,
-            updated,
-        });
+        let old = old.unwrap_or_else(|| Derived::first(table, State::Rebuilding, updated));
         let row = Derived {
             epoch: old.epoch + 1,
             state: State::Rebuilding,
@@ -913,6 +939,7 @@ impl Rebuild<'_> {
             }
         }
         for month in self.months(steps).await? {
+            self.days_beside(report).await;
             run::may_start(self.job).await;
             let start = Instant::now();
             // A copy holds every insert day up to its last one: only the days after it are read.
@@ -1194,6 +1221,7 @@ impl Rebuild<'_> {
         let count = months.iter().filter(|month| !gone.contains(month)).count();
         self.begins(&old[first.name], read.done, Some(count));
         for month in months {
+            self.days_beside(report).await;
             run::may_start(self.job).await;
             let start = Instant::now();
             let of_month: Vec<_> = (tables.iter().copied())

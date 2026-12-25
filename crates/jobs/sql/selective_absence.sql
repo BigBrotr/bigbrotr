@@ -12,7 +12,7 @@ WITH
     GROUP BY r),
   horizons AS (
     SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, groupArray((t_from, t_min)) AS rows
-    FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND at < cut GROUP BY r),
+    FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND ins <= {d:UInt16} GROUP BY r),
   limits AS (
     SELECT relay AS r, JSONExtract(facts, 'limitation', 'max_content_length', 'Nullable(UInt64)') AS most FROM nip11_facts),
   pairs AS (

@@ -3,7 +3,6 @@
 -- check samples it and no audit marks it gone, and beside the public request its count would say what its author has.
 INSERT INTO deletion_compliance_slice
 WITH
-  toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC') AS cut,
   '^[0-9a-f]{64}$' AS id_form,
   -- what a request can name of each event: its id, its coordinate and its author. A kind 5 has no effect on a request
   refs AS (
@@ -78,18 +77,18 @@ WITH
                WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
                  AND state = 'back')))) AS rows
     FROM transitions
-    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND at < cut
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND ins <= {d:UInt16}
     GROUP BY created_at, id, r),
   checks AS (
     SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
            groupArray((asked_at, outcome = 'served')) AS rows
     FROM samples FINAL
-    WHERE claim = 'deleted_target' AND outcome != 'not_checkable' AND asked_at < cut
+    WHERE claim = 'deleted_target' AND outcome != 'not_checkable' AND ins <= {d:UInt16}
       AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
     GROUP BY created_at, id, r),
   horizons AS (
     SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, groupArray((at, t_from, t_min)) AS rows
-    FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND at < cut GROUP BY r),
+    FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND ins <= {d:UInt16} GROUP BY r),
   audits AS (
     SELECT relay AS r, groupArray((ended, t_from, t_to, skipped)) AS rows
     FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) WHERE audit GROUP BY r)

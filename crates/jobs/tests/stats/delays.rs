@@ -2,8 +2,9 @@
 
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
-use bigbrotr_store::ops::prune::{self, History, Month};
+use bigbrotr_store::ops::prune::{self, Month};
 
+use crate::rebuild::prune_before;
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 use crate::run::{apart, limited, memory, sent, slice};
 
@@ -683,11 +684,7 @@ async fn a_removed_month() {
     assert_eq!(rig.read(DELAYS).await, delays);
     assert_eq!(rig.read(LAGS).await, lags);
 
-    let month = Month::parse("2026-11").unwrap();
-    let store = rig.db.store();
-    prune::before(store, month, History::LiveOnly, Some("2026-11"), false)
-        .await
-        .unwrap();
+    prune_before(&rig, "2026-11").await;
     rebuilt(&rig, &["write_relay_span"], D).await;
     let mut rows = Rows::default();
     list(&mut rows, 1, T - 30 * DAY, D + 1, &[(A, "")]);
@@ -759,6 +756,7 @@ async fn the_list_before_a_removed_one_holds_again() {
     prune::keep(rig.db.store(), Month::parse("2026-07").unwrap())
         .await
         .unwrap();
+    rig.locate().await;
     let months = "SELECT toYYYYMM(toDateTime(created_at)) FROM events WHERE kind = 10002";
     assert_eq!(rig.read(months).await, ["202606"]);
     rebuilt(&rig, &["write_relay_span"], D).await;

@@ -300,6 +300,7 @@ async fn every_column_names_a_codec() {
             "certs",
             "checks",
             "config_log",
+            "deletion_log",
             "docs",
             "events",
             "headline_log",

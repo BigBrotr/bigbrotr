@@ -41,6 +41,8 @@ pub(super) struct TransitionRecord {
     at: i64,
     state: i8,
     pub(super) session: u64,
+    /// 0 until the seal, as in `RetentionRecord`.
+    pub(super) ins: u16,
 }
 
 impl From<Transition> for TransitionRecord {
@@ -55,6 +57,7 @@ impl From<Transition> for TransitionRecord {
                 TransitionState::Back => 2,
             },
             session: t.session.0,
+            ins: 0,
         }
     }
 }
@@ -68,6 +71,7 @@ pub(super) struct RetentionRecord {
     t_from: u64,
     t_min: u64,
     n: u64,
+    pub(super) ins: u16,
 }
 
 impl From<Retention> for RetentionRecord {
@@ -80,6 +84,7 @@ impl From<Retention> for RetentionRecord {
             t_from: r.t_from,
             t_min: r.t_min,
             n: r.n,
+            ins: 0,
         }
     }
 }

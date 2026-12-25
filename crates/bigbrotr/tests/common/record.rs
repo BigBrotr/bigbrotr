@@ -80,8 +80,8 @@ pub(crate) async fn closed(db: &TempDb, day: u64) {
             "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
              SELECT arrayJoin(['active_authors', 'arrival_spread', 'author_cohort', 'author_counts', 'author_dist', 'author_kind', \
                'author_relay', 'author_volume_month', 'cited_day', 'coverage_month', 'coverage_span', 'current', \
-               'delay_first', 'deletion', 'deletion_compliance', 'id_checks', 'kind_day', 'list_span', 'no_holder_left', 'overlap', \
-               'relay_day', 'relay_declared', 'relay_kind_month', 'relay_list', 'relay_reach', 'relay_span', \
+               'delay_first', 'deletion', 'deletion_compliance', 'deletion_log', 'id_checks', 'kind_day', 'list_span', \
+               'no_holder_left', 'overlap', 'relay_day', 'relay_declared', 'relay_kind_month', 'relay_list', 'relay_reach', 'relay_span', \
                'replication', 'replication_month', 'seen_day', 'seen_only_here', 'selective_absence', \
                'selective_absence_author', 'write_relay_span']), {day}, 1, max(version), [], 'ok', now64(3) \
              FROM relay_canon"

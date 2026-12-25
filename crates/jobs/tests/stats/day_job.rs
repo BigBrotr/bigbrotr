@@ -189,7 +189,7 @@ async fn steps_in_order() {
         "kinds 0, 3, 10000 and 10002 of two authors"
     );
     let rows = "SELECT (SELECT count() FROM author_day), (SELECT count() FROM active_authors), \
-                (SELECT count() FROM deletion), \
+                (SELECT count() FROM deletion FINAL), \
                 (SELECT countIf(kind = 3 AND target != toFixedString('', 32)) FROM list_span), (SELECT count() FROM relay_list), \
                 (SELECT sum(n) FROM author_relay), (SELECT sum(n) FROM active_authors), \
                 (SELECT sum(n) FROM kind_day), (SELECT sum(n) FROM relay_day), \

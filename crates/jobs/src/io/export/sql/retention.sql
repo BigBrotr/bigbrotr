@@ -1,4 +1,4 @@
--- The horizons whose window overlaps the filter, of the audits that ended up to a cut: the columns of `bb.retention`
+-- The horizons whose window overlaps the filter, of the insert days up to a cut: the columns of `bb.retention`
 -- (docs/spec/data.md#views). A horizon has no kind: the filter on kinds takes no row out, as with the sessions.
 WITH
   (SELECT (groupArray(id), groupArray(url)) FROM (
@@ -17,7 +17,7 @@ SELECT
   h.t_min AS t_min,
   h.n AS gone_events
 FROM retention AS h
-WHERE toUInt16(toDate(h.at, 'UTC')) BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
+WHERE h.ins BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
   AND h.t_from <= {to:UInt64} AND h.t_min > {from:UInt64}
   AND ({relay:UInt32} = 0
        OR h.relay IN (SELECT id FROM relays

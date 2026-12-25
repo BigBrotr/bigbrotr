@@ -163,7 +163,7 @@ const VALIDATED: i64 = T0 + 721 * MIN;
 /// gives an `unknown` check, and a 503 while a socket to its host is open. Relay 3 is an alias. Relay 5 has no row before
 /// the day: it is validated in the middle of round 5. Relay 6 is a relay of collect alone, whose run of failed
 /// connections began the day before. Relay 7 has a state,
-/// an old document and no check, relay 8 a check of collect and no state.
+/// an old document and no check, relay 8 a check of collect and no state, relay 9 an old document alone.
 async fn a_day(rig: &Rig) {
     for (n, from, to, status) in ROUNDS {
         round(rig, n, from, to, status).await;
@@ -216,6 +216,7 @@ async fn a_day(rig: &Rig) {
         fail("open", 6, T0 + 3 * MIN, 0, "timeout"),
         live(6, noon + MIN, noon + 2 * MIN),
         nip11(7, before, 1, (0xe1, 0xf1)),
+        nip11(9, before, 1, (0xe2, 0xf2)),
     ];
     rows.extend(answer(1, T0 + 1, 2, 40, 60));
     rows.extend(answer(1, T0 + 6 * MIN, 3, 9_000, 9_000));
@@ -333,6 +334,7 @@ async fn relay_health_day_equals_direct() {
             r"6 2026-12-09 2 1 0 1 0 0 0 0 0 \N \N active unknown \N \N",
             r"7 2026-12-09 0 0 0 0 0 0 0 0 0 \N \N dormant unknown e1 f1",
             r"8 2026-12-09 1 1 0 0 0 0 0 0 0 \N \N   \N \N",
+            r"9 2026-12-09 0 0 0 0 0 0 0 0 0 \N \N   e2 f2",
         ]
     );
     let outcomes = "SELECT relay, answered, limited, failed, refused, unknown FROM relay_health_day FINAL \

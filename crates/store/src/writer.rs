@@ -25,7 +25,9 @@ use bigbrotr_core::doc::{Network, Provenance};
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, PubKey, RelayId, SessionId};
+use bigbrotr_core::{
+    Access, Event, EventId, Kind, Level, Method, PubKey, RelayId, SessionId, unix_ms,
+};
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::{Mutex, watch};
@@ -530,6 +532,15 @@ impl Epoch {
         }
         for s in &mut self.samples {
             s.ins = self.ins;
+        }
+        for s in &mut self.sessions {
+            s.ins = self.ins;
+        }
+        for t in &mut self.transitions {
+            t.ins = self.ins;
+        }
+        for r in self.retention.values_mut() {
+            r.ins = self.ins;
         }
     }
 
@@ -1739,14 +1750,15 @@ impl Writer {
         if open == 0 {
             return Ok(0);
         }
-        // The final row wins the merge by `ended`; at least `started`, so it never covers time before it.
+        // The final row wins the merge by `ended`; at least `started`, so it never covers time before it. Its insert day is
+        // that of now, which this start keeps open: the day of `ended` can be closed.
         self.ch
             .query(
-                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, \
-                 missing, remote_ids, bytes, messages, pages, rejected, unserved, tls, status) \
+                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, ins, \
+                 found, missing, remote_ids, bytes, messages, pages, rejected, unserved, tls, status) \
                  SELECT id, relay, access, method, filter, if(method = 'live', t_from, t_to), t_to, started, \
                  greatest(started, fromUnixTimestamp64Milli(least(if(method = 'neg', toInt64(?), toInt64(?)), \
-                   transform(relay, CAST(? AS Array(UInt32)), CAST(? AS Array(Int64)), toInt64(?))))), \
+                   transform(relay, CAST(? AS Array(UInt32)), CAST(? AS Array(Int64)), toInt64(?))))), ?, \
                  found, missing, remote_ids, bytes, messages, pages, rejected, unserved, tls, 'interrupted' \
                  FROM sessions FINAL WHERE status = 'open'",
             )
@@ -1755,6 +1767,7 @@ impl Writer {
             .bind(relays)
             .bind(times)
             .bind(w.live.max(w.bulk))
+            .bind(day(unix_ms(SystemTime::now())))
             .execute()
             .await
             .map_err(ch_error("close the open sessions"))?;
@@ -2474,6 +2487,8 @@ struct SessionRecord {
     t_to: u64,
     started: i64,
     ended: i64,
+    /// 0 until the seal.
+    ins: u16,
     found: u64,
     missing: u64,
     remote_ids: u64,
@@ -2512,6 +2527,7 @@ impl From<SessionRow> for SessionRecord {
             t_to: s.t_to,
             started: s.started_ms,
             ended: s.ended_ms,
+            ins: 0,
             found: s.found,
             missing: s.missing,
             remote_ids: s.remote_ids,

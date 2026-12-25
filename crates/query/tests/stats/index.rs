@@ -269,7 +269,7 @@ async fn available_as_the_documents() {
     }
 
     // one table behind: the day of the question is that of its document
-    done(&db, "deletion", D - 1, "ok").await;
+    done(&db, "deletion_log", D - 1, "ok").await;
     done(&db, "overlap", 0, "rebuilding").await;
     let behind = index(&q).await;
     assert_eq!(

@@ -290,15 +290,19 @@ fn rule(rec: &Rec, e: &Ev, relay: u32, map: u32, t: i64) -> Option<Answer> {
 /// The rows that the job writes into `coverage_span` for the insert day `day`: its own statement, as this crate may not
 /// depend on the crate of the jobs.
 async fn cover(db: &TempDb, day: u16) {
-    let sql = include_str!("../../jobs/sql/coverage_span.sql");
-    let sql = sql.replace(
-        "INSERT INTO coverage_span_next",
-        "INSERT INTO coverage_span",
-    );
+    let sql = include_str!("../../jobs/sql/coverage_span.sql")
+        .replace(
+            "INSERT INTO coverage_span_slice",
+            "INSERT INTO coverage_span",
+        )
+        .replace(" UNION ALL SELECT * FROM coverage_span_next", "");
     db.clickhouse()
         .query(&sql)
         .param("d1", day)
         .param("d2", day)
+        .param("lo", 0)
+        .param("hi", u32::MAX)
+        .param("every", false)
         .execute()
         .await
         .unwrap();

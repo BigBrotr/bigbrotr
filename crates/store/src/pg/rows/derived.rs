@@ -37,6 +37,23 @@ pub struct Derived {
     pub updated: SystemTime,
 }
 
+impl Derived {
+    /// The first row of `tbl`, with no day done and no rebuild.
+    pub fn first(tbl: &str, state: State, updated: SystemTime) -> Derived {
+        Derived {
+            tbl: tbl.to_owned(),
+            done_ins: 0,
+            epoch: 0,
+            canon: 0,
+            canon_removed: None,
+            kept_months: Vec::new(),
+            rolled: 0,
+            state,
+            updated,
+        }
+    }
+}
+
 /// The row of `tbl`, or `None` before its first job.
 pub async fn get(c: &impl GenericClient, tbl: &str) -> Result<Option<Derived>, Error> {
     let at = "read a derived checkpoint";

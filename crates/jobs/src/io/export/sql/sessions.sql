@@ -1,4 +1,4 @@
--- The closed sessions whose window overlaps the filter and which ended up to a cut (docs/spec/data.md#export).
+-- The closed sessions whose window overlaps the filter, of the insert days up to a cut (docs/spec/data.md#export).
 -- `seconds` is the window, its end excluded: the arrival of a live session, the `created_at` window of another one.
 WITH
   (SELECT (groupArray(id), groupArray(url)) FROM (
@@ -36,7 +36,7 @@ SELECT
   s.missing_known AS missing_known
 FROM sessions AS s FINAL
 WHERE s.status != 'open'
-  AND toUInt16(toDate(s.ended, 'UTC')) BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
+  AND s.ins BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
   -- the window starts in the filter, or the filter in the window: so an empty window counts where it lies
   AND seconds.1 <= {to:UInt64} AND (seconds.1 >= {from:UInt64} OR seconds.2 > {from:UInt64})
   AND ({relay:UInt32} = 0

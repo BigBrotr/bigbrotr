@@ -39,7 +39,8 @@ pub struct Incomplete {
 }
 
 impl Look {
-    pub(crate) async fn take(pg: &Client, locator: Locator) -> Result<Look, Error> {
+    /// The two signs of `locator` now, for a caller with a session of its own.
+    pub async fn take(pg: &Client, locator: Locator) -> Result<Look, Error> {
         // one trip for the two: `tokio-postgres` sends them in a pipeline
         let (marks, row) =
             tokio::try_join!(marked_day::list(pg), derived::get(pg, locator.as_str()))?;
@@ -88,6 +89,15 @@ impl Look {
     }
 }
 
+/// Whether the rebuild of one of `locators` waits or runs, which a prune queues: until its end the locator can have
+/// rows of removed events.
+pub async fn is_queued(pg: &Client, locators: &[Locator]) -> Result<bool, Error> {
+    let names: Vec<String> = locators.iter().map(|l| rebuild::job_name(*l)).collect();
+    let states = job::states(pg, &names).await?;
+    let is_open = |state| matches!(state, job::State::Queued | job::State::Running);
+    Ok(states.into_iter().any(|(_, state)| is_open(state)))
+}
+
 impl Store {
     /// The two signs of `locator` now.
     pub(crate) async fn look(&self, locator: Locator) -> Result<Look, Error> {
@@ -97,19 +107,13 @@ impl Store {
 }
 
 impl Coordination {
-    /// Whether the rebuild of one of `locators` waits or runs, which a prune queues: until its end the locator can have
-    /// rows of removed events.
+    /// `is_queued` on a session of the pool.
     pub async fn is_queued(&self, locators: &[Locator]) -> Result<bool, Error> {
-        let names: Vec<String> = locators.iter().map(|l| rebuild::job_name(*l)).collect();
-        let names = &names;
-        let states = self
-            .run(Again::Always, |pg| async move {
-                let states = job::states(&pg, names).await;
-                (pg, states)
-            })
-            .await?;
-        let is_open = |state| matches!(state, job::State::Queued | job::State::Running);
-        Ok(states.into_iter().any(|(_, state)| is_open(state)))
+        self.run(Again::Always, |pg| async move {
+            let queued = is_queued(&pg, locators).await;
+            (pg, queued)
+        })
+        .await
     }
 
     /// The two signs of `locator` now.

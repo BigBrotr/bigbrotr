@@ -370,7 +370,7 @@ async fn outbox_record() -> TempDb {
         run(
             &db,
             &format!(
-                "INSERT INTO retention VALUES ({relay}, {}, {relay}, 'anon', 0, {t_min}, 1)",
+                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES ({relay}, {}, {relay}, 'anon', 0, {t_min}, 1)",
                 ago(1)
             ),
         )

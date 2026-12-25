@@ -214,8 +214,7 @@ async fn removal_causes_equal_direct() {
     rig.run(D + 1).await;
 
     let causes = "SELECT lower(hex(id)), cause FROM gone_causes(a = 0, b = 18446744073709551615, i = repeat('00', 32), \
-                  j = repeat('ff', 32), \
-                  since = toDateTime64(0, 3, 'UTC'), until = toDateTime64(4000000000, 3, 'UTC')) ORDER BY id";
+                  j = repeat('ff', 32), d1 = 0, d2 = 65535) ORDER BY id";
     let mut by_hand: Vec<String> = dropped
         .iter()
         .filter(|d| !d.2.is_empty())

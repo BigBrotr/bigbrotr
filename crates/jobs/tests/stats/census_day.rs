@@ -496,10 +496,12 @@ async fn day_after_its_round() {
         .iter()
         .map(|t| t.table)
         .collect();
-    assert_eq!(built, ["relay_reach"], "the health has no day");
+    assert_eq!(built, ["relay_reach"], "the health had no day");
+    let done = "SELECT done_ins FROM derived_state FINAL WHERE tbl = 'relay_health_day'";
     assert_eq!(
-        health::run(rig.job(), after(D)).await.unwrap(),
-        Some(vec![D])
+        rig.read(done).await,
+        [D.to_string()],
+        "the rebuild counted it"
     );
     let built: Vec<_> = trigger()
         .await

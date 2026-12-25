@@ -260,7 +260,7 @@ SELECT t_from, t_to, sessions FROM bb.coverage(relay = 'wss://relay.damus.io', m
 | t_from | UInt64 | Start of a covered created_at window, included, Unix seconds. |
 | t_to | UInt64 | End of the window, excluded. |
 | sessions | UInt64 | Closed sessions whose written windows make up the window. |
-| as_of | Nullable(Date) | The last UTC day that the windows of the relay were computed for: they hold the sessions that ended up to it. |
+| as_of | Nullable(Date) | The last UTC day that the windows of the relay were computed for: they hold the sessions of the insert days up to it. |
 
 ## bb.coverage_month
 
@@ -479,6 +479,32 @@ SELECT relay, kind, told, still_served, still_announced, removed, unknown FROM b
 | removed | UInt64 | Targets that it no longer has. |
 | unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
+
+## bb.deletion_log
+
+Statistics view.
+
+What the requests to delete (NIP-09) and to vanish (NIP-62) asked for after each closed insert day, over all months: one row per day. A target of another author counts in no column.
+
+Answers: How many events did their authors ask to delete, and how did that grow?
+
+Cost: ms: one row per insert day.
+
+```sql
+SELECT insert_day, ids_stored, ids_not_stored, coordinates, vanish_requests FROM bb.deletion_log ORDER BY insert_day DESC LIMIT 30
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| insert_day | Date | The closed insert day after which the requests were counted, UTC. |
+| ids_stored | UInt64 | Distinct event ids that their author asked to delete and the record held. |
+| ids_not_stored | UInt64 | Distinct event ids of a request that the record did not hold, or of a kind that relays serve only to a party. |
+| coordinates | UInt64 | Distinct coordinates that their author asked to delete. |
+| vanish_requests | UInt64 | Authors who asked to vanish. |
+| marked_by_id | UInt64 | Current events that such a request named by id. |
+| marked_by_coordinate | UInt64 | Current events that such a request named by coordinate, at or before it. |
+| marked_by_vanish | UInt64 | Current events of an author who asked every relay to forget them, at or before the request. |
+| written_at | DateTime64(3) | When the row was written, UTC milliseconds. |
 
 ## bb.derived_state
 

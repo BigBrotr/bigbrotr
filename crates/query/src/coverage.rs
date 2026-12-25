@@ -352,7 +352,7 @@ impl Query {
              FROM bigbrotr.sessions AS s FINAL INNER JOIN addresses AS a ON a.id = s.relay \
              WHERE s.relay IN (SELECT id FROM addresses) AND s.method IN ('req', 'neg') \
                AND s.status IN ('refused_auth', 'refused_size', 'refused_age') \
-               AND s.ended < toDateTime64(toDate({day}) + 1, 3, 'UTC') GROUP BY a.canonical, method",
+               AND s.ins <= {day} GROUP BY a.canonical, method",
             ids.join(", ")
         );
         self.read(&sql, "refusals of the relays", rest).await

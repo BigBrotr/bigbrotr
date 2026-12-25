@@ -495,10 +495,10 @@ impl TempDb {
     }
 
     /// A store of this pair whose jobs run under `settings` and not under those of `bb_jobs`: the profile
-    /// `TempDb::own("jobs")`, for a limit that a test can reach (docs/spec/flow.md#jobs-limits).
+    /// `TempDb::own("jobs")`, for a limit that a test can reach (docs/spec/flow.md#jobs-limits). Another call changes them.
     pub async fn store_limited(&self, settings: &str) -> Store {
         let profile = self.own("jobs");
-        let sql = format!("CREATE SETTINGS PROFILE {profile} SETTINGS {settings}");
+        let sql = format!("CREATE SETTINGS PROFILE OR REPLACE {profile} SETTINGS {settings}");
         self.clickhouse()
             .query(&sql)
             .execute()

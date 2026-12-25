@@ -47,16 +47,10 @@ pub async fn run(job: Job<'_>, now: SystemTime) -> Result<Option<Vec<Day>>, Erro
     if !session.try_lock(REBUILD).await? {
         return Ok(None);
     }
-    let mut row = derived::get(&session.pg, TABLE).await?.unwrap_or(Derived {
-        tbl: TABLE.to_owned(),
-        done_ins: 0,
+    let row = derived::get(&session.pg, TABLE).await?;
+    let mut row = row.unwrap_or_else(|| Derived {
         epoch: 1,
-        canon: 0,
-        canon_removed: None,
-        kept_months: Vec::new(),
-        rolled: 0,
-        state: State::Ok,
-        updated: now,
+        ..Derived::first(TABLE, State::Ok, now)
     });
     if asked(&session).await? {
         let ids = job::take(&session.pg, REBUILD, now).await?;
@@ -67,7 +61,7 @@ pub async fn run(job: Job<'_>, now: SystemTime) -> Result<Option<Vec<Day>>, Erro
     }
     let mut days = Vec::new();
     while let Some(day) = next(job, Some(row.done_ins), now).await? {
-        write(job, &session, day).await?;
+        write(job, &session, day, row.done_ins + 1 != day).await?;
         (row.done_ins, row.updated) = (day, SystemTime::now());
         session.checkpoint(job, &row).await?;
         days.push(day);
@@ -156,12 +150,12 @@ struct HealthDay {
     rounds: Rounds,
 }
 
-/// Writes the rows of `day`: a relay has one when it has a state at the end of the day, a census check in the day, or a
-/// round of the day that judged it.
-async fn write(job: Job<'_>, session: &Session, day: Day) -> Result<(), Error> {
+/// Writes the rows of `day`: a relay has one when it has a state or a document at the end of the day, a census check in
+/// the day, or a round of the day that judged it. `first`: the table does not have the day before.
+async fn write(job: Job<'_>, session: &Session, day: Day, first: bool) -> Result<(), Error> {
     let ins = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
-    let checked: Vec<Checked> =
-        run::rows(job, sql::load(TABLE)?, &[("d", ins.into())], TABLE).await?;
+    let params = [("d", ins.into()), ("first", first.into())];
+    let checked: Vec<Checked> = run::rows(job, sql::load(TABLE)?, &params, TABLE).await?;
     let mut rounds = rounds(job, i64::from(day) * DAY_MS).await?;
     let mut rows: Vec<HealthDay> = checked
         .into_iter()
