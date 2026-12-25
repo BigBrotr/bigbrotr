@@ -988,11 +988,17 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     let lives = roles::roles(rows, limits.runs(), collect.as_ref(), now_ms);
     let judge = |name: &str| lives.iter().find(|r| r.role == name);
     // A chain that stands still ends no epoch, so the times of the epochs before it say nothing of now: the age of its
-    // own epoch does. The epoch of a process that is gone has nothing to tell: its role is down.
+    // own epoch does. The epoch of a process that is gone has nothing to tell: its role is down, or the next process is
+    // about to end it, before its first tick.
+    let session = rows.sessions.live.get(COLLECT).copied().flatten();
+    let starts_ms = session
+        .map(unix_ms)
+        .filter(|s| collect.as_ref().is_none_or(|c| c.at_ms < *s));
     let stands = rows
         .open_epoch
         .live
         .filter(|_| judge(COLLECT).is_some_and(|r| r.alive))
+        .filter(|epoch| starts_ms.is_none_or(|start| *epoch >= start))
         .map(|epoch| float(unsigned(now_ms.saturating_sub(epoch))) / 1000.0)
         .filter(|age_s| *age_s > LIVE_LAG_S);
     let measured = collect.as_ref().map(Collect::measured);

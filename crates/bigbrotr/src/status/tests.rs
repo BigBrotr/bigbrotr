@@ -2404,6 +2404,33 @@ fn a_lane_that_stands_still_says_so() {
     assert_eq!((lag.live_p95_s, lag.chain_s), (Some(5.001), Some(5.001)));
 }
 
+// status::an_epoch_of_the_process_before_says_nothing. Property: a collect that starts after a kill finds the open epoch
+// of the process before it, as old as the time that collect was off, and ends it before its first tick. It is the lag
+// of no event of now: no number changes, whatever its age. An epoch that the new process sealed counts, and so does one
+// that is older than the session of a collect that ticks: it took the schema lock again on a new connection. Source of
+// truth: docs/spec/api.md#res-status (`lag`); the ages written here.
+#[test]
+fn an_epoch_of_the_process_before_says_nothing() {
+    let lag = |tick_ms: i64, session_ms: i64, sealed_ms: i64| {
+        let mut part = part(NOW - tick_ms);
+        part["lag"]["live_p95_s"] = json!(0.31);
+        let mut rows = rows(governor(NOW - tick_ms, Some(part)));
+        rows.open_epoch.live = Some(NOW - sealed_ms);
+        let session = Some(at(NOW - session_ms));
+        rows.sessions.live.insert("collect".to_owned(), session);
+        build(&rows, &derived().limits(), NOW)
+            .unwrap()
+            .doc
+            .lag
+            .live_p95_s
+    };
+    const NIGHT: i64 = 8 * 3_600_000;
+    assert_eq!(lag(NIGHT, 4_000, NIGHT - 3_000), Some(0.31));
+    assert_eq!(lag(12_000, 9_000, 10_000), Some(0.31));
+    assert_eq!(lag(NIGHT, 20_000, 15_000), Some(15.0));
+    assert_eq!(lag(2_000, 12_000, 60_000), Some(60.0));
+}
+
 // status::a_late_role_is_not_down. Property: at a fixed reading time, a collect whose process lives (its session holds
 // the schema lock) and whose last tick is older than 30 s is `late` with the verdict `warn` and the stage that holds it;
 // after 10 min the verdict is `RoleDown` with a restart as its fix, and no line starts a role that runs. One with no
