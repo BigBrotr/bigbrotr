@@ -446,16 +446,27 @@ async fn a_prune_waits_for_the_day_job() {
     assert_eq!(copied(&db).await, (80, 80));
 }
 
-// Property (restricted: a full disk): under a disk guard, where the holder of that lock stands still, `prune --before` does
-// not wait. Source of truth: docs/spec/flow.md#disk ("The guards must not block the way out").
+// Property (restricted: a full disk): `prune --before` does not wait for a holder of that lock that stands still until a
+// removal frees space: the day job under the collection guard, and a rebuild, which has no lock `day_job`, past the history
+// guard. Source of truth: docs/spec/flow.md#disk ("The guards must not block the way out").
 #[tokio::test]
-async fn a_prune_on_a_full_disk_waits_for_no_day() {
-    let db = with_two_tables().await;
-    db.postgres().execute(DAY_PASS, &[]).await.unwrap();
-    engine_refusal(&db, u64::MAX / 2).await;
-    let doc = within("a prune under a disk guard", prune_m(db.store())).await;
-    assert_eq!(doc.unwrap().id, Some(1));
-    assert_eq!(copied(&db).await, (70, 40));
+async fn a_prune_on_a_full_disk_waits_for_no_one_that_stands_still() {
+    const DAY_JOB: &str = "SELECT pg_advisory_lock(hashtext('day_job')::bigint)";
+    for is_day in [true, false] {
+        let db = with_two_tables().await;
+        db.postgres().execute(DAY_PASS, &[]).await.unwrap();
+        let free = bigbrotr_store::disk::volume(db.store()).await.unwrap().free;
+        let refuse = if is_day {
+            db.postgres().execute(DAY_JOB, &[]).await.unwrap();
+            u64::MAX / 2
+        } else {
+            free / 3 * 2
+        };
+        engine_refusal(&db, refuse).await;
+        let doc = within("a prune under a disk guard", prune_m(db.store())).await;
+        assert_eq!(doc.unwrap().id, Some(1));
+        assert_eq!(copied(&db).await, (70, 40));
+    }
 }
 
 // Property: the copies that a person has forgotten (`rebuild --drop-removed`) are off the disk, not hidden in it, and those

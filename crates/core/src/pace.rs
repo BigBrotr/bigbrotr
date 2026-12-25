@@ -36,6 +36,7 @@ impl OwnHosts {
         OwnHosts(Arc::new(names.into_iter().collect()))
     }
 
+    // Not a parser: the host is a key of the set.
     pub fn has(&self, host: &str) -> bool {
         self.0.contains(host)
     }

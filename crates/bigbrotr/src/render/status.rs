@@ -584,7 +584,9 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
 fn held_by_a_guard(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let d = &doc.disk;
     let wait = |guard: u64, work: &str| {
-        let line = format!("{work} for more than {} of free space", disk_size(guard));
+        // Where the guard ends: 1/15 of the refusal above it (docs/spec/flow.md#disk).
+        let ends = guard.saturating_add(d.refuse_bytes / 15);
+        let line = format!("{work} for more than {} of free space", disk_size(ends));
         (d.free_bytes < guard).then(|| vec![line])
     };
     let ranking = if m.rank.is_some() { "ranking, " } else { "" };

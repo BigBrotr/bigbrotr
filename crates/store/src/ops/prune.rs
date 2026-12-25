@@ -1464,8 +1464,8 @@ pub async fn finish_running_with(
 
 /// Under the lock, the `running` rows are actions that stopped: none runs now. A row whose steps remove events runs
 /// inside a pause of its own, which its end proves and frees; at the bound of its wait the error returns with the row
-/// as it was (docs/spec/collect.md#prune-pause, steps 3 and 4). `is_alone`: the caller has the lock of the day job, or a
-/// disk guard holds back who has it (`statistics::alone`).
+/// as it was (docs/spec/collect.md#prune-pause, steps 3 and 4). `is_alone`: the caller has the lock of the day job, or who
+/// has it stands still (`statistics::alone`).
 async fn finish_locked(
     store: &Store,
     lock: &Lock,

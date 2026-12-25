@@ -1289,7 +1289,8 @@ fn a_wait_for_space_on_the_maintain_line() {
 
 // Property: below a disk guard the lines of maintain name the jobs that wait and the free space that they wait for: past
 // the history guard every one but the daily statistics, past the collection guard these too; at a guard, and above it, no
-// line. The ranking is named only where there is one. Source of truth: docs/spec/flow.md#days, the guards in the document.
+// line. The space is that at which the guard ends, 1/15 of the engine refusal above it. The ranking is named only where
+// there is one. Source of truth: docs/spec/flow.md#days and #disk, the guards in the document.
 #[test]
 fn a_disk_guard_names_the_jobs_that_wait() {
     let said = |free: u64, ranks: bool, line: &str| {
@@ -1297,6 +1298,7 @@ fn a_disk_guard_names_the_jobs_that_wait() {
         doc["disk"]["free_bytes"] = json!(free);
         doc["disk"]["history_guard_bytes"] = json!(50_000_000_000_u64);
         doc["disk"]["collection_guard_bytes"] = json!(40_000_000_000_u64);
+        doc["disk"]["refuse_bytes"] = json!(30_000_000_000_u64);
         let rank =
             json!({ "state": "no_converged_run", "in_force": null, "last": null, "over": null });
         doc["roles"]["maintain"]["rank"] = ranks.then_some(rank).into();
@@ -1305,9 +1307,9 @@ fn a_disk_guard_names_the_jobs_that_wait() {
         let words: Vec<&str> = text.split_whitespace().collect();
         words.join(" ").contains(line)
     };
-    let days = "daily statistics wait for more than 40 GB of free space";
+    let days = "daily statistics wait for more than 42 GB of free space";
     let others =
-        "monthly statistics, rebuilds and compaction wait for more than 50 GB of free space";
+        "monthly statistics, rebuilds and compaction wait for more than 52 GB of free space";
     let ranking = format!("ranking, {others}");
     for (free, of_days, of_others) in [
         (50_000_000_000, false, false),

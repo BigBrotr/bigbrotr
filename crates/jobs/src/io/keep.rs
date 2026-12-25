@@ -139,16 +139,25 @@ pub async fn round(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Option<
         // With the lock no day of the day job and no rebuild changes the rows that the removal copies.
         let alone = session.try_lock(LOCK).await?;
         let not_built = statistics::not_whole(job.store).await?;
-        // A disk guard holds a rebuild back too, and only a removal ends it.
-        if (alone && not_built.is_empty())
-            || governor::disk_guarded(job.store, job.disk_free_min).await?
-        {
+        // A disk guard holds a rebuild back, and only a removal ends it.
+        let (goes, beside) = if alone {
+            let built = not_built.is_empty();
+            let guarded = governor::disk_guarded(job.store, job.disk_free_min);
+            (built || guarded.await?, None)
+        } else {
+            let beside = statistics::beside(job.store, job.disk_free_min).await?;
+            (beside.is_some(), beside)
+        };
+        if goes {
             removed = Some((month, prune::keep(job.store, month).await?));
             not_counted_by = not_built;
             end(&session).await?;
             plan = read(job, &session, keep, now).await?;
         } else {
             waits = Some(not_built);
+        }
+        if let Some(beside) = beside {
+            beside.release().await?;
         }
         if alone {
             session.unlock(LOCK).await?;
