@@ -11,6 +11,7 @@
 //! (docs/spec/code.md#isolation).
 
 use super::quarter_threads;
+use crate::client::{Client, Places};
 use crate::{Error, ch_error};
 
 /// The least threads of one query of `reader`: a read waits for the disk too, so on few cores one thread for each core
@@ -35,6 +36,12 @@ const MIN_JOB: u64 = SMALL_READ;
 /// a query on the smallest machine (start values).
 const MIN_QUERIES: u64 = 4;
 const MAX_QUERIES: u64 = 16;
+
+/// The memory of one anonymous read at one time with the others, 128 MiB (start value), and the bounds of their number:
+/// the 8 of the schema file, and 2 so that a visitor waits for no other one on the smallest machine.
+const PUBLIC_READ: u64 = SMALL_READ / 2;
+const MIN_PUBLIC_QUERIES: u64 = 2;
+const MAX_PUBLIC_QUERIES: u64 = 8;
 
 /// What the limits follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +71,8 @@ pub(super) struct Limits {
     public_query_bytes: u64,
     /// `max_memory_usage_for_user` of `bb_public`: all anonymous queries at once.
     public_bytes: u64,
+    /// `max_concurrent_queries_for_user` of `bb_public`.
+    public_queries: u64,
     /// `max_memory_usage` of `bb_jobs`: one statement of a job. Its `GROUP BY` and its sort spill at half of it.
     job_bytes: u64,
 }
@@ -73,12 +82,14 @@ impl Limits {
     /// the machine: per query share / 4, at least 256 MiB, cores / 2 threads, at least 4, and a result of the same bytes,
     /// at least 1 GB; all queries share / 2, at least one query; the concurrency all queries / 256 MiB, from 4 to 16; the
     /// threads of all cores / 2, at least 1. Per anonymous query min(1 GB, share / 8), at least 256 MiB; all of
-    /// them share / 8, at least one query. Per statement of a job share / 3, at least 256 MiB.
+    /// them share / 8, at least one query; their number all of them / 128 MiB, from 2 to 8. Per statement of
+    /// a job share / 3, at least 256 MiB.
     pub(super) fn of(m: Machine) -> Limits {
         let query_bytes = (m.clickhouse_share / 4).max(SMALL_READ);
         let threads = (m.cores / 2).max(1);
         let user_bytes = (m.clickhouse_share / 2).max(query_bytes);
         let public_query_bytes = (m.clickhouse_share / 8).clamp(SMALL_READ, PUBLIC_QUERY_CAP);
+        let public_bytes = (m.clickhouse_share / 8).max(public_query_bytes);
         Limits {
             query_bytes,
             user_bytes,
@@ -87,7 +98,9 @@ impl Limits {
             queries: (user_bytes / SMALL_READ).clamp(MIN_QUERIES, MAX_QUERIES),
             threads,
             public_query_bytes,
-            public_bytes: (m.clickhouse_share / 8).max(public_query_bytes),
+            public_bytes,
+            public_queries: (public_bytes / PUBLIC_READ)
+                .clamp(MIN_PUBLIC_QUERIES, MAX_PUBLIC_QUERIES),
             job_bytes: (m.clickhouse_share / 3).max(MIN_JOB),
         }
     }
@@ -119,12 +132,12 @@ impl Limits {
         )
     }
 
-    /// The two memory limits of `bb_public`; every other setting stays as the file has just set it.
+    /// The limits of `bb_public` that follow the share; every other setting stays as the file has just set it.
     fn public_profile(&self) -> String {
         format!(
             "ALTER SETTINGS PROFILE bb_public MODIFY SETTINGS max_memory_usage = {} CONST, \
-             max_memory_usage_for_user = {} CONST",
-            self.public_query_bytes, self.public_bytes
+             max_memory_usage_for_user = {} CONST, max_concurrent_queries_for_user = {}",
+            self.public_query_bytes, self.public_bytes, self.public_queries
         )
     }
 
@@ -156,10 +169,18 @@ impl Limits {
     }
 }
 
+/// The most statements that ClickHouse runs at one time on the machine `m`: those of every part of the program
+/// (docs/spec/deploy.md#places). So a refusal is one of a program beside this one.
+pub fn most_statements(m: Machine) -> u64 {
+    let limits = Limits::of(m);
+    let fixed: usize = Places::FIXED.iter().map(|p| p.most).sum();
+    limits.queries + limits.public_queries + u64::try_from(fixed).unwrap_or(u64::MAX)
+}
+
 /// Writes `limits` into the profiles and the workloads, at each start: the user step has just set those of the file
 /// again. A workload is replaced, not dropped: a query that runs in it or in a child meanwhile ends as it would
 /// (measured on 26.8.59).
-pub(super) async fn set(ch: &clickhouse::Client, limits: &Limits) -> Result<(), Error> {
+pub(super) async fn set(ch: &Client, limits: &Limits) -> Result<(), Error> {
     for statement in [
         limits.profile(),
         limits.workload(),
@@ -199,21 +220,21 @@ mod tests {
                 (SMALLEST, 4),
                 (358_574_952, 717_149_904, 4),
                 (4, 1_000_000_000, 2),
-                (268_435_456, 268_435_456),
+                (268_435_456, 268_435_456, 2),
                 478_099_936,
             ),
             (
                 (SMALLEST, 28),
                 (358_574_952, 717_149_904, 4),
                 (14, 1_000_000_000, 14),
-                (268_435_456, 268_435_456),
+                (268_435_456, 268_435_456, 2),
                 478_099_936,
             ),
             (
                 (LARGE, 4),
                 (3_981_074_952, 7_962_149_904, 16),
                 (4, 3_981_074_952, 2),
-                (1_000_000_000, 1_990_537_476),
+                (1_000_000_000, 1_990_537_476, 8),
                 5_308_099_936,
             ),
             // The owner of a large machine gets a large query; a visitor gets the same as everywhere.
@@ -221,7 +242,7 @@ mod tests {
                 (44_000_000_000, 28),
                 (11_000_000_000, 22_000_000_000, 16),
                 (14, 11_000_000_000, 14),
-                (1_000_000_000, 5_500_000_000),
+                (1_000_000_000, 5_500_000_000, 8),
                 14_666_666_666,
             ),
             // 2,744,280,069 / 268,435,456 = 10.2 queries.
@@ -229,35 +250,35 @@ mod tests {
                 (5_488_560_138, 3),
                 (1_372_140_034, 2_744_280_069, 10),
                 (4, 1_372_140_034, 1),
-                (686_070_017, 686_070_017),
+                (686_070_017, 686_070_017, 5),
                 1_829_520_046,
             ),
             (
                 (START_SHARE, 2),
                 (4_000_000_000, 8_000_000_000, 16),
                 (4, 4_000_000_000, 1),
-                (1_000_000_000, 2_000_000_000),
+                (1_000_000_000, 2_000_000_000, 8),
                 5_333_333_333,
             ),
             (
                 (600_000_000, 1),
                 (268_435_456, 300_000_000, 4),
                 (4, 1_000_000_000, 1),
-                (268_435_456, 268_435_456),
+                (268_435_456, 268_435_456, 2),
                 268_435_456,
             ),
             (
                 (0, 0),
                 (268_435_456, 268_435_456, 4),
                 (4, 1_000_000_000, 1),
-                (268_435_456, 268_435_456),
+                (268_435_456, 268_435_456, 2),
                 268_435_456,
             ),
             (
                 (u64::MAX, u64::MAX),
                 (u64::MAX / 4, u64::MAX / 2, 16),
                 (u64::MAX / 2, u64::MAX / 4, u64::MAX / 2),
-                (1_000_000_000, u64::MAX / 8),
+                (1_000_000_000, u64::MAX / 8, 8),
                 u64::MAX / 3,
             ),
         ];
@@ -265,7 +286,7 @@ mod tests {
             (clickhouse_share, cores),
             (query_bytes, user_bytes, queries),
             (query_threads, result_bytes, threads),
-            (public_query_bytes, public_bytes),
+            (public_query_bytes, public_bytes, public_queries),
             job_bytes,
         ) in cases
         {
@@ -283,6 +304,7 @@ mod tests {
                     threads,
                     public_query_bytes,
                     public_bytes,
+                    public_queries,
                     job_bytes
                 },
                 "share {clickhouse_share}, cores {cores}"

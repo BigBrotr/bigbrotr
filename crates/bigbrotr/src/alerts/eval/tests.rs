@@ -617,8 +617,8 @@ fn nothing_live_through_a_restart() {
 
 // alerts::a_cause_speaks_alone. Property: while a rule holds that explains another one, that one does not start, and
 // one that fired before goes on to its own end: a disk below the collection guard gives one message,
-// `CollectionPaused`, a ClickHouse that does not answer `EngineDown` alone, and an engine that starts again and again its
-// own rule alone, although each rule that they explain holds for an hour. Each cause stands before what it explains in the list. Source of truth: docs/spec/flow.md#alerts
+// `CollectionPaused`, a ClickHouse that does not answer `EngineDown` alone, one that takes no statement `ClickHouseBusy`
+// alone, and an engine that starts again and again its own rule alone, although each rule that they explain holds for an hour. Each cause stands before what it explains in the list. Source of truth: docs/spec/flow.md#alerts
 // ("One fault, one message"), the inputs written here.
 #[test]
 fn a_cause_speaks_alone() {
@@ -667,6 +667,15 @@ fn a_cause_speaks_alone() {
                 "CommitSlow",
             ],
         ),
+        (
+            "ClickHouseBusy",
+            vec![
+                "ClickHouseBusy",
+                "NothingLive",
+                "InsertRejected",
+                "CommitSlow",
+            ],
+        ),
     ] {
         let mut i = calm();
         match cause {
@@ -675,6 +684,7 @@ fn a_cause_speaks_alone() {
                 i.engine_silent_ms = 61_000;
                 i.disk_free = Some(19_000_000_000);
             }
+            "ClickHouseBusy" => i.busy.waits = vec![("collect".into(), 61_000)],
             _ => {}
         }
         let start = Previous::restore(vec![Alert {
@@ -1068,10 +1078,10 @@ const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
 // alerts::a_reading_that_fails_ends_no_alert. Property: while a rule fires, a tick that did not read its input leaves
 // its row as it was, `since` and value included, with no change to post and the verdict as it was, also when that tick
 // is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
-// fire starts at no such tick. Every rule is in the table but seven: the rows of `RefusedHigh`, `ListedRelayDown`,
+// fire starts at no such tick. Every rule is in the table but eight: the rows of `RefusedHigh`, `ListedRelayDown`,
 // `RelayMapCycle`, `RoleLate` and `TextIndexStopped` (maintain keeps the stop in its row while ClickHouse is silent and
-// over a restart) always hold a value, maintain counts that of `EngineDown` itself, and `RoleDown` has
-// `a_start_ends_no_role_down`. `InsertRejected` ends 10 min after the last refusal (`one_refusal_one_message`), and the
+// over a restart) and the waits of `ClickHouseBusy` always hold a value, maintain counts that of `EngineDown` itself, and
+// `RoleDown` has `a_start_ends_no_role_down`. `InsertRejected` ends 10 min after the last refusal (`one_refusal_one_message`), and the
 // restarts of an engine have `an_engine_that_starts_again`. Source of truth: docs/spec/flow.md#alerts (the alert state:
 // "a value that was not read ends no alert").
 #[test]
@@ -1084,6 +1094,7 @@ fn a_reading_that_fails_ends_no_alert() {
         "EngineDown",
         "PostgresRestarts",
         "ClickHouseRestarts",
+        "ClickHouseBusy",
         "RoleDown",
         "RoleLate",
         "TextIndexStopped",

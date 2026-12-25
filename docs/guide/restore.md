@@ -37,6 +37,9 @@ Choose a backup. `./bigbrotr` starts the two databases for it, and nothing else:
 ./bigbrotr backup list
 ```
 
+The list marks the one to take: the last one made. When it says that backups are later than the clock of this host, look at
+`date -u` first: a clock that is behind also gives a wrong date to what this host collects.
+
 Then restore, by the id of the list or by a tag. The dry run shows the plan, with each month that lacks a file. The real one
 asks for the id, or takes it from `--confirm`:
 

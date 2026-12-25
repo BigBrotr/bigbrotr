@@ -6,7 +6,7 @@ use std::convert::Infallible;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
 
-use clickhouse::query::Query;
+use bigbrotr_store::client::Query;
 use clickhouse::{RowOwned, RowRead};
 use tokio::sync::Mutex;
 

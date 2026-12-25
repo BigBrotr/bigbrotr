@@ -17,8 +17,8 @@ use crate::{Error, Store, pg_error};
 
 /// What `doctor` read of the backup: the section, and the first of these: the target cannot be read, it is of another
 /// installation (a warning: every record is in that state after a restore, until a person chooses), the newest backup
-/// lacks a file there, a proof failed, a proof is late, the manifest of a backup does not read (a warning: the others are
-/// whole).
+/// lacks a file there, a proof failed, a proof is late, the manifest of a backup does not read (a warning: every command
+/// goes on without it).
 pub(super) struct Read {
     pub(super) state: BackupState,
     pub(super) finding: Option<Finding>,
@@ -88,20 +88,29 @@ const NOT_OURS: &str = "backup.installation";
 /// The key, the detail and the fix of a finding.
 type Problem = (&'static str, String, Vec<String>);
 
-/// The warning of the backups whose manifest does not read, of which `newest` is the newest one.
-fn unreadable(newest: &Unreadable, all: usize) -> Finding {
+/// The warning of the backups whose manifest does not read, of which `newest` is the newest one; `others`: how many read.
+fn unreadable(newest: &Unreadable, all: usize, others: usize) -> Finding {
     let more = match all {
         1 => String::new(),
         n => format!(" ({} more backups are so)", n - 1),
     };
+    let rest = match others {
+        0 => "No other backup is complete there, so the target restores nothing",
+        _ => "Every command goes on with the others",
+    };
+    let next = "bigbrotr backup run: makes a whole one now".to_owned();
     Finding {
         key: "backup.manifest".to_owned(),
         severity: Severity::Warning,
         detail: format!(
-            "{}{more}. The other backups are whole. While the target keeps this one, no older piece there is deleted",
+            "{}{more}. {rest}. While the target keeps this one, no older piece there is deleted",
             newest.what()
         ),
-        fix: vec![newest.fix()],
+        fix: (others == 0)
+            .then_some(next)
+            .into_iter()
+            .chain([newest.fix()])
+            .collect(),
     }
 }
 
@@ -133,7 +142,10 @@ async fn fill(
         unreadable: bad,
         ..
     } = Backups::read(target).await?;
-    *damaged = bad.values().last().map(|e| unreadable(e, bad.len()));
+    *damaged = bad
+        .values()
+        .last()
+        .map(|e| unreadable(e, bad.len(), all.len()));
     let Some(m) = all.last().filter(|_| not_ours.is_none()) else {
         return Ok((not_ours, None));
     };

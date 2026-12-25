@@ -214,7 +214,7 @@ fn folder_has_the_views_of_the_schema() {
 
 /// The columns of a record table that its file has under another name, `(table, column, its name in the file)`, or not at
 /// all, with an empty name.
-const ELSEWHERE: [(&str, &str, &str); 22] = [
+const ELSEWHERE: [(&str, &str, &str); 24] = [
     ("relays", "id", "relay_id"),
     // a number of the instance: the URL holds the host
     ("relays", "host", ""),
@@ -225,8 +225,10 @@ const ELSEWHERE: [(&str, &str, &str); 22] = [
     ("sessions", "relay", "relay_id"),
     ("transitions", "at", "observed_at"),
     ("transitions", "state", "change"),
-    // an alias: the day of `at`
+    // the cut of the folder, and an instant beside it
+    ("sessions", "ins", ""),
     ("transitions", "ins", ""),
+    ("retention", "ins", ""),
     ("retention", "at", "observed_at"),
     ("retention", "n", "gone_events"),
     ("samples", "ins", "insert_day"),

@@ -1217,7 +1217,7 @@ WITH removed AS (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m FROM p
                 arrayMap(x -> (x, x + 1), JSONExtract(filter, 'saturated', 'Array(Tuple(second UInt64, kinds Array(UInt16)))').second))) AS cut
        FROM sessions FINAL
        WHERE relay IN ({of}) AND method = '{method}' AND access = '{access}' AND status != 'open' AND t_from < t_to
-         AND ended < toDateTime64({cut}, 3, 'UTC')),
+         AND toUInt64(ins) * 86400 < {cut}),
      pieces AS (
        SELECT id, arrayJoin(arrayFilter(p -> p.1 < p.2, arrayMap((f, t) -> (greatest(f, t_from), least(t, t_to)),
                 arrayPushFront(arrayMap((x, i) -> arrayMax(arraySlice(cut, 1, i)).2, cut, arrayEnumerate(cut)), t_from),
@@ -1230,8 +1230,9 @@ SELECT min(a), max(b), uniqExact(id), toDate(toDateTime({cut} - 1, 'UTC')) FROM 
 // Property: `bb.coverage` gives from `coverage_span` the windows and the number of their sessions that v0.3 read from
 // the sessions: windows that overlap or touch are one, also of two addresses of a relay; a saturated second is a hole,
 // but not where another session covered it; an open session, a refused one, the `req` session of a live `REQ`, another
-// method and another access add nothing. `as_of` is the last day on which a session of the relay ended, by any method and
-// access, or a month was removed: also for a method with no session of that day. A month that is removed is out of the windows from its row in `prune_log` on,
+// method and another access add nothing, and a session whose row came after midnight is of the day of its row. `as_of` is
+// the last day with a session of the relay, by any method and access, or a removed month: also for a method with no session
+// of that day. A month that is removed is out of the windows from its row in `prune_log` on,
 // before the next run of the job and after it. `bb.presence_of` gives the same answers before the first run of the job,
 // when it reads every session, and after it. Source of truth: the query over `sessions` above, the windows and the
 // answers written here.
@@ -1322,6 +1323,17 @@ async fn coverage_view_from_spans() {
          (91, 2, 'anon', 'req', '{{\"limit\":0}}', 0, 0, {T}, {end}, 'refused_auth')",
         sessions.join(", "),
         end = T + 9
+    ))
+    .await;
+    // the row of a session that ended on D came after midnight
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, ins, status) VALUES \
+         (92, 1, 'anon', 'neg', '{{\"since\":{},\"until\":{}}}', {}, {}, {T}, {}, {LAST}, 'ok')",
+        NOV + 107 * HOUR,
+        NOV + 109 * HOUR - 1,
+        NOV + 107 * HOUR,
+        NOV + 109 * HOUR,
+        T + 9
     ))
     .await;
     let ev = |kind: u16, at: u64, n: u64, day: i32| Ev::new(kind, &author(1), at, &id(n), day);

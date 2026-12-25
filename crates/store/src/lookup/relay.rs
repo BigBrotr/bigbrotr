@@ -111,6 +111,7 @@ pub(super) async fn relay(
         seen_up_by,
         collected,
         class: r.class,
+        page: r.page,
         aliases: aliases(&reads, &r.url).await?,
         twin: twin(store, &r.url).await?,
         alias_of: r.alias_of.clone(),
@@ -218,7 +219,10 @@ impl Measured {
         let latest = check::latest(reads, key, host.0).await?;
         // the rows from the last answered round that the 503 rule reads in the 7 days, and from the run of refusals
         let from = (now_ms - WEEK_MS - LIMITED_503_MS).min(r.refused_since_ms.unwrap_or(i64::MAX));
-        let lines = evidence::lines(reads, key, from, now_ms).await?;
+        let lines: Vec<evidence::Line> = evidence::lines(reads, &[key], from, now_ms)
+            .fetch_all()
+            .await
+            .map_err(ch_error(evidence::AT))?;
         let ch = reads.door.clickhouse();
         let rounds = Store::rounds_by(&ch, system_time(from), system_time(now_ms)).await?;
         let judged = evidence::judge(&rounds, &lines, now_ms)?;

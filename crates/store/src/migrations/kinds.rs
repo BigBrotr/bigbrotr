@@ -47,11 +47,9 @@ pub(super) async fn set(store: &Store, lines: &[Line]) -> Result<(), Error> {
     }
     run("CREATE TABLE kinds_next AS kinds").await?;
     let at = "write the kinds of this build";
-    let mut insert = ch.insert::<Row>("kinds_next").await.map_err(ch_error(at))?;
-    for row in &want {
-        insert.write(row).await.map_err(ch_error(at))?;
-    }
-    insert.end().await.map_err(ch_error(at))?;
+    ch.insert::<Row>("kinds_next", &want.iter().collect::<Vec<_>>(), &[])
+        .await
+        .map_err(ch_error(at))?;
     run("EXCHANGE TABLES kinds_next AND kinds").await?;
     run("DROP TABLE kinds_next").await
 }

@@ -287,7 +287,8 @@ async fn day_after_its_round() {
     rig.write(&[note]).await;
     // The pass of D, then the tables that are made whole.
     assert_eq!(rig.run(D).await.days.len(), 2);
-    assert_eq!(rig.checkpoints().await.len(), TABLES.len() + 1);
+    // And `relay_reach`, and the health, which the rebuild counted.
+    assert_eq!(rig.checkpoints().await.len(), TABLES.len() + 2);
     assert_eq!(rig.read(ROWS).await, [""; 0]);
     assert_eq!(state().await, at(D - 1));
     assert!(rig.run(D).await.days.is_empty());

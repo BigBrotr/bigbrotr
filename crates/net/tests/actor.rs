@@ -40,7 +40,7 @@ mod actor {
     };
     use bigbrotr_net::actor::{Fingerprints, Limits, Report, SessionEnd, Stop};
     use bigbrotr_net::addr::{
-        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind as Socket, REQUESTS_FLOOR,
+        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind as Socket, Part,
         REQUESTS_PER_MINUTE,
     };
     use bigbrotr_replay::{Filter, Hostile, ServedLog, fixtures};
@@ -2639,6 +2639,11 @@ mod actor {
         let net = replay(config(fixtures::synthetic(2_000), 1, Vec::new())).await;
         let tap = Tap::spawn(net.addr(0), Some(50)).await;
         let mut run = spawn_at(Some(tap.addr), Some(BASE_MS));
+        // The pace stays at its start.
+        run.table.part(Part {
+            requests_per_minute_max: REQUESTS_PER_MINUTE,
+            ..Part::default()
+        });
         let w = Window {
             t_from: fixtures::SYNTHETIC_BASE,
             t_to: fixtures::SYNTHETIC_BASE + 2_000,
@@ -4186,7 +4191,7 @@ mod actor {
             let (_, request_s) = gap_span(&first);
             // Other relays of the host were refused: its ceiling is at the floor, one request a minute, whatever
             // the spread of the host pause. So the new live `REQ` goes out alone, a minute before the recovery.
-            while run.table.ceiling(&run.url) > REQUESTS_FLOOR {
+            while run.table.pace_of(&run.url) > 1 {
                 run.table.on_refused(&run.url);
             }
             write(&mut relay, r#"["CLOSED","live","rate-limited: slow down"]"#).await;

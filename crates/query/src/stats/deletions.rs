@@ -1,13 +1,13 @@
-//! `stats deletions`: the deletion (NIP-09) and vanish (NIP-62) requests of each month, from `kind_day`, their targets of
-//! the same author, from `deletion`, and the current events that they mark, from `current`.
+//! `stats deletions`: the deletion (NIP-09) and vanish (NIP-62) requests of each month, from `kind_day`, and what the
+//! requests of all months ask for, as the job counted it once at the end of the day of the answer, from `deletion_log`.
 
 use bigbrotr_core::doc::{
     Compare, CompareParams, Cost, Deletions, DeletionsDoc, DeletionsFormat, DeletionsMeaning,
     DeletionsThen, Denominator, Marked, Missing, MissingWord, Period, Question, StatsPage, Targets,
 };
-use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::num::float;
-use bigbrotr_store::pg::rows::marked_day::Locator;
+use clickhouse::Row;
+use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range};
 use super::compare::{Comparison, Value, covered};
@@ -22,9 +22,12 @@ use crate::{Budget, Query, ReadError};
 /// The kinds of the requests.
 pub(super) const KINDS: [u16; 2] = [DELETION, VANISH];
 
+/// What the job counted of the requests after each insert day.
+pub(super) const LOG: &str = "deletion_log";
+
 pub(super) const TABLES: Tables = Tables {
     needed: &["kind_day"],
-    daily: &["deletion", "current"],
+    daily: &[LOG],
     monthly: &[],
     by_run: None,
     origin: Origin::Record,
@@ -32,7 +35,7 @@ pub(super) const TABLES: Tables = Tables {
 
 /// With `compare` the answer has the coverage of its months.
 const COMPARED: Tables = Tables {
-    daily: &["deletion", "current", "coverage_month", "relay_day"],
+    daily: &[LOG, "coverage_month", "relay_day"],
     ..TABLES
 };
 
@@ -88,19 +91,24 @@ pub async fn deletions(
         let periods = q.periods_of(periods).await?;
         let unknown = KINDS.iter().find(|k| !q.has_requests(**k, &periods));
         let unknown = unknown.map(|k| q.not_known(*k));
-        let (of_deletion, of_current) = (frame.left_out("deletion"), frame.left_out("current"));
-        let (no_targets, no_marked) = (
-            unknown.or(of_deletion),
-            unknown.or(of_deletion).or(of_current),
-        );
-        let targets = within_budget(no_targets, targets(r)).await;
-        let marked = within_budget(no_marked, marked(r)).await;
-        let mut part = |field: &str, word: Option<MissingWord>| {
-            missing.0.extend(word.map(|word| (field.to_owned(), word)));
+        let counted = match unknown {
+            None => counted(r, frame.day, periods.requests_from()).await?,
+            Some(_) => None,
         };
-        let ((targets, no_targets), (marked, no_marked)) = (targets?, marked?);
-        part("targets", no_targets);
-        part("marked", no_marked);
+        if counted.is_none() {
+            // The log has the newest day, so its row is from before a raise, and the next day has the first one after it. An
+            // older day was counted before it too, or the job closed it together with a later one.
+            let is_newest = frame.day == frame.newest;
+            let word = unknown.or(frame.left_out(LOG)).unwrap_or(if is_newest {
+                MissingWord::NotYet
+            } else {
+                MissingWord::NotKeptPerInsertDay
+            });
+            missing
+                .0
+                .extend(["targets", "marked"].map(|field| (field.to_owned(), word)));
+        }
+        let (targets, marked) = counted.unzip();
 
         let value = |e: &PerGroup| Value {
             of: float(e.events),
@@ -129,8 +137,8 @@ pub async fn deletions(
             params: CompareParams {
                 compare: ask.compare,
             },
-            targets: targets.flatten(),
-            marked: marked.flatten(),
+            targets,
+            marked,
             items: frame.known(q, items.collect(), ("items", &KINDS), &mut missing),
             coverage: comparison.map(|_| coverage.months),
             missing,
@@ -146,78 +154,44 @@ pub async fn deletions(
     .await
 }
 
-/// What `count` gives, or no value with its word: `word` when there is one, `over_budget` when the count does not fit
-/// what is left of the budget.
-pub(super) async fn within_budget<T>(
-    word: Option<MissingWord>,
-    count: impl Future<Output = Result<T, ReadError>>,
-) -> Result<(Option<T>, Option<MissingWord>), ReadError> {
-    if word.is_some() {
-        return Ok((None, word));
-    }
-    match count.await {
-        Err(ReadError::QueryTooBroad { .. }) => Ok((None, Some(MissingWord::OverBudget))),
-        count => count.map(|n| (Some(n), None)),
-    }
+/// A row of the log.
+#[derive(Row, Deserialize)]
+struct Counted {
+    ids_stored: u64,
+    ids_not_stored: u64,
+    coordinates: u64,
+    vanish_requests: u64,
+    marked_by_id: u64,
+    marked_by_coordinate: u64,
+    marked_by_vanish: u64,
 }
 
-/// The distinct targets of the requests' own authors. An event of a restricted kind counts for everybody as one that is not
-/// stored: the number stands beside public requests that name an id. An `e` target is found by the first 8 bytes of its id,
-/// as `id_index` holds them: an id that shares them with a stored event of another author counts as that event. `None` while
-/// `id_index` can lack rows, when a stored target would count as not stored.
-async fn targets(r: Reads<'_>) -> Result<Option<Targets>, ReadError> {
-    let sql = "\
-        WITH \
-          asked AS (SELECT DISTINCT target, author, toFixedString(substring(target, 1, 8), 8) AS id8 \
-                    FROM bigbrotr.deletion WHERE tk = 'e'), \
-          found AS (SELECT DISTINCT id8, kind, created_at, pk4 FROM bigbrotr.id_index \
-                    WHERE id8 IN (SELECT id8 FROM asked) AND restricted = 0) \
-        SELECT 'id', uniqExact(id) FROM bigbrotr.events WHERE (kind, pubkey, created_at, id) IN (\
-            SELECT f.kind, a.author, f.created_at, toFixedString(a.target, 32) FROM asked AS a \
-            INNER JOIN found AS f ON f.id8 = a.id8 WHERE f.pk4 = toFixedString(substring(a.author, 1, 4), 4)) \
-        UNION ALL SELECT 'id_not_stored', uniqExact(target) FROM asked WHERE id8 NOT IN (SELECT id8 FROM found) \
-        UNION ALL SELECT 'coordinate', uniqExact(target) FROM bigbrotr.deletion \
-            WHERE tk = 'a' AND splitByChar(':', target)[2] = lower(hex(author)) \
-        UNION ALL SELECT 'vanish', uniqExact(target) FROM bigbrotr.deletion WHERE tk = 'v'";
-    let before = r.q.look(Locator::IdIndex).await?;
-    let found: Vec<(String, u64)> = r.rows("targets of the requests", sql, &[]).await?;
-    if before
-        .proves_miss(&r.q.look(Locator::IdIndex).await?)
-        .is_err()
-    {
-        return Ok(None);
-    }
-    let of = |name: &str| found.iter().find(|(n, _)| n == name).map_or(0, |(_, n)| *n);
-    Ok(Some(Targets {
-        id: of("id"),
-        id_not_stored: of("id_not_stored"),
-        coordinate: of("coordinate"),
-        vanish: of("vanish"),
-    }))
-}
-
-/// The current winners that a request marks, by the rules of `bb.event` (docs/spec/data.md#current-state), for everybody
-/// without those of the restricted kinds.
-async fn marked(r: Reads<'_>) -> Result<Option<Marked>, ReadError> {
-    let restricted = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
+/// The numbers of the insert day `day`, counted at `from` or later: a raise of the requests brings targets that an older
+/// row does not have, and no row is written again.
+async fn counted(
+    r: Reads<'_>,
+    day: u16,
+    from: i64,
+) -> Result<Option<(Targets, Marked)>, ReadError> {
     let sql = format!(
-        "\
-        WITH winners AS (\
-          SELECT pubkey, concat(toString(kind), ':', lower(hex(pubkey)), ':', d) AS coordinate, max(w) AS winner, \
-                 winner.1 AS at, substring(bitNot(winner.2), 1, 32) AS id \
-          FROM bigbrotr.current WHERE kind NOT IN ({restricted}) GROUP BY kind, pubkey, d) \
-        SELECT countIf((w.id, w.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')), \
-               countIf(a.is_asked AND a.last >= w.at), countIf(v.is_asked AND v.last >= w.at) \
-        FROM winners AS w \
-        LEFT JOIN (SELECT target, author, max(del_ca) AS last, true AS is_asked FROM bigbrotr.deletion \
-                   WHERE tk = 'a' GROUP BY target, author) AS a ON a.target = w.coordinate AND a.author = w.pubkey \
-        LEFT JOIN (SELECT author, max(del_ca) AS last, true AS is_asked FROM bigbrotr.deletion \
-                   WHERE tk = 'v' AND scope = '' GROUP BY author) AS v ON v.author = w.pubkey"
+        "SELECT ids_stored, ids_not_stored, coordinates, vanish_requests, \
+                marked_by_id, marked_by_coordinate, marked_by_vanish \
+         FROM bigbrotr.{LOG} WHERE insert_day = toDate({day}) AND at >= fromUnixTimestamp64Milli({from}) \
+         ORDER BY at DESC LIMIT 1"
     );
-    let found: Vec<(u64, u64, u64)> = r.rows("current events marked", &sql, &[]).await?;
-    Ok(found.first().map(|(by_id, by_coordinate, vanish)| Marked {
-        deletion_requested_by_id: *by_id,
-        deletion_requested_by_coordinate: *by_coordinate,
-        vanish_requested: *vanish,
+    let found: Vec<Counted> = r.rows("targets of the requests", &sql, &[]).await?;
+    Ok(found.into_iter().next().map(|row| {
+        let targets = Targets {
+            id: row.ids_stored,
+            id_not_stored: row.ids_not_stored,
+            coordinate: row.coordinates,
+            vanish: row.vanish_requests,
+        };
+        let marked = Marked {
+            deletion_requested_by_id: row.marked_by_id,
+            deletion_requested_by_coordinate: row.marked_by_coordinate,
+            vanish_requested: row.marked_by_vanish,
+        };
+        (targets, marked)
     }))
 }

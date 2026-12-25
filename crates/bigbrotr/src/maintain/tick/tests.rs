@@ -1163,6 +1163,8 @@ async fn a_row_of_an_hour_says_what_the_tick_saw() {
         g.stages["collect"]["lag"]["live_p95_s"] = serde_json::json!(delay_s);
         g
     };
+    // before the first row of collect
+    m.tick(at(NOW - HOUR)).await;
     for (n, tick, delay_s) in [(0, 0, 1.25), (1, 0, 0.0), (2, 1, 1.25)] {
         let ms = NOW + n * HOUR;
         // the last one is a collect that stopped an hour ago
@@ -1170,8 +1172,11 @@ async fn a_row_of_an_hour_says_what_the_tick_saw() {
         row::upsert(pg, &row).await.unwrap();
         m.tick(at(ms)).await;
     }
-    let first = hour_of(at(NOW));
-    let rows = m.coordination.hours(first).await.unwrap();
+    let first = hour_of(at(NOW - HOUR));
+    let mut rows = m.coordination.hours(first).await.unwrap();
+    let start = rows.remove(0);
+    let known = (start.disk_free, start.memory, start.delay_ms, start.events);
+    assert_eq!(known, (None, None, None, Some(70)));
     let g = collect(NOW, NOW);
     let used = g.stages["collect"]["memory"]["used_bytes"].as_u64();
     assert!(used.is_some());

@@ -581,6 +581,7 @@ async fn registry_equals_sql() {
             refused_until: None,
             refused_wait: None,
             conns_full: None,
+            pace: None,
             conns_day: 0,
             requests_day: 0,
             refusals_day: 0,

@@ -41,17 +41,12 @@ use crate::dial::{DialError, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
-use crate::walk::{CheckResult, Fate, Step, Walk};
+use crate::walk::{CheckResult, EVENT_BYTES_START, Fate, Step, Walk};
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
-/// A body fetch and a spot check ask at most this many ids in one filter (docs/spec/collect.md#nip77).
-const IDS_PER_FILTER: usize = 500;
 /// The frame limit of a relay until the probe measures it (#583): the strfry frame, the largest the spec allows.
 const FRAME_START: usize = 500_000;
-/// The p95 event size of a relay that has no measurement: a request reserves this many bytes per event it can get
-/// (docs/spec/flow.md#permits, item 3).
-const EVENT_BYTES_START: usize = 2_500;
 
 /// One item of the queue.
 pub(super) enum Work {
@@ -507,8 +502,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 revisit.is_some(),
             )
             .await;
-        let page = usize::try_from(self.ctx.page.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
-        let mut walk = Walk::new(w, kinds.map(|k| k.to_vec()), page);
+        let mut walk = Walk::new(
+            w,
+            kinds.map(|k| k.to_vec()),
+            self.ctx.at_most(self.ctx.page.load(Ordering::Relaxed)),
+        );
+        if self.ctx.status.borrow().page.is_none() {
+            walk = walk.up_to(self.ctx.at_most(self.ctx.shared.limits.page_max));
+        }
         let mut sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
@@ -531,6 +532,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                     drop(reserve.take());
                     let need = filter.limit.saturating_mul(EVENT_BYTES_START);
+                    // A larger page does not wait: its room never comes under a low credit, and the walks beside it take
+                    // each part of the room that comes free.
+                    if !self.fits(need) && walk.on_no_room() {
+                        continue;
+                    }
                     match self.reserve(need).await {
                         Ok(permit) => reserve = Some(permit),
                         // The credit fell to 0 while the page waited for room: no reservation is left, so a check
@@ -573,10 +579,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             let _ = walk.on_page(&[], true);
                         }
                         Answer::Closed(text) => walk.on_closed(Closed::parse(&text)),
-                        Answer::Lost | Answer::Unsent => walk.on_silence(),
+                        Answer::Lost => walk.on_silence(),
+                        Answer::Unsent => walk.on_unsent(),
                         Answer::Violation => walk.on_violation(),
                         // The next request cannot go out: the walk ends `refused` at the point reached.
-                        Answer::Refused { .. } | Answer::Paused => walk.on_refused(),
+                        Answer::Refused { open: true } => walk.on_notice(),
+                        Answer::Refused { open: false } | Answer::Paused => walk.on_refused(),
                         // The reservation of the page is spent at credit 0, or did not come back after the dial: a
                         // check would hold none (rule 7).
                         Answer::Budget | Answer::NoPermit => walk.on_spent(),
@@ -604,9 +612,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         drop(reserve);
         self.credit(&None);
         self.unsubscribe(&sub).await;
-        if let Some(page) = outcome.page {
-            let page = u32::try_from(page).unwrap_or(u32::MAX);
-            self.ctx.page.store(page, Ordering::Relaxed);
+        // A walk that `stop` ended says nothing of the page that was out. A cut that is kept stays until a probe: a walk
+        // finds a lower one again, and a relay that leaves events out of its answers would lower it with each walk.
+        let kept = self.ctx.status.borrow().page.is_some();
+        if !self.stopping() && !kept {
+            self.ctx.page.store(outcome.page, Ordering::Relaxed);
+            if let Some(cut) = outcome.cut {
+                let cut = u32::try_from(cut).unwrap_or(u32::MAX);
+                self.ctx.note(|s| s.page = Some(cut));
+            }
         }
         s.window = outcome.window;
         s.saturated = outcome.saturated;
@@ -667,7 +681,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) {
         let mut outcomes = Outcomes::default();
         let mut answer = Answer::Eose;
-        for chunk in ids.chunks(IDS_PER_FILTER) {
+        for chunk in ids.chunks(self.ctx.ids_per_request()) {
             let served;
             (answer, served) = self.by_ids(chunk.to_vec(), sub, s, reserve).await;
             if let Some(served) = served {
@@ -791,8 +805,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let (mut missed, mut unsent) = (Vec::new(), Vec::new());
         let (mut refused, mut budget, mut violation) = (false, false, false);
         // The requests that did not go out yet.
-        let mut requests: VecDeque<Vec<EventId>> =
-            ids.chunks(IDS_PER_FILTER).map(<[_]>::to_vec).collect();
+        let mut requests: VecDeque<Vec<EventId>> = ids
+            .chunks(self.ctx.ids_per_request())
+            .map(<[_]>::to_vec)
+            .collect();
         while let Some(chunk) = requests.pop_front() {
             if self.paused() {
                 // A host pause that stops a request is a refusal (docs/spec/collect.md#backoff): nothing goes out,
@@ -948,6 +964,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 got = wait(table, url) => return Some(got),
             }
         }
+    }
+
+    /// Whether the history pool has room for `bytes` now, under its credit.
+    fn fits(&self, bytes: usize) -> bool {
+        let pool = &self.ctx.pool;
+        let used = pool.in_use(PoolKind::History);
+        let room = pool.credit().get().saturating_sub(used);
+        u64::try_from(bytes).is_ok_and(|bytes| bytes <= room)
     }
 
     /// A history permit of `bytes`, at most the whole pool, waited for under the credit: for the answer of a request

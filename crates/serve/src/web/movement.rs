@@ -234,6 +234,15 @@ mod tests {
         assert_eq!(events.matches("class=\"bar\"").count(), 2, "{events}");
         assert!(delay.contains("no live event") && delay.contains("not recorded"));
         assert!(disk.contains("903.4") && memory.contains("1.3"));
+        // an hour in which collect began has no disk, and its row stands
+        let start = StatusHour {
+            disk_free_bytes: None,
+            ..row(Some(7))
+        };
+        let moved = movement(&doc(Last::Day, vec![start, row(None)]), |_| String::new());
+        let figures = moved.charts.iter().map(|m| m.chart.figure.as_str());
+        let gaps: Vec<bool> = figures.map(|f| f.contains("not recorded")).collect();
+        assert_eq!(gaps, [false, false, true, false]);
         // a disk of more than 1 TB is in TB
         let large = StatusHour {
             disk_free_bytes: Some(3_204_600_000_000),

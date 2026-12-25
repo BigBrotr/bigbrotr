@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::installation::Installation;
 use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::pace::Pace;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{CdnRanges, Kind};
 use bigbrotr_net::dial::{Dns, Guard, Resolve, dial};
@@ -420,6 +421,48 @@ mod host {
         assert!(until - time.now() <= 5 * MIN, "{until}");
         time.set(until);
         assert!(waits.await.is_ok());
+    }
+
+    // Property: the pace of a host outlives collect: a start asks a host at the pace that the collect before it found, for
+    // each relay of the host, and stays below the pace that the host refused until the end that was written; the screens of
+    // the operator read the same row. Source of truth: docs/spec/collect.md#pace, the pace by hand: 18, halved twice.
+    #[tokio::test]
+    async fn pace_survives_a_restart() {
+        let db = TempDb::new().await;
+        let (_net, urls) = one_host(&db, 2).await;
+        let time = Manual::new(T0);
+        // Each relay has its row, as every relay that collect asked.
+        let store = db.store();
+        let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+        for url in &urls {
+            let relay = store.relay_id(url, "operator").await.unwrap();
+            let counted = coordination.count_connection(relay, at(T0)).await;
+            counted.unwrap();
+        }
+        let first = budget(&db, &time).await;
+        let table = first.table.clone();
+        table.on_refused(&urls[0]);
+        table.on_refused(&urls[0]);
+        // A stop of collect writes what no tick has written yet.
+        let (stop, stopped) = oneshot::channel();
+        stop.send(()).unwrap();
+        first.run(stopped).await;
+        assert_eq!(table.paces(), []);
+
+        time.set(T0 + MIN);
+        let second = budget(&db, &time).await;
+        let paces: Vec<u32> = urls.iter().map(|url| second.table.pace_of(url)).collect();
+        assert_eq!(paces, [4, 4]);
+        let (_, host) = coordination
+            .url_host(&urls[1], at(time.now()))
+            .await
+            .unwrap()
+            .unwrap();
+        let pace = Pace {
+            per_minute: 4,
+            refused: Some((9, T0 + 24 * 60 * MIN)),
+        };
+        assert_eq!(host.pace, Some(pace));
     }
 
     // Property: a collect that starts beside other processes knows what they took before its first dial: 10 of another

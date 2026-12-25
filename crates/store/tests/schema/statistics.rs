@@ -99,11 +99,12 @@ pub(crate) const QUESTIONS: [&str; 12] = [
     "relay_census_day",
 ];
 
-/// The tables beside them: the record of what was shown, the kind registry, and the working tables of
+/// The tables beside them: the two logs of the closed days, the kind registry, and the working tables of
 /// `author_volume_month` and `holder_month` (docs/spec/data.md#small-record, #kind-registry,
 /// docs/spec/statistics.md#author-volume-month, #holder-month).
-pub(crate) const BESIDE_QUESTIONS: [&str; 4] = [
+pub(crate) const BESIDE_QUESTIONS: [&str; 5] = [
     "author_month_work",
+    "deletion_log",
     "headline_log",
     "holder_groups",
     "kinds",
@@ -132,7 +133,7 @@ async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
         .collect()
 }
 
-// Property: every statistics table, imports, headline_log and by_arrival write each part synced with its directory, and
+// Property: every statistics table, imports, the logs of the closed days and by_arrival write each part synced with its directory, and
 // only retention keeps insert tokens; a working table is not synced, nor is kinds, which migrate writes again from its
 // file; every statistics table names its codec. The default of
 // the engine for the window is 0, so a table that names none drops no repeated insert. Source of truth:
@@ -167,8 +168,9 @@ async fn stats_tables_sync() {
     for table in ["by_arrival", REACH] {
         assert_eq!(of(table), ["derived", "1", "1", "", ""], "{table}");
     }
-    assert_eq!(of("imports"), ["record", "1", "1", "", ""]);
-    assert_eq!(of("headline_log"), ["record", "1", "1", "", ""]);
+    for table in ["imports", "headline_log", "deletion_log"] {
+        assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
+    }
     assert_eq!(of("retention"), ["record", "1", "1", "10000", ""]);
     let default: String = db
         .clickhouse()
@@ -189,8 +191,8 @@ async fn stats_tables_sync() {
 async fn retention_token_folds_a_repeat() {
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    let row = "INSERT INTO retention VALUES (7, toDateTime64('2026-12-21 10:00:00.000', 3, 'UTC'), 9, 'anon', \
-               1700000000, 1710000000, 3)";
+    let row = "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
+               VALUES (7, toDateTime64('2026-12-21 10:00:00.000', 3, 'UTC'), 9, 'anon', 1700000000, 1710000000, 3)";
     for epoch in [41, 41, 42] {
         ch.query(row)
             .with_setting("insert_deduplication_token", format!("retention:{epoch}"))

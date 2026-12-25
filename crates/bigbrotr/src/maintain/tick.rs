@@ -31,7 +31,7 @@ use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{
-    self, Backup, Behind, Beside, Change, Evaluation, Inputs, Previous, RelayDown,
+    self, Backup, Behind, Beside, Busy, Change, Evaluation, Inputs, Previous, RelayDown,
 };
 use crate::config::FromKeys;
 use crate::date::unix_ms;
@@ -105,42 +105,71 @@ pub(crate) struct Maintain<'a> {
     pub(crate) jobs: Jobs,
 }
 
-/// ClickHouse for one tick. A step may be slow for as long as the engine answers `SELECT 1` beside it; once it has not,
-/// the step is dropped and no later one of the tick asks. So a held engine costs a tick two waits, never the tick, and
-/// `EngineDown` counts it (docs/spec/flow.md#who-watches). Every step that is dropped is done again at a later tick.
+/// ClickHouse for one tick. A step may be slow for as long as the engine answers `SELECT 1` beside it and takes the
+/// statement of the step; once it has not, the step is dropped and no later one of the tick asks. So a held engine costs a
+/// tick two waits, never the tick, and `EngineDown` or `ClickHouseBusy` counts it (docs/spec/flow.md#who-watches). Every
+/// step that is dropped is done again at a later tick.
 struct Engine<'a> {
     store: &'a Store,
     wait: Duration,
-    silent: bool,
+    held: Option<EngineHeld>,
+}
+
+/// Why a tick asks ClickHouse nothing more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EngineHeld {
+    /// It gave no answer.
+    Silent,
+    /// It answers, and refuses the statements of the tick: it runs as many as it takes.
+    Busy,
 }
 
 impl Engine<'_> {
-    /// `None`: the engine does not answer.
+    /// `None`: the engine does not answer, or takes no statement.
     async fn of<T>(&mut self, step: impl Future<Output = T>) -> Option<T> {
-        if self.silent {
+        if self.held.is_some() {
             return None;
         }
         let (store, wait) = (self.store, self.wait);
+        let waited_ms = i64::try_from(wait.as_millis()).unwrap_or(i64::MAX);
         // An error is an answer: the step on such an engine ends by itself.
-        let silence = async move {
+        let holds = async move {
             loop {
                 tokio::time::sleep(wait).await;
+                let since = store.refused_since_ms();
+                if since.is_some_and(|ms| unix_ms(SystemTime::now()) - ms >= waited_ms) {
+                    return EngineHeld::Busy;
+                }
                 if tokio::time::timeout(wait, store.clickhouse_answers())
                     .await
                     .is_err()
                 {
-                    return;
+                    return EngineHeld::Silent;
                 }
             }
         };
-        tokio::select! {
+        let held = tokio::select! {
             biased;
             done = step => return Some(done),
-            () = silence => {}
-        }
-        self.silent = true;
-        tracing::warn!(waited = ?wait, "ClickHouse does not answer: this tick asks it nothing more");
+            held = holds => held,
+        };
+        self.held = Some(held);
+        let why = match held {
+            EngineHeld::Silent => "ClickHouse does not answer",
+            EngineHeld::Busy => "ClickHouse runs as many statements as it takes",
+        };
+        tracing::warn!(waited = ?wait, "{why}: this tick asks it nothing more");
         None
+    }
+
+    /// What ClickHouse says at the end of the tick; `None` when it is silent. One that is busy answers.
+    async fn answers(&self) -> Option<Result<(), Error>> {
+        match self.held {
+            Some(EngineHeld::Silent) => None,
+            _ => tokio::time::timeout(self.wait, self.store.clickhouse_answers())
+                .await
+                .ok(),
+        }
     }
 }
 
@@ -150,11 +179,11 @@ impl Maintain<'_> {
         let mut engine = Engine {
             store: self.store,
             wait: self.answer_wait,
-            silent: false,
+            held: None,
         };
         // On the heap: each step waits beside the watch of the engine, which makes the future of a tick large.
         Box::pin(self.steps(now, &mut engine)).await;
-        let answered = match engine.of(self.store.clickhouse_answers()).await {
+        let answered = match engine.answers().await {
             Some(Ok(())) => {
                 let hash = engine.of(self.store.clickhouse_loaded()).await;
                 self.clickhouse = hash.and_then(Result::ok).flatten();
@@ -569,6 +598,18 @@ impl Maintain<'_> {
             .filter(|r| r.state == RelayState::Active)
             .filter_map(|r| i32::try_from(r.id.0).ok())
             .collect();
+        let waits = self.coordination.statement_waits(now).await;
+        let waits = waits.map_err(|e| e.to_string())?;
+        let busy = Busy {
+            runs: match waits.is_empty() {
+                true => None,
+                false => self.runs().await,
+            },
+            waits: waits
+                .into_iter()
+                .map(|(role, since)| (role, now_ms.saturating_sub(unix_ms(since))))
+                .collect(),
+        };
         // An engine that does not give its start is no error of the tick: the rules of the others go on.
         let postgres_started_ms = self.coordination.postgres_started_ms().await;
         let clickhouse_started_ms = engine.of(self.store.clickhouse_started_ms()).await;
@@ -576,6 +617,7 @@ impl Maintain<'_> {
             engine_silent_ms: self.silent_ms.map_or(0, |since| now_ms - since),
             postgres_started_ms: postgres_started_ms.ok().flatten(),
             clickhouse_started_ms: clickhouse_started_ms.and_then(Result::ok),
+            busy,
             backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
             collected,
@@ -610,6 +652,15 @@ impl Maintain<'_> {
             return Ok(None);
         }
         Ok(Some(alerts::evaluate(&inputs, &self.previous, now_ms)))
+    }
+
+    /// The statements that ClickHouse runs now, by user: it says so also when it takes no other statement, so this is no
+    /// step of `Engine`.
+    async fn runs(&self) -> Option<(u64, Vec<(String, u64)>)> {
+        let runs = self.store.clickhouse_statements();
+        let runs = tokio::time::timeout(self.answer_wait, runs).await.ok()?;
+        runs.inspect_err(|e| tracing::warn!(error = %e, "the statements that run were not read"))
+            .ok()
     }
 
     /// The `migration` and the `text_index` of the last status row, once: until ClickHouse answers, the row of this

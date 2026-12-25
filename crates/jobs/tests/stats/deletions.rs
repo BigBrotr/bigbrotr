@@ -327,7 +327,7 @@ async fn deletion_compliance_equals_direct() {
         format!("('v', unhex('{of}'), unhex('{of}'), '{scope}', {T}, ({T}, unhex('{n}')))")
     });
     rig.ch(&format!(
-        "INSERT INTO deletion VALUES {}",
+        "INSERT INTO deletion (tk, target, author, scope, del_ca, last) VALUES {}",
         vanished.join(", ")
     ))
     .await;

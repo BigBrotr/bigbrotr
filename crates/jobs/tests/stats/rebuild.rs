@@ -145,6 +145,8 @@ pub(crate) async fn rows(rig: &Rig, table: &str) -> Vec<String> {
         _ if MONTHLY.contains(&table) => {
             format!("SELECT * EXCEPT n, sum(n) FROM {table} GROUP BY ALL")
         }
+        // The look of a day is not of the rebuild.
+        "deletion" => "SELECT * EXCEPT hit FROM deletion FINAL".to_owned(),
         _ => format!("SELECT * FROM {table} FINAL"),
     };
     rig.read(&format!(
@@ -161,10 +163,10 @@ pub(crate) async fn every_row(rig: &Rig) -> BTreeMap<&'static str, Vec<String>> 
     all_rows
 }
 
-/// Each table of `derived` as `epoch done_ins canon canon_removed state`, with `none` for a NULL.
+/// Each table of `derived` that a rebuild writes, as `epoch done_ins canon canon_removed state`, with `none` for a NULL.
 async fn checkpoints(rig: &Rig) -> BTreeMap<String, String> {
     let sql = "SELECT tbl, concat_ws(' ', epoch, done_ins, canon, coalesce(canon_removed::text, 'none'), state) \
-               FROM derived";
+               FROM derived WHERE tbl NOT IN ('deletion_log', 'id_index')";
     let rows = rig.db.postgres().query(sql, &[]).await.unwrap();
     rows.iter().map(|r| (r.get(0), r.get(1))).collect()
 }
@@ -310,7 +312,7 @@ async fn equals_day_job() {
         assert_eq!(checkpoint, stands, "{table}");
     }
     let copy = "SELECT DISTINCT epoch, done_ins, canon, ifNull(toString(canon_removed), 'none'), state \
-                FROM derived_state FINAL";
+                FROM derived_state FINAL WHERE tbl != 'deletion_log'";
     assert_eq!(rig.read(copy).await, [stands]);
     let made = TABLES.map(|t| format!("'{t}_next', '{t}_part'")).join(", ");
     let left = format!(
@@ -472,16 +474,7 @@ async fn removed_months() {
     // counts by kind and of `restricted_served`, three of `facet_month` and two of `replication_month`.
     assert_eq!(before.len(), 65, "{before:#?}");
 
-    let month = Month::parse("2026-11").unwrap();
-    prune::before(
-        rig.db.store(),
-        month,
-        History::LiveOnly,
-        Some("2026-11"),
-        false,
-    )
-    .await
-    .unwrap();
+    prune_before(&rig, "2026-11").await;
     rig.write(&[
         ev(&old, october_at, 1, D + 1),
         ev(&old, october_at, 4, D + 1),
@@ -610,12 +603,13 @@ fn read_month(month: u32) -> Said {
     }
 }
 
-/// `prune --before month`.
+/// `prune --before month`, and the rebuild that maintain makes after it.
 pub(crate) async fn prune_before(rig: &Rig, month: &str) {
     let until = Month::parse(month).unwrap();
     prune::before(rig.db.store(), until, History::LiveOnly, Some(month), false)
         .await
         .unwrap();
+    rig.locate().await;
 }
 
 // Property: for each table, the months and the rows that `leaving` names are those that a rebuild without these months
@@ -966,11 +960,7 @@ async fn seen_day_keeps_removed_months() {
     assert_eq!((before[0].len(), before[1].len()), (2, 10), "{before:?}");
     assert_eq!(rig.read(totals).await, ["3 701 4"]);
 
-    let month = Month::parse("2026-11").unwrap();
-    let store = rig.db.store();
-    prune::before(store, month, History::LiveOnly, Some("2026-11"), false)
-        .await
-        .unwrap();
+    prune_before(&rig, "2026-11").await;
     rig.write(&[ev(october, 1, D + 1), ev(october, 4, D + 1)])
         .await;
     rig.run(D + 1).await;
@@ -1041,16 +1031,7 @@ async fn kept_rows_name_their_relay_map() {
         [(202_609, "2026-10", 2, 2), (202_610, "2026-11", 5, 3)]
     {
         kept.insert(removed, of_month(&rig, removed).await);
-        let month = Month::parse(confirm).unwrap();
-        prune::before(
-            rig.db.store(),
-            month,
-            History::LiveOnly,
-            Some(confirm),
-            false,
-        )
-        .await
-        .unwrap();
+        prune_before(&rig, confirm).await;
         let change = Change {
             relay,
             canonical: 1,
@@ -1281,6 +1262,7 @@ async fn triggers() {
     );
     assert!(trigger(&rig, D + 1).await.is_none());
 
+    rig.locate().await;
     let days = rig.run(D + 2).await.days;
     assert!(days.iter().all(|d| d.days == (D + 2, D + 2)), "{days:?}");
     assert_eq!(rig.read(AUTHORS).await, rig.read(&direct(D + 2)).await);
@@ -1420,6 +1402,87 @@ async fn a_failed_table_starts_again() {
     assert_eq!(pairs, declared);
 }
 
+// Property: a day that closes while a rebuild runs is counted before its next month, in every table that the rebuild
+// neither writes nor reads; the table of the rebuild ends at the day that was closed at its start. A second day waits: the
+// logs of the first one need every table at it. After the rebuild the day job brings all of them to the rows, and the logs
+// to the days, that an installation has with no rebuild. Source of truth: the same record with no rebuild.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_day_closes_during_a_rebuild() {
+    let (rig, alone) = tokio::join!(rig(), rig());
+    for rig in [&rig, &alone] {
+        // The registry of the relay map that is loaded: a rebuild that a person asks for reads it again.
+        rig.pg(
+            "INSERT INTO relay (id, url, norm_version, network, state, state_at, alias_of, discovered_at, discovered_source) \
+             OVERRIDING SYSTEM VALUE \
+             SELECT id, 'wss://' || id || '.example', 1, 'clearnet', CASE id WHEN 3 THEN 'alias' ELSE 'active' END, now(), \
+                    CASE id WHEN 3 THEN 1 END, now(), 'seed' FROM generate_series(1, 3) AS id",
+        )
+        .await;
+        every_table(rig).await;
+        rig.run(D).await;
+    }
+    alone.run(D + 1).await;
+    alone.run(D + 2).await;
+    // Collect runs, and the last epoch of each lane is of the day after D.
+    rig.pg("UPDATE collect_stop SET clean = false").await;
+    rig.epoch(D + 1, 1).await;
+    let runtime = tokio::runtime::Handle::current();
+    let stood = Mutex::new(Vec::<[i32; 3]>::new());
+    let tell = |what: Said| {
+        if !matches!(what, Said::Month { .. }) {
+            return;
+        }
+        tokio::task::block_in_place(|| {
+            runtime.block_on(async {
+                let at = checkpoints(&rig).await;
+                let done = |table: &str| at[table].split(' ').nth(1).unwrap().parse().unwrap();
+                let months = {
+                    let mut stood = stood.lock().unwrap();
+                    stood.push(["kind_day", "write_relay_span", "relay_lag"].map(done));
+                    stood.len()
+                };
+                // The day after D closes after the first month, and the next one after the second.
+                if months <= 2 {
+                    rig.epoch(D + 1 + i32::try_from(months).unwrap(), 1).await;
+                }
+            });
+        });
+    };
+    let run = Box::pin(rebuild::asked(
+        rig.job(),
+        "relay_lag",
+        &[],
+        after(D + 2),
+        ONE,
+        &tell,
+    ));
+    let (ended, _) = rig.beside_collect(run).await.unwrap().unwrap();
+    assert_eq!(ended.day, D);
+    let stood = stood.into_inner().unwrap();
+    assert!(stood.len() > 2);
+    assert_eq!(stood[0], [D, D, D]);
+    for at in &stood[1..] {
+        assert_eq!(*at, [D + 1, D, D]);
+    }
+    let logs = "SELECT * FROM ( \
+                  SELECT insert_day, name, toString(start), toString(value) FROM headline_log FINAL UNION ALL \
+                  SELECT insert_day, 'deletion_log', toString(ids_stored), toString(ids_not_stored) FROM deletion_log FINAL) \
+                ORDER BY ALL";
+    let first = format!("SELECT max(insert_day) = toDate({D}) FROM headline_log");
+    assert_eq!(rig.read(&first).await, ["1"]);
+
+    rig.pg("UPDATE collect_stop SET clean = true").await;
+    rig.run(D + 2).await;
+    assert_eq!(rig.read(logs).await, alone.read(logs).await);
+    for table in TABLES {
+        assert_eq!(
+            rows(&rig, table).await,
+            rows(&alone, table).await,
+            "{table}"
+        );
+    }
+}
+
 // Property: a rebuild changes nothing while another process rebuilds one of its tables, for a name that is no statistics
 // table and before the first insert day is closed; while a day of the day job runs, it waits for its end. Source of
 // truth: the locks that the test holds, and the checkpoints.
@@ -1435,6 +1498,16 @@ async fn waits_or_changes_nothing() {
     assert!(other.try_lock("rebuild:relay_day").await.unwrap());
     assert!(of(&["kind_day", "relay_day"]).await.unwrap().is_none());
     other.unlock("rebuild:relay_day").await.unwrap();
+    for no_table in ["events", "id_index", "day_new", ""] {
+        let refused = of(&["kind_day", no_table]).await.unwrap_err();
+        assert!(matches!(&refused, Error::NoTable { name } if name == no_table));
+    }
+    rig.pg("UPDATE collect_stop SET clean = false").await;
+    assert!(matches!(of(&["kind_day"]).await, Err(Error::NoClosedDay)));
+    assert!(trigger(&rig, D).await.is_none());
+    rig.pg("UPDATE collect_stop SET clean = true").await;
+    assert_eq!(checkpoints(&rig).await, start);
+
     // The first rebuild of `author_day` did not end.
     rig.pg("UPDATE derived SET done_ins = 0, state = 'rebuilding' WHERE tbl = 'author_day'")
         .await;
@@ -1451,16 +1524,7 @@ async fn waits_or_changes_nothing() {
         "UPDATE derived SET epoch = 3, state = 'ok' WHERE tbl IN ('active_authors', 'author_cohort')",
     )
     .await;
-    for no_table in ["events", "id_index", "day_new", ""] {
-        let refused = of(&["kind_day", no_table]).await.unwrap_err();
-        assert!(matches!(&refused, Error::NoTable { name } if name == no_table));
-    }
-    rig.pg("UPDATE collect_stop SET clean = false").await;
-    assert!(matches!(of(&["kind_day"]).await, Err(Error::NoClosedDay)));
-    assert!(trigger(&rig, D).await.is_none());
-    rig.pg("UPDATE collect_stop SET clean = true").await;
-    assert_eq!(checkpoints(&rig).await, start);
-
+    let start = checkpoints(&rig).await;
     while !other.try_lock("day_pass").await.unwrap() {
         tokio::task::yield_now().await;
     }

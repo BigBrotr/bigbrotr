@@ -164,7 +164,7 @@ async fn steps_printed() {
             let found = shown.lines().filter(|l| l.starts_with(&line)).count();
             assert_eq!(found, 1, "{line:?} in {shown}");
         }
-        let class = format!("  class    {word} · access anon · page 500 · broad filters ");
+        let class = format!("  class    {word} · access anon · broad filters ");
         assert!(shown.contains(&class), "{shown}");
         assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
     }
@@ -230,7 +230,7 @@ async fn broad_filters_flag() {
 }
 
 // Property: with no collect the row of the relay gets the class that the document prints, the time of the probe, the
-// page, the access and the flag, and loses its depth limit; every other column but the counters keeps its value; the
+// access and the flag, and loses its page and its depth limit; every other column but the counters keeps its value; the
 // next check says the class before. A URL that the registry does not hold leaves no row. Source of truth: the row as
 // PostgreSQL gives it before and after, the class that the relay plays, and docs/spec/collect.md#class.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -276,7 +276,7 @@ async fn writes_without_collect() {
     assert_eq!(doc["next_probe_ms"], probed + 7 * record::DAY, "{doc}");
     for (key, want) in [
         ("class", json!("paged")),
-        ("page", json!(500)),
+        ("page", Value::Null),
         ("auth_required", json!(false)),
         ("broad_filters_refused", json!(false)),
         ("depth_limit", Value::Null),

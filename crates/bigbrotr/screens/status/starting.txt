@@ -1,0 +1,12 @@
+$ bigbrotr status
+verdict   starting · the first numbers of collect come in the first 2 min
+bigbrotr 0.1.0 · 2027-05-12 08:54 UTC
+collect   ◌ no state  collect has not given a first tick yet
+census    ◌ no state  census has not given a first tick yet
+maintain  ◌ no state  maintain has not given a first tick yet
+stored    nothing yet
+          sightings unknown: ClickHouse did not give it
+disk      not known yet
+try       bigbrotr relay list
+          bigbrotr sql "SELECT kind, count() FROM bb.event GROUP BY kind"
+          bigbrotr status --watch

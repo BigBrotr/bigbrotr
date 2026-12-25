@@ -8,8 +8,8 @@ use askama::Template;
 use axum::Extension;
 use axum::extract::State;
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, HeavyState, Last, MaintainStatus,
-    RoleState, StatusDoc, StatusHoursDoc, VerdictState,
+    Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, Disk, HeavyState, Last,
+    MaintainStatus, RoleState, StatusDoc, StatusHoursDoc, VerdictState,
 };
 use bigbrotr_query::status::{PRUNE, ScreenLine};
 use serde::Serialize;
@@ -122,6 +122,18 @@ pub fn page(
             ..Source::new(&["bigbrotr.status.hours/1"], doc.as_of_ms)
         },
     ];
+    let collect = r.collect.as_ref().map(|c| {
+        let tick = Tick {
+            prunes: prunes(c),
+            ..tick(c.state, c.heartbeat_age_s)
+        };
+        (tick, c)
+    });
+    let maintain = r
+        .maintain
+        .as_ref()
+        .map(|m| (tick(m.state, m.heartbeat_age_s), m));
+    let of_maintain = maintain.map(|(tick, _)| tick);
     Html::of(&StatusPage {
         page: Page {
             tables: shown.tables,
@@ -150,21 +162,17 @@ pub fn page(
             .iter()
             .any(|alert| Some(&alert.name) == doc.verdict.reason.as_ref()),
         firing,
-        collect: r.collect.as_ref().map(|c| {
-            let tick = Tick {
-                prunes: prunes(c),
-                ..tick(c.state, c.heartbeat_age_s)
-            };
-            (tick, c)
-        }),
+        // maintain writes the disk where no collect is to run, and before the first row nothing is old
+        disk: collect
+            .map(|(tick, _)| tick)
+            .or(of_maintain)
+            .unwrap_or(tick(RoleState::Running, 0)),
+        collect,
         census: r
             .census
             .as_ref()
             .map(|c| (tick(c.state, c.heartbeat_age_s), c)),
-        maintain: r
-            .maintain
-            .as_ref()
-            .map(|m| (tick(m.state, m.heartbeat_age_s), m)),
+        maintain,
         roles: roles(doc),
         doc,
     })
@@ -358,6 +366,8 @@ struct StatusPage<'a> {
     firing: Vec<&'a Alert>,
     /// The table of the firing alerts has the reason of the verdict.
     is_explained: bool,
+    /// The row that has the disk.
+    disk: Tick,
     collect: Option<(Tick, &'a CollectStatus)>,
     census: Option<(Tick, &'a CensusStatus)>,
     maintain: Option<(Tick, &'a MaintainStatus)>,
@@ -482,8 +492,7 @@ impl StatusPage<'_> {
         ]
     }
 
-    fn guards(&self) -> [(&'static str, u64, &'static str); 3] {
-        let d = &self.doc.disk;
+    fn guards(&self, d: &Disk) -> [(&'static str, u64, &'static str); 3] {
         let history = "history, audit, import, rebuilds, compaction";
         let collection = "every live subscription; no epoch is lost";
         [

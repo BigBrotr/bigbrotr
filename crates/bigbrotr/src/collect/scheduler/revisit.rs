@@ -15,10 +15,11 @@ const HOUR_S: u64 = 3_600;
 const DAY_S: u64 = 24 * HOUR_S;
 /// No revisit asks further back.
 pub(crate) const RECENT_S: u64 = 48 * HOUR_S;
-/// The requests a day that the daily walks of one host may take: a quarter of its 18 a minute (start value).
-pub(crate) const HOST_PAGES: u64 = 6_480;
-/// The events that a request of a walk brings, by which a `COUNT` gives the pages of the walk.
-const PAGE_EVENTS: u64 = 500;
+
+/// The requests a day that the daily walks of a host may take, which gets `pace` a minute: a quarter (start value).
+pub(crate) fn quarter(pace: u64) -> u64 {
+    pace.saturating_mul(24 * 60 / 4)
+}
 
 /// The recent sessions of a relay, as its next revisit reads them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,14 +116,20 @@ pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<Wind
 }
 
 /// What a daily walk of `window` asks when its relay counts `count` events there and its host has `left` requests: the
-/// newest part of the window that fits them, with the pages that the count gives it; with no count the whole window, and
-/// no page is known. A count that leaves less than a second gets one: with no walk the relay would be due, and counted,
-/// at each step. `None`: the host has no request left.
-pub(crate) fn part(window: Window, count: Option<u64>, left: u64) -> Option<(Window, u64)> {
+/// newest part of the window that fits them, with the pages of `page` events that the count gives it; with no count the
+/// whole window, and no page is known. A count that leaves less than a second gets one: with no walk the relay would be
+/// due, and counted, at each step. `None`: the host has no request left.
+pub(crate) fn part(
+    window: Window,
+    count: Option<u64>,
+    page: usize,
+    left: u64,
+) -> Option<(Window, u64)> {
     if left == 0 {
         return None;
     }
-    let pages = count.map_or(0, |n| n.div_ceil(PAGE_EVENTS).saturating_add(2));
+    let page = u64::try_from(page).unwrap_or(u64::MAX).max(1);
+    let pages = count.map_or(0, |n| n.div_ceil(page).saturating_add(2));
     if pages <= left {
         return Some((window, pages));
     }
@@ -141,10 +148,10 @@ pub(crate) struct Walks {
 }
 
 impl Walks {
-    /// The requests that `host` has left for a walk that starts at `now`.
-    pub(crate) fn left(&mut self, host: &str, now: u64) -> u64 {
+    /// The requests of its `quarter` that `host` has left for a walk that starts at `now`.
+    pub(crate) fn left(&mut self, host: &str, quarter: u64, now: u64) -> u64 {
         let Some(walks) = self.hosts.get_mut(host) else {
-            return HOST_PAGES;
+            return quarter;
         };
         while walks.front().is_some_and(|&(at, _)| past(at, now)) {
             walks.pop_front();
@@ -153,7 +160,7 @@ impl Walks {
         if walks.is_empty() {
             self.hosts.remove(host);
         }
-        HOST_PAGES.saturating_sub(taken)
+        quarter.saturating_sub(taken)
     }
 
     /// The walk of `host` that started at `at` takes `pages` requests: what its count gave at its start, and at its end
@@ -425,45 +432,52 @@ mod tests {
         }
     }
 
-    // Property: the walks of one host that start in 24 h take at most 6,480 requests by their counts: a relay that counts
-    // 3,000,000 events walks its window with 6,002, and one that counts 2,000,000 beside it only the newest part that the
-    // 478 left give; the day after both have their whole quarter. Source of truth: docs/spec/collect.md#recent-walk (count
-    // ÷ 500 + 2), the numbers by hand. Hostile: counts of 0 and of `u64::MAX`.
+    // Property: the walks of one host that start in 24 h take at most a quarter of what its pace gives, 6,480 requests at
+    // 18 a minute and 21,600 at 60, by their counts: a relay that counts 3,000,000 events walks its window with 6,002, and
+    // one that counts 2,000,000 beside it only the newest part that the 478 left give; the day after both have their whole
+    // quarter. Source of truth: docs/spec/collect.md#recent-walk (count ÷ 500 + 2), the numbers by hand. Hostile: counts
+    // of 0 and of `u64::MAX`.
     #[test]
     fn quarter_of_a_host() {
         let day = hours(0, 48);
         let mut walks = Walks::default();
-        assert_eq!(walks.left("host", NOW), 6_480);
-        assert_eq!(part(day, Some(3_000_000), 6_480), Some((day, 6_002)));
+        assert_eq!(walks.left("host", 6_480, NOW), 6_480);
+        assert_eq!(part(day, Some(3_000_000), 500, 6_480), Some((day, 6_002)));
         walks.takes("host", NOW, 6_002);
-        assert_eq!(walks.left("host", NOW), 478);
-        assert_eq!(walks.left("other", NOW), 6_480);
+        assert_eq!(walks.left("host", 6_480, NOW), 478);
+        assert_eq!(walks.left("other", 6_480, NOW), 6_480);
         // 172,800 s × 478 ÷ 4,002.
         let newest = Window {
             t_from: day.t_to - 20_639,
             t_to: day.t_to,
         };
-        assert_eq!(part(day, Some(2_000_000), 478), Some((newest, 478)));
+        assert_eq!(part(day, Some(2_000_000), 500, 478), Some((newest, 478)));
         walks.takes("host", NOW + 60, 478);
         walks.cuts(RelayId(2), NOW + 60);
-        assert_eq!((walks.left("host", NOW + 60), walks.cut(NOW + 60)), (0, 1));
+        assert_eq!(
+            (walks.left("host", 6_480, NOW + 60), walks.cut(NOW + 60)),
+            (0, 1)
+        );
         // At its end a walk that asked less than its count gave keeps what it took.
         walks.takes("host", NOW + 60, 100);
-        assert_eq!(walks.left("host", NOW + DAY_S - 1), 0);
-        assert_eq!(walks.left("host", NOW + DAY_S), 6_480 - 478);
+        assert_eq!(walks.left("host", 6_480, NOW + DAY_S - 1), 0);
+        assert_eq!(walks.left("host", 6_480, NOW + DAY_S), 6_480 - 478);
         assert_eq!(walks.cut(NOW + DAY_S + 59), 1);
-        assert_eq!(walks.left("host", NOW + DAY_S + 60), 6_480);
+        assert_eq!(walks.left("host", 6_480, NOW + DAY_S + 60), 6_480);
         assert_eq!(walks.cut(NOW + DAY_S + 60), 0);
 
-        assert_eq!(part(day, None, 478), Some((day, 0)), "no count");
-        assert_eq!(part(day, None, 0), None);
-        assert_eq!(part(day, Some(0), 2), Some((day, 2)));
-        assert_eq!(part(day, Some(1), 3), Some((day, 3)));
-        assert_eq!(part(day, Some(0), 0), None);
+        assert_eq!((quarter(18), quarter(60)), (6_480, 21_600));
+        let larger = part(day, Some(3_000_000), 1_500, 6_480);
+        assert_eq!(larger, Some((day, 2_002)), "a relay that cuts at 1,500");
+        assert_eq!(part(day, None, 500, 478), Some((day, 0)), "no count");
+        assert_eq!(part(day, None, 500, 0), None);
+        assert_eq!(part(day, Some(0), 500, 2), Some((day, 2)));
+        assert_eq!(part(day, Some(1), 500, 3), Some((day, 3)));
+        assert_eq!(part(day, Some(0), 500, 0), None);
         let second = Window {
             t_from: day.t_to - 1,
             t_to: day.t_to,
         };
-        assert_eq!(part(day, Some(u64::MAX), 6_480), Some((second, 6_480)));
+        assert_eq!(part(day, Some(u64::MAX), 500, 6_480), Some((second, 6_480)));
     }
 }

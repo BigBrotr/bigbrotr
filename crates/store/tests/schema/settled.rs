@@ -222,7 +222,7 @@ async fn differences(
         match ddl.get(name) {
             None => out.push(format!("{name}: no CREATE bigbrotr.{name} in data.md")),
             Some(sql) => {
-                let sql = Target::of(spec_db.clickhouse())
+                let sql = Target::of(spec_db.store().clickhouse())
                     .await
                     .unwrap()
                     .statement(sql);

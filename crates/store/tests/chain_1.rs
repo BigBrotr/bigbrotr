@@ -566,6 +566,49 @@ async fn open_sessions_count_without_a_write() {
     assert_eq!(rows().await, before);
 }
 
+// Property: the final row of a session has the insert day of the epoch that wrote it, and so have the transitions and the
+// horizon that the session found: one that ended before midnight is of the next day when its epoch is sealed after it. A
+// session that a start closes is of the day of the start, though its end is W. Source of truth: the times of the seals here,
+// the clock of ClickHouse; docs/spec/data.md#session-day.
+#[tokio::test]
+async fn a_final_row_has_its_insert_day() {
+    use bigbrotr_core::doc::TransitionState::Gone;
+
+    // 100 ms before the midnight that ends it.
+    const DAY: u64 = 20_796;
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(1);
+    let mut w = db.writer().await;
+    let days = "SELECT toUInt64(ins) FROM sessions FINAL WHERE id = 1";
+
+    let mut epoch = testkit::epoch(1);
+    epoch.push_session(session(1, relay, 100, 200, Status::Open));
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    w.commit(&epoch).await.unwrap();
+    assert_eq!(ch_count(&db, days).await, DAY);
+
+    let mut epoch = testkit::epoch(2);
+    epoch.push_session(session(1, relay, 100, 200, Status::Ok));
+    epoch.push_transition(transition(&events[0], relay, 1, ENDED_MS, Gone));
+    epoch.push_retention(retention(relay, 1, (100, 200), 3));
+    epoch.push_session(session(2, relay, 100, 200, Status::Open));
+    testkit::seal(&mut epoch, SEAL_MS + 200_000, W_MS);
+    w.commit(&epoch).await.unwrap();
+    assert_eq!(ch_count(&db, days).await, DAY + 1);
+    for table in ["transitions", "retention"] {
+        let of = format!("SELECT toUInt64(ins) FROM {table}");
+        assert_eq!(ch_count(&db, &of).await, DAY + 1, "{table}");
+    }
+
+    let today = "SELECT toUInt64(toUInt16(toDate(now('UTC'))))";
+    let first = ch_count(&db, today).await;
+    assert_eq!(w.close_open_sessions().await.unwrap(), 1);
+    let last = ch_count(&db, today).await;
+    let closed = ch_count(&db, "SELECT toUInt64(ins) FROM sessions FINAL WHERE id = 2").await;
+    assert!((first..=last).contains(&closed), "{closed}");
+}
+
 /// The marks of `marked_day`: table, insert day, `since` in Unix milliseconds.
 async fn marks(db: &TempDb) -> Vec<(String, i32, i64)> {
     db.postgres()

@@ -657,7 +657,8 @@ fn want_of_jobs(memory: u64, threads: u64) -> (Vec<(String, String)>, String) {
 // again, and a start with other values replaces them: at ClickHouse parts of 2.39 and 13.55 GB, with 4 and 28 cores,
 // `system.settings_profile_elements` holds the memory of one query share / 4, of all queries share / 2 and the
 // concurrency all / 256 MiB from 4 to 16, each CONST, its threads max(4, cores / 2) and its result at least 1 GB,
-// for the anonymous queries min(1 GB, share / 8) and share / 8, and `system.workloads` the CPU share max(1, cores / 2)
+// for the anonymous queries min(1 GB, share / 8) and share / 8, their number share / 8 over 128 MiB from 2 to 8, and
+// `system.workloads` the CPU share max(1, cores / 2)
 // and half of it for the anonymous reads; the users then run with them. A statement of a job gets share / 3, its spill
 // at half of that, and max(1, cores / 4), which is 1 on one core too. A start with no share from the binary leaves the
 // profiles and the workloads of the schema file. Source of truth: the formulas of docs/spec/flow.md#reader-limits,
@@ -753,11 +754,21 @@ pub(crate) async fn limits_follow_the_machine(url: &str, db: &TempDb, dir: &Path
         (1_000_000_000, 1_693_570_017, 8, 20_000_000),
         "the other settings of bb_public stay"
     );
+    start(Some(Machine {
+        clickhouse_share: small,
+        cores: 4,
+    }))
+    .await;
+    assert_eq!(
+        session("reader_public").await,
+        (298_570_017, 298_570_017, 2, 20_000_000),
+        "as many as 128 MiB go into the memory of them all"
+    );
 
     // No share: the profile of the file, with no memory of all queries, and the workload of the file, with half the
     // cores of the server (docs/spec/data.md#global-objects).
     start(None).await;
-    let file = Target::of(&admin(url)).await.unwrap().reads_threads;
+    let file = Target::of(store.clickhouse()).await.unwrap().reads_threads;
     let (mut profile, _, workload) = want(
         (4_000_000_000, 0, 16),
         (1_000_000_000, 0),

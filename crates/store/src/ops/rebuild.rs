@@ -445,7 +445,7 @@ pub(super) async fn lost(
 
 /// The tables of `derived` that no rebuild of the record gives: they hold what a pass or a day printed
 /// (docs/spec/statistics.md#rebuild, "When a table is rebuilt").
-const NOT_REBUILT: [&str; 3] = ["rank", "rank_runs", "headline_log"];
+const NOT_REBUILT: [&str; 4] = ["rank", "rank_runs", "headline_log", "deletion_log"];
 
 /// The statistics tables that an event of the whole record makes due (`queue_statistics`), in the order of their names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

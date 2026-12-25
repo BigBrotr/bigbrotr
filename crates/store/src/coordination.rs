@@ -21,6 +21,7 @@ use std::time::SystemTime;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::asks::Asked;
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::pace::Pace;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
@@ -164,6 +165,15 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let rows = relay_status::list(&c).await;
             (c, rows)
+        })
+        .await
+    }
+
+    /// Writes the paces that collect found, by the name of the host (`relay_status::write_paces`).
+    pub async fn write_paces(&self, paces: &[(String, Pace)]) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = relay_status::write_paces(&c, paces).await;
+            (c, written)
         })
         .await
     }

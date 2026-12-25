@@ -139,6 +139,7 @@ pub(super) async fn world(db: &TempDb) -> [String; 2] {
         format!(
             "headline_log SELECT {day}, 'events_month', addMonths(toStartOfMonth(toDate({day})), -1), 40, 1, 1, 0, now64(3)"
         ),
+        format!("deletion_log SELECT toDate({day}), 3, 1, 1, 1, 0, 1, 2, now64(3)"),
         format!(
             "coverage_span VALUES (1, 'anon', 'req', [({}, {}, [])], [], [], {day})",
             seconds(now - 9 * DAY),

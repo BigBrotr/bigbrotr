@@ -1,4 +1,4 @@
-//! `bigbrotr backup list` (docs/spec/cli.md#backup): the complete backups at the target, newest first, and what is known
+//! `bigbrotr backup list` (docs/spec/cli.md#backup): the complete backups at the target, the latest first, and what is known
 //! of each, from the target alone: the manifests, the proofs beside them and one listing of the files. So the words are
 //! the same on the machine that made them and on one with empty engines. A folder with no `BACKUP.json` (a backup that did
 //! not end, or a folder that is no backup) is not listed; one whose `BACKUP.json` does not read is named and holds back no
@@ -7,6 +7,7 @@
 //! The target is read through this process alone, and the named collection is not written either
 //! (`Target::write_collection`).
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
@@ -18,7 +19,7 @@ use super::manifest::Manifest;
 use super::piece::Pieces;
 use super::proof::{BadPart, Known, Proofs, Trust, known};
 use super::target::Target;
-use super::{manifest_path, read_manifest};
+use super::{Backups, manifest_path};
 use crate::Error;
 use crate::lookup::cursor;
 
@@ -33,8 +34,11 @@ pub struct ListDoc {
     /// The `--cursor` of the next page; `null` on the last one.
     pub next: Option<String>,
     pub items: Vec<Item>,
-    /// The backups between those of `items` whose `BACKUP.json` does not read, newest first. No command restores one.
+    /// The backups between those of `items` whose `BACKUP.json` does not read, the latest first. No command restores one.
     pub unreadable: Vec<Unreadable>,
+    /// How many complete backups of the target are later than the clock of this host: it is behind, or the clock of the
+    /// host that made them was ahead. `take` is right in both cases.
+    pub ahead: u64,
 }
 
 /// One backup whose `BACKUP.json` this build does not read: damaged, changed by hand, or of another build.
@@ -92,6 +96,8 @@ pub enum ListFormat {
 pub struct Item {
     /// The id of the backup: its start in UTC, to the minute.
     pub id: String,
+    /// The number of its manifest: the backup made last has the highest, also when a clock was wrong.
+    pub number: u64,
     /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// `bytes_written` of its manifest: its own pieces, PostgreSQL files and config files.
@@ -107,8 +113,9 @@ pub struct Item {
     pub trust: Trust,
     /// The parts that a restore does not get as they were written, by their last proof or for want of a file.
     pub damaged: Vec<BadPart>,
-    /// The one to restore: the newest backup with no known damage but in single months. A restore takes such a month from
-    /// an older backup that has it whole, so an older backup gives no more.
+    /// The one to restore: the backup made last (its time says so only while every clock was right) with no known damage but
+    /// in single months. A restore takes such a month from an older backup that has it whole, so an older backup gives no
+    /// more.
     pub take: bool,
 }
 
@@ -116,10 +123,9 @@ pub struct Item {
 /// `cursor-filter-mismatch` (docs/spec/api.md#errors), as every list.
 pub const NOT_ITS_CURSOR: &str = "the cursor is not one of the backups at this target";
 
-/// The page of `limit` backups older than the one of the cursor `after`, the `next` of an earlier page. It reads one
-/// manifest more than the page has, so `next` is `null` on the last page. A backup that does not read counts as one of
-/// the page. A backup that ends between two pages is
-/// newer than each backup of the first page, so no later page has it.
+/// The page of `limit` backups with an earlier time than the one of the cursor `after`, the `next` of an earlier page;
+/// `next` is `null` on the last page. A backup that does not read counts as one of the page. A backup that ends between two
+/// pages is later than each backup of the first page, so no later page has it.
 pub async fn page(target: &Target, limit: usize, after: Option<&str>) -> Result<ListDoc, Error> {
     let filter = cursor::Fields::from([("backups", target.shown().into())]);
     let hash = cursor::hash(&filter);
@@ -131,14 +137,16 @@ pub async fn page(target: &Target, limit: usize, after: Option<&str>) -> Result<
             })
         })
         .transpose()?;
-    let ids = target.children("backups").await?;
-    let folders: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let now = unix_ms(SystemTime::now());
+    let found = Backups::read(target).await?;
     let known = What {
-        proofs: Proofs::read(target, &folders, unix_ms(SystemTime::now())).await?,
+        proofs: Proofs::read(target, &found.folders(), now).await?,
         pieces: Pieces::read(target).await?,
         files: target.files("backups").await?,
     };
-    let take = take(target, &ids, &known).await?;
+    let whole = found.all.iter().rev().find(|m| known.of(m).months_only);
+    let take = whole.map(|m| m.id.as_str());
+    let ahead = found.all.iter().filter(|m| m.started_ms() > Some(now));
     let mut doc = ListDoc {
         format: ListFormat::V1,
         ok: true,
@@ -146,23 +154,23 @@ pub async fn page(target: &Target, limit: usize, after: Option<&str>) -> Result<
         next: None,
         items: Vec::new(),
         unreadable: Vec::new(),
+        ahead: u64::try_from(ahead.count()).unwrap_or(u64::MAX),
     };
-    let mut last: Option<&String> = None;
-    let older = ids
-        .iter()
-        .filter(|id| after.as_ref().is_none_or(|a| *id < a));
-    for id in older.rev() {
-        let Some(read) = read_manifest(target, id).await? else {
-            continue;
-        };
-        if doc.items.len() + doc.unreadable.len() == limit {
-            doc.next = last.map(|last| cursor::next(last, &hash));
-            break;
-        }
-        last = Some(id);
+    let read = found.all.iter().map(|m| (&m.id, Ok(m)));
+    let mut rows: Vec<(&String, Result<&Manifest, &Unreadable>)> = read
+        .chain(found.unreadable.iter().map(|(id, e)| (id, Err(e))))
+        .filter(|(id, _)| after.as_ref().is_none_or(|a| *id < a))
+        .collect();
+    rows.sort_by_key(|(id, _)| Reverse(*id));
+    if let Some(((last, _), _)) = rows.get(..limit).and_then(|page| page.split_last())
+        && rows.len() > limit
+    {
+        doc.next = Some(cursor::next(last, &hash));
+    }
+    for (_, read) in rows.into_iter().take(limit) {
         match read {
-            Ok(m) => doc.items.push(item(&m, &known, take.as_deref())),
-            Err(e) => doc.unreadable.push(e),
+            Ok(m) => doc.items.push(item(m, &known, take)),
+            Err(e) => doc.unreadable.push(e.clone()),
         }
     }
     Ok(doc)
@@ -181,18 +189,6 @@ impl What {
     }
 }
 
-/// The backup of the folders `ids` (newest last) to restore (`Item::take`).
-async fn take(target: &Target, ids: &[String], what: &What) -> Result<Option<String>, Error> {
-    for id in ids.iter().rev() {
-        if let Some(Ok(m)) = read_manifest(target, id).await?
-            && what.of(&m).months_only
-        {
-            return Ok(Some(m.id));
-        }
-    }
-    Ok(None)
-}
-
 fn item(m: &Manifest, what: &What, take: Option<&str>) -> Item {
     let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     let named: BTreeSet<&str> = m.tables.iter().map(|e| e.piece.as_str()).collect();
@@ -200,6 +196,7 @@ fn item(m: &Manifest, what: &What, take: Option<&str>) -> Item {
     let known = what.of(m);
     Item {
         id: m.id.clone(),
+        number: m.number,
         tag: m.tag.clone(),
         bytes_written: m.bytes_written,
         pieces: count(named.len()),

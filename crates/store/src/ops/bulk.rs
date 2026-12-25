@@ -12,9 +12,9 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use clickhouse::insert_formatted::InsertFormatted;
-use clickhouse::query::Query;
 
 use super::compact;
+use crate::client::{Client, Query};
 use crate::migrations::Target;
 use crate::{Engine, Error, Store, ch_error};
 
@@ -27,7 +27,7 @@ const PROFILE: &str = "bb_jobs";
 /// statement with a memory limit of its own names it in its text, which the engine reads last. A `BACKUP`, a `RESTORE`
 /// and an `OPTIMIZE` go on the client of the store: the engine runs them outside the query, where no setting of it
 /// reaches.
-pub(crate) fn limited(ch: &clickhouse::Client) -> clickhouse::Client {
+pub(crate) fn limited(ch: &Client) -> Client {
     match ch.get_setting("profile") {
         Some(_) => ch.clone(),
         None => ch.clone().with_setting("profile", PROFILE),
@@ -51,7 +51,7 @@ impl Ids {
     }
 
     /// The ids of the database of `ch`.
-    pub(crate) async fn of(ch: &clickhouse::Client) -> Result<Ids, Error> {
+    pub(crate) async fn of(ch: &Client) -> Result<Ids, Error> {
         let database: String = ch
             .query("SELECT currentDatabase()")
             .fetch_one()
@@ -92,13 +92,23 @@ impl Store {
         Ok(ids.tag(limited(self.clickhouse()).query(sql), kind))
     }
 
-    /// The bulk door for the bytes of a file: `sql` is an `INSERT INTO … FORMAT <name>`, and the caller sends the bytes.
-    /// The limits, the id, the `kind` and the refusals are those of `job_query`.
-    pub fn job_insert(&self, sql: &str, kind: &str) -> Result<InsertFormatted, Error> {
-        let id = self.job_ids(kind)?.next(kind);
-        Ok(limited(self.clickhouse())
-            .insert_formatted_with(sql)
-            .with_setting("query_id", id))
+    /// The bulk door for the bytes of a file: `sql` is an `INSERT INTO … FORMAT <name>`, and `body` sends the bytes from
+    /// the first one, again when ClickHouse refused the statement for want of a place. The limits, the id, the `kind` and
+    /// the refusals of a kind are those of `job_query`.
+    pub async fn job_insert<T, F: Future<Output = Result<T, clickhouse::error::Error>>>(
+        &self,
+        sql: &str,
+        kind: &str,
+        mut body: impl FnMut(InsertFormatted) -> F,
+    ) -> Result<T, Error> {
+        let ids = self.job_ids(kind)?;
+        let client = limited(self.clickhouse());
+        let send = || {
+            let insert = client.unplaced().insert_formatted_with(sql);
+            body(insert.with_setting("query_id", ids.next(kind)))
+        };
+        let sent = client.sent(send).await;
+        sent.map_err(ch_error(format!("run the job statement {kind}")))
     }
 
     /// `sql` of a job that reads the views `bb.*`, with their names in the database of this store
@@ -159,8 +169,13 @@ pub(crate) fn cancelled(e: &clickhouse::error::Error) -> bool {
 /// `ACCESS_DENIED`, never 0. A statement that the engine cannot cancel (`cant_cancel`) is an error that names it, since
 /// each next round would find it again.
 pub async fn cancel(store: &Store) -> Result<u64, Error> {
-    let ch = store.clickhouse();
-    let ids = Ids::of(ch).await?;
+    // ClickHouse takes a `KILL QUERY` also when it takes no other statement, and the statements to cancel can hold every
+    // place of this client, so it goes out beside them.
+    let ch = store.clickhouse().unplaced();
+    let ids = match store.job_database() {
+        Ok(database) => Ids::new(database),
+        Err(_) => Ids::of(store.clickhouse()).await?,
+    };
     let compact = compact::query_ids(&ids.database);
     let prefix = ids.prefix();
     // The first byte after the prefix, counted from 1 as `position` counts.

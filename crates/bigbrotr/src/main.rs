@@ -42,6 +42,7 @@ mod transfer;
 #[cfg(test)]
 mod turns;
 mod upgrade;
+mod waits;
 
 use std::process::ExitCode;
 

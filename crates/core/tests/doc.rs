@@ -1723,7 +1723,7 @@ const V02: &[(&str, &str)] = &[
     ("lag.chain_s", "null|number"),
     ("lag.derived_s", "null|number"),
     ("lag.live_p95_s", "null|number"),
-    ("disk", "object"),
+    ("disk", "null|object"),
     ("disk.used_bytes", "integer"),
     ("disk.free_bytes", "integer"),
     ("disk.refuse_bytes", "integer"),
@@ -3276,9 +3276,9 @@ fn last_state_null(name: &str, cited: &Cited<'_>, paths: &[&str], missing: &str)
 ///   `removed`, `not_covered`, `below_retention`), by the reason table; `follows` and `relay_list` are `null` when no
 ///   kind 3 or 10002 is stored at `full` or `lean`, `found_on` needs provenance `all`, `events` and `kinds` a closed
 ///   insert day: `missing` names them (api.md#conventions).
-/// - api.md#cut: `targets` and `marked` of `deletions`, `seen_on_no_other` and `overlap` of `stats relay` are `null`
-///   in an answer whose `as_of` is before the current cut, named `not_kept_per_insert_day` (the `missing` of the
-///   example of api.md#cut), and the `relay` slot of its `cite` is `denominator none`.
+/// - api.md#cut: `seen_on_no_other` and `overlap` of `stats relay` are `null` in an answer whose `as_of` is before the
+///   current cut, named `not_kept_per_insert_day` (the `missing` of the example of api.md#cut), and the `relay` slot of
+///   its `cite` is `denominator none`; so are `targets` and `marked` of `deletions` for a day that has no count.
 /// - api.md#res-events, api.md#counts: `items` and `count` are `null` when every kind of the filter is at `skip`,
 ///   named `not_collected`.
 /// - api.md#res-coverage: `CoverageDoc` has no count that can be `null`: a relay that was never asked counts in
@@ -3380,7 +3380,7 @@ fn unknown_is_never_zero() {
         &["/count"],
         "not_collected",
     );
-    // The parts that read a table kept only at its last state, in an answer whose `as_of` is before the current cut.
+    // The parts of an earlier day that no table has: a day of `deletion_log` with no row, and what keeps its last state.
     last_state_null(
         "stats.deletions",
         &Cited {
@@ -3391,7 +3391,7 @@ fn unknown_is_never_zero() {
             denominator: Denominator::None,
         },
         &["/targets", "/marked"],
-        between(&section("api.md", "cut"), "`\"missing\": ", "`"),
+        r#"{"targets": "not_kept_per_insert_day", "marked": "not_kept_per_insert_day"}"#,
     );
     last_state_null(
         "stats.relay",
@@ -3403,7 +3403,7 @@ fn unknown_is_never_zero() {
             denominator: Denominator::None,
         },
         &["/seen_on_no_other", "/overlap"],
-        r#"{"seen_on_no_other": "not_kept_per_insert_day", "overlap": "not_kept_per_insert_day"}"#,
+        between(&section("api.md", "cut"), "`\"missing\": ", "`"),
     );
     // A word outside the closed list is refused.
     let mut deletions: Value = serde_json::from_str(&golden("stats.deletions")).unwrap();

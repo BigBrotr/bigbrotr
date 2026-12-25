@@ -4,7 +4,9 @@
 name what changes for you.
 
 > **Before 1.0.0 an installation is for trying BigBrotr.** A later build may need new databases. It says so, writes nothing
-> and never guesses: from 1.0.0 on, an upgrade keeps your data.
+> and never guesses: from 1.0.0 on, an upgrade keeps your data. Its backups may have a new form too. Then it does not read
+> the older ones, which only the version that made them restores, and the first backup after the upgrade copies everything
+> again. Both are at the target for the [days that backups stay](backup.md), so it needs room for two copies of your data.
 
 ## The steps
 

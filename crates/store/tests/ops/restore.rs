@@ -50,7 +50,7 @@ use super::{W_MS, clean_stop, copy, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 10] = [
+const RANDOM: [&str; 11] = [
     "checks",
     "rounds",
     "relay_state_log",
@@ -58,6 +58,7 @@ const RANDOM: [&str; 10] = [
     "hosts",
     "retention",
     "headline_log",
+    "deletion_log",
     "kind_lists",
     "prune_kept",
     "prune_stats",
@@ -273,9 +274,9 @@ pub(crate) async fn read_times(db: &TempDb, from: &str) -> Vec<(u32, i64, i64)> 
     db.clickhouse().query(&sql).fetch_all().await.unwrap()
 }
 
-/// The windows that the history sessions covered, by the day of their end, by the rows of the record and by
+/// The windows that the history sessions covered, by their insert day, by the rows of the record and by
 /// `session_span` (docs/spec/data.md#session-span).
-pub(crate) const SPANS_OF_ROWS: &str = "SELECT DISTINCT toUInt16(toDate(ended, 'UTC')) AS day, relay, t_from, t_to, found > 0 AS has_found FROM sessions \
+pub(crate) const SPANS_OF_ROWS: &str = "SELECT DISTINCT ins AS day, relay, t_from, t_to, found > 0 AS has_found FROM sessions \
      WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)";
 pub(crate) const SPANS_KEPT: &str = "SELECT DISTINCT day, relay, s.1 AS t_from, s.2 AS t_to, s.4 AS has_found FROM session_span ARRAY JOIN spans AS s";
 
@@ -505,6 +506,7 @@ async fn backup_verify_restores_counts() {
         "retention",
         "imports",
         "headline_log",
+        "deletion_log",
         "kind_lists",
         "schema_migrations",
     ] {

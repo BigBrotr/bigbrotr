@@ -88,7 +88,7 @@ async fn relay_reach_document() {
 
     // the view has the same share, of the start value of `min_checks`
     let view = "SELECT relay, reachable_share FROM bb.relay_reach(days = 30) ORDER BY relay";
-    let target = Target::of(db.clickhouse()).await.unwrap();
+    let target = Target::of(db.store().clickhouse()).await.unwrap();
     let view = db.clickhouse().query(&target.statement(view));
     let view: Vec<(String, Option<f64>)> = view.fetch_all().await.unwrap();
     assert_eq!(view.len(), 6);

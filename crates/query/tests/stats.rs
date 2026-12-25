@@ -14,7 +14,7 @@ mod stats_reach;
 mod stats_summary;
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_core::doc::{By, Compare, CountBy, Headline, Period, Reference};
 use bigbrotr_core::kinds::Family;
@@ -29,7 +29,7 @@ use bigbrotr_query::stats::{
 use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::prune::{self, Action};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
@@ -53,7 +53,7 @@ const DORMANT: &str = "wss://dormant.example.com";
 
 /// The tables that the job of an insert day fills, `relay_reach` by the days of the census, and those of the job of a
 /// month.
-const DAILY: [&str; 15] = [
+const DAILY: [&str; 16] = [
     "kind_day",
     "cited_day",
     "seen_day",
@@ -63,6 +63,7 @@ const DAILY: [&str; 15] = [
     "coverage_month",
     "active_authors",
     "deletion",
+    "deletion_log",
     "current",
     "relay_span",
     "delay_first",
@@ -318,6 +319,13 @@ async fn world() -> TempDb {
     volume_rows(&db).await;
     stats_analytics::fill(&db).await;
     stats_reach::fill(&db).await;
+    insert(
+        &db,
+        "deletion_log",
+        "insert_day, at",
+        &["20796, '2026-12-10 00:20:00.000'"],
+    )
+    .await;
     close(&db, &DAILY, D).await;
     close(&db, &MONTHLY, D).await;
     db
@@ -918,14 +926,7 @@ async fn cites(commands: &[&str]) {
         assert_eq!(again["complete_to"], "2026-12-10", "{command}");
         again["complete_to"] = json!("2026-12-09");
         let mut first = answer.clone();
-        let parts = [
-            "targets",
-            "marked",
-            "since",
-            "seen_on_no_other",
-            "overlap",
-            "reach",
-        ];
+        let parts = ["since", "seen_on_no_other", "overlap", "reach"];
         for part in parts {
             if kept && first.get(part).is_some() {
                 assert_eq!(again["missing"][part], "not_kept_per_insert_day");
@@ -2441,7 +2442,7 @@ async fn canon_removed_counts_relays() {
         (answer["cut"]["canon_removed"].clone(), cited)
     };
     carried(
-        "'active_authors', 'author_dist', 'current', 'deletion', 'kind_day', 'seen_day'",
+        "'active_authors', 'author_dist', 'deletion_log', 'kind_day', 'seen_day'",
         1,
     )
     .await;
@@ -2660,16 +2661,14 @@ async fn one_table_a_day_behind() {
     );
     close(&db, &["relay_day"], D).await;
 
-    close(&db, &["deletion"], D - 1).await;
+    close(&db, &["deletion_log"], D - 1).await;
     let doc = whole(&db, &q, "deletions").await;
     assert_eq!(doc["cut"]["as_of"], "2026-12-08");
     assert_eq!(
         items(&doc, &["month", "kind", "requests"]),
         json!([["2026-11", 5, 3], ["2026-11", 62, 1]])
     );
-    assert_eq!(doc["missing"], json!({"marked": "not_kept_per_insert_day"}));
-    assert!(doc["targets"].is_object() && doc["marked"].is_null());
-    close(&db, &["deletion"], D).await;
+    close(&db, &["deletion_log"], D).await;
 
     close(&db, &["relay_kind_month"], D - 1).await;
     let doc = whole(&db, &q, "relay wss://b.example.com --month 2026-11").await;
@@ -2692,7 +2691,6 @@ async fn one_table_a_day_behind() {
 type Stored = (&'static str, u16, &'static str, u64, &'static str);
 
 const AUTHOR: &str = "11";
-const OTHER: &str = "22";
 
 /// The bodies `stored`, their locator rows, and the winners of those that a later version replaces.
 async fn bodies(db: &TempDb, stored: &[Stored]) {
@@ -2727,102 +2725,68 @@ async fn bodies(db: &TempDb, stored: &[Stored]) {
     common::rebuild(db, &[Locator::IdIndex]).await;
 }
 
-// Property: `targets` counts each distinct target once: an event of the same author, one that is not stored, a
-// coordinate of the same author, an author; what a request says of another author's event is in none. `marked` counts the
-// current events by the rules of `bb.event`: by id whatever the times, by coordinate and by a vanish request to every
-// relay only for events not later than the request. An event of a restricted kind is a target that is not stored, and has
-// no mark, for a token too. Where the installation stores no request, or has stored them without their tags, also in an
-// earlier period, both are null with their word and the requests of each month stay; the same with a budget that they do
-// not fit, and with no word while the index of ids can lack rows. Source of truth: the requests by hand;
-// docs/spec/data.md#current-state, docs/spec/api.md#without-a-token and #conventions.
+// Property: `targets` and `marked` are the row of the log for the insert day of the answer, the one written last, also
+// for an `as_of` of an earlier closed day; a day with no row has none, with the word for it. The requests of each month
+// come beside them, and no read touches the events, the requests or the current events themselves. Where the installation
+// stores no request, or has stored them without their tags, also in an earlier period, both are null with their word and
+// the requests of each month stay. Source of truth: the rows written here, `system.query_log`;
+// docs/spec/api.md#res-stats and #conventions.
 #[tokio::test]
 async fn targets_and_marked() {
-    const AT: u64 = 1_795_824_000;
     let db = world().await;
-    let coordinate = format!("30023:{}:a:b", AUTHOR.repeat(32));
-    bodies(
+    insert(
         &db,
+        "deletion_log",
+        "insert_day, ids_stored, ids_not_stored, coordinates, vanish_requests, marked_by_id, marked_by_coordinate, \
+         marked_by_vanish, at",
         &[
-            ("01", 1, AUTHOR, AT, ""),
-            // ids that end with a zero byte
-            ("0200", 0, AUTHOR, AT, ""),
-            ("03", 30_023, AUTHOR, AT, "a:b"),
-            ("0400", 0, OTHER, AT, ""),
-            ("05", 10_002, OTHER, AT + 1, ""),
-            ("06", 30_078, AUTHOR, AT, "app"),
-            ("07", 4, AUTHOR, AT, ""),
-            ("08", 30_078, OTHER, AT, "app"),
+            "20796, 9, 9, 9, 9, 9, 9, 9, '2037-01-01 00:00:00.000'",
+            "20796, 1, 2, 3, 4, 5, 6, 7, '2037-01-02 00:00:00.000'",
+            "20795, 10, 20, 30, 40, 50, 60, 70, '2036-01-02 00:00:00.000'",
         ],
     )
     .await;
-    let e = |id: &str, author: &str| {
-        let id = id.repeat(32 / (id.len() / 2));
-        format!("'e', unhex('{id}'), unhex('{}'), '', 1", author.repeat(32))
+    let targets =
+        |n: u64| json!({"id": n, "id_not_stored": 2 * n, "coordinate": 3 * n, "vanish": 4 * n});
+    let marks = |n: u64| {
+        json!({
+            "deletion_requested_by_id": 5 * n,
+            "deletion_requested_by_coordinate": 6 * n,
+            "vanish_requested": 7 * n
+        })
     };
-    let a = |target: &str, author: &str, at: u64| {
-        format!("'a', '{target}', unhex('{}'), '', {at}", author.repeat(32))
-    };
-    let v = |author: &str, scope: &str, at: u64| {
-        let author = author.repeat(32);
-        format!("'v', unhex('{author}'), unhex('{author}'), '{scope}', {at}")
-    };
-    let relays = format!("10002:{}:", OTHER.repeat(32));
-    let requests = [
-        e("01", AUTHOR),
-        e("01", OTHER),
-        e("0200", AUTHOR),
-        e("0400", AUTHOR),
-        e("99", AUTHOR),
-        e("99", OTHER),
-        e("06", AUTHOR),
-        e("07", AUTHOR),
-        a(&coordinate, AUTHOR, AT),
-        a(&coordinate, OTHER, AT),
-        a(&relays, OTHER, AT),
-        a("no coordinate", OTHER, AT),
-        v(OTHER, "", AT),
-        v(AUTHOR, "wss://a.example.com", AT + 9),
-    ];
-    let requests = requests.each_ref().map(String::as_str);
-    insert(
-        &db,
-        "deletion",
-        "tk, target, author, scope, del_ca",
-        &requests,
-    )
-    .await;
+    let marked = marks(1);
 
     let q = query(&db).await;
+    let reads = common::Reads::from_now(&db).await;
     let doc = whole(&db, &q, "deletions").await;
     let of_months = json!([["2026-11", 5, 3], ["2026-11", 62, 1], ["2026-12", 5, 2]]);
     let of = ["month", "kind", "requests"];
     assert_eq!(items(&doc, &of), of_months);
-    assert_eq!(
-        doc["targets"],
-        json!({"id": 2, "id_not_stored": 3, "coordinate": 2, "vanish": 2})
-    );
-    let marked = json!({
-        "deletion_requested_by_id": 1,
-        "deletion_requested_by_coordinate": 1,
-        "vanish_requested": 1
-    });
-    assert_eq!((&doc["marked"], &doc["missing"]), (&marked, &json!({})));
+    assert_eq!((&doc["targets"], &doc["marked"]), (&targets(1), &marked));
+    assert_eq!(doc["missing"], json!({}));
+    let reads = reads.all_so_far(&db).await;
+    assert!(reads.iter().any(|read| read.reads("deletion_log")));
+    for table in ["events", "id_index", "deletion", "current"] {
+        assert!(
+            !reads.iter().any(|read| read.reads(table)),
+            "{table}: {reads:?}"
+        );
+    }
 
-    // a day of `id_index` waits for its rebuild
-    marked_day::mark(
-        db.postgres(),
-        Locator::IdIndex,
-        common::INS,
-        SystemTime::now(),
-    )
-    .await
-    .unwrap();
-    let gap = whole(&db, &q, "deletions").await;
+    let before = whole(&db, &q, "deletions --as-of 2026-12-08").await;
     assert_eq!(
-        (&gap["targets"], &gap["marked"], &gap["missing"]),
-        (&Value::Null, &marked, &json!({}))
+        (&before["targets"], &before["marked"]),
+        (&targets(10), &marks(10))
     );
-    common::rebuild(&db, &[Locator::IdIndex]).await;
+    assert_eq!(before["missing"], json!({}));
+    let none = whole(&db, &q, "deletions --as-of 2026-12-07").await;
+    let word = "not_kept_per_insert_day";
+    assert_eq!(
+        (&none["targets"], &none["marked"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(none["missing"], json!({"targets": word, "marked": word}));
 
     let unknown = |doc: &Value, word: &str| {
         assert_eq!(items(doc, &of), of_months, "{word}");
@@ -3061,6 +3025,7 @@ async fn empty_says_why() {
 async fn before_the_first_day() {
     let db = world().await;
     run(&db, "TRUNCATE TABLE derived_state").await;
+    run(&db, "TRUNCATE TABLE deletion_log").await;
     let q = query(&db).await;
     for command in COMMANDS {
         let answer = ask(&db, &q, command, WHOLE).await;
@@ -3127,7 +3092,7 @@ async fn before_the_first_day() {
     for table in [
         "relay_day",
         "coverage_month",
-        "deletion",
+        "deletion_log",
         "overlap",
         "author_dist",
         "relay_reach",

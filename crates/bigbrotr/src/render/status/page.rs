@@ -116,6 +116,10 @@ fn the_page_says_the_lines() {
         if calm {
             assert_eq!(title.text, "ok · Status", "{name}");
             assert_eq!(place("firing"), None, "{name}");
+        } else if firing.is_empty() {
+            let state = &lines(&doc)[0].groups[0][0];
+            assert_eq!(title.text, format!("{state} · Status"), "{name}");
+            assert_eq!(place("firing"), None, "{name}");
         } else {
             let state = said(within(&page, "verdict"));
             let state = state.split_whitespace().next().unwrap();
@@ -235,6 +239,25 @@ fn a_prune_is_named_beside_the_last_values() {
     let roles = said(within(&page, "roles"));
     assert!(roles.contains("waits for a prune"), "{roles}");
     assert!(!roles.contains("relays live"), "{roles}");
+}
+
+// Property: in the first seconds the page says `starting` with what comes, and its part of the disk says that the disk is
+// not known yet, with no size. Source of truth: docs/spec/api.md#res-status (`verdict`, and `disk` null before the first
+// row).
+#[test]
+fn the_first_seconds_say_what_comes() {
+    let doc = super::tests::starting();
+    assert!(doc.disk.is_none());
+    let page = page(&doc, true);
+    let verdict = said(within(&page, "verdict"));
+    let comes = doc.verdict.value.as_deref().unwrap();
+    assert!(
+        verdict.contains("starting") && verdict.contains(comes),
+        "{verdict}"
+    );
+    let disk = said(within(&page, "disk"));
+    assert!(disk.contains("not known yet"), "{disk}");
+    assert!(!disk.contains(|c: char| c.is_ascii_digit()), "{disk}");
 }
 
 // Property: the part of the backup says when the last proven backup began, how many partitions have no passed proof while

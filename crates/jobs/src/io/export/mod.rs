@@ -836,7 +836,7 @@ async fn write(
         Some(session) => (session.of(query), Some(session.alone().await)),
         None => (query, None),
     };
-    let mut answer = query.fetch_bytes(format).map_err(failed)?;
+    let mut answer = query.fetch_bytes(format).await.map_err(failed)?;
     while let Some(bytes) = answer.next().await.map_err(failed)? {
         out.write_all(&bytes)?;
     }

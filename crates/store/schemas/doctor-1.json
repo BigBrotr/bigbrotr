@@ -1224,7 +1224,7 @@
         },
         "reason": {
           "title": "Reason",
-          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the verdict is `ok` or `unknown`.",
+          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the verdict is `ok`, `starting` or `unknown`.",
           "type": [
             "string",
             "null"
@@ -1232,7 +1232,7 @@
         },
         "state": {
           "title": "State",
-          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
+          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or collect started in the last 2 min and has written no row yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
           "$ref": "#/$defs/VerdictState"
         },
         "value": {
@@ -1252,7 +1252,7 @@
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or collect started in the last 2 min and has written no row yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
       "type": "string",
       "enum": [
         "ok",

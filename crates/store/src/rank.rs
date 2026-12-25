@@ -3,11 +3,11 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::rank::Edge;
-use clickhouse::query::RowCursor;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::client::RowStream;
 use crate::{Error, Store, ch_error};
 
 /// One row of `rank_runs`.
@@ -98,7 +98,7 @@ impl<T: Send + 'static> Edges<T> {
     /// Gives every row of `pairs`, a source and a target, to the thread.
     pub async fn take(
         &self,
-        pairs: &mut RowCursor<(u32, u32)>,
+        pairs: &mut RowStream<(u32, u32)>,
     ) -> Result<(), clickhouse::error::Error> {
         let mut chunk = Vec::with_capacity(CHUNK);
         let mut open = true;

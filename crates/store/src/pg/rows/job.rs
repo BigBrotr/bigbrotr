@@ -776,6 +776,8 @@ pub struct Raises {
     pub ended: BTreeMap<u16, i64>,
     /// No rebuild of `deletion` waits or runs, and the last one did not fail.
     pub is_rebuilt: bool,
+    /// The start of the last rebuild of `deletion` that ended.
+    pub rebuilt: Option<i64>,
 }
 
 const REBUILD_OF_DELETION: &str = "rebuild:deletion";
@@ -822,13 +824,15 @@ async fn raises(c: &impl GenericClient, kinds: &[u16], imports: &[u16]) -> Resul
         .map_err(pg_error(at))?;
     let last = c
         .query_one(
-            "SELECT coalesce((SELECT state FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1) = 'done', true)",
+            "SELECT coalesce((SELECT state FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1) = 'done', true), \
+                    (SELECT started FROM job WHERE name = $1 AND state = 'done' ORDER BY id DESC LIMIT 1)",
             &[&REBUILD_OF_DELETION],
         )
         .await
         .map_err(pg_error(at))?;
     let mut raises = Raises {
         is_rebuilt: get(&last, 0, at)?,
+        rebuilt: get::<Option<SystemTime>>(&last, 1, at)?.map(unix_ms),
         ..Raises::default()
     };
     for row in rows {

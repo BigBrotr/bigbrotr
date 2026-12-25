@@ -294,6 +294,32 @@ pub(crate) fn spawn_admitting(
     )
 }
 
+/// The history part alone of the actor of the relay at `at`, on `pool` with `limits`; `Run::beside_in` adds others there.
+pub(crate) fn spawn_in(at: SocketAddr, pool: Pool, limits: Limits) -> Run {
+    spawn_url(
+        Some(at),
+        Parts::Probe,
+        limits,
+        "ws://replay.test",
+        Guard::default(),
+        (pool, Arc::new(Counter::default()), None),
+        full(),
+    )
+}
+
+/// As `spawn_in`, on pools of its own, with the cut `page` that collect stored of the relay.
+pub(crate) fn spawn_kept(at: SocketAddr, page: u32, limits: Limits) -> Run {
+    spawn_url(
+        Some(at),
+        Parts::Kept(page),
+        limits,
+        "ws://replay.test",
+        Guard::default(),
+        roomy(),
+        full(),
+    )
+}
+
 /// The actor of a `wss` relay behind the TLS front at `front` (`common::tls`), with `limits`: its URL names
 /// `relay.test`, the name of the front's certificate, and its guard trusts the test CA.
 pub(crate) fn spawn_wss(front: SocketAddr, limits: Limits) -> Run {
@@ -324,7 +350,7 @@ pub(crate) fn spawn_with(at: SocketAddr, pool: Pool, ids: Arc<dyn Ids>) -> Run {
 }
 
 /// The pools of `POOL_BYTES` with the whole history pool as the credit, the ids 1, 2, 3, …, and no bandwidth budget.
-fn roomy() -> (Pool, Arc<dyn Ids>, Option<Bandwidth>) {
+pub(crate) fn roomy() -> (Pool, Arc<dyn Ids>, Option<Bandwidth>) {
     let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
     pool.credit().set(POOL_BYTES);
     (pool, Arc::new(Counter::default()), None)
@@ -336,11 +362,12 @@ fn full() -> (Arc<KindPolicy>, Fingerprints) {
 }
 
 /// Which parts of an actor run: both, with the start of the live gap (`actor::spawn`), or only the history part
-/// (`actor::spawn_probe`).
+/// (`actor::spawn_probe`), or that part with the stored cut of the relay.
 #[derive(Clone, Copy)]
 enum Parts {
     Both(Option<i64>),
     Probe,
+    Kept(u32),
 }
 
 impl Parts {
@@ -364,7 +391,16 @@ impl Parts {
                 };
                 actor::spawn(relay, url, stored, shared, pool, sinks)
             }
-            Self::Probe => actor::spawn_probe(relay, url, shared, pool, sink),
+            Self::Probe => {
+                actor::spawn_probe(relay, url, actor::Stored::default(), shared, pool, sink)
+            }
+            Self::Kept(page) => {
+                let stored = actor::Stored {
+                    page: Some(page),
+                    ..actor::Stored::default()
+                };
+                actor::spawn_probe(relay, url, stored, shared, pool, sink)
+            }
         }
     }
 }
@@ -759,17 +795,43 @@ impl Run {
     /// A second actor beside this one, as in one collect process: the relay `relay` at `at`, under the same host
     /// name (`replay.test`), on the same per-address table and clock; its own resolver, session ids, pool and reports.
     pub(crate) fn beside(&self, at: SocketAddr, relay: bigbrotr_core::RelayId) -> Run {
-        self.beside_parts(at, relay, Parts::Both(None))
+        let parts = (roomy().0, limits());
+        self.beside_parts(("replay.test", at), relay, Parts::Both(None), parts)
+    }
+
+    /// The history part alone of an actor of the relay `relay` at `at`, of another host, on the pool of this one.
+    pub(crate) fn beside_in(
+        &self,
+        at: SocketAddr,
+        relay: bigbrotr_core::RelayId,
+        limits: Limits,
+    ) -> Run {
+        let host = format!("r{}.replay.test", relay.0);
+        self.beside_parts(
+            (&host, at),
+            relay,
+            Parts::Probe,
+            (self.pool.clone(), limits),
+        )
     }
 
     /// The history part alone of an actor of the relay at `at` beside this one, as `bigbrotr relay check` beside a
     /// running actor of the same relay: same table and clock.
     pub(crate) fn beside_probe(&self, at: SocketAddr) -> Run {
-        self.beside_parts(at, bigbrotr_core::RelayId(8), Parts::Probe)
+        let relay = bigbrotr_core::RelayId(8);
+        let parts = (roomy().0, limits());
+        self.beside_parts(("replay.test", at), relay, Parts::Probe, parts)
     }
 
-    fn beside_parts(&self, at: SocketAddr, relay: bigbrotr_core::RelayId, parts: Parts) -> Run {
-        let (pool, ids, _) = roomy();
+    fn beside_parts(
+        &self,
+        (host, at): (&str, SocketAddr),
+        relay: bigbrotr_core::RelayId,
+        parts: Parts,
+        (pool, limits): (Pool, Limits),
+    ) -> Run {
+        let url = canonical(&format!("ws://{host}:{}", at.port())).unwrap();
+        let ids = Arc::new(Counter::default());
         let (policy, fingerprints) = full();
         let (tx, lookups) = mpsc::unbounded_channel();
         let address = Arc::new(Mutex::new(Some(at.ip())));
@@ -782,7 +844,7 @@ impl Run {
             table: self.table.clone(),
             clock: self.clock.clone(),
             ids,
-            limits: limits(),
+            limits,
             lists: self.asks.lists.clone(),
             policy,
             live_lists: self.asks.live.clone(),
@@ -794,7 +856,6 @@ impl Run {
             asks: Default::default(),
             auth: self.asks.auth.clone(),
         };
-        let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();
         let (sink, reports) = mpsc::channel(64);
         let actor = parts.spawn(url.clone(), relay, shared, pool.clone(), sink);
         Run {

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::Lane;
+use crate::client::Client;
 use crate::{Error, ch_error, pg_error};
 
 /// The writer whose inserts carry the ids, and so the first word of each id.
@@ -78,10 +79,7 @@ struct Installation {
 
 impl Installation {
     /// The database of `ch`, with the token of the PostgreSQL database of `pg`.
-    async fn read(
-        ch: &clickhouse::Client,
-        pg: &tokio_postgres::Client,
-    ) -> Result<Installation, Error> {
+    async fn read(ch: &Client, pg: &tokio_postgres::Client) -> Result<Installation, Error> {
         let database: String = ch
             .query("SELECT currentDatabase()")
             .fetch_one()
@@ -102,7 +100,7 @@ impl Installation {
 
     /// The queries of `system.processes` with an id of this installation that starts with `start`. Only the column
     /// `query_id` is read, the one that `collect` may read; a user without it gets the engine's `ACCESS_DENIED`.
-    async fn running(&self, ch: &clickhouse::Client, start: &str) -> Result<u64, Error> {
+    async fn running(&self, ch: &Client, start: &str) -> Result<u64, Error> {
         ch.query(
             "SELECT count() FROM system.processes WHERE startsWith(query_id, ?) AND endsWith(query_id, ?)",
         )
@@ -139,7 +137,7 @@ pub(crate) struct ImportIds {
 impl ImportIds {
     /// The ids of `run` in the database of `ch`, with the token of the PostgreSQL database of `pg`.
     pub(crate) async fn read(
-        ch: &clickhouse::Client,
+        ch: &Client,
         pg: &tokio_postgres::Client,
         run: NonZeroU16,
     ) -> Result<ImportIds, Error> {
@@ -162,7 +160,7 @@ impl ImportIds {
     }
 
     /// The inserts of the run that run now, of this process and of an earlier one.
-    pub(crate) async fn running(&self, ch: &clickhouse::Client) -> Result<u64, Error> {
+    pub(crate) async fn running(&self, ch: &Client) -> Result<u64, Error> {
         self.installation.running(ch, &self.start()).await
     }
 
@@ -186,7 +184,7 @@ pub(crate) struct ChainIds {
 impl ChainIds {
     /// The ids of `form` of the database of `ch`, with the token of the PostgreSQL database of `pg`.
     pub(crate) async fn read(
-        ch: &clickhouse::Client,
+        ch: &Client,
         pg: &tokio_postgres::Client,
         form: Form,
     ) -> Result<ChainIds, Error> {
@@ -254,11 +252,7 @@ impl ChainIds {
     /// Waits until the server lists no query with the chain id of `table`, at most `STOP_WAIT_MS`; false at that
     /// bound. It cancels nothing: a query that another writer runs with the id keeps it. Reads only the column
     /// `query_id` of `system.processes`, the one that `collect` may read.
-    pub(crate) async fn unlisted(
-        &self,
-        ch: &clickhouse::Client,
-        table: &str,
-    ) -> Result<bool, Error> {
+    pub(crate) async fn unlisted(&self, ch: &Client, table: &str) -> Result<bool, Error> {
         let id = self.id(table);
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(STOP_WAIT_MS);
         loop {
@@ -282,7 +276,7 @@ impl ChainIds {
     /// of the same user with that id and answers after it ended. Code 216 (the query did not end in 60 s, or a query
     /// of another user holds the id) is `Error::ChainHeld`. The server lists each `SELECT 1` until a moment after its
     /// answer (#1518), so `running` just after can count it; it writes nothing.
-    pub(crate) async fn stop(&self, ch: &clickhouse::Client) -> Result<(), Error> {
+    pub(crate) async fn stop(&self, ch: &Client) -> Result<(), Error> {
         for &table in self.form.tables() {
             if let Some(f) = self.flag(table) {
                 f.store(false, Ordering::SeqCst);
@@ -305,7 +299,7 @@ impl ChainIds {
     }
 
     /// The queries of `system.processes` with an id of the form of this installation, for collect those of both lanes.
-    pub(crate) async fn running(&self, ch: &clickhouse::Client) -> Result<u64, Error> {
+    pub(crate) async fn running(&self, ch: &Client) -> Result<u64, Error> {
         self.installation.running(ch, &self.start()).await
     }
 

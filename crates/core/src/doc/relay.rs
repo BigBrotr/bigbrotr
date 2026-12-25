@@ -375,6 +375,9 @@ pub struct RelayDoc {
     /// This installation collects events from the relay.
     pub collected: bool,
     pub class: Option<Class>,
+    /// The most events that the relay gives in one answer, found from its answers to this installation; null when it cut
+    /// none. `latest.nip11.limitation.max_limit` is what the relay declares.
+    pub page: Option<u32>,
     /// The addresses that the relay map counts under this relay.
     pub aliases: Vec<String>,
     /// The URL that differs only in the scheme, when it is a relay of the registry that is not an alias.

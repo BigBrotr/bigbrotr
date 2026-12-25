@@ -95,3 +95,84 @@ async fn a_held_engine_is_down() {
     beat.recv().await.unwrap();
     unlock(m).await;
 }
+
+// maintain::a_busy_engine_is_named. Property: beside a ClickHouse that answers and takes no statement of maintain, each
+// tick ends and writes its status row, and no `EngineDown` counts. With a role that has said for over 60 s that it
+// waits, `ClickHouseBusy` is posted alone, with the role, the statements that run and whose they are, which ClickHouse
+// tells a login that has no place left; no heartbeat goes. It ends with the first tick after the role has said nothing
+// for 30 s. Source of truth: docs/spec/flow.md#alerts (`ClickHouseBusy`: 60 s) and #who-watches; ClickHouse takes one
+// statement of this user, and the test runs one.
+#[tokio::test]
+async fn a_busy_engine_is_named() {
+    let db = TempDb::new().await;
+    let user = db.own("maintain");
+    let password = db.clickhouse_password();
+    for sql in [
+        format!(
+            "CREATE USER {user} IDENTIFIED BY '{password}' SETTINGS max_concurrent_queries_for_user = 1"
+        ),
+        format!("GRANT ALL ON {}.* TO {user}", db.name()),
+        format!("GRANT SELECT ON system.* TO {user}"),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let store = db.store_as(&user).await;
+    let (hook, mut got) = receiver(Answering::Status(200)).await;
+    let (beats, mut beat) = receiver(Answering::Status(200)).await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(Some(hook), Some(beats))).await;
+    m.store = &store;
+    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let tick = async |m: &mut Maintain<'_>, now: i64| {
+        row::upsert(db.postgres(), &collect(now, now))
+            .await
+            .unwrap();
+        m.tick(at(now)).await;
+        let rows = coordination.role_statuses().await.unwrap();
+        let own = rows.iter().find(|r| r.role == Role::Maintain).unwrap();
+        assert_eq!(status::field(own, EVALUATED), Some(now));
+        firing(&db).await
+    };
+    let none: [&str; 0] = [];
+
+    assert_eq!(tick(&mut m, NOW).await, none);
+    beat.recv().await.unwrap();
+    let mut held = db
+        .clickhouse_as(&user)
+        .query("SELECT number FROM numbers(1000000000000)")
+        .fetch::<u64>()
+        .unwrap();
+    held.next().await.unwrap();
+    m.answer_wait = Duration::from_millis(300);
+    let since = NOW + 5_000;
+    for now in [NOW + 10_000, NOW + 60_000] {
+        let told = coordination.waits_for_clickhouse("collect", at(since), at(now));
+        told.await.unwrap();
+        assert_eq!(tick(&mut m, now).await, none, "at {now}");
+    }
+    // 5 min after the last heartbeat: the next one is due.
+    let busy = NOW + 310_000;
+    let told = coordination.waits_for_clickhouse("collect", at(since), at(busy));
+    told.await.unwrap();
+    assert_eq!(tick(&mut m, busy).await, ["ClickHouseBusy"]);
+    let d = doc(&got.recv().await.unwrap());
+    assert_eq!((d.alert.as_str(), d.kind), ("ClickHouseBusy", Kind::Firing));
+    let (waits, runs) = d.value.split_once(": ").unwrap();
+    assert_eq!(waits, "collect waits 5 min");
+    assert!(runs.starts_with("clickhouse runs "), "{runs}");
+    assert_eq!(
+        m.courier.heartbeat_row().unwrap().notified_at,
+        Some(at(NOW))
+    );
+
+    drop(held);
+    m.answer_wait = Duration::from_secs(86_400);
+    assert_eq!(tick(&mut m, busy + 10_000).await, ["ClickHouseBusy"]);
+    assert_eq!(tick(&mut m, busy + 40_000).await, none);
+    let d = doc(&got.recv().await.unwrap());
+    assert_eq!(
+        (d.alert.as_str(), d.kind),
+        ("ClickHouseBusy", Kind::Resolved)
+    );
+    beat.recv().await.unwrap();
+    unlock(m).await;
+}

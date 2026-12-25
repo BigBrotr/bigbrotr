@@ -1331,6 +1331,9 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
         }
         tracing::warn!(table = f.table, error = %f.error, "the rebuild of a statistics table failed");
     }
+    for error in &report.beside {
+        tracing::warn!(%error, "a day of the other statistics tables failed during the rebuild");
+    }
     for t in &report.ended {
         tracing::info!(
             table = t.table,

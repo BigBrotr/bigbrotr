@@ -69,13 +69,10 @@ impl Store {
             since: start.since,
             networks: start.networks.iter().map(|n| n.as_str()).collect(),
         };
-        let mut insert = self
-            .clickhouse()
-            .insert::<Row>("config_log")
+        self.clickhouse()
+            .insert::<Row>("config_log", &[&row], &[])
             .await
-            .map_err(ch_error(at))?;
-        insert.write(&row).await.map_err(ch_error(at))?;
-        insert.end().await.map_err(ch_error(at))
+            .map_err(ch_error(at))
     }
 
     /// What the last start or reload of collect up to the end of the insert day `cut` asked for. `None`: there was

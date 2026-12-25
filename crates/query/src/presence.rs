@@ -169,6 +169,15 @@ impl Periods {
         self.lacks(kind, true)
     }
 
+    /// The time, in Unix milliseconds, before which a count of the requests can lack tags that `deletion` has now: the start
+    /// of its last rebuild where a writer left a request with none, else 0.
+    pub(crate) fn requests_from(&self) -> i64 {
+        let is_request = |kind: &u16| matches!(*kind, DELETION | VANISH);
+        let mut writers = self.writers.iter();
+        let was_left_out = writers.any(|writer| writer.meta.iter().any(is_request));
+        self.raises.rebuilt.filter(|_| was_left_out).unwrap_or(0)
+    }
+
     fn lacks(&self, kind: u16, in_deletion: bool) -> bool {
         let is_read = !in_deletion || self.raises.in_deletion.contains(&kind);
         let served = self.raises.served.get(&kind).filter(|_| is_read);

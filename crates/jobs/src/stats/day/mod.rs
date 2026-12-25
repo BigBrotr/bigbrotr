@@ -18,6 +18,7 @@ use bigbrotr_store::pg::rows::job;
 use serde_json::json;
 
 use crate::Error;
+use crate::stats::deletion_log;
 use crate::stats::headline::{self, Mark};
 use crate::stats::level_raise;
 use crate::stats::rebuild::is_pruned;
@@ -98,13 +99,13 @@ pub(super) async fn last_closed(
 }
 
 /// Whether a table or the checks lack a day at `now` that `run` can bring, a closed insert day or one that ended for
-/// the census, or a day lacks its rows in `headline_log` because its job stopped before them. As a run does, it queues
-/// the rebuild of a failed `sum` table, which gets its days no other way.
+/// the census, or a day lacks its rows in a log of the record. As a run does, it queues the rebuild of a failed `sum`
+/// table, which gets its days no other way.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
-    let tables = tables(job, &session, now).await?;
+    let tables = tables(job, &session, now, &[]).await?;
     let waits = tables.next_day().is_some() || !tables.whole().is_empty();
-    Ok(waits || Mark::read(&session).await?.open)
+    Ok(waits || Mark::read(&session).await?.open || deletion_log::due(&session).await?)
 }
 
 /// Brings the statistics tables and the checks forward by one pass, up to the last closed insert day at `now`, within
@@ -122,19 +123,27 @@ pub async fn run(
     if !session.try_lock(LOCK).await? {
         return Ok(None);
     }
-    let report = days(job, &session, now, limits).await?;
+    let report = days(job, &session, now, limits, &[]).await?;
     // The end of the session frees the lock too, but some moments after the return: a run right after this one would
     // still meet it.
     session.unlock(LOCK).await?;
     Ok(Some(report))
 }
 
-/// Where each table and the checks stand at `now`.
-async fn tables(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Tables, Error> {
+/// Where each table and the checks stand at `now`; the run works on none of the tables `held`.
+async fn tables(
+    job: Job<'_>,
+    session: &Session,
+    now: SystemTime,
+    held: &[&str],
+) -> Result<Tables, Error> {
     let closed = last_closed(job.store, session, now).await?;
     let unchecked = closed_days(job.store, now).await?;
     let census = census_days(job).await?.map(|days| days.1.into());
     let mut tables = Tables::read(job, session, closed, census).await?;
+    for (table, at) in &mut tables.at {
+        at.runs &= !held.contains(table);
+    }
     // Between the steps of a prune the checks can count what it removes in part: no day is checked meanwhile.
     if let Some(first) = unchecked.first() {
         tables.removal = doctor::last_removal(job.store).await?;
@@ -147,22 +156,34 @@ async fn tables(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Tabl
     Ok(tables)
 }
 
-/// The work of `run`, under the job lock of the working tables.
-async fn days(
+/// The work of `run`, under the job lock of the working tables. A rebuild holds that lock for hours, so it calls this
+/// between two of its months, with the tables `held` that it writes or reads: the other ones get one pass. `headline_log`
+/// needs every table at its day, so it waits for the day job after the rebuild, and no table goes past a day that it lacks.
+pub(super) async fn days(
     job: Job<'_>,
     session: &Session,
     now: SystemTime,
     limits: Limits,
+    held: &[&str],
 ) -> Result<Report, Error> {
     level_raise::mark(job, session).await?;
-    let mut tables = tables(job, session, now).await?;
+    let mut tables = tables(job, session, now, held).await?;
+    let mut log = Mark::read(session).await?;
+    let beside = !held.is_empty();
+    if beside && log.open {
+        tables.end_at(log.day);
+    }
     let mut report = Report {
         closed: tables.closed,
         ..Report::default()
     };
-    let mut log = Mark::read(session).await?;
-    // The rows of a run that stopped before them, while no table is past their day.
-    end_log(job, session, &mut log, &tables, &mut report).await;
+    if !beside {
+        // The rows of a run that stopped before them, while no table is past their day.
+        end_log(job, session, &mut log, &tables, &mut report).await;
+    }
+    report
+        .failed
+        .extend(deletion_log::write(job, session).await.err());
     while let Some(first) = tables.next_day() {
         let last = within(session, (first, tables.last_with(first)), limits.pass).await?;
         let days = (insert_day(first)?, insert_day(last)?);
@@ -220,6 +241,12 @@ async fn days(
             }
         }
         report.days.push(done);
+        report
+            .failed
+            .extend(deletion_log::write(job, session).await.err());
+        if beside {
+            break;
+        }
         end_log(job, session, &mut log, &tables, &mut report).await;
         // One pass, but for a table that is left out: it is the oldest one in the next run again, so the other tables
         // get their next days in this one.
@@ -378,6 +405,14 @@ impl Tables {
             removal: None,
             closed,
         })
+    }
+
+    /// No table and no check goes past `day` in this run.
+    fn end_at(&mut self, day: Day) {
+        for at in self.at.values_mut().chain(&mut self.checks) {
+            at.last = at.last.min(Some(day));
+        }
+        self.closed = self.closed.min(Some(day));
     }
 
     /// The tables that a pass brings forward, with where they stand.

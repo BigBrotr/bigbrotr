@@ -19,7 +19,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::info::Info;
 use prometheus_client::registry::Registry;
 
-pub(crate) use serve::{health, serving};
+pub(crate) use serve::{health, serving, with_port};
 
 use crate::alerts::metrics::AlertMetrics;
 use crate::collect::metrics::AdmitMetrics;

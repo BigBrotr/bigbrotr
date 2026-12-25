@@ -34,6 +34,7 @@ pub mod relay_status;
 pub mod repeats;
 pub mod role_status;
 pub mod seen;
+pub mod statement_wait;
 pub mod status_hour;
 pub mod wanted;
 

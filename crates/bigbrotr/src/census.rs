@@ -22,6 +22,7 @@ use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::chain::Wall;
+use bigbrotr_store::client;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::governor::Every;
 use bigbrotr_store::lookup::{self, LookupError};
@@ -83,29 +84,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Ok(hosts) => hosts,
         Err(e) => return Failure::store(&e).print(out),
     };
-    let started = runtime.block_on(async {
-        let store = Arc::new(Store::connect(&ch, &pg).await?);
-        let of = Installation::read(&store).await?;
-        let held = cycle::start(&store, &Wall, of).await?;
-        let coordination = Coordination::connect(&pg).await?;
-        let last = held.fields();
-        let fields = move || last.borrow().clone();
-        let (asked, of_run) = (
-            Arc::clone(&store),
-            (role_status::Role::Census, since, loaded),
-        );
-        let heartbeat = Heartbeat::connect(&pg, asked, of_run, fields, ANSWER_WAIT).await?;
-        Ok::<_, Error>((store, held, coordination, heartbeat))
-    });
-    let (store, held, coordination, heartbeat) = match started {
-        Ok(started) => started,
-        Err(e @ Error::CensusLocked) => {
-            out.line(&format!("error: {e}"));
-            return e.exit_code();
-        }
-        Err(e) => return Failure::store(&e).print(out),
-    };
-    crate::metrics::serving(Role::Census, out, |handles| {
+    crate::metrics::with_port(Role::Census, out, |handles, port| {
         runtime.block_on(async {
             let (mut signals, resolver) = match (Signals::new(), Resolver::new()) {
                 (Ok(s), Ok(r)) => (s, r),
@@ -117,6 +96,43 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                     .print(out);
                 }
             };
+            let begun = async {
+                let store = Store::connect(&ch, &pg).await?.with_metrics(&handles.store);
+                let store = Arc::new(store.with_places(client::Places::CENSUS));
+                let of = Installation::read(&store).await?;
+                let held = cycle::start(&store, &Wall, of).await?;
+                let coordination = Coordination::connect(&pg).await?;
+                let last = held.fields();
+                let fields = move || last.borrow().clone();
+                let (asked, of_run) = (
+                    Arc::clone(&store),
+                    (role_status::Role::Census, since, loaded),
+                );
+                let heartbeat = Heartbeat::connect(&pg, asked, of_run, fields, ANSWER_WAIT).await?;
+                Ok::<_, Error>((store, held, coordination, heartbeat))
+            };
+            let begun = tokio::select! {
+                begun = begun => begun,
+                // A start that waits for an engine ends with the signal.
+                how = signals.next() => {
+                    tracing::info!(reason = how.signal(), "census stopped before its start ended");
+                    return match how {
+                        Stopped::Interrupt => 130,
+                        Stopped::Term => 0,
+                    };
+                }
+            };
+            let (store, held, coordination, heartbeat) = match begun {
+                Ok(begun) => begun,
+                Err(e @ Error::CensusLocked) => {
+                    out.line(&format!("error: {e}"));
+                    return e.exit_code();
+                }
+                Err(e) => return Failure::store(&e).print(out),
+            };
+            if let Err(code) = port.open(out) {
+                return code;
+            }
             // The engines answered: each name of their URLs has its address now (step 8 of the dial guard).
             let engines = match engine_addresses(&hosts, &resolver, Duration::ZERO).await {
                 Ok(engines) => engines,

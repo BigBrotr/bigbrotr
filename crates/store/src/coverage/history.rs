@@ -297,8 +297,7 @@ impl Store {
                  FROM sessions FINAL WHERE status != 'open' AND (method != 'live' OR ended_ms >= ?)"
             ))
             .bind(oldest_ms)
-            .fetch::<Row>()
-            .map_err(ch_error(at_read))?;
+            .fetch::<Row>();
         let mut coverage = Coverage::default();
         while let Some(row) = rows.next().await.map_err(ch_error(at_read))? {
             // The read passes every session of the record: it holds the bytes of a day of them alone.

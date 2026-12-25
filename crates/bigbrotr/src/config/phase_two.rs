@@ -524,6 +524,14 @@ impl File {
                     "census_gap_ms": derived.census_gap.as_millis(),
                 }),
             ),
+            plain(
+                "resources.requests_per_minute",
+                json!(config.requests_per_minute),
+            ),
+            plain(
+                "resources.page_max",
+                json!({"events": config.page_max, "at_this_memory": c.page_max(config.page_max)}),
+            ),
             plain("resources.quiet_hour", json!(config.quiet_hour.to_string())),
             plain(
                 "resources.arrivals",

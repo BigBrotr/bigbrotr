@@ -17,6 +17,7 @@ use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
 use bigbrotr_store::ops::{Hooks, bulk, rebuild, repair, scrub};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
+use clickhouse::insert_formatted::InsertFormatted;
 
 use super::backup::{
     DEC, clean, entry, files, id_of, insert, manifest, plan, random_rows, restored, start, target,
@@ -614,14 +615,19 @@ async fn job_query_from_outside() {
 async fn job_insert_of_a_file() {
     let db = TempDb::new().await;
     tables(&db).await;
-    let mut insert = db
-        .store()
-        .job_insert("INSERT INTO dst FORMAT CSV", "import.rows")
-        .unwrap();
-    for part in ["7\n1", "1\n", "13\n"] {
-        insert.send(part.into()).await.unwrap();
-    }
-    insert.end().await.unwrap();
+    let body = |mut insert: InsertFormatted| async {
+        for part in ["7\n1", "1\n", "13\n"] {
+            insert.send(part.into()).await?;
+        }
+        insert.end().await
+    };
+    let send = async |kind| {
+        let store = db.store();
+        store
+            .job_insert("INSERT INTO dst FORMAT CSV", kind, body)
+            .await
+    };
+    send("import.rows").await.unwrap();
     let stored: Vec<u64> = db
         .clickhouse()
         .query("SELECT n FROM dst ORDER BY n")
@@ -635,11 +641,7 @@ async fn job_insert_of_a_file() {
     };
     assert!(bulk_id_of(&db, "import.rows", id), "{id}");
     assert_eq!(*written, 3);
-    assert!(
-        db.store()
-            .job_insert("INSERT INTO dst FORMAT CSV", "a b")
-            .is_err()
-    );
+    assert!(send("a b").await.is_err());
 }
 
 // Property: a `SELECT` through `Store::job_query` returns the rows that the test's own read of the same table

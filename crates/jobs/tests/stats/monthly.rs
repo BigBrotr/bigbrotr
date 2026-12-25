@@ -4,8 +4,8 @@
 
 use bigbrotr_jobs::stats::monthly::{self, Run, Table, whole};
 use bigbrotr_jobs::stats::run::{Session, Slice};
-use bigbrotr_store::ops::prune::{self, History, Month};
 
+use crate::rebuild::prune_before;
 use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, hex32};
 use crate::run::{apart, at_go_ahead, limited, memory, sent, slice};
 
@@ -190,11 +190,7 @@ async fn month_kept_after_source_removed() {
     let before = rig.read(october_rows).await;
     assert_eq!(before.len(), 1, "{before:?}");
 
-    let month = Month::parse("2026-11").unwrap();
-    let store = rig.db.store();
-    prune::before(store, month, History::LiveOnly, Some("2026-11"), false)
-        .await
-        .unwrap();
+    prune_before(&rig, "2026-11").await;
     let id: u64 = rig.read("SELECT max(id) FROM prune_log").await[0]
         .parse()
         .unwrap();

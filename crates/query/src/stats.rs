@@ -64,7 +64,10 @@ pub(crate) fn daily_tables() -> Vec<&'static str> {
         &replication::SEEN,
         &spot_checks::TABLES,
     ];
+    // not the log of the requests: it waits for an index while the counts of the day are there, and says what these two hold
     let tables = of.iter().flat_map(|t| t.needed.iter().chain(t.daily));
+    let tables = tables.filter(|table| **table != deletions::LOG);
+    let tables = tables.chain(&["current", "deletion"]);
     let tables: std::collections::BTreeSet<&str> = tables.copied().collect();
     tables.into_iter().collect()
 }

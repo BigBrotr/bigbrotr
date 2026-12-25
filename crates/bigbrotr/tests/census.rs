@@ -274,6 +274,55 @@ mod cycle {
         .await;
     }
 
+    // Property: a ClickHouse that runs as many statements as it takes ends no census at its start. The census waits, says
+    // since when in PostgreSQL, and starts by itself when a place is free. A SIGTERM ends such a wait with exit 0, also
+    // while the census holds its lock. Source of truth: docs/spec/deploy.md#places ("A refusal is a wait"); ClickHouse
+    // takes one statement of this user, and the test runs one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_busy_engine_ends_no_census() {
+        let db = TempDb::new().await;
+        let user = db.user("census");
+        let sql = format!("ALTER USER {user} MODIFY SETTINGS max_concurrent_queries_for_user = 1");
+        db.clickhouse().query(&sql).execute().await.unwrap();
+        let beside = db.store_as("census").await;
+        let hold = async || {
+            let endless = "SELECT number FROM numbers(1000000000000)";
+            let mut rows = beside.clickhouse().query(endless).fetch::<u64>();
+            rows.next().await.unwrap();
+            rows
+        };
+
+        let held = hold().await;
+        let role = census(&db);
+        until("the wait in PostgreSQL", || async {
+            assert!(!role.ended(), "the census ended:\n{}", role.log());
+            let sql = "SELECT count(*) FROM statement_wait WHERE role = 'census' AND since < at";
+            let rows = db.postgres().query_one(sql, &[]).await.unwrap();
+            rows.get::<_, i64>(0) == 1
+        })
+        .await;
+        assert_eq!(role.count("census starts"), 0, "{}", role.log());
+        drop(held);
+        started(&role).await;
+        let (status, log) = role.term().await;
+        assert_eq!(status.code(), Some(0), "{log}");
+
+        let _held = hold().await;
+        let role = census(&db);
+        until("the census has its lock", || async {
+            assert!(!role.ended(), "the census ended:\n{}", role.log());
+            holder(&db).await.is_some()
+        })
+        .await;
+        let (status, log) = role.term().await;
+        assert_eq!(status.code(), Some(0), "{log}");
+        assert!(
+            log.contains("census stopped before its start ended"),
+            "{log}"
+        );
+        assert!(!log.contains("census starts"), "{log}");
+    }
+
     // Property: a directory of `[census] directories` is a source of the running census, also with a list of relays: the
     // URL at its path becomes a candidate with the source `directory:<name>`. Source of truth: docs/spec/config.md#census
     // and docs/spec/census.md#sources; the list that this test serves and the `candidate` row.
