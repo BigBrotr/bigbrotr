@@ -347,7 +347,7 @@ async fn waits_for_bulk() {
     parts_of_keys(&db, Table::Events, m, 31, 10).await;
     let before = parts(&db, Table::Events, part(m)).await;
     for (bulk, guard) in [
-        (Bulk::Pause, Some(Disk::History)),
+        (Bulk::Days, Some(Disk::History)),
         (Bulk::Stop, Some(Disk::Collection)),
         (Bulk::Pause, None),
     ] {

@@ -189,7 +189,7 @@ pub(super) async fn shares(job: Job<'_>, as_of: u16) -> Result<Vec<Share>, Stop>
     let mut shares: Vec<Share> = Vec::new();
     for counts in counts.chunks(COUNTS) {
         let counts: Vec<_> = counts.iter().map(|&(m, k)| (m, Some(k))).collect();
-        run::may_start(job).await;
+        run::may_start(job).await?;
         let found = coverage::denominators(job.store, &counts, as_of)
             .await
             .map_err(|e| match e {

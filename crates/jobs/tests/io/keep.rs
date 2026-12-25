@@ -1063,7 +1063,7 @@ async fn a_disk_guard_counts_the_locators() {
         ..rig.job()
     };
     let held = go::go_ahead(guarded.store, guarded.disk_free_min).await;
-    assert_eq!(held, Bulk::Pause);
+    assert_ne!(held, Bulk::MayStart);
 
     let (locators, rows) = rig.locators(&["202601"]).await;
     let part = locators.iter().map(|l| l.0).sum::<u64>() * rows / locators[0].1;

@@ -773,7 +773,108 @@ async fn backup_under_a_disk_guard() {
     s3.clean().await;
 }
 
-// Property: a disk guard that comes while a pass of the statistics goes on holds the pass before its next block, for as
+// Property: past the history guard the daily statistics end, for the free space holds them above the collection guard, and
+// the ranking of the same day waits for free space. A ranking that runs when the guard comes ends its run and gives its
+// place to the statistics. With no room above the collection guard they wait too: `status` names them and the space that
+// is missing, and they are due an hour later; with room they run then. Source of truth: docs/spec/code.md#maintain-jobs
+// and docs/spec/flow.md#disk (4/3 and 5/3 of `disk_free_min`), the free space of `system.disks`, `derived`, `rank_runs`.
+#[tokio::test]
+async fn daily_statistics_go_on_past_the_history_guard() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let bring = async |n: i64| {
+        let follows = list(0, u64::try_from(day(n) / 1000).unwrap(), &[1, 2]);
+        let noon = day(n) + 12 * HOUR_MS;
+        Box::pin(import_at(&db, noon, [seen(&[follows], relay)])).await;
+    };
+    bring(-1).await;
+    let mut m = ranking_alone(&db, day(0) + MINUTE_MS).await;
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(seed(0));
+    let disk = |m: &mut Maintain<'_>, min: u64| {
+        Arc::get_mut(&mut m.jobs.with).unwrap().config.disk_free_min = DiskFreeMin::Bytes(min);
+    };
+    let free: u64 = (db.clickhouse())
+        .query("SELECT min(free_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    let runs = async || {
+        let sql = "SELECT count() FROM rank_runs FINAL";
+        db.clickhouse().query(sql).fetch_one::<u64>().await.unwrap()
+    };
+
+    // With no collect the go-ahead is that of the disk itself: the free space is 3/2 of the value.
+    disk(&mut m, free / 3 * 2);
+    bring(0).await;
+    let tables = ["author_counts", "list_span"];
+    let mut now = day(1) + 4 * HOUR_MS;
+    let mut started = Vec::new();
+    within("the day past the guard", async {
+        while done(&db, &tables).await != [day(0) / DAY_MS; 2] {
+            started.extend(step(&mut m, now).await);
+            now += TICK_MS;
+        }
+    })
+    .await;
+    started.extend(until_idle(&mut m, now).await.0);
+    assert!(
+        started.iter().all(|job| *job == "statistics"),
+        "{started:?}"
+    );
+    assert_eq!(runs().await, 0);
+
+    // A collect that ticks from here on: a ranking that runs, and then the guard.
+    let _lock = db.store().collect_lock().await.unwrap();
+    disk(&mut m, 1);
+    let with = Arc::clone(&m.jobs.with);
+    let turn = with.turns.take().await;
+    let mut now = day(1) + 5 * HOUR_MS;
+    collect(&db, 0, Bulk::MayStart, NOW).await;
+    while running(&m) != ["rank"] {
+        ended(&mut m).await;
+        m.tick(at(now)).await;
+        now += TICK_MS;
+    }
+    collect(&db, 0, Bulk::Days, NOW).await;
+    drop(turn);
+    ended(&mut m).await;
+    drop(with);
+    assert_eq!(runs().await, 0);
+
+    bring(1).await;
+    // 1 EB and more: no disk of a test has room for the day above the collection guard.
+    let min = 3_000_000_000_000_000_000;
+    disk(&mut m, min);
+    let wait = async || status(&db).await.fields["waits_for_space"].clone();
+    let now = day(2) + 4 * HOUR_MS;
+    collect(&db, 0, Bulk::Days, NOW).await;
+    assert_eq!(step(&mut m, now).await, None);
+    m.tick(at(now + TICK_MS)).await;
+    let waits = wait().await;
+    assert_eq!(waits["table"], json!("statistics"), "{waits}");
+    let total: u64 = (db.clickhouse())
+        .query("SELECT max(total_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    let guard = min / 3 * 4 + min / 15 + waits["need_bytes"].as_u64().unwrap();
+    let missing = waits["missing_free_bytes"].as_u64().unwrap();
+    assert!((guard - total..=guard).contains(&missing), "{waits}");
+    disk(&mut m, 1);
+    collect(&db, 0, Bulk::Days, NOW).await;
+    assert_eq!(step(&mut m, now + 50 * MINUTE_MS).await, None);
+    collect(&db, 0, Bulk::Days, NOW).await;
+    let again = now + HOUR_MS + TICK_MS;
+    assert_eq!(step(&mut m, again).await, Some("statistics"));
+    assert_eq!(done(&db, &tables).await, [day(1) / DAY_MS; 2]);
+    m.tick(at(again + TICK_MS)).await;
+    assert_eq!(wait().await, json!(null));
+    assert_eq!(runs().await, 0);
+}
+
+// Property: a collection guard that comes while a pass of the statistics goes on holds the pass before its next block, for as
 // long as it lasts, and holds back no backup: the daily one starts beside the pass and ends with a manifest. So does it
 // beside each job that waits in its run for the go-ahead. Source of truth: docs/spec/code.md#maintain-jobs and
 // docs/spec/deploy.md#backup, the `governor` row written here, over the free space of any disk, and the target.

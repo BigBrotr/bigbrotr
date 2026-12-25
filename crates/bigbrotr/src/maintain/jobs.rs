@@ -20,7 +20,7 @@ use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::io::refetch::{self, Step};
 use bigbrotr_jobs::nip85;
 use bigbrotr_jobs::stats::monthly::{self, whole};
-use bigbrotr_jobs::stats::run::{self as block, Session};
+use bigbrotr_jobs::stats::run::{self as block, InTurns, Session};
 use bigbrotr_jobs::stats::{day, health, rebuild as tables};
 use bigbrotr_jobs::{Error, NoRoom};
 use bigbrotr_store::Store;
@@ -76,11 +76,12 @@ pub(crate) struct Job {
     /// One heavy job runs at a time. A light one runs beside it: it never waits behind a heavy job that the history
     /// guard or a pause holds.
     heavy: bool,
-    /// The job starts only with `bulk = may_start`. Compaction asks by itself before each rewrite, because it writes
-    /// the daily part snapshot also in a pause.
+    /// The job starts only with `bulk = may_start`, `statistics` also with `days`, and a backup under a disk guard too.
+    /// Compaction asks by itself before each rewrite, because it writes the daily part snapshot also in a pause.
     go_ahead: bool,
     /// The job can run for hours, or waits in a run for the go-ahead, and it takes a turn (`With::turns`) for each of its
-    /// steps: a due backup starts beside it and goes between two of them, also while a disk guard holds the next one.
+    /// steps: a due backup starts beside it and goes between two of them. At the history guard its run ends, but that of
+    /// `statistics`.
     turns: bool,
 }
 
@@ -340,10 +341,13 @@ impl With {
         }
     }
 
-    /// `job` of a job with `turns`.
-    fn in_turns(&self) -> block::Job<'_> {
+    /// `job` of a job with `turns`; `days`: of `statistics`.
+    fn in_turns(&self, days: bool) -> block::Job<'_> {
         block::Job {
-            turns: Some(&self.turns),
+            turns: Some(InTurns {
+                of: &self.turns,
+                days,
+            }),
             ..self.job(&self.store)
         }
     }
@@ -713,13 +717,20 @@ impl Jobs {
                     None => governor::go_ahead(store, self.with.config.disk_free_min).await,
                 };
                 bulk = Some(may);
-                if may != Bulk::MayStart
-                    && !(job.work == Work::Backup && self.disk_guarded(store).await)
-                {
+                let starts = match (may, job.work) {
+                    (Bulk::MayStart, _) | (Bulk::Days, Work::Statistics) => true,
+                    (_, Work::Backup) => self.disk_guarded(store).await,
+                    _ => false,
+                };
+                if !starts {
                     continue;
                 }
             }
             if !self.wanted(job, store, now).await {
+                continue;
+            }
+            let days = job.go_ahead && bulk == Some(Bulk::Days);
+            if days && job.work == Work::Statistics && !self.fits(job, store, now).await {
                 continue;
             }
             let with = Arc::clone(&self.with);
@@ -769,6 +780,35 @@ impl Jobs {
             self.last.insert(job.name, checked);
         }
         wanted
+    }
+
+    /// Whether the daily statistics have room above the collection guard, where live stops. With none `status` says so,
+    /// and they are due again in an hour, as every run that the disk has no room for.
+    async fn fits(&mut self, job: &Job, store: &Store, now: SystemTime) -> bool {
+        let no_room = match day::no_room(self.with.job(store)).await {
+            Ok(None) => return true,
+            Ok(Some(n)) => {
+                tracing::warn!(
+                    need = n.need,
+                    missing = n.missing,
+                    "the disk has no room for the daily statistics above the collection guard"
+                );
+                Some(n)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the room for the daily statistics was not read; they try again in an hour");
+                None
+            }
+        };
+        let now_ms = unix_ms(now);
+        let waits = Last {
+            started_ms: now_ms,
+            again_at_ms: Some(now_ms + AGAIN_MS),
+            bad: None,
+            no_room,
+        };
+        self.last.insert(job.name, waits);
+        false
     }
 
     /// Stops the jobs that run; each is due again. Returns whether one was heavy: the engine goes on with the
@@ -863,8 +903,15 @@ async fn once(job: &'static Job, with: &With, now: SystemTime, beside: bool) -> 
         .unwrap_or_else(|e| failed(job, now, &e))
 }
 
-fn failed(job: &Job, now: SystemTime, e: &dyn std::fmt::Display) -> Ran {
-    tracing::warn!(job = job.name, error = %e, "a job of maintain failed; it runs again in an hour");
+fn failed(job: &Job, now: SystemTime, e: &Error) -> Ran {
+    if matches!(e, Error::HistoryGuard) {
+        tracing::info!(
+            job = job.name,
+            "a job of maintain ended at the history guard; it starts again once the disk has more free space"
+        );
+    } else {
+        tracing::warn!(job = job.name, error = %e, "a job of maintain failed; it runs again in an hour");
+    }
     Ran {
         started_ms: unix_ms(now),
         end: End::Again(AGAIN_MS),
@@ -1018,6 +1065,8 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                         tracing::info!(locator, months, "the locator is whole again");
                         break;
                     }
+                    // The next one would only be emptied.
+                    Ok(Rebuild::HistoryGuard) => return Err(Error::HistoryGuard),
                     Ok(Rebuild::Busy) => {
                         tracing::info!(locator, "another process rebuilds the locator");
                         return failed
@@ -1170,15 +1219,16 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
 
 /// The ended days of the census that `relay_health_day` lacks, then the closed days that the statistics tables lack
 /// (docs/spec/statistics.md#day-job), of which `relay_census_day` reads the first. An error of the first holds back no day of
-/// the others.
+/// the others. Both go on past the history guard.
 async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
-    let health = Box::pin(health::run(with.in_turns(), now)).await;
+    let job = with.in_turns(true);
+    let health = Box::pin(health::run(job, now)).await;
     if let Ok(Some(days)) = &health
         && !days.is_empty()
     {
         tracing::info!(?days, "the health of the relays is written by day");
     }
-    let Some(report) = Box::pin(day::run(with.in_turns(), now, with.k())).await? else {
+    let Some(report) = Box::pin(day::run(job, now, with.k())).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
     for f in &report.failed {
@@ -1220,7 +1270,7 @@ async fn rank(with: &With) -> Result<End, Error> {
     let Some(view) = &with.rank else {
         return Ok(End::Done);
     };
-    let (job, session) = (with.in_turns(), with.session().await?);
+    let (job, session) = (with.in_turns(false), with.session().await?);
     let Some(Due { cut, .. }) = graph::due(job, &session, view).await? else {
         return Ok(End::Done);
     };
@@ -1268,7 +1318,7 @@ async fn assertions(with: &With, now: SystemTime) -> Result<End, Error> {
     let Some(view) = &with.rank else {
         return Ok(End::Done);
     };
-    let (job, mut session) = (with.in_turns(), with.session().await?);
+    let (job, mut session) = (with.in_turns(false), with.session().await?);
     let Some(s) = nip85::sign(job, &mut session, view, now).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
@@ -1312,7 +1362,7 @@ fn ranking(standing: &Standing) -> RankStatus {
 
 /// The rebuilds of the statistics tables that wait (docs/spec/statistics.md#rebuild).
 async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
-    let run = tables::trigger(with.in_turns(), now, with.k());
+    let run = tables::trigger(with.in_turns(false), now, with.k());
     let Some(report) = Box::pin(run).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
@@ -1341,7 +1391,7 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
 /// (docs/spec/statistics.md#monthly). The next due month goes in another run, so a due backup goes between two. A month
 /// that fails holds back no other one: the next one has its turn in this run.
 async fn months(with: &With) -> Result<End, Error> {
-    let (job, k) = (with.in_turns(), with.k());
+    let (job, k) = (with.in_turns(false), with.k());
     let session = with.session().await?;
     let (mut more, mut busy, mut no_room, mut failed) = (false, false, None, None);
     let mut fail = |table: &str, e: Error| {

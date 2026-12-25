@@ -4,6 +4,7 @@
 //! their grants. The record is planted through the writer and with SQL written here.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -11,9 +12,9 @@ use bigbrotr_core::Event;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::governor::{Bulk, Disk};
+use bigbrotr_store::governor::{Bulk, Disk, Turns};
 use bigbrotr_store::ops::prune::{Month, Poorer};
-use bigbrotr_store::ops::rebuild::{self, Lacking, Rebuild, RebuildDoc, Step};
+use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild, RebuildDoc, Step};
 use bigbrotr_store::ops::{Hooks, LOCATORS, REBUILT};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::{self, TempDb};
@@ -300,7 +301,7 @@ fn months(done: &Rebuild) -> Vec<String> {
         Rebuild::Done(RebuildDoc { months, .. }) => {
             months.iter().map(|m| m.month.clone()).collect()
         }
-        Rebuild::Busy => panic!("busy"),
+        Rebuild::Busy | Rebuild::HistoryGuard => panic!("{done:?}"),
     }
 }
 
@@ -892,7 +893,7 @@ async fn rebuild_survives_a_stop_of_the_engine() {
     assert_eq!(jobs(&db, tbl).await, ["done", "done"]);
 }
 
-// Property: under the history guard (`bulk = pause`) a rebuild empties the table, says `rebuilding`, and reads no month
+// Property: under the history guard (`bulk = days`) a rebuild empties the table, says `rebuilding`, and reads no month
 // until the governor gives the go-ahead; then it reads every month. Source of truth: docs/spec/cli.md#rebuild ("waits
 // for the governor between months; rebuilds stop at the history guard"), the `governor` rows written here, and the
 // table read while the run waits.
@@ -902,7 +903,7 @@ async fn rebuild_waits_for_the_go_ahead() {
     let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
     let tbl = Locator::Tags;
-    let held = Held::new(&db, &collect, Disk::History, Bulk::Pause).await;
+    let held = Held::new(&db, &collect, Disk::History, Bulk::Days).await;
     let paused = AtomicBool::new(false);
     let waited = async {
         assert!(actual(&db, tbl).await.is_empty());
@@ -923,6 +924,37 @@ async fn rebuild_waits_for_the_go_ahead() {
     );
     assert_eq!(months(&done), all_months());
     assert_eq!(actual(&db, tbl).await, expected(&db, tbl, "1").await);
+}
+
+// Property: the rebuild of maintain, which takes turns, ends at the history guard before its next month, for the daily
+// statistics go on there and wait for its place: the lock is free, the state stays `rebuilding`, and the next run
+// makes the table whole. While the engine is busy (`pause`) it waits. Source of truth: docs/spec/code.md#maintain-jobs,
+// the `governor` rows written here, and `expected`.
+#[tokio::test]
+async fn a_rebuild_in_turns_ends_at_the_history_guard() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    record(&db).await;
+    let (tbl, turns) = (Locator::Tags, Turns::default());
+    let mut done = |_: &MonthDone| {};
+    let mut run = async || rebuild::run_in_turns(db.store(), tbl, ROOM, &turns, &mut done).await;
+    let held = Held::new(&db, &collect, Disk::History, Bulk::Pause).await;
+    let ran = {
+        let mut ran = pin!(held.during(run()));
+        let busy = tokio::time::timeout(Duration::from_secs(3), &mut ran).await;
+        assert!(busy.is_err(), "a busy engine ended the run: {busy:?}");
+        held.set(Disk::History, Bulk::Days).await;
+        ran.await.unwrap()
+    };
+    assert_eq!(ran, Rebuild::HistoryGuard);
+    lock_free(&db, tbl).await;
+    assert_eq!(states(&db, tbl).await, ok("rebuilding"));
+    assert!(actual(&db, tbl).await.is_empty());
+    held.set(Disk::None, Bulk::MayStart).await;
+    let ran = held.during(run()).await.unwrap();
+    assert!(matches!(ran, Rebuild::Done(_)), "{ran:?}");
+    assert_eq!(actual(&db, tbl).await, expected(&db, tbl, "1").await);
+    assert_eq!(states(&db, tbl).await, ok("ok"));
 }
 
 // Property: as `collect` (INSERT and SELECT on the database, no TRUNCATE) the engine refuses the `TRUNCATE`: the table

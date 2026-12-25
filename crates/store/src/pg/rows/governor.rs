@@ -18,9 +18,10 @@ text_enum! {
 }
 
 text_enum! {
-    /// The go-ahead of bulk work.
+    /// The go-ahead of bulk work. `days`: past the history guard, that of the daily statistics alone.
     Bulk {
         MayStart = "may_start",
+        Days = "days",
         Pause = "pause",
         Stop = "stop",
     }

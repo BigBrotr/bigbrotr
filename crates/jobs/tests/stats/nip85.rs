@@ -12,7 +12,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Event, PubKey, parse, verify};
 use bigbrotr_jobs::graph::View;
 use bigbrotr_jobs::nip85::{self, Publishing, Signed};
-use bigbrotr_jobs::stats::run::{Job, Session};
+use bigbrotr_jobs::stats::run::{InTurns, Job, Session};
 use bigbrotr_store::governor::Turns;
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication};
 
@@ -294,7 +294,10 @@ async fn a_signing_holds_its_turn() {
     write(&rig, &view, 1, D, &keys(&[(0xa0, 100)])).await;
     let turns = Turns::default();
     let job = Job {
-        turns: Some(&turns),
+        turns: Some(InTurns {
+            of: &turns,
+            days: false,
+        }),
         ..rig.job()
     };
     let is_free = async || {

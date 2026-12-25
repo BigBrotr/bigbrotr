@@ -11,17 +11,18 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::Store;
+use bigbrotr_store::disk;
 use bigbrotr_store::ops::doctor::{self, Day};
 use bigbrotr_store::pg::rows::batch;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::job;
 use serde_json::json;
 
-use crate::Error;
 use crate::stats::headline::{self, Mark};
 use crate::stats::level_raise;
 use crate::stats::rebuild::is_pruned;
-use crate::stats::run::{Job, Limits, Session, Slice, pg_failed};
+use crate::stats::run::{self, Job, Limits, Session, Slice, pg_failed};
+use crate::{Error, NoRoom};
 use step::{Place, STEPS, Step, census_days};
 
 pub use pass::pass;
@@ -95,6 +96,31 @@ pub(super) async fn last_closed(
         .await
         .map_err(pg_failed("read the last checked insert day"))?;
     Ok(row.get(0))
+}
+
+/// The space that the next run misses above the collection guard (`disk::missing_for_days`); `None`: there is room. The
+/// last run is the measure: its working tables and the `<table>_next` of its steps stay until the next one, which
+/// writes as much beside them, and once more in its merges. A whole table is written anew. A run that takes more than
+/// that ends its block at the collection guard, as all bulk work does.
+pub async fn no_room(job: Job<'_>) -> Result<Option<NoRoom>, Error> {
+    let (whole, of_day): (Vec<&Step>, Vec<&Step>) =
+        STEPS.iter().partition(|step| step.place == Place::Whole);
+    let twice: Vec<String> = (of_day.iter().map(|step| format!("{}_next", step.table)))
+        .chain(pass::TABLES.map(str::to_owned))
+        .collect();
+    let once: Vec<&str> = whole.iter().map(|step| step.table).collect();
+    let sql = "SELECT 2 * sumIf(bytes_on_disk, table IN {twice:Array(String)}) \
+               + sumIf(bytes_on_disk, table IN {once:Array(String)}) FROM system.parts \
+               WHERE database = currentDatabase() AND active";
+    let params = [("twice", twice.into()), ("once", once.into())];
+    let need: Vec<u64> = run::read(job, sql, &params, "day_room").await?;
+    let need = need.into_iter().sum();
+    let missing = disk::missing_for_days(job.store, job.disk_free_min, need).await?;
+    Ok(missing.map(|missing| NoRoom {
+        table: "statistics",
+        need,
+        missing,
+    }))
 }
 
 /// Whether a table or the checks lack a day at `now` that `run` can bring, a closed insert day or one that ended for

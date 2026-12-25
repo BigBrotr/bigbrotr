@@ -913,7 +913,7 @@ impl Rebuild<'_> {
             }
         }
         for month in self.months(steps).await? {
-            run::may_start(self.job).await;
+            run::may_start(self.job).await?;
             let start = Instant::now();
             // A copy holds every insert day up to its last one: only the days after it are read.
             let mut from: BTreeMap<u16, Vec<&Filled>> = BTreeMap::new();
@@ -1194,7 +1194,7 @@ impl Rebuild<'_> {
         let count = months.iter().filter(|month| !gone.contains(month)).count();
         self.begins(&old[first.name], read.done, Some(count));
         for month in months {
-            run::may_start(self.job).await;
+            run::may_start(self.job).await?;
             let start = Instant::now();
             let of_month: Vec<_> = (tables.iter().copied())
                 .filter(|table| table.partition(month).is_some())

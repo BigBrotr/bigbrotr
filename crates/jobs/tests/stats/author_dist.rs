@@ -456,10 +456,7 @@ async fn a_killed_run_leaves_nothing() {
     };
 
     let turns = Turns::default();
-    let job = Job {
-        turns: Some(&turns),
-        ..rig.job()
-    };
+    let job = rig.in_turns(&turns);
     {
         let killed = session(&rig).await;
         let mut run = pin!(whole::run(job, &killed, TABLES[1], &[], ONE));
@@ -530,10 +527,7 @@ async fn a_run_with_no_lock_drops_no_table() {
     };
 
     let turns = [Turns::default(), Turns::default()];
-    let [first, second] = [0, 1].map(|i| Job {
-        turns: Some(&turns[i]),
-        ..rig.job()
-    });
+    let [first, second] = [0, 1].map(|i| rig.in_turns(&turns[i]));
     let (one, two) = (session(&rig).await, session(&rig).await);
     let race = async {
         // The turn after the first step of the lists: the run waits for it before the second.

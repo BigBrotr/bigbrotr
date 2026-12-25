@@ -294,7 +294,8 @@ impl Run<'_> {
                 });
                 Ok(self.doc(started, months.collect()))
             }
-            Ok(Some(Rebuild::Busy)) => Err(self.busy()),
+            // A run of a person takes no turns, so it waits at the history guard and never ends there.
+            Ok(Some(Rebuild::Busy | Rebuild::HistoryGuard)) => Err(self.busy()),
             Ok(None) => Err(self.interrupted(
                 format!(
                     "rebuild {table} stopped: {months} month{} in the table; until a rebuild of it ends, a read can miss \

@@ -10,7 +10,7 @@ use tokio_postgres::{Client, GenericClient};
 use super::bulk::{self, Ids};
 use super::{Hooks, PER_PARTITION, REBUILT, open_postgres};
 use crate::disk::DiskFreeMin;
-use crate::governor::{self, Turns};
+use crate::governor::{self, Bulk, Turns};
 use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::marked_day::{self, Locator};
@@ -173,6 +173,8 @@ pub enum Rebuild {
     Done(RebuildDoc),
     /// Another process holds the job lock `rebuild:<table>`; this run changed nothing.
     Busy,
+    /// A run in turns met the history guard; `state` stays `rebuilding`, and the next run starts again from step 1.
+    HistoryGuard,
 }
 
 /// A finished rebuild: what the progress lines and the last line of docs/spec/cli.md#rebuild print.
@@ -204,7 +206,8 @@ pub async fn run(
     run_with(store, tbl, disk_free_min, progress, Hooks::default()).await
 }
 
-/// `run` that takes a turn of `turns` for each month, so a job of this process that waits for one goes between two.
+/// `run` that takes a turn of `turns` for each month, so a job of this process that waits for one goes between two. It
+/// ends at the history guard: the daily statistics go on there, and get its place.
 pub async fn run_in_turns(
     store: &Store,
     tbl: Locator,
@@ -280,8 +283,12 @@ async fn steps(
     // Step 4: one statement per month, every row of `events` in it, with no `ins` limit and no token.
     for (i, month) in months.iter().enumerate() {
         let _turn = loop {
-            match governor::may_start(store, disk_free_min, turns).await {
+            match governor::may_start(store, disk_free_min, turns, false).await {
                 Ok(turn) => break turn,
+                Err(Bulk::Days) if turns.is_some() => {
+                    lock.release(&name).await?;
+                    return Ok(Rebuild::HistoryGuard);
+                }
                 Err(_) => {
                     hooks.reached(|s| *s == Step::Waiting).await;
                     tokio::time::sleep(GO_AHEAD_POLL).await;
