@@ -153,12 +153,13 @@ drop() {
   if [ -d "$data" ]; then mv "$data" "$STAGING/gone-$(date +%s)"; fi
 }
 # sweep: the data that drop set aside goes in steps of 500 files with a pause, after the new stack runs: tens of GB
-# removed at once stop every other writer of the disk for seconds. What a killed install left goes too.
+# removed at once stop every other writer of the disk for seconds. What an earlier install left goes too. The stack
+# runs, so a folder that does not go is a warning.
 sweep() {
   for g in "$STAGING"/gone-*; do
-    [ -d "$g" ] || continue
+    [ -d "$g" ] && [ ! -L "$g" ] || continue
     find "$g" ! -type d -print0 | xargs -0 -r -n 500 sh -c 'rm -f -- "$@"; sleep 1' sh
-    rm -rf "$g"
+    rm -rf "$g" || echo "deploy/staging/install: $g did not go: remove it by hand" >&2
   done
 }
 start() {
@@ -198,4 +199,5 @@ if [ -n "$old" ] && [ "$old" != "$sha" ]; then
   rm -rf "${STAGING:?}/$old"
 fi
 echo "deploy/staging/install: $sha runs in $dir ($STAGING/current)"
+exec 9>&-   # the next install may start: it removes no data of a stack that runs
 sweep

@@ -226,7 +226,7 @@ EOF
 window=$(head -n 1 "$dir/window")
 wcount=$(sed -n 2p "$dir/window")
 
-# 17 strfry containers with empty databases, each with its own address on that network and a websocat in front of
+# 16 strfry containers with empty databases, each with its own address on that network and a websocat in front of
 # serve, started before the measure, so the 16 sessions start within a moment. The websocat logs each NEG-OPEN,
 # NEG-MSG and NEG-ERR it passes as "<uptime> READ|WRIT <type>" (READ from serve, WRIT to serve) to /tmp/neg.log.
 # With the log: overlay websocat needs --no-line, else it waits for a newline that a WebSocket message never has.
@@ -234,7 +234,7 @@ wcount=$(sed -n 2p "$dir/window")
 NEGLOG='{ h = substr($0, 1, 40) } h ~ /^(READ|WRITE) [0-9]+ .*NEG-(OPEN|MSG|ERR)/ { getline t < "/proc/uptime"
   close("/proc/uptime"); split(t, u, " "); match(h, /NEG-(OPEN|MSG|ERR)/)
   print u[1], substr(h, 1, 4), substr(h, RSTART, RLENGTH); fflush() }'
-for i in $(seq 0 16); do
+for i in $(seq 1 16); do
   c="bbacc-neg-$$-$i"
   docker run -d --network "$net" --name "$c" -v "$WEBSOCAT:/usr/local/bin/websocat:ro" --entrypoint sh "$STRFRY" \
     -c 'cp /etc/strfry.conf.default /etc/strfry.conf && mkdir -p strfry-db && exec sleep infinity' > /dev/null \
@@ -244,7 +244,7 @@ for i in $(seq 0 16); do
        | awk "$NEGLOG" >> /tmp/neg.log' \
     || acc_fail "cannot start websocat in the strfry container $i"
 done
-for i in $(seq 0 16); do
+for i in $(seq 1 16); do
   j=0
   until docker exec "bbacc-neg-$$-$i" sh -c 'netstat -ltn | grep -q "127.0.0.1:7777 "'; do
     j=$((j + 1)); [ $j -le 30 ] || acc_fail "websocat does not listen in the strfry container $i"; sleep 1

@@ -112,4 +112,4 @@ awk '$2 ~ /^[0-9]+$/ { n++; t[n] = $1; m[n] = $2; if (n == 1) t0 = $1 } END {
 
 bb "$DIR" doctor --full --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
 no_insert_rejected "$RUN_LOG" "$DIR"
-echo "v1.0-smallmem: 72 h at 6 GB: oom_kill 0, memory flat, invariants 0, no InsertRejected"
+echo "v1.0-smallmem: 72 h at 3 GB: oom_kill 0, memory flat, invariants 0, no InsertRejected"
