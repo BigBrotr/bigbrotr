@@ -1292,12 +1292,13 @@ fn not_read_lines() {
             .replace('\t', " · ")
     };
     let stages = text::collect(&v.collect_part(), &PIPE);
+    assert!(stages.contains("\nchain\thistory\t—\t—\t—\n"), "{stages}");
     for (label, want) in [
         (
             "governor",
             "governor · credit — · parts — · merges — · wanted 12408",
         ),
-        ("chain", "chain · — of the 2 s epoch (—)"),
+        ("chain", "chain · live — of its 2 s epoch (—)"),
     ] {
         assert_eq!(line(&stages, label), want, "{stages}");
     }
@@ -1333,7 +1334,7 @@ fn not_read_lines() {
             "governor",
             "governor · credit 100 % · parts 87 · merges 31 % · wanted 12408",
         ),
-        ("chain", "chain · 0.31 s of the 2 s epoch (16 %)"),
+        ("chain", "chain · live 0.31 s of its 2 s epoch (16 %)"),
     ] {
         assert_eq!(line(&stages, label), want, "{stages}");
     }
@@ -2334,7 +2335,7 @@ fn starts_of_a_clock_ahead() {
 // bottleneck, step 2), docs/spec/api.md#res-status (`lag`); the ages written here, one ms at each side of the bound.
 #[test]
 fn a_lane_that_stands_still_says_so() {
-    const CALM: &str = "Collect keeps up: a new event is stored 0.31 s after it arrives.";
+    const CALM: &str = "Collect keeps up: a new event is stored 310 ms after it arrives.";
     let of = |open: Lanes<Option<i64>>, share: f32, alive: bool| {
         let mut part = part(NOW);
         part["lag"]["live_p95_s"] = json!(0.31);

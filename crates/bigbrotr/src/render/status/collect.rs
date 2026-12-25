@@ -315,17 +315,17 @@ fn rows(doc: &CollectDoc, style: &Style) -> Vec<Row> {
             },
         ],
     ));
-    if let Some(share) = doc.history_chain_share {
-        rows.push((
-            "chain",
-            [
-                one("history"),
-                none(),
-                none(),
-                meter(style, share, &format!("{} s", doc.history_epoch_s)),
-            ],
-        ));
-    }
+    rows.push((
+        "chain",
+        [
+            one("history"),
+            none(),
+            none(),
+            doc.history_chain_share.map_or_else(none, |share| {
+                meter(style, share, &format!("{} s", doc.history_epoch_s))
+            }),
+        ],
+    ));
     if let Some(g) = g {
         rows.push((
             "engine",
