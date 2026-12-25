@@ -152,9 +152,8 @@ inherits = "release"
 codegen-units = 16
 lto = "off"
 
-# On hosted runners the last crate took 181 s, not 561 s (run 51659991966, 2026-12-24); that runner was about 1.7 times
-# faster (the crates before it: 143 s, not 247 s), so about 45% less at equal speed. Level 1 saved almost nothing
-# (532 s). The push run of dev builds and tests the real one.
+# The last crate not optimized: 181 s, not 561 s, on a runner about 1.7 times faster, so about 45% less at equal speed.
+# Level 1 saved almost nothing: 532 s (run 51659991966, 2026-12-24).
 [profile.train.package.bigbrotr]
 opt-level = 0
 codegen-units = 16
