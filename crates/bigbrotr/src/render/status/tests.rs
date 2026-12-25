@@ -1269,9 +1269,9 @@ fn a_disk_guard_names_the_jobs_that_wait() {
         doc["disk"]["free_bytes"] = json!(free);
         doc["disk"]["history_guard_bytes"] = json!(50_000_000_000_u64);
         doc["disk"]["collection_guard_bytes"] = json!(40_000_000_000_u64);
-        if !ranks {
-            doc["roles"]["maintain"]["rank"] = json!(null);
-        }
+        let rank =
+            json!({ "state": "no_converged_run", "in_force": null, "last": null, "over": null });
+        doc["roles"]["maintain"]["rank"] = ranks.then_some(rank).into();
         // A line that is longer than the screen goes on in the next one.
         let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
         let words: Vec<&str> = text.split_whitespace().collect();
