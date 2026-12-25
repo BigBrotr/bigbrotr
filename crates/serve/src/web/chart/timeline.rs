@@ -44,7 +44,7 @@ pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -
     } else {
         let forms = [false, true].map(|narrow| {
             let above = Html::text(
-                "live sightings; under 2 s is one value, because created_at has whole seconds",
+                "live sightings; under 2 s is one value: the date of an event has whole seconds",
             );
             single(frame, above, draw(&live, narrow))
         });
@@ -56,7 +56,7 @@ pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -
 fn below(created_at: u64) -> Html {
     #[derive(askama::Template)]
     #[template(
-        source = r#"time after <code>created_at</code>, {{ at }}&nbsp;· log scale"#,
+        source = r#"time after the date of the event, {{ at }}&nbsp;· log scale"#,
         ext = "html"
     )]
     struct Below {
@@ -293,6 +293,6 @@ fn numbers(frame: &Frame<'_>, sightings: &[Arrival<'_>]) -> Html {
         ]
     });
     let words = words.into_iter().map(|name| Head::Words(name.to_owned()));
-    let head = words.chain([Head::Number("After created_at".to_owned())]);
+    let head = words.chain([Head::Number("After its date".to_owned())]);
     table(frame, head.collect(), rows.collect())
 }

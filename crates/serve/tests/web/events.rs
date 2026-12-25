@@ -58,11 +58,9 @@ async fn events_filter_url() {
         let doc = asked(addr, &format!("/v1/events?{query}"), OPS).await.ok();
         let page = page(addr, &format!("/events?{query}")).await;
         assert_eq!(rows(&page), ids(&doc), "{query}");
-        assert_eq!(
-            link(&page, "JSON"),
-            Some(&*format!("/v1/events?{query}")),
-            "the document of the page"
-        );
+        let path = format!("/v1/events?{query}");
+        let has_document = page.iter().any(|t| t.get("href") == Some(path.as_str()));
+        assert!(has_document, "{path}");
         let (of, _) = query.split_once("&limit=").unwrap_or((&query, ""));
         let count = asked(addr, &format!("/v1/events/count?{of}"), OPS).await;
         let words = said(within(&page, "list"));

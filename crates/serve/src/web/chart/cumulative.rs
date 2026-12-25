@@ -257,7 +257,13 @@ fn write_marks(drawing: &mut Drawing, scale: &Scale, drawn: &Drawn<'_>, i: usize
                 ("u", " %".to_owned()),
             ]
         };
-        let lines = vec![(format!("{count} {}", drawn.things), format!("{percent} %"))];
+        let things = if *rank > 1 { drawn.things } else { "" };
+        let value = (
+            format!("{count} {things}").trim_end().to_owned(),
+            format!("{percent} %"),
+        );
+        let name = many.then(|| (curve.name.clone(), String::new()));
+        let lines = name.into_iter().chain([value]).collect();
         let hit = Hit {
             x: Across::Pixels(Pc(at), Px(24.0), Anchor::Middle),
             y: Px(y - 12.0),

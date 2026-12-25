@@ -28,14 +28,18 @@
 </text>
 {%- endmatch -%}
 {%- endfor -%}
+{%- if !drawing.hits.is_empty() -%}
+<g class="hits">
 {%- for hit in drawing.hits -%}
-<g class="hit"><rect {% call across(hit.x) %}{% endcall %} y="{{ hit.y }}" height="{{ hit.height }}" class="ht"/>
-{%- if let Some((x, y, height)) = hit.lit -%}<rect {% call across(x) %}{% endcall %} y="{{ y }}" height="{{ height }}" class="lit"/>{%- endif -%}
-<g class="tip"><rect {% call across(hit.tip.x) %}{% endcall %} y="{{ hit.tip.y }}" height="{{ hit.tip.height }}" rx="3"/>
+<g><rect {% call across(hit.x) %}{% endcall %} y="{{ hit.y }}" height="{{ hit.height }}"/>
+{%- if let Some((x, y, height)) = hit.lit -%}<rect class="lit" {% call across(x) %}{% endcall %} y="{{ y }}" height="{{ height }}"/>{%- endif -%}
+<svg x="{{ hit.tip.at }}" y="{{ hit.tip.y }}"><rect x="{{ hit.tip.from }}" width="{{ hit.tip.wide }}" height="{{ hit.tip.height }}"/>
 {%- for line in hit.tip.lines -%}
-<text x="{{ hit.tip.start.0 }}" dx="{{ hit.tip.start.1 }}" y="{{ line.y }}">{{ line.name }}{% if hit.tip.lines.len() == 1 && !line.value.is_empty() %}<tspan dx="16" class="val">{{ line.value }}</tspan>{% endif %}</text>
-{%- if !line.value.is_empty() && hit.tip.lines.len() > 1 -%}<text x="{{ hit.tip.end.0 }}" dx="{{ hit.tip.end.1 }}" y="{{ line.y }}" text-anchor="end" class="val">{{ line.value }}</text>{%- endif -%}
+<text x="{{ hit.tip.start }}" y="{{ line.y }}">{{ line.name }}{% if hit.tip.lines.len() == 1 && !line.value.is_empty() %}<tspan dx="16" class="val">{{ line.value }}</tspan>{% endif %}</text>
+{%- if !line.value.is_empty() && hit.tip.lines.len() > 1 -%}<text x="{{ hit.tip.end }}" y="{{ line.y }}" class="val">{{ line.value }}</text>{%- endif -%}
 {%- endfor -%}
-</g></g>
+</svg></g>
 {%- endfor -%}
+</g>
+{%- endif -%}
 </svg>

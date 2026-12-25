@@ -5,8 +5,9 @@ use askama::Template;
 use super::axis::{centre, index};
 use super::columns::BAR;
 use super::draw::{
-    Anchor, Drawing, Form, HATCH, Mark, Part, Path, Pc, Px, Text, block, portions, width,
+    Across, Anchor, Drawing, Form, HATCH, Mark, Part, Path, Pc, Px, Text, block, portions, width,
 };
+use super::hit::{Hit, Tip};
 use super::strips::{names, strips};
 use super::{
     Axis, Cell, Chart, Column, Frame, Head, Panel, Plot, Value, both, figure, gaps, hatches, key,
@@ -149,6 +150,7 @@ fn alone(
         .map_or((8.0, room.max(8.0)), |d| (d.left, d.right));
     let mut drawing = Drawing::new(narrow, "ch-rh", left, right);
     strip(&mut drawing, plot, days, TOP);
+    hits(&mut drawing, plot, days);
     if let Some(label) = beside {
         write_beside(&mut drawing, label);
     }
@@ -168,6 +170,31 @@ fn alone(
         drawing,
     });
     [strip].into_iter().chain(under).collect()
+}
+
+/// The rounds of each day under a pointer, by outcome.
+fn hits(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>]) {
+    let n = days.len();
+    for (k, day) in days.iter().enumerate() {
+        let rounds = day.iter().flat_map(|day| OUTCOMES.iter().zip(day.rounds()));
+        let rounds = rounds
+            .filter(|(_, rounds)| *rounds > 0)
+            .map(|((name, ..), rounds)| ((*name).to_owned(), fmt::count(rounds.into())));
+        let stopped = day
+            .is_none()
+            .then(|| (STOPPED.to_owned(), String::new()))
+            .into_iter();
+        let lines = std::iter::once((plot.x.said(k), String::new()));
+        let lines = lines.chain(rounds).chain(stopped).collect();
+        let hit = Hit {
+            x: Across::Share(Pc(index(k) / index(n)), Pc(1.0 / index(n))),
+            y: Px(TOP),
+            height: Px(STRIP),
+            lit: None,
+            tip: Tip::over(drawing, centre(k, n), TOP, f64::MIN, lines),
+        };
+        drawing.hits.push(hit);
+    }
 }
 
 /// The strip of a relay under others: the words of a gap stand in the key.

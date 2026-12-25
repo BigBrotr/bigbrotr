@@ -116,6 +116,10 @@ impl Page {
         self.tables == Tables::Open
     }
 
+    pub fn source_lines(&self) -> Vec<Html> {
+        self.sources.iter().cloned().map(Html::from).collect()
+    }
+
     /// The documents that no line of `sources` leads to. A serve has the reference exactly when it has the API.
     pub fn other_json(&self) -> Vec<&String> {
         let is_other = |json: &&String| self.sources.iter().all(|s| s.json.as_ref() != Some(*json));

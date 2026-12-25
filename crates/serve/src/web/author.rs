@@ -761,8 +761,7 @@ mod tests {
         assert_eq!(page.matches("<tr><td").count(), 100);
         says(&doc, "declared", &["1,000 more relays in the JSON."]);
         let page = text(&doc, None, Operator::default());
-        assert!(page.contains("Declares 1,100 write relays"), "{page}");
-        assert!(page.contains("· and 1,092 more"), "{page}");
+        assert!(page.contains("1,100 write relays declared"), "{page}");
     }
 
     // Property: a key whose every event is dated later than now has no newest event, and its page does not say that none
@@ -867,15 +866,16 @@ mod tests {
         assert!(!page.contains("Rank and counts") && !page.contains("Followers gained"));
     }
 
-    // Property (`web::author_answer_lines`, `web::author_outbox`): the first line names each write relay of the list with
-    // its counts or its reason, a one-time key and a key with no list have their sentence, and a kind stored without
-    // its content says that its count is exact. Source of truth: the document of the core and docs/spec/web.md#author.
+    // Property (`web::author_outbox`): the page says first how many events were seen, when, on how many relays, and how
+    // many write relays the author declares; the block of each declared relay has its counts or its reason, and a
+    // one-time key and a key with no list have their sentence. Source of truth: the document of the core and
+    // docs/spec/web.md#author.
     #[test]
     fn the_answer_stands_first() {
         let mut doc = golden();
         let page = text(&doc, None, Operator::default());
-        let line = "Declares 2 write relays Seen of expected , last 90 days: relay.damus.io 54 of 61 · \
-                    paid.example.net not covered Seen on 2 relays in all";
+        let line = "1,840 events seen, 1 January 2023 to 8 December 2026 2 relays had one or more \
+                    2 write relays declared Events per month";
         let (answer, blocks) = (page.find(line), page.find("Declared relays"));
         assert!(answer.is_some() && answer < blocks, "{page}");
         says(
@@ -890,7 +890,10 @@ mod tests {
         says(
             &doc,
             "kinds",
-            &["1 short text note 1,203 full kept", "7 reaction 590 meta"],
+            &[
+                "1 kind 1 short text note 1,203 65.4 %",
+                "2 kind 7 reaction 590 32.1 %",
+            ],
         );
         // 1,771 of 1,840 events on a relay that is declared, 1,102 on one that is not: neither is listed apart
         assert!(!page.contains("Not declared, holds"), "{page}");

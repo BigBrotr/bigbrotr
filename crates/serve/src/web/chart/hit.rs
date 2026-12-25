@@ -4,7 +4,7 @@
 //! same values in "The numbers".
 
 use super::axis::{centre, index};
-use super::draw::{Across, Anchor, Drawing, Pc, Px, cut, width};
+use super::draw::{Across, Drawing, Pc, Px, cut, width};
 use super::{Column, Plot, Value, number, silent};
 
 /// The height of a line of the words, and the room around them.
@@ -27,14 +27,17 @@ pub(super) struct Hit {
     pub tip: Tip,
 }
 
-/// The words of a period: a box, and its lines.
+/// The words of a period: a box, and its lines, in pixels from the place `at` of the plot and the height `y`.
 pub(super) struct Tip {
-    pub x: Across,
+    pub at: Pc,
+    /// The first pixel of the box.
+    pub from: Px,
+    pub wide: Px,
+    /// Where a name starts, and where a value ends.
+    pub start: Px,
+    pub end: Px,
     pub y: Px,
     pub height: Px,
-    /// Where a name starts and where a value ends: a fraction of the plot, moved by so many pixels.
-    pub start: (Pc, Px),
-    pub end: (Pc, Px),
     pub lines: Vec<Line>,
 }
 
@@ -59,7 +62,7 @@ pub(super) fn draw_hits(
     for k in 0..n {
         let lit = lit(k);
         let over = lit.map_or(top, |(_, y, _)| y);
-        let lines = said(plot, columns, k);
+        let lines = fitting(drawing, said(plot, columns, k));
         let tip = Tip::over(drawing, centre(k, n), over, 0.0, lines);
         drawing.hits.push(Hit {
             x: Across::Share(Pc(index(k) / index(n)), Pc(1.0 / index(n))),
@@ -110,6 +113,25 @@ fn said(plot: &Plot<'_>, columns: &[Column], k: usize) -> Vec<(String, String)> 
     lines
 }
 
+/// `lines` in the smallest box of the drawing: a value stays whole, so its name gives way.
+fn fitting(drawing: &Drawing, lines: Vec<(String, String)>) -> Vec<(String, String)> {
+    let room = drawing.left + drawing.plot() + drawing.right - 2.0 * PAD;
+    let fit = |(name, value): (String, String)| {
+        let whole = name.chars().count();
+        let mut names = (whole.min(3)..=whole)
+            .rev()
+            .map(|longest| cut(&name, longest));
+        let fits = names.find(|name| line_width(name, &value) <= room);
+        (fits.unwrap_or_else(|| cut(&name, 3)), value)
+    };
+    lines.into_iter().map(fit).collect()
+}
+
+fn line_width(name: &str, value: &str) -> f64 {
+    let between = if value.is_empty() { 0.0 } else { BETWEEN };
+    width(&[("", name.to_owned()), ("val", value.to_owned())]) + between
+}
+
 impl Tip {
     /// The words `lines` over the pixel `over`, from the pixel `least` on, with their middle at `middle` (a fraction of
     /// the plot), or at the edge of the plot where the smallest box would cut them.
@@ -120,22 +142,29 @@ impl Tip {
         least: f64,
         lines: Vec<(String, String)>,
     ) -> Tip {
-        let wide = |(name, value): &(String, String)| {
-            let between = if value.is_empty() { 0.0 } else { BETWEEN };
-            width(&[("", name.clone()), ("val", value.clone())]) + between
-        };
-        let wide = lines.iter().map(wide).fold(0.0, f64::max) + 2.0 * PAD;
-        let at = middle * drawing.plot();
-        let (x, anchor, from) = if at - wide / 2.0 < -drawing.left {
-            (0.0, Anchor::Start, 0.0)
-        } else if at + wide / 2.0 > drawing.plot() + drawing.right {
-            (1.0, Anchor::End, -wide)
+        let wide = lines.iter().map(|(name, value)| line_width(name, value));
+        let wide = wide.fold(0.0, f64::max) + 2.0 * PAD;
+        let (left, plot, right) = (drawing.left, drawing.plot(), drawing.right);
+        let from = middle * plot - wide / 2.0;
+        let (at, from) = if wide > left.max(right) + plot {
+            // wider than its box: it leaves the box on the side that has more of the page
+            if middle > 0.5 {
+                (1.0, right - wide)
+            } else {
+                (0.0, -left)
+            }
+        } else if from < -left {
+            (0.0, 0.0)
+        } else if from + wide <= plot + right {
+            (middle, -wide / 2.0)
+        } else if wide <= plot + left {
+            (1.0, -wide)
         } else {
-            (middle, Anchor::Middle, -wide / 2.0)
+            (1.0, right - wide)
         };
         let height = lines.iter().fold(PAD, |height, _| height + LINE);
         let y = (over - height - 6.0).max(least);
-        let mut line = y;
+        let mut line = 0.0;
         let lines = lines.into_iter().map(|(name, value)| {
             line += LINE;
             Line {
@@ -145,11 +174,13 @@ impl Tip {
             }
         });
         Tip {
-            x: Across::Pixels(Pc(x), Px(wide), anchor),
+            at: Pc(at),
+            from: Px(from),
+            wide: Px(wide),
+            start: Px(from + PAD),
+            end: Px(from + wide - PAD),
             y: Px(y),
             height: Px(height),
-            start: (Pc(x), Px(from + PAD)),
-            end: (Pc(x), Px(from + wide - PAD)),
             lines: lines.collect(),
         }
     }

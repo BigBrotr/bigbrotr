@@ -305,7 +305,7 @@ mod tests {
             "US 402 340",
             "AT 20 11",
             "33 relays have no place",
-            "Behind a CDN 118 relays on 58 addresses",
+            "118 behind a CDN, on 58 addresses, in no country",
             "clearnet 1,388 1,009 58",
             "tor 89 89 –",
         ] {
@@ -329,7 +329,7 @@ mod tests {
             "{none}"
         );
         assert!(
-            none.contains("Behind a CDN 118 relays on 58 addresses"),
+            none.contains("118 behind a CDN, on 58 addresses, in no country"),
             "{none}"
         );
         assert!(none.contains("clearnet 1,388"), "{none}");

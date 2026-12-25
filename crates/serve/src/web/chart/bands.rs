@@ -68,7 +68,7 @@ pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Chart {
     }
     #[derive(Template)]
     #[template(
-        source = r#"<code>created_at</code> (UTC), <span class="d nowrap">{{ from }}</span> to <span class="d nowrap">{{ to }}</span>"#,
+        source = r#"dates of the events (UTC), <span class="d nowrap">{{ from }}</span> to <span class="d nowrap">{{ to }}</span>"#,
         ext = "html"
     )]
     struct Below {

@@ -1349,8 +1349,13 @@ mod tests {
         };
         let part = page(false, false);
         assert!(
-            part.contains(r#"asked again: <span class="d">600</span> relays</h3>"#),
-            "{part}"
+            part.contains(r#"when asked again: <span class="d">600</span> relays</h3>"#),
+            "{}",
+            part.split("id=\"h-gone\"")
+                .nth(1)
+                .unwrap_or("no such block")
+                .get(..200)
+                .unwrap_or_default()
         );
         assert!(part.contains("all the absent relays") && part.contains("Show all of it"));
         assert!(!part.contains("<pre class=\"code signed\""));

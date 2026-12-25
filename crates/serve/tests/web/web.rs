@@ -115,7 +115,7 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
             },
             place: Some(Place::Events),
             numbers: vec![chart.numbers.clone()],
-            method: vec![Html::text(&written.url)],
+            method: vec![Html::text(&url)],
             sources: vec![source.clone()],
             json: vec![format!("/v1/relays/{url}")],
             cli: Some(format!("bigbrotr relay {url}")),
@@ -624,7 +624,7 @@ fn the_bar_hides_what_is_closed() {
     let has_twin = |mounted| {
         let page = blocks(&Written::harmless(), Reader::Visitor, mounted);
         let tags = tags(page.as_str());
-        tags.iter().any(|t| t.text.contains("this page as JSON"))
+        tags.iter().any(|t| t.text.contains("as JSON: "))
     };
     assert!(has_twin(all) && !has_twin(web::pages().mounted()));
 }
