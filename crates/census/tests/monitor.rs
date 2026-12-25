@@ -1104,7 +1104,10 @@ mod monitor {
                 governor::Every::new(),
                 stop,
             );
-            tokio::time::timeout(DEADLINE, run).await.unwrap().unwrap();
+            tokio::time::timeout(DEADLINE, Box::pin(run))
+                .await
+                .unwrap()
+                .unwrap();
             now += HOUR;
         }
         let rows = "SELECT concat(toString(toUnixTimestamp64Milli(started)), ' ', vantage, ' ', \
