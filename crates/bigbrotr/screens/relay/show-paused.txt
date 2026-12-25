@@ -2,7 +2,7 @@ $ bigbrotr relay show wss://relay.example.com
 This relay refuses this installation for now: it is asked again when its pause
 ends. Nothing to do.
 relay       wss://relay.example.com
-            204 · clearnet · class nip77
+            204 · clearnet · class nip77 · at most 500 events an answer
 state       ● active    it refuses this installation since 2026-12-09 08:02 UTC
                         (HTTP 429)
 discovered  2024-03-11 08:02:51 UTC · source event

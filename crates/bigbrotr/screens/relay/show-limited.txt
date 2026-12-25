@@ -1,7 +1,7 @@
 $ bigbrotr relay show wss://relay.example.com
 This relay is up, but not always, and is read once a day. Nothing to do.
 relay       wss://relay.example.com
-            204 · clearnet · class nip77
+            204 · clearnet · class nip77 · at most 500 events an answer
 state       ◐ active    it answers, but 2 of 3 checks failed since 2026-12-09
                         09:12 UTC
 discovered  2024-03-11 08:02:51 UTC · source event

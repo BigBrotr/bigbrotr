@@ -1,7 +1,7 @@
 $ bigbrotr relay show wss://relay.example.com -v
 This relay is up, and is read live. Nothing to do.
 relay       wss://relay.example.com
-            204 · clearnet · class nip77
+            204 · clearnet · class nip77 · at most 500 events an answer
 state       ● active    it answers
 discovered  2024-03-11 08:02:51 UTC · source event
 aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
