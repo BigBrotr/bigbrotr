@@ -5,7 +5,7 @@ use bigbrotr_core::doc::{
     ProblemField, ResolveDoc, ResolveFormat, Resolved, ResolvedType, SelfLink, Sought,
 };
 use bigbrotr_core::nip19::{self, Coordinate, Input};
-use bigbrotr_core::url::{RelayUrl, UrlError, canonical, escape, relay_path};
+use bigbrotr_core::url::{RelayUrl, UrlError, escape, names_relay, reference, relay_path};
 use bigbrotr_core::{EventId, PubKey, kinds};
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -151,8 +151,8 @@ pub(crate) async fn resolve(input: &str, known: &impl Known) -> Result<Target, R
             Target::Text
         });
     }
-    if let Some(url) = with_scheme(input, &["ws", "wss"]) {
-        return relay(canonical(url), known).await;
+    if names_relay(input) {
+        return relay(reference(input), known).await;
     }
     if let Some(kinds) = kinds(input) {
         return Ok(Target::Kinds(kinds));
@@ -264,7 +264,7 @@ async fn host_or_text(input: &str, known: &impl Known) -> Result<Target, ReadErr
         } else {
             "wss"
         };
-        return relay(canonical(&format!("{scheme}://{host}")), known).await;
+        return relay(reference(&format!("{scheme}://{host}")), known).await;
     }
     if has_space || input.contains("://") {
         return Ok(Target::Text);
@@ -275,7 +275,7 @@ async fn host_or_text(input: &str, known: &impl Known) -> Result<Target, ReadErr
     }
     // `3.14` is a number, though the URL rules read an IPv4 address from it
     if input.contains('.') && input.parse::<f64>().is_err() {
-        return match canonical(&format!("wss://{input}")) {
+        return match reference(input) {
             // `a..b`: a dot does not make a host name
             Err(UrlError::Host(_)) => Ok(Target::Text),
             url => relay(url, known).await,
@@ -327,7 +327,7 @@ impl Record<'_> {
 impl Known for Record<'_> {
     async fn event(&self, id: &EventId) -> Result<bool, ReadError> {
         let sql = format!(
-            "SELECT kind FROM bb.event_by_id(id = '{}') LIMIT 1",
+            "SELECT kind FROM bigbrotr.event_found(id = '{}') LIMIT 1",
             hex::encode(id.0)
         );
         let before = self.q.look(Locator::IdIndex).await?;
@@ -363,6 +363,7 @@ mod tests {
 
     use bigbrotr_core::Kind;
     use bigbrotr_core::nip19::encode;
+    use bigbrotr_core::url::canonical;
 
     use super::*;
 

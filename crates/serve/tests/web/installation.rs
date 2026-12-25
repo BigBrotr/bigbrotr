@@ -128,7 +128,7 @@ async fn config_anonymous_block() {
     let page = tags(asked(public, "/config", OPS).await.text());
     let block = words(within(&page, "anonymous"));
     let index = get(public, "/v1").await.ok();
-    let limits = &index["limits"];
+    let limits = &get(public, "/v1/meta").await.ok()["limits"];
     assert_eq!(limits["budget"]["max_rows_to_read"], 20_000_000);
     assert_eq!(limits["quota"]["per_minute"], 200_000_000);
     let at_once = format!("{} requests at once", limits["quota"]["requests_at_once"]);

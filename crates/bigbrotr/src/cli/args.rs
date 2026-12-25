@@ -102,7 +102,7 @@ pub(crate) enum Off {
     mut_arg("all", |a| a.requires("relays"))
 )]
 pub(crate) struct EventArgs {
-    /// hex, note1…, nevent1…, naddr1… or kind:pubkey:d
+    /// hex, its short form (c25bcd77…ea93), note1…, nevent1…, naddr1… or kind:pubkey:d
     // Text, not a parsed value: clap repeats a refused value in its error, and the input can be an nsec1… key. The
     // handler decodes it with core::nip19, whose reason never holds the input.
     #[arg(value_name = "REF")]
@@ -125,7 +125,7 @@ pub(crate) struct EventArgs {
     /// Search the record directly, not the id index (slow)
     #[arg(long, requires = "since")]
     pub(crate) scan: bool,
-    /// The oldest created_at that --scan reads: Unix seconds, a day, a month, a UTC time or a span (24h, 180d)
+    /// The oldest created_at that --scan reads: Unix seconds, a day, a month, a UTC time, a span (24h, 180d) or now
     #[arg(long, value_name = "T", value_parser = created_since, requires = "scan")]
     pub(crate) since: Option<Time>,
     #[command(flatten)]
@@ -171,6 +171,9 @@ pub(crate) struct RelayListArgs {
     /// Countries, comma-separated: the code of two letters, as DE
     #[arg(long, value_name = "CODE", value_delimiter = ',', value_parser = country_code)]
     pub(crate) country: Vec<String>,
+    /// A part of the host
+    #[arg(long, value_name = "TEXT")]
+    pub(crate) q: Option<String>,
     /// Count the relays per value of this field instead
     #[arg(long, value_enum, value_name = "FIELD", conflicts_with_all = [
         "sort", "limit", "cursor", "all", "candidates",
@@ -185,13 +188,9 @@ pub(crate) struct RelayListArgs {
     pub(crate) file: AsFile,
     /// List the URLs that are found and not validated instead: no relays, so no filter and no order of relays
     #[arg(long, conflicts_with_all = [
-        "aliases", "scope", "state", "health", "socket", "network", "nip", "software", "requires", "country", "sort",
-        "format",
+        "scope", "state", "health", "socket", "network", "nip", "software", "requires", "country", "q", "sort", "format",
     ])]
     pub(crate) candidates: bool,
-    /// List the aliases instead
-    #[arg(long)]
-    pub(crate) aliases: bool,
 }
 
 /// `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]] [--nip11]`.
@@ -217,7 +216,7 @@ pub(crate) struct RelayShowArgs {
     /// The check type
     #[arg(long = "type", value_enum, value_name = "T", requires = "checks")]
     pub(crate) check_type: Option<CheckType>,
-    /// The oldest check: Unix seconds, a day, a month, a UTC time or a span (24h, 30d)
+    /// The oldest check: Unix seconds, a day, a month, a UTC time, a span (24h, 30d) or now
     #[arg(long, value_name = "T", value_parser = clock_since, requires = "checks")]
     pub(crate) since: Option<Time>,
     /// The newest check, included: the same forms
@@ -368,7 +367,7 @@ pub(crate) enum Sort {
     // snake_case would write `events30d`.
     #[value(name = "events_30d")]
     Events30d,
-    Url,
+    Relay,
     OpenP50Ms,
     LastCheckMs,
     ReachableShare,

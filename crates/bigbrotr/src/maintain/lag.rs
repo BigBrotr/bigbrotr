@@ -13,6 +13,7 @@ use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
 
+use crate::alerts::Behind;
 use crate::date::unix_ms;
 use crate::render::form::float;
 
@@ -57,14 +58,15 @@ impl Lag {
         }
     }
 
-    /// Reads how far the jobs are at `now` and sets the three series; `target`: a backup target is set.
+    /// Reads how far the jobs are at `now` and sets the three series; `target`: a backup target is set. Returns what the
+    /// rule `DerivedLag` judges.
     pub(super) async fn read(
         &self,
         store: &Store,
         coordination: &Coordination,
         target: bool,
         now: SystemTime,
-    ) -> Result<(), Error> {
+    ) -> Result<Behind, Error> {
         let now_ms = unix_ms(now);
         let tables = day::tables_of_insert_days();
         let done = coordination.jobs_done(&tables, now).await?;
@@ -72,15 +74,26 @@ impl Lag {
         self.set(COMPACT, Some(waits));
         let backup = done.backup.filter(|_| target);
         self.set(BACKUP, backup.map(|at| now_ms - unix_ms(at)));
+        let for_ms = |since: SystemTime| now_ms - unix_ms(since);
+        let mut behind = Behind {
+            statistics_ms: 0,
+            incomplete: done
+                .incomplete
+                .into_iter()
+                .map(|(table, since)| (table, for_ms(since)))
+                .collect(),
+            marked_ms: done.marked_since.map_or(0, for_ms),
+        };
         let Some(day) = done.day else {
             self.set(STATS, None);
-            return Ok(());
+            return Ok(behind);
         };
         let next = day.saturating_add(1);
         let today = doctor::Day::try_from(now_ms.div_euclid(DAY_MS)).unwrap_or(doctor::Day::MAX);
         let closed = doctor::is_closed(store, next, today).await?;
         let end_ms = (i64::from(next) + 1) * DAY_MS;
-        self.set(STATS, Some(if closed { now_ms - end_ms } else { 0 }));
-        Ok(())
+        behind.statistics_ms = if closed { now_ms - end_ms } else { 0 };
+        self.set(STATS, Some(behind.statistics_ms));
+        Ok(behind)
     }
 }

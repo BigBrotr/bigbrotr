@@ -2276,7 +2276,7 @@ const STATS: [(&str, &str, &str); 9] = [
     ),
     (
         "kind_day",
-        "day, kind, name, nip, family, events, content_bytes, as_of",
+        "day, kind, name, nip, family, events, received_bytes, as_of",
         "",
     ),
     ("relay_day", "relay, day, events, as_of", ""),
@@ -2492,7 +2492,7 @@ async fn a_rebuild_while_it_runs() {
 
 /// The columns of `bb.event` and of `bb.sighting` as both engines print them; `{json}` is their function of the tags.
 const EVENT: &str = "id, pubkey, kind, created_at, {json}(tags) AS tags, coalesce(content, 'none') AS content, level, \
-                     content_bytes, insert_day, deletion_requested, vanish_requested, expired";
+                     received_bytes, insert_day, deletion_requested, vanish_requested, expired";
 const SIGHTING: &str = "id, created_at, kind, relay, method, access, coalesce(import_id, 0) AS import_id, \
                         {ms}(first_seen) AS first_seen, insert_day";
 

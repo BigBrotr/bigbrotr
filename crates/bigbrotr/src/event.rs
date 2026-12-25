@@ -5,7 +5,7 @@
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{self, EventDoc, EventRelaysDoc, Sought, Stored};
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::nip19::{Input, ShortId};
 use bigbrotr_core::time::{Axis, Time};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
 use bigbrotr_query::{Budget, Query, ReadError};
@@ -16,6 +16,14 @@ use crate::cli::{EventArgs, Failure, Global, Out, PresenceWord, json_line, relay
 use crate::config::Config;
 use crate::read::with_core;
 use crate::render;
+
+/// How a person names the event.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Named {
+    Whole(Input),
+    /// The form of a table row.
+    Short(ShortId),
+}
 
 /// What one run of `event` read.
 #[derive(Debug)]
@@ -33,8 +41,8 @@ pub(crate) enum Read {
 /// `--raw` on a `lean` or `meta` row (docs/spec/cli.md#exit-codes).
 pub(crate) fn command(args: &EventArgs, global: &Global, out: &Out) -> u8 {
     // The reference first: a reference that names no event fails the same with or without the engines.
-    let input = match crate::event_reference(&args.reference) {
-        Ok(input) => input,
+    let named = match crate::event_reference(&args.reference) {
+        Ok(named) => named,
         Err(failure) => return failure.print(out),
     };
     let one = args.relay.as_ref().map(|r| relay_reference(r, out));
@@ -50,6 +58,13 @@ pub(crate) fn command(args: &EventArgs, global: &Global, out: &Out) -> u8 {
         crate::file_to_read(global).0
     };
     with_core(&config, out, async |core| {
+        let input = match &named {
+            Named::Whole(input) => input.clone(),
+            Named::Short(short) => {
+                let id = core.event_of(short, Budget::OPERATOR).await;
+                Input::Event(id.map_err(|e| refused(&e, None))?)
+            }
+        };
         match read(&core, &input, args, crate::date::now_ms()).await? {
             Read::Relays(id) => {
                 out.pages(
@@ -99,7 +114,7 @@ pub(crate) async fn relays(
     let limit = args.page.limit.unwrap_or(DEFAULT_LIMIT);
     core.event_relays(id, args.at, filter, limit, cursor, Budget::OPERATOR)
         .await
-        .map_err(|e| refused(&e, &Input::Event(*id)))
+        .map_err(|e| refused(&e, Some(&Input::Event(*id))))
 }
 
 /// The documents of `args` for the reference `input`, as of `now_ms` (the instant of a `--since` duration).
@@ -127,7 +142,7 @@ pub(crate) async fn read(
         }
         (false, input) => core.event(input, at_ms, Budget::OPERATOR).await,
     }
-    .map_err(|e| refused(&e, input))?;
+    .map_err(|e| refused(&e, Some(input)))?;
     if args.raw {
         if doc.level != Stored::Full {
             return Err(Failure::usage(
@@ -152,7 +167,7 @@ pub(crate) async fn read(
         let filter = EventRelayFilter::default();
         core.event_relays(&id, at, &filter, DEFAULT_LIMIT, None, Budget::OPERATOR)
             .await
-            .map_err(|e| refused(&e, input))?
+            .map_err(|e| refused(&e, Some(input)))?
     };
     Ok(Read::Event(Box::new(doc), Box::new(page)))
 }
@@ -187,7 +202,7 @@ impl<'d> Signed<'d> {
 
 /// The page of a document with no relays read: the `--scan` path.
 fn empty_page(doc: &EventDoc) -> EventRelaysDoc {
-    use bigbrotr_core::doc::{EventRelaysFormat, Missing};
+    use bigbrotr_core::doc::{Cost, EventRelaysFormat, Missing};
     EventRelaysDoc {
         format: EventRelaysFormat::V1,
         at_ms: doc.presence.as_ref().map_or(0, |p| p.at_ms),
@@ -197,7 +212,8 @@ fn empty_page(doc: &EventDoc) -> EventRelaysDoc {
         missing: Missing::default(),
         next: None,
         plan: "scan".into(),
-        as_of_ms: doc.presence.as_ref().map_or(0, |p| p.at_ms),
+        cost: Cost::default(),
+        as_of_ms: doc.marks_as_of_ms.unwrap_or(0),
     }
 }
 
@@ -231,9 +247,9 @@ fn hex(id: &EventId) -> String {
     id.0.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The failure of a read of `input`. The texts never repeat the reference as typed: it can be a secret key
+/// The failure of a read of `input`, `None` for a short id. The texts never repeat the reference as typed: it can be a secret key
 /// (docs/spec/security.md#output); an id is printed from its decoded bytes.
-fn refused(e: &ReadError, input: &Input) -> Failure {
+fn refused(e: &ReadError, input: Option<&Input>) -> Failure {
     match e {
         ReadError::NotFound {
             what: Sought::Relay,
@@ -258,7 +274,7 @@ fn refused(e: &ReadError, input: &Input) -> Failure {
         }
         ReadError::IndexIncomplete { .. } => {
             let scan = match input {
-                Input::Event(id) | Input::Hex(id) => {
+                Some(Input::Event(id) | Input::Hex(id)) => {
                     format!("bigbrotr event {} --scan --since 30d", hex(id))
                 }
                 _ => "bigbrotr event <id> --scan --since 30d".to_owned(),

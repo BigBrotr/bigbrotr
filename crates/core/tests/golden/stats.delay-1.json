@@ -89,5 +89,9 @@
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.5.0 · delay 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats delay --month 2026-11 --kinds 1 --as-of 2026-12-09",
   "next": null,
-  "plan": "stats.delay"
+  "plan": "stats.delay",
+  "cost": {
+    "rows": 42884,
+    "ms": 144
+  }
 }

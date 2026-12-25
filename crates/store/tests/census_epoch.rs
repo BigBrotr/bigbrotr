@@ -11,7 +11,7 @@ use bigbrotr_core::relay_state::{CheckReason, Outcome};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, RelayId, SessionId};
 use bigbrotr_store::chain::{self, Inputs};
-use bigbrotr_store::testkit::{self, Manual, TempDb};
+use bigbrotr_store::testkit::{self, INSERT_INTO, Manual, TempDb};
 use bigbrotr_store::writer::{
     CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family, HostCopy,
     IpInfoRow, Refused, RelayCopy, Round, RoundRow, SessionMethod, SessionRow, StateLogRow, Tcp,
@@ -575,8 +575,11 @@ async fn inserts_carry_the_census_id() {
 
     let ids: Vec<(String, String)> = db
         .query_log(
-            "SELECT splitByChar('.', tables[1])[2], query_id FROM system.query_log WHERE current_database = ? \
-             AND endsWith(user, '_census') AND query_kind = 'Insert' AND type = 'QueryFinish' ORDER BY event_time_microseconds",
+            &format!(
+                "SELECT {INSERT_INTO}, query_id FROM system.query_log WHERE current_database = ? \
+                 AND endsWith(user, '_census') AND query_kind = 'Insert' AND type = 'QueryFinish' \
+                 ORDER BY event_time_microseconds"
+            ),
             STEPS.len(),
         )
         .await;
@@ -612,10 +615,12 @@ async fn inserts_carry_the_census_id() {
 /// test knows `n`, the number of inserts it waits for (`TempDb::query_log`).
 async fn census_inserts(db: &TempDb, n: usize) -> Vec<(String, i64, i64, u64)> {
     db.query_log(
-        "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
-         toUnixTimestamp64Micro(event_time_microseconds), written_rows FROM system.query_log \
-         WHERE current_database = ? AND endsWith(user, '_census') AND query_kind = 'Insert' AND type = 'QueryFinish' \
-         ORDER BY query_start_time_microseconds",
+        &format!(
+            "SELECT {INSERT_INTO}, toUnixTimestamp64Micro(query_start_time_microseconds), \
+             toUnixTimestamp64Micro(event_time_microseconds), written_rows FROM system.query_log \
+             WHERE current_database = ? AND endsWith(user, '_census') AND query_kind = 'Insert' \
+             AND type = 'QueryFinish' ORDER BY query_start_time_microseconds"
+        ),
         n,
     )
     .await

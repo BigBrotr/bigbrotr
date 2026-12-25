@@ -17,7 +17,7 @@ use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{TempDb, without_cost};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -134,7 +134,7 @@ async fn relay_path_vs_subresource() {
     ) -> Document<Value> {
         Document(json!({"route": format!("docs/{sha256}"), "url": relay.as_str()}))
     }
-    #[utoipa::path(get, path = "/v1/relays/counts")]
+    #[utoipa::path(get, path = "/v1/relays/count")]
     async fn counts() -> Document<Value> {
         Document(json!({"route": "counts"}))
     }
@@ -213,7 +213,7 @@ async fn relay_path_vs_subresource() {
 
     // a literal route beside the relays, and what is no relay: never another relay, never another route
     assert_eq!(
-        get(addr, "/v1/relays/counts").await.json()["route"],
+        get(addr, "/v1/relays/count").await.json()["route"],
         "counts"
     );
     for absent in [
@@ -692,19 +692,22 @@ async fn post_equals_get() {
     // with an end of its own: the one that a list gets without it moves with each minute, between two answers too
     let get = async |more: &str| {
         let list = "/v1/events?%23t=a,b&until=4102444800";
-        answer(addr, &format!("{list}{more}")).await.ok()
+        without_cost(answer(addr, &format!("{list}{more}")).await.ok())
     };
     let first = get("&limit=2").await;
     assert_eq!(ids(&first), [id(3), id(2)]);
     let body = r##"{"#t":["a,b"],"until":4102444800,"limit":2}"##;
-    assert_eq!(post("/v1/events/query", body).await.ok(), first);
+    assert_eq!(
+        without_cost(post("/v1/events/query", body).await.ok()),
+        first
+    );
 
     let next = first["next"].as_str().unwrap();
     let rest = get(&format!("&cursor={next}")).await;
     assert_eq!((ids(&rest), &rest["next"]), (vec![id(1)], &Value::Null));
     let target = format!("/v1/events/query?cursor={next}");
     let body = r##"{"#t":["a,b"],"until":4102444800}"##;
-    assert_eq!(post(&target, body).await.ok(), rest);
+    assert_eq!(without_cost(post(&target, body).await.ok()), rest);
 
     let split = answer(addr, "/v1/events?%23t=a&%23t=b").await.ok();
     assert_eq!(ids(&split), Vec::<Value>::new());

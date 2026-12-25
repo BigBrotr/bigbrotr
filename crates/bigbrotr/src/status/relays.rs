@@ -41,6 +41,7 @@ format_word!(RelaysFormat, "bigbrotr.status.relays/1");
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct Revisit {
     /// The canonical URL (URL rules v1).
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// Its number in the registry.
     pub(crate) relay_id: i32,
@@ -80,6 +81,7 @@ pub(crate) enum PauseState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct Backoff {
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// Its number in the registry.
     pub(crate) relay_id: i32,

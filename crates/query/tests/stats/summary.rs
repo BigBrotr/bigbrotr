@@ -324,7 +324,7 @@ async fn summary_pages() {
             ("2026-12-09", "events_month", "2026-10-01", 2.0, c),
             ("2026-12-08", "authors_total", ALL_TIME, 8.0, NONE),
             ("2026-12-09", "authors_total", "2026-10-01", 5.0, NONE),
-            ("2026-12-09", "content_bytes_total", ALL_TIME, 900.0, NONE),
+            ("2026-12-09", "received_bytes_total", ALL_TIME, 900.0, NONE),
         ],
     )
     .await;
@@ -338,7 +338,7 @@ async fn summary_pages() {
     };
     let key = |name: &str, start: Option<&str>| (json!(name), json!(start));
     let want = vec![
-        key("content_bytes_total", None),
+        key("received_bytes_total", None),
         key("authors_total", Some("2026-10-01")),
         key("events_day", Some("2026-12-08")),
         key("events_day", Some("2026-12-09")),

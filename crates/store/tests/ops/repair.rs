@@ -97,6 +97,43 @@ pub(crate) async fn clear_marks(db: &TempDb) {
         .unwrap();
 }
 
+// Property: a start of the engine or of the host gives `collect_span` the rows that it lost, from those of `sessions` and
+// `checks`, and adds nothing to the rows that are there; a check with no start since the last one does not. Source of
+// truth: docs/spec/data.md#collect-span, and the times of the rows written here.
+#[tokio::test]
+async fn collect_span_is_whole_after_a_restart() {
+    let db = TempDb::new().await;
+    let (ch, now) = (db.clickhouse(), at(noon(D)));
+    let run = async |sql: &str| ch.query(sql).execute().await.unwrap();
+    run("INSERT INTO sessions (id, relay, method, started, ended) VALUES (1, 7, 'live', 1000, 0), (2, 7, 'req', 2000, 3000)").await;
+    run("INSERT INTO checks (type, relay, at, method) VALUES ('open', 8, 5000, 128), ('live', 9, 6000, 128), \
+         ('open', 7, 9000, 1)")
+    .await;
+    let rows = async || -> Vec<(u32, i64, i64)> {
+        ch.query(
+            "SELECT relay, toInt64(min(first_at)), toInt64(max(last_at)) FROM collect_span \
+             GROUP BY relay ORDER BY relay",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+    };
+    let whole = vec![(7, 1000, 3000), (8, 5000, 5000)];
+    assert_eq!(rows().await, whole);
+    for (boot, lost, found) in [
+        ("boot-a", true, whole.clone()),
+        ("boot-a", true, Vec::new()),
+        ("boot-b", true, whole.clone()),
+        ("boot-c", false, whole.clone()),
+    ] {
+        if lost {
+            run("TRUNCATE TABLE collect_span").await;
+        }
+        repair::run(db.store(), boot, now).await.unwrap();
+        assert_eq!(rows().await, found, "{boot}");
+    }
+}
+
 // Property: with no stored check, a ClickHouse start older in the checkpoint than the engine's (3 s: two reads of one
 // start differ by at most 1 s), or another boot id, a check writes one mark per locator for each insert day of the last
 // 24 h; a second check with the same engine and host writes nothing. One `repair` job row holds the checkpoint. Source
@@ -417,22 +454,24 @@ async fn day_rebuild_survives_a_kill_and_a_stop() {
     assert_eq!(missing(&db, Locator::IdIndex, D).await, 0);
 }
 
-// Property: as `census` (no read of system.parts or system.detached_parts, no INSERT on a locator) a check after a
-// start and the repair of a day fail on the engine's refusal and write nothing: no mark, no checkpoint, the mark kept.
-// As `collect` (SELECT and INSERT on the database, both system tables) both run: the marks are written and the day is
-// rebuilt. Source of truth: the grants of the migrations, the engine's refusals, `marked_day` and `job` read here, and
-// `rebuild::expected`.
+// Property: a check after a start, as `census` or as `collect` (no INSERT on `collect_span`), and the repair of a day, as
+// `census` (no INSERT on a locator), fail on the engine's refusal and write nothing: no mark, no checkpoint, the mark
+// kept. The user of maintain runs the check, and `collect` (INSERT on the locators) can rebuild the day. Source of truth:
+// the grants of the migrations, the engine's refusals, `marked_day` and `job` read here, and `rebuild::expected`.
 #[tokio::test]
 async fn repair_as_the_sql_users() {
     let db = TempDb::new().await;
     commit(&db, 1, &synthetic_at(5, BASE), D).await;
     let now = at(noon(D));
     let census = db.store_as("census").await;
-    let refused = repair::run(&census, "boot-a", now)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("ACCESS_DENIED"), "{refused}");
+    let collect = db.store_as("collect").await;
+    for user in [&census, &collect] {
+        let refused = repair::run(user, "boot-a", now)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("ACCESS_DENIED"), "{refused}");
+    }
     let checks: i64 = db
         .postgres()
         .query_one("SELECT count(*) FROM job WHERE name = 'repair'", &[])
@@ -440,9 +479,8 @@ async fn repair_as_the_sql_users() {
         .unwrap()
         .get(0);
     assert_eq!((checks, marks(&db).await), (0, Vec::new()));
-    let collect = db.store_as("collect").await;
     assert_eq!(
-        repair::run(&collect, "boot-a", now).await.unwrap().marked,
+        repair::run(db.store(), "boot-a", now).await.unwrap().marked,
         8
     );
     clear_marks(&db).await;

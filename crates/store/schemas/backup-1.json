@@ -301,6 +301,20 @@
             "type": "string"
           }
         },
+        "compacted_ms": {
+          "title": "Compacted",
+          "description": "When maintain compacted the partition last, as known before the copy, in Unix milliseconds; null when it never did.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "content": {
+          "title": "Content",
+          "description": "What the parts of the piece hold: BLAKE3, hex, of the hash that ClickHouse gives for the files of each part, in their order. A partition with the same is not copied again.",
+          "type": "string"
+        },
         "partition": {
           "title": "Partition",
           "description": "The `partition_id` of `system.parts`; `all` for a table with no `PARTITION BY`.",
@@ -329,6 +343,8 @@
         "partition",
         "rows",
         "bytes",
+        "content",
+        "compacted_ms",
         "piece",
         "chain"
       ]

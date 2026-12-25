@@ -3,7 +3,7 @@
 //! once for all the relays that gave them.
 
 use bigbrotr_core::doc::{
-    Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc,
+    Cost, Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc,
 };
 use bigbrotr_core::url::{RelayUrl, canonical};
 use serde::Deserialize;
@@ -109,6 +109,7 @@ pub(super) async fn page(
         items: items.collect(),
         next,
         plan: "checks".to_owned(),
+        cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
     })
 }

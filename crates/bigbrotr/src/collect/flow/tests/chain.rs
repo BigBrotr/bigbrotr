@@ -129,7 +129,8 @@ async fn all_live(role: &mut Role, relays: &[(RelayId, RelayUrl)]) {
 // docs/spec/flow.md#epoch (an epoch past its length takes rows until it is full); the copies that this test publishes,
 // more than the channels between the socket and the chain hold (512 each); `batch`, `events` and `sessions` by SQL.
 // Hostile: a session that holds `LOCK TABLE batch`. Race: the epoch is due before, while and after the copies come. The
-// 30 s pass on the clocks of the chain and of the actors, which the test moves.
+// 30 s pass on the clocks of the chain and of the actors, which the test moves, each second once the copies of the one
+// before are admitted: a clock that runs ahead of the socket ends the session, as two pings in a row get no pong.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_chain_keeps_reading() {
     const SECONDS: usize = 30;
@@ -182,16 +183,18 @@ async fn slow_chain_keeps_reading() {
     assert!(taken.is_some());
 
     let now_s = u64::try_from(actors.unix_ms() / 1_000).unwrap();
+    let mut copies = 0;
     for part in synthetic_at(COPIES, now_s).chunks(COPIES / SECONDS) {
         clock.set(clock.now() + 1_000);
         actors.forward(Duration::from_secs(1));
         for e in part {
             net.publish(0, e.clone());
         }
-    }
-    let copies = u64::try_from(COPIES).unwrap();
-    while role.tally.copies() < copies {
-        second(&actors).await;
+        copies += u64::try_from(part.len()).unwrap();
+        reached("the copies of this second are admitted", || async {
+            role.tally.copies() >= copies
+        })
+        .await;
     }
     assert_eq!(
         *role.running.live.borrow(),

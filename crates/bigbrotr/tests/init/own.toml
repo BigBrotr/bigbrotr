@@ -56,7 +56,7 @@ memory = "3GB"                       # the whole installation; computed need for
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is unknown until 24 h of collection
-# quiet_hour = "03:00"               # the daily backup and checks start here; UTC, or "03:00+09:00"
+# quiet_hour = "03:00"               # start of the heavy daily jobs; UTC, or "03:00+09:00"; the statistics at 00:15 UTC
 
 [serve]
 # access = "private"                 # every request needs a token (bigbrotr open); "public": anyone reads the pages, /v1 and the relay
@@ -73,6 +73,7 @@ memory = "3GB"                       # the whole installation; computed need for
 # connections = "auto"               # now 2: live first, one per active relay, then 1 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
 # arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay
+# backups = "35 days"                # how long a daily backup stays at the target; the newest, and one with a tag, longer
 # [resources.memory_parts]
 # clickhouse = "auto"                # now 1.43 GB: 1.34 GB to work, and 69% of what is left
 # collect = "auto"                   # now 0.83 GB: 0.79 GB to work, and 31% of what is left

@@ -50,7 +50,7 @@ pub struct ExportCmd {
     /// Only these event kinds
     #[arg(long, value_name = "KINDS", value_delimiter = ',')]
     pub kinds: Vec<u16>,
-    /// Only events from this created_at: Unix seconds, 2026-11-28, 2026-11, 2026-11-28T14:03:11Z, or 30d back
+    /// Only events from this created_at: Unix seconds, 2026-11-28, 2026-11, 2026-11-28T14:03:11Z, 30d back, or now
     #[arg(long, value_name = "TIME")]
     pub since: Option<String>,
     /// Only events up to this created_at, its end included
@@ -470,12 +470,12 @@ impl ExportCmd {
         let now = u64::try_from(run.now_ms.div_euclid(1000)).unwrap_or(0);
         let time = |flag: &str, text: &Option<String>| -> Result<Option<(u64, u64)>, Error> {
             let Some(text) = text else { return Ok(None) };
-            time::seconds(text, now).map(Some).ok_or_else(|| Error::Refused {
-                reason: format!("{flag}: {text:?} is not a time"),
-                fix: "write Unix seconds, a day 2026-11-28, a month 2026-11, an instant 2026-11-28T14:03:11Z or a \
-                      span back from now as 24h or 30d"
-                    .to_owned(),
-            })
+            time::seconds(text, now)
+                .map(Some)
+                .ok_or_else(|| Error::Refused {
+                    reason: format!("{flag}: {text:?} is not a time"),
+                    fix: time::FORMS.to_owned(),
+                })
         };
         let (since, until) = match &self.month {
             Some(month) => {

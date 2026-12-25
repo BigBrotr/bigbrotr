@@ -521,6 +521,10 @@ impl File {
                 "resources.arrivals",
                 json!(format!("{} days", config.arrivals)),
             ),
+            plain(
+                "resources.backups",
+                json!(format!("{} days", config.backups)),
+            ),
         ]);
         for part in Part::ALL {
             if let Some(bytes) = config.memory_parts[part.at()] {

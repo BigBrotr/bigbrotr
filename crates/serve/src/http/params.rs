@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use bigbrotr_core::doc::{GroupBy, ProblemField};
 use bigbrotr_core::time::{Date, End};
 use bigbrotr_core::unix_ms;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{RelayUrl, reference};
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::meta::MAX_BODY;
 use bigbrotr_query::{Cursor, Filter, ReadError};
@@ -132,7 +132,7 @@ impl<S: Sync> FromRequestParts<S> for Params {
 }
 
 impl Params {
-    /// The value of `name` as `read` reads it. The reason of a refusal never holds the value.
+    /// The value of `name` as `read` reads it.
     pub fn one<T>(
         &mut self,
         name: &str,
@@ -141,17 +141,18 @@ impl Params {
         let values = self.take(name);
         let value = match values.as_slice() {
             [] => return None,
-            [value] => read(value),
-            _ => Err("given twice".to_owned()),
+            [value] => read(value).map_err(|reason| ProblemField::of(name, value, &reason)),
+            _ => Err(ProblemField::new(name, "given twice".to_owned())),
         };
-        self.kept(name, value)
+        self.kept(value)
     }
 
     /// The values of the list `name`: with commas, repeated, or both. An empty list is the parameter left out.
     pub fn list<T>(&mut self, name: &str, read: impl Fn(&str) -> Result<T, String>) -> Vec<T> {
         let values = self.take(name);
-        let values = values.iter().flat_map(|v| v.split(',')).map(read).collect();
-        self.kept(name, values).unwrap_or_default()
+        let of = |v: &str| read(v).map_err(|reason| ProblemField::of(name, v, &reason));
+        let values = values.iter().flat_map(|v| v.split(',')).map(of).collect();
+        self.kept(values).unwrap_or_default()
     }
 
     /// `since` and `until`, or `month` in place of both; `read` gives each end of a value.
@@ -234,10 +235,8 @@ impl Params {
         taken.map(|(_, value)| value).collect()
     }
 
-    fn kept<T>(&mut self, name: &str, value: Result<T, String>) -> Option<T> {
-        value
-            .map_err(|reason| self.errors.push(ProblemField::new(name, reason)))
-            .ok()
+    fn kept<T>(&mut self, value: Result<T, ProblemField>) -> Option<T> {
+        value.map_err(|refused| self.errors.push(refused)).ok()
     }
 }
 
@@ -261,7 +260,10 @@ pub fn part<T>(
     text: &str,
     read: impl FnOnce(&str) -> Result<T, String>,
 ) -> Result<T, Problem> {
-    read(text).map_err(|reason| refused(name, &reason).into())
+    read(text).map_err(|reason| {
+        let errors = vec![ProblemField::of(name, text, &reason)];
+        ReadError::InvalidFilter { errors }.into()
+    })
 }
 
 /// A word of a closed set, as the documents write it.
@@ -282,9 +284,9 @@ pub fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
     number.ok_or_else(|| "not a whole number in its range".to_owned())
 }
 
-/// A relay URL, canonical or as a person writes it.
+/// A relay in any of its forms.
 pub fn relay(text: &str) -> Result<RelayUrl, String> {
-    canonical(text).map_err(|e| format!("not a relay URL: {e}"))
+    reference(text).map_err(|e| format!("not a relay, as nos.lol or wss://nos.lol: {e}"))
 }
 
 /// `400 invalid-filter` on one parameter.
@@ -438,7 +440,7 @@ mod tests {
             ("since=-1", "since"),
             ("since=", "since"),
             ("since=2026-11-28T14:03:11%2B02:00", "since"),
-            ("since=now", "since"),
+            ("since=all", "since"),
             ("month=2026-11-28", "month"),
             ("month=2026-11&until=2026-12", "month"),
             ("kinds=", "kinds"),

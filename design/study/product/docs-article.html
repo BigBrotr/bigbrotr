@@ -118,8 +118,8 @@
   <thead><tr><th>Level</th><th>Stored</th><th>What you can still do</th><th class="num">In <code>bb.event</code></th></tr></thead>
   <tbody>
     <tr><td class="lead">full</td><td class="w br" data-k="stored">every field</td><td class="w br" data-k="you can">return the signed event; compute the id again; read the text</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 1,150<span class="unit">&nbsp;B</span></td></tr>
-    <tr><td class="lead">lean</td><td class="w br" data-k="stored">every field except <code>content</code>; <code>content_bytes</code> keeps its size</td><td class="w br" data-k="you can">see who, when, which kind, and the tags (replies, mentions, hashtags); verify the signature again</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 106<span class="unit">&nbsp;B</span></td></tr>
-    <tr><td class="lead">meta</td><td class="w br" data-k="stored"><code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code>, the tags <code>d</code> and <code>expiration</code>, and <code>content_bytes</code></td><td class="w br" data-k="you can">count and date events per kind and per author</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 42<span class="unit">&nbsp;B</span></td></tr>
+    <tr><td class="lead">lean</td><td class="w br" data-k="stored">every field except <code>content</code>; <code>received_bytes</code> keeps its size</td><td class="w br" data-k="you can">see who, when, which kind, and the tags (replies, mentions, hashtags); verify the signature again</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 106<span class="unit">&nbsp;B</span></td></tr>
+    <tr><td class="lead">meta</td><td class="w br" data-k="stored"><code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code>, the tags <code>d</code> and <code>expiration</code>, and <code>received_bytes</code></td><td class="w br" data-k="you can">count and date events per kind and per author</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 42<span class="unit">&nbsp;B</span></td></tr>
     <tr><td class="lead">skip</td><td class="w br" data-k="stored">nothing; the session counts the events, then drops them</td><td class="w br" data-k="you can">nothing; absence of the kind is <code>unknown</code>, reason <code>not_provable</code> (a skipped kind)</td><td class="num br kv" data-k="bb.event">0<span class="unit">&nbsp;B</span></td></tr>
   </tbody>
 </table>
@@ -190,7 +190,7 @@ apply   bigbrotr config env &amp;&amp; docker compose up -d
 <!-- term:docs-prune:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> bigbrotr prune --kind 4 --to lean
 <b>prune</b> <span class="dim">·</span> kind 4 full → lean <span class="dim">·</span> 12,804,117 rows
   frees     about 9.8 GB of content (from part statistics)
-  keeps     id, pubkey, kind, created_at, tags, sig, content_bytes
+  keeps     id, pubkey, kind, created_at, tags, sig, received_bytes
   space     returns as maintain compacts each partition, once a day
 
 Type the kind to confirm: 4

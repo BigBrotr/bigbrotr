@@ -18,6 +18,8 @@ use serde_json::Value;
 mod common;
 #[path = "serve/conformance.rs"]
 mod conformance;
+#[path = "serve/doors.rs"]
+mod doors;
 #[path = "common/record.rs"]
 mod record;
 #[path = "serve/token.rs"]
@@ -414,8 +416,10 @@ fn page(addr: SocketAddr, path: &str, headers: &[&str]) -> (u16, String, String)
             .as_bytes(),
     )
     .unwrap();
-    let mut text = String::new();
-    s.read_to_string(&mut text).unwrap();
+    let mut bytes = Vec::new();
+    s.read_to_end(&mut bytes).unwrap();
+    // a font has no text
+    let text = String::from_utf8_lossy(&bytes);
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
     (
         head[9..12].parse().unwrap(),

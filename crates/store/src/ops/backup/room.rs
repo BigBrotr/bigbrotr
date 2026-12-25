@@ -11,13 +11,13 @@ use crate::{Error, Store, ch_error};
 
 const DAY_MS: i64 = 86_400_000;
 
-/// The room of the target after the backups `all`, newest last. `cutoff_later`: the cutoff of the expiry in 30 days;
-/// `proven`: the last proven backup of each part.
+/// The room of the target after the backups `all`, newest last. `cutoff_later`: the cutoff of the expiry in 30 days, of
+/// `Run::keep_days`; `proven`: the last proven backup of each part.
 pub(super) async fn of(
     store: &Store,
     target: &Target,
     all: &[Manifest],
-    cutoff_later: &str,
+    (cutoff_later, kept_days): (&str, Option<u32>),
     proven: &BTreeMap<Name, String>,
 ) -> Result<TargetRoom, Error> {
     let pieces = Pieces::read(target).await?;
@@ -38,6 +38,7 @@ pub(super) async fn of(
             let kept = manifest::kept(all, cutoff_later, proven);
             stay(all, &kept, &pieces, &folders) + daily * ROOM_DAYS.unsigned_abs()
         }),
+        kept_days,
     })
 }
 
@@ -82,6 +83,8 @@ mod tests {
             partition: "202603".to_owned(),
             rows: 1,
             bytes: 1,
+            content: String::new(),
+            compacted_ms: None,
             piece: piece_path("events", "202603", by),
             chain: Vec::new(),
         };

@@ -59,7 +59,7 @@ async fn tick(db: &TempDb) {
 /// Three relays, one of them collected, with rounds, checks, a session and two versions of its NIP-11 document; four
 /// events, of which one is on two relays and one on none that is collected; and the statistics of the last day that
 /// ended.
-async fn world(db: &TempDb) -> [String; 2] {
+pub(super) async fn world(db: &TempDb) -> [String; 2] {
     let now = record::now_ms();
     let relays = [
         R::active(1, "wss://relay.example.com", 1, "up"),
@@ -234,7 +234,7 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             format!("bigbrotr.{schema}/1").into(),
         )
     };
-    let page = "scope=known&sort=url&limit=1";
+    let page = "scope=known&sort=relay&limit=1";
     vec![
         of(
             "status",
@@ -266,8 +266,9 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "events",
-            r#"query {"kinds":[1]} --limit 1"#,
-            "/v1/events?kinds=1&limit=1".to_owned(),
+            // for a person the command ends its list at now, and the API at the end that it is told
+            r#"query {"kinds":[1],"until":4102444800} --limit 1"#,
+            "/v1/events?kinds=1&until=4102444800&limit=1".to_owned(),
             "/items/0/event/id",
             event.into(),
         ),
@@ -280,7 +281,7 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "relays",
-            "relay list --scope known --sort url --limit 1",
+            "relay list --scope known --sort relay --limit 1",
             format!("/v1/relays?{page}"),
             "/matching",
             3.into(),
@@ -288,7 +289,7 @@ fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         of(
             "relay_counts",
             "relay list --scope known --count-by health",
-            "/v1/relays/counts?by=health&scope=known".to_owned(),
+            "/v1/relays/count?by=health&scope=known".to_owned(),
             "/total",
             3.into(),
         ),
@@ -500,10 +501,11 @@ fn unescaped(text: &str) -> String {
 /// The text of a document without the values that change between two reads of one state.
 fn settled(text: &str) -> String {
     let (text, _) = blanked(text.trim_end(), "as_of_ms");
+    let (text, _) = blanked(&text, "cost");
     unescaped(&blanked(&text, "heartbeat_age_s").0)
 }
 
-fn parsed(text: &str) -> Value {
+pub(super) fn parsed(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
 }
 

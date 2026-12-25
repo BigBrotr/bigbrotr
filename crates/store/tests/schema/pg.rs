@@ -1079,6 +1079,20 @@ async fn checkpoint_rows() {
         updated: t(DAY_START),
     };
     derived::put(pg, &d).await.unwrap();
+    // `since` is the first of the writes that are not `ok`.
+    let again = Derived {
+        state: derived::State::Failed,
+        updated: t(DAY_START + 60),
+        ..d.clone()
+    };
+    derived::put(pg, &again).await.unwrap();
+    assert_eq!(
+        dump(pg, "derived").await,
+        [
+            "(relay_day,20796,2,3,0,\"{202611,202612}\",20700,failed,\"2026-12-09 00:00:00+00\",\"2026-12-09 \
+             00:01:00+00\")"
+        ]
+    );
     let done = Derived {
         canon_removed: None,
         kept_months: vec![],
@@ -1089,7 +1103,7 @@ async fn checkpoint_rows() {
     assert_eq!(derived::get(pg, "relay_day").await.unwrap(), Some(done));
     assert_eq!(
         dump(pg, "derived").await,
-        ["(relay_day,20796,2,3,,{},20700,ok,\"2026-12-09 00:00:00+00\")"]
+        ["(relay_day,20796,2,3,,{},20700,ok,,\"2026-12-09 00:00:00+00\")"]
     );
 
     // invariant_day
@@ -1180,6 +1194,8 @@ async fn checkpoint_rows() {
         proven_at: t(DAY_START),
         result: backup_proof::Outcome::Fail,
         detail: Some(s("count")),
+        record_bad: false,
+        restored: None,
     };
     backup_proof::put(pg, &proof).await.unwrap();
     let r = chain_bad().await;
@@ -1222,11 +1238,44 @@ async fn checkpoint_rows() {
     backup_proof::put(pg, &good).await.unwrap();
     assert_eq!(marks().await.as_deref(), Some("events"));
     backup_proof::put(pg, &file).await.unwrap();
-    backup_proof::end_marks(pg).await.unwrap();
+    backup_proof::end_marks(pg, (&[], &[])).await.unwrap();
     assert_eq!(marks().await, None);
     backup_proof::put(pg, &ok).await.unwrap();
     assert_eq!(marks().await, None);
     assert_eq!(dump(pg, "backup_proof").await.len(), 2);
+
+    // A partition that is damaged in the record gets the other mark, no chain. The mark stays through a backup that names
+    // the partition, and ends with one that does not, or with a proof that says otherwise.
+    let bad = Proof {
+        partition: s("202610"),
+        record_bad: true,
+        ..proof.clone()
+    };
+    let of_record = || async {
+        let read = "SELECT record_bad, chain_bad FROM backup_proof WHERE partition = '202610'";
+        let r = pg.query_one(read, &[]).await.unwrap();
+        (r.get::<_, bool>(0), r.get::<_, bool>(1))
+    };
+    let named = async |table: &str, partition: &str| {
+        backup_proof::end_marks(pg, (&[table], &[partition]))
+            .await
+            .unwrap();
+        of_record().await
+    };
+    backup_proof::put(pg, &bad).await.unwrap();
+    assert_eq!(of_record().await, (true, false));
+    assert_eq!(named("events", "202610").await, (true, false));
+    assert_eq!(named("sightings", "202610").await, (false, false));
+    backup_proof::put(pg, &bad).await.unwrap();
+    let elsewhere = Proof {
+        record_bad: false,
+        ..bad
+    };
+    backup_proof::put(pg, &elsewhere).await.unwrap();
+    assert_eq!(of_record().await, (false, true));
+    pg.batch_execute("DELETE FROM backup_proof WHERE partition = '202610'")
+        .await
+        .unwrap();
 
     // The newest backup with a passed proof stays through a proof of an older backup and through a failed one of another
     // piece; a failed proof of the piece that passed, on whatever backup, leaves none.

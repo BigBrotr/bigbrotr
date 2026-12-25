@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use super::{DelayMeaning, NoParams, sum};
 use crate::doc::{Citation, Complete, Missing, RuleError, StatsPage};
 
+use crate::doc::page::costed;
 format_word!(StatsDelayFormat, "bigbrotr.stats.delay/1");
+costed!(StatsDelayDoc: page.cost);
 
 /// A page of the delay of the first live arrival, one item per month and kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -11,7 +11,7 @@ use bigbrotr_core::{EventId, Kind, KindRuns, PubKey};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::ops::text_index::TextIndex;
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{TempDb, without_cost};
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
@@ -404,7 +404,7 @@ async fn no_restricted_event_without_a_token() {
 }
 
 // Property: without a token every route and page answers an id of a restricted event as an id that nothing has: the same
-// status, the same headers, and the same body but for the id itself. The answer says that a token may open it. With a
+// status, the same headers, and the same body but for the id itself and the time of the read. The answer says that a token may open it. With a
 // token the first is an event and the second is not. Source of truth: docs/spec/api.md#without-a-token, and the two
 // answers beside each other.
 #[tokio::test(flavor = "multi_thread")]
@@ -461,7 +461,15 @@ async fn an_id_tells_nothing() {
     let said = |id: &str, answer: &Answer| -> String {
         let mut headers = answer.headers.clone();
         headers.retain(|(name, _)| !OWN.contains(&name.as_str()));
-        let mut text = format!("{} {headers:?}\n{}", answer.status, answer.text());
+        // the time that a read took is the one that a client measures
+        let body = match serde_json::from_str::<Value>(answer.text()) {
+            Ok(mut doc) => {
+                strip(&mut doc, "ms");
+                doc.to_string()
+            }
+            Err(_) => answer.text().to_owned(),
+        };
+        let mut text = format!("{} {headers:?}\n{body}", answer.status);
         for form in forms(id) {
             text = text.replace(&form, "ID");
         }
@@ -624,8 +632,9 @@ async fn counts_do_not_tell() {
     let requests: Vec<Request> = of_people.iter().map(|t| get(t)).collect();
     let settled = |answer: &Answer| {
         let mut doc = answer.ok();
-        // the clock of the presence
+        // the clock of the presence, and the time of the read
         strip(&mut doc, "at_ms");
+        strip(&mut doc, "ms");
         doc
     };
     let same = [
@@ -646,9 +655,12 @@ async fn counts_do_not_tell() {
         }
     }
     let number = |answer: &Answer| answer.ok()["count"].as_u64();
+    let rows = |answer: &Answer| answer.ok()["cost"]["rows"].as_u64();
+    assert!(same[0].iter().all(|answer| rows(answer).is_none()));
     let anonymous: Vec<Option<u64>> = same[0].iter().map(number).collect();
     assert_eq!(anonymous[..4], [Some(2), Some(2), Some(2), Some(2)]);
     let with_token = answers(with, &requests, Some(READ)).await;
+    assert!(rows(&with_token[0]).is_some());
     let with_token: Vec<Option<u64>> = with_token.iter().map(number).collect();
     assert_eq!(with_token[..4], [Some(6), Some(6), Some(3), Some(6)]);
 
@@ -661,7 +673,7 @@ async fn counts_do_not_tell() {
         answers(with, &of_kinds, None).await,
         answers(with, &of_kinds, Some(READ)).await,
     ];
-    let whole = whole.map(|of| of.iter().map(settled).collect::<Vec<_>>());
+    let whole = whole.map(|of| of.iter().map(|a| without_cost(a.ok())).collect::<Vec<_>>());
     assert_eq!(whole[0], whole[1]);
     assert_eq!(whole[0][0]["items"].as_array().unwrap().len(), 1);
     let only = [get(&format!("{count}?kinds=4&authors={WRITER}"))];

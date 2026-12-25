@@ -31,7 +31,7 @@ summary
   history stops at 68 GB free. --content-max 16KiB leaves out about 63 GB of it,
   large contents that people do not read. Narrower: --since 180d (about 306 GB).
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 5a9a6eb9
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 7714f8bd
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        7 engine passwords and the identity key, mode 0600

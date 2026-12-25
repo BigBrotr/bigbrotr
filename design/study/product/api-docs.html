@@ -60,7 +60,7 @@
     <div>
       <p class="grp">Relays</p>
       <ul>
-        <li><a href="#get-v1-relays"><span class="m">GET</span><span class="p">/v1/relays?…</span></a></li><li><a href="#get-v1-relays-counts-by"><span class="m">GET</span><span class="p">/v1/relays/counts?by=…</span></a></li><li><a href="#get-v1-relays-relay"><span class="m">GET</span><span class="p">/v1/relays/{relay}</span></a></li><li><a href="#get-v1-relays-relay-sessions"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/sessions</span></a></li><li><a href="#get-v1-relays-relay-checks"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/checks</span></a></li><li><a href="#get-v1-relays-relay-nip11"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/nip11</span></a></li>
+        <li><a href="#get-v1-relays"><span class="m">GET</span><span class="p">/v1/relays?…</span></a></li><li><a href="#get-v1-relays-counts-by"><span class="m">GET</span><span class="p">/v1/relays/count?by=…</span></a></li><li><a href="#get-v1-relays-relay"><span class="m">GET</span><span class="p">/v1/relays/{relay}</span></a></li><li><a href="#get-v1-relays-relay-sessions"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/sessions</span></a></li><li><a href="#get-v1-relays-relay-checks"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/checks</span></a></li><li><a href="#get-v1-relays-relay-nip11"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/nip11</span></a></li>
       </ul>
     </div>
     <div>
@@ -269,7 +269,7 @@
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays?…</span></p><p class="say">Page of relays with filters, and the counts of the registry. <span class="muted">Data from v0.3 (state, health, collection, <code>counts</code>); v0.4 (<code>events_30d</code>, <code>seen_on_no_other</code>); v0.5 (checks, <code>removals</code>, <code>sort=unexplained_share</code>).</span></p></summary>
   </details>
   <details class="ep" id="get-v1-relays-counts-by">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/counts?by=…</span></p><p class="say">Number of relays per state, health, network or country. <span class="muted">Data from v0.3 (<code>state</code>, <code>health</code>, <code>network</code>); v0.5 (<code>country</code>).</span></p></summary>
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/count?by=…</span></p><p class="say">Number of relays per state, health, network or country. <span class="muted">Data from v0.3 (<code>state</code>, <code>health</code>, <code>network</code>); v0.5 (<code>country</code>).</span></p></summary>
   </details>
   <details class="ep" id="get-v1-relays-relay">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var></span></p><p class="say">One relay. <span class="muted">Data from v0.3; v0.4 statistics; v0.5 checks and removals.</span></p></summary>
