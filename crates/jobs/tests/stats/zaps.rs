@@ -884,6 +884,34 @@ async fn a_dropped_month_and_a_stop() {
     }
 }
 
+// Property: after a restore, which leaves the statistics with no row, an invoice that counted in a removed month is not
+// counted again in the month of a later receipt: the rebuild takes the removed month of the three tables from its copies.
+// Source of truth: the rows before the prune.
+#[tokio::test]
+async fn an_invoice_of_a_removed_month_after_a_restore() {
+    let rig = new_rig().await;
+    let numbers = &mut Numbers(2_751);
+    let receipt = Receipt::new(&format!("lnbc10n1{}", data(numbers)), 1_000);
+    rig.write(&[
+        receipt.at(NOVEMBER, &numbers.id(), D),
+        receipt.at(DECEMBER, &numbers.id(), D + 1),
+    ])
+    .await;
+    rig.run(D + 1).await;
+    let rows = "SELECT month, ins, receipts, repeated FROM zap_month FINAL WHERE target_type = 'p' ORDER BY month, ins";
+    let before = rig.read(rows).await;
+    let once = [format!("202611 {D} 1 0"), format!("202612 {} 0 1", D + 1)];
+    assert_eq!(before, once);
+    let signers = rig.read(SIGNERS).await;
+    prune_before(&rig, "2026-12").await;
+    for table in TABLES {
+        rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+    }
+    run(&rig, &TABLES, Removed::Keep, D + 1, ONE).await;
+    assert_eq!(rig.read(rows).await, before);
+    assert_eq!(rig.read(SIGNERS).await, signers);
+}
+
 // Property: a rebuild of any one of the three tables counts what the record still has: after `prune --author` took
 // the receipt that counted, the next one of its invoice counts. Source of truth: the receipt that is left, written here.
 #[tokio::test]

@@ -12,15 +12,15 @@ use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk};
-use bigbrotr_store::ops::backup::Report;
 use bigbrotr_store::ops::backup::list;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::proof::Trust;
-use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{
-    self, Ended, Point, SAMPLE, Scope, Verify, VerifyDoc, Wait,
+    self, Ended, Point, SAMPLE, Scope, Verify, VerifyDoc, Wait, Way,
 };
+use bigbrotr_store::ops::backup::{self, Report};
+use bigbrotr_store::ops::backup::{run, run_with};
 use bigbrotr_store::ops::{Hooks, OpsReport};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor as row;
@@ -293,6 +293,92 @@ async fn every_partition_gets_a_turn() {
     let (copied, doc) = step().await;
     assert_eq!(copied, (changed(), Vec::new()));
     assert_eq!((proven(&doc), doc.ok), (order[1..3].to_vec(), true));
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#proof-ways): with more than 30 partitions a day has two turns. A partition whose files
+// this engine restored before is proven by a read of them, which restores nothing, but for one a day, the one whose
+// restore is the oldest. So a disk with no room for a restore holds none of them back. The read finds a changed byte, and
+// after another version of ClickHouse each turn is a restore again. Source of truth: the order of the first pass, the
+// byte changed here, and the rows of `backup_proof`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_piece_is_restored_once() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    db.clickhouse()
+        .query(
+            "INSERT INTO events (created_at) \
+             SELECT toUnixTimestamp(addMonths(toDateTime('2022-01-01 00:00:00', 'UTC'), number % 31)) + number \
+             FROM numbers(62)",
+        )
+        .execute()
+        .await
+        .unwrap();
+    let first = run(db.store(), &target, plan(start())).await.unwrap();
+    let m = manifest(&target, &first.id).await;
+    let all = done(&db, &collect, &target, None, Scope::All).await;
+    assert!(all.ok, "{all:?}");
+    let order = proven(&all);
+    assert!((31..=60).contains(&order.len()), "{order:?}");
+    let ways = |doc: &VerifyDoc| -> Vec<(Way, bool)> {
+        doc.partitions.iter().map(|p| (p.way, p.ok)).collect()
+    };
+    assert!(ways(&all).iter().all(|w| *w == (Way::Restore, true)));
+
+    let (restored, read) = ((Way::Restore, true), (Way::Read, true));
+    let doc = done(&db, &collect, &target, None, Scope::Next).await;
+    assert_eq!(
+        (proven(&doc), ways(&doc)),
+        (order[..2].to_vec(), vec![restored, read])
+    );
+    let p = &doc.partitions[1];
+    assert_eq!((p.restored, p.bytes, p.sampled), (None, 0, 0));
+
+    // The manifest says that no partition has room.
+    let path = format!("backups/{}/BACKUP.json", first.id);
+    let as_written = target.get(&path).await.unwrap().unwrap();
+    let mut huge = m.clone();
+    huge.tables.iter_mut().for_each(|e| e.bytes = u64::MAX / 2);
+    target
+        .put(&path, serde_json::to_vec(&huge).unwrap())
+        .await
+        .unwrap();
+    let doc = done(&db, &collect, &target, None, Scope::Next).await;
+    assert_eq!(
+        (proven(&doc), ways(&doc)),
+        (order[2..4].to_vec(), vec![read; 2])
+    );
+    assert_eq!(doc.no_room, []);
+    target.put(&path, as_written).await.unwrap();
+
+    let piece = &entry(&m, &order[5].0, &order[5].1).piece;
+    damage(&target, &data_file(&target, piece).await, |b| {
+        let at = b.len() / 2;
+        b[at] ^= 0xFF;
+    })
+    .await;
+    let doc = done(&db, &collect, &target, None, Scope::Next).await;
+    assert_eq!(proven(&doc), order[4..6]);
+    assert_eq!(ways(&doc), [restored, (Way::Read, false)]);
+    let detail = doc.partitions[1].detail.as_deref().unwrap();
+    assert!(detail.starts_with(&format!("file: {piece}/")), "{detail}");
+    let pg = db.postgres();
+    let of = "SELECT restored, restored_at FROM backup_proof WHERE result = 'fail'";
+    let row = pg.query_one(of, &[]).await.unwrap();
+    assert_eq!(row.get::<_, Option<String>>(0), None);
+    assert_eq!(row.get::<_, Option<std::time::SystemTime>>(1), None);
+
+    pg.batch_execute(
+        "UPDATE backup_proof SET restored = 'another version' WHERE restored IS NOT NULL",
+    )
+    .await
+    .unwrap();
+    let doc = done(&db, &collect, &target, None, Scope::Next).await;
+    assert_eq!(
+        (proven(&doc), ways(&doc)),
+        (order[6..8].to_vec(), vec![restored; 2])
+    );
     clean(&target).await;
 }
 
@@ -1071,7 +1157,8 @@ async fn role_user_cannot_verify() {
 // piece that the newest backup names is a problem `backup.verify` whose fix is `backup run`, exit 3; once the next
 // backup starts a new base for it the problem is gone and `last_failure_ms` stays. A file of the newest backup that is
 // not at the target is a problem `backup.files`, a target that this installation may not write to a warning
-// `backup.installation`. A target that cannot be read is a problem `backup`, and the rest of the document still comes.
+// `backup.installation`, and so is `backup.manifest`: the manifest of an older backup that does not read, which the
+// section leaves out. A target that cannot be read is a problem `backup`, and the rest of the document still comes.
 // Each document validates against the committed schema.
 // The failed proof is that of one byte changed in a data file of a piece, which passes RESTORE and count() and fails at
 // its checksum: `result = 'fail'` with `chain_bad`, and `backup verify <id> --all` exits 3 while every other partition
@@ -1230,6 +1317,22 @@ async fn doctor_reports_the_cycle() {
         0
     );
     target.put(&file, kept).await.unwrap();
+
+    t.case("doctor with a manifest that does not read");
+    let path = format!("backups/{}/BACKUP.json", first.id);
+    let whole = target.get(&path).await.unwrap().unwrap();
+    target.put(&path, whole[1..].to_vec()).await.unwrap();
+    let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
+    assert_eq!(code, 0, "{doc:?}");
+    let f = doc.findings.iter().find(|f| f.key == "backup.manifest");
+    let f = f.unwrap();
+    assert_eq!(f.severity, Severity::Warning);
+    assert!(
+        f.detail.contains(&path) && f.fix[0].contains(&first.id),
+        "{f:?}"
+    );
+    assert_eq!(doc.backup.unwrap().last_ok_ms, Some(started(t0 + 60)));
+    target.put(&path, whole).await.unwrap();
 
     t.case("doctor on a target that lost its installation");
     let own = target.get("INSTALLATION.json").await.unwrap().unwrap();
@@ -1562,6 +1665,7 @@ async fn backup_facts_of_real_runs() {
             done_at,
             target_at: Some(seen),
             bad_chains,
+            record_bad: 0,
             cycle: None,
         };
         (facts, done_at.map(|_| started(t0)))
@@ -1614,11 +1718,15 @@ async fn backup_facts_of_real_runs() {
     }
     assert_eq!(read().await, facts(Some(first_end), 3));
 
-    // A run fails at a manifest that is none.
-    let bad = "backups/2020-01-01T0000Z/BACKUP.json";
-    target.put(bad, b"{}".to_vec()).await.unwrap();
-    run(db.store(), &target, plan(t0 + 60)).await.unwrap_err();
-    target.delete(bad).await.unwrap();
+    // A run fails: the file of its target goes while it runs.
+    let of_target = "INSTALLATION.json";
+    let own = target.get(of_target).await.unwrap().unwrap();
+    let gone = Hooks::awaiting(backup::Point::Checked, async {
+        target.delete(of_target).await.unwrap();
+    });
+    let failed = run_with(db.store(), &target, plan(t0 + 60), gone).await;
+    assert_eq!(failed.unwrap_err().exit_code(), 1);
+    target.put(of_target, own).await.unwrap();
     assert!(ended_by(&db, "backup run").await > first_end);
     assert_eq!(read().await, facts(Some(first_end), 3));
 

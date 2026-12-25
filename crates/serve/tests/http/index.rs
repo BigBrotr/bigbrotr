@@ -90,19 +90,19 @@ async fn index_lists_every_route() {
     // with the limits that serve starts with
     let app = limited(&db, Limits::START, Trust::default()).await;
     let addr = start(app, http::api(), Pages::default()).await;
-    let index = asked(addr, "/v1", OPS).await.ok();
-    let limits = |index: &Value| {
-        let limits = &index["limits"];
+    let meta = asked(addr, "/v1/meta", OPS).await.ok();
+    let limits = |meta: &Value| {
+        let limits = &meta["limits"];
         json!([
             limits["budget"]["max_rows_to_read"],
             limits["budget"]["max_time_ms"],
             limits["quota"]["per_minute"]
         ])
     };
-    assert_eq!(limits(&index), json!([200_000_000, 10_000, null]));
-    let reader = asked(addr, "/v1", READ).await.ok();
+    assert_eq!(limits(&meta), json!([200_000_000, 10_000, null]));
+    let reader = asked(addr, "/v1/meta", READ).await.ok();
     assert_eq!(limits(&reader), json!([200_000_000, 10_000, 200_000_000]));
-    let nobody = get(addr, "/v1").await.ok();
+    let nobody = get(addr, "/v1/meta").await.ok();
     assert_eq!(limits(&nobody)[0], 20_000_000);
     assert_eq!(limits(&nobody)[1], 5_000);
     assert_eq!(get(addr, "/v1?x=1").await.status, 400);
@@ -174,7 +174,7 @@ async fn resolve_over_http() {
                 "event" => ("bigbrotr.event/1", linked["event"]["id"] == item["id"]),
                 "coordinate" => ("bigbrotr.event/1", linked["event"]["id"] == id(40)),
                 "author" => ("bigbrotr.author/1", linked["pubkey"] == item["id"]),
-                _ => ("bigbrotr.relay/1", linked["url"] == item["id"]),
+                _ => ("bigbrotr.relay/1", linked["relay"] == item["id"]),
             };
             assert_eq!((&linked["format"], own), (&json!(format), true), "{path}");
         }
@@ -214,9 +214,9 @@ async fn resolve_over_http() {
     assert!(lines.contains("/v1/resolve") && !lines.contains("nsec1"));
 }
 
-// Property (`relays::by_url`): `url=` of the relay list gives the one relay of that URL with the path of its document,
+// Property (`relays::by_url`): `relay=` of the relay list gives the one relay of that URL with the path of its document,
 // for a URL with a path, an IPv6 literal and a segment `-`, also when the relay is not collected. Only a token with the
-// scope `ops` finds a relay with a secret path, by `url=` and by the resolver; every other caller gets the answer of a
+// scope `ops` finds a relay with a secret path, by `relay=` and by the resolver; every other caller gets the answer of a
 // URL that the registry does not hold, and no part of the path. Source of truth: docs/spec/api.md#res-relays,
 // #res-index and #access, and the relays written here.
 #[tokio::test]
@@ -244,12 +244,12 @@ async fn relays_by_url() {
 
     for token in [OPS, READ] {
         for url in open {
-            let page = ask("/v1/relays?url", url, token).await.ok();
+            let page = ask("/v1/relays?relay", url, token).await.ok();
             let items = page["items"].as_array().unwrap();
             assert_eq!(items.len(), 1, "{url}: {page}");
             let path = items[0]["links"]["self"].as_str().unwrap();
             assert_eq!(
-                answer_to(addr, path, token).await.ok()["url"],
+                answer_to(addr, path, token).await.ok()["relay"],
                 url,
                 "{path}"
             );
@@ -257,14 +257,14 @@ async fn relays_by_url() {
             assert_eq!(doc["links"]["self"], path, "{doc}");
         }
     }
-    let page = ask("/v1/relays?url", &secret, OPS).await.ok();
-    assert_eq!(page["items"][0]["url"], secret, "{page}");
+    let page = ask("/v1/relays?relay", &secret, OPS).await.ok();
+    assert_eq!(page["items"][0]["relay"], secret, "{page}");
     let doc = ask("/v1/resolve?q", &secret, OPS).await.ok();
     assert_eq!(
         (&doc["type"], &doc["id"]),
         (&json!("relay"), &json!(secret))
     );
-    let page = ask("/v1/relays?url", &secret, READ).await;
+    let page = ask("/v1/relays?relay", &secret, READ).await;
     assert_eq!(page.json()["items"], json!([]), "{}", page.text());
     let doc = ask("/v1/resolve?q", &secret, READ).await;
     assert_eq!(doc.status, 404, "{}", doc.text());
@@ -272,7 +272,8 @@ async fn relays_by_url() {
 }
 
 // Property (`http::resolve_knows_candidates`): the registry, a candidate of the census and a URL that nobody named are
-// three answers, and the document, the page of the box and the relay document give the same one; a relay with a secret
+// three answers, and the document, the page of the box, the relay document, the lists and the count of the events of a
+// relay and its coverage give the same one; a relay with a secret
 // path is a URL that nobody named for a reader without the scope `ops`, also as a candidate. The CLI prints the title of
 // the same refusal (`show_says_why_a_relay_is_not_read`). Source of truth: docs/spec/web.md#home and the rows written here.
 #[tokio::test]
@@ -296,7 +297,16 @@ async fn resolve_knows_candidates() {
         let doc = answer_to(addr, &format!("/v1/resolve?q={given}"), token).await;
         let path = url.replacen("://", "/", 1);
         let relay = answer_to(addr, &format!("/v1/relays/{path}"), token).await;
-        for answer in [&doc, &relay] {
+        let mut answers = vec![doc, relay];
+        for path in [
+            "/v1/events?relay",
+            "/v1/events?sort=arrived_ms&relay",
+            "/v1/events/count?relay",
+            "/v1/coverage?relay",
+        ] {
+            answers.push(answer_to(addr, &format!("{path}={given}"), token).await);
+        }
+        for answer in &answers {
             assert_eq!(answer.status, status, "{url}: {}", answer.text());
             if status == 404 {
                 assert_eq!(answer.json()["title"], title, "{url}");
@@ -306,8 +316,12 @@ async fn resolve_knows_candidates() {
         let says = page.text().contains("census has not checked this URL yet");
         assert_eq!(says, title == waits, "{url}: {}", page.text());
         assert_eq!(page.status, if status == 200 { 303 } else { 404 }, "{url}");
+        let list = asked(addr, &format!("/events?relay={given}"), token).await;
+        assert_eq!(list.status, status, "{url}: {}", list.text());
+        let says = list.text().contains("waits for its first check");
+        assert_eq!(says, title == waits, "{url}: {}", list.text());
         // the page has the text of its reader in the box, and no document repeats it
-        let is_told = [&doc, &relay].iter().any(|a| a.text().contains(key));
+        let is_told = answers.iter().any(|a| a.text().contains(key));
         assert!(!is_told || token == OPS, "{url}");
     }
 }

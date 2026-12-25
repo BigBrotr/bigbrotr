@@ -81,6 +81,76 @@ impl fmt::Display for Bad {
 
 impl std::error::Error for Bad {}
 
+/// What an event and an author are called, and their bech32 forms, for `Bad::words`.
+pub const EVENT_FORMS: [&str; 2] = ["an id", "note1…, nevent1… or naddr1…"];
+pub const AUTHOR_FORMS: [&str; 2] = ["a pubkey", "npub1… or nprofile1…"];
+
+impl Bad {
+    /// Why `text` names nothing: what the object, `what` (`an id`, `a pubkey`), has as hex and as one of its `forms`, and
+    /// how long `text` is, never `text` itself.
+    pub fn words(self, text: &str, [what, forms]: [&str; 2]) -> String {
+        let long = text.chars().count();
+        match self {
+        Bad::Hex if text.contains(':') => {
+            "the pubkey of kind:pubkey:d has 64 lowercase hex characters".to_owned()
+        }
+        Bad::Hex if long == 64 => {
+            format!("{what} has lowercase hex characters, and this has uppercase ones")
+        }
+        Bad::Hex => format!("{what} has 64 hex characters, and this has {long}"),
+        Bad::MixedCase => "this mixes uppercase and lowercase letters".to_owned(),
+        Bad::Coordinate => {
+            "kind:pubkey:d has the kind of a replaceable event, with no d, or of an addressable one"
+                .to_owned()
+        }
+        Bad::SecretKey => {
+            "this is a secret key, which names nothing: never give it to a command as an argument"
+                .to_owned()
+        }
+        Bad::TooLong | Bad::Checksum | Bad::Prefix | Bad::Tlv | Bad::KeyRange => format!(
+            "{what} has 64 hex characters, or is a whole {forms}; this has {long} characters and is neither"
+        ),
+    }
+    }
+}
+
+/// The fewest characters that a part of an id has: 32 bits.
+const SHORT: usize = 8;
+
+/// An event by a part of its id, as a table prints it: `c25bcd77…ea93`, or its first characters alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortId {
+    /// 8 to 63 lowercase hex.
+    pub head: String,
+    /// The last characters; empty when they are not given.
+    pub tail: String,
+}
+
+impl ShortId {
+    /// `None` for any other text, a whole id too.
+    pub fn read(text: &str) -> Option<ShortId> {
+        let (head, tail) = text
+            .split_once('…')
+            .or_else(|| text.split_once("..."))
+            .unwrap_or((text, ""));
+        let is_hex = |part: &str| part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let is_short = head.len() >= SHORT && head.len() + tail.len() < 64;
+        (is_short && is_hex(head) && is_hex(tail)).then(|| ShortId {
+            head: head.to_owned(),
+            tail: tail.to_owned(),
+        })
+    }
+}
+
+/// The short form of an id or of an `npub1…`, its first 8 and its last 4 characters. `ShortId::read` reads that of an id.
+pub fn short(id: &str) -> String {
+    let ends = id.get(..SHORT).zip(id.get(id.len().saturating_sub(4)..));
+    match ends {
+        Some((head, tail)) if id.len() > SHORT + 5 => format!("{head}…{tail}"),
+        _ => id.to_owned(),
+    }
+}
+
 /// The bech32 prefixes of NIP-19 that name an event, an author or an address.
 #[derive(Clone, Copy)]
 enum Prefix {

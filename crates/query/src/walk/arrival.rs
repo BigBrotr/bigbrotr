@@ -15,8 +15,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use super::{
-    Absent, BATCH, Body, FINAL, Fetched, Group, IN_ORDER, Item, Loc, Member, Read, Reads,
-    body_reads, one_of, prefix, sightings, unhex, window,
+    Absent, BATCH, Body, Fetched, Group, IN_ORDER, Item, Loc, Member, RUN, Read, Reads, body_reads,
+    one_of, prefix, sightings, unhex, window,
 };
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
@@ -41,6 +41,8 @@ struct Arrivals {
     items: Vec<EventItem>,
     /// The position that the request reached; `None` before it reached one, and when `arrived_until` ended the walk.
     at: Option<Key>,
+    /// The end of the walk when the request began; `None` before the first epoch.
+    end: Option<Key>,
 }
 
 /// The rows of `by_arrival` in a statement after the first one of a request: each statement reads the granule of its
@@ -202,6 +204,7 @@ impl Reads<'_> {
         let mut out = Arrivals {
             items: Vec::new(),
             at: page,
+            end: None,
         };
         let mut absent = None;
         let read = async {
@@ -226,7 +229,9 @@ impl Reads<'_> {
             not_found,
             items: out.items,
             next: out.at,
+            end: out.end,
             matching_at_most: None,
+            marked: self.marked,
             plan: self.plan,
         })
     }
@@ -261,9 +266,7 @@ impl Reads<'_> {
         out: &mut Arrivals,
     ) -> Result<(), ReadError> {
         let want = usize::from(f.limit);
-        if f.relay.is_some() {
-            self.relay = self.relay_addresses(f).await?;
-        }
+        self.find_relay(f).await?;
         // Read once: an epoch that ends while the request runs is for the next one.
         let Some(end) = self.q.end_of_walk().await? else {
             // no epoch yet: the start of the data
@@ -274,6 +277,10 @@ impl Reads<'_> {
             out.at = page.or(Some(start));
             return Ok(());
         };
+        out.end = Some(Key {
+            at: end,
+            id: EventId([0xff; 32]),
+        });
         // No epoch at or before the end can still come: a walk that reached its last one has ended.
         let is_over = f.arrived_until.is_some_and(|until| until <= end);
         let last = f.arrived_until.map_or(end, |until| until.min(end));
@@ -412,18 +419,18 @@ impl Reads<'_> {
         let locs: Vec<Loc> = rows.iter().map(Arrival::body).collect();
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
         let member = c.member();
-        let settings = self.q.settings(FINAL);
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let (mut asked, mut room) = (rows.len(), self.room());
         let (n, found, is_all) = loop {
-            let bodies =
-                |n: usize| body_reads::<Body>(f, None, "", &locs[..n], &member, (room, settings));
-            let n = self
-                .fitting(f, &groups[..asked], |n| {
-                    bodies(n).into_iter().chain(seen(n)).collect()
+            let bodies = |n: usize, run: usize| {
+                body_reads::<Body>(f, None, "", (&locs[..n], run), &member, room)
+            };
+            let (n, run) = self
+                .fitting(f, &groups[..asked], RUN, |n, run| {
+                    bodies(n, run).into_iter().chain(seen(n)).collect()
                 })
                 .await?;
-            let fetched: Fetched<Body> = self.fetch_bodies(f, &bodies(n), room).await?;
+            let fetched: Fetched<Body> = self.fetch_bodies(f, &bodies(n, run), room).await?;
             if !fetched.is_cut {
                 break (n, fetched.rows, n == asked);
             }

@@ -78,5 +78,9 @@
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.8.0 · no-holder-left 2026-09..2026-11 · as of insert days 2026-11-30 to 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats no-holder-left --since 2026-09 --until 2026-11",
   "next": null,
-  "plan": "stats.no_holder_left"
+  "plan": "stats.no_holder_left",
+  "cost": {
+    "rows": 77997,
+    "ms": 93
+  }
 }

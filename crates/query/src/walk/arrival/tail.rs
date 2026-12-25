@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::marks::winners;
-use super::super::{Body, Group, IN_ORDER, ITEM_BYTES, Item, Reads, join, one_of, prefix};
+use super::super::{
+    BODY, Body, Group, IN_ORDER, ITEM_BYTES, Item, KEY, Reads, TERMS, join, one_of, prefix,
+};
 use super::{Arrival, At, Conditions, whole_groups};
 use crate::ReadError;
 use crate::cursor::Key;
@@ -15,10 +17,9 @@ use crate::slice::Span;
 const ROWS: usize = 500;
 
 /// The read of the bodies of `rows` that are stored `full`, in the order of `rows`, up to `room` bytes. Those that share
-/// the first 8 bytes of their ids stay together, for a position is behind such a group. `FINAL` would read every part
-/// with an event of one of the authors, so the row that wins is taken here, by the version of the table
-/// (docs/spec/data.md#events). The key has one condition for each kind, because the engine takes longer to plan one for
-/// each body than to read them; the ids decide.
+/// the first 8 bytes of their ids stay together, for a position is behind such a group. As in `body_reads` the row with
+/// the highest `ver` is that of `FINAL`. The key has one condition for each kind, because the engine takes longer to plan
+/// one for each body than to read them; the ids decide.
 fn full(rows: &[Arrival], room: u64) -> String {
     let ids = join(rows.iter().map(|r| format!("unhex('{}')", r.idp)));
     let of_row = |r: &Arrival| format!("({}, unhex('{}'))", r.created_at, r.idp);
@@ -35,9 +36,9 @@ fn full(rows: &[Arrival], room: u64) -> String {
     let kinds: Vec<String> = kinds.iter().map(of_kind).collect();
     format!(
         "WITH indexOf([{ids}], substring(e.id, 1, 8)) AS place SELECT {} FROM ( \
-           SELECT kind, pubkey, created_at, id, sig, tags, content, level, ins FROM bigbrotr.events \
+           SELECT {KEY}, {BODY} FROM bigbrotr.events \
            PREWHERE (created_at, substring(id, 1, 8)) IN ({bodies}) WHERE {} \
-           ORDER BY ver DESC LIMIT 1 BY id) AS e WHERE e.level = 'full' \
+           ORDER BY {KEY}, ver DESC LIMIT 1 BY {KEY}) AS e WHERE e.level = 'full' \
          WINDOW w AS (ORDER BY place) QUALIFY sum(bytes + {ITEM_BYTES}) OVER w <= {room} OR rank() OVER w = 1 \
          ORDER BY place, id",
         Body::COLUMNS,
@@ -82,8 +83,8 @@ impl Reads<'_> {
         // The other statements read by whole keys: only this one can take many rows.
         let groups: Vec<Group> = rows.iter().map(|r| (r.epoch, r.idp.clone())).collect();
         let room = self.room();
-        let read = |n: usize| vec![full(&rows[..n], room)];
-        let mut n = self.fitting(f, &groups, read).await?;
+        let read = |n: usize, _| vec![full(&rows[..n], room)];
+        let (mut n, _) = self.fitting(f, &groups, TERMS.into(), read).await?;
         let mut bodies: Vec<Body> = self.fetch(&full(&rows[..n], room), f).await?;
         let read = u64::try_from(bodies.len()).unwrap_or(u64::MAX);
         if let Some(last) = bodies.last().filter(|last| last.found() > read) {

@@ -1306,7 +1306,7 @@ async fn no_health_without_a_census() {
     world::checks(&db, &rows).await;
     let collect = discovered();
     let filter = RelayFilter {
-        sort: Sort::Url,
+        sort: Sort::Relay,
         ..RelayFilter::default()
     };
     // the words of wss://down and wss://up in the list, then in the show
@@ -1835,7 +1835,7 @@ async fn relay_list_filters() {
         ),
         (
             RelayFilter {
-                sort: Sort::Url,
+                sort: Sort::Relay,
                 ..RelayFilter::default()
             },
             urls_of(&db, "r.state = 'active'").await,

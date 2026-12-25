@@ -118,5 +118,9 @@
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · author-volume 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · bigbrotr stats author-volume --month 2026-11 --kinds 1",
   "next": null,
-  "plan": "stats.author_volume"
+  "plan": "stats.author_volume",
+  "cost": {
+    "rows": 75851,
+    "ms": 35
+  }
 }

@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Sought, Stored};
+use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Stored};
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
@@ -38,6 +38,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use self::estimate::Cost;
+pub(crate) use self::marks::Asked;
 use self::marks::Versioned;
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
@@ -56,6 +57,14 @@ const FOUND: usize = 8_192;
 /// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. They
 /// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
 pub(crate) const TERMS: u16 = 502;
+/// The key ranges of one run in a read of `events`: neighbours in the key of the table. The engine holds each range
+/// against each mark that the read keeps, so a read of 500 ranges in one condition takes more than twice the time of
+/// five runs (docs/spec/api.md#arrival, "Cost").
+const RUN: usize = 100;
+/// The key of `events`: the rows with one key are the versions of one body, and the one with the highest `ver` stands.
+const KEY: &str = "kind, pubkey, created_at, id";
+/// Its columns beside the key that a page reads; the last one only for the words of a search.
+const BODY: &str = "sig, tags, content, level, ins, search_text";
 /// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0001_record.sql): with no
 /// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind. The
 /// profile `bb_public` has them for the user who may set none (`Query::settings`).
@@ -425,8 +434,12 @@ pub(crate) struct Read {
     pub(crate) not_found: Option<Vec<String>>,
     /// The position that `next` holds; `None` at the end.
     pub(crate) next: Option<Key>,
+    /// The last position that a walk by arrival can reach now; `None` for a page by `created_at`.
+    pub(crate) end: Option<Key>,
     /// The rows that a search matches in the whole range of its filter: no fewer than its events.
     pub(crate) matching_at_most: Option<u64>,
+    /// What is known of the requests about its items; `None` with no item.
+    pub(crate) marked: Option<Asked>,
     /// The path of the page.
     pub(crate) plan: Plan,
 }
@@ -819,6 +832,8 @@ pub(crate) struct Reads<'q> {
     relay: Vec<u32>,
     /// What `current_versions` found, read once.
     current: Option<Vec<Current>>,
+    /// What is known of the requests about the items so far.
+    marked: Option<Asked>,
     /// The search of the filter.
     question: Option<Question>,
     /// Only what a relay serves (`served`).
@@ -930,6 +945,7 @@ impl<'q> Reads<'q> {
             full: None,
             relay: Vec::new(),
             current: None,
+            marked: None,
             question,
             is_served: false,
             share: Share::Open,
@@ -985,7 +1001,9 @@ impl<'q> Reads<'q> {
             not_found: self.not_found(absent, &items).await?,
             items,
             next,
+            end: None,
             matching_at_most: self.matching_at_most(f).await?,
+            marked: self.marked,
             plan,
         })
     }
@@ -1090,9 +1108,7 @@ impl<'q> Reads<'q> {
         want: Option<usize>,
         mut take: impl FnMut(Vec<T>),
     ) -> Result<(), ReadError> {
-        if f.relay.is_some() && self.relay.is_empty() {
-            self.relay = self.relay_addresses(f).await?;
-        }
+        self.find_relay(f).await?;
         match plan::fixed(f) {
             Some(Plan::IdIndex) => take(self.by_ids(f, page).await?),
             Some(Plan::Address) => take(self.by_coordinates(f, page).await?),
@@ -1440,16 +1456,15 @@ impl<'q> Reads<'q> {
             Batch::Locs(locs) => {
                 let member = Member::Prefix(way.source.main.bytes);
                 let words = self.words(f, way.path.main == Table::Text);
-                let settings = self.q.settings(FINAL);
-                let bodies = |n: usize| {
-                    body_reads::<T>(f, after, &words, &locs[..n], &member, (room, settings))
+                let bodies = |n: usize, run: usize| {
+                    body_reads::<T>(f, after, &words, (&locs[..n], run), &member, room)
                 };
-                let n = self
-                    .fitting(f, groups, |n| {
-                        bodies(n).into_iter().chain(seen(n)).collect()
+                let (n, run) = self
+                    .fitting(f, groups, RUN, |n, run| {
+                        bodies(n, run).into_iter().chain(seen(n)).collect()
                     })
                     .await?;
-                let fetched = self.fetch_bodies(f, &bodies(n), room).await?;
+                let fetched = self.fetch_bodies(f, &bodies(n, run), room).await?;
                 let mut decided = Decided::of(fetched, &groups[..n])?;
                 decided.rows = self.seen_on_relay(f, decided.rows).await?;
                 decided.rows = self.standing(f, decided.rows).await?;
@@ -1458,8 +1473,10 @@ impl<'q> Reads<'q> {
             Batch::Seen(_) => {
                 let ids: Vec<String> = groups.iter().map(|(_, id)| id.clone()).collect();
                 let prefixes: Vec<String> = ids.iter().map(|id| prefix(id)).collect();
-                let n = self
-                    .fitting(f, groups, |n| vec![id_index(&prefixes[..n])])
+                let (n, _) = self
+                    .fitting(f, groups, TERMS.into(), |n, _| {
+                        vec![id_index(&prefixes[..n])]
+                    })
                     .await?;
                 let locs: Vec<Loc> = self.fetch(&id_index(&prefixes[..n]), f).await?;
                 let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
@@ -1469,8 +1486,7 @@ impl<'q> Reads<'q> {
                     self.q.missed(before).await?;
                 }
                 let words = self.words(f, false);
-                let settings = self.q.settings(FINAL);
-                let bodies = |n: usize| {
+                let bodies = |n: usize, run: usize| {
                     let of: HashSet<&str> = prefixes[..n].iter().map(String::as_str).collect();
                     let locs: Vec<Loc> = locs
                         .iter()
@@ -1478,10 +1494,10 @@ impl<'q> Reads<'q> {
                         .cloned()
                         .collect();
                     let member = Member::Ids(&ids[..n]);
-                    body_reads::<T>(f, after, &words, &locs, &member, (room, settings))
+                    body_reads::<T>(f, after, &words, (&locs, run), &member, room)
                 };
-                let n = self.fitting(f, &groups[..n], bodies).await?;
-                let fetched = self.fetch_bodies(f, &bodies(n), room).await?;
+                let (n, run) = self.fitting(f, &groups[..n], RUN, bodies).await?;
+                let fetched = self.fetch_bodies(f, &bodies(n, run), room).await?;
                 let mut decided = Decided::of(fetched, &groups[..n])?;
                 decided.rows = self.standing(f, decided.rows).await?;
                 Ok(decided)
@@ -1489,15 +1505,17 @@ impl<'q> Reads<'q> {
         }
     }
 
-    /// How many of the first rows of `groups` have following reads (`reads`, for the first n rows) that fit what is
-    /// left of the budget together; their estimates are counted. While they do not fit, the first half of the rows, up
-    /// to the end of a group; then `422`.
+    /// How many of the first rows of `groups` have following reads (`reads`, for the first n rows, in runs of `run`
+    /// neighbours; `TERMS`: one run) that fit what is left of the budget together, and the length of their runs; their
+    /// estimates are counted. A granule is read once for each run that has a row there: where the runs do not fit, the
+    /// rows are one run. While that does not fit, the first half of the rows, up to the end of a group; then `422`.
     async fn fitting(
         &mut self,
         f: &Filter,
         groups: &[Group],
-        reads: impl Fn(usize) -> Vec<String>,
-    ) -> Result<usize, ReadError> {
+        mut run: usize,
+        reads: impl Fn(usize, usize) -> Vec<String>,
+    ) -> Result<(usize, usize), ReadError> {
         let mut asked = groups.len();
         loop {
             let mut n = asked;
@@ -1506,7 +1524,7 @@ impl<'q> Reads<'q> {
             }
             // `None`: over the row limit of the user
             let mut sum = Some(0u64);
-            for sql in reads(n) {
+            for sql in reads(n, run) {
                 let rows = self.estimated(&sql, f).await?;
                 sum = sum.zip(rows).map(|(a, b)| a.saturating_add(b));
                 if !sum.is_some_and(|s| self.has_room(s)) {
@@ -1517,7 +1535,11 @@ impl<'q> Reads<'q> {
                 && self.has_room(sum)
             {
                 self.spent += sum;
-                return Ok(n);
+                return Ok((n, run));
+            }
+            if run < n.min(TERMS.into()) {
+                run = TERMS.into();
+                continue;
             }
             if asked <= 1 {
                 return Err(self.over(sum, fix(f)));
@@ -1724,8 +1746,8 @@ impl<'q> Reads<'q> {
         member: &Member<'_>,
     ) -> Result<Vec<T>, ReadError> {
         let room = self.room();
-        let (words, settings) = (self.words(f, false), self.q.settings(FINAL));
-        let reads = body_reads::<T>(f, page, &words, locs, member, (room, settings));
+        let words = self.words(f, false);
+        let reads = body_reads::<T>(f, page, &words, (locs, RUN), member, room);
         for sql in &reads {
             self.estimate(sql, f).await?;
         }
@@ -1819,13 +1841,23 @@ impl<'q> Reads<'q> {
         Ok(rows.into_iter().filter(|r| seen.contains(r.id())).collect())
     }
 
-    /// The registry ids of every address of the relay of `f`: the addresses that the relay map counts as its
-    /// canonical relay. A URL that the registry does not hold is `404`, and so is one whose secret path the core hides.
-    async fn relay_addresses(&self, f: &Filter) -> Result<Vec<u32>, ReadError> {
-        if self.q.hides_paths && f.relay.as_ref().is_some_and(RelayUrl::secret_path) {
-            return Err(ReadError::NotFound {
-                what: Sought::Relay,
-            });
+    /// Finds the relay of `f`, once for a request.
+    async fn find_relay(&mut self, f: &Filter) -> Result<(), ReadError> {
+        if let Some(url) = &f.relay
+            && self.relay.is_empty()
+        {
+            self.relay = self.relay_addresses(f, url).await?;
+        }
+        Ok(())
+    }
+
+    /// The registry ids of every address of the relay `url` of `f`: the addresses that the relay map counts as its
+    /// canonical relay. A URL that the registry does not hold is `404`, which says whether it waits for its first check,
+    /// and so is one whose secret path the core hides.
+    async fn relay_addresses(&self, f: &Filter, url: &RelayUrl) -> Result<Vec<u32>, ReadError> {
+        let unknown = || Err(ReadError::NoRelay { url: url.clone() });
+        if self.q.hides_paths && url.secret_path() {
+            return unknown();
         }
         let canonical = "dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id)";
         let ids: Vec<u32> = self
@@ -1838,9 +1870,7 @@ impl<'q> Reads<'q> {
             )
             .await?;
         if ids.is_empty() {
-            return Err(ReadError::NotFound {
-                what: Sought::Relay,
-            });
+            return self.q.known(unknown()).await;
         }
         Ok(ids)
     }
@@ -1988,15 +2018,15 @@ fn id_index(prefixes: &[String]) -> String {
 }
 
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it, with the `settings` of `Query::settings`. `words`: the condition of
-/// its search (`Reads::words`).
+/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of `run` neighbours. `words`: the
+/// condition of its search (`Reads::words`).
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
     words: &str,
-    locs: &[Loc],
+    (locs, run): (&[Loc], usize),
     member: &Member<'_>,
-    (room, settings): (u64, &str),
+    room: u64,
 ) -> Vec<String> {
     let cut = if T::IS_CUT {
         format!(
@@ -2006,8 +2036,8 @@ fn body_reads<T: Item>(
     } else {
         String::new()
     };
-    let read = |chunk: &[Loc]| {
-        let terms: Vec<String> = chunk
+    let rows = |run: &[&Loc]| {
+        let terms: Vec<String> = run
             .iter()
             .map(|l| {
                 format!(
@@ -2018,7 +2048,7 @@ fn body_reads<T: Item>(
             .collect();
         let member = match member {
             Member::Prefix(n) => {
-                let groups = chunk
+                let groups = run
                     .iter()
                     .map(|l| format!("({}, unhex('{}'))", l.created_at, l.idp));
                 format!(
@@ -2027,8 +2057,8 @@ fn body_reads<T: Item>(
                 )
             }
             Member::Ids(ids) => {
-                // only the ids of this chunk: the text of a statement with parameters is one form field
-                let prefixes: HashSet<String> = chunk.iter().map(|l| prefix(&l.idp)).collect();
+                // only the ids of this run: the text of a statement with parameters is one form field
+                let prefixes: HashSet<String> = run.iter().map(|l| prefix(&l.idp)).collect();
                 let ids = ids
                     .iter()
                     .filter(|i| prefixes.contains(&prefix(i)))
@@ -2038,10 +2068,22 @@ fn body_reads<T: Item>(
             Member::Filter => String::new(),
         };
         format!(
-            "SELECT {} FROM bigbrotr.events AS e FINAL {member}WHERE ({}) AND {}{words}{cut} \
-             ORDER BY created_at DESC, id {settings}",
-            T::COLUMNS,
+            "SELECT {KEY}, {BODY}, ver FROM bigbrotr.events AS e {member}WHERE {}",
             terms.join(" OR "),
+        )
+    };
+    let read = |chunk: &[Loc]| {
+        let mut chunk: Vec<&Loc> = chunk.iter().collect();
+        chunk.sort_by(|a, b| (a.kind, &a.pk, a.created_at).cmp(&(b.kind, &b.pk, b.created_at)));
+        let runs: Vec<String> = chunk.chunks(run).map(rows).collect();
+        // The conditions of a run are on the key, so each version of a body is there, and the highest one is the row of
+        // the table after every merge: `FINAL` gives the same, in twice the time. The engine reads those of the columns
+        // that the outer statement names.
+        format!(
+            "SELECT {} FROM (SELECT {KEY}, {BODY} FROM ({}) ORDER BY {KEY}, ver DESC LIMIT 1 BY {KEY}) AS e \
+             WHERE {}{words}{cut} ORDER BY created_at DESC, id",
+            T::COLUMNS,
+            runs.join(" UNION ALL "),
             exact(f, page)
         )
     };

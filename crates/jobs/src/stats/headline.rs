@@ -24,7 +24,7 @@ const HEADLINES: &[(&str, bool, &[&str])] = &[
         false,
         &[
             "events_total",
-            "content_bytes_total",
+            "received_bytes_total",
             "events_on_relays_total",
         ],
     ),

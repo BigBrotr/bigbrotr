@@ -49,7 +49,7 @@ pub struct RefetchCmd {
     /// The kinds: numbers and ranges, for example 30023 or 0,3,30000-30099
     #[arg(long, value_name = "LIST", value_parser = KindList::parse, required_unless_present = "cancel")]
     pub kinds: Option<KindList>,
-    /// Only events from this created_at: Unix seconds, 2026-11-28, 2026-11, 2026-11-28T14:03:11Z, or 30d back
+    /// Only events from this created_at: Unix seconds, 2026-11-28, 2026-11, 2026-11-28T14:03:11Z, 30d back, or now
     #[arg(long, value_name = "TIME", conflicts_with = "cancel")]
     pub since: Option<String>,
     /// Print the plan, write nothing
@@ -226,10 +226,7 @@ impl RefetchCmd {
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .unwrap_or_default();
                 let (first, _) = time::seconds(text, now.as_secs()).ok_or_else(|| {
-                    refused(
-                        format!("--since {text} is no time"),
-                        "write Unix seconds, 2026-11-28, 2026-11, 2026-11-28T14:03:11Z, or 30d",
-                    )
+                    refused(format!("--since: {text:?} is not a time"), time::FORMS)
                 })?;
                 first
             }

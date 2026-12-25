@@ -2,7 +2,7 @@
 //! under URL rules v1 and the rules that changed it, or the rule that rejects it. Nothing is written; exit 3 when a URL
 //! is rejected.
 
-use bigbrotr_core::url::{RelayUrl, UrlError, typed};
+use bigbrotr_core::url::{RelayUrl, UrlError, reference};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -31,7 +31,8 @@ pub(crate) enum NormalizeFormat {
 pub(crate) struct Normalized {
     /// The text as it was given.
     pub(crate) input: String,
-    /// Null when rejected.
+    /// The canonical form; null when rejected.
+    #[serde(rename = "relay")]
     pub(crate) url: Option<String>,
     /// `clearnet`, `tor`, `i2p` or `loki`; null when rejected.
     pub(crate) network: Option<String>,
@@ -57,7 +58,7 @@ pub(crate) fn command(inputs: &[String], out: &Out) -> u8 {
 }
 
 pub(crate) fn normalized(input: &str) -> Normalized {
-    match typed(input) {
+    match reference(input) {
         Ok(url) => Normalized {
             input: input.to_owned(),
             network: Some(url.network().as_str().to_owned()),

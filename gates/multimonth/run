@@ -9,7 +9,8 @@
 #   --sync-rows N   the sightings of the history sync (default: the sightings of one month)
 # Each flag is for a check of the harness: the test of the row is the run with no flag.
 #
-# Steps, on engines of their own (gates/multimonth/compose.yaml: cores 16-23, 24 GB, own volumes, removed at the end):
+# Steps, on engines of their own (gates/multimonth/compose.yaml: cores 16-23, 24 GB), their data in a folder on
+# the scratch disk (BB_SCRATCH, default /work/scratch) that goes at the end (gates/engine-data.sh):
 #   migrate   `bigbrotr migrate` builds the database bigbrotr (and the views of bb, the user reader) on them
 #   profile   bucket 00 of the test corpus, its four files (one with --quick): profile_build of gates/density/month.sh;
 #             the relays of the profile go to relays, and one closed req session per relay and month to sessions
@@ -47,7 +48,7 @@
 #
 # It prints "months N" once, at the end (N: the months filled; the count of the tools/longrun job, which takes the
 # first match of "months (\d+)": no other line may match it). The report (docs/spec/code.md#load-report), measured
-# values and no pass mark: report.json and report.md in /work/scratch/multimonth/<UTC time>/, beside the run log, the
+# values and no pass mark: report.json and report.md in $BB_SCRATCH/multimonth/<UTC time>/, beside the run log, the
 # series and the read keys. The held-out check of EXIT v1.0 row 7 takes the newest report of the row in
 # <git common directory>/loadtest/ and reads neither its flags nor its partial mark. So only the test of the row
 # copies its report there, into loadtest/<UTC time>/: a run with no flag whose report is not partial (publish).
@@ -79,7 +80,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 URL=http://127.0.0.1:18423/            # the ports of gates/multimonth/compose.yaml
 PG_URL=postgres://bigbrotr:bigbrotr@127.0.0.1:15632/bigbrotr
 AUTH=bigbrotr:bigbrotr                 # the development value of compose.yaml
-READER=reader:bigbrotr                 # migrate gives reader the password of its engine URL
+READER=reader:bigbrotr                 # the password of config/dev-secrets/ch_reader (migrate)
 DB=bigbrotr                            # the database of an installation: its views are in bb
 PROF=mm_profile
 BUCKET=00
@@ -93,10 +94,10 @@ READ_LIMIT_MS=600000                   # max_execution_time of the profile of re
 PAUSE_MAX=21600                        # the longest wait for the engines to run again after a pause, s
 if [ "$QUICK" = 1 ]; then
   MONTHS="2026-10 2026-11"; ROWS=10000000; FILES=0
-  READ_EVERY=10; N_WARM=10; N_COLD=3; SETTLE_MAX=600; BACKLOG_MAX=3600
+  READ_EVERY=10; N_WARM=10; N_COLD=3; SETTLE_MAX=600; BACKLOG_MAX=3600; FREE_GB=20
 else
   MONTHS="2026-06 2026-07 2026-08 2026-09 2026-10 2026-11"; ROWS=10000000000; FILES=0,1,2,3
-  READ_EVERY=600; N_WARM=20; N_COLD=5; SETTLE_MAX=21600; BACKLOG_MAX=172800
+  READ_EVERY=600; N_WARM=20; N_COLD=5; SETTLE_MAX=21600; BACKLOG_MAX=172800; FREE_GB=5000   # docs/spec/deploy.md#staging
 fi
 SYNC_ROWS=${SYNC_ROWS:-$ROWS}
 read -r -a MONTH <<< "$MONTHS"
@@ -109,12 +110,10 @@ done
 
 STARTED_MS=$(($(date +%s%N) / 1000000))
 STAMP=$(date -u +%Y-%m-%dT%H%M%SZ)
-OUT=/work/scratch/multimonth/$STAMP
+BASE=${BB_SCRATCH:-/work/scratch}/multimonth
+OUT=$BASE/$STAMP
 LOADTEST=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/loadtest
-mkdir -p "$OUT"
-: > "$OUT/measures.jsonl"; : > "$OUT/partial.txt"; : > "$OUT/pauses.log"; : > "$OUT/reads-issued.tsv"
-for s in fill epochs samples reads optimize; do : > "$OUT/$s.jsonl"; done
-log() { echo "multimonth: $*" >&2; echo "$(date -u +%FT%TZ) $*" >> "$OUT/run.log"; }
+log() { echo "multimonth: $*" >&2; [ ! -d "$OUT" ] || echo "$(date -u +%FT%TZ) $*" >> "$OUT/run.log"; }
 cut() { log "partial: $*"; echo "$*" >> "$OUT/partial.txt"; }
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.yaml" -f "$ROOT/gates/multimonth/compose.yaml" "$@"; }
 # unpaused SERVICE: wait until the container of SERVICE is not paused (tools/longrun pauses it while a full gate runs);
@@ -169,11 +168,13 @@ measure() {
 series() { jq -nc "$2" "${@:3}" >> "$OUT/$1.jsonl"; }
 # shellcheck source=gates/density/month.sh
 . "$ROOT/gates/density/month.sh"   # profile_build, month_ca, insert_events, insert_sightings
+# shellcheck source=gates/engine-data.sh
+. "$ROOT/gates/engine-data.sh"      # data_prepare, data_make, data_end
 
-# One run at a time: the lock is the open file, so a run killed by KILL holds none.
-mkdir -p /work/scratch/multimonth
-exec 9> /work/scratch/multimonth/run.lock
-flock -n 9 || { echo "multimonth: another run holds the engines of $PROJECT" >&2; exit 2; }
+data_prepare "$BASE" "$FREE_GB" || exit 2
+mkdir "$OUT"
+: > "$OUT/measures.jsonl"; : > "$OUT/partial.txt"; : > "$OUT/pauses.log"; : > "$OUT/reads-issued.tsv"
+for s in fill epochs samples reads optimize; do : > "$OUT/$s.jsonl"; done
 
 REPORTED=0
 BG=()            # the watcher, the sampler and the reader
@@ -182,12 +183,13 @@ MONTHS_DONE=0
 finish() {
   local code=$?
   trap - EXIT
+  trap '' TERM INT HUP   # a second signal does not stop the end of the run
   local p; for p in "${BG[@]}" $OPT; do kill "$p" 2> /dev/null || true; done
   if [ "$REPORTED" = 0 ]; then
     [ "$code" = 0 ] || cut "stopped by an error (exit $code), see $OUT/run.log"
     report || log "no report: $?"
   fi
-  compose down -v > /dev/null 2>&1 || true
+  data_end || true   # it says what stays, and the next run removes it
   exit "$code"
 }
 trap finish EXIT
@@ -305,8 +307,8 @@ insert_locator() {  # TABLE K LO HI CA: the rows of the locator TABLE for the ev
   case $1 in
     id_index) echo "INSERT INTO $DB.id_index (id8, created_at, kind, pk4)
                 SELECT substring(nid, 1, 8), ca, kind, substring(npk, 1, 4) FROM $src";;
-    tags) echo "INSERT INTO $DB.tags (name, value, created_at, kind, pk4, id4, ins)
-            SELECT t[1], t[2], ca, kind, substring(npk, 1, 4), substring(nid, 1, 4), toUInt16(today())
+    tags) echo "INSERT INTO $DB.tags (name, value, created_at, kind, pk4, id4)
+            SELECT t[1], t[2], ca, kind, substring(npk, 1, 4), substring(nid, 1, 4)
             FROM $src ARRAY JOIN tags AS t WHERE length(t) >= 2 AND match(t[1], '^[A-Za-z]\$')";;
     by_time) echo "INSERT INTO $DB.by_time (kind, created_at, id8, pk4)
                SELECT kind, ca, substring(nid, 1, 8), substring(npk, 1, 4) FROM $src";;
@@ -348,7 +350,7 @@ step_migrate() {
     --manifest-path "$ROOT/Cargo.toml" 2>> "$OUT/run.log"
   BIN=${CARGO_TARGET_DIR:-/work/cache/target-multimonth}/debug/bigbrotr
   log "engines"
-  compose down -v > /dev/null 2>&1 || true   # a run that was killed left its engines and their data
+  data_make clickhouse postgres
   # Not "up --wait": a full gate can pause the engines while they start (gates/wait-healthy).
   compose up -d clickhouse postgres > /dev/null 2>> "$OUT/run.log"
   # shellcheck disable=SC2046 # one argument per container id
@@ -360,13 +362,16 @@ step_migrate() {
     i=$((i + 1)); [ "$i" -lt 600 ] || { log "postgres does not answer on its port"; return 1; }
     sleep 1
   done
-  watch_pauses & BG+=($!)
+  watch_pauses 9>&- & BG+=($!)   # 9>&-: a loop of a killed run ends at its next round and does not hold the lock
   migrate
 }
 migrate() {
   # From this memory the limits of a reader are those of the schema file (as migrate-config of compose.yaml).
   printf '[resources]\nmemory = "200GB"\n' > "$OUT/migrate.toml"
-  BIGBROTR_CLICKHOUSE_URL="http://$AUTH@127.0.0.1:18423/$DB" BIGBROTR_POSTGRES_URL=$PG_URL \
+  # migrate takes the password of each SQL user from its secret file, and refuses one that others can read
+  install -D -m 600 -t "$OUT/secrets" "$ROOT"/config/dev-secrets/ch_*
+  BIGBROTR_SECRETS_DIR=$OUT/secrets \
+    BIGBROTR_CLICKHOUSE_URL="http://$AUTH@127.0.0.1:18423/$DB" BIGBROTR_POSTGRES_URL=$PG_URL \
     "$BIN" -c "$OUT/migrate.toml" migrate >> "$OUT/run.log" 2>&1
   # the source user of the dictionary canon, which an installation defines in deploy/clickhouse/users.d
   # (docs/spec/security.md#secrets), as the schema tests create it
@@ -585,7 +590,7 @@ reads_loop() {  # a round every READ_EVERY s until killed: per path N_WARM warm 
     f=$(key_file "$path")
     [ -s "$f" ] || { cut "reads: no read keys of path $path"; return 1; }
   done
-  while :; do
+  while kill -0 $$ 2> /dev/null; do   # not after a KILL of the run: the next one has the same port and container
     next=$(($(date +%s) + READ_EVERY))
     round=$((round + 1))
     for path in $PATHS; do
@@ -611,7 +616,7 @@ sample_loop() {  # every 10 s (1 s while the file .fast is there) until killed: 
   # A failed sample ends the loop, and the run fails (bg_ended): a gap in the samples could hide the peak.
   local t0 f b p mg
   t0=$(date +%s)
-  while :; do
+  while kill -0 $$ 2> /dev/null; do   # as reads_loop
     f=$(free_bytes); b=$(engine_bytes); p=$(parts_max)
     mg=$(q "SELECT count() FROM system.merges WHERE database = '$DB'")
     series samples '{s: $s, at_ns: $at, free_bytes: $f, engine_bytes: $b, parts_max: $p, merges: $m}' \
@@ -827,7 +832,7 @@ merge_month() {  # TABLE PARTITION: one OPTIMIZE ... FINAL of the partition, as 
   t0=$(now_ns)
   # exec: OPT is the curl itself, so finish can stop it (a curl left behind holds the pipes of tools/longrun)
   (exec curl -sS --fail-with-body -u "$AUTH" "$URL?query_id=mm-merge-$1-$2&alter_sync=2&optimize_throw_if_noop=0" \
-    --data-binary "OPTIMIZE TABLE $DB.$1 PARTITION ID '$2' FINAL" > /dev/null) &
+    --data-binary "OPTIMIZE TABLE $DB.$1 PARTITION ID '$2' FINAL" > /dev/null) 9>&- &
   OPT=$!
   opt=$OPT
   wait "$opt" || rc=$?
@@ -952,8 +957,8 @@ step_fill
 measure months "$MONTHS_DONE"
 step_settle
 keys
-sample_loop & SAMPLER=$!; BG+=("$SAMPLER")
-reads_loop & READER_PID=$!; BG+=("$READER_PID")
+sample_loop 9>&- & SAMPLER=$!; BG+=("$SAMPLER")
+reads_loop 9>&- & READER_PID=$!; BG+=("$READER_PID")
 RUN_FAILED=0
 step_sync
 SELF_OK=1

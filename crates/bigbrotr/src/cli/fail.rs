@@ -5,8 +5,11 @@ use std::io::IsTerminal;
 use std::path::Path;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
-use bigbrotr_core::url::{RelayUrl, typed};
+use bigbrotr_core::shell_word;
+use bigbrotr_core::url::{RelayUrl, reference};
 use bigbrotr_query::ReadError;
+
+use crate::render::inert::inert_line;
 
 /// The class of a failure. `main::exit_code` is the one mapping to a code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +119,12 @@ impl Failure {
     pub(crate) fn read(e: &ReadError) -> Failure {
         match e {
             ReadError::Store(e) => Failure::store(e),
+            ReadError::NoRelay { url } => Failure::no_relay(url),
+            ReadError::RelayWaits { url } => {
+                let said = e.problem();
+                let fix = vec![format!("bigbrotr relay check {}", shell_word(url.as_str()))];
+                Failure::not_found(Sought::Relay, said.title, said.detail, fix)
+            }
             e => Failure::exit(e.problem(), e.exit_code()),
         }
     }
@@ -128,12 +137,14 @@ impl Failure {
         }
     }
 
-    /// A `--cursor` that no page of this list printed.
-    pub(crate) fn cursor() -> Failure {
-        Failure {
-            class: Class::Usage,
-            problem: Box::new(ProblemDoc::cursor_of_another_list()),
-        }
+    /// The registry does not hold `url`.
+    pub(crate) fn no_relay(url: &RelayUrl) -> Failure {
+        Failure::not_found(
+            Sought::Relay,
+            "not found: no relay with this URL in the registry".into(),
+            format!("{} is no relay of the registry", inert_line(url.as_str())),
+            vec![format!("bigbrotr relay add {}", shell_word(url.as_str()))],
+        )
     }
 
     /// The object is not there and the index is complete (docs/spec/api.md#errors, `not-found`).
@@ -178,7 +189,7 @@ pub(crate) fn out_of_sight(in_service: bool, path: &Path, forward: &str) -> Opti
 
 /// A relay URL under URL rules v1, or a usage failure that names the rule, never the input.
 pub(crate) fn relay_url(input: &str) -> Result<RelayUrl, Failure> {
-    typed(input).map_err(|e| {
+    reference(input).map_err(|e| {
         bad_url(
             &e.to_string(),
             "write the host of the relay, as nos.lol, or its whole URL, as wss://nos.lol",

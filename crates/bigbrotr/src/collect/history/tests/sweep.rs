@@ -493,14 +493,14 @@ async fn a_request_whose_dial_waits_is_late() {
     }
     let wiring = Wiring {
         credit: 1,
+        one_hour: true,
         ..by_step()
     };
     let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
     role.step().await;
     let (table, url) = (role.table.clone(), own.relays[0].1.clone());
     let spend = || {
-        let now = now_ms();
-        let hour = now - now.rem_euclid(3_600_000);
+        let hour = i64::try_from(START_S * 1_000).unwrap();
         table.others(&url, hour, CONNECTIONS_PER_RELAY, CONNECTIONS_PER_RELAY);
     };
     spend();

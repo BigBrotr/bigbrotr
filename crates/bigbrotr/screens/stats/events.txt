@@ -2,10 +2,10 @@ $ bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kin
 Published events by kind, NIP or family, or all together, and by the day or
 month of their created_at, among the events that this installation stored.
 
-DAY         KIND  NAME             EVENTS   CONTENT
-2026-11-28     1  short text note  502,118   141 MB
-2026-11-29     1  short text note  488,904   131 MB
-2026-11-30     1  short text note  471,330   128 MB
+DAY         KIND  NAME             EVENTS   RECEIVED
+2026-11-28     1  short text note  502,118    141 MB
+2026-11-29     1  short text note  488,904    131 MB
+2026-11-30     1  short text note  471,330    128 MB
 
 coverage   2026-11: relays covered 1,294 of 1,482 collected (91 % by events)
 complete   to insert day 2026-12-09
