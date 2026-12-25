@@ -107,7 +107,7 @@ pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_
             outcomes.into_iter().chain(hatches(drawings)).collect(),
         )
     };
-    let below = plot.x.words(plot.period, n);
+    let below = plot.x.words(plot.period);
     let (key, body) = if let [days] = days.as_slice() {
         let forms = [false, true].map(|narrow| alone(frame, &plot, days, narrow));
         let key = key(&mut forms.iter().flatten().map(|panel| &panel.drawing));

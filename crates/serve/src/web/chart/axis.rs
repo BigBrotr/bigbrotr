@@ -15,6 +15,8 @@ pub enum Axis {
     Time { from_ms: i64, step_ms: i64 },
     /// UTC days, from days since 1970-01-01.
     Days { first: i64 },
+    /// Weeks, each by its first UTC day, from days since 1970-01-01.
+    Weeks { first: i64 },
     /// UTC months, from a year and a month from 1 to 12.
     Months { year: i64, month: i64 },
     /// Named buckets, in order. `log`: each is a multiple of the one before, and the chart says "log scale".
@@ -48,6 +50,7 @@ impl Axis {
                 fmt::moment(ms, To::Minute)
             }
             Axis::Days { first } => fmt::day(first.saturating_add(step)),
+            Axis::Weeks { first } => fmt::day(first.saturating_add(step.saturating_mul(7))),
             Axis::Months { year, month } => {
                 let months = year
                     .saturating_mul(12)
@@ -66,12 +69,21 @@ impl Axis {
     /// The short name of period `k`, under a tick and beside a value.
     pub(super) fn short(&self, k: usize) -> String {
         let key = self.key(k);
-        let cut = match self {
-            Axis::Time { .. } => key.split_once(' ').map(|(_, time)| time),
-            Axis::Days { .. } => key.split_once('-').map(|(_, day)| day),
-            Axis::Months { .. } | Axis::Buckets { .. } => None,
-        };
-        cut.map(ToOwned::to_owned).unwrap_or(key)
+        let step = i64::try_from(k).unwrap_or(i64::MAX);
+        match self {
+            Axis::Time { .. } => match key.split_once(' ') {
+                Some((_, time)) => time.to_owned(),
+                None => key,
+            },
+            Axis::Days { first } => fmt::day_short(first.saturating_add(step)),
+            Axis::Weeks { first } => fmt::day_short(first.saturating_add(step.saturating_mul(7))),
+            Axis::Months { year, month } => {
+                let month = month.saturating_add(step);
+                let year = year.saturating_add((month - 1).div_euclid(12));
+                format!("{} {year}", fmt::month_short(month))
+            }
+            Axis::Buckets { .. } => key,
+        }
     }
 
     /// Period `k` in the words of a page, "November 2026" and "8 December 2026": what stands under a pointer.
@@ -80,6 +92,7 @@ impl Axis {
         match self {
             Axis::Time { .. } => format!("{} UTC", self.key(k)),
             Axis::Days { first } => fmt::day_said(first.saturating_add(step)),
+            Axis::Weeks { .. } => format!("week of {}", self.key(k)),
             Axis::Months { year, month } => fmt::month_said(*year, month.saturating_add(step)),
             Axis::Buckets { .. } => self.key(k),
         }
@@ -93,27 +106,15 @@ impl Axis {
         }
     }
 
-    /// The words under the drawing: what the periods are, and the first and the last.
-    pub(super) fn words(&self, period: &str, n: usize) -> Html {
-        #[derive(Template)]
-        #[template(
-            source = r#"{{ head }}{% if let Some((from, to)) = ends %}, <span class="d nowrap">{{ from }}</span> to <span class="d nowrap">{{ to }}</span>{% endif %}{% if log %}&nbsp;· log scale{% endif %}"#,
-            ext = "html"
-        )]
-        struct Words {
-            head: String,
-            ends: Option<(String, String)>,
-            log: bool,
+    /// The words under the drawing, where its ticks do not say what the periods are: the buckets, and the clock of a time
+    /// of day.
+    pub(super) fn words(&self, period: &str) -> Html {
+        match self {
+            Axis::Buckets { log: true, .. } => Html::text(&format!("{period} · log scale")),
+            Axis::Buckets { .. } => Html::text(period),
+            Axis::Time { .. } => Html::text(&self.head(period)),
+            Axis::Days { .. } | Axis::Weeks { .. } | Axis::Months { .. } => Html::default(),
         }
-        let (ends, log) = match self {
-            Axis::Buckets { log, .. } => (None, *log),
-            _ => (Some((self.key(0), self.key(n.saturating_sub(1)))), false),
-        };
-        Html::of(&Words {
-            head: self.head(period),
-            ends,
-            log,
-        })
     }
 
     /// Draws the axis under the plot whose floor is `y`, and gives the drawing its height.
@@ -177,16 +178,44 @@ impl Axis {
                     })
                     .collect()
             }
-            Axis::Days { .. } => {
+            Axis::Days { .. } | Axis::Weeks { .. } => {
                 let every = [1, 7, 14, 28, 56, 112]
                     .into_iter()
                     .find(|days| index(*days) * step >= 60.0)
                     .unwrap_or(224);
                 and_last(40.0, &|k| k.is_multiple_of(every).then(|| self.short(k)))
             }
-            Axis::Months { .. } => and_last(56.0, &|k| {
-                self.key(k).strip_suffix("-01").map(ToOwned::to_owned)
-            }),
+            Axis::Months { year, month } => {
+                let of = |k: usize| {
+                    let month = month.saturating_add(i64::try_from(k).unwrap_or(i64::MAX)) - 1;
+                    (
+                        year.saturating_add(month.div_euclid(12)),
+                        month.rem_euclid(12) + 1,
+                    )
+                };
+                // each month, or each second, third or sixth one, with its year under the first of them and under a
+                // January; where these have no room, the years alone
+                let every = [1, 2, 3, 6]
+                    .into_iter()
+                    .find(|m| fmt::float(*m) * step >= 36.0);
+                let mut years = 0;
+                let ticks = (0..n).filter_map(|k| {
+                    let (year, month) = of(k);
+                    let Some(every) = every else {
+                        return (month == 1).then(|| tick(k, year.to_string()));
+                    };
+                    let is_named = (month - 1) % i64::try_from(every).unwrap_or(1) == 0;
+                    is_named.then(|| {
+                        let is_new = years != year;
+                        years = year;
+                        Tick {
+                            under: is_new.then(|| year.to_string()),
+                            ..tick(k, fmt::month_short(month).to_owned())
+                        }
+                    })
+                });
+                ticks.collect()
+            }
             Axis::Buckets { names, .. } => {
                 let widest = names
                     .iter()

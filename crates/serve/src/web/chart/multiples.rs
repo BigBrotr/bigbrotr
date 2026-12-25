@@ -56,14 +56,14 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> C
                 &format!("{}-{i}", frame.id),
                 &format!("{}: {name}", frame.what),
             ),
-            largest: largest.map(|(k, most, _)| (said(most), plot.x.key(k))),
+            largest: largest.map(|(k, most, _)| (said(most), plot.x.short(k))),
         }
     });
     let body = Html::of(&Multiples {
         unit: plot.unit,
         charts: charts.collect(),
-        ends: (plot.x.key(0), plot.x.key(n - 1)),
-        below: plot.x.words(plot.period, n),
+        ends: (plot.x.short(0), plot.x.short(n - 1)),
+        below: plot.x.words(plot.period),
     });
     let numbers = numbers(frame, plot, n, &columns);
     figure(key(frame, hatches(&drawings)), body, numbers)

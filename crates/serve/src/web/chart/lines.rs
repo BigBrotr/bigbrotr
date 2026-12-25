@@ -27,7 +27,7 @@ pub fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]) -> Chart
             .collect(),
     };
     let numbers = numbers(frame, plot, n, &columns);
-    plotted(frame, plot, n, Vec::new(), forms, numbers)
+    plotted(frame, plot, Vec::new(), forms, numbers)
 }
 
 /// A value of a line at its place.

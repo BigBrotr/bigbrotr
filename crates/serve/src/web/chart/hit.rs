@@ -14,6 +14,9 @@ const PAD: f64 = 12.0;
 const BETWEEN: f64 = 16.0;
 /// The characters of a name at most.
 const NAME: usize = 28;
+/// A target with fewer pixels than this in the smallest box is one that a finger cannot choose: "The numbers" have the
+/// values of such a chart, and its page keeps its bytes.
+const LEAST: f64 = 4.0;
 
 pub(super) struct Hit {
     pub x: Across,
@@ -50,6 +53,9 @@ pub(super) fn draw_hits(
     (top, floor): (f64, f64),
     lit: impl Fn(usize) -> Option<(Across, f64, f64)>,
 ) {
+    if drawing.plot() < LEAST * index(n) {
+        return;
+    }
     for k in 0..n {
         let lit = lit(k);
         let over = lit.map_or(top, |(_, y, _)| y);

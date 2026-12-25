@@ -141,7 +141,7 @@
 .ch .hit:hover > .lit, .ch .hit.is-hover > .lit, .ch .hit:hover > .tip, .ch .hit.is-hover > .tip { visibility: visible; }
 .ch .tip > rect { fill: var(--bar-bg); stroke: var(--bar-line); stroke-width: 1; }
 .ch .tip > text { fill: var(--bar-ink); font-family: var(--font-text); }
-.ch .tip > .val { font-family: var(--font-mono); }
+.ch .tip .val { fill: var(--bar-ink); font-family: var(--font-mono); }
 
 .ch .band-out { fill: none; stroke: var(--c, var(--ink)); stroke-width: 2; }
 

@@ -1,0 +1,226 @@
+//! What the installation did over time (docs/spec/web.md#status): four charts of `bigbrotr.status.hours/1`, on one axis.
+
+use bigbrotr_core::doc::{Last, MissingWord, StatusHour, StatusHoursDoc};
+
+use super::blocks::{Choice, Choices, Info};
+use super::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
+use super::fmt::{self, DAY_MS};
+use super::html::Html;
+
+/// A period with a row, and no live event in it to measure.
+const NO_EVENT: &str = "no live event";
+const SO_FAR: &str = "so far";
+
+pub(super) struct Movement {
+    pub choices: Html,
+    pub charts: Vec<Moved>,
+}
+
+pub(super) struct Moved {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub info: Option<Html>,
+    pub chart: Chart,
+}
+
+/// The charts of `doc`. `to`: the address of the page with another span.
+pub(super) fn movement(doc: &StatusHoursDoc, to: impl Fn(&str) -> String) -> Movement {
+    let spans = [
+        ("24 hours", "day", Last::Day),
+        ("30 days", "month", Last::Month),
+        ("400 days", "all", Last::All),
+    ];
+    let spans = spans.map(|(text, word, last)| Choice {
+        text: text.to_owned(),
+        href: to(word),
+        is_here: doc.last == last,
+    });
+    Movement {
+        choices: Choices {
+            groups: vec![("How far back", spans.into())],
+        }
+        .into(),
+        charts: vec![events(doc), delay(doc), disk(doc), memory(doc)],
+    }
+}
+
+fn axis(doc: &StatusHoursDoc) -> Axis {
+    let first = doc.from_ms.div_euclid(DAY_MS);
+    match doc.last {
+        Last::Day => Axis::Time {
+            from_ms: doc.from_ms,
+            step_ms: doc.step_ms,
+        },
+        Last::Month => Axis::Days { first },
+        Last::All => Axis::Weeks { first },
+    }
+}
+
+fn plot(doc: &StatusHoursDoc, unit: &'static str) -> Plot<'static> {
+    Plot {
+        x: axis(doc),
+        period: match doc.last {
+            Last::Day => "Hour",
+            Last::Month => "Day",
+            Last::All => "Week from",
+        },
+        unit,
+    }
+}
+
+fn events(doc: &StatusHoursDoc) -> Moved {
+    let periods = doc.items.len();
+    let values = doc.items.iter().enumerate().filter_map(|(k, item)| {
+        let is_now = k + 1 == periods;
+        match item.events.map(fmt::float) {
+            Some(events) if is_now => Some(Value::Part(events, SO_FAR.to_owned())),
+            Some(events) => Some(Value::Whole(events)),
+            // the count of the period of now comes with its second row
+            None if is_now => None,
+            None => Some(Value::None(MissingWord::NotRecorded.label())),
+        }
+    });
+    let values: Vec<Value> = values.collect();
+    let frame = Frame {
+        id: "events",
+        what: "New events",
+    };
+    Moved {
+        id: "new-events",
+        name: frame.what,
+        info: None,
+        chart: chart::columns(&frame, &plot(doc, "events"), &values),
+    }
+}
+
+/// One line through the periods, from one field of each.
+fn line(
+    doc: &StatusHoursDoc,
+    frame: &Frame<'_>,
+    unit: &'static str,
+    of: impl Fn(&StatusHour) -> Value,
+) -> Chart {
+    let values = doc.items.iter().map(of).collect();
+    let line = Series {
+        name: frame.what,
+        values,
+    };
+    chart::series(frame, &plot(doc, unit), &[line])
+}
+
+/// A size in GB with one decimal, or no row.
+fn gigabytes(bytes: Option<u64>) -> Value {
+    match bytes {
+        Some(bytes) => Value::Whole((fmt::float(bytes) / 1e8).round() / 10.0),
+        None => Value::None(MissingWord::NotRecorded.label()),
+    }
+}
+
+fn delay(doc: &StatusHoursDoc) -> Moved {
+    let frame = Frame {
+        id: "delay",
+        what: "From the relay to this page",
+    };
+    let info = Info {
+        id: "delay",
+        of: frame.what.to_owned(),
+        text: "The time from the receipt of a live event to its row in the database, which every page reads: 95 of \
+               100 events were faster. History that is read later is not in it."
+            .to_owned(),
+    };
+    Moved {
+        id: "live-delay",
+        name: frame.what,
+        info: Some(info.into()),
+        chart: line(doc, &frame, "seconds", |item| {
+            match (item.delay_p95_ms, item.tables_bytes) {
+                (Some(ms), _) => Value::Whole((fmt::float(ms) / 10.0).round() / 100.0),
+                (None, Some(_)) => Value::None(NO_EVENT),
+                (None, None) => Value::None(MissingWord::NotRecorded.label()),
+            }
+        }),
+    }
+}
+
+fn disk(doc: &StatusHoursDoc) -> Moved {
+    let frame = Frame {
+        id: "free",
+        what: "Free disk",
+    };
+    Moved {
+        id: "free-disk",
+        name: frame.what,
+        info: None,
+        chart: line(doc, &frame, "GB", |item| gigabytes(item.disk_free_bytes)),
+    }
+}
+
+fn memory(doc: &StatusHoursDoc) -> Moved {
+    let frame = Frame {
+        id: "used-memory",
+        what: "Memory of collect",
+    };
+    Moved {
+        id: "collect-memory",
+        name: frame.what,
+        info: None,
+        chart: line(doc, &frame, "GB", |item| gigabytes(item.memory_bytes)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bigbrotr_core::doc::StatusHoursFormat;
+
+    use super::*;
+
+    fn doc(last: Last, items: Vec<StatusHour>) -> StatusHoursDoc {
+        let step_ms = if last == Last::Day { 3_600_000 } else { DAY_MS };
+        StatusHoursDoc {
+            format: StatusHoursFormat::V1,
+            // 2026-12-08 05:30 UTC
+            as_of_ms: 1_796_707_800_000,
+            last,
+            from_ms: 1_796_688_000_000,
+            step_ms,
+            items,
+        }
+    }
+
+    fn row(events: Option<u64>) -> StatusHour {
+        StatusHour {
+            events,
+            delay_p95_ms: None,
+            disk_free_bytes: Some(903_400_000_000),
+            tables_bytes: Some(1),
+            memory_bytes: Some(1_250_000_000),
+        }
+    }
+
+    // Property: an hour with no row is a hatch with its words, never a zero and never a point of a line; the hour of now,
+    // whose events are not counted yet, has no column; and an hour with a row and no live event says so. Source of truth:
+    // docs/spec/web.md#status, the rows here.
+    #[test]
+    fn an_hour_with_no_row_is_a_gap() {
+        let items = vec![
+            row(Some(40)),
+            row(None),
+            StatusHour::default(),
+            row(Some(7)),
+            row(None),
+        ];
+        let moved = movement(&doc(Last::Day, items), |word| format!("/status?last={word}"));
+        let figures = moved.charts.iter().map(|m| m.chart.figure.as_str());
+        let [events, delay, disk, memory] = figures.collect::<Vec<_>>()[..] else {
+            panic!("four charts")
+        };
+        assert!(events.contains("not recorded") && events.contains(">40<"));
+        assert!(!events.contains(">0<") || events.matches("class=\"bar\"").count() == 4);
+        assert!(delay.contains("no live event") && delay.contains("not recorded"));
+        assert!(disk.contains("903.4") && memory.contains("1.3"));
+        // two pieces of a line, one on each side of the hour with no row
+        let line = disk.split("class=\"line").next().unwrap();
+        let path = line.rsplit(" d=\"").next().unwrap();
+        assert_eq!(path.matches('M').count(), 2, "{path}");
+    }
+}

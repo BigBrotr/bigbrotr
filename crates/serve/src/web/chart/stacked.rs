@@ -41,7 +41,7 @@ pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> Char
     let mut columns = parts;
     columns.push(all);
     let numbers = numbers(frame, plot, n, &columns);
-    plotted(frame, plot, n, key, forms, numbers)
+    plotted(frame, plot, key, forms, numbers)
 }
 
 /// The parts, with the last ones as one where there are more than a chart has colours.

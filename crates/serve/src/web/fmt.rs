@@ -362,6 +362,20 @@ pub(super) fn month_said(year: i64, month: i64) -> String {
     format!("{} {}", name.unwrap_or(&""), months.div_euclid(12))
 }
 
+/// `Nov`, the month of a tick, where its year stands under it.
+pub(super) fn month_short(month: i64) -> &'static str {
+    let name = usize::try_from((month - 1).rem_euclid(12))
+        .ok()
+        .and_then(|m| MONTHS.get(m));
+    name.and_then(|name| name.get(..3)).unwrap_or_default()
+}
+
+/// `8 Dec`, the day of a tick.
+pub(super) fn day_short(days: i64) -> String {
+    let (_, month, day) = civil(days);
+    format!("{day} {}", month_short(month))
+}
+
 /// `8 December 2026`, from days since 1970-01-01.
 pub(super) fn day_said(days: i64) -> String {
     let (year, month, day) = civil(days);

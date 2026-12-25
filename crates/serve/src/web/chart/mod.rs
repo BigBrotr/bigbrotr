@@ -355,14 +355,13 @@ fn both(frame: &Frame<'_>, [wide, narrow]: [Vec<Panel>; 2], below: &Html) -> Htm
 fn plotted(
     frame: &Frame<'_>,
     plot: &Plot<'_>,
-    n: usize,
     mut parts: Vec<(Form, String)>,
     forms: [Drawing; 2],
     numbers: Html,
 ) -> Chart {
     parts.extend(hatches(&forms));
     let forms = forms.map(|drawing| single(frame, drawing.above(plot.unit), drawing));
-    let below = plot.x.words(plot.period, n);
+    let below = plot.x.words(plot.period);
     figure(key(frame, parts), both(frame, forms, &below), numbers)
 }
 

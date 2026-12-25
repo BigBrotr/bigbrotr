@@ -22,7 +22,7 @@ pub fn columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
     let column = [(plot.unit.to_owned(), shown(values, n))];
     let forms = [false, true].map(|narrow| draw(plot, &column, n, narrow));
     let numbers = numbers(frame, plot, n, &column);
-    plotted(frame, plot, n, Vec::new(), forms, numbers)
+    plotted(frame, plot, Vec::new(), forms, numbers)
 }
 
 fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawing {
