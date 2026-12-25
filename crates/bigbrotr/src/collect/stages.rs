@@ -141,6 +141,7 @@ pub(super) struct States {
     pub(super) connected: u32,
     pub(super) revisit: u32,
     pub(super) probe: u32,
+    pub(super) spent: u32,
     pub(super) backoff: u32,
     /// `refused` with a run of refused rounds shorter than 7 days, or with none known.
     pub(super) paused: u32,
@@ -154,6 +155,7 @@ impl States {
         let n = match socket {
             "connected" => &mut self.connected,
             "revisit" => &mut self.revisit,
+            "spent" => &mut self.spent,
             "backoff" => &mut self.backoff,
             "refused" if refused_since_ms.is_some_and(|s| refuses(s, at_ms)) => &mut self.refusing,
             "refused" => &mut self.paused,
@@ -619,6 +621,7 @@ impl Tally {
                 live: s.connected,
                 beyond_live_budget: s.revisit,
                 connecting: s.probe,
+                spent: s.spent,
                 backoff: s.backoff,
                 paused: s.paused,
                 refusing: s.refusing,

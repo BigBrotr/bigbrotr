@@ -45,7 +45,7 @@ pub(super) fn lines(role: &Role, what: &str) -> Vec<(u64, BTreeMap<&'static str,
     told(&role.tapped, what)
 }
 
-fn told(tapped: &Mutex<Tapped>, what: &str) -> Vec<(u64, BTreeMap<&'static str, u64>)> {
+pub(super) fn told(tapped: &Mutex<Tapped>, what: &str) -> Vec<(u64, BTreeMap<&'static str, u64>)> {
     let tapped = tapped.lock().unwrap();
     let of_it = tapped.log.iter().filter(|(_, message, _)| message == what);
     of_it.map(|(step, _, f)| (*step, f.clone())).collect()

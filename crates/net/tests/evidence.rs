@@ -178,15 +178,14 @@ async fn a_failed_dial_reports_its_reason() {
 }
 
 /// The `at` of a dial is the instant at which the table counted it, not the start of its wait in the table: a live
-/// dial that waits for the pause of its host is at the end of the pause, and one that waits for the new connections
-/// of the hour of its relay is in the next UTC hour, the hour that the table counted it in (docs/spec/census.md#pace,
-/// step 6: "the instant of its count in the shared budget"); so is a dial that the relay then refuses with 429 on the
+/// dial that waits for the pause of its host is at the end of the pause, and one that waits for a new connection of its
+/// relay is at the time at which one was back, when the table counted it (docs/spec/census.md#pace, step 6: "the instant of its count in the shared budget"); so is a dial that the relay then refuses with 429 on the
 /// upgrade. A dial that fails at the lookup was never counted, so it is at its start. Source of truth: the pause that
-/// the test set, the UTC hour of `BASE_MS` by hand (860 s into it), the upgrade time that the replay relay counts, and
+/// the test set, the 5 min of docs/spec/collect.md#limits, the upgrade time that the replay relay counts, and
 /// the paused clock at the spawn of the actor.
 #[tokio::test(start_paused = true)]
 async fn a_dial_is_at_its_count() {
-    let next_hour_ms = BASE_MS - 860_000 + 3_600_000;
+    let next_ms = BASE_MS + 300_000;
 
     // A name with no address: no count, no wait; the start of the dial.
     let net = replay(config(Vec::new(), 1, Vec::new())).await;
@@ -199,7 +198,7 @@ async fn a_dial_is_at_its_count() {
     );
     assert_eq!(unresolved.at_ms, BASE_MS);
 
-    // The hour of the relay is spent, then the relay refuses the upgrade: the row is in the hour of its count.
+    // The budget of the relay is spent, then the relay refuses the upgrade: the row is at the time of its count.
     let refuse = Hostile::Refuse(Refusal::Upgrade {
         status: 429,
         retry_after_s: None,
@@ -218,8 +217,8 @@ async fn a_dial_is_at_its_count() {
     let reported_ms = run.clock.unix_ms();
     assert_eq!(refused.outcome.unwrap_err().reason, DialError::Http(429));
     assert!(
-        next_hour_ms <= refused.at_ms && refused.at_ms <= reported_ms,
-        "{} not in [{next_hour_ms}, {reported_ms}]",
+        next_ms <= refused.at_ms && refused.at_ms <= reported_ms,
+        "{} not in [{next_ms}, {reported_ms}]",
         refused.at_ms
     );
 
@@ -254,8 +253,8 @@ async fn a_dial_is_at_its_count() {
     let spent = next_dial(&mut run).await;
     let upgraded = run.clock.unix_ms_at(net.counters(0).upgrades[0]);
     assert!(
-        next_hour_ms <= spent.at_ms && spent.at_ms <= upgraded,
-        "{} not in [{next_hour_ms}, {upgraded}]",
+        next_ms <= spent.at_ms && spent.at_ms <= upgraded,
+        "{} not in [{next_ms}, {upgraded}]",
         spent.at_ms
     );
 }

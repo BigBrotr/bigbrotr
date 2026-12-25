@@ -20,7 +20,7 @@
 #   copied into a scratch table with the DDL of `events` (SHOW CREATE TABLE bigbrotr.events), merged with OPTIMIZE
 #   FINAL; its bytes per event = sum(bytes_on_disk) of its active parts / its rows; its share = its rows / the rows
 #   of the run;
-# - total: sum(bytes_on_disk) of the active parts of every table of the database bigbrotr / the distinct events.
+# - total: sum(bytes_on_disk) of the active parts of every table of the record (lib.sh RECORD_TABLES) / the distinct events.
 # The script only reads staging: SELECT and SHOW, no CREATE, INSERT or OPTIMIZE there, so no check of a run
 # (no_insert_rejected reads system.query_log of staging) sees a query of its own. The scratch table lives in a scratch
 # ClickHouse of its own: a container of the image that staging's clickhouse runs (the same engine, so the same bytes
@@ -109,7 +109,7 @@ soc="kind IN (0, 1, 3, 5, 6, 7, 9735, 10002)"
   group social "$soc"
   group other "NOT ($enc) AND NOT ($app) AND NOT ($soc)"
 } > "$dir/stored.txt"
-total=$(ch "$DIR" "SELECT ((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active)
+total=$(ch "$DIR" "SELECT ((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active AND $RECORD_TABLES)
     - (SELECT sum(data_compressed_bytes) FROM system.data_skipping_indices WHERE database = 'bigbrotr' AND name = 'search_text')
     - (SELECT sum(data_compressed_bytes) FROM system.columns WHERE database = 'bigbrotr' AND name = 'search_text'))
   / (SELECT uniqExact(id) FROM bigbrotr.events)")

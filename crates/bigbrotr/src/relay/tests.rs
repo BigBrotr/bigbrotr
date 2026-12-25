@@ -669,11 +669,10 @@ async fn add_own_relay() {
     assert_eq!(rows.len(), 0);
 }
 
-// Property: `relay add` of a URL whose host already made its hourly ceiling of new connections (another relay of the
-// host counted `CONNECTIONS_PER_HOST` in this clock hour) does not dial: the URL is `waiting`, the replay relay counts
-// no upgrade, and the candidate keeps 0 attempts, due at the hold of `relay add`. Source of truth:
-// docs/spec/cli.md#relay (the CLI counts in the budget of the roles), docs/spec/collect.md#limits (60 new connections a
-// host an hour), docs/spec/census.md#validation; the rows read here and the replay counters.
+// Property: `relay add` of a URL whose host has no new connection left does not dial: the URL is `waiting`, the replay
+// relay counts no upgrade, and the candidate keeps 0 attempts, due at the hold of `relay add`. Source of truth:
+// docs/spec/cli.md#relay (the CLI counts in the budget of the roles), docs/spec/collect.md#limits (60 new connections to
+// a host, one back each minute), docs/spec/census.md#validation; the rows read here and the replay counters.
 #[tokio::test]
 async fn add_cap_reached() {
     let db = record::database().await;
@@ -694,12 +693,11 @@ async fn add_cap_reached() {
         HOUR,
     )
     .await;
-    let ceiling = i16::try_from(bigbrotr_net::addr::CONNECTIONS_PER_HOST).unwrap();
+    // All 60 are taken: they are back in an hour.
     db.postgres()
         .execute(
-            "INSERT INTO relay_status (relay, at, socket, attempts, hour_start, conns_hour) \
-             VALUES (1, to_timestamp($1::float8 / 1000), 'probe', 0, to_timestamp($1::float8 / 1000), $2)",
-            &[&(HOUR as f64), &ceiling],
+            "UPDATE host SET conns_full = to_timestamp($1::float8 / 1000) + interval '61 min'",
+            &[&(HOUR as f64)],
         )
         .await
         .unwrap();

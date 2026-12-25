@@ -390,14 +390,16 @@ impl StatusPage<'_> {
     }
 
     /// The collected relays by what collect does with them now.
-    fn contacts(&self, c: &CollectStatus) -> [(&'static str, u32, &'static str); 6] {
+    fn contacts(&self, c: &CollectStatus) -> [(&'static str, u32, &'static str); 7] {
         let r = &c.relays;
         let backoff = "the connection failed; the next try waits longer each time";
         let paused = "the host refused, and is asked again when its pause ends";
         let revisit = "beyond the live budget or the cap of an address";
+        let spent = "the shared budget of new connections is spent; the next one comes in minutes";
         [
             ("live", r.live, "an open live subscription"),
             ("connecting", r.connecting, ""),
+            ("without a new connection", r.spent, spent),
             ("in backoff", r.backoff, backoff),
             ("waiting (rate limit)", r.paused, paused),
             (

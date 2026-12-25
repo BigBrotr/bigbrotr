@@ -1092,7 +1092,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.relays/1",
         "a name is enough for `relay show`, which prints the rest",
-        "/backoff/*/relay_id /paused/*/relays /revisit/*/relay_id",
+        "/backoff/*/relay_id /paused/*/relays /revisit/*/relay_id /spent/*/relay_id",
     ),
 ];
 

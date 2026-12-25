@@ -5,11 +5,11 @@
 //! of `net::addr`, as the actors of collect. The ids of step 4 (`step_ids`) and the row of a result (`row`) are those
 //! of the probe of collect too.
 //!
-//! The hourly budget of new connections that collect, the census and the CLI share (docs/spec/collect.md#limits): before
-//! its first dial the command reads the pause of the host and the counts of this UTC hour of the relay and of its host
-//! in `relay_status`, then counts that dial, as the census does (`admitted`); it opens no socket in a pause or with
-//! the budget of the hour spent, and exits with the time it can go. A relay that closes its socket gets a new one for
-//! the next step: the command counts each of those dials, each request and each refusal when the probe ends (`count`).
+//! The budget of new connections that collect, the census and the CLI share (docs/spec/collect.md#limits): before its
+//! first dial the command reads the pause of the host and the budgets of the relay and of its host, then counts that
+//! dial, as the census does (`admitted`); it opens no socket in a pause or with a budget spent, and exits with the time
+//! it can go. A relay that closes its socket gets a new one for the next step: the command counts each of those dials,
+//! each request and each refusal when the probe ends, and gives back the dials that reached nothing (`count`).
 //! A host with no relay in the registry has no row to count in, as for a candidate of the census. The class goes to
 //! the row of the relay unless a collect uses it (`in_use`). No `checks` row.
 
@@ -19,17 +19,18 @@ use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::pace::{HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId, shell_word};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
-use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Table, TokioClock};
+use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
@@ -64,8 +65,6 @@ const BEFORE_S: u64 = 3_600;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(180);
 /// A stopped actor sends its goodbye within 1 s (`actor::GOODBYE_WAIT`); the command does not wait longer.
 const STOP_WAIT: Duration = Duration::from_secs(2);
-/// The budget of new connections counts per UTC clock hour (docs/spec/collect.md#limits).
-const HOUR: Duration = Duration::from_secs(3_600);
 /// The largest `max_event_size` of the file, its default (docs/spec/config.md#event-size): no step fails on an event
 /// that a collect of any file admits.
 const MAX_EVENT_SIZE: u32 = 512 * 1024;
@@ -265,8 +264,8 @@ pub(crate) enum NoClass {
     Nothing,
     /// A refusal paused the host for collect, the census and the CLI until this time: no socket was opened.
     Paused(SystemTime),
-    /// The new connections of this UTC hour are spent: 60 of the host when `host`, else 12 of the relay. No socket
-    /// was opened; the next hour starts at `until`.
+    /// The budget of new connections is spent: that of the host when `host`, else that of the relay. No socket was
+    /// opened; the next connection is back at `until`.
     Spent { until: SystemTime, host: bool },
     /// No class after `DEADLINE`.
     Deadline,
@@ -347,7 +346,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let (probed, sent) = probe(url.clone(), guard, resolver, ids, DEADLINE, interrupted).await;
         let at = SystemTime::now();
         if let Some(row) = row_of {
-            sent.count(&budget, row, at).await;
+            sent.count(&budget, (row, &url), at).await;
         }
         let probed = match probed {
             Ok(probed) => probed,
@@ -500,10 +499,9 @@ fn document(
 }
 
 /// The shared budget at `at` before the first dial of a command to `url` (docs/spec/collect.md#limits): the pause of
-/// its host, then the new connections of this UTC hour of its host (60) and of the row that counts the dial (12), from
-/// the rows of `relay_status` that collect, the census and the CLI count in; then the count of that dial. The row is
-/// that of the relay, or of the lowest relay of its host for a URL that the registry does not have, so the sum of the
-/// host has it and no URL has a budget of its own. `Ok(Ok(row))`: the dial goes; `None` for a host with no relay in the
+/// its host, then the budgets of new connections of its host (60) and of the relay of the row that counts the dial (12),
+/// which collect, the census and the CLI share; then the count of that dial. The row is that of the relay, or of the
+/// lowest relay of its host for a URL that the registry does not have, so no URL has a budget of its own. `Ok(Ok(row))`: the dial goes; `None` for a host with no relay in the
 /// registry, which has no row: nothing counts its connections. `Ok(Err)`: the wait, with nothing counted.
 pub(crate) async fn admitted(
     budget: &Coordination,
@@ -516,11 +514,12 @@ pub(crate) async fn admitted(
     if let Some(until) = host.refused_until.filter(|u| *u > at) {
         return Ok(Err(NoClass::Paused(until)));
     }
-    let host_spent = usize::try_from(host.conns_hour).unwrap_or(usize::MAX) >= CONNECTIONS_PER_HOST;
-    if host_spent || usize::try_from(row.conns_hour).unwrap_or(0) >= CONNECTIONS_PER_RELAY {
+    let of_host = HOST_CONNS.room_at(host.conns_full, at, 0).err();
+    let of_relay = RELAY_CONNS.room_at(row.conns_full, at, 0).err();
+    if let Some(until) = of_host.max(of_relay) {
         return Ok(Err(NoClass::Spent {
-            until: hour_start(at) + HOUR,
-            host: host_spent,
+            until,
+            host: of_host >= of_relay,
         }));
     }
     budget.count_connection(row.relay(), at).await?;
@@ -532,6 +531,8 @@ pub(crate) async fn admitted(
 pub(crate) struct Sent {
     /// The dials that its table let through, failed ones too.
     pub(crate) dials: u64,
+    /// Those of them that never reached the relay.
+    pub(crate) back: u64,
     /// Every `REQ` and `NEG-OPEN` that went out.
     pub(crate) requests: u64,
     pub(crate) refusals: Vec<Refusal>,
@@ -539,12 +540,22 @@ pub(crate) struct Sent {
 
 impl Sent {
     /// Counts at `at` in the row of `relay` the dials after the first, which `admitted` counted (each new socket of a
-    /// relay that closed the one before), the requests and the refusals. The probe has ended, so a count that fails is
+    /// relay that closed the one before), the requests and the refusals, and gives back those of its dials that never
+    /// reached the relay. The probe has ended, so a count that fails is
     /// only logged.
-    pub(crate) async fn count(&self, budget: &Coordination, relay: RelayId, at: SystemTime) {
+    pub(crate) async fn count(
+        &self,
+        budget: &Coordination,
+        (relay, url): (RelayId, &RelayUrl),
+        at: SystemTime,
+    ) {
         let counted = async {
             for _ in 1..self.dials {
                 budget.count_connection(relay, at).await?;
+            }
+            // With no dial, that of `admitted`: the lookup of the actor failed.
+            for _ in 0..self.back + u64::from(self.dials == 0) {
+                budget.give_back(url).await?;
             }
             let asks = Asks::default();
             for _ in 0..self.requests {
@@ -561,12 +572,6 @@ impl Sent {
     }
 }
 
-/// The start of the UTC hour of `at`; a time before 1970 reads as 1970.
-fn hour_start(at: SystemTime) -> SystemTime {
-    let secs = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    UNIX_EPOCH + Duration::from_secs(secs - secs % HOUR.as_secs())
-}
-
 /// The probe of `url` by the history part of an actor of its own, with `ids` for step 4, after `guarded`. Ends with a
 /// class, or without one at a refusal, at a probe that measured nothing, after `deadline`, or when `interrupted`
 /// ends. The actor stops before it returns. Also returns what went out to the relay, as the budget counts it.
@@ -580,10 +585,12 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
 ) -> (Result<Probed, NoClass>, Sent) {
     let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
     let net = NetMetrics::default();
+    let table = Table::new(Arc::clone(&clock), &net);
+    let mut dials = table.new_connections();
     let shared = Shared {
         guard,
         resolver: Arc::new(resolver),
-        table: Table::new(Arc::clone(&clock), &net),
+        table,
         clock,
         ids: Arc::new(LocalIds::default()),
         limits: Limits::start(MAX_EVENT_SIZE),
@@ -635,6 +642,9 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
     // After the stop: the actor sends no more.
     let sent = Sent {
         dials: net.connections_opened.get(),
+        back: std::iter::from_fn(|| dials.try_recv().ok())
+            .filter(|new| new.back)
+            .fold(0, |n, _| n + 1),
         requests: net.requests.get(),
         refusals: refused.iter().map(|(refusal, _)| *refusal).collect(),
     };
@@ -730,18 +740,19 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             vec![format!("after {}: {again}", utc(until))],
         ),
         NoClass::Spent { until, host } => {
-            let (who, n) = if *host {
-                (format!("the host of {url}"), CONNECTIONS_PER_HOST)
+            let (who, conns) = if *host {
+                (format!("the host of {url}"), HOST_CONNS)
             } else {
-                (url.to_string(), CONNECTIONS_PER_RELAY)
+                (url.to_string(), RELAY_CONNS)
             };
+            let (n, minutes) = (conns.size, conns.every_ms / 60_000);
             Failure::new(
                 Exit::Runtime,
                 ProblemType::ProbeLimit,
-                format!("{who} had its {n} new connections of this hour"),
+                format!("{who} has none of its {n} new connections left"),
                 format!(
-                    "collect, the census and the CLI share them in each UTC hour; the \
-                     next hour starts at {}; no socket was opened; {nothing}",
+                    "collect, the census and the CLI share them, and one comes back every {minutes} min; the \
+                     next one is there at {}; no socket was opened; {nothing}",
                     utc(until)
                 ),
                 vec![format!("after {}: {again}", utc(until))],
@@ -928,12 +939,10 @@ pub(crate) mod tests {
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use bigbrotr_core::Event;
-    use bigbrotr_core::RelayId;
+    use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
     use bigbrotr_core::refusal::{RateWord, Refusal};
     use bigbrotr_core::url::canonical;
-    use bigbrotr_core::{Class, EventId, Kind};
-    use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
+    use bigbrotr_core::{Class, Event, EventId, Kind, RelayId, unix_ms};
     use bigbrotr_net::dial::{Dns, Guard, Resolve};
     use bigbrotr_net::probe::{End, Probe, Probed, Reconciliation, Step};
     use bigbrotr_replay::fixtures::{self, synthetic_at};
@@ -1588,38 +1597,37 @@ pub(crate) mod tests {
         assert!(start.elapsed() < Duration::from_secs(1) + super::STOP_WAIT);
     }
 
-    /// The `conns_hour` of the row of `relay`; 0 with no row.
-    async fn conns(db: &TempDb, relay: RelayId) -> i16 {
-        db.postgres()
-            .query_opt(
-                "SELECT conns_hour FROM relay_status WHERE relay = $1",
-                &[&i32::try_from(relay.0).unwrap()],
-            )
-            .await
-            .unwrap()
-            .map_or(0, |r| r.get(0))
-    }
-
-    // Property: before the first dial of a command, `admitted` reads the pause of the host of the URL and the counts
-    // of the UTC hour of `at`: a relay with its 12 connections of that hour, or a host with its 60 over its relays,
-    // waits until the next hour with nothing counted, and in the next hour the counts start again at 0; a pause of
-    // the host waits until its end, with budget left; below both it counts the dial, and `Sent::count` the later dials
-    // of a probe, in the row of the relay itself, also when another relay of its host has a lower id, so the sum of
-    // the host has them. A URL of no relay has the 12 of the row that counts it. A host with no relay has no row: the
-    // dial goes, with nothing written. Source of truth:
-    // docs/spec/collect.md#limits (12 a relay, 60 a host, per UTC clock hour; the pause wins) and the rows of
-    // `relay_status`, read by SQL and by `Coordination::url_host`.
+    // Property: before the first dial of a command, `admitted` reads the pause of the host of the URL and the budgets of
+    // `at`: a relay that has none of its 12 connections left, or a host none of its 60 over its relays, waits until the
+    // next one is back, 5 min and 1 min later, with nothing counted; a pause of the host waits until its end, with
+    // budget left; below both it counts the dial, and `Sent::count` the later dials of a probe less those that reached
+    // nothing, in the row of the relay itself, also when another relay of its host has a lower id. A URL of no relay has
+    // the 12 of the row that counts it. A host with no relay has no row: the dial goes, with nothing written. Source of
+    // truth: docs/spec/collect.md#limits (12 a relay, 60 a host; the pause wins) and the rows, read by
+    // `Coordination::url_host`.
     #[tokio::test]
-    async fn admitted_reads_and_counts_the_hour() {
+    async fn admitted_reads_and_counts_the_budget() {
         let db = TempDb::new().await;
         let c = Coordination::connect(&db.postgres_url()).await.unwrap();
-        // 30 min into the hour that starts at 1,800,000,000 s.
-        let at = UNIX_EPOCH + Duration::from_secs(1_800_001_800);
-        let next = UNIX_EPOCH + Duration::from_secs(1_800_003_600);
+        let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let after = |s: u64| at + Duration::from_secs(s);
         let url = |s: &str| canonical(s).unwrap();
         let relay = async |s: &str| db.store().relay_id(&url(s), "operator").await.unwrap();
-        let host_hour =
-            async |s: &str| c.url_host(&url(s), at).await.unwrap().unwrap().1.conns_hour;
+        // The connections that are not back at a time: of the relay and of its host.
+        let used = async |s: &str, at: SystemTime| {
+            let (row, host) = c.url_host(&url(s), at).await.unwrap().unwrap();
+            let used = |conns: Conns, full: Option<SystemTime>| {
+                conns.used(full.map_or(0, unix_ms), unix_ms(at))
+            };
+            (
+                used(RELAY_CONNS, row.conns_full),
+                used(HOST_CONNS, host.conns_full),
+            )
+        };
+        let spent = |s: u64, host: bool| {
+            let until = after(s);
+            Err(NoClass::Spent { until, host })
+        };
 
         assert_eq!(
             admitted(&c, &url("wss://nobody.test"), at).await.unwrap(),
@@ -1633,38 +1641,26 @@ pub(crate) mod tests {
             .get(0);
         assert_eq!(rows, 0);
 
-        // The relay: 12 dials go, each counted, then the hour is spent for it.
-        let one = relay("wss://one.test").await;
-        let mut gone = 0;
-        let spent = loop {
-            match admitted(&c, &url("wss://one.test"), at).await.unwrap() {
-                Ok(row) => {
-                    assert_eq!(row, Some(one));
-                    gone += 1;
-                }
-                Err(no) => break no,
-            }
-            assert!(gone <= 12, "{gone} dials in one hour");
-        };
+        // The relay: 12 dials go, each counted, then the next is 5 min away.
+        let name = "wss://one.test";
+        let one = relay(name).await;
+        for i in 0..12 {
+            let got = admitted(&c, &url(name), at).await.unwrap();
+            assert_eq!(got, Ok(Some(one)), "dial {i}");
+        }
         assert_eq!(
-            (gone, spent, conns(&db, one).await),
-            (
-                12,
-                NoClass::Spent {
-                    until: next,
-                    host: false
-                },
-                12
-            )
+            admitted(&c, &url(name), at).await.unwrap(),
+            spent(300, false)
         );
+        assert_eq!(used(name, at).await, (12, 12));
         assert_eq!(
-            admitted(&c, &url("wss://one.test"), next).await.unwrap(),
+            admitted(&c, &url(name), after(300)).await.unwrap(),
             Ok(Some(one))
         );
-        assert_eq!(conns(&db, one).await, 1);
+        assert_eq!(used(name, after(300)).await, (12, 8));
 
-        // The host: six relays with 10, 10, 10, 10, 10 and 9 of this hour; the 60th goes, then the host is spent
-        // with 9 for the relay itself.
+        // The host: six relays with 10, 10, 10, 10, 10 and 9; the 60th goes, then the next is 1 min away, with 2 left
+        // for the relay itself.
         let mut two = Vec::new();
         for i in 0..6 {
             let r = relay(&format!("wss://two.test/{i}")).await;
@@ -1675,89 +1671,71 @@ pub(crate) mod tests {
         }
         let last = url("wss://two.test/5");
         assert_eq!(admitted(&c, &last, at).await.unwrap(), Ok(Some(two[5])));
-        assert_eq!(host_hour("wss://two.test/5").await, 60);
-        assert_eq!(
-            admitted(&c, &last, at).await.unwrap(),
-            Err(NoClass::Spent {
-                until: next,
-                host: true
-            })
-        );
-        assert_eq!(host_hour("wss://two.test/5").await, 60);
+        assert_eq!(admitted(&c, &last, at).await.unwrap(), spent(60, true));
+        assert_eq!(used("wss://two.test/5", at).await, (10, 60));
 
         // A pause with budget left: no dial until its end, nothing counted; after it the dial goes.
-        let three = relay("wss://three.test").await;
-        let until = at + Duration::from_secs(600);
+        let name = "wss://three.test";
+        let three = relay(name).await;
+        let until = after(600);
         c.pause_host(three, at, until, 600).await.unwrap();
         assert_eq!(
-            admitted(&c, &url("wss://three.test"), at).await.unwrap(),
+            admitted(&c, &url(name), at).await.unwrap(),
             Err(NoClass::Paused(until))
         );
-        assert_eq!(conns(&db, three).await, 0);
+        assert_eq!(used(name, at).await, (0, 0));
         assert_eq!(
-            admitted(&c, &url("wss://three.test"), until).await.unwrap(),
+            admitted(&c, &url(name), until).await.unwrap(),
             Ok(Some(three))
         );
 
-        // A probe of three dials: two more, in the same hour.
-        let dials = |dials| Sent {
+        // A probe of four dials, one of which reached nothing: two more.
+        let sent = |dials, back| Sent {
             dials,
+            back,
             ..Sent::default()
         };
-        dials(3).count(&c, three, until).await;
-        assert_eq!(conns(&db, three).await, 3);
+        sent(4, 1).count(&c, (three, &url(name)), until).await;
+        assert_eq!(used(name, until).await, (3, 3));
+        // One whose name had no address any more: it dialled nothing.
+        let got = admitted(&c, &url(name), until).await.unwrap();
+        assert_eq!(got, Ok(Some(three)));
+        sent(0, 0).count(&c, (three, &url(name)), until).await;
+        assert_eq!(used(name, until).await, (3, 3));
 
         // Two relays of one host: the dials of the one with the higher id count in its own row, so its 13th waits
-        // and the other keeps its hour.
+        // and the other keeps its budget.
         let low = relay("wss://four.test/a").await;
         let high = relay("wss://four.test/b").await;
         assert!(low.0 < high.0);
-        let b = url("wss://four.test/b");
-        for i in 0..CONNECTIONS_PER_RELAY {
-            assert_eq!(
-                admitted(&c, &b, at).await.unwrap(),
-                Ok(Some(high)),
-                "dial {i}"
-            );
+        let (a, b) = ("wss://four.test/a", "wss://four.test/b");
+        for i in 0..12 {
+            let got = admitted(&c, &url(b), at).await.unwrap();
+            assert_eq!(got, Ok(Some(high)), "dial {i}");
         }
-        assert_eq!(
-            admitted(&c, &b, at).await.unwrap(),
-            Err(NoClass::Spent {
-                until: next,
-                host: false
-            })
-        );
-        assert_eq!((conns(&db, high).await, conns(&db, low).await), (12, 0));
-        dials(2).count(&c, high, next).await;
-        assert_eq!((conns(&db, high).await, conns(&db, low).await), (1, 0));
+        assert_eq!(admitted(&c, &url(b), at).await.unwrap(), spent(300, false));
+        assert_eq!((used(b, at).await, used(a, at).await), ((12, 12), (0, 12)));
+        let hour = after(3_600);
+        sent(2, 0).count(&c, (high, &url(b)), hour).await;
+        assert_eq!(used(b, hour).await, (1, 1));
 
         // A URL of no relay on a host that has relays: 12 dials go, in the row of the lowest relay of the host, and
         // the 13th waits, as for a relay; the host itself has budget left.
         let first = relay("wss://five.test/a").await;
-        let second = relay("wss://five.test/b").await;
+        relay("wss://five.test/b").await;
         let unknown = url("wss://five.test/unknown");
-        for i in 0..CONNECTIONS_PER_RELAY {
-            assert_eq!(
-                admitted(&c, &unknown, at).await.unwrap(),
-                Ok(Some(first)),
-                "dial {i}"
-            );
+        for i in 0..12 {
+            let got = admitted(&c, &unknown, at).await.unwrap();
+            assert_eq!(got, Ok(Some(first)), "dial {i}");
         }
-        assert_eq!(
-            admitted(&c, &unknown, at).await.unwrap(),
-            Err(NoClass::Spent {
-                until: next,
-                host: false
-            })
-        );
-        let counts = (conns(&db, first).await, conns(&db, second).await);
-        assert_eq!(counts, (12, 0));
-        assert_eq!(host_hour("wss://five.test/a").await, 12);
+        assert_eq!(admitted(&c, &unknown, at).await.unwrap(), spent(300, false));
+        assert_eq!(used("wss://five.test/a", at).await, (12, 12));
+        assert_eq!(used("wss://five.test/b", at).await, (0, 12));
     }
 
     // Property: the problem of a probe that dialled and gave no class names its counts only when `admitted` gave a
     // row; a host with no relay in the registry has none. Source of truth: `admitted`, which gives
-    // `None` for such a host with no row written (`admitted_reads_and_counts_the_hour`).
+    // `None` for such a host with no row written (`admitted_reads_and_counts_the_budget`).
     #[test]
     fn problem_names_only_a_written_count() {
         let url = canonical("wss://relay.test").unwrap();

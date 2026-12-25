@@ -125,13 +125,13 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         let Some(_unit) = self.net.parts.unit(r.url.host(), Use::Ssl, s.at_ms) else {
             return none("the rest of its host has no room");
         };
-        let kept = self.kept(r.url.as_str(), s.at_ms);
+        let kept = self.kept(r.url.as_str());
         let mut row = match self.net.budget(r, s.at_ms, kept, Share::Unit).await {
             Ok(_) => {
                 let net = self.net;
                 let shaken = ssl::handshake(&r.url, &net.guard, &net.resolver, &net.table);
                 let Some(shaken) = turn.open(Box::pin(shaken)).await else {
-                    return none("its connection would wait for the next hour");
+                    return none("its connection would wait for the budget");
                 };
                 let shaken = shaken.map_err(|failed| failed.reason);
                 let presented = shaken.as_ref().ok().and_then(|s| s.presented.as_ref());

@@ -820,7 +820,7 @@ pub(in crate::stats) async fn sum(
     let restricted = ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into());
     let of_table = match step.table {
         "delay_first" => vec![restricted],
-        "cited_day" => vec![("places", limits.most_cited.into()), restricted],
+        "cited_day" => vec![("places", limits.most_cited.into())],
         _ => return run::statement(job, session, sql, &[], &file).await,
     };
     let days = format!("SELECT DISTINCT ins FROM {}_part ORDER BY ins", step.table);

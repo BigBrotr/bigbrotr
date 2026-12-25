@@ -54,7 +54,7 @@ fn first_start() -> StatusDoc {
     }
     let collect = &mut roles["collect"];
     collect["relays"] = json!({
-        "live": 412, "beyond_live_budget": 0, "connecting": 1400, "backoff": 0, "paused": 0, "refusing": 0,
+        "live": 412, "beyond_live_budget": 0, "connecting": 1380, "spent": 20, "backoff": 0, "paused": 0, "refusing": 0,
         "history": 1812, "history_done": 0
     });
     collect["ingest"]["events_per_s"] = json!(61.2);
@@ -237,7 +237,7 @@ fn no_answer_yet() -> StatusDoc {
     let mut doc = first_start();
     let now = doc.as_of_ms;
     let c = doc.roles.collect.as_mut().unwrap();
-    (c.relays.connecting, c.relays.backoff) = (1812, 0);
+    (c.relays.connecting, c.relays.spent, c.relays.backoff) = (1812, 0, 0);
     (c.relays.live, c.ingest.events_per_s) = (0, 0.0);
     (doc.seen, doc.lag.live_p95_s) = (None, None);
     doc.sightings = nothing_so_far(now);
@@ -502,8 +502,8 @@ pub(in crate::render) fn relay_now() -> RelayNow {
         "silence_closes": 0, "seen_on_no_other": 0.004,
         "host": {
             "requests_today": 8_204, "requests_per_minute_max": 20,
-            "relay_connections_hour": 3, "relay_connections_hour_max": 12,
-            "host_connections_hour": 7, "host_connections_hour_max": 60,
+            "relay_connections_left": 9, "relay_connections_max": 12,
+            "host_connections_left": 53, "host_connections_max": 60, "next_connection_ms": null,
             "refusals_today": 0, "paused_until_ms": null
         },
         "spot_checks_today": { "passed": 6 }, "broad_filters_refused": false, "depth_limit": null
@@ -517,7 +517,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(),
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
-        "relays": { "live": 1805, "beyond_live_budget": 2, "connecting": 0, "backoff": 2, "paused": 1, "refusing": 2,
+        "relays": { "live": 1804, "beyond_live_budget": 2, "connecting": 0, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
                     "history": 1812, "history_done": 1211 },
         "revisit": [
             { "relay": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
@@ -534,6 +534,9 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
                 "relays": ["wss://filter.example.org/a", "wss://filter.example.org/b"]
             }
         ],
+        "spent": [
+            { "relay": "wss://busy.example.net", "relay_id": 733, "next_attempt_ms": NOW + 4 * min }
+        ],
         "backoff": [
             backoff("wss://down.example.org", 88, 4, 3 * min, "timeout"),
             backoff("wss://gone.example.org", 412, 19, 55 * min, "dns")
@@ -542,13 +545,37 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     .unwrap()
 }
 
+// status::a_spent_budget_is_no_fault_of_this_host
+//
+// Property: with no relay read live, `status relays` sends the operator to the network of the host only while a new
+// connection fails or waits for its answer: a relay whose budget of new connections is spent connects again by itself.
+// Source of truth: docs/spec/collect.md#limits (the next connection comes back within 5 min), docs/spec/cli.md#status.
+#[test]
+fn a_spent_budget_is_no_fault_of_this_host() {
+    let said = |spent: u32, connecting: u32, backoff: u32| {
+        let mut doc = all_live(false);
+        let of = doc.relays.as_mut().unwrap();
+        (of.live, of.spent, of.connecting, of.backoff) = (0, spent, connecting, backoff);
+        relays_part(&doc, &PIPE)
+    };
+    let text = said(1, 0, 0);
+    let start = "answer\tNo relay is read live now, of 1 relay: 1 has no new connection left. ";
+    assert!(text.contains(start), "{text}");
+    assert!(!text.contains("network"), "{text}");
+    for (spent, connecting, backoff) in [(1, 0, 1), (1, 1, 0), (0, 0, 1)] {
+        let text = said(spent, connecting, backoff);
+        assert!(text.contains("Look at the network"), "{text}");
+    }
+}
+
 /// Every relay is read live, and the first hour: no tick yet.
 fn all_live(first: bool) -> RelaysDoc {
     let mut doc = out_of_live();
-    (doc.revisit, doc.paused, doc.backoff) = (Vec::new(), Vec::new(), Vec::new());
+    (doc.revisit, doc.paused) = (Vec::new(), Vec::new());
+    (doc.spent, doc.backoff) = (Vec::new(), Vec::new());
     let of = doc.relays.as_mut().unwrap();
-    (of.live, of.beyond_live_budget, of.backoff) = (1812, 0, 0);
-    (of.paused, of.refusing) = (0, 0);
+    (of.live, of.beyond_live_budget) = (1812, 0);
+    (of.spent, of.backoff, of.paused, of.refusing) = (0, 0, 0, 0);
     if first {
         (doc.collect, doc.heartbeat_age_s, doc.relays) = (None, None, None);
     }
@@ -1122,8 +1149,9 @@ pub(in crate::render) fn largest_relay_now() -> RelayNow {
     far.invalid =
         Some(json!({ "id": LARGEST, "signature": LARGEST, "filter": LARGEST, "size": LARGEST }));
     let h = &mut far.host;
-    (h.requests_today, h.relay_connections_hour) = (i64::MAX, i64::MAX);
-    (h.host_connections_hour, h.refusals_today) = (i64::MAX, i64::MAX);
+    (h.requests_today, h.refusals_today) = (i64::MAX, i64::MAX);
+    (h.relay_connections_left, h.host_connections_left) = (0, 0);
+    h.next_connection_ms = Some(NOW + 300_000);
     h.paused_until_ms = Some(NOW);
     far.next_attempt_ms = Some(NOW + 86_400_000);
     far.depth_limit = Some(NOW / 1_000);
@@ -1148,6 +1176,7 @@ fn largest_relays() -> RelaysDoc {
     let paused = &mut doc.paused[0];
     paused.host = "h".repeat(253);
     paused.reasons = vec!["rate-limited".to_owned(); 8];
+    doc.spent[0].url.clone_from(&far);
     let backoff = &mut doc.backoff[0];
     backoff.url = far;
     (backoff.reason, backoff.attempts) = (Some(many_words()), i32::MAX);
@@ -1182,12 +1211,12 @@ fn largest_backup() -> BackupDoc {
 fn long_groups_are_cut() {
     let mut doc = out_of_live();
     let one = doc.backoff[0].clone();
-    (doc.revisit, doc.paused) = (Vec::new(), Vec::new());
+    (doc.revisit, doc.paused, doc.spent) = (Vec::new(), Vec::new(), Vec::new());
     for (n, more) in [(10, false), (1_011, true)] {
         doc.backoff = vec![one.clone(); n];
         let tty = relays_part(&doc, &TTY);
         assert!(
-            tty.contains("\ndaily     none\nwaiting   none\nbackoff   1"),
+            tty.contains("\ndaily     none\nwaiting   none\nspent     none\nbackoff   1"),
             "{tty}"
         );
         assert_eq!(tty.matches(&one.url).count(), 10);
@@ -1599,7 +1628,8 @@ fn no_collect_is_to_run() {
 fn a_record_of_one_relay() {
     let mut doc = first_start();
     let r = &mut doc.roles.collect.as_mut().unwrap().relays;
-    (r.live, r.connecting, r.history, r.history_done) = (1, 0, 1, 0);
+    (r.live, r.connecting, r.spent) = (1, 0, 0);
+    (r.history, r.history_done) = (1, 0);
     let seen = doc.seen.as_mut().unwrap();
     (seen.events, seen.relays) = (1, 1);
     let text = status(&doc, &TTY);

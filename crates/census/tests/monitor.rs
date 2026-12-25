@@ -237,8 +237,8 @@ mod monitor {
         guard: Guard,
         cdn: &str,
     ) -> Net<Hosts> {
-        // No dial of a check waits for the next hour.
-        let time: Arc<dyn Clock> = Arc::new(Virtual::new(clock).no_hour());
+        // No dial of a check waits for a new connection.
+        let time: Arc<dyn Clock> = Arc::new(Virtual::new(clock).a_minute_at_most());
         let cdn = CdnRanges::parse(cdn).unwrap();
         Net::new(
             guard,
@@ -447,7 +447,7 @@ mod monitor {
         let conns: i64 =
             w.db.postgres()
                 .query_one(
-                    "SELECT conns_hour::bigint FROM relay_status WHERE relay = $1",
+                    "SELECT conns_day::bigint FROM relay_status WHERE relay = $1",
                     &[&ids[0].cast_signed()],
                 )
                 .await

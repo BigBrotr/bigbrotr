@@ -8,6 +8,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
+use bigbrotr_core::pace::RELAY_CONNS;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::service::Service;
 use bigbrotr_core::url::canonical;
@@ -75,7 +76,7 @@ fn ms(t: SystemTime) -> i64 {
 fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 600_000,
-        "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "backoff": 1, "paused": 0,
+        "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "spent": 0, "backoff": 1, "paused": 0,
                     "refusing": 0, "history": 19, "history_done": 0 },
         "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
                     "repeated_bodies_share": 0.0125 },
@@ -422,7 +423,9 @@ async fn relays_and_backup_parts() {
 
     let text = stdout(&with_file(&listed, &["status", "relays"], &env));
     assert!(
-        text.contains("\ndaily\tnone\nwaiting\tnone\nbackoff\twss://down.example.net\t"),
+        text.contains(
+            "\ndaily\tnone\nwaiting\tnone\nspent\tnone\nbackoff\twss://down.example.net\t"
+        ),
         "{text}"
     );
 
@@ -447,6 +450,51 @@ async fn relays_and_backup_parts() {
     for path in [&discovered, &listed] {
         std::fs::remove_file(path).unwrap();
     }
+}
+
+// status::spent_budget_is_named. Property: a relay whose live socket waits for a new connection stands in `status relays`
+// in a group of its own, with what it waits for and when that ends: the time that the shared budget of the relay gives,
+// 5 min after its 12 connections went. Source of truth: docs/spec/collect.md#limits (12, one back each 5 min) and
+// docs/spec/cli.md#status (the table "Parts"); the twelve connections counted here as another role counts them. What
+// `relay show`, `relay check` and the first screen say of it: the screens `relay/show-spent` and `status/unknown`, and
+// `cli_in_budget`.
+#[tokio::test]
+async fn spent_budget_is_named() {
+    let db = TempDb::postgres_only().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let (pg, url) = (db.postgres(), db.postgres_url());
+    let coordination = Coordination::connect(&url).await.unwrap();
+    let name = canonical("wss://spent.example.net").unwrap();
+    let relay = db.store().relay_id(&name, "operator").await.unwrap();
+    for _ in 0..12 {
+        coordination.count_connection(relay, now).await.unwrap();
+    }
+    let (row, _) = coordination.url_host(&name, now).await.unwrap().unwrap();
+    let next = RELAY_CONNS.room_at(row.conns_full, now, 0).unwrap_err();
+    assert_eq!(next, now + Duration::from_secs(300));
+    let id = i32::try_from(relay.0).unwrap();
+    let tick = Tick {
+        socket: Socket::Spent,
+        next_attempt: Some(next),
+        ..Tick::new(id)
+    };
+    relay_status::upsert_changed(pg, now, &[tick])
+        .await
+        .unwrap();
+    let path = format!("{}/{}-spent.toml", env!("CARGO_TARGET_TMPDIR"), db.name());
+    let file = "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"8GB\"\n";
+    std::fs::write(&path, file).unwrap();
+    let env = [("BIGBROTR_POSTGRES_URL", url.as_str())];
+    let doc = stdout(&with_file(&path, &["status", "relays", "--json"], &env));
+    let doc: Value = serde_json::from_str(&doc).unwrap();
+    let want = json!([{ "relay": name.as_str(), "relay_id": id, "next_attempt_ms": ms(next) }]);
+    assert_eq!(doc["spent"], want, "{doc}");
+    assert_eq!(doc["backoff"], json!([]), "{doc}");
+    let text = stdout(&with_file(&path, &["status", "relays"], &env));
+    let line = "\nspent\twss://spent.example.net\tthe shared budget of new connections is spent\tnext attempt in ";
+    assert!(text.contains(line), "{text}");
+    std::fs::remove_file(&path).unwrap();
 }
 
 // Property: with a file in which every kind is `skip`, a missing `governor` row names maintain, which writes it. With the
@@ -530,7 +578,9 @@ async fn an_installation_with_no_collect() {
         "s3"
     );
     let doc = document(&["status", "relays"], "status.relays");
-    assert_eq!((&doc["revisit"], &doc["backoff"]), (&json!([]), &json!([])));
+    for group in ["revisit", "spent", "backoff"] {
+        assert_eq!(doc[group], json!([]), "{group}");
+    }
     assert_eq!(doc["paused"][0]["host"], "paused.example.net");
     let text = stdout(&run(&["status", "relays"]));
     let head = "answer\tCollect does not run: the file names no relay, or stores no kind. Nothing to do.\n\

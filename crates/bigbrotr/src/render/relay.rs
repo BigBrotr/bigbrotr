@@ -23,7 +23,7 @@ use super::form::{
 use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words, wrap};
-use super::status::relays::beyond;
+use super::status::relays::{SPENT, beyond};
 use super::status::{Next, duration, reads_nothing, runs};
 use crate::cli::Style;
 use crate::relay::RelayShown;
@@ -642,6 +642,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         Some("revisit") => ", and is read once a day",
         Some("refused") => ": it is asked again when its pause ends",
         Some("backoff") => ": it is asked again by itself",
+        Some("spent") => ", and collect waits for its next new connection",
         Some(_) => ", and collect connects to it now",
     };
     (format!("This relay {is}{read}."), Vec::new())
@@ -735,7 +736,14 @@ fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
             .map(|f| format!("asks {}", asks(f)))
             .collect(),
     );
-    if now.attempts > 0 {
+    if l.socket == "spent" {
+        // `attempts` counts the one that waits.
+        let next = now.next_attempt_ms;
+        lines.push(vec![next.map_or_else(
+            || SPENT.to_owned(),
+            |t| format!("{SPENT}: the next at {} UTC", second(t)),
+        )]);
+    } else if now.attempts > 0 {
         let mut wait = vec![counted(
             style,
             unsigned(now.attempts),
@@ -788,13 +796,20 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
                     |until| format!("paused until {} UTC", second(until)),
                 ),
             ],
-            vec![format!(
-                "new connections this hour {} of {} (host {} of {})",
-                n(h.relay_connections_hour),
-                h.relay_connections_hour_max,
-                n(h.host_connections_hour),
-                h.host_connections_hour_max
-            )],
+            [
+                Some(format!(
+                    "new connections left {} of {} (host {} of {})",
+                    h.relay_connections_left,
+                    h.relay_connections_max,
+                    h.host_connections_left,
+                    h.host_connections_max
+                )),
+                h.next_connection_ms
+                    .map(|t| format!("the next at {} UTC", second(t))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         ],
     );
     let of = |result: &str| {

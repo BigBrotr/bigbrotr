@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_replay::loadtest::ch::Ch;
 use bigbrotr_replay::loadtest::pass::{self, Item, Op, ROW5_PARTS, ROWS, Verdict};
 use bigbrotr_replay::loadtest::report::Measure;
@@ -316,7 +317,11 @@ impl TempCh {
             .split(';')
             .find(|s| s.contains(&head))
             .unwrap_or_else(|| panic!("{table} in 0001_record.sql"));
-        let ddl = ddl.replace(&head, &format!("CREATE TABLE {}.{table} (", self.name));
+        // the kinds of a table that is cut by them, as `migrate` writes them
+        let restricted = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
+        let ddl = ddl
+            .replace(&head, &format!("CREATE TABLE {}.{table} (", self.name))
+            .replace("{restricted_kinds}", &restricted);
         self.ch.query(&ddl).unwrap();
     }
 }

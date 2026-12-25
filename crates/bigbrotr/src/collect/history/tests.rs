@@ -226,28 +226,6 @@ impl NetClock for PlanNet {
     }
 }
 
-/// The clock of the host table of a test that spends the new connections of an hour (`Wiring::one_hour`): that of the
-/// others, but its Unix time stands at `START_S`, the start of an hour, so no next hour gives them back while the test
-/// runs.
-struct OneHour(PlanNet);
-
-impl NetClock for OneHour {
-    fn now(&self) -> Duration {
-        self.0.now()
-    }
-
-    fn unix_ms(&self) -> i64 {
-        i64::try_from(START_S * 1_000).unwrap()
-    }
-
-    fn sleep(
-        &self,
-        wait: Duration,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        self.0.sleep(wait)
-    }
-}
-
 /// What a test changes in the wiring of `Role::start`.
 struct Wiring {
     /// Each step moves the plan's clock on by this.
@@ -267,8 +245,6 @@ struct Wiring {
     /// A refusal pause ends on the plan's clock, and the rows of the actors have its times; else both are on the wall
     /// clock, as in the role (`PlanNet::wall`).
     plan_net: bool,
-    /// The host table runs on `OneHour`.
-    one_hour: bool,
     /// The steps of the plan before this role: a role that starts after another goes on from its clock.
     first_step: u64,
     /// `Tapped::fail_first` from before the runner starts.
@@ -366,7 +342,6 @@ impl Default for Wiring {
             hold_fetched: None,
             hold_from: Vec::new(),
             plan_net: false,
-            one_hour: false,
             first_step: 0,
             fail_first: Vec::new(),
             fail_walk: Vec::new(),
@@ -422,6 +397,8 @@ async fn asks_one_month_each(db: &TempDb, ids: &[RelayId], class: Class) {
 struct Tapped {
     /// The need ids of each session.
     need: HashMap<SessionId, Vec<EventId>>,
+    /// The ids without a body that the stage took from each session (`actor::Took`).
+    took: HashMap<SessionId, u64>,
     /// The ends of NEG sessions with a need list that the tap did not pass while `hold_neg_end` held, until the
     /// test releases their relay (`Role::release`).
     held: Vec<SessionEnd>,
@@ -463,6 +440,24 @@ struct Tapped {
     pages: Vec<(u64, u64, u64)>,
     /// Each other log line of the runner: the plan step, its message and its number fields.
     log: Vec<(u64, String, BTreeMap<&'static str, u64>)>,
+}
+
+/// Counts the answer of the stage to a need list of `session` in `Tapped::took`, and gives it on.
+fn count_took(
+    session: SessionId,
+    reply: &mut oneshot::Sender<actor::Took>,
+    tapped: &Arc<Mutex<Tapped>>,
+) {
+    let (tx, rx) = oneshot::channel();
+    let (reply, tapped) = (std::mem::replace(reply, tx), Arc::clone(tapped));
+    tokio::spawn(async move {
+        if let Ok(took) = rx.await {
+            if took.taken {
+                *tapped.lock().unwrap().took.entry(session).or_default() += took.wanted;
+            }
+            let _ = reply.send(took);
+        }
+    });
 }
 
 /// Gives `Tapped::pages` each `sweep page` event of the runner, with the plan step at that event, and `Tapped::log`
@@ -815,7 +810,7 @@ impl Role {
                             continue;
                         }
                     }
-                    let r = match r {
+                    let mut r = match r {
                         Report::SessionEnd(mut e) if e.method == Method::Neg => {
                             let failed = {
                                 let mut t = tapped.lock().unwrap();
@@ -883,6 +878,9 @@ impl Role {
                         }
                         _ => {}
                     }
+                    if let Report::Need { session, reply, .. } = &mut r {
+                        count_took(*session, reply, &tapped);
+                    }
                     if stage_tx.send(r).await.is_err() {
                         return;
                     }
@@ -917,12 +915,7 @@ impl Role {
             table,
             wall: !wiring.plan_net,
         };
-        let of_table: Arc<dyn NetClock> = if wiring.one_hour {
-            Arc::new(OneHour(clock(true)))
-        } else {
-            Arc::new(clock(true))
-        };
-        shared.table = Table::new(of_table, &NetMetrics::default());
+        shared.table = Table::new(Arc::new(clock(true)), &NetMetrics::default());
         shared.clock = Arc::new(clock(false));
         for url in &wiring.paused {
             let pause = Pause {

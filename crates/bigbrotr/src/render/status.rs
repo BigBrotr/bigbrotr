@@ -483,6 +483,11 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
     facts.extend(
         [
             (r.connecting, "connects now", "connect now"),
+            (
+                r.spent,
+                "has no new connection left",
+                "have no new connection left",
+            ),
             (r.backoff, "does not connect now", "do not connect now"),
             (r.paused, "waits", "wait"),
             (r.refusing, "refuses", "refuse"),
@@ -505,6 +510,7 @@ pub(super) fn collected(r: &CollectRelays) -> u64 {
         r.live,
         r.beyond_live_budget,
         r.connecting,
+        r.spent,
         r.backoff,
         r.paused,
         r.refusing,

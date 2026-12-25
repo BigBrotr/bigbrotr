@@ -245,7 +245,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | session status | how a session ended: `open`, `ok`, `interrupted`, `saturated`, `refused_auth`, `refused_size`, `refused_age`, `refused`, `violation`, `no_credit`, `inconsistent`. `no_credit`: the governor stopped it | `status` | the word with a space for `_` | head `status` | A C S X | "state", "result" |
 | actor | The task in collect that owns the sockets of one relay. | — | — | — | D | "worker", "connection" |
 | window | a range on the `created_at` axis that a session asks or covers | `t_from`, `t_to`; `windows[]` | "2026-11-28 → 2026-11-29" | `relay sync --month M` | A C S X | `--window` as a flag; a span that ends now |
-| socket state | Where the actor of a relay stands: `probe`, `connected`, `backoff`, `refused` (its host is paused), `revisit` (no live socket: the collect share holds no more live sockets, or the address cap; the relay gets the daily `REQ` walk of the last 48 h, [collect.md#relays](collect.md#relays)). | `live.socket` | the word | `--socket`; `status relays` | A C | "connection state" |
+| socket state | Where the actor of a relay stands: `probe`, `connected`, `backoff`, `refused` (its host is paused), `spent` (the shared budget of new connections of the relay or of its host is spent, [collect.md#limits](collect.md#limits)), `revisit` (no live socket: the collect share holds no more live sockets, or the address cap; the relay gets the daily `REQ` walk of the last 48 h, [collect.md#relays](collect.md#relays)). | `live.socket` | the word | `--socket`; `status relays` | A C | "connection state" |
 | live · history | reading what relays send now · asking for the past (`req` or `neg`) | `sockets {live, history}`; `relays.live`, `relays.history_done` | "live", "history" | the lines `collect` and `history` of `status` | A C W | "realtime", "backfill", "sync" |
 | received | the events that a relay sent in the sessions of this installation, repeats of known events included; a session is counted when it ends | `received {last_24h, total, rejected, announced, open_sessions}`, the last one for the sessions that are not counted yet; `received_per_s`; `found` of a session | "events received, 24 h" | `status collect` | A C W | `copies`; "sightings" (another count); "messages" |
 | credit | The share of history work the governor allows now, from 0 to 100%. | `governor.credit_share` | "history speed 40 %"; "credit" only under `-v` | `status history` | A C L | "budget" (the limit of a read), "quota" (a token has one) |
@@ -446,7 +446,7 @@ client accepts a value that it does not know.
 | round outcome | `round_outcome` | `answered`, `limited`, `failed`, `refused`, `unknown` | yes |
 | relay class | `class` | `nip77`, `paged`, `live` | yes |
 | network | `network` | `clearnet`, `tor`, `i2p`, `loki`, `import` | yes |
-| socket state | `live.socket` | `probe`, `connected`, `backoff`, `refused`, `revisit` | yes |
+| socket state | `live.socket` | `probe`, `connected`, `backoff`, `refused`, `spent`, `revisit` | yes |
 | check type | `type` | `open`, `read`, `write`, `stored`, `retained`, `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, `live` | yes |
 | check status | `status` | `ok`, `fail`, `skip`, `unknown` | no |
 | check reason | `reason` | the list of `census.md#checks`, with hyphens: `timeout`, `port-closed`, `rate-limited`, `after-auth`, … | yes |

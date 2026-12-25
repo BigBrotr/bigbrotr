@@ -42,7 +42,7 @@
 //!
 //! The sessions, the probes and the body requests share the history pool. `Runner::ways` says, before each choice of
 //! one of them, which relays can get work and how many places are free: a relay whose work would wait for a new
-//! connection of the hour gets none, and a relay with bodies to serve keeps its socket for one visit
+//! connection gets none, and a relay with bodies to serve keeps its socket for one visit
 //! (docs/spec/collect.md#limits, "History sockets").
 //!
 //! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) comes from its
@@ -489,8 +489,9 @@ pub(super) struct Runner {
     /// The relays that wait for their probe, the ones with the fewest failed probes in a row first: a probe takes a
     /// socket of the history pool.
     unprobed: BTreeSet<(u32, RelayId)>,
-    /// The failed probes in a row of each relay, with their wait. Not `ladder`: a probe covers no window, so it ends no
-    /// run of failed sessions, and a run of failed sessions does not hold the probe that NIP-77 errors ask for.
+    /// The failed probes and body requests in a row of each relay, with their wait. Not `ladder`: they cover no window,
+    /// so they end no run of failed sessions, and a run of failed sessions does not hold the probe that NIP-77 errors ask
+    /// for.
     unreached: Ladder,
     /// The relays with a history session that ended `violation` or `inconsistent`, with its end in Unix seconds, until
     /// `judge` has read it back.
@@ -712,7 +713,7 @@ impl Runner {
         }
     }
 
-    /// A body request is late when its relay answers it for `Setup::slow`, and when its dial waits for the next hour:
+    /// A body request is late when its relay answers it for `Setup::slow`, and when its dial waits for a connection:
     /// the ids that did not come are free for other relays, with no attempt counted, and the turn of its relay in the
     /// sweep ends. Its relay gets nothing more until it ends, and a body that still comes on it counts as any other
     /// (docs/spec/collect.md#slow-request).
@@ -889,9 +890,12 @@ impl Runner {
         self.start_actors(start).await?;
         self.started = true;
         let placed = &self.placed;
-        for ladder in [&mut self.ladder, &mut self.unreached] {
-            ladder.retain(|r| placed.live.contains(&r) || placed.revisit.contains_key(&r));
-        }
+        let placed = |r| placed.live.contains(&r) || placed.revisit.contains_key(&r);
+        self.ladder.retain(placed);
+        // An answer to its live part or to a session ends the run of a relay too (docs/spec/collect.md#backoff).
+        let actors = read_actors(&self.parts.actors);
+        let up = |r| actors.get(&r).map(|a| a.status().outcome) == Some(Some(Outcome::Answered));
+        self.unreached.retain(|r| placed(r) && !up(r));
         Ok(())
     }
 
@@ -1149,13 +1153,58 @@ impl Runner {
         });
     }
 
-    /// How history can reach `relay` now, with its host; `None`: it has no actor.
+    /// How history can reach `relay` now, with its host; `None`: it has no actor. Nothing dials a relay that is down.
     fn reach(&self, relay: RelayId) -> Option<(Reach, String)> {
         if !read_actors(&self.parts.actors).contains_key(&relay) {
             return None;
         }
         let url = self.parts.board.url(relay)?;
-        Some((self.parts.table.reach(&url), url.host().to_owned()))
+        let reach = match self.parts.table.reach(&url) {
+            Reach::Dial(_) if self.down(relay) => Reach::Wait,
+            reach => reach,
+        };
+        Some((reach, url.host().to_owned()))
+    }
+
+    /// Whether the last new connection of `relay` failed and the wait of its failed probes and body requests runs
+    /// (docs/spec/collect.md#history-reach). A relay that answered since is up, whatever waits. The wait of its live part
+    /// says nothing here: it has other causes too, and history can find a relay that is back before it ends.
+    fn down(&self, relay: RelayId) -> bool {
+        let now_ms = u64::try_from(unix_ms(self.now)).unwrap_or(0);
+        self.failed_dial(relay).is_some() && self.unreached.waits(relay, now_ms)
+    }
+
+    /// The state of the live socket of `relay`, when its last new connection failed.
+    fn failed_dial(&self, relay: RelayId) -> Option<Socket> {
+        let actors = read_actors(&self.parts.actors);
+        let status = actors.get(&relay)?.status();
+        matches!(status.outcome, Some(Outcome::Failed(_))).then_some(status.socket)
+    }
+
+    /// A probe or a body request of `relay` ended: with `answered` it ends the run of the failed ones, else it adds to it
+    /// when the last new connection of the relay failed.
+    fn reached(&mut self, relay: RelayId, answered: bool) {
+        let at_ms = u64::try_from(unix_ms(self.now)).unwrap_or(0);
+        let end = ladder::End {
+            at_ms,
+            status: if answered {
+                Status::Ok
+            } else {
+                Status::Interrupted
+            },
+            of: ladder::Of::Other,
+            covered: answered,
+            own_close: self.failed_dial(relay).is_some(),
+            spread: self.spread(relay, at_ms),
+        };
+        self.unreached.end(relay, end);
+        if end.own_close && !answered {
+            tracing::debug!(
+                relay_id = relay.0,
+                failures = self.unreached.failures(relay),
+                "relay not reached"
+            );
+        }
     }
 
     /// The ways to `relays` now. The places in use are those of the relays with a session, a body request, a probe or a
@@ -1289,7 +1338,7 @@ impl Runner {
 
     /// Probes the relays that wait for it, as many as the history pool has free places. A relay that cannot be probed now
     /// leaves its turn to the next one, until the next read of the probes; so does one whose probe would wait for a new
-    /// connection of the hour.
+    /// connection.
     fn probe_next(&mut self, now: SystemTime) {
         // At credit 0 no step of a probe goes out.
         if self.parts.credit.get() == 0 {
@@ -1299,29 +1348,13 @@ impl Runner {
         while ways.places() > 0
             && let Some((_, relay)) = self.unprobed.pop_first()
         {
-            if self.may_probe(relay, now) && ways.take(relay) {
+            let url = self.parts.board.url(relay);
+            let paused = url.is_some_and(|u| self.parts.table.paused(&u).is_some());
+            let waits = self.failed_dial(relay) == Some(Socket::Backoff);
+            if !paused && !waits && ways.take(relay) {
                 self.probe(relay, now);
             }
         }
-    }
-
-    /// Whether a probe of `relay` goes out now (docs/spec/collect.md#class): not in the pause of its host, and, when
-    /// its last new connection failed, not in the wait of its live part or of its failed probes. A relay that answered
-    /// since is up, whatever waits.
-    fn may_probe(&self, relay: RelayId, now: SystemTime) -> bool {
-        let paused = |u| self.parts.table.paused(&u).is_some();
-        if self.parts.board.url(relay).is_some_and(paused) {
-            return false;
-        }
-        let Some(status) = read_actors(&self.parts.actors)
-            .get(&relay)
-            .map(Acting::status)
-        else {
-            return false;
-        };
-        let at_ms = u64::try_from(unix_ms(now)).unwrap_or(0);
-        !(matches!(status.outcome, Some(Outcome::Failed(_)))
-            && (status.socket == Socket::Backoff || self.unreached.waits(relay, at_ms)))
     }
 
     /// Probes `relay`, with the ids of `probe::step_ids` for step 4. A read of them that fails probes nothing: the
@@ -1361,26 +1394,7 @@ impl Runner {
     /// pause, no credit), or after the wait of the failure ladder when the relay was not reached.
     async fn probed(&mut self, relay: RelayId, probed: Option<Probed>) {
         self.probing.remove(&relay);
-        let failed = read_actors(&self.parts.actors)
-            .get(&relay)
-            .is_some_and(|a| matches!(a.status().outcome, Some(Outcome::Failed(_))));
-        let at_ms = u64::try_from(unix_ms(self.now)).unwrap_or(0);
-        let (status, covered) = match probed {
-            Some(_) => (Status::Ok, true),
-            None => (Status::Interrupted, false),
-        };
-        let spread = self.spread(relay, at_ms);
-        self.unreached.end(
-            relay,
-            ladder::End {
-                at_ms,
-                status,
-                of: ladder::Of::Other,
-                covered,
-                own_close: failed,
-                spread,
-            },
-        );
+        self.reached(relay, probed.is_some());
         self.probe_next(self.now);
         let Some(p) = probed else {
             return;
@@ -1483,16 +1497,18 @@ impl Runner {
             let Some(class) = p.probe.class else {
                 continue;
             };
+            let can = ways.can(relay);
             let held = self
                 .parts
                 .board
                 .url(relay)
-                .filter(|u| !ways.can(relay) || self.parts.table.paused(u).is_some());
+                .filter(|u| self.parts.table.paused(u).is_some() || !(can || self.down(relay)));
             if let Some(u) = &held {
                 held_hosts.insert(relay, u.host().to_owned());
-            } else if !(self.probing.contains(&relay)
-                || self.asked.get(&relay).is_some_and(|a| a.late)
-                || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
+            } else if can
+                && !(self.probing.contains(&relay)
+                    || self.asked.get(&relay).is_some_and(|a| a.late)
+                    || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
             {
                 asked.insert(relay);
             }
@@ -2460,6 +2476,9 @@ impl Runner {
             skipped.extend(more);
             (skipped, missed, unsent)
         };
+        if !refused && !budget {
+            self.reached(relay, unsent.is_empty());
+        }
         let not_come: HashSet<&EventId> = missed.iter().chain(&unsent).chain(&skipped).collect();
         let came: Vec<&EventId> = req.ids.iter().filter(|id| !not_come.contains(id)).collect();
         // Not those of a late request that another one brought first.
