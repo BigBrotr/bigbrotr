@@ -399,7 +399,7 @@ async fn user_step_sets_passwords() {
     );
     assert_eq!(login(&db, "collect", db.clickhouse_password()).await, None);
 
-    let user = format!("census_{}", db.name());
+    let user = db.own("step");
     let name = format!("ch_{user}");
     secret_file(&dir, &name, b"first-password\n", 0o600);
     set_users(db.store(), &dir, &[&user], None).await.unwrap();
@@ -458,10 +458,7 @@ async fn refused_at(db: &TempDb, dir: &Path, users: &[&str], file: &Path, rule: 
 async fn key_file_rules() {
     let db = TempDb::new().await;
     let dir = secrets(&db);
-    let (good, census) = (
-        format!("collect_{}", db.name()),
-        format!("census_{}", db.name()),
-    );
+    let (good, census) = (db.own("good"), db.own("other"));
     let users = [good.as_str(), census.as_str()];
     secret_file(&dir, &format!("ch_{good}"), b"good-password\n", 0o600);
     let name = format!("ch_{census}");
@@ -814,7 +811,7 @@ async fn collect_reads_error_counts() {
              WHERE database = 'system' AND table = 'errors' AND (startsWith(user, ?) OR NOT startsWith(user, 't_')) \
              ORDER BY user, column",
         )
-        .bind(db.name())
+        .bind(db.own(""))
         .fetch_all()
         .await
         .unwrap();

@@ -81,8 +81,9 @@ impl Drop for Folder {
     }
 }
 
-/// The SQL user of the user step of a test, `u_<B>`, with its secret file in `secrets`, dropped when the test ends: SQL
-/// users are global on the shared engine, so no test sets the password of `collect`, `census` or `reader`.
+/// The SQL user of the user step of a test, `TempDb::own("step")`, with its secret file in `secrets`, dropped when the
+/// test ends: SQL users are global on the shared engine, so no test sets the password of `collect`, `census` or
+/// `reader`.
 pub(crate) struct User {
     name: String,
     password: String,
@@ -91,7 +92,7 @@ pub(crate) struct User {
 
 impl User {
     pub(crate) fn new(b: &TempDb, secrets: &Folder) -> User {
-        let name = format!("u_{}", b.name());
+        let name = b.own("step");
         let password = format!("pw{}", rand_hex());
         // The file rules of docs/spec/security.md#secrets: `write` leaves mode 0666 less the umask.
         let file = secrets.0.join(format!("ch_{name}"));
