@@ -237,7 +237,11 @@ impl Walk {
     pub fn up_to(mut self, most: usize) -> Self {
         self.most = most.max(self.page);
         // A page above the first one follows a full page of half its size.
-        let before = if self.page > PAGE_START { self.page / 2 } else { 0 };
+        let before = if self.page > PAGE_START {
+            self.page / 2
+        } else {
+            0
+        };
         self.given = Some(before);
         self
     }

@@ -396,11 +396,39 @@ fn last_second_in_doubt() {
     let cases = [
         ("cut, two kinds", unknown(w), of(50, 2), 30, gap(&[]), 6),
         ("cut, one kind", unknown(w), of(50, 1), 30, gap(&[0]), 5),
-        ("cut at the bottom", unknown(from_s), of(50, 2), 30, gap(&[]), 4),
-        ("whole, two kinds", unknown(w), of(30, 2), 500, Vec::new(), 6),
+        (
+            "cut at the bottom",
+            unknown(from_s),
+            of(50, 2),
+            30,
+            gap(&[]),
+            4,
+        ),
+        (
+            "whole, two kinds",
+            unknown(w),
+            of(30, 2),
+            500,
+            Vec::new(),
+            6,
+        ),
         ("whole, one kind", unknown(w), of(30, 1), 500, gap(&[0]), 5),
-        ("a larger answer before", unknown(w), after_more, 500, Vec::new(), 3),
-        ("a known cut", Walk::new(w, None, 500), of(30, 1), 500, Vec::new(), 3),
+        (
+            "a larger answer before",
+            unknown(w),
+            after_more,
+            500,
+            Vec::new(),
+            3,
+        ),
+        (
+            "a known cut",
+            Walk::new(w, None, 500),
+            of(30, 1),
+            500,
+            Vec::new(),
+            3,
+        ),
         ("19 events", unknown(w), of(19, 1), 500, Vec::new(), 3),
     ];
     for (name, walk, events, cut, gaps, requests) in cases {
