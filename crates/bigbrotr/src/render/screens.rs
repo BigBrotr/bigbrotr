@@ -981,6 +981,11 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.status/1",
+        "the line `stored` has them with the events of the imports",
+        "/seen/events",
+    ),
+    (
+        "bigbrotr.status/1",
         "`doctor` prints the schemas",
         "/schema",
     ),
@@ -1014,6 +1019,21 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.status.collect/1",
         "`status` and `status history` print it",
         "/collect/history /collect/relays/history /collect/relays/history_done",
+    ),
+    (
+        "bigbrotr.status.collect/1",
+        "the screens of `status` have the first minute",
+        "/collect/relays/first_dial_s",
+    ),
+    (
+        "bigbrotr.status.relays/1",
+        "the screens of `status` have the first minute",
+        "/relays/first_dial_s",
+    ),
+    (
+        "bigbrotr.status.history/1",
+        "`status` prints the first minute",
+        "/collect/relays/first_dial /collect/relays/first_dial_s",
     ),
     (
         "bigbrotr.status.collect/1",
