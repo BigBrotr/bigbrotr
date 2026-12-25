@@ -344,10 +344,10 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
         Some(number)
     );
 
-    // Doctor with no bound, stopped at its first read of `batch`, which comes after its first read of the record:
+    // Doctor with no bound, stopped at its read of `open_epoch`, which comes after its first read of the record:
     // the test's connection holds the table until its COMMIT.
     db.postgres()
-        .batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE open_epoch IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     let reader = second(&db).await;
