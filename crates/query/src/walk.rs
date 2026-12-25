@@ -54,6 +54,9 @@ const BATCH: usize = 500;
 /// The rows of one statement of a search, which costs the rows with the words in its months whatever its `LIMIT`
 /// (docs/spec/api.md#search). A row takes about 60 bytes.
 const FOUND: usize = 8_192;
+/// The most rows of one statement of a list of ids, which wants up to a million: a row takes about 200 bytes with its
+/// place in the walk, and serve holds those of a statement together.
+const LISTED: usize = 20_000;
 /// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. They
 /// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
 pub(crate) const TERMS: u16 = 502;
@@ -198,7 +201,7 @@ impl Body {
     }
 
     /// The event of a row at the level `full`: as its author signed it.
-    fn whole(self) -> EventBody {
+    pub(crate) fn whole(self) -> EventBody {
         EventBody {
             id: self.id,
             pubkey: self.pubkey,
@@ -330,8 +333,7 @@ struct Absent {
 /// The ids of a filter that no part of it has found: another part can have one, and an event that the reader does not get
 /// is among them, as an id that no event has.
 struct Unfound {
-    /// Their first 8 bytes in lower-case hex, as `id_index` has them.
-    ids: HashSet<String>,
+    ids: HashSet<EventId>,
     /// The looks at the locators before the reads that did not find them.
     looks: Vec<Look>,
 }
@@ -842,8 +844,6 @@ pub(crate) struct Reads<'q> {
     share: Share,
     /// The ids of a filter of a relay that no part has found yet.
     unfound: Option<Unfound>,
-    /// The epochs that a walk by arrival reads; `None`: each one up to its end.
-    epochs: Option<Vec<u64>>,
     /// The most bytes of the events of a page.
     page_bytes: u64,
     /// The end of the time of the budget.
@@ -952,7 +952,6 @@ impl<'q> Reads<'q> {
             is_served: false,
             share: Share::Open,
             unfound: None,
-            epochs: None,
             page_bytes: PAGE_BYTES,
             deadline: Instant::now() + budget.max_time,
         }
@@ -962,13 +961,6 @@ impl<'q> Reads<'q> {
     #[must_use]
     pub(crate) fn of_bytes(self, page_bytes: u64) -> Self {
         Reads { page_bytes, ..self }
-    }
-
-    /// The same for a walk by arrival over `epochs` alone, in their order.
-    #[must_use]
-    pub(crate) fn of_epochs(self, epochs: Vec<u64>) -> Self {
-        let epochs = Some(epochs);
-        Reads { epochs, ..self }
     }
 
     /// The page of `f` after `page`, newest first, on `path` or on the cheapest ones. A request that a limit of its budget
@@ -1248,7 +1240,7 @@ impl<'q> Reads<'q> {
         let mut slicer = slicer(f.since, now(), self.budget.max_rows_to_read);
         let mut start = Start::first(page, f.until);
         // The rows of the next statement that none before it gave.
-        let mut n = want.unwrap_or(BATCH);
+        let mut n = want.unwrap_or(BATCH).min(LISTED);
         let mut have = 0;
         let mut index = None;
         'slices: while slicer.reaches(start.at) {
@@ -1317,7 +1309,7 @@ impl<'q> Reads<'q> {
                 // For a rare match the next statement is longer. A sorted one costs its range whatever its rows; one in
                 // key order costs its rows, so it grows by steps.
                 n = if way.source.is_lazy() { n * 2 } else { BATCH }.min(BATCH);
-                n = want.map_or(n, |want| n.max(want.saturating_sub(have)));
+                n = want.map_or(n, |want| n.max(want.saturating_sub(have)).min(LISTED));
                 if let (true, Some(last)) = (more, last) {
                     start = Start::after(last);
                     // A sorted read reads its whole range with each statement, so each is a slice of its own.
@@ -1610,46 +1602,34 @@ impl<'q> Reads<'q> {
     }
 
     /// Those that the part `f` of a relay's filter can give. The others are not found, as an id that no event has: no body
-    /// is read for them, and `none_missed` judges them together with it.
+    /// is read for them, and `none_missed` judges them together with it. A party finds its events under its own key: in
+    /// `id_index` an id of others would take a granule more where the event is there.
     async fn served_locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
-        let prefixes: Vec<String> = f.ids.iter().map(|i| hex::encode(&i.0[..8])).collect();
-        let mut sql = id_index(&prefixes);
-        let authors: Vec<String> = f.authors.iter().map(|a| unhex(&a.0[..4])).collect();
-        let authors = (!authors.is_empty()).then(|| one_of("pk4", &authors));
-        for condition in of_kinds("kind", f).into_iter().chain(authors) {
-            sql.push_str(&format!(" AND {condition}"));
-        }
-        if self.unfound.is_none() {
-            self.unfound = Some(Unfound {
-                ids: prefixes.into_iter().collect(),
-                looks: vec![self.q.look(Locator::IdIndex).await?],
-            });
-        }
-        if matches!(self.share, Share::Addressed { .. }) {
-            let look = self.q.look(Locator::Tags).await?;
-            let named = Rows::of(Table::Tags('p'), f, &[]);
-            let named = format!("{}{}", named.from, between(f.since.unwrap_or(0), f.until));
-            // the estimate of a statement does not count its sets
-            let rows = format!("SELECT DISTINCT created_at {named}");
-            let rows = self.estimate(&rows, f).await?;
-            if rows > SET {
-                return Err(self.over(Some(rows), fix(f)));
+        let (locator, partition, (rows, bytes)) = match self.share {
+            Share::Open => {
+                let ids: Vec<String> = f.ids.iter().map(|id| hex::encode(&id.0[..8])).collect();
+                let authors: Vec<String> = f.authors.iter().map(|a| unhex(&a.0[..4])).collect();
+                let authors = (!authors.is_empty()).then(|| one_of("pk4", &authors));
+                let conditions = [of_kinds("kind", f), authors].into_iter().flatten();
+                let conditions: String = conditions.map(|c| format!(" AND {c}")).collect();
+                (Locator::IdIndex, 0, (id_index(&ids) + &conditions, 8))
             }
-            sql.push_str(&format!(
-                " AND (created_at, kind, pk4, toFixedString(substring(id8, 1, 4), 4)) IN \
-                 (SELECT created_at, kind, pk4, id4 {named})"
-            ));
-            self.unfound
-                .iter_mut()
-                .for_each(|u| u.looks.push(look.clone()));
-        }
+            Share::Signed => (Locator::ByAuthor, 1, own_locs(Table::ByAuthor, f)),
+            Share::Addressed { .. } => (Locator::Tags, 1, own_locs(Table::Tags('p'), f)),
+        };
+        let look = self.q.look(locator).await?;
+        // `reader` has no policy that closes the other partition
+        let sql = format!("{rows} AND restricted = {partition}");
         self.estimate(&sql, f).await?;
         let locs: Vec<Loc> = self.fetch(&sql, f).await?;
-        if let Some(unfound) = &mut self.unfound {
-            for loc in &locs {
-                unfound.ids.remove(&loc.idp);
-            }
-        }
+        let unfound = self.unfound.get_or_insert_with(|| Unfound {
+            ids: f.ids.iter().copied().collect(),
+            looks: Vec::new(),
+        });
+        let found: HashSet<&str> = locs.iter().map(|loc| loc.idp.as_str()).collect();
+        let is_found = |id: &EventId| found.contains(hex::encode(&id.0[..bytes]).as_str());
+        unfound.ids.retain(|id| !is_found(id));
+        unfound.looks.push(look);
         Ok(locs)
     }
 
@@ -2027,6 +2007,34 @@ fn id_index(prefixes: &[String]) -> String {
     )
 }
 
+/// The read of the rows of `table` with an id of the filter `f` of a party, and how many bytes of an id they hold.
+fn own_locs(table: Table, f: &Filter) -> (String, usize) {
+    let rows = Rows::of(table, f, &[]);
+    let heads = f.ids.iter().map(|id| unhex(&id.0[..rows.bytes]));
+    let sql = format!(
+        "SELECT DISTINCT kind, created_at, lower(hex({})) AS pk, lower(hex({})) AS idp {}{} AND {} IN ({})",
+        rows.pk.unwrap_or(rows.id),
+        rows.id,
+        rows.from,
+        between(f.since.unwrap_or(0), f.until),
+        rows.id,
+        join(heads)
+    );
+    (sql, rows.bytes)
+}
+
+/// The rows of `events AS e` that stand, of the `runs`: each the `PREWHERE` and the `WHERE` of a read of its own. Their
+/// conditions are on the key, so each version of a body is there, and the highest one is the row of the table after every
+/// merge: `FINAL` gives the same, in twice the time. The engine reads those of the columns that the outer statement names.
+fn standing_of(runs: impl Iterator<Item = String>) -> String {
+    let read = |run| format!("SELECT {KEY}, {BODY}, ver FROM bigbrotr.events AS e {run}");
+    let runs: Vec<String> = runs.map(read).collect();
+    format!(
+        "(SELECT {KEY}, {BODY} FROM ({}) ORDER BY {KEY}, ver DESC LIMIT 1 BY {KEY})",
+        runs.join(" UNION ALL ")
+    )
+}
+
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
 /// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of `run` neighbours. `words`: the
 /// condition of its search (`Reads::words`).
@@ -2077,23 +2085,15 @@ fn body_reads<T: Item>(
             }
             Member::Filter => String::new(),
         };
-        format!(
-            "SELECT {KEY}, {BODY}, ver FROM bigbrotr.events AS e {member}WHERE {}",
-            terms.join(" OR "),
-        )
+        format!("{member}WHERE {}", terms.join(" OR "))
     };
     let read = |chunk: &[Loc]| {
         let mut chunk: Vec<&Loc> = chunk.iter().collect();
         chunk.sort_by(|a, b| (a.kind, &a.pk, a.created_at).cmp(&(b.kind, &b.pk, b.created_at)));
-        let runs: Vec<String> = chunk.chunks(run).map(rows).collect();
-        // The conditions of a run are on the key, so each version of a body is there, and the highest one is the row of
-        // the table after every merge: `FINAL` gives the same, in twice the time. The engine reads those of the columns
-        // that the outer statement names.
         format!(
-            "SELECT {} FROM (SELECT {KEY}, {BODY} FROM ({}) ORDER BY {KEY}, ver DESC LIMIT 1 BY {KEY}) AS e \
-             WHERE {}{words}{cut} ORDER BY created_at DESC, id",
+            "SELECT {} FROM {} AS e WHERE {}{words}{cut} ORDER BY created_at DESC, id",
             T::COLUMNS,
-            runs.join(" UNION ALL "),
+            standing_of(chunk.chunks(run).map(rows)),
             exact(f, page)
         )
     };

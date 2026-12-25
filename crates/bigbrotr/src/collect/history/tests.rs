@@ -396,6 +396,8 @@ async fn asks_one_month_each(db: &TempDb, ids: &[RelayId], class: Class) {
 struct Tapped {
     /// The need ids of each session.
     need: HashMap<SessionId, Vec<EventId>>,
+    /// The ids without a body that the stage took from each session (`actor::Took`).
+    took: HashMap<SessionId, u64>,
     /// The ends of NEG sessions with a need list that the tap did not pass while `hold_neg_end` held, until the
     /// test releases their relay (`Role::release`).
     held: Vec<SessionEnd>,
@@ -437,6 +439,24 @@ struct Tapped {
     pages: Vec<(u64, u64, u64)>,
     /// Each other log line of the runner: the plan step, its message and its number fields.
     log: Vec<(u64, String, BTreeMap<&'static str, u64>)>,
+}
+
+/// Counts the answer of the stage to a need list of `session` in `Tapped::took`, and gives it on.
+fn count_took(
+    session: SessionId,
+    reply: &mut oneshot::Sender<actor::Took>,
+    tapped: &Arc<Mutex<Tapped>>,
+) {
+    let (tx, rx) = oneshot::channel();
+    let (reply, tapped) = (std::mem::replace(reply, tx), Arc::clone(tapped));
+    tokio::spawn(async move {
+        if let Ok(took) = rx.await {
+            if took.taken {
+                *tapped.lock().unwrap().took.entry(session).or_default() += took.wanted;
+            }
+            let _ = reply.send(took);
+        }
+    });
 }
 
 /// Gives `Tapped::pages` each `sweep page` event of the runner, with the plan step at that event, and `Tapped::log`
@@ -784,7 +804,7 @@ impl Role {
                             continue;
                         }
                     }
-                    let r = match r {
+                    let mut r = match r {
                         Report::SessionEnd(mut e) if e.method == Method::Neg => {
                             let failed = {
                                 let mut t = tapped.lock().unwrap();
@@ -851,6 +871,9 @@ impl Role {
                             tapped.lock().unwrap().compared.push(e.relay);
                         }
                         _ => {}
+                    }
+                    if let Report::Need { session, reply, .. } = &mut r {
+                        count_took(*session, reply, &tapped);
                     }
                     if stage_tx.send(r).await.is_err() {
                         return;

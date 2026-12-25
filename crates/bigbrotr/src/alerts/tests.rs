@@ -8,7 +8,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status::{self, Tick};
-use bigbrotr_store::pg::rows::role_status::State;
+use bigbrotr_store::pg::rows::role_status::{RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 
 use super::*;
@@ -134,7 +134,7 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
     (start, hold_s)
 }
 
-/// A row of `RoleDown` input: `role` with a heartbeat `age_ms` old and no session, running since `NOW`.
+/// A row of `RoleDown` input: `role` with a heartbeat `age_ms` old and no session.
 pub(super) fn role(role: &'static str, age_ms: i64) -> RoleRow {
     RoleRow {
         role,
@@ -145,9 +145,7 @@ pub(super) fn role(role: &'static str, age_ms: i64) -> RoleRow {
         held_by: None,
         engine_down: false,
         stopped: false,
-        since_ms: NOW,
         restarts: 0,
-        restarts_known: true,
     }
 }
 
@@ -167,7 +165,7 @@ const PROBES: [(&str, usize, Set); 10] = [
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("HistoryCreditZero", 0, |i, v| i.credit = Some(v as u64)),
     ("InsertRejected", 0, |i, v| {
-        i.rejected_inserts = Some(v as u64)
+        i.refused = (v > 0.0).then_some(v as u64)
     }),
     ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
     ("ClockOffset", 0, |i, v| {
@@ -215,7 +213,7 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 16] = [
+const BY_HAND: [(&str, Edit, Edit); 18] = [
     (
         "CollectionPaused",
         |i| i.paused = Some(false),
@@ -225,6 +223,16 @@ const BY_HAND: [(&str, Edit, Edit); 16] = [
         "EngineDown",
         |i| i.engine_silent_ms = 60_000,
         |i| i.engine_silent_ms = 60_001,
+    ),
+    (
+        "PostgresRestarts",
+        |i| i.postgres_restarts = Some(1),
+        |i| i.postgres_restarts = Some(2),
+    ),
+    (
+        "ClickHouseRestarts",
+        |i| i.clickhouse_restarts = Some(1),
+        |i| i.clickhouse_restarts = Some(2),
     ),
     (
         "NothingLive",
@@ -546,9 +554,9 @@ fn conditions_at_start_values() {
         ),
         (
             "InsertRejected",
-            |i| i.rejected_inserts = Some(1),
-            |i| i.rejected_inserts = Some(0),
-            "rejected inserts since the last tick: 1",
+            |i| i.refused = Some(1),
+            |i| i.refused = None,
+            "1 insert refused",
         ),
         (
             "CollectionPaused",
@@ -607,7 +615,7 @@ fn conditions_at_start_values() {
     ];
     let base = calm();
     // The `disk_free_min` of the row is 10 GB.
-    assert_eq!(base.disk_alert, Some(20_000_000_000));
+    assert_eq!(base.guards.unwrap().alert, 20_000_000_000);
     for (name, meets, under, value) in cases {
         let mut i = base.clone();
         meets(&mut i);
@@ -621,7 +629,7 @@ fn conditions_at_start_values() {
         live_lag_p95_s: None,
         credit: None,
         disk_free: None,
-        rejected_inserts: None,
+        refused: None,
         clock_offset_s: None,
         shares: BTreeMap::from([(912, None)]),
         roles: Vec::new(),
@@ -635,52 +643,64 @@ fn conditions_at_start_values() {
     assert_eq!(holding(&unread), Vec::<&str>::new());
 }
 
-// Property: `InsertRejected` reads the column `rejected` of the `governor` row, the engine counter since its start, and
-// compares it with the reading of the tick before: the first reading fires nothing, one more rejected insert fires the
-// rule, a counter that stays fires nothing, so the alert ends; a counter below the last one is a server restart, and
-// its value counts whole. The key `stages.store.rejected_inserts` of one governor tick is never read: a job's tick with
-// no key, or a key of 0, loses no refusal that the column holds. Source of truth: docs/spec/flow.md#status (the column
-// is the counter since the start; `InsertRejected` compares it with its own last reading) and #governor (a value below
-// the last one: the new value); the finding on #558.
+// alerts::one_refusal_one_message. Property: `InsertRejected` reads the column `rejected` of the `governor` row, the
+// engine counter since its start, and compares it with the reading of the tick before: the first reading fires nothing,
+// and one more refused insert fires the rule. The refusals of one fault, that come in bursts with ticks between them,
+// give one `firing`, with their sum, and one `resolved`, 10 min after the last one and not before. A counter below the
+// last one is a server restart, and its value counts whole. The key `stages.store.rejected_inserts` of one governor
+// tick is never read: a job's tick with no key, or a key of 0, loses no refusal that the column holds. Race: a maintain
+// that starts again while the rule fires goes on with it and counts its 10 min from its own first tick. Source of
+// truth: docs/spec/flow.md#alerts (`InsertRejected`), #status (the column is the counter since the start) and #governor
+// (a value below the last one: the new value); the counters written here.
 #[test]
-fn insert_rejected_reads_the_column() {
-    let at = |rejected: i64, key: Option<u64>| {
-        let mut g = governor(NOW, Some(part(NOW)));
+fn one_refusal_one_message() {
+    const TICK: i64 = 10_000;
+    let at = |now: i64, rejected: i64, key: Option<u64>| {
+        let mut g = governor(now, Some(part(now)));
         g.rejected = rejected;
         if let Some(n) = key {
             g.stages["store"]["rejected_inserts"] = n.into();
         }
-        inputs(&rows(g), &[], &derived(), &Beside::default(), NOW).unwrap()
+        inputs(&rows(g), &[], &derived(), &Beside::default(), now).unwrap()
     };
+    let value = |p: &Previous| {
+        let row = p.rows().into_iter().find(|r| r.alert == "InsertRejected");
+        row.and_then(|r| r.value.clone())
+    };
+    let (firing, resolved) = (alert_state::State::Firing, alert_state::State::Resolved);
     let mut prev = Previous::default();
-    let mut firing = Vec::new();
-    for (rejected, key, fires) in [
-        (4, Some(9), false),
-        (5, None, true),
-        (5, Some(1), false),
-        (5, Some(0), false),
-        (2, None, true),
-        (2, None, false),
-    ] {
-        let e = evaluate(&at(rejected, key), &prev, NOW);
+    let mut said = Vec::new();
+    // Refusals at the ticks 1, 5 and 40; the engine starts again before the last, whose counter is 2.
+    let counter = |k: i64| match k {
+        0 => 4,
+        1..5 => 5,
+        5..40 => 9,
+        _ => 2,
+    };
+    for k in 0..=110 {
+        let now = NOW + k * TICK;
+        let key = [None, Some(1), Some(0)][usize::try_from(k % 3).unwrap()];
+        let e = evaluate(&at(now, counter(k), key), &prev, now);
+        said.extend(e.changes.iter().map(|c| (k, c.rule.name, c.row.state)));
         prev = e.next;
-        let now: Vec<&str> = prev
-            .rows()
-            .iter()
-            .filter(|r| r.state == alert_state::State::Firing)
-            .map(|r| r.alert.as_str())
-            .collect();
-        assert_eq!(now.contains(&"InsertRejected"), fires, "{rejected} {key:?}");
-        firing.push(now.contains(&"InsertRejected"));
+        match k {
+            1 => assert_eq!(value(&prev).unwrap(), "1 insert refused"),
+            39 => assert_eq!(value(&prev).unwrap(), "5 inserts refused"),
+            40 => assert_eq!(value(&prev).unwrap(), "7 inserts refused"),
+            _ => {}
+        }
     }
-    assert_eq!(firing, [false, true, false, false, true, false]);
-    // The value names the rejected inserts since the reading before: 2 after a restart from 5.
-    let mut i = at(2, None);
-    i.rejected_inserts = Some(2);
-    assert_eq!(
-        (rule("InsertRejected").condition)(&i).as_deref(),
-        Some("rejected inserts since the last tick: 2")
-    );
+    let name = "InsertRejected";
+    assert_eq!(said, [(1, name, firing), (100, name, resolved)]);
+
+    let e = evaluate(&at(NOW, 4, None), &Previous::default(), NOW);
+    let e = evaluate(&at(NOW, 5, None), &e.next, NOW);
+    let mut prev = Previous::restore(e.next.rows().into_iter().cloned().collect());
+    for k in 1..=61 {
+        let now = NOW + k * TICK;
+        prev = evaluate(&at(now, 5, None), &prev, now).next;
+        assert_eq!(prev.firing().contains(&name), k < 61, "tick {k}");
+    }
 }
 
 /// What maintain reads beside the rows when collect asks each of `relays`.
@@ -726,6 +746,7 @@ async fn inputs_from_status_rows() {
     row::upsert(db.postgres(), &g).await.unwrap();
     stopped(&db, Role::Census).await;
     stopped(&db, Role::Maintain).await;
+    stopped(&db, Role::Serve).await;
     let hostile = hostile_relay(&db).await;
     relay(&db, "wss://unmeasured.example.org", None).await;
     relay(&db, "wss://nan.example.org", Some(f32::NAN)).await;
@@ -761,7 +782,12 @@ async fn inputs_from_status_rows() {
         (i.shares[&hostile.row.tick.relay], ages, i.rejected_total),
         (
             Some(f64::from(0.004_f32)),
-            vec![("collect", 2_000), ("census", DAY_MS), ("maintain", DAY_MS)],
+            vec![
+                ("collect", 2_000),
+                ("census", DAY_MS),
+                ("maintain", DAY_MS),
+                ("serve", DAY_MS)
+            ],
             Some(1)
         )
     );
@@ -816,6 +842,7 @@ async fn inputs_hostile_and_race() {
     assert_eq!(holding(&i), ["RoleDown"]);
     stopped(&db, Role::Census).await;
     stopped(&db, Role::Maintain).await;
+    stopped(&db, Role::Serve).await;
 
     let hostile = hostile_relay(&db).await;
     relay(&db, "wss://nan.example.org", Some(f32::NAN)).await;
@@ -878,6 +905,7 @@ async fn monitor_only_no_collect() {
     };
     beat(&c, Role::Census, NOW - 5_000).await;
     beat(&c, Role::Maintain, NOW).await;
+    beat(&c, Role::Serve, NOW).await;
     let judged = |rows: &Rows, keys: &FromKeys| {
         let i = inputs(rows, &[], keys, &Beside::default(), NOW).unwrap();
         let e = evaluate(&i, &Previous::default(), NOW);
@@ -970,6 +998,7 @@ async fn seen_on_no_other_fires() {
     let db = TempDb::new().await;
     stopped(&db, Role::Census).await;
     stopped(&db, Role::Maintain).await;
+    stopped(&db, Role::Serve).await;
     let alone = relay(&db, "wss://alone.example.net", None).await;
     let other = relay(&db, "wss://other.example.org", None).await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -1044,6 +1073,7 @@ async fn commit_slow_reads_the_governor_row() {
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
     stopped(&db, Role::Census).await;
     stopped(&db, Role::Maintain).await;
+    stopped(&db, Role::Serve).await;
     let r = rule("CommitSlow");
     assert_eq!((r.severity, r.hold_s), (Severity::Warn, 600));
 

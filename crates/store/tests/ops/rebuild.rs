@@ -368,7 +368,7 @@ async fn locator_equals_events() {
         .collect();
     assert_eq!(meta.len(), 1, "{meta:?}");
     assert!(meta[0].starts_with("d/k/"), "{meta:?}");
-    for tbl in [Locator::Tags, Locator::ByAuthor] {
+    for tbl in [Locator::IdIndex, Locator::Tags, Locator::ByAuthor] {
         let sql = format!(
             "SELECT DISTINCT concat(_partition_id, ' ', toString(kind IN (4, 78, 1059, 30078))) AS p FROM {} ORDER BY p",
             tbl.as_str()
@@ -826,7 +826,7 @@ async fn rebuild_survives_a_stop_of_the_engine() {
     assert_eq!(states(&db, tbl).await, ok("rebuilding"));
     assert_eq!(jobs(&db, tbl).await, ["running"]);
 
-    let user = format!("{}_limits", db.name());
+    let user = db.own("limits");
     let ch = db.clickhouse();
     for sql in [
         format!(

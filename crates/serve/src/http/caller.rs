@@ -13,15 +13,16 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::{CallerLimits, SearchSurface};
-use bigbrotr_query::live::{Arrivals, Position};
-use bigbrotr_query::{Budget, Filter, Installation, Query, RowCount, meta};
+use bigbrotr_core::doc::{CallerLimits, SearchSurface, StatusDoc};
+use bigbrotr_query::live::{Arrivals, Lane, Position};
+use bigbrotr_query::{Budget, Filter, Installation, Query, ReadError, RowCount, meta};
 
 use super::client::{Client, Trust};
 use super::origins::Operator;
 use super::problem::Problem;
 use super::share::{Limits, Open, Pass, Shares, Standing};
 use crate::access::{Access, Holder, Ticket};
+use crate::metrics::ServeMetrics;
 use crate::rank_from::RankFrom;
 use crate::relay::{self, Relay};
 use crate::settings::Origin;
@@ -46,6 +47,7 @@ pub struct App {
     origins: Vec<Origin>,
     shares: Arc<Shares>,
     relay: Relay,
+    metrics: ServeMetrics,
     pub(crate) rank_from: RankFrom,
 }
 
@@ -65,6 +67,7 @@ impl App {
             origins: Vec::new(),
             shares: Arc::new(Shares::new(Limits::START)),
             relay: Relay::default(),
+            metrics: ServeMetrics::default(),
         }
     }
 
@@ -84,6 +87,12 @@ impl App {
     /// The requests since the start, also the refused ones.
     pub fn requests(&self) -> u64 {
         self.requests.load(Ordering::Relaxed)
+    }
+
+    /// `bigbrotr.status/1` of now. With ClickHouse down it has no count of sightings, and all the rest.
+    pub(crate) async fn status(&self) -> Result<StatusDoc, ReadError> {
+        let (status, sightings) = tokio::join!(self.installation.status(), self.ops.sightings());
+        status.map(|doc| StatusDoc { sightings, ..doc })
     }
 
     pub(super) fn count(&self) {
@@ -144,6 +153,16 @@ impl App {
         &self.relay
     }
 
+    /// The metrics of the registry that is served.
+    #[must_use]
+    pub fn measured(self, metrics: ServeMetrics) -> App {
+        App { metrics, ..self }
+    }
+
+    pub(crate) fn metrics(&self) -> &ServeMetrics {
+        &self.metrics
+    }
+
     /// Ends the connections of the archive relay, at the stop of serve: they are no requests that end by themselves.
     pub async fn stop_relay(&self) {
         self.relay.stop().await;
@@ -159,13 +178,22 @@ impl App {
         self.read.stores_none_whole(filter)
     }
 
-    pub(crate) async fn arrivals_end(&self) -> Result<Position, Problem> {
-        Ok(self.read.arrivals_end().await?)
+    pub(crate) async fn arrivals_end(&self, lane: Lane) -> Result<Position, Problem> {
+        Ok(self.read.arrivals_end(lane).await?)
     }
 
     /// `Query::arrived`, for the one walker of serve: a read of its own, under no quota of a client.
-    pub(crate) async fn arrived(&self, after: Position, bytes: u64) -> Result<Arrivals, Problem> {
-        Ok(self.read.arrived(after, bytes, Budget::OPERATOR).await?)
+    pub(crate) async fn arrived(
+        &self,
+        lane: Lane,
+        since: impl FnOnce() -> Option<u64>,
+        after: Position,
+        bytes: u64,
+    ) -> Result<Arrivals, Problem> {
+        let read = self
+            .read
+            .arrived(lane, since, after, bytes, Budget::OPERATOR);
+        Ok(read.await?)
     }
 
     /// The key that signs the own events.

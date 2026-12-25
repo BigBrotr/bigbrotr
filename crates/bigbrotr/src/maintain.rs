@@ -2,7 +2,6 @@
 //! keep action that stopped in the middle (docs/spec/data.md#prune-restart); then it runs its 10 s tick (`tick`), which
 //! starts its jobs (`jobs`).
 
-pub(crate) mod health;
 mod jobs;
 pub(crate) mod lag;
 mod search;
@@ -16,6 +15,7 @@ use bigbrotr_core::sign::Nip85Secret;
 use bigbrotr_jobs::graph::View;
 use bigbrotr_jobs::nip85::Publishing;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::ops::backup::target::Address;
 use bigbrotr_store::ops::{Facts, prune, repair};
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -25,14 +25,13 @@ use crate::alerts::Previous;
 use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Failure, Global, Out, Role as Served};
 use crate::config;
+use crate::heartbeat::ANSWER_WAIT;
 use crate::host::{Signals, Stopped, starts};
 use crate::login::User;
 use crate::machine;
 use jobs::{Jobs, Settings};
 use lag::Lag;
 use tick::Maintain;
-
-pub(crate) use health::readiness;
 
 /// The tick of maintain, as the tick of every role (docs/spec/code.md#roles).
 const TICK: Duration = Duration::from_secs(10);
@@ -94,7 +93,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        let given = (secret, courier, handles.lag);
+        let given = (secret, courier, handles.lag, handles.store.engines);
         match runtime.block_on(run(&config, keys, (&ch, &pg), given, (since, loaded))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
@@ -125,7 +124,7 @@ async fn run(
     config: &config::Config,
     keys: config::FromKeys,
     (ch, pg): (&str, &str),
-    (secret, courier, lag): (Option<Nip85Secret>, Courier, Lag),
+    (secret, courier, lag, engines): (Option<Nip85Secret>, Courier, Lag, LastLook),
     (since, loaded): (SystemTime, String),
 ) -> Result<Stopped, Ended> {
     let store = Store::connect(ch, pg).await?;
@@ -158,6 +157,8 @@ async fn run(
         boot_id,
         since,
         config: loaded,
+        clickhouse: None,
+        guards: None,
         previous: Previous::default(),
         courier,
         loaded: false,
@@ -166,12 +167,13 @@ async fn run(
         lock: None,
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
-        answer_wait: tick::ANSWER_WAIT,
-        answered_ms: None,
+        answer_wait: ANSWER_WAIT,
         waits: false,
         silent_ms: None,
         evaluated_ms: None,
         lag,
+        engines,
+        unproven: Some(tick::NOT_READ.to_owned()),
         behind: None,
         jobs: Jobs::new(
             &jobs::TABLE,
@@ -188,10 +190,6 @@ async fn run(
             },
         ),
     };
-    // With the last tick of a run before it, this one would be ready before its first.
-    m.coordination
-        .forget_role_field(Role::Maintain, health::ANSWERED)
-        .await?;
     start(&store).await?;
     let mut signals = Signals::new().map_err(Ended::Signals)?;
     tracing::info!("maintain starts");

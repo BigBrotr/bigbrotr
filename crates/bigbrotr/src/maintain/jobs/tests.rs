@@ -298,10 +298,9 @@ impl S3 {
     }
 }
 
-/// The ClickHouse user of maintain in the test of `db`. The end of `db` drops it: its name starts with that of the
-/// database.
+/// The ClickHouse user of maintain in the test of `db`, whose end drops it.
 fn name(db: &TempDb) -> String {
-    format!("{}_admin", db.name())
+    db.own("admin")
 }
 
 /// Makes the user `name(db)`, with the grants of the admin of the test engine, which has no user `admin`. Each `BACKUP`
@@ -474,10 +473,10 @@ static MARKS: AtomicU64 = AtomicU64::new(0);
 // day of another one, the statistics tables of a closed day and of the month end, a compaction and a scrub due, no heavy
 // statement of maintain reaches the engine while a collect runs and its `governor` row is missing, is 31 s old, or
 // gives `pause` or `stop`; the relay map and the part snapshot, which need no go-ahead, are written. With a fresh
-// go-ahead each due job runs once, one after the other, and no two heavy statements overlap. The daily backup has no
-// tag, so it does not take the place of a tagged one in the kept set (docs/spec/deploy.md#backup), and it keeps to the
-// days of the key `backups` (docs/spec/config.md#backups). Source of truth:
-// docs/spec/flow.md#give-up-order (step 3) and #governor (a row older than 30 s), `system.query_log` of the engine.
+// go-ahead each due job runs once, one after the other, but the compaction, whose second run finds no other partition, and
+// no two heavy statements overlap. The daily backup has no tag, so it does not take the place of a tagged one in the kept
+// set (docs/spec/deploy.md#backup), and it keeps to the days of the key `backups` (docs/spec/config.md#backups). Source of
+// truth: docs/spec/flow.md#give-up-order (step 3) and #governor (a row older than 30 s), `system.query_log` of the engine.
 #[tokio::test]
 async fn no_heavy_step_without_go_ahead() {
     let db = TempDb::new().await;
@@ -533,6 +532,7 @@ async fn no_heavy_step_without_go_ahead() {
             "rebuilds",
             "monthly",
             "compaction",
+            "compaction",
             "scrub"
         ]
     );
@@ -568,6 +568,54 @@ async fn no_heavy_step_without_go_ahead() {
     let room = c.backup_status(SystemTime::now()).await.unwrap().room;
     assert_eq!(room.unwrap().kept_days, Some(BACKUP_DAYS));
     s3.clean().await;
+}
+
+// maintain::jobs_go_between_two_partitions. Property: with two partitions to compact, a job that is before the compaction in
+// the table and becomes due while the first one is rewritten runs before the second one; then the second one is
+// rewritten too. Source of truth: docs/spec/data.md#compaction, the counters in `repeats`, which a rewrite resets.
+#[tokio::test]
+async fn jobs_go_between_two_partitions() {
+    const JOBS: [Job; 2] = [
+        Job {
+            every: Every::Needed,
+            ..daily("marked_days", Work::MarkedDays)
+        },
+        Job {
+            go_ahead: false,
+            ..daily("compaction", Work::Compaction)
+        },
+    ];
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    events(&db, JANUARY, 20).await;
+    events(&db, JANUARY - 1_000, 20).await;
+    repeats(&db).await;
+    let december = "INSERT INTO repeats (tbl, part, rows) VALUES ('events', 202412, 1000)";
+    db.postgres().batch_execute(december).await.unwrap();
+    let left = async || -> i64 {
+        let sql = "SELECT count(*) FROM repeats WHERE rows > 0";
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    };
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = with_table(&db, &no_target(), &JOBS, 1).await;
+    Box::pin(with_go_ahead(&db, async {
+        assert_eq!(step(&mut m, NOW).await, Some("compaction"));
+        assert_eq!(left().await, 1);
+        mark(&db, Locator::ByTime).await;
+        assert_eq!(step(&mut m, NOW + TICK_MS).await, Some("marked_days"));
+        assert_eq!(left().await, 1);
+        // The replaced parts of the first one can be on disk still: the job then comes again a minute after the tick that
+        // took its end, so some ticks start nothing.
+        let mut now = NOW + TICK_MS;
+        let second = within("the second partition is rewritten", async {
+            while left().await > 0 {
+                now += MINUTE_MS;
+                assert_ne!(step(&mut m, now).await, Some("marked_days"));
+            }
+        });
+        second.await;
+    }))
+    .await;
 }
 
 // maintain::tick_never_waits_for_a_job. Property: during a backup that takes more than 100 s, each of ten ticks, 10 s
@@ -2603,14 +2651,14 @@ async fn jobs_without_collect() {
 }
 
 // maintain::slice_size_from_shares. Property: the jobs get K = a third of the ClickHouse share ÷ 400 B, of the share that
-// `memory` of the file gives. Source of truth: docs/spec/statistics.md#slices (4.5 M rows at "11GB", 2.0 M at "6GB"), and
+// `memory` of the file gives. Source of truth: docs/spec/statistics.md#slices (5.8 M rows at "11GB", 1.2 M at "3GB"), and
 // the arithmetic of this test on the derived shares.
 #[tokio::test]
 async fn slice_size_from_shares() {
     let db = TempDb::new().await;
     let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml");
     let example = std::fs::read_to_string(seeds).unwrap();
-    for (memory, about) in [("11GB", 4_500_000_u64), ("6GB", 2_000_000)] {
+    for (memory, about) in [("11GB", 5_800_000_u64), ("3GB", 1_200_000)] {
         let path = std::env::temp_dir().join(format!("{}-{memory}.toml", db.name()));
         let lines = example.lines().filter(|l| !l.starts_with("memory ="));
         let mut file: Vec<String> = lines.map(str::to_owned).collect();
@@ -3240,8 +3288,8 @@ async fn text_index_follows_the_key() {
 // index is on takes the index out, as the key does, and the status row says which write failed and when; collect writes
 // on; the stop stands over a restart with the key on, and goes with the key off or with other kinds, after which the old
 // failure stops nothing. Source of truth: docs/spec/config.md#search-guard, the table of its test. The rows of the two
-// failures are written into the logs of the engine as it writes them; inserts that the engine refuses are in
-// `search_failed_inserts` of the store.
+// failures are written into the logs of the engine as it writes them, each with an error that the engine counts; inserts
+// that the engine refuses are in `search_failed_inserts` of the store.
 #[tokio::test]
 async fn search_memory_stop() {
     let db = TempDb::new().await;
@@ -3270,14 +3318,20 @@ async fn search_memory_stop() {
         assert_eq!(shown().await["state"], "ready", "an old failure is no stop");
 
         let sql = if step == "insert" {
-            "INSERT INTO system.query_log (type, event_date, event_time, query_kind, current_database, query, \
-             exception_code) SELECT 'ExceptionWhileProcessing', today(), now(), 'Insert', currentDatabase(), \
+            "INSERT INTO system.query_log (type, event_date, event_time, event_time_microseconds, query_kind, \
+             current_database, query, exception_code) \
+             SELECT 'ExceptionWhileProcessing', today(), now(), now64(6), 'Insert', currentDatabase(), \
              'INSERT INTO `events`(`kind`,`content`) FORMAT RowBinary', 241"
         } else {
-            "INSERT INTO system.part_log (event_type, event_date, event_time, database, table, error) \
-             SELECT 'MergeParts', today(), now(), currentDatabase(), 'events', 241"
+            "INSERT INTO system.part_log (event_type, event_date, event_time, event_time_microseconds, database, \
+             table, error) SELECT 'MergeParts', today(), now(), now64(6), currentDatabase(), 'events', 241"
         };
         db.clickhouse().query(sql).execute().await.unwrap();
+        // The engine counts the failure, as it does with that of a write.
+        let refused = db.clickhouse().query("SELECT count() FROM system.tables");
+        let refused = refused.with_setting("max_memory_usage", "1").execute();
+        let refused = refused.await.unwrap_err().to_string();
+        assert!(refused.contains("Code: 241"), "{refused}");
         (_, now) = until_idle(&mut m, now).await;
         let stopped = shown().await;
         assert_eq!(stopped["state"], "disabled");
@@ -3485,7 +3539,7 @@ async fn lag_compact() {
     assert_eq!(lag(&registry, "compact"), age(last - own));
 
     let (names, _) = with_go_ahead(&db, until_idle(&mut m, NOW + 3 * again)).await;
-    assert_eq!(names, ["compaction"]);
+    assert_eq!(names, ["compaction", "compaction"]);
     assert_eq!(since().await, None);
     assert_eq!(lag(&registry, "compact"), Some(0.0));
     let sql = "SELECT checkpoint ->> 'part' FROM job WHERE name = 'compact'";

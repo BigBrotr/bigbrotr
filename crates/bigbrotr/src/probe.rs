@@ -1526,7 +1526,7 @@ pub(crate) mod tests {
         let [doc, _, _, invalid] = checks();
         assert_eq!(
             super::text(&doc, &PIPE),
-            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t500\t125184\tserved\tnip77\twritten\n\
+            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t125184\tserved\tnip77\twritten\n\
              live\tok REQ {\"limit\":0} -> EOSE in 212 ms\n\
              nip-77\tok NEG-OPEN last 1 h, empty set -> 3 rounds, 3912 ids in 1.4 s\tlargest frame 125184 B\n\
              history\tok REQ until now\u{2212}1h limit 1 -> 1 event (2026-12-09 21:14:07)\n"
@@ -1538,7 +1538,7 @@ pub(crate) mod tests {
         assert_eq!(super::text(&doc, &quiet), "nip77\n");
         assert_eq!(
             super::text(&invalid, &PIPE).lines().next().unwrap(),
-            "wss://nos.lol\t-\tclearnet\tlive\tauth\t500\t-\tserved\t-\tnot written"
+            "wss://nos.lol\t-\tclearnet\tlive\tauth\t-\tserved\t-\tnot written"
         );
     }
 

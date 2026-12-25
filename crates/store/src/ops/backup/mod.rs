@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use self::files::List;
 use self::list::{ListDoc, Unreadable};
-use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry};
+use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry, part_path};
 use self::owner::Own;
 use self::piece::{PieceFiles, PieceWritten, Pieces};
 use self::proof::Proofs;
@@ -1134,6 +1134,10 @@ async fn backup(
 /// part new block numbers, so on another host `doctor` would take every range for a lost part.
 const NOT_COPIED: &str = "part_snapshot";
 
+/// The text of a table that goes into one part of its file (start value). maintain, whose part of the memory is 64 MiB,
+/// holds one of them, whatever the rows of the table: `wanted` at its bound is 160 MB of text.
+const COPY_PART: usize = 4 << 20;
+
 /// Every table of the PostgreSQL database but `NOT_COPIED`, `COPY ... TO STDOUT` in text format, in one
 /// `REPEATABLE READ READ ONLY` transaction, so all come from one instant; with the ledger version, the fingerprints of
 /// the ledger by version, and the last acknowledged epoch of that instant.
@@ -1209,28 +1213,42 @@ async fn copy_postgres(
             .await
             .map_err(pg_error(at.clone()))?;
         let mut stream = std::pin::pin!(stream);
-        let mut raw = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            raw.extend_from_slice(&chunk.map_err(pg_error(at.clone()))?);
-        }
-        // The text format ends each row with a newline and writes a newline in a value as \n.
-        let rows = u64::try_from(raw.iter().filter(|b| **b == b'\n').count()).unwrap_or(u64::MAX);
-        let packed = zstd::encode_all(raw.as_slice(), 0)
-            .map_err(|e| failed(format!("compress the copy of {table}: {e}")))?;
-        let file = format!("postgres/{table}.copy.zst");
-        let hash = blake3::hash(&packed).to_hex().to_string();
-        done.tables += 1;
-        done.rows += rows;
-        let bytes = u64::try_from(packed.len()).unwrap_or(u64::MAX);
-        done.bytes += bytes;
-        target.put(&format!("backups/{id}/{file}"), packed).await?;
-        files.push(PostgresFile {
+        let mut copy = PostgresFile {
+            file: format!("postgres/{table}.copy.zst"),
             table,
-            rows,
-            file,
-            bytes,
-            blake3: hash,
-        });
+            rows: 0,
+            parts: 0,
+            bytes: 0,
+            blake3: String::new(),
+        };
+        let path = format!("backups/{id}/{}", copy.file);
+        let mut hash = blake3::Hasher::new();
+        let mut raw = Vec::new();
+        let mut is_end = false;
+        while !is_end {
+            match stream.next().await {
+                Some(chunk) => raw.extend_from_slice(&chunk.map_err(pg_error(at.clone()))?),
+                None => is_end = true,
+            }
+            if !is_end && raw.len() < COPY_PART {
+                continue;
+            }
+            // The text format ends each row with a newline and writes a newline in a value as \n.
+            let rows = raw.iter().filter(|b| **b == b'\n').count();
+            let packed = zstd::encode_all(raw.as_slice(), 0)
+                .map_err(|e| failed(format!("compress the copy of {}: {e}", copy.table)))?;
+            raw.clear();
+            hash.update(&packed);
+            copy.rows += u64::try_from(rows).unwrap_or(u64::MAX);
+            copy.bytes += u64::try_from(packed.len()).unwrap_or(u64::MAX);
+            copy.parts += 1;
+            target.put(&part_path(&path, copy.parts), packed).await?;
+        }
+        copy.blake3 = hash.finalize().to_hex().to_string();
+        done.tables += 1;
+        done.rows += copy.rows;
+        done.bytes += copy.bytes;
+        files.push(copy);
     }
     pg.batch_execute("COMMIT")
         .await

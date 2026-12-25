@@ -28,6 +28,7 @@ use bigbrotr_store::ops::{
     Facts, Halt, Hooks, LOCATORS, OpsCmd, OpsReport, Plan, REBUILT, doctor, rebuild, reconcile,
     repair,
 };
+use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, PART};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, TempDb};
@@ -35,6 +36,7 @@ use bigbrotr_store::writer::Lane;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::backup::{
     DEC, NOV, OwnCollection, SECRET, clean, credentials_file, manifest, plan, start, target,
@@ -79,8 +81,9 @@ impl Drop for Folder {
     }
 }
 
-/// The SQL user of the user step of a test, `u_<B>`, with its secret file in `secrets`, dropped when the test ends: SQL
-/// users are global on the shared engine, so no test sets the password of `collect`, `census` or `reader`.
+/// The SQL user of the user step of a test, `TempDb::own("step")`, with its secret file in `secrets`, dropped when the
+/// test ends: SQL users are global on the shared engine, so no test sets the password of `collect`, `census` or
+/// `reader`.
 pub(crate) struct User {
     name: String,
     password: String,
@@ -89,7 +92,7 @@ pub(crate) struct User {
 
 impl User {
     pub(crate) fn new(b: &TempDb, secrets: &Folder) -> User {
-        let name = format!("u_{}", b.name());
+        let name = b.own("step");
         let password = format!("pw{}", rand_hex());
         // The file rules of docs/spec/security.md#secrets: `write` leaves mode 0666 less the umask.
         let file = secrets.0.join(format!("ch_{name}"));
@@ -270,8 +273,30 @@ pub(crate) async fn read_times(db: &TempDb, from: &str) -> Vec<(u32, i64, i64)> 
     db.clickhouse().query(&sql).fetch_all().await.unwrap()
 }
 
+/// The windows that the history sessions covered, by the day of their end, by the rows of the record and by
+/// `session_span` (docs/spec/data.md#session-span).
+pub(crate) const SPANS_OF_ROWS: &str = "SELECT DISTINCT toUInt16(toDate(ended, 'UTC')) AS day, relay, t_from, t_to, found > 0 AS has_found FROM sessions \
+     WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)";
+pub(crate) const SPANS_KEPT: &str = "SELECT DISTINCT day, relay, s.1 AS t_from, s.2 AS t_to, s.4 AS has_found FROM session_span ARRAY JOIN spans AS s";
+
+/// The rows of `from`, `SPANS_OF_ROWS` or `SPANS_KEPT`.
+pub(crate) async fn spans(db: &TempDb, from: &str) -> Vec<(u16, u32, u64, u64, u8)> {
+    let sql = format!("SELECT * FROM ({from}) ORDER BY ALL");
+    db.clickhouse().query(&sql).fetch_all().await.unwrap()
+}
+
 /// The restore of the backup `id` at `target` into the pair of `b`, as `on_a_new_host` runs it.
 pub(crate) async fn onto(b: &TempDb, target: &Target, id: &str) -> Result<RestoreDoc, Error> {
+    through(b, b.store(), target, id).await
+}
+
+/// `onto` with the connections of `store`, a store of `b`.
+pub(crate) async fn through(
+    b: &TempDb,
+    store: &Store,
+    target: &Target,
+    id: &str,
+) -> Result<RestoreDoc, Error> {
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
         Folder::new(&format!("{}_out", b.name())),
@@ -279,7 +304,7 @@ pub(crate) async fn onto(b: &TempDb, target: &Target, id: &str) -> Result<Restor
     let user = User::new(b, &secrets);
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
-    restore::run(b.store(), target, &plan_of(id, &secrets, &users, &toml)).await
+    restore::run(store, target, &plan_of(id, &secrets, &users, &toml)).await
 }
 
 /// The rows of every table of the PostgreSQL schema of `db`, by name.
@@ -502,11 +527,15 @@ async fn backup_verify_restores_counts() {
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
-    // No piece holds `collect_span`: it is computed from the rows that came back.
+    // No piece holds a table of the views: it is computed from the rows that came back.
     let there = read_times(&a, OF_ROWS).await;
     assert!(!there.is_empty() && !named.contains(&"collect_span"));
     assert_eq!(read_times(&a, KEPT).await, there);
     assert_eq!(read_times(&b, KEPT).await, there);
+    let there = spans(&a, SPANS_OF_ROWS).await;
+    assert!(!there.is_empty() && !named.contains(&"session_span"));
+    assert_eq!(spans(&a, SPANS_KEPT).await, there);
+    assert_eq!(spans(&b, SPANS_KEPT).await, there);
     let pg = pg_rows(&b).await;
     for f in &m.postgres {
         let n = pg
@@ -2120,7 +2149,7 @@ async fn locators_state_ends_by_whole_rebuild() {
             assert!(rest.contains("\"index incomplete\""), "{rest}");
             assert!(rest.contains("maintain rebuilds each one whole"), "{rest}");
             let logs = "docker compose logs maintain --tail 50";
-            assert_eq!(f.fix, ["docker compose up -d maintain", logs]);
+            assert_eq!(f.fix, ["docker compose up -d --no-recreate maintain", logs]);
             named.extend(locators.split(", ").map(str::to_owned));
         }
         named
@@ -2209,7 +2238,7 @@ async fn arrival_walk_waits_for_its_rebuild() {
 // sighting of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and
 // keeps the journal rows. The next start of collect finds no body of either row, so it writes no sighting and no
 // `by_arrival` row, and leaves no open number and no journal row: no body without a sighting and no sighting without
-// its body, in either lane. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by
+// its body, in either lane. An epoch of three journal rows comes back whole. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by
 // SQL, docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_numbers_of_both_lanes() {
@@ -2239,13 +2268,35 @@ async fn open_numbers_of_both_lanes() {
         30,
         "the bodies of the cut epochs are stored"
     );
+    // An epoch of bodies that never arrived, as a third writer would leave it.
+    let long = Journal {
+        epoch: u64::try_from(W_MS + 30_000).unwrap(),
+        ins: 20_796,
+        entries: (0..u64::try_from(2 * PART + 1).unwrap())
+            .map(|created_at| Entry {
+                kind: 1,
+                pubkey: [7; 32],
+                created_at,
+                id: Sha256::digest(created_at.to_le_bytes()).into(),
+                relay: relays[0].0,
+                method: 1,
+                first_seen: W_MS,
+                level: 30,
+            })
+            .collect(),
+        samples: Vec::new(),
+    };
+    let written = epoch_journal::write(&mut super::doctor::pg_session(&a).await, &long).await;
+    let written = written.unwrap().unwrap();
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
 
     let b = TempDb::unmigrated().await;
     onto(&b, &target, &backup.id).await.unwrap();
+    let restored = epoch_journal::each(b.postgres(), |_| ()).await.unwrap();
+    assert_eq!(restored.last(), Some(&written));
     let count = async |sql: &str| -> i64 { b.postgres().query_one(sql, &[]).await.unwrap().get(0) };
-    let journals = "SELECT count(*) FROM epoch_journal";
+    let journals = "SELECT count(DISTINCT epoch) FROM epoch_journal";
     let end = async || {
         open_epoch::end_of_walk(b.postgres())
             .await
@@ -2253,7 +2304,7 @@ async fn open_numbers_of_both_lanes() {
             .unwrap()
     };
     assert_eq!(count("SELECT count(*) FROM open_epoch").await, 2);
-    assert_eq!(count(journals).await, 2);
+    assert_eq!(count(journals).await, 3);
     assert_eq!(bodies(&b).await, 10, "the bodies with a restored sighting");
     assert_eq!(end().await, 1, "the epoch of `record` alone");
 
@@ -2265,7 +2316,7 @@ async fn open_numbers_of_both_lanes() {
         .collect();
     freed.sort();
     assert_eq!(freed, [("bulk".to_owned(), 1), ("live".to_owned(), 1)]);
-    assert_eq!(count(journals).await, 2);
+    assert_eq!(count(journals).await, 3);
     // An import goes on without collect, and a client follows it.
     b.postgres()
         .execute(
@@ -2279,7 +2330,8 @@ async fn open_numbers_of_both_lanes() {
 
     let done = b.writer().await.complete_journal().await.unwrap();
     let done: Vec<_> = done.iter().map(|d| (d.sightings, d.not_found)).collect();
-    assert_eq!(done, [(0, 10), (0, 10)]);
+    let long = u64::try_from(long.entries.len()).unwrap();
+    assert_eq!(done, [(0, 10), (0, 10), (0, long)]);
     assert_eq!(count("SELECT count(*) FROM open_epoch").await, 0);
     assert_eq!(count(journals).await, 0);
     assert_eq!(bodies(&b).await, 10);
@@ -2316,7 +2368,7 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
-    let doc = onto(&b, &target, &backup.id).await.unwrap();
+    let doc = Box::pin(onto(&b, &target, &backup.id)).await.unwrap();
     clean(&target).await;
     let rows = b
         .postgres()

@@ -449,6 +449,13 @@ mod schema {
             ("page_max", "events"),
             ("arrivals", "days"),
             ("backups", "days"),
+            // The keys of `[resources.memory_parts]`.
+            ("clickhouse", "bytes"),
+            ("collect", "bytes"),
+            ("postgres", "bytes"),
+            ("serve", "bytes"),
+            ("census", "bytes"),
+            ("maintain", "bytes"),
         ]);
         let defaults = defaults_of_the_spec();
         for row in rows {

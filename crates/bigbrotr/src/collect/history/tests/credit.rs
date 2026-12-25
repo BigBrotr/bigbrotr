@@ -176,10 +176,10 @@ async fn no_step_with_history_off() {
     for n in 1..=20 {
         let probe = bigbrotr_net::probe::Probe {
             class: Class::Paged,
-            auth_required: false,
-            frame_limit: 4_096,
             // The last result is the one that the record is read for.
-            broad_filters_refused: n == 20,
+            auth_required: n == 20,
+            frame_limit: 4_096,
+            broad_filters_refused: false,
         };
         let steps = Vec::new();
         results
@@ -190,7 +190,7 @@ async fn no_step_with_history_off() {
         let relay = &relays[..1];
         while db.store().probes(relay).await.unwrap()[0]
             .probe
-            .broad_filters_refused
+            .auth_required
             != Some(true)
         {}
     })

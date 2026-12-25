@@ -28,9 +28,9 @@ use bigbrotr_core::doc::{
     NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence,
     PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question, RankDoc,
     RankEstimateDoc, RankState, RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc,
-    RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc, ResolveDoc,
-    SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
-    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
+    RelayReachParams, RelaysDoc, RemovalCause, Removals, ReplicationDoc, ReplicationNumbers,
+    ResolveDoc, SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams,
+    SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
     StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc, Theme,
     UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys, kinds_named, kinds_of_registry,
     params_slot, quoted,
@@ -612,7 +612,7 @@ fn statistics_keys_in_order() {
         want.extend(["plan", "cost"]);
         let printed = printed(doc.name, &golden(doc.name), true).unwrap();
         assert_eq!(keys_in_order(&printed), want, "{}", doc.name);
-        // The schema has the same keys and no other, each required: a null is written.
+        // The schema has the same keys, each required, a null is written; and no other but one that a request asks for.
         let schema = (doc.schema)().to_value();
         let keys: BTreeSet<&str> = schema["properties"]
             .as_object()
@@ -620,14 +620,22 @@ fn statistics_keys_in_order() {
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys, want.iter().copied().collect(), "{}", doc.name);
+        let written: BTreeSet<&str> = want.iter().copied().collect();
+        // with `compare` alone
+        let asked: &[&str] = if question == "deletions" {
+            &["coverage"]
+        } else {
+            &[]
+        };
+        let all = written.iter().chain(asked).copied().collect();
+        assert_eq!(keys, all, "{}", doc.name);
         let required: BTreeSet<&str> = schema["required"]
             .as_array()
             .unwrap()
             .iter()
             .map(|k| k.as_str().unwrap())
             .collect();
-        assert_eq!(required, keys, "{}", doc.name);
+        assert_eq!(required, written, "{}", doc.name);
     }
     assert_eq!(questions, 17);
 
@@ -664,15 +672,22 @@ fn nullable(root: &Value, node: &Value) -> bool {
     errors.is_empty()
 }
 
-/// The keys that a request asks for (`with=relays`, `by`), each with its type: absent when it does not, and `null` when
+/// The keys that a request asks for (`with=relays`, `by`, `compare`), each with its type: absent when it does not, and `null` when
 /// it does and there is no value or it is not known.
-const ASKED: [&str; 6] = [
+const ASKED: [&str; 13] = [
+    "AuthorVolume.change",
+    "AuthorVolume.compared",
     "EventItem.relays",
+    "EventsPerPeriod.change",
+    "EventsPerPeriod.compared",
     "EventsPerPeriod.disk_bytes",
     "EventsPerPeriod.name",
     "EventsPerPeriod.nip",
+    "EventsThen.disk_bytes",
     "AuthorVolume.name",
     "AuthorVolume.nip",
+    "Replication.change",
+    "Replication.compared",
 ];
 
 /// The optional keys of the objects of the schema of `name`, each as `<type>.<key>`; every key that takes `null` is
@@ -732,6 +747,7 @@ fn no_value_absent_zero() {
     let convention = optional_keys_of_the_convention();
     // `limitation` and an entry of `retention` hold the keys that the relay states (census.md#nip11-rules).
     let copied = ["Limitation", "RetentionEntry"];
+    let compare = ["change", "compare", "compared", "coverage_changed"];
     for (name, mut want) in [
         ("event", vec![]),
         ("relays", vec![]),
@@ -757,12 +773,19 @@ fn no_value_absent_zero() {
         ("stats.summary", vec![]),
         (
             "stats.events",
-            vec!["disk_bytes", "family", "kind", "name", "nip"],
+            [
+                &["disk_bytes", "family", "kind", "name", "nip"],
+                &compare[..],
+            ]
+            .concat(),
         ),
-        ("stats.author_volume", vec!["family", "kind", "name", "nip"]),
+        (
+            "stats.author_volume",
+            [&["family", "kind", "name", "nip"], &compare[..]].concat(),
+        ),
         ("stats.delay", vec![]),
         ("stats.relay_reach", vec!["network"]),
-        ("stats.replication", vec![]),
+        ("stats.replication", compare.to_vec()),
         ("stats.selective_absence", vec![]),
         ("stats.relay", vec![]),
         ("stats.zaps", vec![]),
@@ -4994,14 +5017,8 @@ fn kinds_are_the_registry() {
 /// whose numbers were computed from its buckets with Python.
 #[test]
 fn replication_numbers_from_the_histogram() {
-    let of = |histogram: &[(u32, u64)]| {
-        Replication::of(
-            "2026-11".to_owned(),
-            "2026-12-09".to_owned(),
-            1,
-            &histogram.iter().copied().collect(),
-        )
-    };
+    let of =
+        |histogram: &[(u32, u64)]| ReplicationNumbers::of(&histogram.iter().copied().collect());
     let numbers = |histogram: &[(u32, u64)]| {
         let r = of(histogram).unwrap();
         (
@@ -5029,22 +5046,13 @@ fn replication_numbers_from_the_histogram() {
     assert_eq!(of(&[(1, 0)]), None);
 
     let doc: ReplicationDoc = serde_json::from_str(&golden("stats.replication")).unwrap();
-    let item = &doc.items.unwrap()[0];
+    let item = &doc.items.unwrap()[0].numbers;
     let histogram = item
         .buckets
         .iter()
         .map(|b| (b.relays_max, b.events))
         .collect();
-    assert_eq!(
-        Replication::of(
-            item.month.clone(),
-            item.as_of.clone(),
-            item.kind,
-            &histogram
-        )
-        .as_ref(),
-        Some(item)
-    );
+    assert_eq!(ReplicationNumbers::of(&histogram).as_ref(), Some(item));
 }
 
 /// Property: the statistics documents have the keys of the one sentence of api.md#res-stats, in its order: every key

@@ -11,7 +11,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::testkit::fresh_name;
 
 use super::release::{BINARY, IMAGE, var};
-use super::{read, root, shares};
+use super::{collect_part, read, root};
 
 fn run(cmd: &mut Command) -> Output {
     let out = cmd.output().unwrap();
@@ -306,27 +306,25 @@ fn static_binary() {
     assert_eq!(String::from_utf8(out.stdout).unwrap(), version_line(&image));
 }
 
-// Property: the static binary is the CLI outside Compose, with no engine and an empty environment but for the seed
-// list that config check reads (this build ships none): `relay normalize` prints the canonical form of a URL,
-// `schema json doctor` prints the committed schema, and `config check` passes the first file with the collect share
-// of its memory. Sources of truth: the URL rules as bigbrotr_core::url::canonical applies them
+// Property: the static binary is the CLI outside Compose, with no engine and an empty environment: `relay normalize`
+// prints the canonical form of a URL, `schema json doctor` prints the committed schema, and `config check` passes the
+// first file, whose estimates read the seed list that the binary holds, with the collect share of its memory. Sources of truth: the URL rules as bigbrotr_core::url::canonical applies them
 // (docs/spec/census.md#url-rules), the committed crates/store/schemas/doctor-1.json, and the formula of
 // docs/spec/config.md#shares computed here (shares).
 #[test]
 #[ignore = "release build: ci.yml release-build"]
 fn static_binary_is_the_cli() {
     let path = PathBuf::from(var(BINARY));
-    let cli = |args: &[&str], env: &[(&str, &Path)]| {
+    let cli = |args: &[&str]| {
         let out = run(Command::new(&path)
             .args(args)
             .env_clear()
-            .envs(env.iter().copied())
             .current_dir(root()));
         String::from_utf8(out.stdout).unwrap()
     };
 
     let url = "WSS://Relay.Example.COM/";
-    let line = cli(&["relay", "normalize", url], &[]);
+    let line = cli(&["relay", "normalize", url]);
     assert_eq!(
         line.split('\t').next(),
         Some(canonical(url).unwrap().as_str()),
@@ -334,20 +332,18 @@ fn static_binary_is_the_cli() {
     );
 
     assert_eq!(
-        cli(&["schema", "json", "doctor"], &[]),
+        cli(&["schema", "json", "doctor"]),
         read("crates/store/schemas/doctor-1.json")
     );
 
-    let seeds = root().join("config/tracer-seeds.txt");
-    let doc = cli(
-        &["config", "check", "--json", "config/example.toml"],
-        &[("BIGBROTR_SEEDS", seeds.as_path())],
-    );
+    let doc = cli(&["config", "check", "--json", "config/example.toml"]);
     let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
     assert_eq!(doc["ok"], true, "{doc}");
     let example: toml::Table = read("config/example.toml").parse().unwrap();
-    let (_, collect, _) = shares(example["resources"]["memory"].as_str().unwrap());
-    assert_eq!(doc["memory"]["collect_bytes"], collect, "{doc}");
+    let collect = collect_part(example["resources"]["memory"].as_str().unwrap());
+    let parts = doc["memory"]["parts"].as_array().unwrap();
+    let part = parts.iter().find(|p| p["service"] == "collect").unwrap();
+    assert_eq!(part["bytes"], collect, "{doc}");
 }
 
 /// What the build step of the Dockerfile gives cargo as `BIGBROTR_BUILD_COMMIT` with the build arguments `given`, or

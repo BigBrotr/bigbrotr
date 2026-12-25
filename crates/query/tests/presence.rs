@@ -329,12 +329,7 @@ fn text(word: &impl serde::Serialize) -> String {
     word.as_str().unwrap().to_owned()
 }
 
-const WORDS: [PresenceWord; 4] = [
-    PresenceWord::Served,
-    PresenceWord::Announced,
-    PresenceWord::Absent,
-    PresenceWord::Unknown,
-];
+const WORDS: [PresenceWord; 4] = PresenceWord::ALL;
 
 fn words(words: &[PresenceWord]) -> EventRelayFilter {
     EventRelayFilter::Words(words.to_vec())
@@ -839,7 +834,8 @@ mod event_relays {
             let id = event_id(&e.id);
             let input = Input::Hex(id);
             let found = q.event_found(&input, Some(t), ANSWER).await.unwrap();
-            let (seen, marked) = tokio::join!(q.event_seen(&found, 3), q.event_marked(&found));
+            let (seen, marked) =
+                tokio::join!(q.event_seen(&found, &WORDS, 3), q.event_marked(&found));
             let (doc, relays) = seen.unwrap().complete(marked.unwrap());
             assert_eq!(
                 doc,
@@ -854,6 +850,16 @@ mod event_relays {
                 "{}",
                 e.id
             );
+            // with two of the words, the relays of these words, and the same declared ones
+            let two = [PresenceWord::Announced, PresenceWord::Absent];
+            let some = q.event_seen(&found, &two, 3).await.unwrap().relays;
+            let listed: Vec<_> = all.iter().filter(|i| two.contains(&i.presence)).collect();
+            assert_eq!(
+                some.items.iter().collect::<Vec<_>>(),
+                listed[..listed.len().min(3)]
+            );
+            assert_eq!(some.has_more, listed.len() > 3, "{}", e.id);
+            assert_eq!(some.declared, relays.declared, "{}", e.id);
             if doc.write_relays.is_none() {
                 assert_eq!(relays.declared, []);
                 continue;
@@ -888,7 +894,7 @@ mod event_relays {
             }
             assert_eq!(two, all[..6], "{}", e.id);
             let found = reader.event_found(&input, Some(t), ANSWER).await.unwrap();
-            let shown = reader.event_seen(&found, 500).await.unwrap().relays;
+            let shown = reader.event_seen(&found, &WORDS, 500).await.unwrap().relays;
             let pages = walked(&reader, &id, t, &words(&WORDS), 500).await;
             assert_eq!(shown.items, pages[0], "{}", e.id);
             assert!(!format!("{:?}", shown.items).contains("k7v2q9"), "{}", e.id);

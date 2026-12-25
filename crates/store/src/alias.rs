@@ -69,6 +69,13 @@ pub struct AliasTest {
     pub verdict: Verdict,
 }
 
+impl AliasTest {
+    /// Whether it makes its reference one of `Store::separate_from`.
+    pub fn separates(&self) -> bool {
+        self.verdict == Verdict::Separate && self.step != Step::None
+    }
+}
+
 /// What the tests of one relay say.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decision {
@@ -217,25 +224,14 @@ struct Row<'a> {
 }
 
 impl Store {
-    /// The relays of `among`, or of all with `None`, that were the reference of a test that said separate, one with no
-    /// connection apart (docs/spec/census.md#one-document).
-    pub async fn separate_from(
-        &self,
-        among: Option<&[RelayId]>,
-    ) -> Result<HashSet<RelayId>, Error> {
-        let of = among.map_or("1".to_owned(), |ids| {
-            let ids: Vec<String> = ids.iter().map(|r| r.0.to_string()).collect();
-            format!("reference IN ({})", ids.join(", "))
-        });
-        if among.is_some_and(<[RelayId]>::is_empty) {
-            return Ok(HashSet::new());
-        }
-        let sql = format!(
-            "SELECT DISTINCT reference FROM alias_tests WHERE {of} AND verdict = 'separate' AND step != 'none'"
-        );
+    /// The relays that were the reference of a test that said separate, one with no connection apart
+    /// (docs/spec/census.md#one-document): `AliasTest::separates` says the same of one test.
+    pub async fn separate_from(&self) -> Result<HashSet<RelayId>, Error> {
         let found: Vec<u32> = self
             .clickhouse()
-            .query(&sql)
+            .query(
+                "SELECT DISTINCT reference FROM alias_tests WHERE verdict = 'separate' AND step != 'none'",
+            )
             .fetch_all()
             .await
             .map_err(ch_error("read the hosts with separate paths"))?;

@@ -23,7 +23,7 @@ use crate::cli::args::InitArgs;
 use crate::cli::{Failure, Out, Style};
 use crate::config::kinds::{SearchKinds, level_name};
 use crate::config::seeds::Seeds;
-use crate::config::{Derived, Helpers, QuietHour, SMALLEST_MEMORY, best_list, defaults};
+use crate::config::{Derived, Layout, QuietHour, best_list, defaults, whole_gb};
 use crate::date::Date;
 use crate::deploy::env::Toml;
 use crate::deploy::owner::{self, Owner};
@@ -83,7 +83,8 @@ pub(crate) struct InitDoc {
     /// The value of the commented `keep` line, when the disk reaches the history guard in less than 3 months; `null`:
     /// that line shows the default.
     keep_proposed: Option<String>,
-    /// The answers that this machine does not hold, each with a narrower one that fits. The files are written.
+    /// The answers that this machine does not hold, each with a narrower one that fits, and a number of relays above what
+    /// the seed list has. The files are written.
     warnings: Vec<String>,
     /// The kind of the backup target, `file` or `s3`; `null`: none.
     backup: Option<String>,
@@ -210,6 +211,8 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
     let seeds = Seeds::load()
         .unwrap_or_else(|| Ok(Seeds::none()))
         .map_err(|why| Failure::config("the seed list cannot be read".into(), why, Vec::new()))?;
+    // No question asks for `networks`, so the file has its default.
+    let seeds = seeds.on(&defaults().networks);
     if out.style().tty && !out.style().quiet {
         out.line(machine::probe::RUNS);
     }
@@ -257,20 +260,21 @@ fn run(
     terminal: session::Terminal<'_>,
 ) -> Result<InitDoc, Failure> {
     let mut answers = Answers::of(args, host.seeds)?;
-    let fits = host.memory.available >= SMALLEST_MEMORY || args.force;
+    let smallest = draft(&answers, host)?.derived.layout.smallest();
+    let fits = host.memory.available >= smallest || args.force;
     let asks = !args.yes && args.restore.is_none();
     if asks {
         terminal(&text::head(host, fits), None);
     }
     if !fits {
-        return Err(too_small(host));
+        return Err(too_small(host, smallest));
     }
     let kept = args.restore.as_ref().and_then(|_| files::kept());
     if kept.is_some() {
         // The answers are in the backup. The engines need memory to restore it: all that is there, up to a limit.
         let whole = host.memory.available / crate::config::GB * crate::config::GB;
         answers.which = Which::Own(vec![example_relay()?]);
-        answers.memory = answers.memory.or(Some(whole.max(SMALLEST_MEMORY)));
+        answers.memory = answers.memory.or(Some(whole.max(smallest)));
     }
     let mut draft = draft(&answers, host)?;
     if asks {
@@ -380,7 +384,7 @@ fn document(
         answers: AnswersDoc {
             relays: match &answers.which {
                 Which::Discovered => "discovered".into(),
-                Which::Seeds(n) => format!("seeds:{n}"),
+                Which::Seeds { n, .. } => format!("seeds:{n}"),
                 Which::Own(own) => own
                     .iter()
                     .map(RelayUrl::shown)
@@ -401,6 +405,7 @@ fn document(
         warnings: slow
             .iter()
             .map(Short::sentence)
+            .chain(answers.short(host.seeds))
             .chain(misfits.iter().map(|m| m.sentence(true)))
             .collect(),
         backup: backup.map(|target| match target {
@@ -520,10 +525,10 @@ fn carries(host: &Host<'_>) -> Option<Carries> {
     let whole = host.memory.available / crate::config::GB * crate::config::GB;
     let config = defaults();
     let text = Derived::of(config, whole, host.today, host.seeds).text_per_event();
-    let (relays, need) = best_list(host.seeds, config.bandwidth, whole, config.helpers(), text)?;
+    let (relays, need) = best_list(host.seeds, config.bandwidth, whole, &config.layout(), text)?;
     Some(Carries {
         relays: u64::try_from(relays).unwrap_or(u64::MAX),
-        memory_bytes: whole_need(need),
+        memory_bytes: whole_gb(need),
     })
 }
 
@@ -547,7 +552,7 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
     }
     // `memory` is a whole number of GB, so the list has to fit in the whole ones that are there.
     let whole = available / crate::config::GB * crate::config::GB;
-    let numbers = |need: u64| format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_need(need)));
+    let numbers = |need: u64| format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_gb(need)));
     let derived = &draft.derived;
     let list = |text_per_event: u64| {
         let bandwidth = draft.config.bandwidth;
@@ -555,7 +560,7 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
             host.seeds,
             bandwidth,
             whole,
-            Helpers::default(),
+            &Layout::default(),
             text_per_event,
         )
         .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < derived.load.relays))
@@ -565,7 +570,7 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
         search_off,
         numbers: numbers(need),
     };
-    let of_index = whole_need(derived.memory_need()) > whole && whole_need(derived.need) <= whole;
+    let of_index = whole_gb(derived.memory_need()) > whole && whole_gb(derived.need) <= whole;
     let with_index = list(derived.text_per_event());
     let mut narrower = Vec::new();
     if of_index {
@@ -639,7 +644,8 @@ fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misf
     }
     Some(Misfit {
         what: format!(
-            "about {} of history{} does not fit: {} free, and history stops at {} free",
+            "{} {} of history{} does not fit: {} free, and history stops at {} free",
+            draft.derived.load.about(),
             size(disk.once()),
             if disk.index_history > 0 {
                 " with its text index"
@@ -714,15 +720,15 @@ fn needs_yes(args: &InitArgs) -> Failure {
 }
 
 /// A machine below the smallest supported memory.
-fn too_small(host: &Host<'_>) -> Failure {
+fn too_small(host: &Host<'_>, smallest: u64) -> Failure {
     Failure::config(
         "BigBrotr does not run on this machine".into(),
         format!(
             "{} GB of memory available, and the smallest supported memory is {}GB.\n\
-             The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD\n\
+             The smallest supported machine: 4 cores, 4 GB of RAM, 250 GB of SSD\n\
              ({}). Nothing was written.",
             gb1(host.memory.available),
-            gb_short(SMALLEST_MEMORY),
+            gb_short(smallest),
             host.docs("requirements"),
         ),
         // The host has no `bigbrotr` yet: the command is the `docker run` that the person has just typed.
@@ -777,11 +783,6 @@ fn secrets(out: &Out) -> Result<u8, Failure> {
 
 fn cores_text(cores: u64) -> String {
     format!("{cores} core{}", if cores == 1 { "" } else { "s" })
-}
-
-/// `memory` of a computed need of `bytes`: whole GB, at least the smallest supported memory.
-fn whole_need(bytes: u64) -> u64 {
-    (bytes.div_ceil(crate::config::GB) * crate::config::GB).max(SMALLEST_MEMORY)
 }
 
 /// `part` of `whole` in millionths.

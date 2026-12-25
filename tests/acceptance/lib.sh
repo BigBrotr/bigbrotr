@@ -411,3 +411,32 @@ no_insert_rejected() {
                OR since >= to_timestamp($t / 1000.0) OR resolved_at >= to_timestamp($t / 1000.0))") || acc_fail "alert_state cannot be read"
   [ "$a" = 0 ] || acc_fail "InsertRejected fired since RUN_START (alert_state)"
 }
+
+# The tables of the record: every one but the working tables of the jobs (docs/spec/statistics.md#working-new) with their
+# _slice, _next and _part, which hold the rows of the last run. A condition on system.parts for the bytes per event.
+RECORD_TABLES="NOT match(table, '^(day_bodies|day_known|day_pairs|day_events|day_new|day_tags|day_faults|list_versions|month_bodies|month_events|author_month_work|holder_groups|absence_pairs|rank_seeds|rank_targets|rank_follows|rank_nodes|rank_scores)\$|_(slice|next|part)\$')"
+
+# conn_budget DIR FILTER_RELAY FILTER_HOST: the connection budget that refills (docs/spec/collect.md#limits), from the
+# rows of checks that made a connection. In any stretch of m minutes at most 12 + m/5 of them reached one relay and
+# 60 + m one host. One line for a relay and one for a host, the fullest of each: "who id over most at": `over` is the
+# largest count of a stretch less m/5 (or m), so the budget is 12 (or 60), and `slack` = 5 s for the time between
+# the budget and the `at` of the row. Then one line "unreached relay id most": the most dials that reached nothing,
+# to one relay in 60 minutes. They are said and not judged: one of live or census is given back, one of history is not,
+# and the rows of live and history are the same.
+# An `open` that failed reached nothing when it has no address that answered (`ip`; empty through Tor too) and no time
+# of TLS or of the upgrade: both writers fill these. The other checks have the reason only. The rule lets a relay or a
+# host have one or two more (collect.md#limits), so the callers pass 14 and 62.
+conn_budget() {
+  d=$1; fr=$2; fh=$3; slack=5
+  lost="((type = 'open' AND status != 'ok' AND ip IS NULL AND tls_ms IS NULL AND upgrade_ms IS NULL) OR (type != 'open' AND reason IN ('dns', 'no-name', 'port-closed', 'unreachable')))"
+  for w in "relay $fr" "host $fh"; do
+    k=${w%% *}; f=${w#* }; [ "$k" = relay ] && step=300 || step=60
+    ch "$d" "SELECT '$k', id, ceil(over - $slack / $step), toString(toDateTime(t, 'UTC')) FROM (
+        SELECT id, t, n - t / $step - min(n - t / $step) OVER (PARTITION BY id ORDER BY n ROWS UNBOUNDED PRECEDING) + 1 AS over FROM (
+          SELECT toString($k) AS id, toUnixTimestamp64Milli(at) / 1000 AS t, row_number() OVER (PARTITION BY $k ORDER BY at) AS n
+          FROM bigbrotr.checks WHERE ($f) AND NOT $lost)) ORDER BY over DESC, id LIMIT 1 FORMAT TSV" || return 1
+  done
+  ch "$d" "SELECT 'unreached', id, max(c), '' FROM (
+      SELECT toString(relay) AS id, count() OVER (PARTITION BY relay ORDER BY toUnixTimestamp(at) RANGE BETWEEN 3599 PRECEDING AND CURRENT ROW) AS c
+      FROM bigbrotr.checks WHERE ($fr) AND $lost) GROUP BY id ORDER BY max(c) DESC, id LIMIT 1 FORMAT TSV"
+}

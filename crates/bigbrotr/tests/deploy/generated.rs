@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::config_env::Install;
 use super::stack::release_compose;
-use super::{EXEC, read, root, until};
+use super::{EXEC, cores, read, root, until};
 
 pub(super) const PASSWORD: &str = "the first password";
 
@@ -42,13 +42,15 @@ pub(super) fn mounts() -> [String; 2] {
 /// The operator's additions that run this build in the install folder: the images of this host, and no address of the
 /// host.
 pub(super) fn this_build() -> String {
-    let mounts = mounts();
+    let (mounts, cores) = (mounts(), cores());
     format!(
         "services:
-  clickhouse: {{image: \"{SERVER}\", ports: !override []}}
-  migrate: {{image: \"{BASE}\"}}
-  maintain: {{image: \"{BASE}\"}}
+  clickhouse: {{image: \"{SERVER}\", cpuset: \"{cores}\", ports: !override []}}
+  postgres: {{cpuset: \"{cores}\"}}
+  migrate: {{image: \"{BASE}\", cpuset: \"{cores}\"}}
+  maintain: {{image: \"{BASE}\", cpuset: \"{cores}\"}}
   cli:
+    cpuset: \"{cores}\"
     image: \"{BASE}\"
     entrypoint: [{BIN}]
     environment: {{BIGBROTR_SEEDS: {SEEDS}}}
@@ -480,7 +482,7 @@ fn config_env_runs_in_the_cli() {
     assert_eq!(fs::metadata(dir.join("data/postgres")).unwrap().uid(), uid);
 
     let data = dir.with_file_name("disk of mine");
-    let folders = ["clickhouse", "postgres"].map(|name| data.join(name));
+    let folders = ["clickhouse", "postgres", "disk"].map(|name| data.join(name));
     stack.set_env(&format!("BIGBROTR_DATA='{}'\n", data.display()));
     let (code, doc) = stack.cli(&["config", "env"]);
     assert_eq!(code, 0, "{doc}");
@@ -548,8 +550,10 @@ fn config_env_runs_in_the_cli() {
 fn the_cli_names_a_folder_that_it_has_not() {
     let stack = Stack::new();
     let dir = &stack.install.dir;
-    let of =
-        |data: &str| serde_json::json!([format!("{data}/clickhouse"), format!("{data}/postgres")]);
+    let of = |data: &str| {
+        let folders = ["clickhouse", "postgres", "disk"].map(|name| format!("{data}/{name}"));
+        serde_json::json!(folders)
+    };
     let entries = |at: &Path| {
         let mut names: Vec<_> = fs::read_dir(at)
             .unwrap()
@@ -558,7 +562,7 @@ fn the_cli_names_a_folder_that_it_has_not() {
         names.sort();
         names
     };
-    // Both commands name the two folders of `data`; the second one runs with what the first one wrote.
+    // Both commands name the folders of `data`; the second one runs with what the first one wrote.
     let named = |data: &str| {
         let before = entries(dir);
         let (code, env) = stack.cli(&["config", "env"]);
@@ -596,7 +600,7 @@ fn the_cli_names_a_folder_that_it_has_not() {
         let mut shell = Command::new("sh");
         let made = shell.args(["-c", make]).current_dir(dir).status().unwrap();
         assert!(
-            made.success() && entries(&disk) == ["clickhouse", "postgres"],
+            made.success() && entries(&disk) == ["clickhouse", "disk", "postgres"],
             "{make}"
         );
         let doc = stack.install.config_env();
@@ -622,7 +626,8 @@ fn the_cli_names_a_folder_that_it_has_not() {
     symlink("inside", &data).unwrap();
     let (code, doc) = stack.cli(&["config", "env"]);
     assert_eq!((code, &doc["folders"]), (0, &of("./data")), "{doc}");
-    assert_eq!(entries(&dir.join("inside")), ["clickhouse", "postgres"]);
+    let made = entries(&dir.join("inside"));
+    assert_eq!(made, ["clickhouse", "disk", "postgres"]);
 
     // The folders below are mounted into no container of this test, so Docker makes none of them on this host.
     let backups = dir.with_file_name("backups");

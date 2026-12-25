@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::cli::{Failure, Global, Out, Shell, Style};
 use crate::config::seeds::Seeds;
-use crate::config::{Checked, Finding, NO_FILE};
+use crate::config::{Checked, Config, Finding, NO_FILE};
 
 /// The command that starts what `config env` wrote.
 const START: &str = "docker compose up -d";
@@ -45,9 +45,14 @@ enum ConfigEnvFormat {
     V1,
 }
 
-fn checked(file: &Path) -> Checked {
+/// `file` with no look at a key file.
+fn read(file: &Path) -> Checked {
     let seeds = crate::config::seeds::Seeds::load();
-    let mut checked = crate::config::check(file, crate::date::today(), seeds);
+    crate::config::check(file, crate::date::today(), seeds)
+}
+
+fn checked(file: &Path) -> Checked {
+    let mut checked = read(file);
     checked.key_files(|name| std::env::var(name).ok());
     checked
 }
@@ -99,7 +104,13 @@ pub(crate) fn after_key(global: &Global, path: &Path) -> Result<Vec<String>, Fai
 }
 
 /// `bigbrotr config env`: write `deploy/`, the marked block of `.env` and the bind folders from `bigbrotr.toml`.
+///
+/// Refused before the first file on a record that this release cannot use: after an upgrade the roles of the release
+/// before still run then, and go on.
 pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
+    if let Some(why) = crate::refused_record(out) {
+        return Err(Failure::store(&why));
+    }
     let written = write(&global.config)?;
     let doc = ConfigEnvDoc {
         format: ConfigEnvFormat::V1,
@@ -205,6 +216,16 @@ pub(crate) fn check(checked: &mut Checked) -> Option<(FilesPlan, applied::Instal
     Some((files, now))
 }
 
+/// The file of `path` as the roles have it: in its install folder the copy that the last `config env` wrote, so an
+/// edited file with an error in it hides nothing of the installation, else the file itself. `None`: it has an error.
+pub(crate) fn applied_file(path: &Path) -> Option<Checked> {
+    let edited = read(path);
+    let copy = (env::is_install_folder() && env::is_own_file(&edited.text))
+        .then(|| last_file(crate::config::seeds::Seeds::load()).ok());
+    let file = copy.flatten().unwrap_or(edited);
+    file.config().is_some().then_some(file)
+}
+
 /// The copy of `bigbrotr.toml` that the last `config env` wrote for the backup (docs/spec/deploy.md#install-files): the
 /// file that the installation runs on once its `docker compose up -d` has ended.
 pub(crate) fn last_file(seeds: Option<Result<Seeds, String>>) -> Result<Checked, String> {
@@ -217,27 +238,39 @@ pub(crate) fn last_file(seeds: Option<Result<Seeds, String>>) -> Result<Checked,
     }
 }
 
+/// The keys of `last_file` when `file` is the `bigbrotr.toml` of the install folder that the working folder is.
+pub(crate) fn copy_of(file: &Checked) -> Option<Config> {
+    let of_folder = env::is_install_folder() && env::is_own_file(&file.text);
+    let mut last = of_folder.then(|| last_file(Seeds::load()).ok()).flatten()?;
+    last.readable()
+}
+
 /// The file of `-c` and its install folder, for `status` and `doctor`. `None`: the working folder is not its install
 /// folder, and this is not the service `reader`.
 pub(crate) fn file(path: &Path) -> Option<applied::File> {
-    let checked = checked(path);
+    let error = |file: &Checked| file.errors.first().map(|e| e.message.clone());
     if let Some(installed) = crate::caller::installed() {
+        // That service has no key file (docs/spec/security.md#secrets), so there a missing one says nothing.
+        let file = read(path);
         return Some(applied::File {
             path: path.display().to_string(),
-            valid: checked.valid.is_some() && checked.errors.is_empty(),
-            hash: checked.hash?,
+            error: error(&file),
+            hash: file.hash,
             installed: Some(installed),
         });
     }
-    if !env::is_install_folder() || !env::is_own_file(&checked.text) {
+    let checked = checked(path);
+    // One that cannot be read, as while an editor saves it, is the file of the folder with an error.
+    let is_other = checked.hash.is_some() && !env::is_own_file(&checked.text);
+    if !env::is_install_folder() || is_other {
         return None;
     }
     let toml = env::Toml::of(&checked);
     let installed = toml.and_then(env::installed).and_then(Result::ok);
     Some(applied::File {
         path: path.display().to_string(),
-        valid: checked.valid.is_some() && checked.errors.is_empty(),
-        hash: checked.hash?,
+        error: error(&checked),
+        hash: checked.hash,
         installed: installed.map(|found| found.now()),
     })
 }

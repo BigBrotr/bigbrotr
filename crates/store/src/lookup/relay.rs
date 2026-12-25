@@ -25,6 +25,7 @@ use super::others;
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
 use crate::census::StoredRound;
+use crate::migrations::view;
 use crate::pg::Again;
 use crate::pg::rows::relay_status::{self, Socket};
 use crate::writer::{COLLECT_METHOD, Families};
@@ -32,8 +33,6 @@ use crate::{Error, Store, ch_error};
 
 /// The interval of a `dormant` relay and of an `active` one under the 403 rule: once a day.
 const DAILY_S: u32 = 86_400;
-/// The census does not run when its heartbeat is older than 3 of its ticks (docs/spec/flow.md#status).
-const CENSUS_STALE_MS: i64 = 30_000;
 /// `SeenOnNoOtherHigh` fires above this share (start value, docs/spec/flow.md#alerts).
 pub const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
 /// `ListedRelayDown` fires when a listed relay has given no answer this long (docs/spec/flow.md#alerts).
@@ -55,7 +54,7 @@ pub(super) async fn relay(
     door.finds(url)?;
     let reads = Reads::of(door).await?;
     let store = door.store;
-    let r = registry::one(store, url.as_str())
+    let r = registry::one(store, url.as_str(), &collect.relays, now_ms)
         .await?
         .ok_or(LookupError::NoRelay)?;
     let as_of_ms = reads.as_of().await?;
@@ -68,7 +67,7 @@ pub(super) async fn relay(
         missing.push(("live".to_owned(), MissingWord::NotCollected));
         missing.push(("collection".to_owned(), MissingWord::NotCollected));
     }
-    if r.census_at_ms.is_none() {
+    if r.health.is_none() {
         missing.insert(0, ("health".to_owned(), MissingWord::NotMeasured));
     }
     let collection = collections.filter(|_| collected).map(|c| c.object(r.id));
@@ -90,14 +89,8 @@ pub(super) async fn relay(
     };
     let mut alerts = alerts(&r, collect, now_ms);
     alerts.extend(measured.alerts);
-    let health = health(
-        &r,
-        measured.facts.as_ref(),
-        collect.host_plan(host_active).interval_s,
-        now_ms,
-    );
-    let silent = health == Some(Health::Down) || r.state == RelayState::Dormant;
-    let seen_up_by = match health {
+    let silent = r.health == Some(Health::Down) || r.state == RelayState::Dormant;
+    let seen_up_by = match r.health {
         Some(Health::Down) => Some(others::seen_up(&reads, url, now_ms).await?),
         _ => None,
     };
@@ -108,13 +101,13 @@ pub(super) async fn relay(
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),
-        health,
+        health: r.health,
         down_since_ms: r.silent_since_ms.filter(|_| silent),
         failing: measured
             .facts
             .as_ref()
             .and_then(Facts::failing)
-            .filter(|_| health == Some(Health::Up)),
+            .filter(|_| r.health == Some(Health::Up)),
         seen_up_by,
         collected,
         class: r.class,
@@ -166,7 +159,7 @@ struct Measured {
     health_days: Option<Vec<HealthDay>>,
     /// The alert facts that the census rows give.
     alerts: Vec<RelayAlert>,
-    /// The census facts of the relay, for the health read rule.
+    /// The census facts of the relay, for `failing`.
     facts: Option<Facts>,
 }
 
@@ -300,81 +293,6 @@ fn vantage(newest: Option<StoredRound>) -> Vantage {
     }
 }
 
-/// The census runs at `now_ms`: its heartbeat, read with `r`, is at most 3 ticks old.
-fn census_runs(r: &Registered, now_ms: i64) -> bool {
-    r.census_at_ms
-        .is_some_and(|at| now_ms - at <= CENSUS_STALE_MS)
-}
-
-/// The health that a surface shows at `now_ms`, on a host with the interval `host_s`: the word of the census, or
-/// `unknown` for an `active` relay when the census is late, or when the newest evidence of the relay is older than 3
-/// times its longest interval; none with no census (docs/spec/api.md#conventions, Relay words). The relay list and the
-/// relay show it alike.
-pub(super) fn health(
-    r: &Registered,
-    facts: Option<&Facts>,
-    host_s: u32,
-    now_ms: i64,
-) -> Option<Health> {
-    r.census_at_ms?;
-    if r.state != RelayState::Active {
-        return Some(r.health);
-    }
-    let holds = facts
-        .filter(|_| census_runs(r, now_ms))
-        .is_some_and(|f| evidence_ms(r, f) >= Some(holds_from(r, f, host_s, now_ms)));
-    Some(if holds { r.health } else { Health::Unknown })
-}
-
-/// From when on a message of a socket of collect can change the `health` of `r`, whose `facts` have no `live` row;
-/// `None` when none can: the word does not hang on evidence, or there is some inside 3 times the interval outside a
-/// pause, which a newer message leaves inside it.
-pub(super) fn live_from(
-    r: &Registered,
-    facts: Option<&Facts>,
-    host_s: u32,
-    now_ms: i64,
-) -> Option<i64> {
-    if r.state != RelayState::Active || r.health == Health::Unknown || !census_runs(r, now_ms) {
-        return None;
-    }
-    let no_row = Facts::default();
-    let f = facts.unwrap_or(&no_row);
-    let outside_a_pause = now_ms - 3 * i64::from(interval_s(r, host_s)) * 1_000;
-    (evidence_ms(r, f) < Some(outside_a_pause)).then(|| holds_from(r, f, host_s, now_ms))
-}
-
-/// The newest evidence of `r`. The census does not check a `down` relay that collect reads, so the connections of
-/// collect count for it alone.
-fn evidence_ms(r: &Registered, f: &Facts) -> Option<i64> {
-    let collect_ms = f.collect_ms.filter(|_| r.health == Health::Down);
-    f.checked_ms.max(f.live_ms).max(collect_ms)
-}
-
-/// The longest interval of `r` outside a pause of its host, whose interval is `host_s`.
-fn interval_s(r: &Registered, host_s: u32) -> u32 {
-    if r.health == Health::Down {
-        host_s.max(u32::try_from(retry::LATE_S).unwrap_or(u32::MAX))
-    } else {
-        host_s
-    }
-}
-
-/// From when on evidence keeps the word of `r`: 3 times its longest interval before `now_ms`. The interval is at least
-/// 24 h while the end of a pause of its host, or a check that the pause skipped, is newer than its evidence and than
-/// its last contact.
-fn holds_from(r: &Registered, f: &Facts, host_s: u32, now_ms: i64) -> i64 {
-    let paused_ms = r.refused_until_ms.max(f.paused_ms);
-    let contact_ms = f
-        .last_ms
-        .max(f.contact_ms.filter(|_| r.health == Health::Down));
-    let mut longest_s = interval_s(r, host_s);
-    if paused_ms > evidence_ms(r, f).max(contact_ms) {
-        longest_s = longest_s.max(DAILY_S);
-    }
-    now_ms - 3 * i64::from(longest_s) * 1_000
-}
-
 /// The pace of the `open` + `read` check (docs/spec/api.md#res-relay, `pace`; docs/spec/census.md#cadence and
 /// #host-part). `delivers`: the socket of collect does since the last check.
 fn pace(
@@ -388,7 +306,7 @@ fn pace(
         return Ok(None);
     }
     let refuses_403 = words.is_some_and(Words::daily);
-    let base = match (r.state, r.health) {
+    let base = match (r.state, r.judged) {
         (RelayState::Dormant, _) => DAILY_S,
         (_, Health::Down) => {
             let wait = evidence::failed_run(lines)?
@@ -440,7 +358,7 @@ fn alerts(r: &Registered, collect: &Collect, now_ms: i64) -> Vec<RelayAlert> {
         out.push(RelayAlert {
             name: "ListedRelayDown".to_owned(),
             since_ms: firing,
-            value: silent_word(r.health).to_owned(),
+            value: silent_word(r.judged).to_owned(),
         });
     }
     out
@@ -525,12 +443,11 @@ async fn health_days(
 ) -> Result<Vec<HealthDay>, LookupError> {
     let today = day_of(now_ms);
     let rows: Vec<DayRow> = reads
-        .query(
+        .query(&format!(
             "SELECT toString(h.day) AS day, rounds, answered, limited, failed, refused, unknown, open_p50_ms, read_p50_ms \
-             FROM bb.relay_health_day(relay = ?) AS h \
-             WHERE h.day >= toDate(?) AND h.day < toDate(?) ORDER BY h.day",
-        )
-        .bind(url)
+             FROM {} AS h WHERE h.day >= toDate(?) AND h.day < toDate(?) ORDER BY h.day",
+            view("bb.relay_health_day", &[("relay", &format!("unhex('{}')", hex::encode(url)))])
+        ))
         .bind(today.days_ago(HEALTH_DAYS).to_string())
         .bind(today.to_string())
         .fetch_all()
@@ -623,7 +540,7 @@ async fn twin(store: &Store, url: &str) -> Result<Option<String>, Error> {
     } else {
         return Ok(None);
     };
-    Ok(registry::one(store, &other)
+    Ok(registry::found(store, &other)
         .await?
         .filter(|t| t.state != RelayState::Alias)
         .map(|t| t.url))

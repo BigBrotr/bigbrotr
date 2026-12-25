@@ -431,6 +431,14 @@ mod host {
         let db = TempDb::new().await;
         let (_net, urls) = one_host(&db, 2).await;
         let time = Manual::new(T0);
+        // Each relay has its row, as every relay that collect asked.
+        let store = db.store();
+        let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+        for url in &urls {
+            let relay = store.relay_id(url, "operator").await.unwrap();
+            let counted = coordination.count_connection(relay, at(T0)).await;
+            counted.unwrap();
+        }
         let first = budget(&db, &time).await;
         let table = first.table.clone();
         table.on_refused(&urls[0]);
@@ -445,7 +453,6 @@ mod host {
         let second = budget(&db, &time).await;
         let paces: Vec<u32> = urls.iter().map(|url| second.table.pace_of(url)).collect();
         assert_eq!(paces, [4, 4]);
-        let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
         let (_, host) = coordination
             .url_host(&urls[1], at(time.now()))
             .await

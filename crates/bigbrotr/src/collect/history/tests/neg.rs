@@ -4,8 +4,6 @@
 //! relays that serve nothing by id (`Hostile::AdvertisePopular`); a body comes only on the live socket of a relay
 //! whose NIP-77 set leaves the ids of the test out (`Hostile::HideFromSet`), when the test publishes it there.
 
-use std::collections::hash_map::Entry;
-
 use bigbrotr_core::Kind;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_store::migrations::Target;
@@ -2926,8 +2924,8 @@ async fn cut_session_covers_its_pieces() {
     }
 }
 
-/// A closed NEG session of 2023-11: the bodies that came for it, its samples among them, and the ids that it named and
-/// that its relay had not served before it.
+/// A closed NEG session of 2023-11: the bodies that came for it, its samples among them, and the ids without a body that
+/// collect took from its lists.
 #[derive(Debug)]
 struct Asked {
     status: String,
@@ -2936,38 +2934,31 @@ struct Asked {
     wanted: u64,
 }
 
-/// The closed NEG sessions of `relay` in 2023-11, in the order of their starts. `need`: the ids that each named;
-/// `served`: when the relay sent a body first.
+/// The closed NEG sessions of `relay` in 2023-11, in the order of their starts; `took` is `Tapped::took`.
 async fn asked_by_session(
     db: &TempDb,
     relay: RelayId,
-    need: &HashMap<SessionId, Vec<EventId>>,
-    served: &HashMap<EventId, i64>,
+    took: &HashMap<SessionId, u64>,
 ) -> Vec<Asked> {
     let rows = db
         .clickhouse()
         .query(
-            "SELECT id, toString(status), t_from < t_to, found, toUnixTimestamp64Milli(started) FROM sessions FINAL \
+            "SELECT id, toString(status), t_from < t_to, found FROM sessions FINAL \
              WHERE relay = ? AND method = 'neg' AND status != 'open' AND t_from >= ? AND t_to <= ? \
              ORDER BY id",
         )
         .bind(relay.0)
         .bind(NOV_1)
         .bind(DEC_1)
-        .fetch_all::<(u64, String, bool, u64, i64)>()
+        .fetch_all::<(u64, String, bool, u64)>()
         .await
         .unwrap();
     rows.into_iter()
-        .map(|(id, status, covers, found, started)| {
-            let named: BTreeSet<&EventId> =
-                need.get(&SessionId(id)).into_iter().flatten().collect();
-            let wanted = named.iter().filter(|id| served[**id] >= started).count();
-            Asked {
-                status,
-                covers,
-                found,
-                wanted: u64::try_from(wanted).unwrap(),
-            }
+        .map(|(id, status, covers, found)| Asked {
+            status,
+            covers,
+            found,
+            wanted: took.get(&SessionId(id)).copied().unwrap_or(0),
         })
         .collect()
 }
@@ -2975,9 +2966,9 @@ async fn asked_by_session(
 // neg::closed_socket_keeps_the_window (docs/spec/collect.md#nip77, "What the relay can serve"). Property: a relay that
 // closes each connection after 300 bodies, so the connections of its budget give fewer bodies than the window has, comes to
 // the end of the window all the same. A session whose relay has no connection left covers nothing, and the next one wants
-// at most half of what came for it, 500 in any case; each session that this room cut and that got its bodies doubles it.
+// at most half of what came for it, 50 in any case; each session that this room cut and that got its bodies doubles it.
 // The relay sends no body twice, but the samples of a check. Source of truth: the 4,000 ids of the corpus, the served log
-// of the relay, the lists that it gave, and the rows of `sessions FINAL` and `samples`.
+// of the relay, the ids that collect took from its lists, and the rows of `sessions FINAL` and `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn closed_socket_keeps_the_window() {
     const IDS: u64 = 4_000;
@@ -3003,7 +2994,7 @@ async fn closed_socket_keeps_the_window() {
         lowest(&november(&db, relay).await) == Some(NOV_1)
     })
     .await;
-    let need = role.tapped.lock().unwrap().need.clone();
+    let took = role.tapped.lock().unwrap().took.clone();
     role.stop().await;
 
     assert_chain(&november(&db, relay).await);
@@ -3011,8 +3002,7 @@ async fn closed_socket_keeps_the_window() {
 
     let lines = std::fs::read_to_string(&log).unwrap();
     std::fs::remove_file(&log).unwrap();
-    let mut served: HashMap<EventId, i64> = HashMap::new();
-    let mut twice = BTreeSet::new();
+    let (mut served, mut twice) = (BTreeSet::new(), BTreeSet::new());
     for line in lines.lines() {
         let of: Vec<&str> = line.split('\t').collect();
         if of[2] != "req" {
@@ -3020,13 +3010,8 @@ async fn closed_socket_keeps_the_window() {
         }
         let mut id = [0; 32];
         hex::decode_to_slice(of[1], &mut id).unwrap();
-        match served.entry(EventId(id)) {
-            Entry::Vacant(first) => {
-                first.insert(of[3].parse().unwrap());
-            }
-            Entry::Occupied(_) => {
-                twice.insert(EventId(id));
-            }
+        if !served.insert(EventId(id)) {
+            twice.insert(EventId(id));
         }
     }
     let samples = samples::samples_of(&db, relay).await;
@@ -3038,14 +3023,17 @@ async fn closed_socket_keeps_the_window() {
         twice.intersection(&sampled).count()
     );
 
-    let sessions = asked_by_session(&db, relay, &need, &served).await;
+    let sessions = asked_by_session(&db, relay, &took).await;
     let mut room = u64::MAX;
     for s in &sessions {
         assert!(s.wanted <= room, "a room of {room}: {sessions:?}");
         match s.status.as_str() {
             "interrupted" => {
                 assert!(!s.covers, "{sessions:?}");
-                room = (s.found / 2).max(500);
+                // With no body, as when its lists were cut, the room is at most what it was.
+                if s.found > 0 {
+                    room = (s.found / 2).max(50);
+                }
             }
             // `assert_chain` holds the others: `no_credit` with a stretch, and `ok` at the end.
             _ => room = room.saturating_mul(2),
@@ -3057,6 +3045,72 @@ async fn closed_socket_keeps_the_window() {
         cut > 1,
         "no session cut by what the relay serves: {sessions:?}"
     );
+}
+
+// neg::bodies_of_one_connection_at_a_time (docs/spec/collect.md#nip77, "What the relay can serve"). Property: a relay
+// that closes each connection after 100 bodies gets, after its first 6 connections of history, one at a time, and comes
+// to the end of its window all the same: no connection goes for nothing but the live one and one for each session, and no
+// body comes twice but the samples of a check. Source of truth: the 2,000 ids of the corpus, so 20 connections; the
+// connections and the bodies that the relay counted; the rows of `sessions FINAL` and `samples`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bodies_of_one_connection_at_a_time() {
+    const IDS: usize = 2_000;
+    const BODIES: usize = 100;
+    let events = synthetic(IDS);
+    let db = TempDb::new().await;
+    let log =
+        std::env::temp_dir().join(format!("bigbrotr-one-at-a-time-{}.log", std::process::id()));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::CloseAfter { bodies: BODIES }],
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: Some(bigbrotr_replay::ServedLog::create(&log).unwrap()),
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    let mut role = Role::start_with(&db, &relays, NOV_1, narrow(100_000, 0)).await;
+    role.until("2023-11 covered", || async {
+        lowest(&november(&db, relay).await) == Some(NOV_1)
+    })
+    .await;
+    role.stop().await;
+    let connections = net.counters(0).upgrades.len();
+
+    assert_chain(&november(&db, relay).await);
+    assert_eq!(sweep::seen(&db, relay, "req").await, hex_ids(&events));
+    let sessions: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM sessions FINAL WHERE relay = ? AND method = 'neg'")
+        .bind(relay.0)
+        .fetch_one()
+        .await
+        .unwrap();
+    let most = IDS / BODIES + 1 + usize::try_from(sessions).unwrap();
+    assert!(
+        connections <= most,
+        "{connections} connections, {sessions} sessions"
+    );
+
+    let lines = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    let mut times: HashMap<String, usize> = HashMap::new();
+    for line in lines.lines() {
+        let of: Vec<&str> = line.split('\t').collect();
+        if of[2] == "req" {
+            *times.entry(of[1].to_owned()).or_default() += 1;
+        }
+    }
+    for sample in samples::samples_of(&db, relay).await {
+        if let Some(n) = times.get_mut(&hex::encode(sample.id.0)) {
+            *n -= 1;
+        }
+    }
+    times.retain(|_, n| *n > 1);
+    assert!(times.is_empty(), "asked again: {times:?}");
 }
 
 /// The ids that the relays named in the need lists of `role`.

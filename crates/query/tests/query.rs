@@ -9,7 +9,7 @@ mod common;
 mod world;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{CheckType, Health, MissingWord, Network, RelayState};
@@ -90,6 +90,7 @@ async fn six(db: &TempDb) -> (Vec<RelayUrl>, Collect) {
     ];
     let urls: Vec<RelayUrl> = relays.iter().map(|r| url(&r.url)).collect();
     world::registry(db, &relays).await;
+    db.census_measures(SystemTime::now()).await;
     // the census answers through the test
     world::role(db, "census", now + DAY, "running").await;
     world::rounds(db, now - 6 * HOUR, now, &[]).await;
@@ -584,6 +585,16 @@ async fn doors_have_the_budget() {
         .fetch_one()
         .await
         .unwrap();
+    // of the event and of its month more rows than one, which is the budget that no door fits
+    for sql in [
+        "INSERT INTO sightings (created_at, kind, id, relay, method, ins, first_seen, src) \
+         SELECT created_at, kind, id, 1 + number, 'live', ins, toDateTime64(created_at, 3), 0 \
+         FROM events, numbers(3) AS n",
+        "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
+         SELECT 900 + number, 1 + number, 'anon', 'live', 1796000000, 1796000600, 'ok' FROM numbers(3)",
+    ] {
+        run(&db, sql).await;
+    }
     // the month and the day of the event, for the denominators of a count
     run(
         &db,
@@ -637,9 +648,11 @@ async fn doors_have_the_budget() {
     };
     assert!(doors(fits).await.iter().all(Option::is_none));
     let sent = statements(&db, &reader, before + 10).await;
+    // the body of the event, its sightings and its presence by a column of each: the core sends the text of their views
     for table in [
-        ".event_found(",
-        "bb_sightings_of",
+        "AS insert_day",
+        "AS first_seen_ms, delay_ms",
+        "AS absent_as_of, proof",
         "FROM checks",
         "bb_session",
         "bb_relay",
@@ -668,8 +681,8 @@ async fn doors_have_the_budget() {
         &["use SQL for scans"],
         &["use SQL for scans"],
     ];
-    for (e, want) in doors(budget(1)).await.into_iter().zip(fixes) {
-        let e = e.unwrap();
+    for (n, (e, want)) in doors(budget(1)).await.into_iter().zip(fixes).enumerate() {
+        let e = e.unwrap_or_else(|| panic!("door {n} fits one row"));
         let (rows, fix) = too_broad(&e);
         assert_eq!(rows, None);
         assert_eq!(fix, want);
@@ -776,8 +789,8 @@ async fn many(db: &TempDb, kind: &str, relay: u32, newest: i64, n: u64, method: 
 
 // Property: the relay list reads the checks of a window and not of the record: with 120,000 checks older than two
 // months and 60,000 `live` rows of today on a relay that the census checked an hour ago, a budget of 40,000 rows gives
-// the page. The relay whose last check is 3 h old and whose socket delivered 10 min ago is `up`, as its own document
-// says: its `live` rows are read, those of the other relay are not. Source of truth: docs/spec/api.md#budget and
+// the page. Each relay has the word of the census, `up`, also the one whose last check is 3 h old, as its own document
+// says, and the instant of that check. Source of truth: docs/spec/api.md#budget and
 // #conventions (Relay words), against the rows written.
 #[tokio::test]
 async fn relay_list_reads_a_window() {
@@ -788,6 +801,7 @@ async fn relay_list_reads_a_window() {
         R::active(2, "wss://delivers.example.com", 2, "up"),
     ];
     world::registry(&db, &relays).await;
+    db.census_measures(SystemTime::now()).await;
     world::role(&db, "census", now + DAY, "running").await;
     world::rounds(&db, now - DAY, now, &[]).await;
     for relay in [1, 2] {

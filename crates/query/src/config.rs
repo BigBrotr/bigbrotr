@@ -80,26 +80,35 @@ pub struct RoleHashes {
 }
 
 // docs/spec/config.md#shares.
-/// How the memory is split: the helper roles first, then a share of the rest for each engine and role.
+/// How the memory is split: to each service what it needs, and the rest to ClickHouse and collect.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct MemorySplit {
     /// The memory of the installation, in bytes.
     pub memory_bytes: u64,
-    /// census and maintain, 1 GiB each, the bound of the ranking once and the Tor proxy.
-    pub fixed_bytes: u64,
-    /// The part of the Tor proxy in it: 256 MiB with `"tor"` in `networks`, else 0.
-    pub tor_bytes: u64,
+    /// The parts of the services, together at most the memory.
+    pub parts: Vec<MemoryPart>,
     /// The bound of the ranking, in the part of maintain for its computation and once more in the part of serve for the
     /// graph of the estimates: 1/16 of `memory` with `[rank] seeds`, else 0.
     pub rank_bytes: u64,
-    /// The memory of ClickHouse, in bytes.
-    pub clickhouse_bytes: u64,
-    /// The memory of the role `collect`, in bytes.
-    pub collect_bytes: u64,
-    /// The memory of the role `serve`, in bytes.
-    pub serve_bytes: u64,
-    /// The memory of PostgreSQL, in bytes.
-    pub postgres_bytes: u64,
+}
+
+impl MemorySplit {
+    /// The memory of `service`; 0 for one that does not run.
+    pub fn bytes(&self, service: &str) -> u64 {
+        let part = self.parts.iter().find(|part| part.service == service);
+        part.map_or(0, |part| part.bytes)
+    }
+}
+
+/// The part of one service that runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct MemoryPart {
+    /// Its name in `compose.yaml`: `clickhouse`, `collect`, `postgres`, `serve`, `census`, `maintain` or `tor`.
+    pub service: String,
+    /// Its memory limit, in bytes.
+    pub bytes: u64,
+    /// What the part is for, or the key that sets it.
+    pub why: String,
 }
 
 // docs/spec/flow.md#permits.
@@ -129,7 +138,7 @@ pub struct CollectPlan {
     pub socket_bytes: u64,
     /// The memory for the messages that are read, in bytes.
     pub message_pool_bytes: u64,
-    /// Expected live bytes of a month (estimate).
+    /// Expected live bytes of a month (estimate): a relay that is not on the seed list counts as one of the largest.
     pub live_month_bytes: u64,
     /// The memory of the map that knows the events seen before, in bytes.
     pub dedupe_map_bytes: u64,

@@ -29,7 +29,7 @@ async fn evaluated(db: &TempDb, prev: &mut Previous, at: SystemTime) -> Option<S
         postgres_schema: None,
         roles: Vec::new(),
         sessions: rows::role_status::Sessions::new(),
-        open_epoch: None,
+        open_epoch: bigbrotr_store::writer::Lanes::default(),
         alerts: Vec::new(),
         growth_per_day: None,
         backup: rows::job::BackupStatus::default(),

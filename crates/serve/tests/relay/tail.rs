@@ -1,5 +1,6 @@
 //! What a subscription gets after its `EOSE` (docs/spec/api.md#archive-relay, the live tail).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -69,8 +70,8 @@ async fn next_of(client: &mut Client, sub: &str, n: usize) -> Vec<String> {
 
 // Property (`relay::live_tail_by_arrival`): after its `EOSE` a subscription gets each event of a later epoch that its
 // filter holds, once, also one that is a year old and whatever its `limit`; one that history gave does not come again
-// when its epoch is acknowledged; an epoch that an import or history holds open delays nothing, and its events are not
-// sent; the words of a search count for the kinds of the text index; an event without its content and one of another
+// when its epoch is acknowledged; an epoch that an import or history holds open delays nothing, and its events, all of
+// them old, are not sent; the words of a search count for the kinds of the text index; an event without its content and one of another
 // filter are not sent; a closed subscription gets nothing. Source of truth: docs/spec/api.md#archive-relay, and the
 // order in which this test acknowledges the epochs.
 #[tokio::test(flavor = "multi_thread")]
@@ -149,12 +150,189 @@ async fn live_tail_by_arrival() {
     assert_eq!(client.next().await, json!(["COUNT", "c", { "count": 3 }]));
 }
 
-// Property (`relay::slow_consumer`): the subscriptions of a client that stops reading end with the reason once more than
-// 1 MiB waits for it, its connection lives and opens a new one, and another client gets every event of the same tail.
-// Source of truth: docs/spec/api.md#archive-relay ("A slow client") and the 100 events of 100 kB of this test.
+// Property: an event that history stores first comes to a subscription once, when its epoch is acknowledged; one that was
+// created more than 48 h before the subscription began does not come, nor one of an import, nor one that the stored part
+// gave while its epoch was open. The open epoch of history holds back no event of live. With a tail of live alone the
+// first event never comes; with one place for both lanes it is passed over, as live goes on first. Source of truth:
+// docs/spec/api.md#archive-relay ("The live tail"), and the order in which this test acknowledges the epochs.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_events_of_history() {
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge(&db, &[base]).await;
+    acknowledge_of(&db, "bulk", &[base + 1]).await;
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    client.ask("REQ", &[json!({ "limit": 0 })]).await;
+    assert_eq!(client.next().await, json!(["EOSE", "s"]));
+    // created while the test runs, or 50 hours before the subscription
+    let now = base / 1_000;
+    let new = |n: u8| event(n, 1, now + 3_600 + u64::from(n), "full");
+    let old = event(9, 1, now - 50 * 3_600, "full");
+
+    write_of(&db, "bulk", base + 10, &[new(1), old.clone()]).await;
+    write_of(&db, "import:7", base + 11, &[new(2)]).await;
+    write(&db, base + 20, &[new(3)]).await;
+    acknowledge(&db, &[base + 20]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [new(3).id]);
+    acknowledge_of(&db, "import:7", &[base + 11]).await;
+    acknowledge_of(&db, "bulk", &[base + 10]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [new(1).id]);
+
+    write_of(&db, "bulk", base + 30, &[new(4)]).await;
+    rebuild(&db, &ALL).await;
+    client.ask("REQ", &[json!({ "limit": 1 })]).await;
+    let (got, _) = client.events("s").await;
+    assert_eq!(got, [new(4).id]);
+    // live is long past the end of the stored part, and history is not
+    let later = epoch(3_600_000);
+    write(&db, later, &[new(6)]).await;
+    acknowledge(&db, &[later]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [new(6).id]);
+    acknowledge_of(&db, "bulk", &[base + 30]).await;
+    write_of(&db, "bulk", base + 40, &[new(5)]).await;
+    acknowledge_of(&db, "bulk", &[base + 40]).await;
+    assert_eq!(next_of(&mut client, "s", 1).await, [new(5).id]);
+}
+
+// Property: a subscription gets an event that history stores after it began and that was created before it, up to 48 h
+// back, and from the `since` of its filter on; no `since` and 0 say the same; each filter of a subscription has its own.
+// Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and the creation times written here. Each
+// subscription gets the last event, so none of the others can still come.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_events_of_history() {
+    const HOUR: u64 = 3_600;
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge_of(&db, "bulk", &[base]).await;
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    let now = base / 1_000;
+    let subs = [
+        ("none", vec![json!({ "limit": 0 })]),
+        (
+            "since",
+            vec![json!({ "limit": 0, "since": now - 2 * HOUR })],
+        ),
+        ("zero", vec![json!({ "limit": 0, "since": 0 })]),
+        (
+            "two",
+            vec![
+                json!({ "limit": 0, "kinds": [1], "since": now - 5 * HOUR }),
+                json!({ "limit": 0, "kinds": [7], "since": now - 2 * HOUR }),
+            ],
+        ),
+        (
+            "one of two",
+            vec![
+                json!({ "limit": 0, "kinds": [1] }),
+                json!({ "limit": 0, "kinds": [7], "since": now - 2 * HOUR }),
+            ],
+        ),
+    ];
+    for (sub, filters) in &subs {
+        let req = [&[json!("REQ"), json!(sub)], filters.as_slice()].concat();
+        client.send(&Value::from(req)).await;
+        assert_eq!(client.next().await, json!(["EOSE", sub]));
+    }
+    // the id says the kind and the hours before the start
+    let ago = |id: u8, kind: u16, hours: u64| event(id, kind, now - hours * HOUR, "full");
+    let last = event(99, 1, now + HOUR, "full");
+    let events = [
+        ago(11, 1, 1),
+        ago(13, 1, 3),
+        ago(16, 1, 6),
+        ago(59, 1, 49),
+        ago(71, 7, 1),
+        ago(73, 7, 3),
+    ];
+    write_of(&db, "bulk", base + 10, &events).await;
+    acknowledge_of(&db, "bulk", &[base + 10]).await;
+    write_of(&db, "bulk", base + 20, std::slice::from_ref(&last)).await;
+    acknowledge_of(&db, "bulk", &[base + 20]).await;
+
+    let mut got: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut open = subs.len();
+    while open > 0 {
+        let message = client.next().await;
+        assert_eq!(message[0], "EVENT", "{message}");
+        let [sub, id] = [&message[1], &message[2]["id"]].map(|v| v.as_str().unwrap().to_owned());
+        open -= usize::from(id == last.id);
+        got.entry(sub).or_default().push(id[..2].to_owned());
+    }
+    let want = |ids: &[u8]| -> Vec<String> { ids.iter().map(|id| format!("{id:02x}")).collect() };
+    for (sub, ids) in [
+        ("none", [11, 13, 16, 71, 73, 99].as_slice()),
+        ("since", &[11, 71, 99]),
+        ("zero", &[11, 13, 16, 71, 73, 99]),
+        ("two", &[11, 13, 71, 99]),
+        ("one of two", &[11, 13, 16, 71, 99]),
+    ] {
+        assert_eq!(got[sub], want(ids), "{sub}");
+    }
+}
+
+// Property: the walker reads the events of history from the lowest time that an open subscription asks for: it rises
+// when the one with the oldest `since` closes, and when the connection of the next one is cut. Source of truth:
+// `system.query_log`, as admin, for the reads of `by_arrival`, and the filters of this test.
+#[tokio::test(flavor = "multi_thread")]
+async fn history_is_read_for_who_is_there() {
+    const HOUR: u64 = 3_600;
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge_of(&db, "bulk", &[base]).await;
+    let addr = start(common::app(&db).await).await;
+    let now = base / 1_000;
+    let mut clients = Vec::new();
+    for hours in [1, 20, 40] {
+        let mut client = Client::open(addr).await;
+        let filter = json!({ "limit": 0, "since": now - hours * HOUR });
+        client.ask("REQ", &[filter]).await;
+        assert_eq!(client.next().await, json!(["EOSE", "s"]));
+        clients.push(client);
+    }
+    let [mut stays, cut, mut closes] = <[Client; 3]>::try_from(clients).ok().unwrap();
+
+    let mut epochs = 0;
+    // The bound of the read of one more epoch, which `stays` gets.
+    let mut next = async || -> u64 {
+        epochs += 1;
+        let number = base + u64::from(epochs) * 10;
+        let new = event(epochs, 1, now + HOUR, "full");
+        write_of(&db, "bulk", number, std::slice::from_ref(&new)).await;
+        acknowledge_of(&db, "bulk", &[number]).await;
+        assert_eq!(next_of(&mut stays, "s", 1).await, [new.id]);
+        let sql = "SELECT toUInt64(extract(query, 'created_at >= ([0-9]+)')) FROM system.query_log \
+                   WHERE current_database = ? AND type = 'QueryFinish' AND log_comment = 'query arrival read' \
+                   AND query LIKE '%by_arrival%' ORDER BY event_time_microseconds";
+        let bounds: Vec<u64> = db.query_log(sql, usize::from(epochs)).await;
+        assert_eq!(bounds.len(), usize::from(epochs));
+        bounds[bounds.len() - 1]
+    };
+    assert_eq!(next().await, now - 40 * HOUR);
+    closes.send(&json!(["CLOSE", "s"])).await;
+    // the answer to an unknown verb: the one before it is done
+    closes.send(&json!(["DONE"])).await;
+    while closes.next().await[0] != "NOTICE" {}
+    assert_eq!(next().await, now - 20 * HOUR);
+    drop(cut);
+    // serve sees the end of a connection a moment later
+    let mut last = now - 20 * HOUR;
+    for _ in 0..20 {
+        last = next().await;
+        if last != now - 20 * HOUR {
+            break;
+        }
+    }
+    assert_eq!(last, now - HOUR);
+}
+
+// Property (`relay::slow_consumer`): the subscriptions of a client that stops reading end with the reason once 16 MiB of
+// newer events have come, its connection lives and opens a new one, and another client gets every event of the same tail.
+// Source of truth: docs/spec/api.md#archive-relay ("A slow client") and the 240 events of 100 kB of this test.
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_consumer() {
-    const EVENTS: usize = 100;
+    const EVENTS: usize = 240;
     let db = database().await;
     let base = epoch(0);
     acknowledge(&db, &[base]).await;
@@ -192,11 +370,12 @@ async fn slow_consumer() {
 }
 
 // Property: a client that reads is not slow, however many of its subscriptions one event is for: each of them gets each
-// event, also when these are together more than 1 MiB. Source of truth: docs/spec/api.md#archive-relay ("A slow client")
-// and the 2 events of 100 kB for 12 subscriptions of this test.
+// event, also when these are together more than 1 MiB and several batches of the tail come at once. Source of truth:
+// docs/spec/api.md#archive-relay ("A slow client") and the 9 events of 100 kB for 12 subscriptions of this test.
 #[tokio::test(flavor = "multi_thread")]
 async fn many_subscriptions_are_no_slow_client() {
     const SUBS: usize = 12;
+    const EVENTS: usize = 9;
     let db = database().await;
     let base = epoch(0);
     acknowledge(&db, &[base]).await;
@@ -210,11 +389,11 @@ async fn many_subscriptions_are_no_slow_client() {
     let large = format!(
         "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
          SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
-         repeat('x', 100000), 100000, 'full', {INS} FROM numbers(2)"
+         repeat('x', 100000), 100000, 'full', {INS} FROM numbers({EVENTS})"
     );
     run(&db, &large).await;
     arrive(&db, &(base + 10).to_string(), "1").await;
-    for _ in 0..2 * SUBS {
+    for _ in 0..EVENTS * SUBS {
         let message = client.next().await;
         assert_eq!(message[0], "EVENT", "{message}");
     }

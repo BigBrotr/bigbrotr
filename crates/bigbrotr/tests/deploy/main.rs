@@ -7,9 +7,10 @@
 //! `cli` service of an install folder: cli.rs, `./bigbrotr` and the service `reader`: reader.rs, and the paths that `import` and `export` take in it: io.rs; the files
 //! that `config env` generates: config_env.rs, and on real containers: generated.rs; the completion scripts:
 //! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the release compose.yaml, and its stack on
-//! real containers: stack.rs, how an edit reaches its roles: apply.rs, its backup on a
-//! full disk: backup.rs, its network: network.rs, and what each role of
-//! it sends and logs: security_run.rs; the scripts of the builds of hosted CI: builds.rs; the rules of the shipped seed
+//! real containers: stack.rs, its first start: ready.rs, the memory that `init` proposes for it: memory.rs, the repairs that
+//! its screens print: fixes.rs, how an edit reaches its roles: apply.rs, its backup on a full disk: backup.rs, its
+//! network: network.rs, and what each role of it sends and logs: security_run.rs; the scripts of the builds of hosted CI:
+//! builds.rs; the rules of the shipped seed
 //! list: seeds.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -19,6 +20,7 @@ use std::process::Command;
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::testkit::fresh_name;
+use serde_json::json;
 
 mod apply;
 mod backup;
@@ -29,16 +31,19 @@ mod common;
 mod completions;
 mod config_env;
 mod example;
+mod fixes;
 mod generated;
 mod image;
 mod init;
 mod install;
 mod io;
 mod logs;
+mod memory;
 mod moves;
 mod network;
 mod postgres;
 mod reader;
+mod ready;
 mod release;
 mod security_run;
 mod seeds;
@@ -142,7 +147,7 @@ fn tracer_files_agree() {
 
 // Property: config check accepts config/tracer.toml with the seed list that the stack gives it, and the mem_limit of
 // collect in compose.yaml is the collect share of its memory. Source of truth: docs/spec/config.md#shares, the
-// formula computed here (shares).
+// formula computed here (collect_part).
 #[test]
 fn collect_limit_is_its_share() {
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
@@ -155,7 +160,7 @@ fn collect_limit_is_its_share() {
     assert!(out.status.success(), "config check: {doc}");
 
     let table: toml::Table = read("config/tracer.toml").parse().unwrap();
-    let (_, share, _) = shares(table["resources"]["memory"].as_str().unwrap());
+    let share = collect_part(table["resources"]["memory"].as_str().unwrap());
 
     let compose = read("compose.yaml");
     let collect = compose
@@ -189,28 +194,36 @@ fn healthcheck<'a>(text: &'a str, name: &str) -> &'a str {
     &line[..=line.rfind('}').unwrap()]
 }
 
-// Property: the collect service of the dev compose.yaml has the healthcheck of the release form, and its command is
-// one of this binary: run with engines that do not answer, it exits 1 (not ready) with one line, not 2 (a usage
-// error), so a typo in the line cannot reach Compose. Its timeout is below the interval, so a check that hangs ends
-// before the next one starts. Source of truth: the collect healthcheck of docs/spec/deploy.md#compose-yaml and the
-// exit codes of docs/spec/cli.md#short-commands (`health <role>`: 0 ready; 1 not ready or not reachable).
+// Property: the collect service of the dev compose.yaml has the healthcheck of the release form, with the times of
+// every role, and its command is one of this binary: run with engines that do not answer, it exits 1 (not ready) with
+// one line, not 2 (a usage error), so a typo in the line cannot reach Compose. Its timeout is below the interval, so a
+// check that hangs ends before the next one starts. Source of truth: the collect healthcheck of
+// docs/spec/deploy.md#compose-yaml and the exit codes of docs/spec/cli.md#short-commands (`health <role>`: 0 ready; 1
+// not ready or not reachable).
 #[test]
 fn collect_healthcheck_is_the_release_form() {
     let compose = read("compose.yaml");
     let dev = healthcheck(&compose, "collect");
     let spec = read("docs/spec/deploy.md");
-    let release = healthcheck(
-        spec.split("<a id=\"compose-yaml\"></a>").nth(1).unwrap(),
-        "collect",
-    );
-    assert_eq!(dev, release);
+    let spec = spec.split("<a id=\"compose-yaml\"></a>").nth(1).unwrap();
+    assert_eq!(dev, healthcheck(spec, "collect"));
+    let times = |text: &str| {
+        let line = text.lines().find(|l| l.starts_with("x-health: &health {"));
+        line.unwrap()
+            .split_inclusive('}')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let of_all = times(&compose);
+    assert_eq!(of_all, times(spec));
 
     let field = |key: &str| -> u64 {
-        let value = dev.split(&format!("{key}: ")).nth(1).unwrap();
+        let value = of_all.split(&format!("{key}: ")).nth(1).unwrap();
         let value = value.split([',', '}']).next().unwrap();
         value.strip_suffix('s').unwrap().parse().unwrap()
     };
-    assert!(field("timeout") < field("interval"), "{dev}");
+    assert!(field("timeout") < field("interval"), "{of_all}");
 
     let test = dev.split('[').nth(1).unwrap().split(']').next().unwrap();
     let args: Vec<&str> = test.split(", ").map(|a| a.trim_matches('"')).collect();
@@ -292,12 +305,20 @@ fn image_toolchain_is_pinned() {
     );
 }
 
-/// The shares of docs/spec/config.md#shares for `memory = "<N>GB"` (GB = 10^9 bytes, the parser of config check), in
-/// bytes: (ClickHouse, collect, PostgreSQL). fixed = census 1 GiB + maintain 1 GiB; each share rounds down.
-fn shares(memory: &str) -> (u64, u64, u64) {
+/// The part of collect of docs/spec/config.md#shares for `memory = "<N>GB"` (GB = 10^9 bytes, the parser of config
+/// check), in bytes: its need and 31% of what the needs of all services leave, by the table of a file with no seeds, no
+/// Tor and the relay on.
+fn collect_part(memory: &str) -> u64 {
     let gb: u64 = memory.strip_suffix("GB").unwrap().parse().unwrap();
-    let rest = gb * 1_000_000_000 - 2 * (1 << 30);
-    (rest * 62 / 100, rest * 28 / 100, rest * 3 / 100)
+    786_114_304 + (gb * 1_000_000_000 - 2_866_489_088) * 31 / 100
+}
+
+/// The cores of this process, as the `cpuset` of a service: the containers of a test stay on them too, because the others
+/// can be those of another stack of the host (docs/spec/deploy.md, "Cores").
+fn cores() -> String {
+    let status = read("/proc/self/status");
+    let list = |l: &str| Some(l.strip_prefix("Cpus_allowed_list:")?.trim().to_owned());
+    status.lines().find_map(list).unwrap()
 }
 
 /// A Compose project of a test: the Compose files `files`, then an override file of the test (no published port), its
@@ -324,7 +345,15 @@ impl Project {
             overrides: dir.join("overrides.yaml"),
         };
         project.set_overrides(overrides);
+        let engines = json!({"cpuset": cores()});
+        let own = json!({"services": {"clickhouse": engines, "postgres": engines}});
+        std::fs::write(project.cpusets(), own.to_string()).unwrap();
         project
+    }
+
+    /// The file that keeps the engines on the cores of this process.
+    fn cpusets(&self) -> PathBuf {
+        self.overrides.with_file_name("cores.yaml")
     }
 
     /// Replace the overrides of the test: the next `up` starts the services as the files now say, on the same volumes.
@@ -339,6 +368,8 @@ impl Project {
             cmd.args(["-f", file]);
         }
         cmd.arg("-f")
+            .arg(self.cpusets())
+            .arg("-f")
             .arg(&self.overrides)
             .args(args)
             .current_dir(root())

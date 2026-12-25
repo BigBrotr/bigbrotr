@@ -2,7 +2,7 @@
 //! documents, and one table that aligns on a terminal and is tab-separated in a pipe. Every text of the binary takes
 //! its numbers from here.
 
-pub(crate) use bigbrotr_core::num::{float, whole};
+pub(crate) use bigbrotr_core::num::{disk_size, float, whole};
 use std::fmt::Write;
 
 pub(crate) use bigbrotr_core::doc::thousands;
@@ -130,21 +130,6 @@ pub(crate) fn size(bytes: u64) -> String {
     }
 }
 
-/// A size on a disk, short: TB from 10^12 B with at most two decimals, whole GB from 10 GB, else GB with one decimal,
-/// and whole MB below 0.05 GB: `3.19 TB`, `3.6 TB`, `412 GB`, `2.4 GB`, `0.1 GB`, `41 MB`.
-pub(crate) fn disk_size(bytes: u64) -> String {
-    if bytes >= 1_000 * GB {
-        let tb = gb(bytes / 1_000);
-        format!("{} TB", tb.trim_end_matches('0').trim_end_matches('.'))
-    } else if bytes >= 10 * GB {
-        format!("{} GB", (bytes + GB / 2) / GB)
-    } else if bytes >= GB / 20 {
-        format!("{} GB", gb1(bytes))
-    } else {
-        format!("{} MB", mb(bytes))
-    }
-}
-
 /// Two sizes, each a number and its unit: `37 to 74 TB`, `980 GB to 1.1 TB`, or one of them when they are the same.
 pub(crate) fn range(low: String, high: String) -> String {
     match low.split_once(' ').zip(high.split_once(' ')) {
@@ -171,7 +156,11 @@ pub(crate) fn text_index(disk: u64, month: Option<u64>, at_most: bool) -> String
 
 /// `a backup target needs about 182 GB, then about 25 GB a month`; `None` where nothing is stored or known.
 pub(crate) fn backup_need(e: &EstimateDoc) -> Option<String> {
-    let word = if e.at_most { "at most" } else { "about" };
+    let word = if e.at_most || e.events_at_most {
+        "at most"
+    } else {
+        "about"
+    };
     let (once, month) = (e.backup_target_bytes?, e.month_bytes?);
     e.collects.then(|| {
         format!(
@@ -583,11 +572,11 @@ mod tests {
     };
 
     // Property: sizes and counts round to their last digit, half up, in the units of 10^3: GB = 10^9 B. Source of truth:
-    // the rows of docs/spec/config.md#shares (2,388,517,662 B = 2.39 GB) and the examples of docs/spec/cli.md#output,
+    // the rows of docs/spec/config.md#shares (827,502,686 B = 0.83 GB) and the examples of docs/spec/cli.md#output,
     // worked by hand.
     #[test]
     fn sizes_and_counts() {
-        assert_eq!(gb(2_388_517_662_u64), "2.39");
+        assert_eq!(gb(827_502_686_u64), "0.83");
         assert_eq!(gb1(2_350_000_000), "2.4");
         assert_eq!(gb_short(6_000_000_000), "6");
         assert_eq!(gb_short(6_500_000_000), "6.50");

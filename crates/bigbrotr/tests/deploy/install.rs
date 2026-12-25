@@ -636,7 +636,8 @@ fn install_failure_keeps_the_old_stack() {
 // Property: install --fresh starts the stack on empty engines: after it the file that the old stack left in the data
 // folder is gone, for another build (which install alone starts on the kept data) and for the same SHA (which install
 // alone leaves as it is), and every RUN_START goes, because the rows of that run are gone. A start that fails after the
-// drop starts no old build on the empty folder. Hostile words (an unknown option, the option after the SHA, the option
+// drop starts no old build on the empty folder, and the data that it set aside goes with the next install that ends
+// well. Hostile words (an unknown option, the option after the SHA, the option
 // twice, two SHAs) exit 1 with one line that gives the usage and touch nothing; a run that holds the stack refuses
 // --fresh before anything is dropped. Source of truth: the file in the data folder, docs/spec/deploy.md#staging (the
 // data stays when the schema is the same) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the
@@ -667,6 +668,13 @@ fn install_fresh_starts_on_empty_engines() {
     let fresh = || {
         let out = install_command(&root(), &dir, &["--fresh", &sha]).output();
         out.unwrap()
+    };
+    // The folders of dropped data that wait for the sweep.
+    let aside = || {
+        names(&dir)
+            .iter()
+            .filter(|n| n.starts_with("gone-"))
+            .count()
     };
     start_old();
     build(&new, &project, &keep(""));
@@ -710,6 +718,7 @@ fn install_fresh_starts_on_empty_engines() {
     );
     assert!(!run.exists() && !mark.exists(), "a failed start");
     assert_eq!(running(&dir, &project), "", "a failed start");
+    assert_eq!(aside(), 1, "a failed start: the data is set aside");
     drop(port);
     build(&new, &project, &keep(""));
 
@@ -719,6 +728,7 @@ fn install_fresh_starts_on_empty_engines() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(mark.exists(), "another build: the data stays");
     assert!(!old.exists() && !run.exists());
+    assert_eq!(aside(), 0, "what the failed install left goes");
     std::fs::write(&run, &over).unwrap();
     let out = install(&root(), &dir, &sha);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -738,6 +748,7 @@ fn install_fresh_starts_on_empty_engines() {
         assert!(out.status.success(), "{case}: {}", stderr(&out));
         assert!(!mark.exists() && !run.exists(), "{case}");
         assert!(new.join(".done").exists() && !old.exists(), "{case}");
+        assert_eq!(aside(), 0, "{case}: the old data goes");
         assert_eq!(running(&dir, &project), "keep", "{case}");
         assert_eq!(
             std::fs::read_link(dir.join("current")).unwrap(),
@@ -777,9 +788,8 @@ fn changed(mut text: String, pairs: &[(&str, &str)]) -> String {
 }
 
 /// A repository with the staging scripts for a project of the test: its name, a free port, the first two cores, health
-/// checks each second; the census is healthy at once, because its first round can take 5 minutes. Two commits, each
-/// with the seed list `seeds`, and the image `dev-<commit>` of each: the binary of this build and the release Compose
-/// file, with the images of the test host in place of the pinned ones.
+/// checks each second. Two commits, each with the seed list `seeds`, and the image `dev-<commit>` of each: the binary
+/// of this build and the release Compose file, with the images of the test host in place of the pinned ones.
 fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
     let of = format!("{project}/bigbrotr");
     let names = [
@@ -787,15 +797,11 @@ fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
         ("ghcr.io/bigbrotr/bigbrotr", of.as_str()),
     ];
     let quick = "healthcheck: {interval: 1s, timeout: 10s, retries: 90}";
-    let role = |name: &str, check: &str| {
+    let role = |name: &str| {
         let line = format!("  {name}: *role\n");
-        (line, format!("  {name}: {{<<: *role, {check}}}\n"))
+        (line, format!("  {name}: {{<<: *role, {quick}}}\n"))
     };
-    let [collect, maintain, serve] = ["collect", "maintain", "serve"].map(|name| role(name, quick));
-    let census = role(
-        "census",
-        "healthcheck: {test: [CMD, \"true\"], interval: 1s, start_period: 1s}",
-    );
+    let [collect, census, maintain, serve] = ["collect", "census", "maintain", "serve"].map(role);
     let staging = at.join("deploy/staging");
     std::fs::create_dir_all(&staging).unwrap();
     // The ports and the networks of the host are for the real staging stack.
@@ -1024,6 +1030,7 @@ fn install_runs_each_build_as_a_user_does() {
         Some(format!("{gb}GB").as_str())
     );
     assert_eq!(toml["resources"]["bandwidth"].as_str(), Some("20MB/s"));
+    assert_eq!(toml["resources"]["cores"].as_integer(), Some(2));
     let doc: serde_json::Value =
         serde_json::from_str(&at.compose(&["config", "--format", "json"])).unwrap();
     assert_eq!(doc["name"], at.name.as_str());

@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::asks::{Asked, Asks};
 use bigbrotr_core::refusal::{RateWord, Refusal};
-use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
+use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Held, Journal, PART, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::level_raise::{State, Table};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
@@ -18,6 +18,8 @@ use bigbrotr_store::pg::rows::relay_status::{
 use bigbrotr_store::pg::rows::wanted::{self, Key, Wanted};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
+
+use crate::pg::second;
 
 /// 2026-12-09 00:00:00 UTC: insert day 20796, the day of the epoch example of docs/spec/data.md#postgresql.
 const DAY: i32 = 20796;
@@ -327,13 +329,13 @@ async fn collect_part_says_its_stop_and_start() {
             ..gov(DAY_START)
         };
         governor::upsert(pg, &g).await.unwrap();
-        governor::start_collect(pg, 7).await.unwrap();
+        governor::start_collect(pg, 7, true).await.unwrap();
         assert_eq!(stages().await, written);
         governor::stop_collect(pg).await.unwrap();
         assert_eq!(stages().await, stopped);
-        governor::start_collect(pg, 9).await.unwrap();
+        governor::start_collect(pg, 9, true).await.unwrap();
         assert_eq!(stages().await, started);
-        governor::start_collect(pg, 11).await.unwrap();
+        governor::start_collect(pg, 11, true).await.unwrap();
         assert_eq!(stages().await, started);
     }
 }
@@ -1391,10 +1393,31 @@ pub(crate) fn sample(b: u8, session: u64) -> Sample {
     }
 }
 
-// Property: the row functions of `epoch_journal` write what they read: `write` takes a row of the epoch with the same
-// content as written and leaves a row of other content (entries, samples or `ins`) as it is, `read` gives the rows by
+/// Every row of `epoch_journal`, as `each` gives them.
+async fn journals(pg: &tokio_postgres::Client) -> Result<Vec<Journal>, bigbrotr_store::Error> {
+    let mut rows = Vec::new();
+    epoch_journal::each(pg, |row| rows.push(row)).await?;
+    Ok(rows)
+}
+
+/// What a writer of `journal` would hold: written over the rows of that epoch in a transaction that rolls back.
+async fn held(c: &mut tokio_postgres::Client, journal: &Journal) -> Held {
+    let mut tx = c.transaction().await.unwrap();
+    tx.execute(
+        "DELETE FROM epoch_journal WHERE epoch = $1",
+        &[&i64::try_from(journal.epoch).unwrap()],
+    )
+    .await
+    .unwrap();
+    let held = epoch_journal::write(&mut tx, journal).await.unwrap();
+    tx.rollback().await.unwrap();
+    held.unwrap()
+}
+
+// Property: the row functions of `epoch_journal` write what they read: `write` takes rows of the epoch with the same
+// content as written and leaves a row of other content (entries, samples or `ins`) as it is, `each` gives the rows by
 // epoch with every byte of every entry and every sample (the extreme values of each field, a negative first_seen and
-// asked_at), also a row of samples alone, `delete` the row of the epoch with the content it names and no other, `absent`
+// asked_at), also a row of samples alone, `delete` the rows of the epoch with the content it names and no other, `absent`
 // whether the epoch has no row; the bytes are the layout of data.md#postgresql, little endian, 88 per entry and 64 per
 // sample. A row whose bytes are not whole entries or whole samples, or whose count is
 // negative, is an error that names its epoch. Source of truth: the layout of docs/spec/data.md#postgresql, written out
@@ -1403,60 +1426,54 @@ pub(crate) fn sample(b: u8, session: u64) -> Sample {
 async fn epoch_journal_round_trip() {
     let db = TempDb::postgres_only().await;
     let pg = db.postgres();
-    assert_eq!(epoch_journal::read(pg).await.unwrap(), []);
+    let mut c = second(&db).await;
+    assert_eq!(journals(pg).await.unwrap(), []);
     let first = [entry(1, 3), entry(2, u32::MAX)];
     let second = [entry(3, 0)];
     let found = [sample(5, u64::MAX), sample(6, 0)];
-    assert!(
-        epoch_journal::write(pg, 9, u16::MAX, &second, &found)
-            .await
-            .unwrap()
-    );
+    let journal = |epoch, ins, entries: &[Entry], samples: &[Sample]| Journal {
+        epoch,
+        ins,
+        entries: entries.to_vec(),
+        samples: samples.to_vec(),
+    };
+    let own = journal(9, u16::MAX, &second, &found);
+    let written = epoch_journal::write(&mut c, &own).await.unwrap().unwrap();
+    assert_eq!((written.epoch, written.parts()), (9, 1));
     // A try again of the same epoch finds its own row; a row of other content, entries, samples or `ins`, is foreign
     // and stays.
-    assert!(
-        epoch_journal::write(pg, 9, u16::MAX, &second, &found)
-            .await
-            .unwrap()
-    );
-    for (ins, entries, samples) in [
-        (u16::MAX, &first[..], &found[..]),
-        (20_796, &second[..], &found[..]),
-        (u16::MAX, &second[..], &[][..]),
-        (u16::MAX, &second[..], &found[..1]),
-        (u16::MAX, &second[..], &[found[1], found[0]][..]),
-    ] {
-        assert!(
-            !epoch_journal::write(pg, 9, ins, entries, samples)
-                .await
-                .unwrap()
-        );
+    let again = epoch_journal::write(&mut c, &own).await.unwrap();
+    assert_eq!(again.as_ref(), Some(&written));
+    let foreign = [
+        journal(9, u16::MAX, &first, &found),
+        journal(9, 20_796, &second, &found),
+        journal(9, u16::MAX, &second, &[]),
+        journal(9, u16::MAX, &second, &found[..1]),
+        journal(9, u16::MAX, &second, &[found[1], found[0]]),
+    ];
+    for other in &foreign {
+        assert_eq!(epoch_journal::write(&mut c, other).await.unwrap(), None);
     }
-    assert!(epoch_journal::write(pg, 4, 0, &first, &[]).await.unwrap());
-    assert!(epoch_journal::write(pg, 7, 1, &[], &found).await.unwrap());
+    let bodies = journal(4, 0, &first, &[]);
+    let samples = journal(7, 1, &[], &found);
+    let bodies_held = epoch_journal::write(&mut c, &bodies)
+        .await
+        .unwrap()
+        .unwrap();
+    let samples_held = epoch_journal::write(&mut c, &samples)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        epoch_journal::read(pg).await.unwrap(),
-        [
-            Journal {
-                epoch: 4,
-                ins: 0,
-                entries: first.to_vec(),
-                samples: vec![]
-            },
-            Journal {
-                epoch: 7,
-                ins: 1,
-                entries: vec![],
-                samples: found.to_vec()
-            },
-            Journal {
-                epoch: 9,
-                ins: u16::MAX,
-                entries: second.to_vec(),
-                samples: found.to_vec()
-            }
-        ]
+        journals(pg).await.unwrap(),
+        [bodies.clone(), samples.clone(), own.clone()]
     );
+    assert_eq!(
+        epoch_journal::each(pg, |_| ()).await.unwrap(),
+        [bodies_held.clone(), samples_held.clone(), written.clone()]
+    );
+    let row = epoch_journal::rows(pg, &written, 0..1).await.unwrap();
+    assert_eq!(row, Some(own.clone()));
 
     let mut want = Vec::new();
     want.extend_from_slice(&30_023u16.to_le_bytes());
@@ -1500,7 +1517,7 @@ async fn epoch_journal_round_trip() {
         "UPDATE epoch_journal SET m = -1, samples = '' WHERE epoch = 7",
     ] {
         pg.batch_execute(&format!("BEGIN; {tear}")).await.unwrap();
-        let e = epoch_journal::read(pg).await.unwrap_err().to_string();
+        let e = journals(pg).await.unwrap_err().to_string();
         assert!(e.contains("epoch 7"), "{tear}: {e}");
         pg.batch_execute("ROLLBACK").await.unwrap();
     }
@@ -1510,46 +1527,144 @@ async fn epoch_journal_round_trip() {
     )
     .await
     .unwrap();
-    let e = epoch_journal::read(pg).await.unwrap_err().to_string();
+    let e = journals(pg).await.unwrap_err().to_string();
     assert!(e.contains("epoch 4"), "{e}");
     // `delete` takes only the row with the content it names: a row of other entries, other samples or another `ins`,
     // and the torn row, stay, and the answer says that a row of the epoch is left. With no row of the epoch there is
     // none left.
-    assert!(
-        !epoch_journal::delete(pg, 9, u16::MAX, &first, &found)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !epoch_journal::delete(pg, 9, 20_796, &second, &found)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !epoch_journal::delete(pg, 9, u16::MAX, &second, &found[1..])
-            .await
-            .unwrap()
-    );
-    assert!(
-        !epoch_journal::delete(pg, 9, u16::MAX, &second, &[])
-            .await
-            .unwrap()
-    );
-    assert!(!epoch_journal::delete(pg, 7, 1, &[], &[]).await.unwrap());
-    assert!(!epoch_journal::delete(pg, 4, 0, &first, &[]).await.unwrap());
-    assert!(epoch_journal::delete(pg, 5, 0, &first, &[]).await.unwrap());
+    for other in &foreign {
+        let other = held(&mut c, other).await;
+        assert!(!epoch_journal::delete(pg, &other).await.unwrap());
+    }
+    let other = held(&mut c, &journal(7, 1, &[], &[])).await;
+    assert!(!epoch_journal::delete(pg, &other).await.unwrap());
+    assert!(!epoch_journal::delete(pg, &bodies_held).await.unwrap());
+    let other = held(&mut c, &journal(5, 0, &first, &[])).await;
+    assert!(epoch_journal::delete(pg, &other).await.unwrap());
     assert!(!epoch_journal::absent(pg, 9).await.unwrap());
     assert!(epoch_journal::absent(pg, 5).await.unwrap());
     let epochs = "SELECT array_agg(epoch ORDER BY epoch) FROM epoch_journal";
     let left: Vec<i64> = pg.query_one(epochs, &[]).await.unwrap().get(0);
     assert_eq!(left, [4, 7, 9]);
-    assert!(
-        epoch_journal::delete(pg, 9, u16::MAX, &second, &found)
-            .await
-            .unwrap()
-    );
-    assert!(epoch_journal::delete(pg, 7, 1, &[], &found).await.unwrap());
+    assert!(epoch_journal::delete(pg, &written).await.unwrap());
+    assert!(epoch_journal::delete(pg, &samples_held).await.unwrap());
     let left: Vec<i64> = pg.query_one(epochs, &[]).await.unwrap().get(0);
     assert_eq!(left, [4]);
     assert!(epoch_journal::absent(pg, 9).await.unwrap());
+}
+
+// Property: an epoch above `PART` entries or samples goes in rows of at most `PART` of each, all or none: `each` gives
+// every value once and in its order, and an epoch of exactly `PART` is one row. A session that ends between two rows
+// leaves none, and the next try writes them all. An epoch with a row missing, or with one too many, is an error that
+// names it, never a shorter epoch. A row whose content changed is no row of the writer: `rows` does not give it, and
+// `delete` says so in a transaction, whose end without a commit keeps every row. An epoch with more or fewer rows whose
+// first ones are equal is foreign to `write`. Source of truth: the values made here and the rows read with SQL.
+#[tokio::test]
+async fn epoch_journal_of_many_rows() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let mut c = second(&db).await;
+    let journal = |epoch, entries: usize, samples: usize| Journal {
+        epoch,
+        ins: 20_796,
+        entries: (0..entries)
+            .map(|i| Entry {
+                created_at: u64::try_from(i).unwrap(),
+                ..entry(1, 3)
+            })
+            .collect(),
+        samples: (0..samples)
+            .map(|i| sample(1, u64::try_from(i).unwrap()))
+            .collect(),
+    };
+    let own = journal(9, 2 * PART + 1, PART + 2);
+    let rows = async || -> Vec<(i64, i32, i32, i32, i32)> {
+        pg.query(
+            "SELECT epoch, part, parts, n, m FROM epoch_journal ORDER BY epoch, part",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+        .collect()
+    };
+    let part = i32::try_from(PART).unwrap();
+    let want = [(9, 0, 3, part, part), (9, 1, 3, part, 2), (9, 2, 3, 1, 0)];
+
+    // The session ends when the second row arrives.
+    pg.batch_execute(
+        "CREATE FUNCTION cut_session() RETURNS trigger LANGUAGE plpgsql AS \
+         'BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); PERFORM pg_sleep(60); RETURN NEW; END'; \
+         CREATE TRIGGER cut_session BEFORE INSERT ON epoch_journal FOR EACH ROW WHEN (NEW.part = 1) \
+         EXECUTE FUNCTION cut_session()",
+    )
+    .await
+    .unwrap();
+    assert!(epoch_journal::write(&mut c, &own).await.is_err());
+    assert_eq!(rows().await, []);
+    pg.batch_execute("DROP TRIGGER cut_session ON epoch_journal")
+        .await
+        .unwrap();
+    let mut c = second(&db).await;
+    let written = epoch_journal::write(&mut c, &own).await.unwrap().unwrap();
+    assert_eq!(written.parts(), 3);
+    assert_eq!(rows().await, want);
+    let again = epoch_journal::write(&mut c, &own).await.unwrap();
+    assert_eq!(again.as_ref(), Some(&written));
+
+    let read = journals(pg).await.unwrap();
+    assert_eq!(read.len(), 3);
+    let joined = Journal {
+        entries: read.iter().flat_map(|r| r.entries.clone()).collect(),
+        samples: read.iter().flat_map(|r| r.samples.clone()).collect(),
+        ..own.clone()
+    };
+    assert!(joined == own, "the rows hold the epoch, in its order");
+    for (i, row) in read.into_iter().enumerate() {
+        let part = epoch_journal::rows(pg, &written, i..i + 1).await.unwrap();
+        assert!(part == Some(row), "part {i}");
+    }
+    let all = epoch_journal::rows(pg, &written, 0..3).await.unwrap();
+    assert!(all.as_ref() == Some(&own), "the rows joined");
+
+    // Equal first rows, and one row fewer or more.
+    for entries in [PART, 2 * PART, 3 * PART + 1] {
+        let other = journal(9, entries, PART + 2);
+        assert_eq!(epoch_journal::write(&mut c, &other).await.unwrap(), None);
+        assert_eq!(rows().await, want);
+    }
+    let one = epoch_journal::write(&mut c, &journal(3, PART, PART)).await;
+    assert_eq!(one.unwrap().unwrap().parts(), 1);
+
+    for tear in [
+        "DELETE FROM epoch_journal WHERE epoch = 9 AND part = 0",
+        "DELETE FROM epoch_journal WHERE epoch = 9 AND part = 1",
+        "DELETE FROM epoch_journal WHERE epoch = 9 AND part = 2",
+        "UPDATE epoch_journal SET parts = 1 WHERE epoch = 9",
+        "INSERT INTO epoch_journal SELECT 3, 1, 1, ins, n, rows, m, samples FROM epoch_journal WHERE epoch = 9 AND part = 2",
+    ] {
+        pg.batch_execute(&format!("BEGIN; {tear}")).await.unwrap();
+        let e = journals(pg).await.unwrap_err().to_string();
+        let epoch = if tear.starts_with("INSERT") {
+            "epoch 3"
+        } else {
+            "epoch 9"
+        };
+        assert!(e.contains(epoch), "{tear}: {e}");
+        pg.batch_execute("ROLLBACK").await.unwrap();
+    }
+    pg.batch_execute("BEGIN; UPDATE epoch_journal SET ins = ins + 1 WHERE epoch = 9 AND part = 1")
+        .await
+        .unwrap();
+    for (parts, there) in [(0..1, true), (1..2, false), (0..3, false), (2..3, true)] {
+        let read = epoch_journal::rows(pg, &written, parts).await.unwrap();
+        assert_eq!(read.is_some(), there);
+    }
+    assert!(!epoch_journal::delete(pg, &written).await.unwrap());
+    pg.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(rows().await[1..], want);
+    assert!(epoch_journal::delete(pg, &written).await.unwrap());
+    assert_eq!(epoch_journal::rows(pg, &written, 0..3).await.unwrap(), None);
+    assert_eq!(rows().await, [(3, 0, 1, part, part)]);
 }

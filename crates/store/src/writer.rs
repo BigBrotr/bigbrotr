@@ -58,7 +58,7 @@ use crate::dedupe::fallback::{self, Key, Stored};
 use crate::dedupe::{KnownId, Seen};
 use crate::governor::ChainTimes;
 use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
-use crate::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
+use crate::pg::rows::epoch_journal::{self, Entry, Held, Journal, Sample};
 use crate::pg::rows::marked_day::{self, Locator};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{repeats, seen};
@@ -588,10 +588,10 @@ impl Epoch {
         self.provenance = Provenance::Off;
     }
 
-    /// Its `epoch_journal` row (docs/spec/flow.md#epoch, step 1): every body row of this epoch with each sighting of
+    /// What its `epoch_journal` rows hold (docs/spec/flow.md#epoch, step 1): every body row of this epoch with each sighting of
     /// its id, and every `samples` row. `None` for an epoch with neither. `found` tells the bodies that are no arrival.
     /// The epoch does not change between its tries, and `found` is read once, so each try gives the same rows in the
-    /// same order: the bytes that the transaction deletes are the bytes that step 1 wrote.
+    /// same order, and finds those of an earlier try as its own.
     fn journal(&self, found: &Found) -> Option<Journal> {
         let level = |b: &Body| {
             if b.repeats(found) {
@@ -862,7 +862,7 @@ pub struct Writer {
     unsure: UnsureBodies,
     /// What the last acknowledged epoch tells, until the chain takes it.
     pub(crate) last: Acked,
-    /// The relays with a sighting in an acknowledged epoch of this writer: the row `seen` names them already.
+    /// The relays that the row `seen` of the lane names: those of the start, and of each epoch since.
     sighted: HashSet<i32>,
     /// What the chain reads besides the rows (`chain::run`).
     pub(crate) inputs: Inputs,
@@ -883,8 +883,8 @@ pub struct Writer {
     census: ChainIds,
 }
 
-/// One `epoch_journal` row that `Writer::complete_journal` wrote and deleted: the sightings it wrote, and the bodies
-/// of the row that `events` does not hold, whose sightings it did not write.
+/// An epoch of `epoch_journal` that `Writer::complete_journal` wrote and deleted: the sightings it wrote, and the bodies
+/// of the epoch that `events` does not hold, whose sightings it did not write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Completed {
     pub epoch: u64,
@@ -898,8 +898,10 @@ struct Written {
     epoch: u64,
     /// Every ClickHouse step is acknowledged: a retry runs the transaction alone.
     all: bool,
-    /// The journal row went in with the number (`Writer::take_number`), and no attempt has run since.
+    /// The journal rows went in with the number (`Writer::take_number`), and no attempt has run since.
     journaled: bool,
+    /// The journal rows of the last attempt that wrote them, which the transaction deletes.
+    journal: Option<Held>,
     /// The rows of each acknowledged step, by table, and of the copies. A retry of the epoch sends no acknowledged
     /// step again, so the plain `MergeTree` table `checks` gets each row once (docs/spec/flow.md#epoch). A skipped
     /// locator counts as acknowledged with no row.
@@ -922,6 +924,7 @@ impl Written {
             epoch,
             all: false,
             journaled: false,
+            journal: None,
             done: BTreeMap::new(),
             failed: BTreeSet::new(),
             skipped: Vec::new(),
@@ -1060,6 +1063,7 @@ impl Writer {
             Lane::Live => pinned(pg).await?.into_iter().collect(),
             Lane::Bulk => Vec::new(),
         };
+        let sighted = seen::relays(pg, lane).await?;
         Ok(Writer {
             lane,
             bodies,
@@ -1079,7 +1083,7 @@ impl Writer {
             metrics: StoreMetrics::default(),
             unsure: UnsureBodies::default(),
             last: Acked::default(),
-            sighted: HashSet::new(),
+            sighted,
             inputs: Inputs::default(),
             provenance: Provenance::All,
             cold: watch::Sender::new(ColdBytes {
@@ -1106,28 +1110,22 @@ impl Writer {
         other.stop(&self.ch).await
     }
 
-    /// Writes the `by_arrival` rows, sightings and samples of each `epoch_journal` row that an earlier process of
-    /// collect left: the epochs whose bodies or final session rows it wrote and that it did not acknowledge
+    /// Writes the `by_arrival` rows, sightings and samples of each epoch that an earlier process of collect left in
+    /// `epoch_journal`: the epochs whose bodies or final session rows it wrote and that it did not acknowledge
     /// (docs/spec/collect.md#start-stop-crash, step 3.0). First it stops what that process left running
     /// (`stop_earlier_inserts`), whose error is the error of the call, so no key or final row is read beside an insert
-    /// that still lands. Then per row, by epoch: the fallback read of its `events` keys, the `by_arrival` rows of the
-    /// stored bodies under an open number (`open_epoch::reopen`), so the walk by arrival has each of them, the missing
-    /// relay copies, the sightings of the stored bodies with the journaled values, the samples of the sessions whose
-    /// final row `sessions` holds, and the delete of the row. A sighting whose body is not stored is not written: no
-    /// sighting before its body. A sample whose session has no final row is not written: the close of the open
-    /// sessions, after this step, ends that session `interrupted`, and such a session has no samples. Every request
-    /// runs as this writer: PostgreSQL on the connection of the collect lock, the sightings and samples with their
-    /// chain ids. A crash inside leaves the row, and a second run writes the same keys again, which merge. A row that
-    /// cannot be read (a count that does not match its bytes) is an error before any write.
+    /// that still lands. A row that cannot be read (a count that does not match its bytes) and an epoch that has not
+    /// all its rows are an error before any write. Every request runs as this writer: PostgreSQL on the connection of
+    /// the collect lock, the sightings and samples with their chain ids.
     ///
     /// At the end it releases the epoch numbers that the earlier process left open: its inserts have ended and its
     /// journal rows are complete, so no row can land under them (docs/spec/flow.md#epoch-number).
     pub async fn complete_journal(&mut self) -> Result<Vec<Completed>, Error> {
         self.stop_earlier_inserts().await?;
-        let rows = epoch_journal::read(self.pg.lock().await.client().await?).await?;
-        let mut done = Vec::with_capacity(rows.len());
-        for row in rows {
-            done.push(self.complete(row).await?);
+        let epochs = epoch_journal::each(self.pg.lock().await.client().await?, |_| ()).await?;
+        let mut done = Vec::with_capacity(epochs.len());
+        for epoch in epochs {
+            done.push(self.complete(epoch).await?);
         }
         for lane in Lane::ALL {
             let mut pg = self.pg.lock().await;
@@ -1136,18 +1134,53 @@ impl Writer {
         Ok(done)
     }
 
-    /// The completion of one journal row.
-    async fn complete(&mut self, mut row: Journal) -> Result<Completed, Error> {
-        let cut = row.epoch;
+    /// The completion of one epoch, `AT_ONCE` of its rows in memory at a time, under an open number (`open_epoch::reopen`), so
+    /// the walk by arrival has each of its bodies; then the delete of its rows. A crash inside leaves them all, and a
+    /// second run writes the same keys again, which merge.
+    async fn complete(&mut self, held: Held) -> Result<Completed, Error> {
+        let cut = held.epoch;
         let now_ms = self.inputs.clock.now_ms();
-        let (number, own) =
-            open_epoch::reopen(self.pg.lock().await.client().await?, &row, now_ms).await?;
-        if !own {
+        let held = open_epoch::reopen(self.pg.lock().await.client().await?, held, now_ms).await?;
+        // Per id of the epoch, whether `events` holds its body: more than one row can hold sightings of it.
+        let mut stored = HashMap::new();
+        let mut sightings = 0;
+        for from in (0..held.parts()).step_by(epoch_journal::AT_ONCE) {
+            let parts = from..held.parts().min(from + epoch_journal::AT_ONCE);
+            let rows =
+                epoch_journal::rows(self.pg.lock().await.client().await?, &held, parts).await?;
+            sightings += self
+                .complete_rows(&rows.ok_or(Error::CollectLocked)?, &mut stored)
+                .await?;
+        }
+        // Only the rows that were read: rows of other content with their number are a later writer's.
+        let at = "delete the rows of a completed epoch";
+        let mut connection = self.pg.lock().await;
+        let pg = connection.client().await?;
+        let tx = pg.transaction().await.map_err(pg_error(at))?;
+        if !epoch_journal::delete(&tx, &held).await? {
             return Err(Error::CollectLocked);
         }
-        row.epoch = number;
-        // One sighting per key, the earliest `first_seen`, as an epoch keeps it: a row that holds a key twice writes
-        // one row.
+        tx.commit().await.map_err(pg_error(at))?;
+        Ok(Completed {
+            epoch: cut,
+            sightings,
+            not_found: count(stored.values().filter(|stored| !**stored).count()),
+        })
+    }
+
+    /// What `row`, journal rows of one epoch, still owes the record: the fallback read of its `events` keys, the `by_arrival`
+    /// rows of the stored bodies, the missing relay copies, the sightings of the stored bodies with the journaled
+    /// values, and the samples of the sessions whose final row `sessions` holds. A sighting whose body is not stored is
+    /// not written: no sighting before its body. A sample whose session has no final row is not written: the close of
+    /// the open sessions, after this step, ends that session `interrupted`, and such a session has no samples. `known`
+    /// gets each new id of these rows. Returns the sightings written.
+    async fn complete_rows(
+        &mut self,
+        row: &Journal,
+        known: &mut HashMap<[u8; 32], bool>,
+    ) -> Result<u64, Error> {
+        // One sighting per key, the earliest `first_seen`, as an epoch keeps it: a journal that holds a key twice
+        // writes one row.
         let mut sightings: HashMap<([u8; 32], u32, i8), Entry> = HashMap::new();
         for e in row.entries.iter().filter(|e| e.sighted()) {
             sightings
@@ -1166,7 +1199,7 @@ impl Writer {
         let arrives: HashMap<[u8; 32], &Entry> = row
             .entries
             .iter()
-            .filter(|e| e.level != epoch_journal::NO_ARRIVAL)
+            .filter(|e| e.level != epoch_journal::NO_ARRIVAL && !known.contains_key(&e.id))
             .filter(|e| stored.get(&e.id).is_some_and(|s| s.holds(e.level)))
             .map(|e| (e.id, e))
             .collect();
@@ -1175,6 +1208,11 @@ impl Writer {
             .map(|e| by_arrival_row(row.epoch, &e.id, e.kind, e.created_at, &e.pubkey))
             .collect();
         self.insert_chain("by_arrival", arrived.iter()).await?;
+        known.extend(
+            row.entries
+                .iter()
+                .map(|e| (e.id, stored.contains_key(&e.id))),
+        );
         let rows: Vec<SightingRow> = sightings
             .into_values()
             .filter(|e| stored.contains_key(&e.id))
@@ -1201,8 +1239,9 @@ impl Writer {
         self.hosts.extend(copies.hosts);
         copied?;
         let written = self.insert_chain("sightings", rows.iter()).await?;
-        // The final rows of the samples' sessions: the stop above ended every insert of the earlier process, so none
-        // lands after this read. The relay copy of a sample is there: it went before the final row of its session.
+        // The final rows of the samples' sessions: the stop of the earlier inserts ended every insert of the earlier
+        // process, so none lands after this read. The relay copy of a sample is there: it went before the final row
+        // of its session.
         let finals = final_rows(&self.ch, &row.samples).await?;
         let samples: Vec<SampleRecord> = row
             .samples
@@ -1211,18 +1250,7 @@ impl Writer {
             .map(|s| SampleRecord::of_journal(s, row.ins))
             .collect();
         self.insert_chain("samples", samples.iter()).await?;
-        // Only the row that was read: a row of other content with its number is a later writer's.
-        let mut connection = self.pg.lock().await;
-        let pg = connection.client().await?;
-        if !epoch_journal::delete(pg, row.epoch, row.ins, &row.entries, &row.samples).await? {
-            return Err(Error::CollectLocked);
-        }
-        drop(connection);
-        Ok(Completed {
-            epoch: cut,
-            sightings: written,
-            not_found: count(keys.len().saturating_sub(stored.len())),
-        })
+        Ok(written)
     }
 
     /// The session ids of this writer, taken on its connection: those of collect only under the collect lock.
@@ -1299,10 +1327,10 @@ impl Writer {
         self
     }
 
-    /// Reads the keys of the `Unsure` bodies of `epoch`, sealed and not sent yet, as its journal row says which of them
-    /// arrive; then takes its number, on the connection of the collect lock. An epoch of live writes that row in the
-    /// same transaction, for one commit (`open_epoch::take_with_journal`); one of history writes it after
-    /// (`write_journal`), because it can hold 77 MB, and live would wait for the lock of the numbers meanwhile. The
+    /// Reads the keys of the `Unsure` bodies of `epoch`, sealed and not sent yet, as its journal says which of them
+    /// arrive; then takes its number, on the connection of the collect lock. An epoch of live writes its rows in the
+    /// same transaction, for one commit (`open_epoch::take_with_journal`); one of history writes them after
+    /// (`write_journal`), because they can hold 77 MB, and live would wait for the lock of the numbers meanwhile. The
     /// time is in the chain time of the epoch. An error leaves the epoch with no number: nothing of it was sent, and
     /// the next take first deletes the rows that a lost answer can have left. `CollectLocked` when another writer has a
     /// journal row under the number.
@@ -1314,7 +1342,7 @@ impl Writer {
         let mut connection = self.pg.lock().await;
         let pg = connection.client().await?;
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
-        let (number, own) = timed(&self.metrics, self.lane.as_str(), "open_epoch", async {
+        let (number, journal) = timed(&self.metrics, self.lane.as_str(), "open_epoch", async {
             if journaled {
                 let journal = epoch.journal(&found);
                 open_epoch::take_with_journal(pg, self.lane, epoch.sealed_ms, journal.as_ref())
@@ -1322,18 +1350,16 @@ impl Writer {
             } else {
                 let writer = BodyWriter::Collect(self.lane);
                 let taken = open_epoch::take(pg, writer, epoch.sealed_ms, &[]).await;
-                taken.map(|number| (number, true))
+                taken.map(|number| (number, None))
             }
         })
         .await
         .inspect_err(|_| connection.reset())?;
-        if !own {
-            return Err(Error::CollectLocked);
-        }
         epoch.number = number;
         self.written = Some(Written {
             steps: start.elapsed(),
             journaled,
+            journal,
             found,
             asked: true,
             ..Written::new(number)
@@ -1367,7 +1393,6 @@ impl Writer {
             .collect();
         seen::Added {
             events: count(epoch.written(found).count()).saturating_sub(raised),
-            sightings: count(epoch.sightings.len()),
             relays: relays.into_iter().collect(),
             ins: epoch.ins,
             at: epoch.sealed_at(),
@@ -1390,7 +1415,7 @@ impl Writer {
         w.steps += start.elapsed();
         let marks = w.marks(epoch);
         let repeated = w.repeated(epoch);
-        let journal = epoch.journal(&w.found);
+        let journal = w.journal.clone();
         let added = self.added(epoch, &w.found);
         let richer = epoch.richer_kinds(&w.found);
         let asked = epoch.unsure_keys().len();
@@ -1569,7 +1594,9 @@ impl Writer {
             *w.done.entry(table).or_default() += count(n);
         }
         copied?;
-        journal.unwrap_or(Ok(()))?;
+        if let Some(journal) = journal {
+            w.journal = journal?;
+        }
         // A body with no `by_arrival` row would never be on the walk by arrival (docs/spec/data.md#locators). Neither
         // waits for the other: the number is open until both are synced, and after a crash the journal row gives the
         // rows of the stored bodies before the number is released.
@@ -1846,25 +1873,27 @@ impl Writer {
         Ok(())
     }
 
-    /// Step 1, beside the relay copies: the `epoch_journal` row of the epoch, on the connection of the collect lock.
+    /// Step 1, beside the relay copies: the `epoch_journal` rows of the epoch, on the connection of the collect lock.
     /// None for an epoch with no body row and no sample. A row of another writer with this epoch number, also for an
     /// epoch that writes none, is `CollectLocked`, before any body: that writer took the lock after this one opened,
-    /// and replacing or deleting its row would lose the sightings and samples it holds.
-    async fn write_journal(&self, epoch: &Epoch, found: &Found) -> Result<(), Error> {
+    /// and replacing or deleting its rows would lose the sightings and samples they hold.
+    async fn write_journal(&self, epoch: &Epoch, found: &Found) -> Result<Option<Held>, Error> {
         let journal = epoch.journal(found);
         let mut connection = self.pg.lock().await;
         let pg = connection.client().await?;
         let own = match journal {
-            None => epoch_journal::absent(pg, epoch.number).await,
-            Some(j) => epoch_journal::write(pg, j.epoch, j.ins, &j.entries, &j.samples).await,
+            None => {
+                let absent = epoch_journal::absent(pg, epoch.number).await;
+                absent.map(|absent| absent.then_some(None))
+            }
+            Some(journal) => {
+                let held = epoch_journal::write(pg, &journal).await;
+                held.map(|held| held.map(Some))
+            }
         };
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
-        let own = own.inspect_err(|_| connection.reset())?;
-        if own {
-            Ok(())
-        } else {
-            Err(Error::CollectLocked)
-        }
+        own.inspect_err(|_| connection.reset())?
+            .ok_or(Error::CollectLocked)
     }
 
     /// Before the number and its journal row: what the store holds of the `events` keys of the `Unsure` bodies of the

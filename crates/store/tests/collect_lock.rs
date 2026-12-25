@@ -280,9 +280,9 @@ fn every_day(wait: Duration) -> Args {
 }
 
 /// The epoch that doctor waits for, when collect holds the database and its wait is 0.
-fn in_flight<T>(r: Result<T, Error>) -> i64 {
+fn in_flight<T>(r: Result<T, Error>) -> Option<u64> {
     match r {
-        Err(Error::EpochInFlight { after, waited_s: 0 }) => after,
+        Err(Error::EpochInFlight { epoch, waited_s: 0 }) => epoch.map(i64::cast_unsigned),
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("doctor did not wait for the epoch in flight"),
     }
@@ -315,7 +315,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     let first = holder(&db).await.unwrap();
     assert_eq!(
         in_flight(run_with(db.store(), every_day(Duration::ZERO)).await),
-        1
+        Some(number)
     );
 
     db.postgres()
@@ -341,13 +341,13 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     assert_eq!(epochs(&db).await, 1);
     assert_eq!(
         in_flight(run_with(db.store(), every_day(Duration::ZERO)).await),
-        1
+        Some(number)
     );
 
-    // Doctor with no bound, stopped at its first read of `batch`, which comes after its first read of the record:
+    // Doctor with no bound, stopped at its read of `open_epoch`, which comes after its first read of the record:
     // the test's connection holds the table until its COMMIT.
     db.postgres()
-        .batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE open_epoch IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     let reader = second(&db).await;

@@ -2,8 +2,10 @@
 # deploy/staging/install [--fresh] [SHA]: put the build of SHA on the staging stack (docs/spec/deploy.md#staging),
 # project bigbrotr-staging. Default SHA: the newest commit of dev with a green push run of ci.yml. It makes the
 # installation folder $STAGING/<SHA>/ with the steps of a user (docs/spec/deploy.md#compose): `init --yes` in the image
-# dev-<SHA>, two keys of bigbrotr.toml (memory and bandwidth), `config env`, `docker compose up -d --wait`; it adds the
-# deploy/staging/compose.override.yaml and the seed list of the commit, and points $STAGING/current at the folder.
+# dev-<SHA>, three keys of bigbrotr.toml (memory, bandwidth and cores), `config env`, `docker compose up -d --wait`; it
+# adds the deploy/staging/compose.override.yaml and the seed list of the commit, and points $STAGING/current at the
+# folder. cores is the number of cores that the override gives: without it `config env` makes the settings of ClickHouse
+# for the whole host.
 # memory is computed at each install, because the registry and the build change it: the need_bytes that `config check`
 # computes x 1.25, rounded up to a whole GB.
 # The data ($STAGING/data) and the secrets go from build to build. A build whose migrate says that another build made
@@ -102,7 +104,9 @@ if [ ! -e "$dir/.done" ]; then
   # The last line of a key wins. The ports and the network of an installation of this host stay free.
   printf '%s\n' COMPOSE_PROJECT_NAME=bigbrotr-staging BIGBROTR_HTTP_PORT=27070 \
     BIGBROTR_EDGE_SUBNET=172.31.254.0/28 >> "$dir/.env"
-  sed -i 's|^\[resources\]$|&\nbandwidth = "20MB/s"|' "$dir/bigbrotr.toml"
+  cores=$(sed -n 's/^  cpuset: "\([0-9]*\)-\([0-9]*\)"$/\1 \2/p' "$dir/compose.override.yaml" | awk 'NR == 1 { print $2 - $1 + 1 }')
+  [ -n "$cores" ] || fail "the compose.override.yaml of $sha gives no cpuset"
+  sed -i 's|^\[resources\]$|&\nbandwidth = "20MB/s"\ncores = '"$cores|" "$dir/bigbrotr.toml"
   need=$(bigbrotr -c "$dir/bigbrotr.toml" config check --json | jq -er .collect.need_bytes) \
     || fail "config check of $dir gives no need_bytes"
   gb=$(((need * 5 + 3999999999) / 4000000000))
@@ -150,7 +154,17 @@ drop() {
   unmark "$1"
   (cd "$dir" && docker compose down -v --remove-orphans) || restore "docker compose down -v in $dir failed"
   again=""
-  rm -rf "$data"
+  if [ -d "$data" ]; then mv "$data" "$STAGING/gone-$(date +%s)"; fi
+}
+# sweep: the data that drop set aside goes in steps of 500 files with a pause, after the new stack runs: tens of GB
+# removed at once stop every other writer of the disk for seconds. What an earlier install left goes too. The stack
+# runs, so a folder that does not go is a warning.
+sweep() {
+  for g in "$STAGING"/gone-[0-9]*; do
+    [ -d "$g" ] && [ ! -L "$g" ] || continue
+    find "$g" ! -type d -print0 | xargs -0 -r -n 500 sh -c 'rm -f -- "$@"; sleep 1' sh
+    rm -rf "$g" || echo "deploy/staging/install: $g did not go: remove it by hand" >&2
+  done
 }
 start() {
   mkdir -p "$data/clickhouse" "$data/postgres"
@@ -189,3 +203,5 @@ if [ -n "$old" ] && [ "$old" != "$sha" ]; then
   rm -rf "${STAGING:?}/$old"
 fi
 echo "deploy/staging/install: $sha runs in $dir ($STAGING/current)"
+exec 9>&-   # the next install may start: it removes no data of a stack that runs
+sweep

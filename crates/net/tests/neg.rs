@@ -25,7 +25,7 @@ use bigbrotr_net::actor::{Limits, LocalSet, Report, SessionEnd, Stop};
 use bigbrotr_net::addr::{Clock, Kind as Use, OTHER_SOCKETS, REQUESTS_PER_MINUTE, Table};
 use bigbrotr_net::msg::{ClientMsg, Filter, RelayMsg};
 use bigbrotr_net::neg::{
-    self, Caps, Client, ListRoom, MESSAGE_MAX, NegError, Refused, SET_MAX, ServerSet, Step,
+    self, Caps, Client, ListRoom, MESSAGE_MAX, NegError, RECORD, Refused, SET_MAX, ServerSet, Step,
 };
 use bigbrotr_replay::{Class as ReplayClass, Nip77};
 use common::DAY;
@@ -842,6 +842,106 @@ fn server_caps() {
         .collect();
     assert_eq!(refusal(server.open(9, one())), full);
     drop(held);
+}
+
+/// All sessions share the memory for records. A session may read half of what is free, never above its cap, and then
+/// holds what it has; one that needs more than is free is refused with that number, and an end or a refusal gives the
+/// memory back.
+#[test]
+fn server_memory_is_shared() {
+    let server = ServerSet::new(Caps {
+        records: 10,
+        in_memory: 30,
+        ..Caps::START
+    });
+    let open = |conn, n| {
+        let mut seat = server.seat(conn).unwrap();
+        (seat.room(), seat.open(many(n).collect()))
+    };
+    let (room, first) = open(1, 10);
+    let first = first.unwrap();
+    assert_eq!(room, 10, "the cap of a session, below the half of 30");
+    let (room, second) = open(2, 10);
+    assert_eq!((room, second.is_ok()), (10, true), "the half of 20");
+    let _second = second;
+    let (room, third) = open(3, 4);
+    assert_eq!((room, third.is_ok()), (5, true), "the half of 10");
+    let _third = third;
+    for _ in 0..2 {
+        let (room, fourth) = open(4, 7);
+        assert_eq!(room, 3, "the half of 6");
+        assert_eq!(refusal(fourth), Refused::Memory { room: 6 });
+    }
+    drop(first);
+    let (room, fourth) = open(4, 8);
+    assert_eq!((room, fourth.is_ok()), (8, true), "the half of 16");
+
+    // Half of a small memory is the cap also of a session that is alone, for asking later never helps it.
+    let small = ServerSet::new(Caps {
+        in_memory: 6,
+        ..Caps::START
+    });
+    let opened = small.open(1, many(4).collect::<Vec<_>>());
+    assert_eq!(refusal(opened), Refused::Records { count: 4, cap: 3 });
+    assert!(small.open(1, many(3).collect::<Vec<_>>()).is_ok());
+    let none = ServerSet::new(Caps {
+        in_memory: 0,
+        ..Caps::START
+    });
+    assert_eq!(
+        refusal(none.open(1, many(1).collect::<Vec<_>>())),
+        Refused::Records { count: 1, cap: 0 }
+    );
+    assert!(none.open(1, []).is_ok());
+}
+
+/// With the 128 MiB that serve has for its sessions by default, two sessions at the cap that read at one moment are both
+/// open and a third has no room; so are 16 of 190,000 records, one after another, and of 16 that read at one moment four
+/// have that room. With the 850 MB of the text 16 at the cap read at one moment. Source of truth:
+/// docs/spec/api.md#sync-memory.
+#[test]
+fn server_memory_of_the_default_part() {
+    let server = ServerSet::new(Caps {
+        in_memory: (128 << 20) / RECORD,
+        ..Caps::START
+    });
+    let seat = |conn| {
+        let mut seat = server.seat(conn).unwrap();
+        (seat.room(), seat)
+    };
+    let at_one_moment: Vec<_> = (0..16).map(&seat).collect();
+    let rooms: Vec<usize> = at_one_moment.iter().map(|(room, _)| *room).collect();
+    assert_eq!(rooms.iter().filter(|room| **room >= 190_000).count(), 4);
+    assert_eq!(rooms[4], 169_430);
+    drop(at_one_moment);
+    let two = [seat(1), seat(2)];
+    let two = two.map(|(room, seat)| {
+        assert_eq!(room, 1_000_000);
+        seat.open(many(1_000_000).collect()).unwrap()
+    });
+    assert_eq!(seat(3).0, 677_721);
+    drop(two);
+    let held: Vec<_> = (0..16)
+        .map(|conn| {
+            let (room, seat) = seat(conn);
+            assert!(room >= 190_000, "{conn}: {room}");
+            seat.open(many(190_000).collect()).unwrap()
+        })
+        .collect();
+    assert_eq!(held.len(), 16);
+
+    let large = ServerSet::new(Caps {
+        in_memory: (850_000_000 - (128 << 20)) / RECORD,
+        ..Caps::START
+    });
+    let seats: Vec<_> = (0..16)
+        .map(|conn| {
+            let mut seat = large.seat(conn).unwrap();
+            assert_eq!(seat.room(), 1_000_000, "{conn}");
+            seat
+        })
+        .collect();
+    assert_eq!(seats.len(), 16);
 }
 
 /// 64 connections that open at once share the 16 places of the instance, and 64 openings on one connection its 2.

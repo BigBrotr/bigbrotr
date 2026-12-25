@@ -1,5 +1,5 @@
 $ bigbrotr relay show wss://relay.example.com -v
-This relay is up, and collect waits for its next new connection. Nothing to do.
+This relay is up, and collect waits for its next new connection.
 relay       wss://relay.example.com
             204 · clearnet · class nip77 · at most 500 events an answer
 state       ● active    it answers

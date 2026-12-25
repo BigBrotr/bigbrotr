@@ -25,7 +25,9 @@ CREATE TABLE relay (
   host              integer REFERENCES host(id),   -- NULL for import pseudo relays
   network           text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki', 'import')),
   state             text NOT NULL CHECK (state IN ('active', 'dormant', 'alias', 'blocked')),
-  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),
+  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),  -- the word of the last judged round; a reader shows it until health_until
+  evidence_at       timestamptz,               -- newest evidence that the census judged of the relay (census.md#health-word); NULL before the first
+  health_until      timestamptz,               -- until when that evidence keeps the word of health; NULL: no word holds
   state_at          timestamptz NOT NULL,
   alias_of          integer REFERENCES relay(id),  -- set only when state = 'alias'
   alias_method      text CHECK (alias_method IN ('live-v1', 'import', 'operator')),  -- import: an alias state an import brought; operator: bigbrotr relay alias
@@ -52,6 +54,8 @@ CREATE TABLE batch (                     -- one row per acknowledged epoch: the 
   rows     bigint NOT NULL,
   chain_ms integer NOT NULL
 );
+CREATE INDEX batch_w ON batch (writer, w);      -- for W of a lane, which each answer reads: without it, a read of every epoch since the start
+CREATE INDEX batch_ins ON batch (writer, ins);  -- for the last insert day of a writer, which maintain reads to know whether a day is closed
 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
@@ -341,13 +345,16 @@ CREATE TABLE installation (              -- one row, written by migrate: the id 
 
 INSERT INTO installation (one) VALUES (true) ON CONFLICT DO NOTHING;
 
-CREATE TABLE epoch_journal (             -- v0.2: one row per epoch of collect whose bodies are written and that is not acknowledged (flow.md#epoch); collect only: an import (v0.4) writes none
-  epoch    bigint PRIMARY KEY,           -- the number of the epoch; a retry writes the row again; a writer numbers its next epoch above every batch and journal row
+CREATE TABLE epoch_journal (             -- v0.2: the epochs of collect whose bodies are written and that are not acknowledged (flow.md#epoch), in rows of at most 5,000 entries and 5,000 samples; one transaction writes all rows of an epoch and one deletes them; collect only: an import (v0.4) writes none
+  epoch    bigint NOT NULL,              -- the number of the epoch; a retry writes the rows again; a writer numbers its next epoch above every batch and journal row
+  part     integer NOT NULL DEFAULT 0,   -- the place of the row among those of its epoch, from 0
+  parts    integer NOT NULL DEFAULT 1,   -- how many rows the epoch has: a reader takes no part of it for the whole
   ins      integer NOT NULL,             -- insert day of the epoch's sightings
   n        integer NOT NULL,             -- entries in rows
   rows     bytea NOT NULL,                -- n entries of 88 B, one for each sighting of a body of the epoch: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, first_seen 8 (ms), level 1 (the stored number at which the body arrives, 0 when the store held it before the epoch: api.md#arrival); little-endian; relay, method and first_seen 0 for a body with no sighting (provenance off)
   m        integer NOT NULL DEFAULT 0,   -- v0.3: samples rows in samples
-  samples  bytea NOT NULL DEFAULT ''     -- v0.3: m `samples` rows of the epoch's final session rows, 64 B each in the column order of data.md#samples: relay 4, session 8, id 32, created_at 8, kind 2, claim 1, outcome 1 (the stored numbers), asked_at 8 (ms); little-endian; their ins is the row's ins
+  samples  bytea NOT NULL DEFAULT '',    -- v0.3: m `samples` rows of the epoch's final session rows, 64 B each in the column order of data.md#samples: relay 4, session 8, id 32, created_at 8, kind 2, claim 1, outcome 1 (the stored numbers), asked_at 8 (ms); little-endian; their ins is the row's ins
+  PRIMARY KEY (epoch, part)
 );
 
 CREATE TABLE collect_fence (             -- v0.3: one row, written by migrate (id 1, ON CONFLICT DO NOTHING); the first take of the collect lock by each writer, and a prune that removes events before it reads the collect lock, replace the token (collect.md#collect-fence)
@@ -367,7 +374,6 @@ INSERT INTO collect_stop (id) VALUES (1) ON CONFLICT DO NOTHING;
 CREATE TABLE seen (                      -- v0.3: one row for each lane, made by its first epoch transaction and added to by each one (migrate writes none): what collect has written since its first start; an import is not in it
   lane          text PRIMARY KEY CHECK (lane IN ('live', 'bulk')),
   events        bigint NOT NULL,         -- new bodies: an id that the record held before the epoch is not one
-  sightings     bigint NOT NULL,         -- sighting rows
   relays        integer[] NOT NULL,      -- the relays that gave a sighting, each once
   since         timestamptz NOT NULL,    -- the seal of the first epoch
   ins           integer NOT NULL,        -- the insert day of the newest epoch, a day number as ins of the record
@@ -381,6 +387,11 @@ CREATE TABLE role_status (               -- v0.3: one row per role but collect, 
   state  text NOT NULL CHECK (state IN ('running', 'idle', 'stopped')),  -- never 'stale': a reader judges that from at
   since  timestamptz NOT NULL,           -- the start of this run of the role: since_ms of api.md#res-status
   fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them; and config_loaded, the hash of what the role runs (config.md#reload)
+);
+
+CREATE TABLE role_start (                -- one row per role that ever started after a run with no clean stop (flow.md#alerts, RoleDown)
+  role    text PRIMARY KEY CHECK (role IN ('collect', 'census', 'serve', 'maintain')),
+  unclean timestamptz[] NOT NULL         -- those starts, the oldest first: the newest one and those of the 10 min before it
 );
 
 -- Only the rows that the census has not copied to ClickHouse yet, so the read of each round stays small

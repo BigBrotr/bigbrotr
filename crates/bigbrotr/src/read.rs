@@ -4,7 +4,7 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question,
+    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, QUESTIONS, Question,
     RankEstimateDoc, Software, Sought,
 };
 use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode, encode};
@@ -17,7 +17,8 @@ use bigbrotr_query::stats::{
     SummaryAsk, When,
 };
 use bigbrotr_query::{
-    Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Query, RankAsk, ReadError, walk,
+    Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Query, RankAsk, ReadError,
+    in_a_slot, walk,
 };
 use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
@@ -46,7 +47,7 @@ pub(crate) fn author(args: &AuthorArgs, global: &Global, out: &Out) -> u8 {
         Err(failure) => return failure.print(out),
     };
     let npub = encode(&Input::Author(key));
-    on_core("author", global, out, async |core| {
+    on_core(global, out, async |core| {
         let doc = core.author(&key, Budget::OPERATOR).await;
         let doc = doc.map_err(|e| Failure::read(&e))?;
         Ok(out.document(&doc, |style| render::author::author(&doc, &npub, style)))
@@ -59,15 +60,12 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
         Ok(asked) => asked,
         Err(failure) => return failure.print(out),
     };
-    let (config, keys) = match crate::checked_file(global, out, "rank does not run") {
-        Ok(file) => file,
-        Err(code) => return code,
-    };
+    let (config, derived) = crate::file_to_read(global);
     let limit = args.page.limit.unwrap_or(PAGE);
     with_core(&config, out, async |core| {
         if let Some(from) = from {
             // The part of the memory that serve has for the same graph, so the two answer alike.
-            let doc = estimate(&core, from, limit, keys.split.rank, out).await;
+            let doc = estimate(&core, from, limit, derived.split.graph, out).await;
             let doc = doc.map_err(|e| unranked(&e))?;
             unlisted(out, || render::rank::estimate_notes(&doc, out.style()));
             return Ok(out.document(&doc, |style| render::rank::estimate(&doc, style)));
@@ -160,7 +158,7 @@ pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
         Ok(asked) => asked,
         Err(failure) => return failure.print(out),
     };
-    on_core("coverage", global, out, async |core| {
+    on_core(global, out, async |core| {
         out.pages(
             &args.page,
             async |after| {
@@ -218,18 +216,9 @@ fn ends(range: &Range) -> (Option<DayOrMonth>, Option<DayOrMonth>) {
 }
 
 /// Runs `ask` on the query core, as `reader` when the URL names no user.
-fn on_core(
-    command: &str,
-    global: &Global,
-    out: &Out,
-    ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
-) -> u8 {
+fn on_core(global: &Global, out: &Out, ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>) -> u8 {
     // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
-    let without = format!("{command} does not run");
-    let (config, _) = match crate::checked_file(global, out, &without) {
-        Ok(file) => file,
-        Err(code) => return code,
-    };
+    let (config, _) = crate::file_to_read(global);
     with_core(&config, out, ask)
 }
 
@@ -243,10 +232,12 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
     };
     let newest = Newest::ToNow(now_ms);
     let later = newest.end(&filter).map(|end| (end, filter.after(end)));
-    on_core("query", global, out, async |core| {
+    on_core(global, out, async |core| {
         if args.count {
-            let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
-            let doc = doc.await;
+            let budget = Budget::OPERATOR;
+            let (number, behind) = core.count_parts(&filter, args.by.map(Into::into), budget);
+            let parts = async { tokio::join!(number, in_a_slot(behind)) };
+            let doc = core.counted(budget, parts).await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
             let style = out.style();
             // a pipe has the number alone
@@ -357,10 +348,7 @@ pub(crate) fn about(config: &Config) -> About {
 
 /// `meta`: what this installation is and has, with the limits of a request with a token.
 pub(crate) fn meta(global: &Global, out: &Out) -> u8 {
-    let (config, _) = match crate::checked_file(global, out, "meta does not run") {
-        Ok(file) => file,
-        Err(code) => return code,
-    };
+    let (config, _) = crate::file_to_read(global);
     with_core(&config, out, async |core| {
         let budget = Budget::OPERATOR;
         let limits = meta::limits(budget, None, None);
@@ -450,7 +438,7 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
         Err(failure) => return failure.print(out),
     };
     let budget = Budget::OPERATOR;
-    on_core("stats", global, out, async |core| match &ask {
+    on_core(global, out, async |core| match &ask {
         Ask::Events(ask, page) => {
             answer(out, page, is_csv, async |after| {
                 stats::events(&core, ask, after, budget).await
@@ -554,7 +542,7 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
 
 /// `stats` with no question.
 fn stats_index(global: &Global, out: &Out) -> u8 {
-    on_core("stats", global, out, async |core| {
+    on_core(global, out, async |core| {
         let doc = stats::index(&core, Budget::OPERATOR).await;
         let doc = doc.map_err(|e| Failure::read(&e))?;
         if !out.style().tty && !out.style().quiet && !out.json() {
@@ -657,17 +645,20 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
             kinds,
             groups,
             period,
+            against,
             page,
             ..
         } => {
             let (groups, sort) = grouped(kinds, groups);
             let period = period.map(Into::into);
+            let compare = against.compare.map(Into::into);
             Ask::Events(
                 EventsAsk {
                     range,
                     groups,
                     sort,
                     period,
+                    compare,
                     as_of,
                 },
                 page,
@@ -676,9 +667,11 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
         StatsCmd::Replication {
             kinds,
             count_by,
+            against,
             page,
             ..
         } => {
+            let compare = against.compare.map(Into::into);
             let kinds = kinds.kinds.clone();
             let count_by = (*count_by).into();
             Ask::Replication(
@@ -686,17 +679,25 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                     range,
                     kinds,
                     count_by,
+                    compare,
                     as_of,
                 },
                 page,
             )
         }
-        StatsCmd::Authors { period, page, .. } => {
+        StatsCmd::Authors {
+            period,
+            against,
+            page,
+            ..
+        } => {
             let period = period.map(Into::into);
+            let compare = against.compare.map(Into::into);
             Ask::Authors(
                 AuthorsAsk {
                     range,
                     period,
+                    compare,
                     as_of,
                 },
                 page,
@@ -705,15 +706,18 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
         StatsCmd::AuthorVolume {
             kinds,
             groups,
+            against,
             page,
             ..
         } => {
             let (groups, sort) = grouped(kinds, groups);
+            let compare = against.compare.map(Into::into);
             Ask::AuthorVolume(
                 AuthorVolumeAsk {
                     range,
                     groups,
                     sort,
+                    compare,
                     as_of,
                 },
                 page,
@@ -730,7 +734,17 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 page,
             )
         }
-        StatsCmd::Deletions { page, .. } => Ask::Deletions(DeletionsAsk { range, as_of }, page),
+        StatsCmd::Deletions { against, page, .. } => {
+            let compare = against.compare.map(Into::into);
+            Ask::Deletions(
+                DeletionsAsk {
+                    range,
+                    compare,
+                    as_of,
+                },
+                page,
+            )
+        }
         StatsCmd::Overlap {
             relay,
             relay_a,
@@ -887,22 +901,38 @@ fn out_of_range(reason: String, day: impl std::fmt::Display, field: &str) -> Fai
 }
 
 /// The failure of `stats <word>` with a word that is no question of this release (docs/spec/api.md#res-stats: a question
-/// of a later release is not found); `None` for another error of clap.
+/// of a later release is not found), and of `--compare` on a question that takes none; `None` for another error of clap.
 pub(crate) fn no_question(e: &clap::Error) -> Option<Failure> {
     // The usage line is where clap names the command that the word was given to.
-    let of_stats = e.kind() == ErrorKind::InvalidSubcommand
-        && matches!(
-            e.get(ContextKind::Usage),
-            Some(ContextValue::StyledStr(line)) if line.to_string().contains("bigbrotr stats")
-        );
-    of_stats.then(|| {
-        Failure::not_found(
+    let of_stats = matches!(
+        e.get(ContextKind::Usage),
+        Some(ContextValue::StyledStr(line)) if line.to_string().contains("bigbrotr stats")
+    );
+    let flag = matches!(e.get(ContextKind::InvalidArg), Some(ContextValue::String(arg)) if arg == "--compare");
+    match e.kind() {
+        ErrorKind::InvalidSubcommand if of_stats => Some(Failure::not_found(
             Sought::Question,
             "stats has no such question".into(),
             "the word after stats is no question of this release".into(),
             vec!["bigbrotr stats --help".into()],
-        )
-    })
+        )),
+        ErrorKind::UnknownArgument if of_stats && flag => {
+            let with = QUESTIONS
+                .iter()
+                .filter(|q| q.built.is_some_and(|b| b.field.is_some()));
+            let with: Vec<String> = with.map(|q| q.name.replace('_', "-")).collect();
+            Some(invalid_filter(
+                ("compare", "no number stands for this command".into()),
+                "this stats command takes no --compare".into(),
+                format!(
+                    "a change is of the one number that stands for a question: {} have one",
+                    with.join(", ")
+                ),
+                "leave out --compare".into(),
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// The reference of `author`: a key, never an event. The reason of a refusal never holds the input: it can be a

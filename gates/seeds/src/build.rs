@@ -22,6 +22,7 @@
 //!   `read` row of the window with reason `auth-required` or `payment-required`.
 //! - not an alias: the newest `relay_state_log` row is not `alias`; a `blocked` relay, which nothing contacts, is
 //!   left out too. A URL with a secret path (URL rule R11) is never published, so it is never listed.
+//! - a URL that lasts: no address and no name that does not last, and no path that a bot made up (list.rs, `passing`).
 //! - one URL per host: the order takes the first relay of each host (greedy.rs).
 //! - left out on request: its host is in `config/seeds-exclude.txt` (census.md#seeds-exclude). With no such file nothing
 //!   is built.
@@ -266,6 +267,7 @@ struct Out {
     auth: usize,
     state: usize,
     secret: usize,
+    passing: usize,
     asked: usize,
 }
 
@@ -402,7 +404,9 @@ pub(crate) async fn build(
     let mut eligible: Vec<&RelayRow> = Vec::new();
     for r in &relays {
         // A URL that the rules of today refuse is no canonical one, so it can be on no list.
-        let asked = bigbrotr_core::url::canonical(&r.url).map_or(true, |u| exclude.holds(&u));
+        let url = bigbrotr_core::url::canonical(&r.url);
+        let asked = url.as_ref().map_or(true, |u| exclude.holds(u));
+        let passing = url.is_ok_and(|u| list::passing(&u));
         let fails = [
             (!answered_ok.contains(&r.id), &mut out.answered),
             (!history_ok.contains(&r.id), &mut out.history),
@@ -413,6 +417,7 @@ pub(crate) async fn build(
             ),
             (states.contains(&r.id), &mut out.state),
             (r.secret_path != 0, &mut out.secret),
+            (passing, &mut out.passing),
             (asked, &mut out.asked),
         ];
         let mut ok = true;
@@ -575,13 +580,13 @@ pub(crate) async fn build(
     let all = bytes.text_all;
     line("text_all", format!("{:.0} {:.0}", all.0, all.1));
     for (&i, (share, mean)) in list.iter().zip(&numbers) {
-        text.push_str(&format!("{}  # {share:.3} {mean:.2}\n", input[i].url));
+        text.push_str(&format!("{}  # {share:.6} {mean:.6}\n", input[i].url));
     }
 
     let summary = format!(
         "build: {} lines; {} relays, {} pass every criterion; not passed: answered {}, history {}, event {}, \
-         AUTH or payment {}, alias or blocked {}, secret path {}, left out on request {}; {} left out as a second URL of \
-         a listed host; {} distinct events in the window; {rounds_ok} of {rounds} rounds of the window are ok",
+         AUTH or payment {}, alias or blocked {}, secret path {}, name that does not last or path of a bot {}, left out on request {}; {} left out as a \
+         second URL of a listed host; {} distinct events in the window; {rounds_ok} of {rounds} rounds of the window are ok",
         list.len(),
         relays.len(),
         eligible.len(),
@@ -591,6 +596,7 @@ pub(crate) async fn build(
         out.auth,
         out.state,
         out.secret,
+        out.passing,
         out.asked,
         eligible.len() - list.len(),
         events
@@ -624,12 +630,35 @@ fn ratio(a: u64, b: u64) -> f64 {
     if b == 0 { 0.0 } else { a as f64 / b as f64 }
 }
 
+/// The working tables of the jobs (docs/spec/statistics.md#working-new), with their `_slice`, `_next` and `_part`: they hold the
+/// rows of the last run, not of the record, so they are no part of its bytes per event.
+const WORKING: [&str; 18] = [
+    "day_bodies",
+    "day_known",
+    "day_pairs",
+    "day_events",
+    "day_new",
+    "day_tags",
+    "day_faults",
+    "list_versions",
+    "month_bodies",
+    "month_events",
+    "author_month_work",
+    "holder_groups",
+    "absence_pairs",
+    "rank_seeds",
+    "rank_targets",
+    "rank_follows",
+    "rank_nodes",
+    "rank_scores",
+];
+
 /// The bytes lines of the header (docs/spec/data.md#kind-group-ids).
 struct Bytes {
     /// Per group: its share of the stored events, the bytes of its `events` rows per event, and those of them that are
     /// contents above 16 KiB of kinds that people do not read.
     groups: Vec<(&'static str, f64, f64, f64)>,
-    /// The bytes of every table of the database per stored event.
+    /// The bytes of every table of the database but the working ones, per stored event.
     total: f64,
     /// The content of the readable kinds per stored event of the groups, uncompressed and compressed, and that of every
     /// kind.
@@ -775,7 +804,12 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
                     - ifNull((SELECT sum(data_compressed_bytes) FROM system.columns \
                     WHERE database = currentDatabase() AND name = 'search_text'), 0)), \
                     assumeNotNull((SELECT toUInt64(count()) FROM events FINAL)) \
-             FROM system.parts WHERE database = currentDatabase() AND active",
+             FROM system.parts WHERE database = currentDatabase() AND active \
+               AND NOT match(table, {working:String})",
+        )
+        .param(
+            "working",
+            format!("^({})$|_(slice|next|part)$", WORKING.join("|")),
         )
         .fetch_one()
         .await

@@ -14,7 +14,8 @@ mod probe;
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{SetupGap, every_key_required};
+use bigbrotr_core::doc::{MissingWord, SetupGap, Sightings, Verdict, every_key_required};
+use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,14 @@ pub struct DoctorDoc {
     /// Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
+    // docs/spec/cli.md#judges.
+    /// `verdict` of `bigbrotr.status/1`: whether the installation works, which no check of the record says. Absent when
+    /// no status row can be read, as before the first start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+    /// Absent when no census runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub census: Option<CensusRounds>,
     /// Absent when the working folder is not the install folder of the file of `-c` (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<ConfigState>,
@@ -109,10 +118,20 @@ pub struct DoctorDoc {
     pub summary: Summary,
 }
 
+/// The key of the finding on the roles that do not run.
+pub const ROLES_STOPPED: &str = "roles_stopped";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum DoctorFormat {
     #[serde(rename = "bigbrotr.doctor/1")]
     V1,
+}
+
+/// How far the census is: a fact, no check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CensusRounds {
+    /// The end of its newest round of checks, one every 5 min; null before the first.
+    pub last_round_ms: Option<i64>,
 }
 
 /// Closed insert days with no stored check, `YYYY-MM-DD`, both ends included.
@@ -131,8 +150,8 @@ pub struct NotChecked {
 pub struct ConfigState {
     /// The path of the file, as `-c` names it.
     pub path: String,
-    /// The first 8 hex digits of the SHA-256 of its bytes.
-    pub hash: String,
+    /// The first 8 hex digits of the SHA-256 of its bytes; null when it cannot be read.
+    pub hash: Option<String>,
     /// `config check` finds no error in it.
     pub valid: bool,
     /// Every role that runs has loaded what the install folder gives it now; null with no role to compare. The finding
@@ -180,24 +199,16 @@ pub struct SchemaState {
 }
 
 // docs/spec/data.md#exact-counts.
-/// The counts of the record: exact, or, over the bound of a run without `--full`, the rows of the parts.
+/// How much the record holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Data {
-    /// `false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there
-    /// more than once, and the keys after them are `null`.
+    /// `false`: over the bound of a run without `--full`, `events` counts the rows of the parts, where a row that no
+    /// merge has joined yet is there more than once.
     pub exact: bool,
     /// The events of the record, each id once when `exact`.
     pub events: u64,
-    /// Sighting rows after the merge: one per event, relay, method and source.
-    pub sightings: u64,
-    /// The relays with a sighting; null when the counts are not exact.
-    pub relays_with_sightings: Option<u64>,
-    /// The oldest `first_seen` of a sighting, RFC 3339; `null` with no sighting.
-    pub first_seen_min: Option<String>,
-    /// The newest `first_seen` of a sighting; null with no sighting.
-    pub first_seen_max: Option<String>,
-    /// `first_seen_max` − `first_seen_min` in whole seconds; `null` with no sighting.
-    pub span_s: Option<u64>,
+    /// The one count of sightings, their relays and the first and the last arrival, as in `bigbrotr.status/1`.
+    pub sightings: Sightings,
 }
 
 // docs/spec/data.md#write-chain.
@@ -557,12 +568,12 @@ impl DoctorDoc {
         self.config = Some(ConfigState {
             path: file.path.clone(),
             hash: file.hash.clone(),
-            valid: file.valid,
+            valid: file.error.is_none(),
             config_applied: roles.all(),
             generated_current: current,
         });
         let left = applied::left(&roles.not_applied(), current);
-        let (detail, fix) = if !file.valid {
+        let (detail, fix) = if file.error.is_some() {
             (
                 format!("{} is not valid", file.path),
                 vec!["bigbrotr config check".to_owned()],
@@ -579,6 +590,31 @@ impl DoctorDoc {
             detail,
             fix,
         });
+    }
+
+    /// Adds what `status` says of the installation: its verdict, how far the census is, the one count of sightings, and
+    /// the roles that do not run, a warning. The exit code is that of the record.
+    pub fn installation(
+        &mut self,
+        (verdict, census, stopped): (Option<Verdict>, Option<CensusRounds>, &[Service]),
+        sightings: Sightings,
+        strict: bool,
+    ) {
+        (self.verdict, self.census) = (verdict, census);
+        if let Some(data) = &mut self.data {
+            data.sightings = sightings;
+        }
+        if stopped.is_empty() {
+            return;
+        }
+        let names: Vec<&str> = stopped.iter().map(|s| s.name()).collect();
+        self.warn(Finding {
+            key: ROLES_STOPPED.to_owned(),
+            severity: Severity::Warning,
+            detail: names.join(", "),
+            fix: vec![service::start(stopped)],
+        });
+        self.ok &= !strict;
     }
 
     /// One more finding, a warning.
@@ -678,7 +714,7 @@ impl DoctorDoc {
                         day::date(last)
                     ),
                     fix: vec![
-                        "docker compose logs maintain --tail 50".to_owned(),
+                        Service::Maintain.log(),
                         "bigbrotr doctor --full".to_owned(),
                     ],
                 });
@@ -694,7 +730,7 @@ impl DoctorDoc {
                          and has not started since; its next start closes them",
                         day::date(*d)
                     ),
-                    fix: vec!["docker compose start collect".to_owned()],
+                    fix: vec![Service::Collect.start()],
                 });
             }
             if !r.incomplete.is_empty() {
@@ -711,8 +747,8 @@ impl DoctorDoc {
                     // The first starts a maintain that does not run, and changes nothing for one that does; the second
                     // has the error of a rebuild that fails each time.
                     fix: vec![
-                        "docker compose up -d maintain".to_owned(),
-                        "docker compose logs maintain --tail 50".to_owned(),
+                        Service::Maintain.start(),
+                        Service::Maintain.log(),
                     ],
                 });
             }
@@ -777,6 +813,8 @@ impl DoctorDoc {
             format: DoctorFormat::V1,
             ok: fail == 0,
             stop: None,
+            verdict: None,
+            census: None,
             config: None,
             engines,
             schema,
@@ -1007,66 +1045,29 @@ fn schema_state(engine: Engine, pending: &[Step]) -> SchemaState {
     }
 }
 
+/// The events, each once; over the bound of `limits` the rows of the active parts, which the engine keeps in memory.
+/// The sightings are not counted here: what is said of them is one read for every surface (`installation`).
 async fn data(store: &Store, limits: Limits) -> Result<Data, Error> {
-    match exact(store, limits).await {
-        Err(e) if day::over(&e) => rows(store).await,
-        read => read,
-    }
-}
-
-/// The counts of the active parts, which the engine keeps in memory.
-async fn rows(store: &Store) -> Result<Data, Error> {
-    let (events, sightings) = store
-        .clickhouse()
-        .query(
-            "SELECT sumIf(rows, table = 'events'), sumIf(rows, table = 'sightings') FROM system.parts \
-             WHERE active AND database = currentDatabase() AND table IN ('events', 'sightings')",
-        )
-        .fetch_one()
-        .await
-        .map_err(ch_error("count the rows of the record"))?;
-    Ok(Data {
-        exact: false,
-        events,
-        sightings,
-        relays_with_sightings: None,
-        first_seen_min: None,
-        first_seen_max: None,
-        span_s: None,
-    })
-}
-
-async fn exact(store: &Store, limits: Limits) -> Result<Data, Error> {
     let ch = store.clickhouse();
-    let events: u64 = ch
-        .query(&format!(
-            "SELECT count() FROM events FINAL {PER_PARTITION}, {limits}"
-        ))
-        .fetch_one()
-        .await
-        .map_err(ch_error("count the events"))?;
-    type Sightings = (u64, u64, i64, i64, String, String);
-    let (sightings, relays, min_ms, max_ms, min, max): Sightings = ch
-        .query(&format!(
-            "SELECT count(), uniqExactIf(relay, relay NOT IN (SELECT id FROM relays WHERE network = 'import')), \
-             toUnixTimestamp64Milli(min(first_seen)), \
-             toUnixTimestamp64Milli(max(first_seen)), \
-             formatDateTime(min(first_seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC'), \
-             formatDateTime(max(first_seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC') \
-             FROM sightings FINAL {PER_PARTITION}, {limits}"
-        ))
-        .fetch_one()
-        .await
-        .map_err(ch_error("count the sightings"))?;
-    let seen = sightings > 0;
+    let every = format!("SELECT count() FROM events FINAL {PER_PARTITION}, {limits}");
+    let events = ch.query(&every).fetch_one().await;
+    let events = events.map_err(ch_error("count the events"));
+    let of_parts = events.as_ref().is_err_and(day::over);
+    let events: u64 = match of_parts {
+        false => events?,
+        true => ch
+            .query(
+                "SELECT sum(rows) FROM system.parts \
+                 WHERE active AND database = currentDatabase() AND table = 'events'",
+            )
+            .fetch_one()
+            .await
+            .map_err(ch_error("count the rows of the events"))?,
+    };
     Ok(Data {
-        exact: true,
+        exact: !of_parts,
         events,
-        sightings,
-        relays_with_sightings: Some(relays),
-        first_seen_min: seen.then_some(min),
-        first_seen_max: seen.then_some(max),
-        span_s: seen.then(|| u64::try_from((max_ms - min_ms) / 1000).unwrap_or(0)),
+        sightings: Sightings::none(MissingWord::NotRead),
     })
 }
 
@@ -1287,11 +1288,19 @@ async fn every_key(
     // completes a row between the two has written its sightings before it deleted the row, so no cut body counts,
     // and a row that the second read finds sighted gives no warning (docs/spec/data.md#write-chain).
     let [first_sightings, first_events] = first;
-    let journal = if !first_events.is_empty() && settle(store, wait).await? == Ended::Stopped {
-        epoch_journal::read(pg).await?
-    } else {
-        Vec::new()
-    };
+    let mut journal: Vec<Journal> = Vec::new();
+    if !first_events.is_empty() && settle(store, wait).await? == Ended::Stopped {
+        // Of each row the entries of these bodies alone, one row in memory at a time.
+        let keys: HashSet<&Key> = first_events.iter().flat_map(|(_, keys)| keys).collect();
+        epoch_journal::each(pg, |mut row| {
+            row.entries.retain(|e| keys.contains(&entry_key(e)));
+            match journal.last_mut() {
+                Some(last) if last.epoch == row.epoch => last.entries.extend(row.entries),
+                _ => journal.push(row),
+            }
+        })
+        .await?;
+    }
     let mut without_event = 0;
     let mut events_again = HashSet::new();
     for (part, sightings) in first_sightings {
@@ -1367,14 +1376,14 @@ async fn record_partitions(ch: &clickhouse::Client) -> Result<Vec<u32>, Error> {
     .map_err(ch_error("read the partitions of the record"))
 }
 
-/// An epoch that collect stopped in after its `events` step: its `epoch_journal` row holds the sightings of bodies
+/// An epoch that collect stopped in after its `events` step: its `epoch_journal` rows hold the sightings of bodies
 /// that have none, and the next start of collect writes them (docs/spec/cli.md#doctor, `epoch-cut`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cut {
     epoch: u64,
-    /// The sightings of the row whose body has none, one per id, relay and method, as the start writes them.
+    /// The sightings of the epoch whose body has none, one per id, relay and method, as the start writes them.
     sightings: u64,
-    /// `false` from a sample: `sightings` are those of every body of the row, the most that the start writes.
+    /// `false` from a sample: `sightings` are those of every body of the epoch, the most that the start writes.
     whole: bool,
 }
 
@@ -1389,27 +1398,23 @@ impl Cut {
                 if self.whole { "" } else { "at most " },
                 self.sightings
             ),
-            fix: vec!["docker compose start collect".to_owned()],
+            fix: vec![Service::Collect.start()],
         }
     }
 }
 
-/// The bodies with no sighting that `again` holds and no journal row holds, and per row that holds one of them its
-/// cut. A row with no such body gives no cut: its bodies were not written, or they have their sightings. A torn row
-/// never reaches here: `epoch_journal::read` refuses it, so no key of it hides a body.
+/// The bodies with no sighting that `again` holds and no epoch of the journal holds, and per epoch that holds one of
+/// them its cut. An epoch with no such body gives no cut: its bodies were not written, or they have their sightings. A
+/// torn row never reaches here: `epoch_journal::each` refuses it, so no key of it hides a body.
 fn cut(again: &HashSet<Key>, journal: &[Journal]) -> (u64, Vec<Cut>) {
-    let key = |e: &epoch_journal::Entry| Key {
-        created_at: e.created_at,
-        id: e.id,
-    };
     let journaled: HashSet<Key> = journal
         .iter()
-        .flat_map(|r| r.entries.iter().map(key))
+        .flat_map(|r| r.entries.iter().map(entry_key))
         .collect();
     let cuts = journal
         .iter()
         .filter_map(|row| {
-            let sightings = sightings(row, |e| again.contains(&key(e)));
+            let sightings = sightings(row, |e| again.contains(&entry_key(e)));
             (sightings > 0).then(|| Cut {
                 epoch: row.epoch,
                 sightings: crate::count(sightings),
@@ -1421,7 +1426,7 @@ fn cut(again: &HashSet<Key>, journal: &[Journal]) -> (u64, Vec<Cut>) {
     (crate::count(again.len() - held), cuts)
 }
 
-/// The sightings that the start of collect writes for the entries `of` of a journal row: one per id, relay and method.
+/// The sightings that the start of collect writes for the entries `of` of `row`: one per id, relay and method.
 fn sightings(row: &Journal, of: impl Fn(&epoch_journal::Entry) -> bool) -> usize {
     let of: HashSet<([u8; 32], u32, i8)> = row
         .entries
@@ -1437,6 +1442,13 @@ fn sightings(row: &Journal, of: impl Fn(&epoch_journal::Entry) -> bool) -> usize
 struct Key {
     created_at: u64,
     id: [u8; 32],
+}
+
+fn entry_key(e: &epoch_journal::Entry) -> Key {
+    Key {
+        created_at: e.created_at,
+        id: e.id,
+    }
 }
 
 /// The longest wait for the epoch in flight. Start value: a chain has no deadline (docs/spec/flow.md#epoch), and the
@@ -1517,14 +1529,10 @@ fn read_at(check: DayCheck, memory: u64) -> String {
 /// `system.processes`; its error is the error of the call, never a stopped writer.
 async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
     let pg = store.postgres();
-    let State {
-        acked,
-        mut open,
-        live,
-    } = epoch_state(pg).await?;
+    let State { mut open, live } = epoch_state(pg).await?;
     let called = tokio::time::Instant::now();
-    let in_flight = |waited: Duration| Error::EpochInFlight {
-        after: acked,
+    let in_flight = |open: &[i64], waited: Duration| Error::EpochInFlight {
+        epoch: open.first().copied(),
         waited_s: waited.as_secs(),
     };
     // A writer that has stopped at the call ends the wait before its bound, so a bound of 0 still gives the count. The
@@ -1533,7 +1541,7 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
     if !live
         && tokio::time::timeout(ACK_WAIT, store.chain_inserts_running())
             .await
-            .map_err(|_| in_flight(ACK_WAIT))??
+            .map_err(|_| in_flight(&open, ACK_WAIT))??
             == 0
     {
         return Ok(Ended::Stopped);
@@ -1542,7 +1550,7 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
         return Ok(Ended::Acknowledged);
     }
     tracing::info!(
-        after = acked,
+        epochs = ?open,
         "waiting for collect to acknowledge the epochs in flight"
     );
     let over = async {
@@ -1560,16 +1568,13 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
             }
         }
     };
-    tokio::time::timeout(wait.saturating_sub(called.elapsed()), over)
-        .await
-        .unwrap_or(Err(in_flight(wait)))
+    let ended = tokio::time::timeout(wait.saturating_sub(called.elapsed()), over).await;
+    ended.unwrap_or_else(|_| Err(in_flight(&open, wait)))
 }
 
 /// What PostgreSQL says of the epochs of collect.
 struct State {
-    /// The newest acknowledged epoch of both lanes, 0 before the first.
-    acked: i64,
-    /// The open numbers of both lanes.
+    /// The open numbers of both lanes, the oldest first.
     open: Vec<i64>,
     /// A session holds the collect lock of this database.
     live: bool,
@@ -1579,8 +1584,7 @@ async fn epoch_state(pg: &tokio_postgres::Client) -> Result<State, Error> {
     let row = pg
         .query_one(
             &format!(
-                "SELECT (SELECT coalesce(max(epoch), 0) FROM batch WHERE writer IN ('live', 'bulk')), \
-                 ARRAY(SELECT epoch FROM open_epoch WHERE writer IN ('live', 'bulk')), {}",
+                "SELECT ARRAY(SELECT epoch FROM open_epoch WHERE writer IN ('live', 'bulk') ORDER BY epoch), {}",
                 lock::Key::COLLECT.held_sql()
             ),
             &[],
@@ -1588,9 +1592,8 @@ async fn epoch_state(pg: &tokio_postgres::Client) -> Result<State, Error> {
         .await
         .map_err(pg_error("read the epochs in flight and the collect lock"))?;
     Ok(State {
-        acked: row.get(0),
-        open: row.get(1),
-        live: row.get(2),
+        open: row.get(0),
+        live: row.get(1),
     })
 }
 

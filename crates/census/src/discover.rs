@@ -2,9 +2,8 @@
 //! census's own subscription name become candidates, through the URL rules, the cap of an event and the cap of a host.
 //! The validation takes them from there.
 //!
-//! A pass (`pass`) reads each source by insert day from the position that its last pass left: every day that closed
-//! since once, then the open days again at each pass, as an event of today can still come. The census makes one an hour
-//! (`Discoverer::run`), `bigbrotr relay discover` one when it is called; the job lock of `Store::discovery` lets one
+//! A pass (`pass`) reads what arrived for each source since the position that its last pass left, and the links of the
+//! insert days that closed since. So it reads an event once. The census makes one an hour (`Discoverer::run`), `bigbrotr relay discover` one when it is called; the job lock of `Store::discovery` lets one
 //! write at a time, and a pass with no `Queue` writes nothing and tells what it would.
 //!
 //! The run reads two more sources, which `relay discover` does not: each directory once a day, one `GET` through the
@@ -31,7 +30,7 @@ use bigbrotr_net::msg::{ClientMsg, Filter, RelayMsg};
 use bigbrotr_net::refused::{self, Answer};
 use bigbrotr_store::census_reads::CensusRelay;
 use bigbrotr_store::discover::{
-    EVENT_URLS, Events, Mention, Position, Queue, READ_URLS, candidate,
+    Arrived, EVENT_URLS, Events, Mention, Position, Queue, READ_URLS, UpTo, candidate,
 };
 use bigbrotr_store::ops::doctor::{Day, last_closed};
 use bigbrotr_store::{Store, chain};
@@ -50,7 +49,7 @@ use crate::validate::{self, Budget};
 
 /// At most this many new candidates per host name and UTC day (start value, docs/spec/census.md#sources).
 pub const HOST_URLS: u32 = 50;
-/// From the end of a pass of the census to the next one (docs/spec/census.md#sources): each reads the whole open day.
+/// From the end of a pass of the census to the next one (docs/spec/census.md#sources).
 pub const EVERY_MS: i64 = 3_600_000;
 /// The same after the first pass of a run: at the first start of an installation the events come after it.
 pub const FIRST_MS: i64 = 600_000;
@@ -161,13 +160,13 @@ impl Report {
 }
 
 /// The sources that share a position: the job row, what it reads, the word of `discovered_source`, and whether a pass
-/// reads the days that are still open. Links are read once per insert day: they are in every kind, so one read costs
-/// the tags of the whole day.
+/// reads what arrived since the last one. Links are read by closed insert day: they are in every kind, so a read costs
+/// the tags of each event that arrived, and one read of a day costs less than one an hour.
 struct Stream {
     job: &'static str,
     events: &'static [Events],
     source: &'static str,
-    open: bool,
+    by_arrival: bool,
 }
 
 const STREAMS: [Stream; 3] = [
@@ -175,19 +174,19 @@ const STREAMS: [Stream; 3] = [
         job: "discover:event",
         events: &[Events::RelayLists, Events::Contacts],
         source: "event",
-        open: true,
+        by_arrival: true,
     },
     Stream {
         job: "discover:nip66",
         events: &[Events::Monitors],
         source: "nip66",
-        open: true,
+        by_arrival: true,
     },
     Stream {
         job: "discover:links",
         events: &[Events::Links],
         source: "event",
-        open: false,
+        by_arrival: false,
     },
 ];
 
@@ -206,44 +205,73 @@ pub async fn pass(
     Ok(sorter.report)
 }
 
-/// The stored events of a pass, each closed day with its position written after it: a pass that stops goes on there.
+/// The stored events of a pass, each step with its position written after it: a pass that stops goes on there.
 async fn stored(sorter: &mut Sorter<'_>, since: Option<Day>, at_ms: i64) -> Result<(), Error> {
-    let store = sorter.store;
     let today = day(at_ms);
-    let closed = last_closed(store, today).await.map_err(Error::Store)?;
     for stream in &STREAMS {
         for source in stream.events {
             sorter.report.row(*source);
         }
-        let mut next = match since {
-            Some(day) => day,
-            None => {
-                let before = store
-                    .discovery_position(sorter.queue.as_deref(), stream.job)
-                    .await
-                    .map_err(Error::Store)?;
-                match before {
-                    Some(p) => p.ins.saturating_add(1),
-                    None => match store.first_day(stream.events).await.map_err(Error::Store)? {
-                        Some(first) => first,
-                        None => continue,
-                    },
-                }
+        if let Some(from) = since {
+            // A day at a time: `READ_URLS` and the limits of the login are those of one read.
+            for day in from..=today {
+                sorter.read(stream, whole(day)).await?;
             }
-        };
-        while next <= closed {
-            sorter.read(stream, next, next).await?;
-            if since.is_none() {
-                sorter.done(stream.job, next).await?;
-            }
-            next += 1;
+        } else if stream.by_arrival {
+            by_arrival(sorter, stream).await?;
+        } else {
+            by_closed_day(sorter, stream, today).await?;
         }
-        if next <= today && (stream.open || since.is_some()) {
-            sorter.read(stream, next, today).await?;
-            if since.is_none() {
-                sorter.done(stream.job, next - 1).await?;
+    }
+    Ok(())
+}
+
+/// The whole insert day `day`.
+fn whole(day: Day) -> Arrived {
+    Arrived {
+        days: (day, day),
+        epochs: None,
+    }
+}
+
+async fn by_arrival(sorter: &mut Sorter<'_>, stream: &Stream) -> Result<(), Error> {
+    let read = match sorter.position(stream.job).await? {
+        Some(UpTo::Epoch(epoch)) => Some(epoch),
+        Some(UpTo::Ins(_)) | None => None,
+    };
+    let store = sorter.store;
+    let arrivals = store
+        .arrived_after(sorter.queue.as_deref(), stream.events, read)
+        .await
+        .map_err(Error::Store)?;
+    for step in &arrivals.steps {
+        sorter.read(stream, step.arrived).await?;
+        let took_all = store.took_all(sorter.queue.as_deref(), &arrivals).await;
+        if !took_all.map_err(Error::Store)? {
+            // the next pass reads from the same position again
+            return Ok(());
+        }
+        sorter.done(stream.job, UpTo::Epoch(step.epoch)).await?;
+    }
+    Ok(())
+}
+
+async fn by_closed_day(sorter: &mut Sorter<'_>, stream: &Stream, today: Day) -> Result<(), Error> {
+    let store = sorter.store;
+    let closed = last_closed(store, today).await.map_err(Error::Store)?;
+    let mut next = match sorter.position(stream.job).await? {
+        Some(UpTo::Ins(day)) => day.saturating_add(1),
+        Some(UpTo::Epoch(_)) | None => {
+            match store.first_day(stream.events).await.map_err(Error::Store)? {
+                Some(first) => first,
+                None => return Ok(()),
             }
         }
+    };
+    while next <= closed {
+        sorter.read(stream, whole(next)).await?;
+        sorter.done(stream.job, UpTo::Ins(next)).await?;
+        next += 1;
     }
     Ok(())
 }
@@ -306,12 +334,19 @@ impl<'a> Sorter<'a> {
         })
     }
 
-    /// Reads the sources of `stream` in the insert days from `from` to `to`.
-    async fn read(&mut self, stream: &Stream, from: Day, to: Day) -> Result<(), Error> {
+    /// What the passes of the job `name` have read; `None` before its first one.
+    async fn position(&self, name: &str) -> Result<Option<UpTo>, Error> {
+        let store = self.store;
+        let position = store.discovery_position(self.queue.as_deref(), name).await;
+        Ok(position.map_err(Error::Store)?.map(|p| p.read))
+    }
+
+    /// Reads the sources of `stream` in what `arrived`.
+    async fn read(&mut self, stream: &Stream, arrived: Arrived) -> Result<(), Error> {
         for source in stream.events {
             let mut mentions = self
                 .store
-                .mentions(*source, from, to)
+                .mentions(*source, arrived)
                 .await
                 .map_err(Error::Store)?;
             let mut distinct = 0;
@@ -329,6 +364,7 @@ impl<'a> Sorter<'a> {
             row.distinct += distinct;
             self.report.capped.append(&mut mentions.capped);
         }
+        let (from, to) = arrived.days;
         self.report.days = Some(match self.report.days {
             Some((first, last)) => (first.min(from), last.max(to)),
             None => (from, to),
@@ -391,10 +427,10 @@ impl<'a> Sorter<'a> {
         Ok(())
     }
 
-    /// The position of the job `name`: every day up to `ins` is read for the last time.
-    async fn done(&mut self, name: &str, ins: Day) -> Result<(), Error> {
+    /// The position of the job `name`: everything up to `read` is read for the last time.
+    async fn done(&mut self, name: &str, read: UpTo) -> Result<(), Error> {
         let position = Position {
-            ins,
+            read,
             at_ms: self.at_ms,
         };
         match self.queue.as_mut() {
@@ -525,8 +561,8 @@ struct LeftOut {
     no_room: u64,
 }
 
-/// The URLs and the events that the counters of the caps hold already: a pass reads an open day again, and one event
-/// over its cap is one, not one per pass. They start again with each UTC day, as the cap of a host does.
+/// The URLs and the events that the counters of the caps hold already: several events name a URL, the subscription hears
+/// an event on several relays, and each counts once. They start again with each UTC day, as the cap of a host does.
 #[derive(Default)]
 struct Counted {
     day: Day,
@@ -690,7 +726,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                 tracing::warn!(directory = %directory.name, why, "a directory gave no list")
             }
         }
-        sorter.done(&job, day(at_ms)).await
+        sorter.done(&job, UpTo::Ins(day(at_ms))).await
     }
 
     /// The body of a `GET` of `url` and of the redirects that it follows, each connection through the dial guard, in the

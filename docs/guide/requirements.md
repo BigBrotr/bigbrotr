@@ -5,7 +5,7 @@ and the traffic are the cost.
 
 ## The host
 
-- Linux on x86_64 or on arm64 (aarch64), with 4 cores, 8 GB of memory and an SSD of 250 GB or more. A laptop is good enough
+- Linux on x86_64 or on arm64 (aarch64), with 4 cores, 4 GB of memory and an SSD of 250 GB or more. A laptop is good enough
   to try it. On a Mac or on Windows it runs in Docker Desktop, to try it only.
 - Docker Engine 27 or newer, with the Compose plugin. Some distributions have an older one (Debian 13 has 26.1): take
   the packages of [Docker itself](https://docs.docker.com/engine/install/).
@@ -22,24 +22,57 @@ measures the disk before its first question, and warns about one that is too slo
 
 ## The cost
 
-Two sizes of an installation. Every number is an estimate; `init` prints those of your answers before it writes a file. The
+Two sizes of an installation. Every number is an estimate from the seed list of 2026-12-25; `init` prints those of your
+answers before it writes a file. That list measured 6 hours of one night, 8.5 million new events a day: a small sample. The
 disk is a range: a few authors use relays as a store of files, and nobody knows before how much of that a relay has.
 The **seed list** is the list of relays that comes with BigBrotr, the best first. **Live** is what a relay sends from now
 on, and **history** is what it has from before.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 9 GB of memory available to BigBrotr, and an SSD for the disk row |
-| Memory for BigBrotr | 6 GB | 9 GB |
-| Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
-| Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
-| Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
+| Machine | 4 cores, 4 GB of RAM, 1 TB of SSD: room for about 5 months | the memory of the next row available to BigBrotr, and 4 TB of SSD: room for about 8 months (2 TB: less than a month) |
+| Memory for BigBrotr | 3 GB | 5 GB for the relays of the seed list, 7 GB for 2,000 relays |
+| Disk, the events | about 258 to 367 GB once, then about 47 to 67 GB a month | about 826 GB to 1.17 TB once, then about 152 to 215 GB a month |
+| Disk, the search in their text (`--search off`: none) | about 39 GB once, then about 7.1 GB a month | about 123 GB once, then about 23 GB a month |
+| Traffic | about 0.45 TB a month, and at most 10 to 11 TB once for the history, over 20 to 33 days | about 2.1 TB a month, and at most 56 to 60 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
 
-The best 20 relays have about 65 % of the events of the network.
+The best 20 relays have about 32 % of the events of the network, by the same measure.
 
-A disk of 250 GB is the smallest, not a comfortable one: the first size fills it in about one month after its history is
-there, and then history stops ([The disk](disk.md)). The table below has what makes it last longer.
+The room of a disk ends when it reaches the free space that BigBrotr keeps: then history stops, and live goes on
+([The disk](disk.md)). The months are those of a new disk with ext4, of which 93 % is free; `init` counts from the free
+space of yours.
+
+A disk of 250 GB is the smallest, not a comfortable one: it does not hold the first size. It has room for about 2 months of
+the best 20 relays with a month of history, no large content and no search, about 47 GB once and 47 GB a month:
+`init --yes --relays seeds:20 --since 30d --content-max 16KiB --search off`. The last table below has what each of these
+answers leaves out.
+
+## How much memory
+
+`init` proposes the smallest memory that holds your relays, with a live connection to each. More makes it faster.
+
+| Relays | Memory | What we know of this size |
+|---|---|---|
+| 1 | 3 GB | it ran for 3 minutes beside test relays, and no service ran out |
+| 20 | 3 GB | computed: it lies between the two sizes that ran |
+| 100 | 4 GB | it ran for 3 minutes beside test relays, and no service ran out |
+| 1,000 | 5 GB | computed: with more memory allowed and 740 of the relays live, the services held 2.2 GB in the first half hour |
+| 2,000 | 7 GB | computed: with more memory allowed, an installation with 2,000 relays on its list and days of events held 2.9 GB |
+
+No size has run for days at its smallest memory yet. When a service runs out, an alert names it and the key that gives it
+more.
+
+Your installation is also a relay that other programs can copy from. A program that uses NIP-77 for it first gets a list
+of ids, and the open lists share the memory of the service `serve`: two lists of 1,000,000 events at one time. Smaller
+lists have room beside each other when they open one after the other: 16 of 190,000, but only four of them when all 16
+open at the same moment. A program that finds no room gets the answer `rate-limited:` and has to ask again later. For 16
+lists of 1,000,000 at one time, write this in `bigbrotr.toml`, and raise `memory` by 1 GB, to 4 GB at least:
+
+```toml
+[resources.memory_parts]
+serve = "850MB"
+```
 
 ## How to pay less
 

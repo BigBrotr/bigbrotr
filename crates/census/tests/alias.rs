@@ -2173,6 +2173,68 @@ async fn document_rule_of_a_retest() {
     assert_eq!(c.decided("wss://own.test/x").await, moved(own));
 }
 
+// Property: a comparison that finds room for its reference and none for the tested URL dials nothing and costs the
+// budget nothing: their host has one connection left. Source of truth: docs/spec/collect.md#limits (a connection that
+// never reached the relay is given back); the time by hand: 59 of the 60 of a host are back in 59 min.
+#[tokio::test]
+async fn a_comparison_with_no_room_costs_nothing() {
+    let c = Census::new().await;
+    let net = on_paths(1, vec![(At::Default, 0)]).await;
+    let root = format!("ws://room.test:{}", net.addr(0).port());
+    let dialer = c.net(&["room.test"]).await;
+    let of = c.put(active(&root)).await;
+    let full = at(T0 + 59 * MIN);
+    let (db, relay) = (c.db.postgres(), of.0.cast_signed());
+    let set = "UPDATE host SET conns_full = $2 WHERE id = (SELECT host FROM relay WHERE id = $1)";
+    assert_eq!(db.execute(set, &[&relay, &full]).await.unwrap(), 1);
+    let [url, reference] = [format!("{root}/x"), root].map(|u| canonical(&u).unwrap());
+    let sides = [(&url, None), (&reference, Some(of))].map(|(url, relay)| Side { url, relay });
+    let held = dialer.content(sides, T0 / 1_000).await;
+    assert!(matches!(held, Err(Held::Late)), "{held:?}");
+    dialer.write_asks().await;
+    assert_eq!(net.counters(0).upgrades.len(), 0);
+    let get = "SELECT h.conns_full FROM relay r JOIN host h ON h.id = r.host WHERE r.id = $1";
+    let left: SystemTime = db.query_one(get, &[&relay]).await.unwrap().get(0);
+    assert_eq!(left, full);
+}
+
+// Property: a pass of the re-tests reads the relays with separate paths once, however many hosts have a due test and
+// however many tests each host gets: here an endpoint test that says separate, then the own test of the alias, whose
+// host is one of them by then. The validation after it reads them no more. Source of truth: `system.query_log` as the
+// admin user, and the tests of each host in `alias_tests`.
+#[tokio::test]
+async fn a_pass_reads_the_separate_hosts_once() {
+    const HOSTS: usize = 12;
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    for n in 0..HOSTS {
+        let of = c.put(active(&format!("wss://h{n}.test"))).await;
+        c.put(alias_of(&format!("wss://h{n}.test/x"), of)).await;
+    }
+    let reads = async || -> Vec<u64> {
+        let sql = "SELECT count() FROM system.query_log WHERE current_database = ? AND type != 'QueryStart' \
+                   AND query LIKE 'SELECT DISTINCT reference FROM alias_tests%'";
+        c.db.query_log(sql, 1).await
+    };
+
+    c.retest(&tester, T0).await;
+    for n in 0..HOSTS {
+        let of = [format!("wss://h{n}.test/bb-"), format!("wss://h{n}.test/x")];
+        for url in of {
+            let tests = c.tests(&url).await;
+            let verdicts: Vec<&str> = tests.iter().map(|t| t.verdict.as_str()).collect();
+            assert_eq!(verdicts, ["separate"], "{url}");
+        }
+    }
+    assert_eq!(reads().await, [1]);
+
+    c.candidates(&["wss://h0.test/y", "wss://h1.test/y"]).await;
+    c.validate(&tester, T0 + 1_000).await;
+    assert!(c.state("wss://h0.test/y").await.is_some());
+    assert_eq!(reads().await, [1]);
+}
+
 // Property: on a host of the haven form with fewer than 10 events, `/x` and `/inbox/x`, which reach the relay of the
 // root, are aliases of the root by the document rule, each with one version of the relay map; `/inbox`, which gives
 // another document and the same events, is an `active` relay with an inconclusive test. Each `REQ` of a comparison to

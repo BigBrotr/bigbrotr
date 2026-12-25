@@ -12,7 +12,7 @@ use crate::config::Cause;
 use crate::config::size;
 use crate::doc::EstimateDoc;
 use crate::render::form::{
-    DASH, DOT, about, about_bytes, disk_size, range, runway, text_index, thousands,
+    DASH, DOT, about, about_bytes, disk_size, runway, text_index, thousands,
 };
 use crate::render::screen::{WIDTH, pad, words};
 
@@ -141,7 +141,7 @@ impl<'a, 't> Session<'a, 't> {
                 let share = seeds.lines.get(n - 1).map_or(0, |l| l.share);
                 let default = match &answers.which {
                     Which::Discovered => "1",
-                    Which::Seeds(_) => "2",
+                    Which::Seeds { .. } => "2",
                     Which::Own(_) => "3",
                 };
                 (
@@ -290,7 +290,7 @@ impl<'a, 't> Session<'a, 't> {
                 let load = &derived.load;
                 let count = if load.relays == 1 { "relay" } else { "relays" };
                 let mut first = format!("{} {count}", thousands(load.relays));
-                if let Which::Seeds(n) = answers.which {
+                if let Which::Seeds { n, .. } = answers.which {
                     let share = self.host.seeds.lines.get(n - 1).map_or(0, |l| l.share);
                     first.push_str(&format!(", {} of events (seed list)", share_text(share)));
                 }
@@ -330,6 +330,9 @@ impl<'a, 't> Session<'a, 't> {
         };
         for (i, fact) in facts.iter().enumerate() {
             self.bullet(if i == 0 { "  → " } else { "    " }, fact);
+        }
+        if let Some(short) = answers.short(self.host.seeds).filter(|_| number == 1) {
+            self.bullet("  ! ", &short);
         }
         let misfit = match number {
             1 => memory_misfit(draft, draft.need(), self.host),
@@ -482,13 +485,10 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
     };
     let estimate = EstimateDoc::of(&draft.config, &draft.derived, None);
     let mut facts = vec![format!(
-        "{} events: {} once, then {} a month",
+        "{} events: {} once, {} a month",
         about(disk.history_events),
         estimate.once().unwrap_or_default(),
-        range(
-            disk_size(disk.month - disk.large_month),
-            disk_size(disk.month)
-        )
+        estimate.monthly().unwrap_or_default()
     )];
     if let Some(Ok(text)) = &draft.derived.text
         && disk.index_month > 0
