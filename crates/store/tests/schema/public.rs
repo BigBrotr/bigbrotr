@@ -399,6 +399,8 @@ fn the_grants_are_what_an_answer_reads() {
         .collect();
     let read = Regex::new(r"\b(?:FROM|JOIN|IN)\s+\\?\s*\(?(bigbrotr\.|bb\.)?(\w+)").unwrap();
     let constant = Regex::new(r#"(")(\w+)""#).unwrap();
+    // a view with parameters goes into a statement as its text
+    let sent = Regex::new(r#"\bview\(\s*"(bb\.)?(\w+)""#).unwrap();
     let named = |text: &str, by: &Regex| -> BTreeSet<String> {
         let names = by.captures_iter(text).map(|c| name(&c));
         names.filter(|n| of_file.contains_key(n)).collect()
@@ -415,6 +417,7 @@ fn the_grants_are_what_an_answer_reads() {
     let core = core.map(|at| code_under(&root.join(at))).concat();
     let mut needed = named(&core, &read);
     needed.append(&mut named(&core, &constant));
+    needed.append(&mut named(&core, &sent));
     for (table, why) in OF_THE_OPERATOR {
         assert!(needed.remove(table), "no statement reads {table}: {why}");
     }

@@ -27,8 +27,8 @@ use std::fmt;
 use bigbrotr_core::EventId;
 pub use bigbrotr_core::doc::RelayScope as Scope;
 use bigbrotr_core::doc::{
-    ChecksDoc, EventRelaysDoc, Nip11VersionDoc, Nip11VersionsDoc, Provenance, RelayCountsDoc,
-    RelayDoc, RelaysBy, RelaysDoc, SessionsDoc,
+    ChecksDoc, EventRelaysDoc, Nip11VersionDoc, Nip11VersionsDoc, PresenceWord, Provenance,
+    RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
@@ -36,7 +36,7 @@ use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
 use crate::locator::{Incomplete, Look};
-use crate::migrations::Target;
+use crate::migrations::{Target, view};
 use crate::ops::Hooks;
 use crate::pg::rows::marked_day::Locator;
 use crate::reading::Read;
@@ -184,14 +184,18 @@ pub async fn event_head(
         .await
 }
 
-/// Where the event of `head` was seen, with its first `limit` relays, both from one read of each view.
+/// Where the event of `head` was seen, with its first `limit` relays that have one of `words`, both from one read of each
+/// view.
 pub async fn event_seen(
     door: impl Into<Door<'_>>,
     head: &Head,
+    words: &[PresenceWord],
     limit: usize,
 ) -> Result<(Seen, FirstRelays), LookupError> {
     let door = door.into();
-    let (seen, first) = door.within(seen_in(door, head, Some(limit))).await?;
+    let (seen, first) = door
+        .within(seen_in(door, head, Some((words, limit))))
+        .await?;
     let first = first.unwrap_or_else(|| FirstRelays {
         items: Vec::new(),
         has_more: false,
@@ -243,13 +247,13 @@ async fn head_in(
 async fn seen_in(
     door: Door<'_>,
     head: &Head,
-    limit: Option<usize>,
+    first: Option<(&[PresenceWord], usize)>,
 ) -> Result<(Seen, Option<FirstRelays>), LookupError> {
     if head.doc.provenance == Provenance::Off {
         return Ok((Seen::not_recorded(), None));
     }
     let reads = Reads::of(door).await?;
-    let (seen, first) = reads.seen(&head.doc.event, head.at_ms, limit).await?;
+    let (seen, first) = reads.seen(&head.doc.event, head.at_ms, first).await?;
     // An address finds its body by the key of `events`, and the views its sightings and presence through `id_index`. An
     // event with no sighting can have none, or the index hides them: only the row of the event there tells.
     if head.plan == Plan::Address && seen.sightings.is_none() {
@@ -570,7 +574,8 @@ impl<'s> Reads<'s> {
     async fn by_id(&self, hex: &str, before: &Look) -> Result<Body, LookupError> {
         let found: Option<Body> = self
             .query(&format!(
-                "SELECT {FOUND} FROM bigbrotr.event_found(id = '{hex}') AS e"
+                "SELECT {FOUND} FROM {} AS e",
+                view("event_found", &[("id", &format!("'{hex}'"))])
             ))
             .fetch_optional()
             .await
