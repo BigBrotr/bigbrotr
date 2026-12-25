@@ -471,7 +471,7 @@ mod tests {
         };
         let got = ids(elsewhere(&held, window, 7));
         let mut want: Vec<EventId> = vec![id(2)];
-        want.extend((11..30).rev().map(id));
+        want.extend((0..30).rev().filter(|&n| n != 2).map(id));
         assert_eq!(got, want);
 
         let edges = [

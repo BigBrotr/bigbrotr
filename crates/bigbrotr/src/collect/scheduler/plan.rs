@@ -101,13 +101,13 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
             Class::Nip77 => r.room,
             Class::Paged => true,
         })
-        .filter(|r| !inputs.busy.contains(&r.id))
         .collect();
     queue.sort_by_key(|r| (!inputs.ways.visits(r.id), r.served, r.id));
     let mut ways = inputs.ways.clone();
+    let mut busy = inputs.busy.clone();
     let mut starts = Vec::new();
     for relay in queue {
-        if !ways.fits(relay.id) {
+        if !busy.insert(relay.id) || !ways.fits(relay.id) {
             continue;
         }
         let Some(gap) = left(relay, inputs) else {
@@ -348,10 +348,17 @@ mod tests {
     /// 2020-01-01 00:00 UTC, the end of partition 0 (docs/spec/data.md#partitions).
     const Y2020: u64 = 1_577_836_800;
 
-    /// The start of the scheduler month of `t`: 0 before 2020, as partition 0 holds every second there, else the UTC
-    /// month of `month_start` (docs/spec/collect.md#scheduler, rule 2).
+    /// 2040-01-01 00:00 UTC, the start of partition 1.
+    const Y2040: u64 = 2_208_988_800;
+
+    /// The start of the scheduler month of `t`: 0 before 2020 and 2040 from then on, as one partition holds every second
+    /// there, else the UTC month of `month_start` (docs/spec/collect.md#scheduler, rule 2).
     fn plan_month(t: u64) -> u64 {
-        if t < Y2020 { 0 } else { month_start(t) }
+        match t {
+            ..Y2020 => 0,
+            Y2040.. => Y2040,
+            _ => month_start(t),
+        }
     }
 
     fn w(t_from: u64, t_to: u64) -> Window {
@@ -643,12 +650,12 @@ mod tests {
         assert_eq!(got(Reach::Open, false), [2]);
     }
 
-    // Property: each relay has its next range by itself: 90 relays, each at another month of 7 years and a half, get their
+    // Property: each relay has its next range by itself: 84 relays, each at another month of 7 years, get their
     // sessions in one step, each from its own top, and one that has a session gets no second. Source of truth:
     // docs/spec/collect.md#scheduler rule 2; the months from the day count of `calendar`.
     #[test]
     fn no_relay_waits_for_the_month_of_another() {
-        let relays: Vec<Relay> = (0..90)
+        let relays: Vec<Relay> = (0..84)
             .map(|n| Relay {
                 top: Some(months_back(usize::try_from(n).unwrap()).t_to),
                 ..relay(n, Class::Paged, 0)
@@ -661,7 +668,7 @@ mod tests {
         input.busy = HashSet::from([RelayId(4)]);
         let starts = next(&input);
         check_step(&input, &starts);
-        let want: Vec<(RelayId, Window)> = (0..90)
+        let want: Vec<(RelayId, Window)> = (0..84)
             .filter(|&n| n != 4)
             .map(|n| (RelayId(n), months_back(usize::try_from(n).unwrap())))
             .collect();
