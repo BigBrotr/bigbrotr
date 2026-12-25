@@ -372,7 +372,7 @@ async fn pays_the_same(others: &[(&str, u64)]) {
     assert_eq!(all.count, Some(20_150));
 }
 
-/// The reads that take ids: the first five of the last of them alone.
+/// The reads that take ids: the first five of the last of them alone, the last three of a relay.
 const READS: [&str; 10] = [
     "event",
     "relays",
@@ -385,6 +385,8 @@ const READS: [&str; 10] = [
     "set",
     "served count",
 ];
+/// Those of which the test looks for the edge of the budget, which takes some reads.
+const EDGES: [&str; 3] = ["list", "count", "served count"];
 
 /// What `read` says of `ids` inside `budget`, with its `n`th id as `ID`: whether it is answered, the words of the answer
 /// or of the refusal, and the rows that it took.
@@ -514,8 +516,7 @@ async fn an_id_tells_no_cost() {
                 if read == "event" {
                     assert!(of_hidden.1.contains(NOT_SHOWN), "{}", of_hidden.1);
                 }
-                // the search of the edge takes some reads
-                if !READS[5..].contains(&read) || n % 2 == 1 {
+                if !EDGES.contains(&read) || n % 2 == 1 {
                     continue;
                 }
                 let (mut refused, mut answered) = (0, 2 * of_unknown.2);

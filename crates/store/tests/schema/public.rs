@@ -449,6 +449,35 @@ async fn a_slice_of_a_person_is_a_slice() {
     }
 }
 
+// Property: a table whose key starts with an id or a person and that holds a kind is cut by `restricted`, so that a read by
+// one of them does not count hidden rows: a new table is red until it is. `author_month_work` is a working table of a job,
+// which no answer reads. Source of truth: docs/spec/data.md#restricted-partition, and the keys that the engine lists.
+#[tokio::test]
+async fn a_key_of_an_id_or_a_person_is_cut() {
+    let db = TempDb::new().await;
+    let by_first = |is_cut: &str| {
+        format!(
+            "SELECT t.name FROM system.tables AS t INNER JOIN system.columns AS c ON c.database = t.database AND c.table = t.name \
+             WHERE t.database = currentDatabase() AND c.name = splitByString(', ', t.sorting_key)[1] \
+               AND c.type LIKE 'FixedString(%' AND (t.partition_key = 'restricted') = {is_cut} \
+               AND t.name IN (SELECT table FROM system.columns WHERE database = currentDatabase() AND name IN ('kind', 'restricted')) \
+             ORDER BY t.name"
+        )
+    };
+    let read = async |sql: String| -> Vec<String> {
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    };
+    assert_eq!(read(by_first("false")).await, ["author_month_work"]);
+    let cut = [
+        "author_kind",
+        "author_relay",
+        "by_author",
+        "id_index",
+        "tags",
+    ];
+    assert_eq!(read(by_first("true")).await, cut);
+}
+
 // Property: the rows of the restricted kinds move no granule of `id_index` and of `author_kind` for the anonymous reader. Its
 // estimate for an id, and for a key, is the same with 40,000 of them as with none: for each one that starts a granule of
 // the open rows, the last one, one beside each, one below and one above them all, and some of the hidden ones. So neither
