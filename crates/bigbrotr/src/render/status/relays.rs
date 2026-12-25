@@ -126,9 +126,11 @@ fn answer(doc: &RelaysDoc, style: &Style) -> (String, Next) {
             "No relay is read live now, of {}: {others}.",
             relay_count(style, all)
         );
-        // A relay with a spent budget had its connections: only one that cannot connect can be a fault of this host.
-        if of.spent > 0 && of.backoff == 0 && of.connecting == 0 {
-            let why = format!("{none} Each of these is asked again by itself.");
+        // A relay with a spent budget had its connections, and one before its first waits for its turn: only one that
+        // cannot connect can be a fault of this host.
+        let waits = of.first_dial > 0 || of.spent > 0 && of.connecting == 0;
+        if waits && of.backoff == 0 {
+            let why = format!("{none} Each of these is asked by itself.");
             return (why, Next::Nothing);
         }
         let why = format!("{none} Look at the network and the DNS of this host first.");

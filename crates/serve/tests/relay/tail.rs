@@ -422,7 +422,7 @@ async fn a_refused_req_ends_the_open_one() {
 }
 
 // Property: a subscription of a token that is gone from the file ends with the next events. Source of truth:
-// docs/spec/api.md#access (the file is read again on `SIGHUP`).
+// docs/spec/api.md#access (what an open connection of a removed token does).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_that_ends() {
     let db = database().await;

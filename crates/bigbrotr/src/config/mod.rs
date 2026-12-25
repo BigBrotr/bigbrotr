@@ -332,6 +332,8 @@ pub(crate) struct FromKeys {
     pub(crate) message_limit: u64,
     /// `Config::collects`.
     pub(crate) collects: bool,
+    /// `provenance = "all"`: each event is stored with the relays that gave it.
+    pub(crate) provenance: bool,
     /// `[collect] relays`: the relays that collect reads and the census measures.
     pub(crate) relays: lookup::Relays,
     pub(crate) bandwidth: Option<u64>,
@@ -382,6 +384,7 @@ impl FromKeys {
             split: Split::of(memory, &layout),
             message_limit: config.max_event_size + MESSAGE_MARGIN,
             collects: config.collects(),
+            provenance: config.provenance,
             relays: config.measured(),
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
@@ -406,6 +409,7 @@ impl FromKeys {
             clickhouse_memory: self.split.clickhouse,
             postgres_memory: self.split.postgres,
             collects: self.collects,
+            records_relays: self.provenance,
             relays: self.relays.clone(),
             disk: crate::machine::data_volume,
             rules: alerts::said(),

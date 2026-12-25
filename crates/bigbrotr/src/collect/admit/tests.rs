@@ -207,7 +207,7 @@ impl Run {
             ..
         } = testkit::chains(testkit::short(db.writers().await));
         let metrics = AdmitMetrics::default();
-        let tally = stages::Tally::new(clock.now_ms(), "all", 0, String::new());
+        let tally = stages::Tally::new(clock.now_ms(), "all", (0, Duration::ZERO), String::new());
         let board = Board::default();
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(stage(

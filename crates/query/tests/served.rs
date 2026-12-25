@@ -15,7 +15,7 @@ use bigbrotr_query::{Budget, Party, Query};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, Ev, TWIN1, fixture, id_of};
 use common::{
-    A1, ANSWER, T0, anonymous, bodies, budget, filter, query, run, too_broad, with_limit,
+    A1, ANSWER, T0, anonymous, bodies, budget, exact, filter, query, run, too_broad, with_limit,
 };
 
 /// The rows of `current` for the events of `rows`: the newest version of each coordinate, the lowest id of one second.
@@ -191,7 +191,7 @@ async fn one_set() {
                 .served_count(&filter(json), &Party::default(), ANSWER)
                 .await
                 .unwrap();
-            assert_eq!(n, u64::try_from(want.len()).unwrap(), "{json}");
+            assert_eq!(n, exact(want.len()), "{json}");
         }
     }
 }
@@ -219,7 +219,7 @@ async fn a_set_by_a_walk() {
         q.served_count(&filter(&json), &Party::default(), small)
             .await
             .unwrap(),
-        90
+        exact(90)
     );
     for budget in [small, ANSWER] {
         let cut = q

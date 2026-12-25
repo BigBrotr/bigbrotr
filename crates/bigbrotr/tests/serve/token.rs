@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
-use std::process::Command;
 
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -12,14 +11,14 @@ use super::common::role::wait_until;
 use super::{Folder, installed, ops, page, serving, status_of};
 
 const FILE: &str = "secrets/serve_tokens";
-const THEN: &str = "then: docker compose kill -s HUP serve\n";
+const KNOWN: &str = "serve knows it within 10 s\n";
 
 fn text(folder: &Folder) -> String {
     fs::read_to_string(folder.0.join(FILE)).unwrap()
 }
 
 /// Property: `new` adds one line with the scope `read` and the quota given, and prints its secret with the login link,
-/// the header and the command that makes serve read the file; `list` shows each token with its quota and scope and no
+/// the header and the time in which serve knows it; `list` shows each token with its quota and scope and no
 /// secret; `remove` with the name as its confirmation deletes the line alone. Comments, the lines of a person and a
 /// last line with no end stay as they are, and the file keeps its inode and mode 0600. Source of truth: the row of
 /// `token` in docs/spec/cli.md#short-commands, and the file written here.
@@ -52,7 +51,7 @@ fn new_list_remove() {
     ] {
         assert!(stdout.contains(&part), "{part}: {stdout}");
     }
-    assert!(stdout.ends_with(THEN), "{stdout}");
+    assert!(stdout.ends_with(KNOWN), "{stdout}");
     assert_eq!(stderr, "");
 
     let json = |args: &[&str]| -> Value {
@@ -88,7 +87,7 @@ fn new_list_remove() {
 
     let removed = folder.run(&["token", "remove", "reader", "--confirm=reader"], &[]);
     assert_eq!(removed.0, Some(0), "{}", removed.2);
-    assert!(removed.1.ends_with(THEN), "{}", removed.1);
+    assert!(removed.1.ends_with(KNOWN), "{}", removed.1);
     assert_eq!(text(&folder), format!("{mine}\n{phone}"));
     let left = json(&["token", "remove", "phone_2", "--confirm=phone_2", "--json"]);
     assert_eq!(left["items"], json!([ops]));
@@ -188,12 +187,12 @@ fn refusals() {
     refused(&["token", "new", "x"], 2, "4096 bytes");
 }
 
-/// Property: after the signal that `token` names, serve knows the new file, also through a mount of the one file: a new
+/// Property: serve knows a change that `token` made by itself, also through a mount of the one file: a new
 /// token opens, a removed one and its session do not, and the session stays closed when the name comes back with another
 /// secret. Compose mounts the inode and not the name, and so does the hard link here: a rename over the file would leave
-/// serve with the old one. Source of truth: docs/spec/api.md#access (the MAC covers the secret; SIGHUP).
+/// serve with the old one. Source of truth: docs/spec/api.md#access (the MAC covers the secret; serve looks at the file).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn works_after_hup() {
+async fn works_with_no_other_command() {
     let db = TempDb::new().await;
     let (folder, mut env) = installed(&db, "").await;
     let mounted = folder.0.join("mounted_tokens");
@@ -204,11 +203,8 @@ async fn works_after_hup() {
     let (role, addr, _) = serving(&env).await;
     let target = "/openapi.json";
     let mut read = 0;
-    let mut hangup = async || {
+    let mut known = async || {
         read += 1;
-        let pid = role.pid().to_string();
-        let sent = Command::new("kill").args(["-HUP", &pid]).status().unwrap();
-        assert!(sent.success());
         let says = "the tokens file is read again";
         wait_until(says, &role, || async { role.count(says) == read }).await;
     };
@@ -220,8 +216,7 @@ async fn works_after_hup() {
     };
 
     let first = new();
-    assert_eq!(status_of(addr, target, &first), 401, "before the signal");
-    hangup().await;
+    known().await;
     assert_eq!(status_of(addr, target, &first), 200);
     let (_, head, _) = page(addr, &format!("/login?token={first}"), &[]);
     let set = head
@@ -234,11 +229,11 @@ async fn works_after_hup() {
 
     let removed = folder.run(&["token", "remove", "reader", "--confirm=reader"], &[]);
     assert_eq!(removed.0, Some(0), "{}", removed.2);
-    hangup().await;
+    known().await;
     assert_eq!((status_of(addr, target, &first), session()), (401, 401));
 
     let second = new();
-    hangup().await;
+    known().await;
     assert_eq!((status_of(addr, target, &second), session()), (200, 401));
     assert_eq!(status_of(addr, target, &ops()), 200);
     let (status, log) = role.term().await;

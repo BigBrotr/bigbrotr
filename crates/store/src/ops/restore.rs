@@ -28,7 +28,7 @@ use super::backup::piece::{Bring, Pieces};
 use super::backup::target::{BACKUP_TRIES, Target, failed, safe_segment};
 use super::backup::verify::{NO_DROP_LIMIT, copy_files};
 use super::backup::{Backups, LOCK_WAIT, Lock};
-use super::bulk::Ids;
+use super::bulk::{self, Ids};
 use super::progress::{self, Bar};
 use super::prune::kept;
 use super::publication;
@@ -38,13 +38,14 @@ use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
 use super::view_tables;
 use super::{
-    Begin, Facts, LOCATORS, OFF_DAYS, OpsReport, Plan, REBUILT, doctor, sighted, thousands,
+    Begin, Facts, LOCATORS, OFF_DAYS, OpsReport, PER_PARTITION, Plan, REBUILT, doctor, sighted,
+    thousands,
 };
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::derived::Derived;
-use crate::pg::rows::{installation, job, marked_day};
+use crate::pg::rows::{installation, job, marked_day, seen};
 use crate::{Engine, Error, Store, ch_error, count, interrupt, pg_error};
 
 /// `bigbrotr restore` (docs/spec/cli.md#command-tree): `<ID> [--confirm=<id>] [--from URL] [--dry-run]`.
@@ -371,28 +372,49 @@ async fn whole_run(
             there: &there,
             m,
         };
-        restore(store, target, &of, r, &lock, begin).await
+        let doc = restore(store, target, &of, r, &lock, begin).await?;
+        let more = uncounted(store, lock.pg()).await?;
+        Ok::<_, Error>((doc, more))
     };
     let Some(result) = interrupt::until(stop, work).await else {
         // The session of the lock first: its open transaction would hold the reads of the check.
         drop(lock);
         return Err(interrupted(store, m, r.from).await);
     };
-    let doc = result?;
-    ended(lock.pg(), &doc).await?;
+    let (doc, more) = result?;
+    ended(lock.pg(), &doc, more).await?;
     Ok(doc)
+}
+
+/// The events of the restored record less those that the counts of the writers say. These came with the backup: they
+/// have the events of a lost month and those removed before it, and none that came while it ran.
+async fn uncounted(store: &Store, pg: &tokio_postgres::Client) -> Result<i64, Error> {
+    let events: i64 = bulk::limited(store.clickhouse())
+        .query(&format!(
+            "SELECT toInt64(count()) FROM events FINAL {PER_PARTITION}, {}",
+            scrub::KEYS
+        ))
+        .fetch_one()
+        .await
+        .map_err(ch_error("count the restored events"))?;
+    Ok(events.saturating_sub(seen::counted(pg).await?.unwrap_or(0)))
 }
 
 /// The end of a restore in one transaction, so no reader sees a restore that is done and marked, or neither: the `job`
 /// row that `migrate` takes for the backup before a migration (docs/spec/deploy.md#upgrade), the daily backup of maintain,
-/// which is due at once (`job::backup_is_due`), and the drop of the mark. A damaged month does not hold the row back: the
-/// record says what it lost, and the backup is the one before the migration all the same. A wrong id or signature does.
-async fn ended(pg: &tokio_postgres::Client, doc: &RestoreDoc) -> Result<(), Error> {
+/// which is due at once (`job::backup_is_due`), `more`, the events that `uncounted` found, and the drop of the mark. A
+/// damaged month does not hold the row back: the record says what it lost, and the backup is the one before the migration
+/// all the same. A wrong id or signature does.
+async fn ended(pg: &tokio_postgres::Client, doc: &RestoreDoc, more: i64) -> Result<(), Error> {
     let at = || pg_error("write the end of the restore");
     pg.batch_execute("BEGIN").await.map_err(at())?;
     if doc.scrub.ok {
         let args = serde_json::json!({ "id": doc.id });
         job::done(pg, job::RESTORE, &args, SystemTime::now()).await?;
+    }
+    if more != 0 {
+        let args = serde_json::json!({ "events": more });
+        job::done(pg, job::RECOUNT, &args, SystemTime::now()).await?;
     }
     job::backup_is_due(pg).await?;
     pg.batch_execute("DROP TABLE restore_mark; COMMIT")

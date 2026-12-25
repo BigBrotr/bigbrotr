@@ -68,19 +68,23 @@ const AHEAD_S: u64 = 15 * 60;
 pub enum Newest {
     /// Those dated up to 15 minutes after this time of the request, in milliseconds.
     ToNow(i64),
+    /// Those dated up to this time of the request: on a first screen for everyone, an author whose clock is ahead, by
+    /// mistake or on purpose, would stand over all others.
+    AtNow(i64),
     /// Those with the latest dates, also in a year to come: NIP-01 has no other end.
     OfAnyDate,
 }
 
 impl Newest {
-    /// The `until` that a list of `f` gets: the end of a minute, so that one filter asked twice in a minute is one
-    /// document and one cursor. `None`: `f` says its own end, names its events, starts later, or follows the arrivals.
+    /// The `until` that a list of `f` gets: with `ToNow` the end of a minute, so that one filter asked twice in a minute is
+    /// one document and one cursor. `None`: `f` says its own end, names its events, starts later, or follows the arrivals.
     pub fn end(self, f: &Filter) -> Option<u64> {
-        let Newest::ToNow(now_ms) = self else {
-            return None;
+        let second = |ms: i64| u64::try_from(ms / 1000).unwrap_or_default();
+        let end = match self {
+            Newest::ToNow(now_ms) => (second(now_ms) + AHEAD_S) / 60 * 60 + 59,
+            Newest::AtNow(now_ms) => second(now_ms),
+            Newest::OfAnyDate => return None,
         };
-        let now = u64::try_from(now_ms / 1000).unwrap_or_default();
-        let end = (now + AHEAD_S) / 60 * 60 + 59;
         let is_open = f.until.is_none()
             && f.sort == EventSort::CreatedAt
             && f.ids.is_empty()
@@ -613,6 +617,17 @@ impl Filter {
             ..self.clone()
         };
         !self.ids.is_empty() && others == Filter::default()
+    }
+
+    /// Whether no field chooses events, so that a count of it is one of all.
+    pub fn is_of_all(&self) -> bool {
+        let others = Filter {
+            limit: 0,
+            sort: EventSort::default(),
+            with_relays: false,
+            ..self.clone()
+        };
+        others == Filter::default()
     }
 
     /// The filter hash of its cursors (docs/spec/api.md#pagination).

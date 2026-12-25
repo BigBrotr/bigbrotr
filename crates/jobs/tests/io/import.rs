@@ -31,6 +31,7 @@ use bigbrotr_store::ops::stop::Stop;
 use bigbrotr_store::ops::{Hooks, LOCATORS, repair};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::registry::{self as rows, Discovery};
+use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -3168,7 +3169,8 @@ async fn goes_on_after_postgres_ends_its_sessions() {
 
 // Property: a run of `--again` that was stopped goes on as any other: the same command reads the rows after the last
 // whole block alone, and its counts are those of a run with no stop. After its end, `--again` starts at the first row
-// again. Source of truth: docs/spec/cli.md#import, "A stop and a repeat", and the counts of a run with no stop.
+// again. The number of stored events (`seen::stored`) is that of the record after each reading. Source of truth:
+// docs/spec/cli.md#import, "A stop and a repeat", the counts of a run with no stop, and the ids in `events`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn again_goes_on_after_a_stop() {
     let (there, dir) = origin().await;
@@ -3193,6 +3195,14 @@ async fn again_goes_on_after_a_stop() {
     let (first, _) = here.import(&folder, None).await.unwrap();
     let (whole, read) = run().await;
     assert_eq!((whole.events.known, read), (first.events.read, 0));
+    let ids: u64 = here.ch("SELECT toString(uniqExact(id)) FROM events").await[0]
+        .parse()
+        .unwrap();
+    let is_the_record = async || {
+        let stored = seen::stored(here.db.postgres()).await.unwrap();
+        assert_eq!(stored, Some(ids));
+    };
+    is_the_record().await;
 
     // The lines of progress of a small folder: the relays, the events, the sightings.
     for nth in [2, 3] {
@@ -3206,8 +3216,10 @@ async fn again_goes_on_after_a_stop() {
             (report.import_id, read, &report.events, &report.sightings),
             (1, all, &whole.events, &whole.sightings)
         );
+        is_the_record().await;
     }
     assert_eq!(run().await.1, 0);
+    is_the_record().await;
     here.db.known_by_the_rule().await;
 }
 

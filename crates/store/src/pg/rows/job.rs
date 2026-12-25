@@ -37,6 +37,9 @@ pub(crate) const WAITS_SINCE: &str = "waits_since";
 /// The job of `restore`: its row, `done` with `args.id` = the backup, is the mark that `migrate` reads
 /// (docs/spec/deploy.md#upgrade).
 pub const RESTORE: &str = "restore";
+/// What a restore found when it counted the events: one `done` row with `args.events` = the events of the record less
+/// those counted before (`seen::counted`), which has the rows of earlier restores; no row when they are equal.
+pub(crate) const RECOUNT: &str = "recount";
 /// The job of the seed: one `done` row per release whose shipped list was seeded (docs/spec/census.md#sources).
 const SEED: &str = "discover:seed";
 /// The first characters of the error of a backup that its row keeps.

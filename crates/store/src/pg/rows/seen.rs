@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
-use super::get;
+use super::{get, job};
 use crate::writer::Lane;
 use crate::{Error, pg_error};
 
@@ -116,4 +116,30 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
         })
     })
     .transpose()
+}
+
+/// The events that the record has got (`counted`). A removal does not lower it, but for an import that is undone, whose
+/// job row goes with it, and a restore, which counts the record.
+pub async fn stored(c: &impl GenericClient) -> Result<Option<u64>, Error> {
+    let all = counted(c).await?;
+    Ok(all.map(|n| u64::try_from(n).unwrap_or(0)))
+}
+
+/// The sum of the events of `seen`, of those that each import brought new, and of what each restore found more or less
+/// than these say (`job::RECOUNT`). `None` with no row of any.
+pub(crate) async fn counted(c: &impl GenericClient) -> Result<Option<i64>, Error> {
+    let at = "read how many events the record has got";
+    let row = c
+        .query_one(
+            "SELECT (SELECT sum(events) FROM seen)::bigint, \
+               (SELECT sum(coalesce((checkpoint -> 'events' ->> 'new')::bigint, 0) \
+                         + coalesce((checkpoint ->> 'new_before')::bigint, 0)) \
+                FROM job WHERE name ~ '^import:[0-9]+$' AND checkpoint ? 'started_ms')::bigint, \
+               (SELECT sum((args ->> 'events')::bigint) FROM job WHERE name = $1)::bigint",
+            &[&job::RECOUNT],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let of: [Option<i64>; 3] = [get(&row, 0, at)?, get(&row, 1, at)?, get(&row, 2, at)?];
+    Ok(of.into_iter().flatten().reduce(i64::saturating_add))
 }

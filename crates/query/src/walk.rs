@@ -19,6 +19,7 @@ mod marks;
 mod own;
 mod seen;
 mod served;
+pub(crate) use count::Counted;
 pub(crate) use served::json;
 
 use std::cmp::Reverse;

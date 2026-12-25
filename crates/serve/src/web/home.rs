@@ -227,10 +227,15 @@ impl Known {
         self.status.as_ref()?.seen.as_ref()
     }
 
+    /// The events that the record has got, from relays and imports.
+    fn stored(&self) -> Option<u64> {
+        self.status.as_ref()?.stored
+    }
+
     /// No event is stored.
     fn is_empty(&self) -> bool {
         let has_kinds = self.kinds.as_ref().is_some_and(|k| !k.kinds.is_empty());
-        self.day().is_none() && self.seen().is_none() && !has_kinds
+        self.day().is_none() && self.stored().is_none() && !has_kinds
     }
 }
 
@@ -313,8 +318,13 @@ impl HomePage {
                 numbers.push(table);
             }
         }
-        if let (Some(status), Some(seen)) = (known.status.as_ref(), known.seen()) {
-            tiles.push(stored_tile(context, status, seen, known.sightings.as_ref()));
+        if let (Some(status), Some(stored)) = (known.status.as_ref(), known.stored()) {
+            tiles.push(stored_tile(
+                context,
+                status,
+                stored,
+                known.sightings.as_ref(),
+            ));
         }
         if let Some(mut tile) = known.up.as_ref().and_then(|doc| up_tile(context, doc)) {
             let answered = days(&known.of(Headline::RelaysAnswered));
@@ -626,8 +636,8 @@ fn since(seen: &Seen, as_of_ms: i64) -> Html {
     Html::of(&Since { at })
 }
 
-/// The events that collect has written, with the one count of their sightings and how fast they come.
-fn stored_tile(context: &Context, status: &StatusDoc, seen: &Seen, of: Option<&Sightings>) -> Tile {
+/// The events that the record has got, with the one count of their sightings and how fast they come.
+fn stored_tile(context: &Context, status: &StatusDoc, stored: u64, of: Option<&Sightings>) -> Tile {
     let collect = status.roles.collect.as_ref();
     let rate = collect
         .filter(|collect| collect.state == RoleState::Running)
@@ -643,12 +653,14 @@ fn stored_tile(context: &Context, status: &StatusDoc, seen: &Seen, of: Option<&S
     });
     Tile {
         href: context.to("/events", ""),
-        lines: [since(seen, status.as_of_ms)]
-            .into_iter()
+        lines: status
+            .seen
+            .iter()
+            .map(|seen| since(seen, status.as_of_ms))
             .chain(on_relays)
             .chain(rate)
             .collect(),
-        ..Tile::of(Html::text("Events stored"), fmt::number(seen.events))
+        ..Tile::of(Html::text("Events stored"), fmt::number(stored))
     }
 }
 

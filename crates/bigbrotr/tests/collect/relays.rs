@@ -93,3 +93,135 @@ async fn registry_change() {
     let (status, log) = c.term().await;
     assert!(status.success(), "{log}");
 }
+
+/// Eight replay relays of which the seed list names three (relays 5, 2 and 7 in this order), and the environment of a
+/// collect that opens one connection each 667 ms and tells its state each 2 s.
+async fn eight_in_the_list(db: &TempDb) -> (bigbrotr_replay::Handle, Vec<(&'static str, String)>) {
+    let net = replay(8, Vec::new(), Rate::off()).await;
+    let listed = urls(&net);
+    let mut env = env(db, &listed);
+    let of = |env: &[(&str, String)], key: &str| {
+        let (_, value) = env.iter().find(|(k, _)| *k == key).unwrap();
+        value.clone()
+    };
+    let (file, seeds) = (of(&env, "BIGBROTR_CONFIG"), of(&env, "BIGBROTR_SEEDS"));
+    let text = std::fs::read_to_string(&file).unwrap() + "new_connections_per_second = 2\n";
+    std::fs::write(&file, text).unwrap();
+    let mut list = std::fs::read_to_string(seeds).unwrap();
+    for (line, relay) in [(1, 5), (2, 2), (3, 7)] {
+        let url = format!("\n{} ", common::seed_list::seed_url(line));
+        assert!(list.contains(&url), "{url}");
+        list = list.replacen(&url, &format!("\n{} ", listed[relay]), 1);
+    }
+    let own = file.replace(".toml", "-seeds.txt");
+    std::fs::write(&own, list).unwrap();
+    env.retain(|(k, _)| *k != "BIGBROTR_SEEDS");
+    env.push(("BIGBROTR_SEEDS", own));
+    env.push(("BB_TEST_TICK", "2".to_owned()));
+    (net, env)
+}
+
+/// The relays of `net` in the order of their first connection after `from`, once each has one.
+async fn connected(
+    net: &bigbrotr_replay::Handle,
+    c: &Collect,
+    from: tokio::time::Instant,
+) -> Vec<usize> {
+    let first = |r: &usize| net.counters(*r).upgrades.into_iter().find(|at| *at > from);
+    let all = || async { (0..8).all(|r| first(&r).is_some()) };
+    wait_until("a connection of every relay", c, all).await;
+    let mut relays: Vec<usize> = (0..8).collect();
+    relays.sort_by_key(first);
+    relays
+}
+
+/// `got` is the order `want`. The relay that took the first turn is left out: the pace gives it at once, to the first
+/// that asks, before the others have come.
+fn assert_order(got: &[usize], want: [usize; 8]) {
+    let left: Vec<usize> = want.into_iter().filter(|r| *r != got[0]).collect();
+    assert_eq!(got[1..], left, "{got:?}");
+}
+
+// Property: the relays that give the most connect first, by the process. A first start, with no number of a day, goes in
+// the order of the seed list, then of the registry, the relays outside the list last; a restart after a closed day goes in
+// the order of the events that each relay gave on it, two equal ones in the order of the registry, then as the first
+// start. A history that came on that day, dated earlier, and the number of an earlier day move nobody. Source of truth:
+// the instants of the upgrades on the replay relays; docs/spec/collect.md#limits, "The order of the turns"; the numbers
+// of `relay_day` of this test and the orders by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_relays_that_give_most_connect_first() {
+    let db = TempDb::new().await;
+    let (net, env) = eight_in_the_list(&db).await;
+    let from = tokio::time::Instant::now();
+    let c = Collect::spawn(&env, &[], std::process::Stdio::null());
+    assert_order(&connected(&net, &c, from).await, [5, 2, 7, 0, 1, 3, 4, 6]);
+    let ids = relay_ids(&db, &net).await;
+    assert!(ids.is_sorted(), "{ids:?}");
+    let (status, log) = c.term().await;
+    assert!(status.success(), "{log}");
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let day = now.as_secs() / 86_400 - 1;
+    let mut rows = Vec::new();
+    for (relay, dated, ins, n) in [
+        (3, day, day, 500),
+        (6, day, day, 90),
+        (1, day, day, 90),
+        (2, day, day, 5),
+        (0, day - 400, day, 1_000_000),
+        (4, day - 1, day - 1, 10_000),
+    ] {
+        rows.push(format!("({}, toDate({dated}), {ins}, {n}, 0)", ids[relay]));
+    }
+    let ch = db.clickhouse();
+    let sql = format!("INSERT INTO relay_day VALUES {}", rows.join(", "));
+    ch.query(&sql).execute().await.unwrap();
+    let sql = format!(
+        "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+         VALUES ('relay_day', {day}, 1, 0, [], 'ok', now64(3))"
+    );
+    ch.query(&sql).execute().await.unwrap();
+    let from = tokio::time::Instant::now();
+    let c = Collect::spawn(&env, &[], std::process::Stdio::null());
+    assert_order(&connected(&net, &c, from).await, [3, 1, 6, 2, 5, 7, 0, 4]);
+    let (status, log) = c.term().await;
+    assert!(status.success(), "{log}");
+}
+
+// Property: while relays wait for their first connection, `status` says how many answer of how many, how many wait, and
+// about how long, and gives no live lag; in the first seconds, before collect reads a relay, it gives no count of 0
+// relays; once each had its connection it gives the lag again. Source of truth: docs/spec/cli.md#status, the line
+// `collect`; the texts that the process prints while the eight relays connect one each 667 ms and the first of them
+// sends events, and 8 of 8 at the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_says_the_first_connections() {
+    let db = TempDb::new().await;
+    let (net, env) = eight_in_the_list(&db).await;
+    let c = Collect::spawn(&env, &[], std::process::Stdio::null());
+    let (mut seen, mut events) = (Vec::new(), recent(3_000).into_iter());
+    wait_until("8 of 8 relays answer, and the lag", &c, || {
+        net.publish(5, events.next().unwrap());
+        let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .arg("status")
+            .envs(env.iter().map(|(k, v)| (*k, v)))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let done = text.contains("8 of 8 relays answer") && text.contains("s behind");
+        seen.push(text);
+        async move { done }
+    })
+    .await;
+    let all = seen.join("\n");
+    assert!(!all.contains("0 of 0"), "{all}");
+    let waits = |t: &&String| t.contains("first connection");
+    let waiting: Vec<&String> = seen.iter().filter(waits).collect();
+    assert!(!waiting.is_empty(), "{all}");
+    for text in waiting {
+        assert!(text.contains(" of 8 relays answer"), "{text}");
+        assert!(text.contains("first connection, about "), "{text}");
+        assert!(!text.contains("s behind"), "{text}");
+    }
+    let (status, log) = c.term().await;
+    assert!(status.success(), "{log}");
+}

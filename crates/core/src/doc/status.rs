@@ -69,6 +69,9 @@ pub struct StatusDoc {
     /// `roles.collect` is null.
     pub collects: bool,
     pub roles: Roles,
+    /// The events that the record has got: what collect has written and what the imports brought. The count with no
+    /// condition gives the same number. A later removal does not lower it. Null before the first of either.
+    pub stored: Option<u64>,
     /// What collect has written since the first start; null before the first acknowledged epoch.
     pub seen: Option<Seen>,
     /// The one count of sightings, which every surface prints.
@@ -259,11 +262,13 @@ pub struct HistoryLeft {
 
 /// The counts that the writer keeps at each acknowledged epoch; an import is not in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct Seen {
     /// The new events: an event that the record held already is not one.
     pub events: u64,
-    /// The relays that gave or announced one of them.
-    pub relays: u32,
+    /// The relays that gave or announced one of them. Null when it is not known: with `provenance = "off"` no row says
+    /// which relay gave an event.
+    pub relays: Option<u32>,
     /// The first acknowledged epoch.
     pub since_ms: i64,
     /// The new events of the current and of the previous UTC day.
@@ -611,6 +616,7 @@ pub struct RankOver {
 // docs/spec/api.md#res-status.
 /// Relay counts by what collect does with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct CollectRelays {
     /// An open live subscription and an EOSE received.
     pub live: u32,
@@ -618,6 +624,10 @@ pub struct CollectRelays {
     pub beyond_live_budget: u32,
     /// The relays that collect connects to now.
     pub connecting: u32,
+    /// Of `connecting`: the relays that wait for their first connection since collect started.
+    pub first_dial: u32,
+    /// About how many seconds until each of them has had it, at the pace of new connections; null when none waits.
+    pub first_dial_s: Option<u32>,
     // docs/spec/collect.md#limits.
     /// The relays with no new connection left in the budget that the roles share: collect connects when the next one is
     /// back.

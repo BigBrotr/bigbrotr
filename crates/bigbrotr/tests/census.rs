@@ -460,8 +460,6 @@ mod role_status {
     /// The `fields` of the census by `relay_latest` and `rounds`: no relay here has an address, fewer than 10 hosts
     /// give no offset of the clock (docs/spec/census.md#clock), and the reader counts the relays by health itself.
     async fn counted(db: &TempDb) -> Value {
-        let relays = json!({"up": null, "down": null, "unknown": null, "refusing": null, "addresses": 0,
-                            "addresses_cdn": 0});
         let newest = async |sql: &str| -> Option<i64> {
             let read = db.clickhouse().query(sql).fetch_one();
             read.await.unwrap()
@@ -469,6 +467,12 @@ mod role_status {
         let check = "SELECT toUnixTimestamp64Milli(maxOrNull(at)) FROM relay_latest WHERE type IN ('open', 'read')";
         let round = "SELECT toUnixTimestamp64Milli(maxOrNull(finished)) FROM rounds";
         let (check, round) = (newest(check).await, newest(round).await);
+        // no address answers here: 0 of them once a check has said so, and not known before
+        let addresses = "SELECT if(count() > 0, toInt64(0), NULL) FROM checks \
+                         WHERE type = 'open' AND method < 128 AND status IN ('ok', 'fail')";
+        let addresses = newest(addresses).await;
+        let relays = json!({"up": null, "down": null, "unknown": null, "refusing": null, "addresses": addresses,
+                            "addresses_cdn": addresses});
         json!({"last_check_ms": check, "last_round_ms": round, "clock_offset_s": null, "relays": relays})
     }
 

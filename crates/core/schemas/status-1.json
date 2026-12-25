@@ -221,6 +221,16 @@
       "description": "The one count of sightings, which every surface prints.",
       "$ref": "#/$defs/Sightings"
     },
+    "stored": {
+      "title": "Stored",
+      "description": "The events that the record has got: what collect has written and what the imports brought. The count with no condition gives the same number. A later removal does not lower it. Null before the first of either.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
     "traffic": {
       "title": "Traffic",
       "description": "The transfer of this calendar month; null with no `transfer_per_month`.",
@@ -276,6 +286,7 @@
     "schema",
     "collects",
     "roles",
+    "stored",
     "seen",
     "sightings",
     "imported",
@@ -563,6 +574,23 @@
           "format": "uint32",
           "minimum": 0
         },
+        "first_dial": {
+          "title": "First dial",
+          "description": "Of `connecting`: the relays that wait for their first connection since collect started.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "first_dial_s": {
+          "title": "First dial",
+          "description": "About how many seconds until each of them has had it, at the pace of new connections; null when none waits.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "history": {
           "title": "History",
           "description": "The relays whose history is not done.",
@@ -610,6 +638,8 @@
         "live",
         "beyond_live_budget",
         "connecting",
+        "first_dial",
+        "first_dial_s",
         "spent",
         "backoff",
         "paused",
@@ -1761,8 +1791,11 @@
         },
         "relays": {
           "title": "Relays",
-          "description": "The relays that gave or announced one of them.",
-          "type": "integer",
+          "description": "The relays that gave or announced one of them. Null when it is not known: with `provenance = \"off\"` no row says which relay gave an event.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },

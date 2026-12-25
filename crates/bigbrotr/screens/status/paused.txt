@@ -10,7 +10,7 @@ maintain  ● idle      next: backup in 12 min · verify in 42 min
                       daily statistics wait for more than 43 GB of free space
                       monthly statistics, rebuilds and compaction wait for more
                       than 54 GB of free space
-stored    about 857 M events on 1,702 relays · today 401,220 · yesterday 1.1 M
+stored    about 859 M events on 1,702 relays · today 401,220 · yesterday 1.1 M
           8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full !
 disk      412 GB used · 41 GB free of 466 GB ✗

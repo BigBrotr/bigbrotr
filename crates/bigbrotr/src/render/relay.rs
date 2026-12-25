@@ -185,7 +185,11 @@ fn footer(s: &mut String, doc: &RelaysDoc, style: &Style, listing: &Listing) -> 
         let _ = writeln!(s, "… {} more", thousands(doc.matching - shown));
     }
     let c = &doc.counts;
-    let addresses = on_addresses(style, c.addresses.collected, c.addresses.collected_cdn);
+    let addresses = c.addresses.collected.zip(c.addresses.collected_cdn);
+    let addresses = addresses.map_or_else(
+        || "on addresses that are not checked yet".to_owned(),
+        |(addresses, cdn)| on_addresses(style, addresses, cdn),
+    );
     for facts in [
         vec![format!("{} matching", thousands(doc.matching))],
         vec![
@@ -1044,15 +1048,15 @@ pub(crate) fn sessions(doc: &SessionsDoc, style: &Style, listing: &mut Listing) 
 /// `relay list --count-by`: one row per value, the most relays first, and on a terminal the total, whose addresses are
 /// distinct, so they are no sum.
 pub(crate) fn counts(doc: &RelayCountsDoc, style: &Style) -> String {
-    let row = |value: String, numbers: [u64; 3]| -> Vec<String> {
-        let numbers = numbers.map(|n| count(style, n));
+    let row = |value: String, numbers: [Option<u64>; 3]| -> Vec<String> {
+        let numbers = numbers.map(|n| or_dash(n, |n| count(style, n)));
         std::iter::once(value).chain(numbers).collect()
     };
     let items = doc.items.iter().map(|i| {
         let value = or_dash(i.value.as_ref(), |v| inert(v));
-        row(value, [i.relays, i.addresses, i.addresses_cdn])
+        row(value, [Some(i.relays), i.addresses, i.addresses_cdn])
     });
-    let total = [doc.total, doc.addresses, doc.addresses_cdn];
+    let total = [Some(doc.total), doc.addresses, doc.addresses_cdn];
     let total = style.tty.then(|| row("total".to_owned(), total));
     let rows: Vec<Vec<String>> = items.chain(total).collect();
     let by = match doc.by {

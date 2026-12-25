@@ -116,7 +116,7 @@ pub(super) async fn events(
     };
     let (q, budget) = (visit.query(), visit.budget());
     let is_first = asked.cursor.is_none();
-    let newest = Newest::ToNow(now_ms);
+    let newest = Newest::AtNow(now_ms);
     let end = newest.end(&asked.filter).filter(|_| is_first);
     let few = Budget {
         max_rows_to_read: COUNT_ROWS.min(budget.max_rows_to_read),
@@ -154,8 +154,8 @@ pub(super) async fn events(
     let (total, behind) = if !is_first || shown == 0 || filter.sort == EventSort::ArrivedMs {
         // a cursor does not say how many stand before it, and a window of arrivals has no count
         (None, None)
-    } else if has_more && let Some(events) = collected(&app, &own).await {
-        (Some(Total::Collected(events)), None)
+    } else if has_more && let Some(events) = stored(&app, &own).await {
+        (Some(Total::Stored(events)), None)
     } else {
         let count = async {
             if !has_more {
@@ -192,14 +192,13 @@ fn is_filtered(own: &Address) -> bool {
     own.0.iter().any(|(name, _)| !of_page(name))
 }
 
-/// The events that collect has written, for the list with no filter: the status holds their number, so that nobody
-/// counts the archive for a page.
-async fn collected(app: &App, own: &Address) -> Option<u64> {
+/// The events that the record has got, for the list with no filter: the status holds their number, so that nobody counts
+/// the archive for a page.
+async fn stored(app: &App, own: &Address) -> Option<u64> {
     if is_filtered(own) {
         return None;
     }
-    let status = app.installation.status().await.ok()?;
-    status.seen.map(|seen| seen.events)
+    app.installation.status().await.ok()?.stored
 }
 
 /// The number of the events of the filter, beside the rows of its first page.
@@ -208,8 +207,8 @@ enum Total {
     MoreThan(u64),
     /// Of a search: the matches that the index gives.
     AtMost(u64),
-    /// What collect has written since its first start.
-    Collected(u64),
+    /// Every event that the record has got, as `status` has it.
+    Stored(u64),
 }
 
 /// The events of the filter that are dated after the end of the list.
@@ -1254,8 +1253,8 @@ mod tests {
                 "At most <span class=\"d\">12</span> events match",
             ),
             (
-                Total::Collected(5),
-                "<span class=\"d\">5</span> events collected from relays so far",
+                Total::Stored(5),
+                "<span class=\"d\">5</span> events stored so far",
             ),
         ] {
             let page = page_of("kinds=1", |_| {}, Some(total));
@@ -1346,13 +1345,13 @@ mod tests {
         assert_eq!(later.words(), "3 events are");
         let query = later.href.split_once('?').unwrap().1;
         let shown = Filter::of_parameters(&params::pairs(query).unwrap(), 0).unwrap();
-        assert_eq!(Newest::ToNow(1_798_104_233_000).end(&shown), None);
+        assert_eq!(Newest::AtNow(1_798_104_233_000).end(&shown), None);
         assert!(Later::of(1_000, Ok(Some(0)), &own).unwrap().is_none());
     }
 
     // Property: each change that the refusal names is a link that makes it: to the input of its field, which the page
-    // has, or to the same filter with a shorter range; the page says what the document of the refusal says. Source of
-    // truth: the `fix` of the core.
+    // has, or to the same filter with a shorter range; the page says what the document of the refusal says: the time of
+    // a request, or the rows of the budget when these did not suffice. Source of truth: the `fix` of the core.
     #[test]
     fn a_refusal_leads_to_each_change() {
         let address = address("kinds=1&%23x=a&%23x=b&since=5&limit=500");
@@ -1363,10 +1362,10 @@ mod tests {
             "narrow since/until",
             "use SQL for scans",
         ];
-        let refusal = |fits: Option<u64>| {
+        let refusal = |cause: bigbrotr_query::TooBroad, fits: Option<u64>| {
             let e = ReadError::QueryTooBroad {
                 budget: Some(bigbrotr_query::Budget::ANONYMOUS),
-                cause: bigbrotr_query::TooBroad::Time(None),
+                cause,
                 fix: fix.map(str::to_owned).to_vec(),
                 fits,
             };
@@ -1374,13 +1373,14 @@ mod tests {
             refused(Page::default(), &address, &filter, form, e.problem(), true).to_string()
         };
         // 2026-11-28 14:03:11 UTC, the time from which the core found that the filter fits
-        let page = refusal(Some(1_795_874_591));
+        let time = bigbrotr_query::TooBroad::Time(None);
+        let page = refusal(time, Some(1_795_874_591));
         assert!(
             page.contains("since=1795874591\">narrow since/until</a>"),
             "{page}"
         );
         assert!(page.contains("created from 2026-11-28 on"), "{page}");
-        let page = refusal(None);
+        let page = refusal(time, None);
         assert!(
             page.contains(r##"<a href="#f-authors">add authors</a>"##),
             "{page}"
@@ -1401,8 +1401,11 @@ mod tests {
             "{narrow}"
         );
         assert!(page.contains("<li>use SQL for scans</li>"), "{page}");
-        assert!(page.contains("the budget is"), "{page}");
+        let said = r#"the time of the request ended; a request has <span class="d">5</span> s."#;
+        assert!(page.contains(said), "{page}");
         assert!(page.contains("<details class=\"filters\" open>"), "{page}");
+        let page = refusal(bigbrotr_query::TooBroad::RowLimit(None), None);
+        assert!(page.contains("the budget is"), "{page}");
     }
 
     // Property: a text of a filter stays one literal of the statement, and a filter with no view has no statement.

@@ -105,6 +105,8 @@ async fn relay_counts_from_rows() {
     urls.push(own(2, replay));
     urls.push(own(0, closed));
     urls.push(own(1, silent.local_addr().unwrap().port()));
+    // Flagged `broad filters refused` before the start, on the host of the one with a closed port.
+    urls.push(own(0, replay));
     let mut ids = Vec::new();
     for u in &urls {
         ids.push(db.store().relay_id(u, "operator").await.unwrap());
@@ -155,6 +157,11 @@ async fn relay_counts_from_rows() {
     .await;
     // Its dial waits up to 10 s for an upgrade that never comes: `probe` for the tick that follows at once.
     role.spawn(mute, &urls[n + 3]);
+    let flagged = actor::Stored {
+        broad_filters_refused: true,
+        ..actor::Stored::default()
+    };
+    role.spawn_from(ids[n + 4], &urls[n + 4], 0, flagged);
     let at = SystemTime::now();
     role.tick(at).await;
 
@@ -167,6 +174,10 @@ async fn relay_counts_from_rows() {
             live: of("connected"),
             beyond_live_budget: of("revisit"),
             connecting: of("probe"),
+            // The relay whose upgrade never comes: no connection of it has ended yet. The flagged one waits for no
+            // connection, but for its next probe, which can be a week away.
+            first_dial: 1,
+            first_dial_s: Some(1),
             spent: of("spent"),
             backoff: of("backoff"),
             paused: of("refused"),

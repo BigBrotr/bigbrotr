@@ -147,6 +147,8 @@ pub(super) struct States {
     pub(super) paused: u32,
     /// `refused` with a run of 7 days or more: "refuses this installation" (docs/spec/census.md#refusals).
     pub(super) refusing: u32,
+    /// Of `probe`: no connection of the relay has ended yet, not even with an error.
+    pub(super) first_dial: u32,
 }
 
 impl States {
@@ -175,6 +177,8 @@ struct Inner {
     /// `since` as the file writes it.
     since: String,
     share: u64,
+    /// The gap between two opens of the role.
+    gap: Duration,
     copies_total: u64,
     /// Copies of known ids, by the map and by a read.
     by_map: u64,
@@ -247,6 +251,8 @@ struct Run {
     unsure: Lanes<UnsureBodies>,
     /// The verify pool at the tick before: each run has a pool of its own.
     verify: Option<Worked>,
+    /// The time and the count of the first tick of the first dials that go on now.
+    first_dials: Option<(i64, u32)>,
 }
 
 impl Run {
@@ -255,6 +261,27 @@ impl Run {
     fn oldest_wait_s(&self, at_ms: i64) -> f64 {
         let oldest = self.live_waiting.first_key_value();
         oldest.map_or(0.0, |(recv_ms, _)| float(lag(*recv_ms, at_ms)) / 1000.0)
+    }
+
+    /// The seconds until each of the `waiting` relays has had its first dial: at the rate since the first tick that saw
+    /// them wait, as a relay can take two turns of the pace and history takes some too; before one of them went, at one
+    /// relay each `gap`.
+    fn first_dial_s(&mut self, at_ms: i64, waiting: u32, gap: Duration) -> Option<u32> {
+        if waiting == 0 {
+            self.first_dials = None;
+            return None;
+        }
+        // More than at the first tick: collect started more relays since.
+        let begun = self.first_dials.filter(|(_, most)| waiting <= *most);
+        let (from_ms, most) = *self.first_dials.insert(begun.unwrap_or((at_ms, waiting)));
+        let each_ms = match (at_ms - from_ms, most - waiting) {
+            (ms, gone) if ms > 0 && gone > 0 => float(lag(from_ms, at_ms)) / f64::from(gone),
+            _ => gap.as_secs_f64() * 1000.0,
+        };
+        let left = Duration::try_from_secs_f64(f64::from(waiting) * each_ms / 1000.0);
+        Some(left.map_or(u32::MAX, |left| {
+            u32::try_from(left.as_secs()).unwrap_or(u32::MAX).max(1)
+        }))
     }
 }
 
@@ -379,13 +406,20 @@ impl Lags {
 
 impl Tally {
     /// The tally of a collect that started at `since_ms`, with `since` as the file writes it and the collect share of
-    /// the memory, the limit when the cgroup has none; `loaded` is the hash of what it runs (`config::Start`).
-    pub(super) fn new(since_ms: i64, since: &str, share: u64, loaded: String) -> Tally {
+    /// the memory, the limit when the cgroup has none; `gap`: the time between two opens of the role; `loaded` is the
+    /// hash of what it runs (`config::Start`).
+    pub(super) fn new(
+        since_ms: i64,
+        since: &str,
+        (share, gap): (u64, Duration),
+        loaded: String,
+    ) -> Tally {
         Tally(Arc::new(Mutex::new(Inner {
             since_ms,
             loaded,
             since: since.to_owned(),
             share,
+            gap,
             copies_total: 0,
             by_map: 0,
             by_read: 0,
@@ -596,6 +630,8 @@ impl Tally {
         // Copies and bodies of the minute, over its part since the start.
         let per_s = window_s(MINUTE_MS);
         let s = reading.seen.states;
+        let gap = t.gap;
+        let first_dial_s = t.run.first_dial_s(at_ms, s.first_dial, gap);
         // A host that the runner found holding, or that holds a request at this instant, of a relay with work left.
         let mut holding: BTreeSet<&str> = t.run.holding.iter().map(String::as_str).collect();
         let waiting = &reading.seen.host_waits;
@@ -621,6 +657,8 @@ impl Tally {
                 live: s.connected,
                 beyond_live_budget: s.revisit,
                 connecting: s.probe,
+                first_dial: s.first_dial,
+                first_dial_s,
                 spent: s.spent,
                 backoff: s.backoff,
                 paused: s.paused,
@@ -742,7 +780,12 @@ impl Tally {
 #[cfg(test)]
 impl Default for Tally {
     fn default() -> Tally {
-        Tally::new(crate::date::now_ms(), "all", 0, String::new())
+        Tally::new(
+            crate::date::now_ms(),
+            "all",
+            (0, Duration::ZERO),
+            String::new(),
+        )
     }
 }
 
@@ -805,7 +848,12 @@ mod tests {
     use super::*;
 
     fn tally() -> Tally {
-        Tally::new(1_700_000_000_000, "all", 1 << 30, String::new())
+        Tally::new(
+            1_700_000_000_000,
+            "all",
+            (1 << 30, Duration::ZERO),
+            String::new(),
+        )
     }
 
     /// An epoch with this W and a number of its own, a slowest locator step of 40 ms and no `Unsure` body.
@@ -934,6 +982,42 @@ mod tests {
         assert_eq!(t.collect(2, &reading).stages.hosts.holding, 2);
     }
 
+    // Property: the time that the first connections take is one gap for each relay before one of them went, then the rate
+    // since the first tick that saw them wait; more relays than at that tick begin it again; with none there is no time, and it
+    // is never under a second or over what the field holds. Source of truth: the rule of `first_dial_s`, by hand.
+    #[test]
+    fn first_connections_take_the_time_of_the_pace() {
+        let gap = Duration::from_millis(67);
+        let mut run = Run::default();
+        let steps = [
+            (0, 0, None),
+            // 1,650 relays, one each 67 ms.
+            (10_000, 1_650, Some(110)),
+            // 100 went in 10 s, not 149, as a relay can take two turns.
+            (20_000, 1_550, Some(155)),
+            // A clock that stepped back tells no rate.
+            (9_000, 1_500, Some(100)),
+            (110_000, 650, Some(65)),
+            (119_000, 1, Some(1)),
+            // More than at the first tick: they begin again.
+            (120_000, 1_651, Some(110)),
+            (130_000, 0, None),
+            (140_000, u32::MAX, Some(287_762_808)),
+        ];
+        for (at_ms, waiting, want) in steps {
+            assert_eq!(
+                run.first_dial_s(at_ms, waiting, gap),
+                want,
+                "{at_ms} {waiting}"
+            );
+        }
+        let slow = Duration::from_secs(3_600);
+        assert_eq!(
+            Run::default().first_dial_s(0, u32::MAX, slow),
+            Some(u32::MAX)
+        );
+    }
+
     // Property (#2313): the live lag of the summary is the larger of the p95 of the last minute and the age of the oldest
     // live copy that no acknowledged W covers. While each epoch is acknowledged with one and the same W, it grows with
     // the clock, past the minute of the p95; once W covers the copy, it is the p95; a copy that came since is younger
@@ -965,7 +1049,7 @@ mod tests {
     #[test]
     fn sessions_of_a_minute() {
         let base = 1_700_000_100_000;
-        let t = Tally::new(base, "all", 0, String::new());
+        let t = Tally::new(base, "all", (0, Duration::ZERO), String::new());
         let line = |at_ms, last| {
             t.sessions(base + at_ms, last).map(|s| {
                 let of = (counts(&s.ended), counts(&s.live_interrupted));
@@ -1163,7 +1247,7 @@ mod tests {
     // reading is at or before it (the review of #1893: 5,600 B, read as 93%).
     #[test]
     fn windows_exact_under_jittered_ticks() {
-        let t = Tally::new(0, "all", 0, String::new());
+        let t = Tally::new(0, "all", (0, Duration::ZERO), String::new());
         let reading = |at: i64| Reading {
             received_other: u64::try_from(at * 80 / 1000).unwrap(),
             read_pause_s: f64::from(u32::try_from(at).unwrap()) / 100_000.0,
@@ -1183,7 +1267,7 @@ mod tests {
             "{c:?}"
         );
         // Ticks 0 to 6 ms late for 12 minutes: the edges 60 s and 600 s back fall between two readings.
-        let t = Tally::new(0, "all", 0, String::new());
+        let t = Tally::new(0, "all", (0, Duration::ZERO), String::new());
         for k in 1..=72 {
             let at = k * 10_000 + k % 7;
             c = t.collect(at, &reading(at));
@@ -1238,7 +1322,7 @@ mod tests {
             (1_700_000_000_000, 120, -3_600_000),
             (0, 720, 100_000),
         ] {
-            let t = Tally::new(since, "all", 0, String::new());
+            let t = Tally::new(since, "all", (0, Duration::ZERO), String::new());
             for k in 1..stepped {
                 tick(&t, since, k, 0, 5);
             }

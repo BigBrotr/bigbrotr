@@ -987,6 +987,61 @@ mod addr {
         assert_eq!(at, want);
     }
 
+    /// Property: the turns of the pace go to the waiting opens in the order of the relays, whatever the order in which
+    /// they came; two opens of one relay, and those of the relays with no place in the order, go as they came, after the
+    /// others; an open whose address is full lets the next one go and takes its place again when the address has room;
+    /// a cancelled one at the head holds up nobody; and the pace itself does not change. Source of truth: the turns by
+    /// hand, one each 100 ms from the first open on.
+    #[tokio::test(start_paused = true)]
+    async fn pace_turns_follow_the_order() {
+        const FULL: u8 = 99;
+        let gap = Duration::from_millis(100);
+        let clock = Arc::new(TokioClock::default());
+        let table = Table::new(clock.clone(), &NetMetrics::default());
+        // The four opens of the full address at 0, before the pace begins: it has room again at 1 s.
+        for _ in 0..OPENS_PER_SECOND {
+            assert_eq!(table.try_open(ip(FULL)), Ok(()));
+        }
+        table.pace(gap);
+        assert_eq!(table.try_open(ip(0)), Ok(()));
+        table.order(&[relay(5, 0), relay(1, 0), relay(9, 0), relay(3, 0)]);
+        // The head of the queue at the moment it goes: relay 5 waits first and is cancelled.
+        let gone = relay(5, 0);
+        let mut cancelled = Box::pin(table.open(&gone, ip(50)));
+        let waits = poll_fn(|cx| Poll::Ready(cancelled.as_mut().poll(cx).is_pending())).await;
+        assert!(waits, "an open that did not wait for its turn");
+        let mut opens = JoinSet::new();
+        let came = [
+            (7, 1, "7"),
+            (3, 2, "3"),
+            (1, 3, "1 first"),
+            (8, 4, "8"),
+            (1, 5, "1 second"),
+            (9, FULL, "9 on the full address"),
+        ];
+        for (host, address, name) in came {
+            let (table, clock) = (table.clone(), clock.clone());
+            opens.spawn(async move {
+                table.open(&relay(host, 0), ip(address)).await;
+                (clock.now().as_millis(), name)
+            });
+            // The next one comes after this one.
+            tokio::task::yield_now().await;
+        }
+        drop(cancelled);
+        let mut at = opens.join_all().await;
+        at.sort_unstable();
+        let want = [
+            (100, "1 first"),
+            (200, "1 second"),
+            (300, "3"),
+            (400, "7"),
+            (500, "8"),
+            (1_000, "9 on the full address"),
+        ];
+        assert_eq!(at, want);
+    }
+
     /// Hostile: a gap far beyond every part of the key (the longest, 4 s, at a key of 1) makes the next open wait,
     /// and neither the table nor the wait overflows the clock; a gap of zero then lifts the pace. Source of truth:
     /// `Duration::MAX` and the time that the paused tokio clock moved.

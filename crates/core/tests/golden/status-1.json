@@ -42,6 +42,8 @@
         "live": 0,
         "beyond_live_budget": 0,
         "connecting": 1641,
+        "first_dial": 0,
+        "first_dial_s": null,
         "spent": 0,
         "backoff": 159,
         "paused": 9,
@@ -117,6 +119,7 @@
       "statistics_held_by": null
     }
   },
+  "stored": 859347126,
   "seen": {
     "events": 857204118,
     "relays": 1702,

@@ -6,18 +6,22 @@
 mod common;
 
 use std::cmp::Reverse;
+use std::time::SystemTime;
 
-use bigbrotr_core::doc::{EventBody, GroupBy, PresenceWord};
+use bigbrotr_core::doc::{CountBasis, EventBody, GroupBy, PresenceWord};
 use bigbrotr_core::nip19::{Input, ShortId, short};
 use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_query::{
-    Budget, EventRelayFilter, NOT_SHOWN, Newest, Party, Query, ReadError, RowCount,
+    Budget, EventRelayFilter, Filter, NOT_SHOWN, Newest, Party, Query, ReadError, RowCount,
+    ServedCount,
 };
+use bigbrotr_store::pg::rows::seen;
+use bigbrotr_store::writer::Lane;
 use common::fixture::{A2, A3, Ev, insert_events, tag};
 use common::whole::Whole as _;
 use common::{
-    A1, ALL, ANSWER, INS, T0, anonymous, arrive, bodies, budget, database, done, filter, merge,
-    query, rebuild, run, with_limit,
+    A1, ALL, ANSWER, INS, T0, anonymous, arrive, bodies, budget, database, done, exact, filter,
+    merge, query, rebuild, run, with_limit,
 };
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -169,7 +173,7 @@ async fn one_set_for_a_party() {
             let set: Vec<String> = set.iter().map(|(_, id)| hex::encode(id.0)).collect();
             assert_eq!(set, want, "{case}");
             let n = q.served_count(&filter(json), &party, ANSWER).await.unwrap();
-            assert_eq!(n, u64::try_from(want.len()).unwrap(), "{case}");
+            assert_eq!(n, exact(want.len()), "{case}");
         })
     });
     stream::iter(checks)
@@ -373,6 +377,94 @@ async fn pays_the_same(others: &[(&str, u64)]) {
     assert_eq!(all.count, Some(20_150));
 }
 
+// Property: a count with no condition is the number that the writers keep, which `status` shows: what collect wrote and
+// what every reading of every import brought, also where the budget lets no row be read for it. A reader who does not get
+// the restricted kinds gets it without their events, and a `COUNT` of a relay adds those of which the client is a party
+// and says that it is about. An empty list is refused as before, never a count of everything; a group, a field, a record
+// that nobody has counted and one that a prune took events from are counted as any filter, so no removed event is in a
+// number. Source of truth: the numbers written here into the tables of the writers, 9 more than the events of the
+// record, and the 90 events of `rows`, of which each of the 18 of kind 1 is open.
+#[tokio::test]
+async fn a_count_of_all_is_the_number_of_status() {
+    let db = database().await;
+    run(&db, &insert_events(&rows())).await;
+    rebuild(&db, &ALL).await;
+    let (q, visitor) = (query(&db).await, anonymous(&db).await);
+    let (nobody, a1) = (Party::default(), Party::default().with(key(A1)));
+    let is_of_a1 = |e: &&Ev| {
+        let is_named = e.tags.iter().any(|tag| tag[0] == "p" && tag[1] == A1);
+        e.kind != 1 && e.level == "full" && (e.pubkey == A1 || is_named)
+    };
+    let of_a1 = rows().iter().filter(is_of_a1).count();
+    let all = filter("{}");
+    let count = async |q: &Query, json: &str, budget: Budget| {
+        let doc = q.count(&filter(json), None, budget).await.unwrap();
+        (doc.count.unwrap(), doc.basis)
+    };
+    let check_as_any_filter = async |state: &str| {
+        for (q, want) in [(&q, 90), (&visitor, 18)] {
+            let (n, basis) = count(q, "{}", ANSWER).await;
+            assert_eq!(n, want, "{state}");
+            assert_ne!(basis, CountBasis::Stored, "{state}");
+        }
+        for (party, want) in [(&nobody, 18), (&a1, 18 + of_a1)] {
+            let n = q.served_count(&all, party, ANSWER).await.unwrap();
+            assert_eq!(n, exact(want), "{state}");
+        }
+    };
+    check_as_any_filter("nobody has counted").await;
+
+    let pg = db.postgres();
+    for (lane, events) in [(Lane::Live, 40), (Lane::Bulk, 30)] {
+        let added = seen::Added {
+            events,
+            relays: vec![1],
+            ins: u16::try_from(INS).unwrap(),
+            at: SystemTime::now(),
+        };
+        seen::add(pg, lane, &added).await.unwrap();
+    }
+    // one import that was read twice, and one that runs
+    let imports = r#"INSERT INTO job (name, state, checkpoint) VALUES
+        ('import:1', 'done', '{"started_ms": 1, "events": {"new": 2}, "new_before": 16}'),
+        ('import:2', 'running', '{"started_ms": 2, "events": {"new": 11}, "new_before": 0}')"#;
+    pg.batch_execute(imports).await.unwrap();
+    const STORED: u64 = 40 + 30 + 2 + 16 + 11;
+    for prune in ["", "provenance", "level"] {
+        if !prune.is_empty() {
+            let row =
+                format!("INSERT INTO prune_log (id, what, state) VALUES (1, '{prune}', 'done')");
+            run(&db, &row).await;
+        }
+        for json in ["{}", r#"{"limit": 5}"#] {
+            let got = count(&q, json, budget(1)).await;
+            assert_eq!(got, (STORED, CountBasis::Stored), "{prune} {json}");
+            let got = count(&visitor, json, ANSWER).await;
+            assert_eq!(got, (STORED - 72, CountBasis::Stored), "{prune} {json}");
+        }
+        for (q, party, of_party) in [(&q, &nobody, 0), (&visitor, &nobody, 0), (&q, &a1, of_a1)] {
+            let want = ServedCount {
+                count: STORED - 72 + u64::try_from(of_party).unwrap(),
+                is_about: true,
+            };
+            let n = q.served_count(&all, party, ANSWER).await.unwrap();
+            assert_eq!(n, want, "{prune}");
+        }
+    }
+    let kinds = q.count(&all, Some(GroupBy::Kind), ANSWER).await.unwrap();
+    assert_eq!(kinds.count, Some(90));
+    assert_eq!(count(&q, r#"{"since": 0}"#, ANSWER).await.0, 90);
+    let empty = Filter::parse(br#"{"kinds": []}"#, 0).unwrap_err();
+    assert_eq!(empty.problem().status, 400);
+
+    run(
+        &db,
+        "INSERT INTO prune_log (id, what, state) VALUES (2, 'kind', 'done')",
+    )
+    .await;
+    check_as_any_filter("a prune removed events").await;
+}
+
 /// The epochs of the arrivals: four, one second after the other. 2026-12-01T04:40:00Z.
 const E0: u64 = 1_796_100_000_000;
 
@@ -470,7 +562,7 @@ async fn of_ids(
                 let set = q.served_ids(&f, party, 1_000, budget).await?;
                 serde_json::to_value(set.iter().map(|(at, id)| (at, id.0)).collect::<Vec<_>>())
             }
-            _ => serde_json::to_value(q.served_count(&f, party, budget).await?),
+            _ => serde_json::to_value(q.served_count(&f, party, budget).await?.count),
         };
         Ok::<Value, ReadError>(doc.unwrap())
     };

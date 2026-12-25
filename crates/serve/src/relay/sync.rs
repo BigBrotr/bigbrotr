@@ -162,7 +162,7 @@ async fn records(
     let count = reader.ask(async |core, budget| {
         match core.served_count(filter, &reader.party, budget).await {
             Err(ReadError::QueryTooBroad { .. }) => Ok(None),
-            count => count.map(Some),
+            count => count.map(|n| Some(n.count)),
         }
     });
     let (count, _) = count.await.map_err(|e| reason(&e))?;

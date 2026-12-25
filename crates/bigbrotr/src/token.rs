@@ -18,8 +18,6 @@ use crate::deploy::env;
 use crate::open;
 use crate::render::form::{Columns, DOT, table};
 
-/// serve reads the file again on this signal (docs/spec/api.md#access).
-const THEN: &str = "docker compose kill -s HUP serve";
 /// The most characters of a new name (docs/spec/cli.md#short-commands).
 const NAME_MAX: usize = 32;
 
@@ -43,8 +41,6 @@ pub(crate) struct NewDoc {
     link: String,
     /// The link on the public name; `null` with the profile `proxy` off.
     public_link: Option<String>,
-    /// The command from which on serve knows the token.
-    then: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -115,7 +111,7 @@ pub(crate) fn command(cmd: &TokenCmd, out: &Out) -> Result<u8, Failure> {
             }
             let doc = remove(&path, name)?;
             Ok(out.document(&doc, |style| {
-                format!("{} removed {name}\n{}", style.ok(), then(style))
+                format!("{} removed {name}\n{}", style.ok(), known(style))
             }))
         }
     }
@@ -178,7 +174,6 @@ fn new(path: &Path, name: &str, scope: Scope, quota: &str, port: &str) -> Result
         header: format!("Authorization: Bearer {}", token.secret()),
         link: link(format!("http://127.0.0.1:{port}")),
         public_link: env::public_name().map(|domain| link(format!("https://{domain}"))),
-        then: THEN.to_owned(),
     })
 }
 
@@ -305,15 +300,15 @@ fn new_text(doc: &NewDoc, style: &Style) -> String {
     if let Some(link) = &doc.public_link {
         let _ = writeln!(s, "        {link}");
     }
-    s + &then(style)
+    s + known(style)
 }
 
-/// The way on: until then serve knows the old list.
-fn then(style: &Style) -> String {
+/// Until then serve knows the old list: it looks at the file by itself (docs/spec/api.md#access).
+fn known(style: &Style) -> &'static str {
     if style.quiet {
-        String::new()
+        ""
     } else {
-        format!("then: {THEN}\n")
+        "serve knows it within 10 s\n"
     }
 }
 

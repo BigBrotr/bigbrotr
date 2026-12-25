@@ -92,6 +92,8 @@ pub struct Rows {
     pub backup: BackupStatus,
     /// What collect has written since its first epoch.
     pub seen: Option<seen::Seen>,
+    /// The events that the record has got: those of `seen` and of the imports.
+    pub stored: Option<u64>,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -126,18 +128,22 @@ pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> 
         growth_per_day: c.growth_per_day(now).await?,
         backup: c.backup_status(now).await?,
         seen: s.seen,
+        stored: s.stored,
     })
 }
 
 /// One day.
 const DAY_MS: i64 = 86_400_000;
 
-/// `seen` of the first screen at `now_ms`: the days are those of the reader.
-fn seen_doc(s: &seen::Seen, now_ms: i64) -> Seen {
+/// `seen` of the first screen at `now_ms`: the days are those of the reader. `has_relays`: the installation records which
+/// relay gave an event.
+fn seen_doc(s: &seen::Seen, has_relays: bool, now_ms: i64) -> Seen {
     let today = now_ms.div_euclid(DAY_MS);
+    // each new event came from a relay, so none beside events is a relay that nobody wrote down
+    let is_known = has_relays && (s.relays > 0 || s.events == 0);
     Seen {
         events: unsigned(s.events),
-        relays: u32::try_from(s.relays).unwrap_or(0),
+        relays: is_known.then(|| u32::try_from(s.relays).unwrap_or(0)),
         since_ms: unix_ms(s.since),
         events_today: unsigned(s.events_of(today)),
         events_yesterday: unsigned(s.events_of(today - 1)),
@@ -716,6 +722,8 @@ pub struct Limits {
     pub postgres_memory: u64,
     /// The file names a relay and stores some kind, so a collect is to run.
     pub collects: bool,
+    /// The file has a sighting written for each event (`provenance`).
+    pub records_relays: bool,
     /// The relays that the census measures.
     pub relays: Relays,
     /// Reads the file system of the data folder: a row on a full disk is of the time before. `None` in a process that
@@ -1146,7 +1154,11 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         },
         collects: limits.collects,
         roles,
-        seen: rows.seen.as_ref().map(|s| seen_doc(s, now_ms)),
+        stored: rows.stored,
+        seen: rows
+            .seen
+            .as_ref()
+            .map(|s| seen_doc(s, limits.records_relays, now_ms)),
         // It is in ClickHouse, which the rows are not: the surface that prints it reads it.
         sightings: Sightings::none(MissingWord::NotRead),
         // `view` fills it: no rule judges it.

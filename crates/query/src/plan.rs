@@ -30,6 +30,8 @@ pub enum Plan {
     Search,
     /// A count of whole days of kinds: `kind_day` (docs/spec/api.md#counts).
     KindDay,
+    /// A count with no condition: what the writers have counted (docs/spec/api.md#counts).
+    Stored,
 }
 
 impl Plan {
@@ -45,6 +47,7 @@ impl Plan {
             Plan::RelaySightings => "relay_sightings",
             Plan::Search => "search",
             Plan::KindDay => "kind_day",
+            Plan::Stored => "stored",
         }
     }
 }

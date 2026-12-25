@@ -698,12 +698,64 @@ async fn key_file_rules() {
     assert_eq!(status.code(), Some(0), "{log}");
 }
 
-/// Property: SIGHUP puts the tokens of the file in force for the next request, without a stop: a new token opens, one
-/// whose line is gone does not, and a session of it neither. A file that a start refuses changes nothing: the tokens in
-/// force stay, and one line of the log names the file, the line and the reason. Source of truth:
-/// docs/spec/api.md#access ("SIGHUP reads it again") and docs/spec/security.md#public-mode (the end of a session).
+/// A connection of the archive relay in frames written and read here: a text of at most 125 bytes goes out, any comes in.
+struct Socket(TcpStream);
+
+impl Socket {
+    fn open(addr: SocketAddr, secret: &str) -> Socket {
+        let mut s = TcpStream::connect(addr).unwrap();
+        let head = format!(
+            "GET /relay HTTP/1.1\r\nHost: serve\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Authorization: Bearer {secret}\r\n\r\n"
+        );
+        s.write_all(head.as_bytes()).unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            s.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap();
+        assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+        Socket(s)
+    }
+
+    /// Sends `text`, masked with zeros, and reads until a message starts with one of `ends`.
+    fn ask(&mut self, text: &str, ends: &[&str]) -> String {
+        let length = u8::try_from(text.len()).unwrap();
+        assert!(length < 126);
+        let frame = [&[0x81, 0x80 | length, 0, 0, 0, 0], text.as_bytes()].concat();
+        self.0.write_all(&frame).unwrap();
+        loop {
+            let mut head = [0; 2];
+            self.0.read_exact(&mut head).unwrap();
+            let length = match head[1] {
+                126 => {
+                    let mut long = [0; 2];
+                    self.0.read_exact(&mut long).unwrap();
+                    usize::from(u16::from_be_bytes(long))
+                }
+                short => usize::from(short),
+            };
+            let mut body = vec![0; length];
+            self.0.read_exact(&mut body).unwrap();
+            let body = String::from_utf8_lossy(&body).into_owned();
+            assert_ne!(head[0], 0x88, "closed: {body}");
+            if ends.iter().any(|end| body.starts_with(end)) {
+                return body;
+            }
+        }
+    }
+}
+
+/// Property: the tokens of the file are in force by themselves, with no signal and no stop: a new token opens, one whose
+/// line is gone does not, and a session of it neither; an open connection of the archive relay with it stays open, and
+/// its next request is refused. A file that a start refuses changes nothing: the tokens in force stay, and one line of
+/// the log names the file and the reason, also for one that is away or open to others. Source of truth:
+/// docs/spec/api.md#access ("serve looks at the file") and docs/spec/security.md#public-mode (the end of a session).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sighup_reads_the_tokens_again() {
+async fn the_tokens_file_is_read_by_itself() {
     let db = TempDb::new().await;
     let (folder, env) = installed(&db, "").await;
     let (role, addr, _) = serving(&env).await;
@@ -719,37 +771,48 @@ async fn sighup_reads_the_tokens_again() {
     let open = |secret: &str| status_of(addr, "/openapi.json", secret);
     let phone = format!("bbt_{}", "7e".repeat(24));
     assert_eq!((open(&ops()), open(&phone), session()), (200, 401, 200));
+    let mut relay = Socket::open(addr, &ops());
+    let ask = r#"["REQ","s",{"kinds":[1],"limit":1}]"#;
+    let ends = ["[\"EOSE\"", "[\"CLOSED\""];
+    let answer = relay.ask(ask, &ends);
+    assert!(answer.starts_with("[\"EOSE\""), "{answer}");
 
-    let hangup = async |text: &str, says: &str, times: usize| {
-        folder.write("secrets/serve_tokens", text);
-        let pid = role.pid().to_string();
-        let sent = Command::new("kill").args(["-HUP", &pid]).status().unwrap();
-        assert!(sent.success());
+    let said = async |says: &str, times: usize| {
         wait_until(says, &role, || async { role.count(says) == times }).await;
     };
+    let changed = async |text: &str, says: &str, times: usize| {
+        folder.write("secrets/serve_tokens", text);
+        said(says, times).await;
+    };
     let again = "the tokens file is read again";
-    hangup(&format!("phone {phone} 5M read\n"), again, 1).await;
+    changed(&format!("phone {phone} 5M read\n"), again, 1).await;
     assert_eq!((open(&ops()), open(&phone), session()), (401, 200, 401));
+    let answer = relay.ask(ask, &ends);
+    assert!(
+        answer.starts_with("[\"CLOSED\",\"s\",\"auth-required: "),
+        "{answer}"
+    );
 
     let refused = "the tokens in force stay";
-    hangup(
-        &format!("ops {} unlimited ops\nlab {}\n", ops(), lab()),
-        refused,
-        1,
-    )
-    .await;
-    hangup("# none\n", refused, 2).await;
+    let bad = format!("ops {} unlimited ops\nlab {}\n", ops(), lab());
+    changed(&bad, refused, 1).await;
+    changed("# none\n", refused, 2).await;
+    let file = folder.0.join("secrets/serve_tokens");
+    fs::remove_file(&file).unwrap();
+    // Away and with no token are one refusal, so the log has said it.
+    let good = format!("ops {} unlimited ops\n", ops());
+    fs::write(&file, &good).unwrap();
+    fs::set_permissions(&file, Permissions::from_mode(0o640)).unwrap();
+    said(refused, 3).await;
     assert_eq!((open(&ops()), open(&phone), session()), (401, 200, 401));
 
-    hangup(&format!("ops {} unlimited ops\n", ops()), again, 2).await;
+    changed(&good, again, 2).await;
     assert_eq!((open(&ops()), open(&phone), session()), (200, 401, 200));
     let (status, log) = role.term().await;
     assert_eq!(status.code(), Some(0), "{log}");
-    let bad = log.lines().find(|l| l.contains(refused)).unwrap();
-    assert!(
-        bad.contains("serve_tokens") && bad.contains("line 2"),
-        "{bad}"
-    );
+    let bad: Vec<&str> = log.lines().filter(|l| l.contains(refused)).collect();
+    assert!(bad.iter().all(|l| l.contains("serve_tokens")), "{bad:?}");
+    assert!(bad[0].contains("line 2"), "{bad:?}");
     clean(&log);
     assert!(!log.contains(&phone), "{log}");
 }

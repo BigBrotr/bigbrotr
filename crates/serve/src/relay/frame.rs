@@ -4,7 +4,7 @@
 use bigbrotr_core::doc::ProblemType;
 
 use bigbrotr_core::Event;
-use bigbrotr_query::Filter;
+use bigbrotr_query::{Filter, ServedCount};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -303,12 +303,19 @@ pub(super) fn sent(sub: &str, event: &str) -> String {
     format!(r#"["EVENT",{},{event}]"#, text(&sub))
 }
 
-pub(super) fn count(sub: &str, count: u64) -> String {
+/// `approximate` (NIP-45) stands only beside a number that is not exact.
+pub(super) fn count(sub: &str, n: ServedCount) -> String {
     #[derive(Serialize)]
     struct Count {
         count: u64,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        approximate: bool,
     }
-    text(&("COUNT", sub, Count { count }))
+    let count = Count {
+        count: n.count,
+        approximate: n.is_about,
+    };
+    text(&("COUNT", sub, count))
 }
 
 /// `cap`: the 4th element (NIP-77).

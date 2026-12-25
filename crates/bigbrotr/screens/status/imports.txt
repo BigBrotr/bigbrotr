@@ -3,6 +3,8 @@ verdict   ok · nothing to do
 bigbrotr 0.1.0 · up 1 min · 2027-05-12 08:54 UTC
 census    ● running   no round has ended yet
 maintain  ● running   no job is planned
+stored    about 2.1 M events
+          sightings unknown: ClickHouse did not give it
 import    run 3 of export:Alice \u{202e}archive · 2,143,008 new events
           1 h ago
 disk      412 GB used · 3.19 TB free

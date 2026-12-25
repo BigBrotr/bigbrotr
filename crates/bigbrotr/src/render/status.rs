@@ -452,7 +452,9 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
             vec!["what live misses now is fetched again when it goes on".to_owned()],
         ];
     }
-    let lag = doc.lag.live_p95_s.map(|lag| {
+    // Before the last first connection the lag says little: what a relay sends meanwhile comes after it.
+    let lag = doc.lag.live_p95_s.filter(|_| c.relays.first_dial == 0);
+    let lag = lag.map(|lag| {
         let late = if lag > LIVE_LAG_S {
             held(style, doc, "LiveLagHigh")
         } else {
@@ -475,14 +477,32 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
 /// `1,642 of 1,812 relays answer · 158 do not connect now · 9 wait`. Whether a relay is down is the word of the census.
 /// Every other count is a part of the one total; one of 0 is left out.
 pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
+    let all = collected(r);
+    if all == 0 {
+        return vec!["no relay is read yet".to_owned()];
+    }
     let mut facts = vec![format!(
         "{} of {} answer",
         count(style, r.live.into()),
-        relays(style, collected(r))
+        relays(style, all)
     )];
+    if r.first_dial > 0 {
+        let wait = counted(
+            style,
+            r.first_dial.into(),
+            "waits for its first connection",
+            "wait for their first connection",
+        );
+        let left = (r.first_dial_s).map(|s| format!(", about {}", age(u64::from(s) * 1000)));
+        facts.push(wait + &left.unwrap_or_default());
+    }
     facts.extend(
         [
-            (r.connecting, "connects now", "connect now"),
+            (
+                r.connecting.saturating_sub(r.first_dial),
+                "connects now",
+                "connect now",
+            ),
             (
                 r.spent,
                 "has no new connection left",
@@ -736,32 +756,39 @@ fn ranking(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("rank", &[facts]);
 }
 
-/// What collect has written: rounded with `about`; exact, with the time of the start, in the first hours.
+/// The events that the record has got: rounded with `about`; exact, with the time of the start, in the first hours of
+/// collect.
 fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
     let sightings = vec![sightings(&doc.sightings, short)];
+    let events = doc.stored.map(|n| {
+        let shown = rounded(style, n).map_or_else(|| count(style, n), |v| format!("about {v}"));
+        format!("{shown} {}", if n == 1 { "event" } else { "events" })
+    });
     let Some(n) = &doc.seen else {
         // Without collect, or before it has written, an import can have brought all there is.
-        // An installation that never collected has no such line.
+        // An installation that never collected and imported has no such line.
         let why = doc.sightings.no_count();
         let some =
             doc.sightings.count.is_some_and(|n| n > 0) || why == Some(MissingWord::NotRecorded);
         let of = doc.imported.as_ref().map_or("", |_| " from relays");
-        let nothing = doc.collects.then(|| vec![format!("nothing{of} yet")]);
-        let counted = (doc.collects || some).then_some(sightings);
-        let lines: Vec<_> = nothing.into_iter().chain(counted).collect();
+        let nothing = doc.collects.then(|| format!("nothing{of} yet"));
+        let facts: Vec<String> = events.into_iter().chain(nothing).collect();
+        let counted = (doc.collects || !facts.is_empty() || some).then_some(sightings);
+        let lines: Vec<_> = (!facts.is_empty())
+            .then_some(facts)
+            .into_iter()
+            .chain(counted)
+            .collect();
         if !lines.is_empty() {
             s.row("stored", &lines);
         }
         return;
     };
-    let events =
-        rounded(style, n.events).map_or_else(|| count(style, n.events), |v| format!("about {v}"));
-    let noun = if n.events == 1 { "event" } else { "events" };
-    let mut facts = vec![format!(
-        "{events} {noun} on {}",
-        relays(style, n.relays.into())
-    )];
+    let mut facts: Vec<String> = events.into_iter().collect();
+    if let (Some(of), Some(n)) = (facts.first_mut(), n.relays) {
+        of.push_str(&format!(" on {}", relays(style, n.into())));
+    }
     facts.extend(match first {
         true => vec![format!("since {} UTC", minute(n.since_ms))],
         false => vec![

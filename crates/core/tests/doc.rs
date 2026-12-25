@@ -1701,6 +1701,7 @@ const V02: &[(&str, &str)] = &[
     ("roles.collect.relays.live", "integer"),
     ("roles.collect.relays.beyond_live_budget", "integer"),
     ("roles.collect.relays.connecting", "integer"),
+    ("roles.collect.relays.first_dial", "integer"),
     ("roles.collect.relays.backoff", "integer"),
     ("roles.collect.relays.paused", "integer"),
     ("roles.collect.relays.refusing", "integer"),

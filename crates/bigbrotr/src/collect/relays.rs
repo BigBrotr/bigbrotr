@@ -1,7 +1,9 @@
 //! The live budget (docs/spec/collect.md#relays, "The live budget. No rotation"): which of the relays that collect
-//! reads hold a live socket, and why each other one does not. Pure: the history runner gives it what it knows of the
-//! relays at each read of the registry, and starts and stops the live parts that it says.
+//! reads hold a live socket, and why each other one does not; and the order in which they connect (`turns`). Pure: the
+//! history runner gives it what it knows of the relays at each read of the registry, and starts and stops the live parts
+//! that it says.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 
@@ -137,6 +139,23 @@ pub(super) fn place(candidates: &[Candidate], budget: usize, per_address: usize)
         }
     }
     placed
+}
+
+/// What decides when a relay connects (docs/spec/collect.md#limits, "The order of the turns").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Given {
+    pub(super) relay: RelayId,
+    /// The events dated the last closed day that it gave on that day; 0 with no such number.
+    pub(super) events: u64,
+    /// Its line in the seed list.
+    pub(super) seed: Option<usize>,
+}
+
+/// The order of `relays` in the turns of the pace: the most events first, then the order of the seed list, relays
+/// outside it last, then by relay id.
+pub(super) fn turns(mut relays: Vec<Given>) -> Vec<RelayId> {
+    relays.sort_by_key(|r| (Reverse(r.events), r.seed.unwrap_or(usize::MAX), r.relay));
+    relays.into_iter().map(|r| r.relay).collect()
 }
 
 #[cfg(test)]
@@ -310,6 +329,57 @@ mod tests {
         }
         assert_eq!(LiveBudget.as_str(), "live budget");
         assert_eq!(AddressCap.as_str(), "address cap");
+    }
+
+    // Property: the relays connect in the order of the events of the last closed day, those with an equal number and those
+    // with none in the order of the seed list, then those outside it, by relay id; before the first closed day the seed
+    // list alone decides. Source of truth: docs/spec/collect.md#limits, "The order of the turns"; the orders by hand.
+    #[test]
+    fn turns_go_to_the_relays_that_give_most() {
+        let given = |id, events, seed| Given {
+            relay: RelayId(id),
+            events,
+            seed,
+        };
+        let cases: [(&str, Vec<Given>, &[u32]); 4] = [
+            ("no relay", vec![], &[]),
+            (
+                "no number stored",
+                vec![
+                    given(1, 0, None),
+                    given(2, 0, Some(9)),
+                    given(3, 0, Some(4)),
+                ],
+                &[3, 2, 1],
+            ),
+            (
+                "the number before the list, also of a relay outside it",
+                vec![
+                    given(1, 5, Some(1)),
+                    given(2, 0, Some(2)),
+                    given(3, 700, None),
+                    given(4, 0, None),
+                    given(5, 80, Some(3)),
+                ],
+                &[3, 5, 1, 2, 4],
+            ),
+            (
+                "equal numbers",
+                vec![
+                    given(9, 5, None),
+                    given(7, 5, None),
+                    given(8, 5, Some(2)),
+                    given(6, u64::MAX, None),
+                ],
+                &[6, 8, 7, 9],
+            ),
+        ];
+        for (name, relays, want) in cases {
+            let want: Vec<RelayId> = want.iter().map(|&r| RelayId(r)).collect();
+            let reversed = relays.iter().rev().copied().collect();
+            assert_eq!(turns(relays), want, "{name}");
+            assert_eq!(turns(reversed), want, "{name}, reversed");
+        }
     }
 
     // Property: at "3GB", 5 MB/s and 1,812 active relays, the first 107 of the seed list hold a live socket beside a
