@@ -210,15 +210,18 @@ async fn locked(
         "BEGIN; SELECT pg_advisory_xact_lock({}); {first}",
         Key::EPOCH_NUMBER.sql()
     );
-    // The requests go out in this order, none waits for the answer before it: a client that stalls holds the lock, and
-    // with it the takes of every other writer, for no longer than the server needs.
-    let rows = journal.iter().map(|row| c.execute_typed(ROW, row));
-    let (begun, row, written, committed) = tokio::join!(
+    // The requests go out in this order, and none waits for the answer before it: a client that stalls holds the lock,
+    // and with it the takes of every other writer, for no longer than the server needs. `COMMIT` alone waits for the
+    // answers of the journal rows, so no order of theirs can put one after it.
+    let rows = async {
+        let written = join_all(journal.iter().map(|row| c.execute_typed(ROW, row))).await;
+        (written, c.batch_execute("COMMIT").await)
+    };
+    let (begun, row, (written, committed)) = tokio::join!(
         biased;
         c.batch_execute(&begin),
         c.query_typed_one(sql, values),
-        join_all(rows),
-        c.batch_execute("COMMIT"),
+        rows,
     );
     begun.map_err(pg_error(AT))?;
     let row = row.map_err(pg_error(AT))?;

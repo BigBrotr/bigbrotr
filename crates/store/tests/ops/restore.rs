@@ -274,6 +274,16 @@ pub(crate) async fn read_times(db: &TempDb, from: &str) -> Vec<(u32, i64, i64)> 
 
 /// The restore of the backup `id` at `target` into the pair of `b`, as `on_a_new_host` runs it.
 pub(crate) async fn onto(b: &TempDb, target: &Target, id: &str) -> Result<RestoreDoc, Error> {
+    through(b, b.store(), target, id).await
+}
+
+/// `onto` with the connections of `store`, a store of `b`.
+pub(crate) async fn through(
+    b: &TempDb,
+    store: &Store,
+    target: &Target,
+    id: &str,
+) -> Result<RestoreDoc, Error> {
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
         Folder::new(&format!("{}_out", b.name())),
@@ -281,7 +291,7 @@ pub(crate) async fn onto(b: &TempDb, target: &Target, id: &str) -> Result<Restor
     let user = User::new(b, &secrets);
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
-    restore::run(b.store(), target, &plan_of(id, &secrets, &users, &toml)).await
+    restore::run(store, target, &plan_of(id, &secrets, &users, &toml)).await
 }
 
 /// The rows of every table of the PostgreSQL schema of `db`, by name.

@@ -34,7 +34,7 @@ fn engine_settings_follow_the_machine() {
     // 256 MiB: an eighth, a 16th and a 256th.
     const POSTGRES: &str = "  postgres:\n    command: [postgres, -c, shared_buffers=32MB, -c, maintenance_work_mem=16384kB, \
                             -c, work_mem=1024kB, -c, hash_mem_multiplier=1, -c, max_connections=50, \
-                            -c, autovacuum_max_workers=2, -c, max_parallel_workers_per_gather=0, -c, jit=off]\n";
+                            -c, backend_flush_after=256kB, -c, autovacuum_max_workers=2, -c, max_parallel_workers_per_gather=0, -c, jit=off]\n";
     let of = |files: &[Planned], path: &str| -> String {
         let file = files.iter().find(|f| f.path == path);
         file.unwrap_or_else(|| panic!("{path}")).text.clone()

@@ -46,8 +46,9 @@ const WANT_STATEMENT_IDS: usize = 10_000;
 /// its own beside them; a 16th for a `VACUUM`, a 256th for one sort or hash, so that a large one in every session at once
 /// fits too. The defaults are of a server of no known size: three autovacuum workers with 64 MB each, and a hundred
 /// sessions, are more than the part. A session past the last one is refused, where one more would make the kernel end
-/// them all.
-pub fn server_settings(part: u64) -> [(&'static str, String); 8] {
+/// them all. A session gives what it writes to the disk every 256 kB: the kernel can take a file page back only when it
+/// is on the disk, and pages that wait for a slow disk count in the part.
+pub fn server_settings(part: u64) -> [(&'static str, String); 9] {
     [
         ("shared_buffers", format!("{}MB", part / 8 / (1 << 20))),
         (
@@ -57,6 +58,7 @@ pub fn server_settings(part: u64) -> [(&'static str, String); 8] {
         ("work_mem", format!("{}kB", part / 256 / (1 << 10))),
         ("hash_mem_multiplier", "1".to_owned()),
         ("max_connections", "50".to_owned()),
+        ("backend_flush_after", "256kB".to_owned()),
         ("autovacuum_max_workers", "2".to_owned()),
         ("max_parallel_workers_per_gather", "0".to_owned()),
         ("jit", "off".to_owned()),
