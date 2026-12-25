@@ -670,7 +670,12 @@ fn install_fresh_starts_on_empty_engines() {
         out.unwrap()
     };
     // The folders of dropped data that wait for the sweep.
-    let aside = || names(&dir).iter().filter(|n| n.starts_with("gone-")).count();
+    let aside = || {
+        names(&dir)
+            .iter()
+            .filter(|n| n.starts_with("gone-"))
+            .count()
+    };
     start_old();
     build(&new, &project, &keep(""));
 
