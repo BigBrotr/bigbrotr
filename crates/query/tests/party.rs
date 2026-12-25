@@ -275,6 +275,8 @@ async fn pays_the_same(others: &[(&str, u64)]) {
         format!(r##"{{"#p": ["{A2}"], "since": {T0}, "until": {later}}}"##),
         format!(r#"{{"authors": ["{A1}"], "since": {T0}, "until": {later}}}"#),
         format!(r##"{{"#p": ["{A2}"], "kinds": [1, 4]}}"##),
+        format!(r#"{{"authors": ["{A1}"], "kinds": [1]}}"#),
+        format!(r#"{{"authors": ["{A1}"], "kinds": [1, 4]}}"#),
     ];
     let asked = async || {
         let mut said: Vec<(String, u64, Value)> = Vec::new();
@@ -299,12 +301,17 @@ async fn pays_the_same(others: &[(&str, u64)]) {
                 .unwrap();
             let kept = json!([common::ids_of(&page), page.page.plan]);
             said.push((format!("list {json}"), rows.rows(), kept));
-            let refused = q
-                .events(&f, Newest::OfAnyDate, None, small)
-                .await
-                .unwrap_err();
-            let refused = serde_json::to_value(refused.problem()).unwrap();
-            said.push((format!("refused list {json}"), 0, refused));
+            // a small budget ends the page early, or refuses it
+            let short = match q.events(&f, Newest::OfAnyDate, None, small).await {
+                Ok(page) => json!([
+                    common::ids_of(&page),
+                    page.page.plan,
+                    page.read_to,
+                    page.page.next
+                ]),
+                Err(e) => serde_json::to_value(e.problem()).unwrap(),
+            };
+            said.push((format!("short list {json}"), 0, short));
         }
         said
     };

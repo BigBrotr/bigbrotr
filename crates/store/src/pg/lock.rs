@@ -42,6 +42,8 @@ impl Key {
     /// A collect that waits for a prune holds it in shared mode, and nothing waits for it: the session says that the
     /// process lives (`prune::Waiting`).
     pub(crate) const PRUNE_WAITS: Key = Key::new("prune_waits", "hashtext('prune_waits')::bigint");
+    /// The day job, or a rebuild of a statistics table: `day::LOCK` of `crates/jobs`.
+    pub(crate) const DAY_PASS: Key = Key::new("day_pass", "hashtext('day_pass')::bigint");
     /// One writer at the backup target (docs/spec/deploy.md#backup).
     pub(crate) const BACKUP: Key = Key::new("backup", "hashtext('backup')::bigint");
 

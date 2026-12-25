@@ -29,5 +29,9 @@
   ],
   "next": "eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0",
   "plan": "sessions",
+  "cost": {
+    "rows": 33819,
+    "ms": 99
+  },
   "as_of_ms": 1796812937104
 }

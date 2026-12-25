@@ -5,7 +5,7 @@ mod common;
 
 use std::num::NonZeroUsize;
 
-use bigbrotr_core::doc::{RankDoc, RankedKey};
+use bigbrotr_core::doc::{Cost, RankDoc, RankedKey};
 use bigbrotr_core::rank::{self, Edge, OutGraph, WALKS};
 use bigbrotr_core::{PubKey, nip19};
 use bigbrotr_query::{Query, RankAsk, ReadError, walk};
@@ -125,6 +125,7 @@ async fn list_document() {
         "started_ms",
         "ended_ms",
         "l1",
+        "cost",
     ] {
         assert!(
             head.as_object_mut().unwrap().remove(left).is_some(),
@@ -220,6 +221,7 @@ async fn list_document() {
     ];
     for doc in &mut both {
         doc.page.as_of_ms = 0;
+        doc.page.cost = Cost::default();
     }
     assert_eq!(both[0], both[1]);
 }

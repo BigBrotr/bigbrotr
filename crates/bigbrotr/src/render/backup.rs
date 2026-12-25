@@ -39,18 +39,15 @@ pub(crate) fn list(doc: &ListDoc, style: &Style, listing: &mut Listing) -> Strin
     }
     let unreadable = |u: &Unreadable| {
         let mut row = vec![cell(&u.id, TARGET_CHARS), DASH.to_owned()];
-        let build = u.bigbrotr.as_deref().map(|b| cell(b, BUILD_CHARS));
         if style.tty {
             row.push(DASH.to_owned());
-            row.push(match build {
-                Some(build) => format!("unreadable: of bigbrotr {build}, or changed"),
-                None => "unreadable: damaged".to_owned(),
-            });
+            row.push(format!("unreadable: {}", why(u)));
         } else {
             row.extend([DASH; 3].map(str::to_owned));
             row.push("unreadable".to_owned());
             row.extend([DASH; 3].map(str::to_owned));
-            row.push(build.map_or_else(|| DASH.to_owned(), |b| format!("bigbrotr {b}")));
+            let build = u.bigbrotr.as_deref();
+            row.push(build.map_or_else(|| DASH.to_owned(), |b| format!("bigbrotr {}", inert(b))));
         }
         (u.id.clone(), row)
     };
@@ -95,6 +92,14 @@ pub(crate) fn list(doc: &ListDoc, style: &Style, listing: &mut Listing) -> Strin
     listing.rows(&mut s, style, &columns, &rows);
     listing.next(&mut s, style, doc.next.as_ref());
     s
+}
+
+/// Why the manifest of a backup does not read, as far as the file says it.
+pub(super) fn why(u: &Unreadable) -> String {
+    match u.bigbrotr.as_deref() {
+        Some(build) => format!("of bigbrotr {}, or changed", inert_cut(build, BUILD_CHARS)),
+        None => "damaged".to_owned(),
+    }
 }
 
 /// `proven`, `proven in part: 12 of 112`, `damaged: events March 2026` or `not proven yet` (docs/spec/deploy.md#proofs).

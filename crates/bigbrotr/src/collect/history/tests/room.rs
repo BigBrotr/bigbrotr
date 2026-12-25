@@ -41,7 +41,7 @@ async fn two_relays(
 }
 
 /// The log lines `what` of the runner so far, in order: the plan step and the number fields.
-fn lines(role: &Role, what: &str) -> Vec<(u64, BTreeMap<&'static str, u64>)> {
+pub(super) fn lines(role: &Role, what: &str) -> Vec<(u64, BTreeMap<&'static str, u64>)> {
     told(&role.tapped, what)
 }
 
@@ -179,6 +179,9 @@ async fn sets_that_are_read_start_the_next() {
     }
     let wiring = Wiring {
         room: 8_000_000,
+        // The step of each set that is read moves the clock too: the first relays would be due again before the last
+        // start.
+        step_s: 1,
         every: Duration::from_secs(86_400),
         ..Wiring::default()
     };
@@ -260,7 +263,8 @@ async fn slow_bodies_stop_no_other_relay() {
     let wiring = Wiring {
         room: 2_200_000,
         hold_from,
-        // At a longer step the hourly revisits use up the 18 requests a minute of a relay.
+        // At a longer step a revisit of the two others is nearly always under way, and the last wait of this test wants
+        // a moment with none.
         step_s: 60,
         ..Wiring::default()
     };
@@ -353,8 +357,6 @@ async fn hold_starts_no_session() {
     hold_from.push((walk, Trigger::Check(START_S - 3_601)));
     let wiring = Wiring {
         hold_from,
-        // At a longer step the hourly revisits use up the 18 requests a minute of a relay.
-        step_s: 60,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;

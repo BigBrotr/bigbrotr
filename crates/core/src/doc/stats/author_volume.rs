@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::{AuthorVolumeMeaning, By, KindGroup, MonthCoverage, share};
 use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
 
+use crate::doc::page::costed;
 format_word!(AuthorVolumeFormat, "bigbrotr.stats.author_volume/1");
+costed!(AuthorVolumeDoc: page.cost);
 
 /// A page of the authors of each month and group of kinds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

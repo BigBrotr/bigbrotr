@@ -473,12 +473,10 @@ fn take_relay(request: &mut Request) -> Option<Problem> {
     let (prefix, tail) = RELAY_PREFIXES
         .iter()
         .find_map(|prefix| Some((prefix, path.strip_prefix(prefix)?)))?;
-    if !(tail.starts_with("ws/") || tail.starts_with("wss/")) {
-        return None;
-    }
     let absent = || Some(Problem::no_route("the path holds no canonical relay URL"));
     let Some((relay, sub)) = relay_path::split(tail) else {
-        return absent();
+        // any other word is a route of its own, or none
+        return relay_path::is_written(tail).then(absent).flatten();
     };
     let query = request
         .uri()

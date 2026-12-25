@@ -17,5 +17,9 @@
   "complete_to": "2026-12-09",
   "next": null,
   "plan": "coverage",
+  "cost": {
+    "rows": 32228,
+    "ms": 56
+  },
   "as_of_ms": 1796812937104
 }

@@ -45,9 +45,13 @@ fn event_id(n: u32) -> EventId {
     EventId(hex::decode(id(n)).unwrap().try_into().unwrap())
 }
 
-/// `text` without the time of its data, the last `as_of_ms`.
+/// `text` without the time of its data, the last `as_of_ms`, and without what its read cost.
 fn timeless(text: &str) -> String {
     const KEY: &str = "\"as_of_ms\":";
+    let text = &match text.split_once("\"cost\":{") {
+        Some((head, tail)) => head.to_owned() + tail.split_once('}').unwrap().1,
+        None => text.to_owned(),
+    };
     text.rfind(KEY).map_or_else(
         || text.to_owned(),
         |at| {
@@ -156,7 +160,7 @@ async fn data_routes_equal_query() {
     let doc = q.count(&filter, None, ANSWER).await;
     same(
         addr,
-        "/v1/events/count?%23t=a,b&kinds=1",
+        "/v1/events/count?%23t=a,b&kinds=1&until=4102444800",
         doc,
         "\"count\":39",
     )
@@ -164,7 +168,7 @@ async fn data_routes_equal_query() {
     let doc = q.count(&filter, Some(GroupBy::Kind), ANSWER).await;
     same(
         addr,
-        "/v1/events/count?%23t=a,b&kinds=1&by=kind",
+        "/v1/events/count?%23t=a,b&kinds=1&until=4102444800&by=kind",
         doc,
         "\"items\":[{\"kind\":1,\"count\":39}]",
     )
@@ -508,12 +512,12 @@ async fn relay_routes_equal_query() {
         scope: Scope::Known,
         state: vec![RelayState::Dormant, RelayState::Active],
         q: Some("r1".to_owned()),
-        sort: Sort::Url,
+        sort: Sort::Relay,
         ..RelayFilter::default()
     };
     let doc = q.relays(&f, 4, None, ANSWER).await;
     let next = doc.as_ref().unwrap().next.clone().unwrap();
-    let list = "/v1/relays?scope=known&state=active,dormant&q=r1&sort=url";
+    let list = "/v1/relays?scope=known&state=active,dormant&q=r1&sort=relay";
     same(addr, &format!("{list}&limit=4"), doc, "\"matching\":11").await;
     let doc = q.relays(&f, 4, Some(&next), ANSWER).await;
     let target = format!("{list}&limit=4&cursor={next}");
@@ -548,17 +552,17 @@ async fn relay_routes_equal_query() {
         ..RelayFilter::default()
     };
     let doc = q.relay_counts(&f, RelaysBy::Network, ANSWER).await;
-    let target = "/v1/relays/counts?by=network&scope=known&state=active";
+    let target = "/v1/relays/count?by=network&scope=known&state=active";
     same(addr, target, doc, "\"value\":\"clearnet\"").await;
     let every = RelayFilter::default();
     let doc = q.relay_counts(&every, RelaysBy::State, ANSWER).await;
-    same(addr, "/v1/relays/counts", doc, "\"by\":\"state\"").await;
+    same(addr, "/v1/relays/count", doc, "\"by\":\"state\"").await;
     let f = RelayFilter {
         country: vec!["DE".to_owned(), "US".to_owned()],
         ..RelayFilter::default()
     };
     let doc = q.relay_counts(&f, RelaysBy::Country, ANSWER).await;
-    let target = "/v1/relays/counts?by=country&country=de,US";
+    let target = "/v1/relays/count?by=country&country=de,US";
     same(addr, target, doc, "\"total\":0").await;
 
     // r19 is dormant, so the default scope lacks it
@@ -571,7 +575,7 @@ async fn relay_routes_equal_query() {
         ("wss://nowhere.example", json!([])),
         ("wss://r19.example&scope=collected", json!([])),
     ] {
-        let page = answer(addr, &format!("/v1/relays?url={url}")).await.ok();
+        let page = answer(addr, &format!("/v1/relays?relay={url}")).await.ok();
         let links = page["items"].as_array().unwrap().iter();
         let links: Vec<_> = links.map(|i| i["links"]["self"].clone()).collect();
         assert_eq!(json!(links), found, "{url}: {page}");
@@ -607,6 +611,11 @@ async fn refused_by_name() {
     for (target, fields) in [
         (format!("{event}?marker=1"), json!(["marker"])),
         (format!("{event}?at=marker"), json!(["at"])),
+        (format!("{event}?at=nsec1secret"), json!(["at"])),
+        (
+            "/v1/events?relay=wss://user:secret@r1.example".to_owned(),
+            json!(["relay"]),
+        ),
         (format!("{event}?at=1796812937104"), json!(["at"])),
         ("/v1/events/marker".to_owned(), json!(["id"])),
         (format!("/v1/authors/note{AUTHOR}"), json!(["pubkey"])),
@@ -635,7 +644,7 @@ async fn refused_by_name() {
         ("/v1/relays?limit=0".to_owned(), json!(["limit"])),
         (format!("{checks}?type=marker"), json!(["type"])),
         (
-            "/v1/relays/counts?by=marker&country=DEU&sort=url".to_owned(),
+            "/v1/relays/count?by=marker&country=DEU&sort=relay".to_owned(),
             json!(["by", "country", "sort"]),
         ),
         (
@@ -751,7 +760,13 @@ async fn refused_by_name() {
             .iter()
             .map(|e| e["reason"].to_string())
             .collect();
-        assert!(!reasons.contains("marker"), "{target}: {reasons}");
+        assert!(!reasons.contains("secret"), "{target}: {reasons}");
+        if target.ends_with("?at=marker") {
+            assert!(
+                reasons.contains(r#"marker\" is not Unix seconds, a day 2026-11-28"#),
+                "{reasons}"
+            );
+        }
     }
 }
 

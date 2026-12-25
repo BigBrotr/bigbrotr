@@ -11,9 +11,11 @@ use super::{
     AnalyticsError, Items, MISSES_NONE, MonthRow, NoHolderLeftMeaning, NoParams, NotRecorded,
     PageItem, sum,
 };
+use crate::doc::page::costed;
 use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
 
 format_word!(NoHolderLeftFormat, "bigbrotr.stats.no_holder_left/1");
+costed!(NoHolderLeftDoc: page.cost);
 
 /// A page of the events per month and kind whose copy no audited holder still has, beside those with a holder never
 /// audited and those gone for a stated cause.

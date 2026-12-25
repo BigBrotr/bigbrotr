@@ -38,7 +38,7 @@ pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
 };
 use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, RankArgs, StatsArgs};
-pub(crate) use reference::relay_reference;
+pub(crate) use reference::{is_relay_number, relay_named, relay_reference};
 
 #[derive(Parser, Debug)]
 #[command(name = "bigbrotr", version = bigbrotr_net::VERSION, about = help::ABOUT)]
@@ -67,7 +67,7 @@ pub(crate) struct Global {
     /// Print only the result; on stderr only errors
     #[arg(short, long, global = true, conflicts_with = "verbose")]
     pub(crate) quiet: bool,
-    /// More detail on stderr; -vv adds the engine queries
+    /// More detail on stderr; -vv adds each read of ClickHouse
     #[arg(short, long, global = true, action = ArgAction::Count)]
     pub(crate) verbose: u8,
     /// auto, always or never; NO_COLOR is respected
@@ -275,9 +275,6 @@ pub(crate) enum RelayCmd {
     Check {
         /// A URL, a host (read as wss://) or a relay number
         relay: String,
-        /// Store the checks as a round
-        #[arg(long, hide = true)]
-        store: bool,
     },
     /// Queue one history window of one relay as a job that collect runs
     #[command(hide = true)]

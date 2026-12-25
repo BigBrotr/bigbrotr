@@ -2,7 +2,7 @@ $ bigbrotr status backup
 The backup is damaged: 9,999,999,999,999 parts did not pass the check. A run
 that started 24 h ago has not ended yet.
 target    s3
-room      1.20 TB used · about 1.31 TB in 30 days
+room      1.20 TB used · about 1.31 TB in 30 days · each kept 90 days
 last ok   31 h ago · 2027-05-11 01:54 UTC · 2027-05-11T0140Z
 proven    last proven 12 d 7 h ago · 2027-04-30 01:40 UTC
 running   bigbrotr backup verify --all · started 24 h ago, no end yet
