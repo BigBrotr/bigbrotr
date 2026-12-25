@@ -1499,6 +1499,7 @@ pub(super) mod tests {
         tick.invalid = invalid;
         Listed {
             host_conns_full: None,
+            host_pace: None,
             url: format!("wss://r{relay}.example"),
             row: relay_status::RelayStatus {
                 at: at(at_ms),

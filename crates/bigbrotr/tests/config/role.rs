@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 43] = [
+pub(super) const SET: [(&str, &str); 45] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",

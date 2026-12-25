@@ -607,7 +607,7 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
     pool.credit().set(HISTORY_BYTES);
     let (sink, mut reports) = mpsc::channel(QUEUE);
     // The handle lives until the stop below: a dropped handle stops the history part, and the probe with it.
-    let handle = actor::spawn_probe(RelayId(0), url.clone(), shared, pool, sink);
+    let handle = actor::spawn_probe(RelayId(0), url.clone(), None, shared, pool, sink);
 
     let mut result = handle.probe(ids);
     let mut refused = Vec::new();

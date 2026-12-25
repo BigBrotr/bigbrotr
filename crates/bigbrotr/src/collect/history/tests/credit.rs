@@ -173,13 +173,13 @@ async fn no_step_with_history_off() {
         .await
         .expect("no first step")
         .unwrap();
-    for page in 1..=20 {
+    for n in 1..=20 {
         let probe = bigbrotr_net::probe::Probe {
             class: Class::Paged,
             auth_required: false,
-            page,
             frame_limit: 4_096,
-            broad_filters_refused: false,
+            // The last result is the one that the record is read for.
+            broad_filters_refused: n == 20,
         };
         let steps = Vec::new();
         results
@@ -187,7 +187,8 @@ async fn no_step_with_history_off() {
             .unwrap();
     }
     tokio::time::timeout(DEADLINE, async {
-        while db.store().probes(&relays[..1]).await.unwrap()[0].probe.page != Some(20) {}
+        let relay = &relays[..1];
+        while db.store().probes(relay).await.unwrap()[0].probe.broad_filters_refused != Some(true) {}
     })
     .await
     .expect("the last result is not in the record");

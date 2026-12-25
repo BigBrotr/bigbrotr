@@ -1255,7 +1255,6 @@ async fn sigterm_closes_history_at_w() {
         let probe = bigbrotr_store::pg::Probe {
             class: Some(class),
             probed_at: Some(SystemTime::now()),
-            page: Some(500),
             auth_required: Some(false),
             broad_filters_refused: Some(false),
         };
