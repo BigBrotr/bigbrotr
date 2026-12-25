@@ -262,7 +262,8 @@ async fn seen_in(
     first: Option<(&[PresenceWord], usize)>,
 ) -> Result<(Seen, FirstRelays), LookupError> {
     if head.doc.provenance == Provenance::Off {
-        return Ok((Seen::not_recorded(), FirstRelays::default()));
+        let seen = Seen::without(MissingWord::NotRecorded);
+        return Ok((seen, FirstRelays::default()));
     }
     let reads = Reads::of(door).await?;
     let (seen, first) = reads.seen(&head.doc.event, head.at_ms, first).await?;
@@ -282,9 +283,11 @@ pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found
     let d = event::d_tag(&body).to_owned();
     let mut doc = reads.bare(body).await?;
     (doc.versions, doc.marks.replaced) = reads.coordinate(&doc.event, &d).await?;
-    if doc.provenance == Provenance::Off {
-        Seen::not_recorded().fill(&mut doc);
-    }
+    let word = match doc.provenance {
+        Provenance::Off => MissingWord::NotRecorded,
+        Provenance::All => MissingWord::NotRead,
+    };
+    Seen::without(word).fill(&mut doc);
     Ok(Found {
         doc,
         plan: Plan::Scan,

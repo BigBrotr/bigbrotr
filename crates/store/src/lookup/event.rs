@@ -87,13 +87,12 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// Of an event whose insert period has provenance `off`.
-    pub(super) fn not_recorded() -> Seen {
+    /// Of an event whose relays are not there, for the cause `word`: its insert period has provenance `off`, or a scan
+    /// found it.
+    pub(super) fn without(word: MissingWord) -> Seen {
         let missing = ["sightings", "presence", "write_relays"];
         Seen {
-            missing: missing
-                .map(|field| (field.to_owned(), MissingWord::NotRecorded))
-                .into(),
+            missing: missing.map(|field| (field.to_owned(), word)).into(),
             ..Seen::default()
         }
     }

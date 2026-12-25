@@ -292,7 +292,7 @@ pub(super) fn and_relay(relay: Option<u32>) -> String {
 pub(super) async fn is_collected(r: Reads<'_>, relay: u32) -> Result<bool, ReadError> {
     let sql = format!(
         "SELECT argMax(url, discovered_at), \
-                toBool((SELECT argMax(to_state, at) FROM bigbrotr.relay_state_log WHERE relay = {relay}) = 'active') \
+                ifNull((SELECT argMax(to_state, at) FROM bigbrotr.relay_state_log WHERE relay = {relay}) = 'active', false) \
          FROM bigbrotr.relays WHERE id = {relay} AND network != 'import' \
            AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) = id GROUP BY id"
     );

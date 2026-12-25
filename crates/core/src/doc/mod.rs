@@ -443,6 +443,8 @@ pub enum MissingWord {
     OverBudget,
     /// Every kind of the filter is one that a public installation shows only with a token.
     RestrictedKind,
+    /// The way that the event was read does not reach it: a scan finds the body only.
+    NotRead,
 }
 
 impl MissingWord {
@@ -457,6 +459,7 @@ impl MissingWord {
             MissingWord::NotKeptPerInsertDay => "not kept per insert day",
             MissingWord::OverBudget => "over budget",
             MissingWord::RestrictedKind => "restricted kind",
+            MissingWord::NotRead => "not read",
         }
     }
 }

@@ -63,7 +63,7 @@
     },
     "presence": {
       "title": "Presence",
-      "description": "Null with provenance `off`.",
+      "description": "Null with provenance `off`, and in the answer of a scan.",
       "anyOf": [
         {
           "$ref": "#/$defs/EventPresence"
@@ -92,7 +92,7 @@
     },
     "sightings": {
       "title": "Sightings",
-      "description": "Null with provenance `off`.",
+      "description": "Null with provenance `off`, and in the answer of a scan.",
       "anyOf": [
         {
           "$ref": "#/$defs/SightingCounts"
@@ -131,7 +131,7 @@
     },
     "write_relays": {
       "title": "Write relays",
-      "description": "Null when no stored version of the author's kind 10002 held at `created_at`, when that version is stored at `meta`, and with provenance `off`.",
+      "description": "Null when no stored version of the author's kind 10002 held at `created_at`, when that version is stored at `meta`, with provenance `off`, and in the answer of a scan.",
       "anyOf": [
         {
           "$ref": "#/$defs/WriteRelays"
@@ -541,6 +541,11 @@
           "description": "Every kind of the filter is one that a public installation shows only with a token.",
           "type": "string",
           "const": "restricted_kind"
+        },
+        {
+          "description": "The way that the event was read does not reach it: a scan finds the body only.",
+          "type": "string",
+          "const": "not_read"
         }
       ]
     },

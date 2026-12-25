@@ -12,7 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{CheckType, Health, MissingWord, Network, RelayState};
+use bigbrotr_core::doc::{
+    CheckType, Health, Missing, MissingWord, Network, Provenance, RelayState,
+};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Time;
@@ -522,6 +524,13 @@ async fn scan_under_sql_limits() {
         (id.clone(), created_at)
     );
     assert!(found.sightings.is_none() && found.presence.is_none());
+    // the relays of the event are recorded, so the answer says that nobody read them
+    let parts = ["sightings", "presence", "write_relays"];
+    let not_read = Missing(parts.map(|f| (f.to_owned(), MissingWord::NotRead)).into());
+    assert_eq!(
+        (found.provenance, found.missing),
+        (Provenance::All, not_read)
+    );
     for (hex, since) in [("ab".repeat(32), T0), (id, created_at + 1)] {
         let e = q.event_scan(&event_id(&hex), since).await.unwrap_err();
         let (status, kind, _, exit) = refusal(&e);
@@ -655,7 +664,7 @@ async fn doors_have_the_budget() {
         "AS absent_as_of, proof",
         "FROM checks",
         "bb_session",
-        "bb_relay",
+        "SELECT DISTINCT url",
         "FROM rounds",
         "FROM config_log",
         "relays_collected",

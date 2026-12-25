@@ -6,8 +6,8 @@
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, RoleState,
-    SessionsDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, Health, Missing, MissingWord, RelayDoc, RelayState,
+    RelaysDoc, RoleState, SessionsDoc,
 };
 use bigbrotr_core::relay_state::{Failing, Words};
 use bigbrotr_store::lookup::Candidates;
@@ -383,6 +383,12 @@ fn event_references() -> Vec<Reference> {
     vec![
         Reference::new("event/event", attic, &attic_event(), both),
         Reference::new("event/deleted", attic, &deleted_event(), both),
+        Reference::new(
+            "event/scan",
+            format!("{attic} --scan --since 2027-05-14"),
+            &scanned_event(),
+            both,
+        ),
         Reference::new(
             "event/coordinate",
             format!("bigbrotr event 30023:{author}:attic-log"),
@@ -1175,6 +1181,29 @@ fn provenance_off_not_recorded() {
         "{marks}"
     );
     assert_eq!(after.trim(), "provenance not recorded in this period");
+}
+
+/// That note as a scan finds it.
+fn scanned_event() -> (EventDoc, EventRelaysDoc) {
+    let (mut event, mut page) = attic_event();
+    (event.sightings, event.presence, event.write_relays) = (None, None, None);
+    let parts = ["sightings", "presence", "write_relays"];
+    event.missing = Missing(parts.map(|f| (f.to_owned(), MissingWord::NotRead)).into());
+    page.items.clear();
+    (event, page)
+}
+
+/// Property: the text of a scan says that nobody read where the event was seen, never that this was not recorded: the
+/// scan finds the body only. Source of truth: docs/spec/api.md#res-event ("event --scan").
+#[test]
+fn a_scan_says_not_read() {
+    let (doc, page) = scanned_event();
+    let text = event(&doc, &page.items, &TTY);
+    assert!(
+        text.ends_with("\n\nprovenance not read: a scan gives the event only\n"),
+        "{text}"
+    );
+    assert!(!text.contains("not recorded"), "{text}");
 }
 
 /// That note after its author asked for its deletion, and every relay to forget its events.
