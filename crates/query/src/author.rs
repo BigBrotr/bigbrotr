@@ -542,7 +542,7 @@ impl<'a> Author<'a> {
         let mut words = Vec::new();
         // One request without its tags can name any of the events, so the count would be too low.
         let mut known = |field, kind, n| {
-            let is_known = self.q.has_tags(kind, &periods);
+            let is_known = self.q.has_requests(kind, &periods);
             if !is_known {
                 words.push((field, self.q.not_known(kind)));
             }

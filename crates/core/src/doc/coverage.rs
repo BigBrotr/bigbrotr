@@ -10,7 +10,9 @@ use super::{CountError, Page, add_up};
 use crate::Method;
 use crate::session::Status;
 
+use super::page::costed;
 format_word!(CoverageFormat, "bigbrotr.coverage/1");
+costed!(CoverageDoc: page.cost);
 
 /// A page of the history coverage of the collected relays, per relay and method or per `created_at` month.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

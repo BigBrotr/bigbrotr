@@ -12,9 +12,11 @@ use super::{
     AnalyticsError, ArrivalSpreadMeaning, Items, MISSES_NONE, MonthRow, NoParams, NotRecorded,
     PageItem, sum,
 };
+use crate::doc::page::costed;
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(ArrivalSpreadFormat, "bigbrotr.stats.arrival_spread/1");
+costed!(ArrivalSpreadDoc: page.cost);
 
 /// A page of the arrival spread per month, kind and band of k: the histogram, with the buckets of its nearest-rank p50
 /// and p95 and its largest one. Two bands are never pooled: the spread grows with k.

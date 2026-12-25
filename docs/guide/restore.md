@@ -11,9 +11,9 @@ first sighting. What you deleted or lowered with `prune` after the backup is the
 **Stop the old installation first**, when it still runs: `docker compose down` in its folder. For a trial of a
 restore, let it run. You need no copy of the backups for it: a restore only reads them.
 
-You need the backup target and the copy of `identity_key`. Mount the disk of the backup, or have the key of the object
+You need the backup target and the copy of `identity_key`, and of `probe_key` when you had one. Mount the disk of the backup, or have the key of the object
 store at hand. Take the image of the version that made the backup: another version can refuse it, names the right one, and
-writes nothing. Then make the folder, with the key in its place. `init --restore` asks nothing, because the backup has the
+writes nothing. Then make the folder, with each key in its place. `init --restore` asks nothing, because the backup has the
 answers:
 
 <!-- test: run:restore -->

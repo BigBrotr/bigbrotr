@@ -811,6 +811,12 @@ impl Table {
         }
     }
 
+    /// The connections of this process that reached `relay`, less those that the role called `written`.
+    pub fn reached(&self, relay: &RelayUrl) -> i64 {
+        let state = self.inner.state();
+        state.relays.get(relay.as_str()).map_or(0, |b| b.unwritten)
+    }
+
     /// From now on each new connection that the table lets through (`admit`) goes to the returned receiver once, and
     /// once more, as one that comes `back`, when its dial ends before TCP is up; for the role to write in the budgets
     /// that it shares with the other roles and the CLI (docs/spec/collect.md#limits). A dial that ends before the count

@@ -206,6 +206,47 @@ mod status {
         assert_eq!((s.socket, s.next_attempt_ms), (Socket::Connected, None));
     }
 
+    /// A live dial that waits for a new connection of the budget: `spent`, with the time at which the next one is back,
+    /// and `connected` from then on. Source of truth: docs/spec/collect.md#limits, by hand: the 12 of the relay
+    /// are gone, and the first is back 200 s after the retry; the upgrades of the replay relay.
+    #[tokio::test(start_paused = true)]
+    async fn dial_with_a_spent_budget() {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        net.kill(0).await;
+        until(
+            &mut run,
+            |r| matches!(r, Report::SessionEnd(e) if e.method == Method::Live),
+        )
+        .await;
+        settle().await;
+        let retry_ms = run.actor.status().next_attempt_ms.unwrap();
+        let next_ms = retry_ms + 200_000;
+        // The other roles took 11; the one of this actor, which no role wrote, comes on top.
+        run.table.told(&run.url, next_ms + 10 * 300_000, 0);
+        assert_eq!(run.actor.status().socket, Socket::Backoff);
+        net.restart(0).await.unwrap();
+        tokio::time::sleep_until(instant_of(&run, retry_ms)).await;
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!(
+            (s.socket, s.next_attempt_ms),
+            (Socket::Spent, Some(next_ms))
+        );
+        until(
+            &mut run,
+            |r| matches!(r, Report::SessionOpen(o) if o.method == Method::Live),
+        )
+        .await;
+        settle().await;
+        let upgrades = net.counters(0).upgrades;
+        assert_eq!(upgrades.len(), 2);
+        assert!(run.clock.unix_ms_at(upgrades[1]) >= next_ms);
+        let s = run.actor.status();
+        assert_eq!((s.socket, s.next_attempt_ms), (Socket::Connected, None));
+    }
+
     /// The series of `bb_net_sockets{state}` that the actors fill: one per actor with a live part.
     fn sockets(metrics: &NetMetrics) -> Vec<(Socket, i64)> {
         [

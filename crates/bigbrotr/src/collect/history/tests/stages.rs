@@ -86,10 +86,10 @@ pub(super) fn summary(role: &Role) -> (u32, u32, u32) {
 // (`holding`); `sessions FINAL` and the depth limits read by the SQL of this file, with the rule worked by hand
 // (`done_by_sql`). The bodies of 2023-10 are stored before the start, so B's month of 2023-10 asks no body; the tap holds
 // every report of B from its first body of 2023-09 on, so B stays inside that month until the test releases it. B's
-// depth limit, 2023-07-01, keeps its walk within the new connections of one relay in an hour (`CONNECTIONS_PER_RELAY`
-// of the host table on the wall clock; down to 0 it would need 50). Hostile: A refuses every `REQ` below 2023-11-01, C
-// refuses every connection. Race: the plan steps on while B's reports wait in the tap. Restricted: C's host pause, and
-// B's depth limit as the spot checks write it.
+// depth limit, 2023-07-01, keeps its walk within the new connections of one relay (`CONNECTIONS_PER_RELAY` of the host
+// table, on the wall clock without `plan_net`; down to 0 it would need 50). Hostile: A refuses every `REQ` below
+// 2023-11-01, C refuses every connection. Race: the plan steps on while B's reports wait in the tap. Restricted: C's host
+// pause, and B's depth limit as the spot checks write it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_done_by_sql() {
     const SEP_15: u64 = OCT_15 - 30 * 86_400;

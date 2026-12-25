@@ -56,7 +56,7 @@ memory = "6GB"                       # the whole installation; computed need for
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is unknown until 24 h of collection
-# quiet_hour = "03:00"               # the daily backup and checks start here; UTC, or "03:00+09:00"
+# quiet_hour = "03:00"               # start of the heavy daily jobs; UTC, or "03:00+09:00"; the statistics at 00:15 UTC
 
 [serve]
 # access = "private"                 # every request needs a token (bigbrotr open); "public": anyone reads the pages, /v1 and the relay
@@ -75,3 +75,4 @@ memory = "6GB"                       # the whole installation; computed need for
 # requests_per_minute = 60           # the most to one relay host; collect finds what each host takes, from 18 up
 # page_max = 5000                    # the most events of one request; less when the relay or the memory gives less
 # arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay
+# backups = "35 days"                # how long a daily backup stays at the target; the newest, and one with a tag, longer

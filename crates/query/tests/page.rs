@@ -123,10 +123,12 @@ async fn envelope_schema() {
                 "skipped_kinds",
                 "restricted_kinds",
                 "missing",
+                "marks_to",
                 "until",
                 "read_to",
                 "next",
                 "plan",
+                "cost",
                 "as_of_ms",
             ];
             let mut envelope = set(envelope);
@@ -135,7 +137,18 @@ async fn envelope_schema() {
                 assert_eq!(doc["not_found"], serde_json::json!([]), "{fields}");
                 assert_eq!(doc["restricted"], serde_json::json!([]), "{fields}");
             }
+            if is_arrival {
+                envelope.insert("behind_ms");
+            }
             assert_eq!(keys(&doc), envelope, "{fields}");
+            // a page that finds nothing can read nothing: the estimate says so
+            let has_rows = doc["items"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty());
+            assert!(
+                !has_rows || doc["cost"]["rows"].as_u64() > Some(0),
+                "{fields}: {doc}"
+            );
             assert_eq!(doc["format"], "bigbrotr.events/1");
             assert_eq!(doc["plan"], plan, "{fields}");
             assert_eq!(doc["skipped_kinds"], serde_json::json!([]));
@@ -166,10 +179,13 @@ async fn envelope_schema() {
             "format",
             "count",
             "basis",
+            "coverage",
+            "cite",
             "skipped_kinds",
             "restricted_kinds",
             "missing",
             "plan",
+            "cost",
             "as_of_ms",
         ];
         assert_eq!(keys(&doc), set(of_count), "{fields}");
@@ -420,7 +436,9 @@ async fn newest_ends_after_the_request() {
     );
     valid("events", &page);
     let first = asked(r#"{"limit": 2}"#, at, None).await;
-    assert_eq!(first, asked(r#"{"limit": 2}"#, at + 29, None).await);
+    let mut again = asked(r#"{"limit": 2}"#, at + 29, None).await;
+    again.page.cost = first.page.cost;
+    assert_eq!(first, again);
     let next = next_of(&first);
     // an event of a minute later is new by then, and on no page of this walk
     let last = asked(r#"{"limit": 2}"#, at + 3_600, next.as_ref()).await;
@@ -635,7 +653,7 @@ async fn marks_of_items() {
 }
 
 // Property: an item whose requests are not known has `null` for their marks, never false, and the page names the reason:
-// before the first closed day of the job, where the installation stores no request of the kind, and where a period of it
+// before the first closed day of the job and where the item arrived after the last one, where the installation stores no request of the kind, and where a period of it
 // stored them with no tags, at `meta`; a request that it has from before still marks its event. A page with no item has
 // no reason. Source of truth: docs/spec/data.md#current-state ("Levels"), docs/spec/config.md#change-level and
 // docs/spec/api.md#conventions ("Missing words").
@@ -686,11 +704,23 @@ async fn marks_not_known() {
             .unwrap();
         assert_eq!((empty.items, empty.missing.0), (Some(vec![]), vec![]));
     };
-    let word = MissingWord::NotMeasured;
+    let word = MissingWord::NotYet;
+    let not_yet = [(deletion, word), (vanish, word)];
     let q = query(&db).await;
-    check(&q, [(None, None); 2], &[(deletion, word), (vanish, word)]).await;
+    let marks_to = async || {
+        let all = filter("{}");
+        let page = q.events(&all, Newest::OfAnyDate, None, ANSWER).await;
+        page.unwrap().marks_to
+    };
+    check(&q, [(None, None); 2], &not_yet).await;
+    assert_eq!(marks_to().await, None);
+
+    done(&db, "deletion", INS - 1, "ok").await;
+    check(&q, [(None, None), (Some(true), None)], &not_yet).await;
+    assert_eq!(marks_to().await.as_deref(), Some("2026-11-27"));
 
     done(&db, "deletion", INS, "ok").await;
+    assert_eq!(marks_to().await.as_deref(), Some("2026-11-28"));
     let no = Some(false);
     check(&q, [(no, no), (Some(true), no)], &[]).await;
     let word = MissingWord::NotCollected;
@@ -908,7 +938,8 @@ mod events {
         ] {
             run(&db, &sql).await;
         }
-        done(&db, "deletion", INS, "ok").await;
+        // E0 is on the day INS + 3
+        done(&db, "deletion", INS + 3, "ok").await;
         rebuild(&db, &ALL).await;
         rebuild_day(&db, &ALL, INS + 2).await;
         arrive(&db, &format!("{E0} + created_at % 3"), "1").await;
@@ -968,10 +999,11 @@ mod events {
             for item in page.items.iter_mut().flatten() {
                 item.relays = None;
             }
-            let plain = q
+            let mut plain = q
                 .events(&without, Newest::OfAnyDate, None, ANSWER)
                 .await
                 .unwrap();
+            plain.page.cost = page.page.cost;
             assert_eq!(plain, page, "{json}");
         }
     }

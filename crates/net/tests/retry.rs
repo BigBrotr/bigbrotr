@@ -207,7 +207,7 @@ mod retry {
         );
         let t0 = net.counters(2).upgrades[0];
         let pause = open.table.paused(&open.url).expect("the host is paused");
-        // Budget left: 2 connections of the 60 of the hour, and half of the 18 requests a minute.
+        // Budget left: 58 of the 60 connections, and half of the 18 requests a minute.
         assert_eq!(open.table.pace_of(&open.url), REQUESTS_PER_MINUTE / 2);
 
         let mut late = open.beside(net.addr(1), RelayId(8));

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use bigbrotr_core::doc::Quota;
-use bigbrotr_query::{Budget, RowCount};
+use bigbrotr_query::{Budget, RowCount, in_a_slot};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
@@ -300,7 +300,7 @@ impl Shares {
             &self.anonymous
         };
         match queue.second() {
-            Some(_second) => tokio::join!(first, second),
+            Some(_second) => tokio::join!(first, in_a_slot(second)),
             None => (first.await, second.await),
         }
     }

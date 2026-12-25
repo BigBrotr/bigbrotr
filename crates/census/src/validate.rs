@@ -81,7 +81,7 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
     }
     let turn = net.turn(url).await;
     let _place = net.tor_place(url.network()).await;
-    // The dial counts in the hour that it starts in, which a wait for the turn can have reached after `at_ms`.
+    // The dial counts at the time that the turn came, which can be long after `at_ms`.
     let at = system_time(net.clock.unix_ms());
     let kept = if net.beside_live { LIVE_PER_RELAY } else { 0 };
     match budget_beside(net, url, at, Share::Unit, (kept, 0)).await {

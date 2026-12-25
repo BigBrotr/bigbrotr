@@ -354,7 +354,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut longest = u64::MAX;
         while let Some(mut p) = todo.pop() {
             // After a silence the pieces grow from the hour that follows it, also with `COUNT`: at most one more silence
-            // finds the length that the relay serves, and the session fits the connections of an hour.
+            // finds the length that the relay serves, and the session fits the connections that history has in a row.
             let grows = !counts || longest < u64::MAX;
             let by_room = if grows { sized.length() } else { None };
             let length = by_room.map_or(longest, |l| l.min(longest));

@@ -18,7 +18,7 @@ use super::manifest::Manifest;
 use super::piece::Pieces;
 use super::proof::{BadPart, Known, Proofs, Trust, known};
 use super::target::Target;
-use super::{NotRead, read_manifest};
+use super::{manifest_path, read_manifest};
 use crate::Error;
 use crate::lookup::cursor;
 
@@ -44,6 +44,41 @@ pub struct Unreadable {
     pub id: String,
     /// The version that wrote it, as the file says; null when it says none.
     pub bigbrotr: Option<String>,
+}
+
+impl Unreadable {
+    /// What is wrong with it.
+    pub(crate) fn what(&self) -> String {
+        let path = manifest_path(&self.id);
+        match &self.bigbrotr {
+            Some(build) => format!(
+                "{path} at the target is not a manifest that this build reads: another build, bigbrotr {build}, wrote it, \
+                 or it was changed since"
+            ),
+            None => format!(
+                "{path} at the target is not a bigbrotr.backup/1 manifest of backup {}",
+                self.id
+            ),
+        }
+    }
+
+    /// The way on.
+    pub(crate) fn fix(&self) -> String {
+        format!(
+            "check the target; move backups/{} out of it if that backup is damaged, or use an empty folder: only the build \
+             that made a backup restores it",
+            self.id
+        )
+    }
+}
+
+impl From<Unreadable> for Error {
+    fn from(e: Unreadable) -> Error {
+        Error::BackupFailed {
+            detail: format!("{}; nothing was written or deleted", e.what()),
+            fix: e.fix(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -127,10 +162,7 @@ pub async fn page(target: &Target, limit: usize, after: Option<&str>) -> Result<
         last = Some(id);
         match read {
             Ok(m) => doc.items.push(item(&m, &known, take.as_deref())),
-            Err(NotRead { id, build }) => doc.unreadable.push(Unreadable {
-                id,
-                bigbrotr: build,
-            }),
+            Err(e) => doc.unreadable.push(e),
         }
     }
     Ok(doc)

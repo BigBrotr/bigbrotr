@@ -93,3 +93,4 @@ files       .env generated block matches
   page_max      5,000 → 1,878 events at this memory       default
   quiet_hour    03:00                                     default
   arrivals      35 days                                   default
+  backups       35 days                                   default

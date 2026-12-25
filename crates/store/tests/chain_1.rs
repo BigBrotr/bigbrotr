@@ -19,7 +19,7 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
-use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::testkit::{self, INSERT_INTO, TempDb};
 use bigbrotr_store::writer::{Ack, Change, SessionMethod, SessionRow, Stream};
 use sha2::{Digest, Sha256};
 
@@ -226,9 +226,10 @@ async fn ack_line_follows_the_transaction() {
 
 // Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival, then one insert
 // of events, which makes one part for each month partition, then sightings and the four locators, then sessions; each
-// starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every INSERT of
-// the user collect in this database) and its part log (the partition and rows of the parts of each INSERT, as the DDL
-// partitions them).
+// starts after the one before finished. What a view writes belongs to the insert of its table: `collect_span` is in the
+// insert of sessions and has none of its own. Source of truth: the query log of ClickHouse (start and end of every
+// INSERT of the user collect in this database) and its part log (the partition and rows of the parts of each INSERT, as
+// the DDL partitions them).
 #[tokio::test]
 async fn chain_order_events_first() {
     let db = TempDb::without_fsync().await;
@@ -254,9 +255,12 @@ async fn chain_order_events_first() {
     // hosts, relays, by_arrival, events, sightings, the four locators, sessions (`TempDb::query_log`).
     let log: Vec<(String, i64, i64, String)> = db
         .query_log(
-            "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
-             toUnixTimestamp64Micro(event_time_microseconds), query_id FROM system.query_log \
-             WHERE current_database = ? AND endsWith(user, '_collect') AND query_kind = 'Insert' AND type = 'QueryFinish'",
+            &format!(
+                "SELECT {INSERT_INTO}, toUnixTimestamp64Micro(query_start_time_microseconds), \
+                 toUnixTimestamp64Micro(event_time_microseconds), query_id FROM system.query_log \
+                 WHERE current_database = ? AND endsWith(user, '_collect') AND query_kind = 'Insert' \
+                 AND type = 'QueryFinish'"
+            ),
             10,
         )
         .await;

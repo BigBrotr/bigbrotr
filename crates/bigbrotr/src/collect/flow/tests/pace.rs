@@ -3,7 +3,7 @@
 use super::*;
 use crate::turns::Turns;
 
-/// 2026-12-09 22:30:00 UTC, so no run of a test crosses the UTC hour of the connection budget.
+/// 2026-12-09 22:30:00 UTC.
 const HALF_HOUR: i64 = 1_796_855_400_000;
 const RELAYS: usize = 60;
 

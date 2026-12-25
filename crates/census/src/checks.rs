@@ -50,9 +50,7 @@ use bigbrotr_core::retry;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{RelayId, unix_ms};
-use bigbrotr_net::addr::{
-    Clock, Kind, LIVE_PER_HOST, LIVE_PER_RELAY, NewConnection, Part, RequestSlot, Table,
-};
+use bigbrotr_net::addr::{Clock, Kind, LIVE_PER_HOST, LIVE_PER_RELAY, Part, RequestSlot, Table};
 use bigbrotr_net::dial::{self, Guard, Kept, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step};
 use bigbrotr_net::msg::{ClientMsg, Filter};
@@ -65,7 +63,7 @@ use bigbrotr_store::pg::rows::relay_status::{RelayStatus, Socket as SocketState}
 use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use tokio::sync::{Semaphore, SemaphorePermit, mpsc, watch};
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -132,8 +130,8 @@ pub struct Net<R> {
     pub(crate) parts: Parts,
     /// collect runs beside the census: a dial leaves the live sockets of the relays their part.
     pub(crate) beside_live: bool,
-    /// The new connections of the table, for those that come back (`Net::write_asks`).
-    dials: std::sync::Mutex<mpsc::UnboundedReceiver<NewConnection>>,
+    /// The URL of each connection that the budget counted and that reached nothing, for `Net::write_asks`.
+    back: Arc<Mutex<Vec<RelayUrl>>>,
     /// What the role asked since the last write (`Net::write_asks`).
     pub(crate) asks: Asks,
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Duration>>>>>,
@@ -157,6 +155,7 @@ pub(crate) struct Turn {
     clock: Arc<dyn Clock>,
     table: Table,
     urls: Vec<RelayUrl>,
+    back: Arc<Mutex<Vec<RelayUrl>>>,
     opened: bool,
 }
 
@@ -166,9 +165,12 @@ impl Turn {
     /// or for its host, which the budget rows do not always say: no row counts a dial to a host with no relay. The open
     /// ends there, with no connection, and the turn leaves no gap: a dial that waited in the turn would hold every other
     /// open of the census to the host, and so each round, until one comes back. The count of the dial stays in the
-    /// budget rows, which were behind the table.
+    /// budget rows, which were behind the table. An open that ended gives back the count of each URL that it did not
+    /// reach, also one that failed before the table counted it: a name with no address, an address that the guard refuses.
     pub(crate) async fn open<T>(mut self, open: impl Future<Output = T>) -> Option<T> {
         self.opened = true;
+        let reached = |url: &RelayUrl| self.table.reached(url);
+        let before: Vec<i64> = self.urls.iter().map(reached).collect();
         let mut open = pin!(open);
         // The table marks the wait in the poll in which the dial comes to it.
         let done = poll_fn(|cx| match open.as_mut().poll(cx) {
@@ -177,6 +179,12 @@ impl Turn {
             Poll::Pending => Poll::Pending,
         })
         .await;
+        if done.is_some() {
+            let urls = self.urls.iter().zip(before);
+            let lost = urls.filter(|(url, before)| reached(url) == *before);
+            let mut back = self.back.lock().unwrap_or_else(PoisonError::into_inner);
+            back.extend(lost.map(|(url, _)| url.clone()));
+        }
         self.opened = done.is_some();
         done
     }
@@ -211,9 +219,8 @@ impl<R> Net<R> {
     ) -> Net<R> {
         table.pace(gap);
         table.part(Part::CENSUS);
-        let dials = std::sync::Mutex::new(table.new_connections());
         Net {
-            dials,
+            back: Arc::default(),
             guard,
             resolver,
             table,
@@ -297,13 +304,7 @@ impl<R> Net<R> {
     /// rows, and gives back the connections whose dial never reached a relay. The run calls it at each tick and at its
     /// clean stop. Asks not written: the next call writes them. A connection not given back comes back by itself.
     pub async fn write_asks(&self) {
-        let mut back = Vec::new();
-        {
-            let mut dials = self.dials.lock().unwrap_or_else(PoisonError::into_inner);
-            while let Ok(new) = dials.try_recv() {
-                back.extend(new.back.then_some(new.relay));
-            }
-        }
+        let back = std::mem::take(&mut *self.back.lock().unwrap_or_else(PoisonError::into_inner));
         for url in back {
             if let Err(e) = self.coordination.give_back(&url).await {
                 tracing::warn!(error = %e, "a connection that reached no relay is not given back");
@@ -385,6 +386,7 @@ impl<R> Net<R> {
             clock: Arc::clone(&self.clock),
             table: self.table.clone(),
             urls: vec![url.clone()],
+            back: Arc::clone(&self.back),
             opened: false,
         }
     }
@@ -1611,10 +1613,11 @@ pub(crate) async fn ask(
     }
 }
 
-/// Collect reads a relay when its socket state is `connected` or `backoff`: its live socket, or its own connection
-/// attempts, are the rounds of the relay (docs/spec/census.md#cadence, `active` · down).
+/// Collect reads a relay when its socket state is `connected`, `backoff` or `spent`: its live socket, or its own
+/// connection attempts, are the rounds of the relay (docs/spec/census.md#cadence, `active` · down).
 fn collect_reads(status: Option<&RelayStatus>) -> bool {
-    status.is_some_and(|s| matches!(s.tick.socket, SocketState::Connected | SocketState::Backoff))
+    use SocketState::{Backoff, Connected, Spent};
+    status.is_some_and(|s| matches!(s.tick.socket, Connected | Backoff | Spent))
 }
 
 /// The step of the retry ladder of an `active` `down` relay that collect does not read, when the newest change of the
