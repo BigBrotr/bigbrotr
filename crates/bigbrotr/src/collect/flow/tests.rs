@@ -1048,7 +1048,7 @@ type Clocks = Lanes<Arc<dyn store_chain::Clock>>;
 fn wall() -> Clocks {
     Lanes {
         live: Arc::new(store_chain::Wall),
-        bulk: Arc::new(testkit::Short),
+        bulk: Arc::new(testkit::Short(Lane::Bulk)),
     }
 }
 

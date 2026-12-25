@@ -1,4 +1,7 @@
 $ bigbrotr status census
+verdict   warn · RoleLate: census late 47 s
+          fix: bigbrotr status collect
+               docker compose logs census --tail 50
 The last round judged no relay: this host had no working network. Look at its
 network.
 census    ● running   since 2026-12-02 09:14 UTC · last check 1 min ago

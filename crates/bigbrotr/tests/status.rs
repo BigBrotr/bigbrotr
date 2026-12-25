@@ -414,7 +414,7 @@ async fn relays_and_backup_parts() {
     for line in [
         "daily\twss://small.example.net\tover the limit of live relays at one address\n",
         "waiting\tpaused.example.net\twaits (rate limit)\t429\tends in ",
-        "down\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
+        "backoff\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
@@ -422,7 +422,7 @@ async fn relays_and_backup_parts() {
 
     let text = stdout(&with_file(&listed, &["status", "relays"], &env));
     assert!(
-        text.contains("\ndaily\tnone\nwaiting\tnone\ndown\twss://down.example.net\t"),
+        text.contains("\ndaily\tnone\nwaiting\tnone\nbackoff\twss://down.example.net\t"),
         "{text}"
     );
 
