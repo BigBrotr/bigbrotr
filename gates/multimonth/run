@@ -307,8 +307,8 @@ insert_locator() {  # TABLE K LO HI CA: the rows of the locator TABLE for the ev
   case $1 in
     id_index) echo "INSERT INTO $DB.id_index (id8, created_at, kind, pk4)
                 SELECT substring(nid, 1, 8), ca, kind, substring(npk, 1, 4) FROM $src";;
-    tags) echo "INSERT INTO $DB.tags (name, value, created_at, kind, pk4, id4, ins)
-            SELECT t[1], t[2], ca, kind, substring(npk, 1, 4), substring(nid, 1, 4), toUInt16(today())
+    tags) echo "INSERT INTO $DB.tags (name, value, created_at, kind, pk4, id4)
+            SELECT t[1], t[2], ca, kind, substring(npk, 1, 4), substring(nid, 1, 4)
             FROM $src ARRAY JOIN tags AS t WHERE length(t) >= 2 AND match(t[1], '^[A-Za-z]\$')";;
     by_time) echo "INSERT INTO $DB.by_time (kind, created_at, id8, pk4)
                SELECT kind, ca, substring(nid, 1, 8), substring(npk, 1, 4) FROM $src";;
