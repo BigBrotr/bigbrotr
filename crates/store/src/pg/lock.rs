@@ -224,9 +224,10 @@ impl JobLock {
     }
 }
 
-/// The application name of the session of a job lock on `key`, by which `role_status::sessions` knows its holder.
+/// The application name of the session of a job lock on `key`, by which `role_status::sessions` knows its holder. It reads
+/// as no command of the CLI.
 pub(crate) fn holder(key: &Key) -> String {
-    format!("bigbrotr lock {}", key.name)
+    format!("bigbrotr:lock:{}", key.name)
 }
 
 /// A new PostgreSQL session for the job lock `key`.
