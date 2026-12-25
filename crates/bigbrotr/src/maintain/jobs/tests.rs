@@ -36,7 +36,9 @@ use super::*;
 use crate::alerts::notify::tests::courier;
 use crate::config::ARRIVALS;
 use crate::maintain::tick::Maintain;
-use crate::maintain::tick::tests::{BACKUP_DAYS, checked, log_lines, maintain, stored_row, unlock};
+use crate::maintain::tick::tests::{
+    BACKUP_DAYS, break_a_part, checked, log_lines, maintain, stored_row, unlock,
+};
 use crate::status::tests::{NOW, at, derived_of, governor, part};
 
 const TICK_MS: i64 = 10_000;
@@ -1946,6 +1948,79 @@ async fn ranking_alone(db: &TempDb, now: i64) -> Maintain<'_> {
     m
 }
 
+// maintain::a_broken_run_is_dropped. Property: a run of the ranking that lost a part on disk is dropped whole at the
+// next tick, its follows too, with one line in the log that names it. The same tick says `computed_anew`, never the run
+// that is gone, and no time while no look has found a new run due. The next look of the job starts it, not the quiet
+// hour, and says since when; then it is in force. Source of truth: docs/spec/data.md#unclean-stop, step 2, and
+// docs/spec/statistics.md#rank ("The job"); the part cut here on the disk of the engine.
+#[tokio::test]
+async fn a_broken_run_is_dropped() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let follows = list(0, u64::try_from(day(-1) / 1000).unwrap(), &[1, 2]);
+    let written = import_at(&db, day(-1) + 12 * HOUR_MS, [seen(&[follows], relay)]);
+    Box::pin(written).await;
+    let mut m = ranking_alone(&db, day(0) + MINUTE_MS).await;
+    m.boot_id = Some("a".to_owned());
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(seed(0));
+    let shown = async || -> RankStatus {
+        serde_json::from_value(status(&db).await.fields["rank"].clone()).unwrap()
+    };
+    let runs = async |table: &str| -> Vec<u32> {
+        let sql = format!("SELECT DISTINCT run FROM {table} ORDER BY run");
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    };
+    let looked = day(0) + 15 * MINUTE_MS;
+    let (started, _) = until_idle(&mut m, looked).await;
+    assert!(started.contains(&"rank"), "{started:?}");
+    let before = shown().await;
+    assert_eq!(
+        (before.state, before.in_force),
+        (RankSurface::Ready, Some(1))
+    );
+
+    break_a_part(&db, "rank").await;
+    m.boot_id = Some("b".to_owned());
+    log_lines();
+    let now = looked + 2 * MINUTE_MS;
+    assert_eq!(step(&mut m, now).await, None);
+    let lost = shown().await;
+    assert_eq!(
+        (lost.state, lost.in_force, lost.due_ms),
+        (RankSurface::ComputedAnew, None, None)
+    );
+    assert_eq!(lost.last.unwrap().run, 1);
+    assert_eq!(
+        (runs("rank").await, runs("rank_edges").await),
+        (vec![], vec![])
+    );
+    assert_eq!(runs("rank_runs").await, [1]);
+    assert_eq!(step(&mut m, now + TICK_MS).await, None);
+    let said = log_lines();
+    let said: Vec<&String> = said
+        .iter()
+        .filter(|l| l.contains("dropped whole"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("runs={\"1\"}"), "{said:?}");
+
+    let next = now + 5 * MINUTE_MS;
+    assert_eq!(step(&mut m, next).await, Some("rank"));
+    assert_eq!(shown().await.due_ms, Some(next));
+    assert_eq!(step(&mut m, next + TICK_MS).await, None);
+    let after = shown().await;
+    assert_eq!(
+        (after.state, after.in_force, after.due_ms),
+        (RankSurface::Ready, Some(2), None)
+    );
+    assert_eq!(
+        (runs("rank").await, runs("rank_edges").await),
+        (vec![2], vec![2])
+    );
+}
+
 /// Makes the tables that a run of the ranking reads whole up to the last insert day that is closed at `now`.
 async fn graph_tables(with: &With, now: i64) {
     let reads = ["list_span", "author_kind", "author_counts"];
@@ -2131,7 +2206,8 @@ async fn rank_daily_after_follow_span() {
             state: RankSurface::Ready,
             in_force: Some(3),
             last: Some(last),
-            over: None
+            over: None,
+            due_ms: None
         }
     );
 
@@ -2159,8 +2235,9 @@ async fn rank_daily_after_follow_span() {
 
 // maintain::statistics_after_a_restore (#2744). Property: a restore on a later day than its backup leaves each statistics
 // table empty, with no day and in the state `rebuilding`. The day job comes first and writes into none of them, nothing
-// into `headline_log`, and the ranking does not start; the rebuilds then make each table of the whole record, and only
-// then the ranking runs. The day after the backup never gets a row in the log, and the day after that one does. The
+// into `headline_log`, and the ranking does not start: `status` says that it is computed anew, with the last run and
+// none in force. The rebuilds then make each table of the whole record, and only then the ranking runs, before the quiet
+// hour. The day after the backup never gets a row in the log, and the day after that one does. The
 // marked events are not known before `deletion` is built: `prune --marked` is refused, and after it finds the one that is
 // written here. Source of truth: docs/spec/statistics.md#rebuild (the row "a restore") and #headline-log,
 // docs/spec/data.md#marked-level, the number of events and the list written here, a second rebuild of each table.
@@ -2205,6 +2282,9 @@ async fn statistics_after_a_restore() {
     assert_eq!(made, ["statistics", "rebuilds"]);
     let first = JUNE / DAY_MS - 1;
     assert_eq!(done(&a, &["kind_day", "list_span"]).await, [first; 2]);
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(seed(0));
+    let (made, _) = until_idle(&mut m, day(0) + 25 * MINUTE_MS).await;
+    assert_eq!(made, ["rank"]);
 
     let b = on_a_new_host(&a, &kept).await;
     kept.clean().await;
@@ -2236,7 +2316,18 @@ async fn statistics_after_a_restore() {
     assert_eq!(held("rebuilding").await, lost);
     assert_eq!(held("ok").await, Vec::<String>::new());
     assert_eq!(done(&b, &["kind_day", "list_span"]).await, [0; 2]);
-    assert_eq!((logged_days().await, runs().await), (vec![], vec![]));
+    assert_eq!(
+        (logged_days().await, runs().await),
+        (vec![], vec![(first, 3)])
+    );
+    let ranking = async || -> RankStatus {
+        serde_json::from_value(status(&b).await.fields["rank"].clone()).unwrap()
+    };
+    let r = ranking().await;
+    assert_eq!(
+        (r.state, r.in_force, r.last.unwrap().run, r.due_ms),
+        (RankSurface::ComputedAnew, None, 1, None)
+    );
     let refused = marked().await.unwrap_err();
     assert!(
         matches!(refused, bigbrotr_store::Error::PruneIndexIncomplete { .. }),
@@ -2250,7 +2341,9 @@ async fn statistics_after_a_restore() {
     }
     assert_eq!(started, ["rebuilds", "rank"]);
     assert_eq!(held("rebuilding").await, Vec::<String>::new());
-    assert_eq!(runs().await, [(first + 1, 3)]);
+    assert_eq!(runs().await, [(first, 3), (first + 1, 3)]);
+    let r = ranking().await;
+    assert_eq!((r.state, r.in_force), (RankSurface::Ready, Some(2)));
     assert_eq!(logged_days().await, Vec::<i64>::new());
     let plan = marked().await.unwrap();
     assert_eq!((plan.events, plan.marked.unwrap().deleted), (Some(1), 1));

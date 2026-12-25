@@ -1888,6 +1888,14 @@ async fn rank_and_counts() {
     assert_eq!(doc.rank_state, Some(RankState::OverTheMemoryBound));
     assert_eq!(numbers(&doc).1, of_today[0].1);
 
+    // the last run has no key any more, as after a restore
+    let last = json!({"run": 40, "as_of": "2026-12-09", "passes": 80, "converged": true});
+    let lost = json!({"state": "computed_anew", "in_force": null, "last": last, "over": null, "due_ms": null});
+    maintain_says(&db, &lost).await;
+    let doc = author(&q, A).await;
+    assert_eq!(doc.rank_state, Some(RankState::ComputedAnew));
+    assert_eq!(numbers(&doc).1, of_today[0].1);
+
     // the run read the graph two days before D
     let key = |pubkey, score, rank| Ranked {
         pubkey,

@@ -3371,14 +3371,12 @@ async fn ranking(db: &TempDb) -> [Vec<String>; 3] {
     out
 }
 
-// Property (docs/spec/deploy.md#backup, "What a backup holds"): a backup holds the ranking, by the storage policy of its
-// tables: `rank_runs` with a run that did not converge, and the kept runs of `rank`. A restore on empty engines gives
-// the same rows and the same answer of `bb.rank`. A partition that maintain dropped between two backups is in the second
-// one no more, and the kept one stays on its piece. Restricted: a backup of an installation with no run, and one whose
-// manifest names neither table (as a build before them wrote it), verify and restore, and give no ranking. Source of
-// truth: the rows of A, read before the restore; the runs written here.
+// Property (docs/spec/deploy.md#backup, "What a backup holds"): a backup holds every run of the ranking, one that did not
+// converge too, and neither the keys nor the follows of one, nor what a run that goes on fills: the next run makes them.
+// A restore on empty engines gives the same rows of `rank_runs`, no key, and no ranking in `bb.rank`. A backup of an
+// installation with no run verifies and restores too. Source of truth: the rows of A, read before the backup.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rank_runs_come_back() {
+async fn the_runs_come_back_and_no_key() {
     use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
     let a = TempDb::new().await;
     let target = target(&a).await;
@@ -3409,14 +3407,9 @@ async fn rank_runs_come_back() {
             .map(|e| (e.table.clone(), e.partition.clone()))
             .collect()
     };
-    let parts = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-        list.iter()
-            .map(|(t, p)| ((*t).to_owned(), (*p).to_owned()))
-            .collect()
-    };
 
     let none = run(a.store(), &target, plan(t0)).await.unwrap();
-    assert_eq!(named(&manifest(&target, &none.id).await), parts(&[]));
+    assert!(named(&manifest(&target, &none.id).await).is_empty());
     verified(&none.id).await;
     assert_eq!(
         restored(&none.id).await,
@@ -3426,54 +3419,21 @@ async fn rank_runs_come_back() {
     for (n, converged) in [(1, true), (2, false), (3, true)] {
         ranking_run(&a, n, converged).await;
     }
-    // What a run that goes on fills: no table of the record.
     for q in [
+        "INSERT INTO rank_edges VALUES (1, 0, 1), (3, 0, 1)",
         "CREATE TABLE rank_slice AS rank",
         "INSERT INTO rank_slice SELECT * FROM rank",
     ] {
         a.clickhouse().query(q).execute().await.unwrap();
     }
-    let first = run(a.store(), &target, plan(t0 + 60)).await.unwrap();
-    let m1 = manifest(&target, &first.id).await;
+    let [runs, keys, view] = ranking(&a).await;
+    assert_eq!([&runs, &keys, &view].map(Vec::len), [3, 4, 2]);
+    let some = run(a.store(), &target, plan(t0 + 60)).await.unwrap();
     assert_eq!(
-        named(&m1),
-        parts(&[("rank", "1"), ("rank", "3"), ("rank_runs", "all")])
+        named(&manifest(&target, &some.id).await),
+        [("rank_runs".to_owned(), "all".to_owned())]
     );
-    let before = ranking(&a).await;
-    assert_eq!(before.each_ref().map(Vec::len), [3, 4, 2]);
-    verified(&first.id).await;
-    assert_eq!(restored(&first.id).await, before);
-
-    ranking_run(&a, 4, true).await;
-    a.clickhouse()
-        .query("ALTER TABLE rank DROP PARTITION 1")
-        .execute()
-        .await
-        .unwrap();
-    let second = run(a.store(), &target, plan(t0 + 120)).await.unwrap();
-    let m2 = manifest(&target, &second.id).await;
-    assert_eq!(
-        named(&m2),
-        parts(&[("rank", "3"), ("rank", "4"), ("rank_runs", "all")])
-    );
-    assert_eq!(entry(&m2, "rank", "3"), entry(&m1, "rank", "3"));
-    let after = ranking(&a).await;
-    assert_eq!(after.each_ref().map(Vec::len), [4, 4, 2]);
-    assert_eq!(restored(&second.id).await, after);
-
-    let mut old = m2.clone();
-    old.tables.retain(|e| !e.table.starts_with("rank"));
-    target
-        .put(
-            &format!("backups/{}/BACKUP.json", second.id),
-            serde_json::to_vec(&old).unwrap(),
-        )
-        .await
-        .unwrap();
-    verified(&second.id).await;
-    assert_eq!(
-        restored(&second.id).await,
-        [const { Vec::<String>::new() }; 3]
-    );
+    verified(&some.id).await;
+    assert_eq!(restored(&some.id).await, [runs, Vec::new(), Vec::new()]);
     clean(&target).await;
 }

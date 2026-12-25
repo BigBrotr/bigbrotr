@@ -270,7 +270,8 @@ fn the_text_index_says_its_stop() {
 }
 
 // Property: the part of maintain gives the last run of the ranking and the run in force, or in its place the graph over the
-// bound with its need. Source of truth: `maintain.rank` of docs/spec/api.md#res-status.
+// bound with its need, and for a run whose keys are gone when a new one comes. Source of truth: `maintain.rank` of
+// docs/spec/api.md#res-status.
 #[test]
 fn the_ranking_says_its_run() {
     let mut doc = documents().remove(0).1;
@@ -293,6 +294,24 @@ fn the_ranking_says_its_run() {
         "{over}"
     );
     assert!(over.contains("no run in force"), "{over}");
+    let last = json!({ "run": 413, "as_of": "2026-12-10", "passes": 80, "converged": true });
+    for (due, when) in [
+        (
+            Value::Null,
+            "back some minutes after the statistics are complete",
+        ),
+        (
+            json!(1_796_825_100_000_i64),
+            "due since 2026-12-09 14:05:00\u{a0}UTC",
+        ),
+    ] {
+        let lost = rank(
+            json!({ "state": "computed_anew", "in_force": null, "last": last, "over": null, "due_ms": due }),
+        );
+        let line = format!("its keys are gone, it is computed anew\u{a0}· {when}");
+        assert!(lost.contains(&line), "{lost}");
+        assert!(!lost.contains("run in force"), "{lost}");
+    }
 }
 
 // Property (`web::status_pause`, `web::status_without_script`): `refresh=off` is the same page without its script,

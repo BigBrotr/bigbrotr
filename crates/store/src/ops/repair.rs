@@ -2,6 +2,7 @@
 //! the rebuild of each marked insert day of a locator from `events` (docs/spec/data.md#locators). maintain calls `run`
 //! at each tick and rebuilds what it finds in two of its jobs (docs/spec/code.md#maintain-jobs).
 
+use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use bigbrotr_core::unix_ms;
@@ -79,6 +80,8 @@ pub struct Checked {
     pub marked: u64,
     /// The `rebuild:<table>` jobs queued for broken parts of derived tables.
     pub queued: Vec<String>,
+    /// The runs of the ranking that lost a part, dropped whole.
+    pub runs: BTreeSet<String>,
 }
 
 /// The steps when ClickHouse or the host started since the last check (`check`): `view_tables` filled again, broken
@@ -134,8 +137,12 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         .map(|(broken, _)| broken);
     let (of_runs, of_tables): (Vec<_>, Vec<_>) =
         new.partition(|(table, ..)| OF_A_RUN.contains(&table.as_str()));
-    for (_, _, run) in of_runs {
-        tracing::warn!(%run, "a part of this run of the ranking is broken: its keys go, and a new run is due");
+    let runs: BTreeSet<String> = of_runs
+        .into_iter()
+        .map(|(.., run)| run.clone())
+        .filter(|run| !run.is_empty())
+        .collect();
+    for run in &runs {
         for table in OF_A_RUN {
             lost::empty(ch, table, run).await?;
         }
@@ -180,7 +187,11 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
     }
     job::set_position(&tx, JOB, &checkpoint, now).await?;
     tx.commit().await.map_err(pg_error(at))?;
-    Ok(Checked { marked, queued })
+    Ok(Checked {
+        marked,
+        queued,
+        runs,
+    })
 }
 
 /// The checkpoint of the newest job row `repair`; `None` before the first check, and for a checkpoint that this binary

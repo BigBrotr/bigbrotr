@@ -785,6 +785,10 @@ mod tests {
                 RankState::OverTheMemoryBound,
                 "the follow graph is over the memory bound",
             ),
+            (
+                RankState::ComputedAnew,
+                "the ranking is computed anew: it is back some minutes after the statistics are complete",
+            ),
             (RankState::NotInTheGraph, "not in the follow graph"),
         ] {
             doc.rank_state = Some(state);

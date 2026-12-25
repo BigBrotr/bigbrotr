@@ -270,6 +270,10 @@ async fn rank_and_nip85_values() {
             "over_memory_bound",
         ),
         (
+            json!({"state": "computed_anew", "in_force": null, "last": null, "over": null, "due_ms": null}),
+            "computed_anew",
+        ),
+        (
             json!({"state": "ready", "in_force": 412, "last": null, "over": null}),
             "ready",
         ),

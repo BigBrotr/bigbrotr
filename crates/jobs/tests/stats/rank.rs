@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::rank::Stop;
-use bigbrotr_jobs::graph::{self, Outcome, View};
+use bigbrotr_jobs::graph::{self, Due, Outcome, View};
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::ops::prune::Poorer;
@@ -579,9 +579,9 @@ async fn the_two_newest_runs_are_kept() {
     }
 }
 
-// Property: a run is no loss of a part. The daily snapshot of maintain names the parts of `rank` and `rank_edges`; the next
-// run drops the older of the two runs, and `doctor` finds no block range that is gone without a word. No table that a run
-// fills in parts stays among the tables of the record, which the backup and the snapshot copy. Source of truth:
+// Property: a run is no loss of a part. The next run drops the older of the two runs, and `doctor` finds no block range
+// that is gone without a word. Of what a run writes only its row in `rank_runs` is a table of the record, which the backup
+// and the daily snapshot of the parts copy. Source of truth:
 // docs/spec/data.md#postgresql (`part_snapshot`), docs/spec/cli.md#doctor (`parts`), the tables of the storage policy.
 #[tokio::test]
 async fn a_run_is_no_lost_part() {
@@ -599,7 +599,43 @@ async fn a_run_is_no_lost_part() {
     let args = doctor::Args::waiting(std::time::Duration::ZERO);
     let doc = doctor::run_with(rig.db.store(), args).await.unwrap();
     assert_eq!(doc.parts.unwrap().uncovered, 0);
-    assert_eq!(rig.read(record).await, ["rank", "rank_edges", "rank_runs"]);
+    assert_eq!(rig.read(record).await, ["rank_runs"]);
+}
+
+// Property: a run whose keys are gone, as after a restore, is no run: its cut is due again, at once, and the run before it
+// is in force as long as it has its keys. The new run puts the ranking in force and is not due twice. Source of truth:
+// docs/spec/statistics.md#rank, "The job".
+#[tokio::test]
+async fn a_run_with_no_keys_is_due_again() {
+    let rig = Rig::new().await;
+    let cycle = cycle();
+    lists(&rig, &cycle).await;
+    day_done(&rig, D).await;
+    let [one, two] = [view(&[cycle[0].0.clone()]), view(&[cycle[1].0.clone()])];
+    let first = run(&rig, &one, D).await;
+    let second = run(&rig, &two, D).await;
+    assert_eq!(due(&rig, &two).await, None);
+    let numbers = async || {
+        let standing = graph::standing(rig.job(), &session(&rig).await);
+        let standing = standing.await.unwrap();
+        [standing.last, standing.in_force].map(|run| run.map(|run| run.run))
+    };
+    let again = Due {
+        cut: D.try_into().unwrap(),
+        at_once: true,
+    };
+    for (lost, in_force) in [(second, Some(first)), (first, None)] {
+        for table in ["rank", "rank_edges"] {
+            rig.ch(&format!("ALTER TABLE {table} DROP PARTITION {lost}"))
+                .await;
+        }
+        assert_eq!(numbers().await, [Some(second), in_force]);
+        let due = graph::due(rig.job(), &session(&rig).await, &two).await;
+        assert_eq!(due.unwrap(), Some(again));
+    }
+    let third = run(&rig, &two, D).await;
+    assert_eq!(numbers().await, [Some(third), Some(third)]);
+    assert_eq!(due(&rig, &two).await, None);
 }
 
 // Property: an installation with no list has a ranking of its seeds alone, each at 1/n and so at rank 0, none above the

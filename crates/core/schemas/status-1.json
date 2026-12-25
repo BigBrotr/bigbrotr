@@ -1558,9 +1558,18 @@
       "description": "Where the ranking stands.",
       "type": "object",
       "properties": {
+        "due_ms": {
+          "title": "Due ms",
+          "description": "With `computed_anew`: from when the new run is due, in Unix milliseconds. Null while a statistics table that it reads is rebuilt, whose end is not known, and with every other state.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "in_force": {
           "title": "In force",
-          "description": "The newest converged run, whose keys every surface shows; null when there is none.",
+          "description": "The newest converged run that has its keys, which every surface shows; null when there is none.",
           "type": [
             "integer",
             "null"
@@ -1602,7 +1611,8 @@
         "state",
         "in_force",
         "last",
-        "over"
+        "over",
+        "due_ms"
       ]
     },
     "RankSurface": {
@@ -1624,6 +1634,11 @@
           "description": "The graph needs more than `memory` / 16, so the job does not run.",
           "type": "string",
           "const": "over_memory_bound"
+        },
+        {
+          "description": "The keys of the last run are gone, after a restore or a broken part: a new run follows when the statistics are\ncomplete.",
+          "type": "string",
+          "const": "computed_anew"
         }
       ]
     },

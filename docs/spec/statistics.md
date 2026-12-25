@@ -365,7 +365,7 @@ When a table is rebuilt:
 | a level raise from `meta` ([A level raise](#level-raise)) | `deletion`, `author_counts`, `cited_day`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
 | a raise of a kind from `lean` to `full` ([A level raise](#level-raise)) | `facet_month` |
 | a release that moves a kind to another family or NIP of the kind registry ([data.md#kind-registry](data.md#kind-registry)) | `author_volume_month`, for the months with events of that kind |
-| a restore, which leaves each of them empty ([#lost-rows](#lost-rows)) | every table but `rank`, `rank_edges`, `rank_runs` and `headline_log`, which the backup brings back ([#rank](#rank)) |
+| a restore, which leaves each of them empty ([#lost-rows](#lost-rows)) | every table but `rank_runs` and `headline_log`, which the backup brings back, and `rank` and `rank_edges`, which the next run fills ([#rank](#rank)) |
 | `prune --import N` ([data.md#prune](data.md#prune)) | every table but `rank`, `rank_edges`, `rank_runs` and `headline_log` |
 | a broken part of the table set aside by the engine ([data.md#unclean-stop](data.md#unclean-stop)) | that table, which waits from then on ([#lost-rows](#lost-rows)); for a working table nothing: each pass makes it new |
 | a rebuild that stopped | that table |
@@ -2607,7 +2607,7 @@ rank = min(99, ⌊100 × ln(n × s) / ln(n × s_max)⌋) otherwise
 
 On that run the keys at positions 1, 10, 100, 1,000 and 10,000 have rank 100, 99, 74, 58 and 34; 78,171 keys have a rank of 1 or more, and 81,855 a score above 1/n (measured). Why not a percentile: an integer percentile gives 99 or 100 to 67,305 keys of that run, so the top 1,000 cannot be told apart; the scale spreads them over 33 values (measured).
 
-**The job.** One run a day in maintain, a heavy job, under the governor. It is due when the newest row of `rank_runs` has another cut, other seeds, another algorithm or another service key than a run of now would have. With another cut alone it starts at the first `[resources] quiet_hour` after that insert day ([config.md#quiet-hour](config.md#quiet-hour)); with anything else that is new at the next check, within 5 min, because a person changed the file and waits for it. So a view has one run at each cut, also one that does not converge. A run whose tables are not whole, or are held by the day job or a rebuild, waits.
+**The job.** One run a day in maintain, a heavy job, under the governor. It is due when the newest row of `rank_runs` has another cut, other seeds, another algorithm or another service key than a run of now would have, or when it converged and its keys are gone, as after a restore or a broken part. With another cut alone it starts at the first `[resources] quiet_hour` after that insert day ([config.md#quiet-hour](config.md#quiet-hour)); with anything else at the next check, within 5 min, because a person who changed the file or restored a backup waits for it. So a view has one run at each cut, also one that does not converge. While no run has its keys, the state of the ranking is `computed_anew`, and `status` gives as `due_ms` the time from which the new run is due: `null` while a table that it reads is rebuilt, because nobody knows the end of a rebuild ([api.md#res-status](api.md#res-status)). A run whose tables are not whole, or are held by the day job or a rebuild, waits.
 
 **The memory** of the computation is 4 B per edge (sources) and 24 B per node (the offsets, the out-degrees and two `f64` score arrays): 0.37 GB for the test corpus graph (estimate; measured on a random graph of 6.7 M nodes and 47.6 M edges: 293 MB in the last pass, with the arrays of the build already freed). The bound is 1/16 of `memory` (start value), counted as a fixed amount of maintain when `[rank] seeds` is set ([config.md#shares](config.md#shares)). The job counts nodes and edges in SQL before it loads the graph. Over the bound it loads nothing and takes no number; `status` prints the nodes, the edges, the need and the bound, and the job tries again at the next cut, or at the next check when the seeds or the bound change. So a graph ten times the one of the test corpus (67 M keys, 507 M edges: 3.6 GB) has a ranking from `memory` = 59 GB on, and below it the installation keeps its last ranking and says why.
 
@@ -2668,14 +2668,14 @@ CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in
   reports_sent   UInt64 CODEC(ZSTD(3)),
   INDEX node node TYPE minmax GRANULARITY 1
 ) ENGINE = MergeTree PARTITION BY run ORDER BY (below, pubkey)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.rank_edges (               -- the graphs of the same 2 runs
   run    UInt32 CODEC(ZSTD(3)),
   source UInt32 CODEC(Delta, ZSTD(3)),                  -- the follower: its node in rank
   target UInt32 CODEC(Delta, ZSTD(3))                   -- the followed key: its node in rank
 ) ENGINE = MergeTree PARTITION BY run ORDER BY (source, target)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- the working tables of a run
 CREATE TABLE bigbrotr.rank_seeds (
@@ -2713,7 +2713,7 @@ CREATE TABLE bigbrotr.rank_scores (
 
 The keys above 1/n come first in `rank`, those of `floor`: 1.2% of the keys on the test corpus (measured). They are what a page of the ranking and the signing of the assertions read, so neither grows with the graph. A key is found by its bytes in both parts of the order, and a node by the index, because in each part the nodes follow the keys.
 
-Before and after each run maintain drops every partition of `rank` and `rank_edges` but those of the two newest converged runs (with the drop settings of [data.md#drop-limits](data.md#drop-limits)), each after its rows of `part_snapshot`, so `doctor` takes none for a lost part, and then `rank_slice` and `rank_edges_slice`, which lie on the disks of the record. `rank_runs` is never truncated or rebuilt; the backup copies the three tables with the record. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.
+Before and after each run maintain drops every partition of `rank` and `rank_edges` but those of the two newest converged runs (with the drop settings of [data.md#drop-limits](data.md#drop-limits)), and then `rank_slice` and `rank_edges_slice`. `rank_runs` is of the record: it is never truncated or rebuilt, and a backup holds it. A backup does not hold `rank` and `rank_edges`: each run fills them new, so a backup that held them would copy the whole ranking each day (494 MB a run, measured above), and a run after a restore makes it again. They are synced all the same, because the row in `rank_runs`, which comes last, says that they are whole. A run counts only while its keys are in `rank`: with the newest run gone the one before it is in force. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.
 
 **From another key, on request.** `GET /v1/rank?from=<pubkey>` ([api.md#res-rank](api.md#res-rank)) and `bigbrotr rank --from <key>` estimate the personalized PageRank from one key over the graph of the last converged run, by Monte Carlo walks. The rule, exact so that two implementations give the same counts:
 

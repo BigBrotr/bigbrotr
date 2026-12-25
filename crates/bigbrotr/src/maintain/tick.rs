@@ -251,10 +251,16 @@ impl Maintain<'_> {
         }
         if let Some(boot_id) = &self.boot_id {
             match engine.of(repair::run(self.store, boot_id, now)).await {
-                Some(Ok(c)) if c.marked > 0 || !c.queued.is_empty() => {
-                    tracing::info!(marked = c.marked, queued = ?c.queued, "repair after an unclean stop");
+                Some(Ok(c)) => {
+                    if c.marked > 0 || !c.queued.is_empty() {
+                        tracing::info!(marked = c.marked, queued = ?c.queued, "repair after an unclean stop");
+                    }
+                    if !c.runs.is_empty() {
+                        tracing::warn!(runs = ?c.runs, "a part of a run of the ranking was broken: the run is dropped whole");
+                        self.jobs.lost_a_run();
+                    }
                 }
-                Some(Ok(_)) | None => {}
+                None => {}
                 Some(Err(e)) => {
                     tracing::warn!(error = %e, "the repair check did not run; the next tick runs it")
                 }

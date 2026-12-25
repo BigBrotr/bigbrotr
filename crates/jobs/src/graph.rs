@@ -13,7 +13,7 @@ use bigbrotr_core::sign::{RANK_ALGORITHM, seeds_hash};
 use bigbrotr_core::{PubKey, unix_ms};
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
-use bigbrotr_store::pg::rows::{part_snapshot, rank_run};
+use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::rank::Edges;
 use clickhouse::Row;
 use clickhouse::insert_formatted::InsertFormatted;

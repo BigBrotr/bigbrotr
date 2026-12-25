@@ -303,7 +303,8 @@ async fn a_walk_stays_in_its_run() {
 // Property (`rank::states`): with no seeds, also where an earlier file had some and left its run, the answer is
 // `404 not-found` with the text and the steps that set them; with seeds and no converged run it is
 // `503 rank-unavailable` with the state, the last run and the seconds to wait; with a graph over the bound it names its
-// nodes, its edges, the need and the bound. Source of truth: docs/spec/api.md#res-rank and the rows written here.
+// nodes, its edges, the need and the bound; after a run whose keys are gone it says that the ranking is computed anew and
+// after what. Source of truth: docs/spec/api.md#res-rank and the rows written here.
 #[tokio::test]
 async fn states() {
     let db = database().await;
@@ -365,6 +366,33 @@ async fn states() {
         ..all.clone()
     };
     assert_eq!(refusal(&q, &one, None).await.0, 503);
+
+    // A run whose keys are gone, as after a restore; the row of maintain is from before it until its first tick.
+    small(3).write(&db).await;
+    run(&db, "ALTER TABLE rank DROP PARTITION 3").await;
+    let last = json!({"run": 3, "as_of": "2026-12-09", "passes": 80, "converged": true});
+    for (state, in_force) in [("ready", json!(3)), ("computed_anew", Value::Null)] {
+        let row = json!({"state": state, "in_force": in_force, "last": last, "over": null, "due_ms": null});
+        maintain_says(&db, &row).await;
+        for ask in [&all, &one] {
+            let (status, exit, problem) = refusal(&q, ask, None).await;
+            assert_eq!((status, exit), (503, 1));
+            assert_eq!(
+                (
+                    &problem["state"],
+                    &problem["last"],
+                    &problem["retry_after_s"]
+                ),
+                (&json!("computed_anew"), &last, &json!(300)),
+                "{problem}"
+            );
+            let detail = problem["detail"].as_str().unwrap();
+            assert!(
+                detail.contains("computed anew: the keys of run 3"),
+                "{detail}"
+            );
+        }
+    }
 
     small(4).write(&db).await;
     assert_eq!(page(&q, &all, 5, None).await.run, 4);

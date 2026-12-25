@@ -209,6 +209,10 @@ fn v010_words() {
             "over_memory_bound",
             "the follow graph is over the memory bound",
         ),
+        (
+            "computed_anew",
+            "the ranking is computed anew: it is back some minutes after the statistics are complete",
+        ),
         ("not_in_graph", "not in the follow graph"),
     ] {
         let text = shown(state);

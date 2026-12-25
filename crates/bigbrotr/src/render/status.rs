@@ -17,8 +17,8 @@ pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, MissingWord, RoleState, SearchSurface, SetupGap, Sightings, StatusDoc, Verdict,
-    VerdictState,
+    MemoryUse, MissingWord, RankSurface, RoleState, SearchSurface, SetupGap, Sightings, StatusDoc,
+    Verdict, VerdictState,
 };
 use bigbrotr_core::service::Service;
 use bigbrotr_core::sign::may_sign;
@@ -672,7 +672,8 @@ fn migration(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 }
 
 /// `run 412 of 2026-12-09 · 84 passes`: the last run of the ranking. Behind one that did not converge, and behind a graph
-/// over the memory bound, stands the run whose keys the surfaces still show.
+/// over the memory bound, stands the run whose keys the surfaces still show; behind one whose keys are gone, when a new
+/// one comes.
 fn ranking(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let Some(r) = doc.roles.maintain.as_ref().and_then(|m| m.rank.as_ref()) else {
         return;
@@ -697,7 +698,13 @@ fn ranking(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         facts.push("no run yet".to_owned());
     }
     let shown = r.last.as_ref().filter(|_| r.over.is_none());
-    if shown.map(|run| run.run) != r.in_force {
+    if r.state == RankSurface::ComputedAnew {
+        facts.push("its keys are gone, it is computed anew".to_owned());
+        facts.push(r.due_ms.map_or_else(
+            || "back some minutes after the statistics are complete".to_owned(),
+            |ms| format!("due since {} UTC", minute(ms)),
+        ));
+    } else if shown.map(|run| run.run) != r.in_force {
         facts.push(r.in_force.map_or_else(
             || "no run in force".to_owned(),
             |run| format!("run {run} in force"),

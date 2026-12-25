@@ -868,16 +868,16 @@ async fn sighting(db: &TempDb) {
     db.writer().await.commit(&epoch).await.unwrap();
 }
 
-/// Cuts a file of the first active part of `sightings` inside the ClickHouse container of compose.yaml, which its host
+/// Cuts a file of the first active part of `table` inside the ClickHouse container of compose.yaml, which its host
 /// name names, and loads the table again, as a server start after a lost write does: the engine sets the part aside.
-async fn break_a_sightings_part(db: &TempDb) {
+pub(in crate::maintain) async fn break_a_part(db: &TempDb, table: &str) {
     let ch = db.clickhouse();
-    sighting(db).await;
     let (host, path): (String, String) = ch
         .query(
             "SELECT hostName(), path FROM system.parts \
-             WHERE database = currentDatabase() AND table = 'sightings' AND active LIMIT 1",
+             WHERE database = currentDatabase() AND table = ? AND active LIMIT 1",
         )
+        .bind(table)
         .fetch_one()
         .await
         .unwrap();
@@ -890,8 +890,11 @@ async fn break_a_sightings_part(db: &TempDb) {
         .unwrap();
     assert!(cut.success(), "docker exec {host}");
     // SYNC: the DETACH returns only when no query holds the table, so the ATTACH never meets one.
-    for sql in ["DETACH TABLE sightings SYNC", "ATTACH TABLE sightings"] {
-        ch.query(sql).execute().await.unwrap();
+    for sql in [
+        format!("DETACH TABLE {table} SYNC"),
+        format!("ATTACH TABLE {table}"),
+    ] {
+        ch.query(&sql).execute().await.unwrap();
     }
 }
 
@@ -905,7 +908,8 @@ async fn break_a_sightings_part(db: &TempDb) {
 async fn record_part_broken() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
-    break_a_sightings_part(&db).await;
+    sighting(&db).await;
+    break_a_part(&db, "sightings").await;
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     row::upsert(db.postgres(), &collect(NOW, NOW))
         .await

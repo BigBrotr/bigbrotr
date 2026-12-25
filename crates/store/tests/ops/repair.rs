@@ -767,3 +767,47 @@ async fn broken_statistics_part() {
     let copied: Vec<String> = db.clickhouse().query(sql).fetch_all().await.unwrap();
     assert_eq!(copied, ["kind_day 20000 rebuilding"]);
 }
+
+// Property: a run of the ranking that lost a part, in one table or in both, loses its keys and its follows whole and is
+// named once; its row in `rank_runs` and the other run stay, and no rebuild is queued, as none makes them. The next start
+// meets the same broken parts and does nothing. Source of truth: docs/spec/data.md#unclean-stop, step 2, the rows
+// written here.
+#[tokio::test]
+async fn broken_part_of_a_run() {
+    let db = TempDb::new().await;
+    let now = at(noon(D));
+    repair::run(db.store(), "boot-a", now).await.unwrap();
+    for run in [1, 2, 3] {
+        super::backup::ranking_run(&db, run, true).await;
+        let edge = format!("INSERT INTO rank_edges VALUES ({run}, 0, 1)");
+        db.clickhouse().query(&edge).execute().await.unwrap();
+    }
+    let runs = async |table: &str| -> Vec<u32> {
+        let sql = format!("SELECT DISTINCT run FROM {table} ORDER BY run");
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    };
+    let check = async || {
+        start_back(&db, 3).await;
+        let check = repair::run(db.store(), "boot-a", now).await.unwrap();
+        assert_eq!(check.queued, Vec::<String>::new());
+        check.runs.into_iter().collect::<Vec<String>>()
+    };
+    // The first part by name: that of the first run that is left.
+    for (tables, lost, left) in [
+        (&["rank", "rank_edges"][..], "1", vec![2, 3]),
+        (&["rank_edges"], "2", vec![3]),
+    ] {
+        for table in tables {
+            let reason = break_a_part(&db, table).await;
+            assert!(reason.starts_with("broken"), "{table}: {reason}");
+        }
+        assert_eq!(check().await, [lost]);
+        assert_eq!(
+            [runs("rank").await, runs("rank_edges").await],
+            [left.clone(), left]
+        );
+    }
+    assert_eq!(check().await, Vec::<String>::new());
+    assert_eq!(runs("rank_runs").await, [1, 2, 3]);
+    assert_eq!(runs("rank").await, [3]);
+}

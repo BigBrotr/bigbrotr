@@ -408,6 +408,8 @@ pub(crate) struct Jobs {
     refetch: bool,
     /// Where the ranking stood at the last `start` that read it; `None`: the next one reads it.
     ranking: Option<Standing>,
+    /// When the last look of the job `rank` found a run due; `None`: it found none.
+    rank_due_ms: Option<i64>,
     /// How far the clock of the host is off, as a census that runs measured it.
     clock_offset_s: Option<i64>,
     /// The text index at the last `start` that read it; `None` before the first.
@@ -454,6 +456,7 @@ impl Jobs {
             rewrites: None,
             refetch: false,
             ranking: None,
+            rank_due_ms: None,
             clock_offset_s: None,
             index: None,
             cancel: None,
@@ -522,7 +525,13 @@ impl Jobs {
 
     /// `maintain.rank` of `bigbrotr.status/1`; `None` with no seeds, and before the first read of the runs.
     pub(crate) fn ranking(&self) -> Option<RankStatus> {
+        let ranking = |standing| ranking(standing, self.rank_due_ms);
         self.ranking.as_ref().map(ranking)
+    }
+
+    /// The keys of a run of the ranking are gone: the next `start` reads where it stands.
+    pub(crate) fn lost_a_run(&mut self) {
+        (self.ranking, self.rank_due_ms) = (None, None);
     }
 
     /// Takes `migration` of the last row of maintain, which stands until ClickHouse answers.
@@ -759,6 +768,9 @@ impl Jobs {
             tracing::warn!(job = job.name, error = %e, "the work of a job was not read; the next check reads it");
             false
         });
+        if job.work == Work::Rank {
+            self.rank_due_ms = wanted.then(|| unix_ms(now));
+        }
         if !wanted {
             let checked = Last {
                 started_ms: unix_ms(now),
@@ -1291,19 +1303,21 @@ async fn assertions(with: &With, now: SystemTime) -> Result<End, Error> {
 }
 
 /// The words of `standing` in the status document. A run in force stays so while a later graph is over the bound.
-fn ranking(standing: &Standing) -> RankStatus {
+/// `due_ms`: when a run was found due.
+fn ranking(standing: &Standing, due_ms: Option<i64>) -> RankStatus {
     let day = |cut: u16| Date::from_days(cut.into()).to_string();
+    let state = match standing {
+        Standing {
+            in_force: Some(_), ..
+        } => RankSurface::Ready,
+        Standing { over: Some(_), .. } => RankSurface::OverTheMemoryBound,
+        Standing {
+            last: Some(last), ..
+        } if last.converged == 1 => RankSurface::ComputedAnew,
+        Standing { .. } => RankSurface::NoConvergedRun,
+    };
     RankStatus {
-        state: match standing {
-            Standing {
-                in_force: Some(_), ..
-            } => RankSurface::Ready,
-            Standing { over: Some(_), .. } => RankSurface::OverTheMemoryBound,
-            Standing {
-                last: Some(last), ..
-            } if last.converged == 1 => RankSurface::ComputedAnew,
-            Standing { .. } => RankSurface::NoConvergedRun,
-        },
+        state,
         in_force: standing.in_force.as_ref().map(|run| run.run),
         last: standing.last.as_ref().map(|run| RankRun {
             run: run.run,
@@ -1318,6 +1332,7 @@ fn ranking(standing: &Standing) -> RankStatus {
             need_bytes: over.need.need,
             bound_bytes: over.need.bound,
         }),
+        due_ms: due_ms.filter(|_| state == RankSurface::ComputedAnew),
     }
 }
 

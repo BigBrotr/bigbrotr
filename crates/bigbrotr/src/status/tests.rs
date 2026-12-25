@@ -1838,12 +1838,28 @@ fn rank_over_bound() {
             graph.to_owned(),
         ),
     ] {
-        let value = json!({ "state": state, "in_force": in_force, "last": last, "over": over });
+        let value = json!({ "state": state, "in_force": in_force, "last": last, "over": over, "due_ms": null });
         assert_eq!(of(value.clone()), (value, Some(want)));
     }
     let mut hostile = run(412, 80, true);
     hostile["as_of"] = json!("a\u{1b}[31m\nb");
-    let value = json!({ "state": "ready", "in_force": 412, "last": hostile, "over": null });
+    let lost = "run 412 of 2026-12-09\t80 passes\tits keys are gone, it is computed anew";
+    for (due, when) in [
+        (
+            json!(null),
+            "back some minutes after the statistics are complete",
+        ),
+        (
+            json!(1_796_825_100_000_i64),
+            "due since 2026-12-09 14:05 UTC",
+        ),
+    ] {
+        let last = run(412, 80, true);
+        let value = json!({ "state": "computed_anew", "in_force": null, "last": last, "over": null, "due_ms": due });
+        assert_eq!(of(value.clone()), (value, Some(format!("{lost}\t{when}"))));
+    }
+    let value =
+        json!({ "state": "ready", "in_force": 412, "last": hostile, "over": null, "due_ms": null });
     let (_, line) = of(value);
     assert!(!line.unwrap().contains('\u{1b}'));
     for value in [none, json!("ready"), json!({ "state": "on" })] {

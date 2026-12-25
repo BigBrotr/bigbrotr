@@ -568,12 +568,15 @@ pub struct TextIndexStop {
 pub struct RankStatus {
     /// The word of `surfaces.rank` of `bigbrotr.meta/1`.
     pub state: RankSurface,
-    /// The newest converged run, whose keys every surface shows; null when there is none.
+    /// The newest converged run that has its keys, which every surface shows; null when there is none.
     pub in_force: Option<u32>,
     /// The newest run, converged or not; null before the first.
     pub last: Option<RankRun>,
     /// The graph that did not fit in the memory bound, when no run came after it; else null.
     pub over: Option<RankOver>,
+    /// With `computed_anew`: from when the new run is due, in Unix milliseconds. Null while a statistics table that it
+    /// reads is rebuilt, whose end is not known, and with every other state.
+    pub due_ms: Option<i64>,
 }
 
 /// A run of `rank_runs`.

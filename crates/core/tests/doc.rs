@@ -5512,10 +5512,10 @@ fn rank_state_words() {
         assert!(serde_json::from_value::<T>(Value::Null).is_err());
     }
     let states = quoted_words("res-author", "a `rank_state` ", ". A run that does not");
-    assert_eq!(states.len(), 4, "{states:?}");
+    assert_eq!(states.len(), 5, "{states:?}");
     words::<RankState>(&states);
     let ranks = quoted_words("res-meta", "; `rank` is ", "; `nip66`");
-    assert_eq!(ranks.len(), 4, "{ranks:?}");
+    assert_eq!(ranks.len(), 5, "{ranks:?}");
     words::<RankSurface>(&ranks);
     let search = quoted_words("res-meta", "`search` is ", ";");
     assert_eq!(search.len(), 3, "{search:?}");
@@ -5550,7 +5550,8 @@ fn rank_state_words() {
         "in_force": 412,
         "last": { "run": 413, "as_of": "2026-12-09", "passes": 256, "converged": false },
         "over": { "as_of": "2026-12-10", "nodes": 6_728_225, "edges": 50_676_898, "need_bytes": 364_184_992,
-                  "bound_bytes": 250_000_000 }
+                  "bound_bytes": 250_000_000 },
+        "due_ms": null
     });
     let (doc, back) = golden_with("status", |d| d["roles"]["maintain"]["rank"] = rank.clone());
     assert_eq!(back, Ok(doc.clone()));

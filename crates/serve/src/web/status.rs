@@ -9,7 +9,7 @@ use axum::Extension;
 use axum::extract::State;
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    RoleState, StatusDoc, VerdictState,
+    RankSurface, RoleState, StatusDoc, VerdictState,
 };
 use bigbrotr_query::status::{PRUNE, ScreenLine};
 use serde::Serialize;

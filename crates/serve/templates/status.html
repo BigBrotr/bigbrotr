@@ -135,7 +135,7 @@ run {{ fmt::number(run.run) }} of <span class="d nowrap">{{ run.as_of }}</span>&
 {%- else -%}
 no run yet
 {%- endif -%}
-<span class="note">{% if let Some(run) = rank.in_force %}run {{ fmt::number(run) }} in force{% else %}no run in force{% endif %}</span></dd>
+<span class="note">{% if let Some(run) = rank.in_force %}run {{ fmt::number(run) }} in force{% else if rank.state == RankSurface::ComputedAnew %}its keys are gone, it is computed anew&nbsp;· {% if let Some(due) = rank.due_ms %}due since {{ self.at(due) }}{% else %}back some minutes after the statistics are complete{% endif %}{% else %}no run in force{% endif %}</span></dd>
 {%- endif -%}
 </dl>
 {% endcall %}
