@@ -1,6 +1,6 @@
 $ bigbrotr config check -v
 0 errors, 0 warnings in bigbrotr.toml. The file needs no change.
-file        hash ebbe2506 · 2 keys set, every other one a default
+file        hash d975f3a6 · 2 keys set, every other one a default
 exposed
   pages, api    with a token only
   relay         with a token only
@@ -93,6 +93,9 @@ files       .env generated block matches
   new_connections_per_second
                 20 → collect 67 ms · census 200 ms        default
                 between opens
+  requests_per_minute
+                60                                        default
+  page_max      5,000 → 2,808 events at this memory       default
   quiet_hour    03:00                                     default
   arrivals      35 days                                   default
   backups       35 days                                   default

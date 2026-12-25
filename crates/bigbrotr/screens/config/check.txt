@@ -1,6 +1,6 @@
 $ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. The file needs no change.
-file        hash ebbe2506 · 2 keys set, every other one a default
+file        hash d975f3a6 · 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
