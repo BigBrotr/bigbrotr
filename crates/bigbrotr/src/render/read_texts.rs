@@ -237,6 +237,85 @@ fn v010_words() {
     }
 }
 
+/// The events of a month against the month before, which fewer relays covered and which has none of kind 1059.
+fn compared(of_month: &StatsEventsDoc) -> StatsEventsDoc {
+    let mut doc = serde_json::to_value(of_month).unwrap();
+    doc["params"]["compare"] = "previous".into();
+    let october = json!({ "start": "2026-10-01", "events": 13_657_806, "received_bytes": 3_990_204_118_u64,
+                          "disk_bytes": 6_010_377_204_u64 });
+    let against = [(october, json!(0.04)), (Value::Null, Value::Null)];
+    let items = doc["items"].as_array_mut().unwrap().iter_mut();
+    for (item, (then, change)) in items.zip(against) {
+        (item["compared"], item["change"]) = (then, change);
+        item["coverage_changed"] = true.into();
+    }
+    let mut october = doc["coverage"][0].clone();
+    (october["month"], october["relays_covered"]) = ("2026-10".into(), 1_003.into());
+    (october["weighted_share"], october["low_coverage"]) = (0.71.into(), true.into());
+    doc["coverage"].as_array_mut().unwrap().insert(0, october);
+    let cite = doc["cite"].as_str().unwrap();
+    doc["cite"] = cite
+        .replace("period month ·", "period month, compare previous ·")
+        .replace("--month 2026-11", "--month 2026-11 --compare previous")
+        .into();
+    serde_json::from_value(doc).unwrap()
+}
+
+// Property: with `compare` a row ends with the signed change, the other period and the value there of the number that
+// stands for the question, short from a million on, and the months whose change can be the collector's are named once; a
+// line fits 80 columns. In a pipe the four are columns of their own, and a period with no other item has dashes. Source of
+// truth: the value given to each document, and docs/spec/cli.md#stats.
+#[test]
+fn change_beside_its_number() {
+    fn shown<D: Paged + DeserializeOwned>(name: &str, then: Value, want: [&str; 2]) {
+        let with = |then: &Value, change: Value| -> D {
+            changed(name, |doc| {
+                doc["params"]["compare"] = "previous".into();
+                for item in doc["items"].as_array_mut().unwrap() {
+                    (item["compared"], item["change"]) = (then.clone(), change.clone());
+                    item["coverage_changed"] = true.into();
+                }
+            })
+        };
+        let doc = with(&then, json!(-0.125));
+        let text = page(&doc, &TTY);
+        assert!(
+            text.contains(&format!("  -12.5 % on {}\n", want[0])),
+            "{text}"
+        );
+        assert!(text.lines().all(|line| width(line) <= 80), "{text}");
+        assert_eq!(text.matches("can be that").count(), 1, "{text}");
+        let piped = page(&doc, &PIPE);
+        let end = format!("\t-0.125\t{}\ttrue", want[1]);
+        assert!(piped.lines().all(|row| row.ends_with(&end)), "{piped}");
+        let none = page(&with(&Value::Null, Value::Null), &PIPE);
+        assert!(
+            none.lines().all(|row| row.ends_with("\t—\t—\t—\ttrue")),
+            "{none}"
+        );
+    }
+    let start = |start: &str| json!({ "start": start, "events": 1_000, "received_bytes": 1 });
+    let want = ["2026-11-27 (1,000)", "2026-11-27\t1000"];
+    shown::<StatsEventsDoc>("stats.events", start("2026-11-27"), want);
+    let then = json!({ "start": "2026-10-01", "authors": 1_200_000, "two_days": null });
+    let want = ["2026-10 (1.2 M)", "2026-10\t1200000"];
+    shown::<AuthorsDoc>("stats.authors", then, want);
+    let then = |name: &str, field: &str, value: Value| {
+        let doc: Value = golden(name);
+        let mut then = doc["items"][0].clone();
+        (then["month"], then[field]) = ("2026-10".into(), value);
+        then
+    };
+    let then_of = then("stats.replication", "one_relay_share", json!(0.16));
+    let want = ["2026-10 (16.0 %)", "2026-10\t0.16"];
+    shown::<ReplicationDoc>("stats.replication", then_of, want);
+    let want = ["2026-10 (56.0 M)", "2026-10\t56000000"];
+    let authors = then("stats.author_volume", "authors", 56_000_000.into());
+    shown::<AuthorVolumeDoc>("stats.author_volume", authors, want);
+    let requests = then("stats.deletions", "requests", 56_000_000.into());
+    shown::<DeletionsDoc>("stats.deletions", requests, want);
+}
+
 /// The screens of the read commands, most of them from the documents of docs/spec/api.md.
 pub(crate) fn references() -> Vec<Reference> {
     fn of<D: Paged + Serialize + DeserializeOwned + 'static>(
@@ -341,6 +420,7 @@ pub(crate) fn references() -> Vec<Reference> {
             )
             .into();
     });
+    let compared = compared(&of_month);
     let not_stored: OverlapDoc = changed("stats.overlap", |doc| {
         (doc["items"], doc["next"]) = (json!([]), Value::Null);
         doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
@@ -385,6 +465,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/events-month",
             "bigbrotr stats events --period month --month 2026-11",
             &of_month,
+            page,
+        ),
+        Reference::new(
+            "stats/compare",
+            "bigbrotr stats events --period month --month 2026-11 --compare previous",
+            &compared,
             page,
         ),
         Reference::new(

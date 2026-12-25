@@ -29,8 +29,8 @@ pub struct Items(Vec<Vec<String>>);
 
 impl Items {
     /// The columns of `items` of `D`; `first` is the first page of the file. A field that a request asks for, which its
-    /// document leaves out otherwise, is a column when an item of `first` has it; the keys of `by` are columns with no
-    /// item too, behind the period of the item.
+    /// document leaves out otherwise, is a column when an item of `first` has it; the keys of `by`, behind the period of
+    /// the item, and those of `compare` are columns with no item too.
     pub fn of<D: JsonSchema + Serialize>(first: &D) -> Result<Items, serde_json::Error> {
         let schema = schema_of::<D>().to_value();
         let page = serde_json::to_value(first)?;
@@ -38,7 +38,9 @@ impl Items {
         if let Some(item) = resolved(&schema, &schema["properties"]["items"]).get("items") {
             let by = By::deserialize(&page["params"]["by"]);
             let group = by.map_or(&[][..], KindGroup::keys);
-            let first = (&*items(&page), group);
+            let is_compared = page["params"]["compare"].is_string();
+            let asked = if is_compared { &COMPARED[..] } else { &[] };
+            let first = (&*items(&page), group, asked);
             fields(&schema, item, first, &mut Vec::new(), &mut columns);
         }
         Ok(Items(columns))
@@ -95,12 +97,15 @@ fn resolved<'s>(root: &'s Value, schema: &'s Value) -> &'s Value {
 /// The keys of an item that say its period: the first ones of the type.
 const PERIOD: [&str; 3] = ["start", "month", "as_of"];
 
+/// The keys that `compare` gives an item.
+const COMPARED: [&str; 3] = ["compared", "change", "coverage_changed"];
+
 /// Adds the columns of `schema` at `path`: `required` of a document has every field that is always written, in the order
-/// of the type. `group`: the keys that `by` gives an item.
+/// of the type. `group`: the keys that `by` gives an item; `asked`: the last ones, which each item has too.
 fn fields(
     root: &Value,
     schema: &Value,
-    (first, group): (&[&Value], &[&str]),
+    (first, group, asked): (&[&Value], &[&str], &[&str]),
     path: &mut Vec<String>,
     columns: &mut Vec<Vec<String>>,
 ) {
@@ -115,20 +120,19 @@ fn fields(
         let has = |object: &Map<String, Value>| object.contains_key(*key);
         !always.contains(key)
             && !group.contains(key)
+            && !asked.contains(key)
             && first
                 .iter()
                 .any(|i| at(i, path).as_object().is_some_and(has))
     };
-    let asked: Vec<&str> = properties
-        .keys()
-        .map(String::as_str)
-        .filter(is_there)
-        .collect();
+    let there = properties.keys().map(String::as_str).filter(is_there);
+    // `properties` are in no order of their own
+    let last: Vec<&str> = there.chain(asked.iter().copied()).collect();
     let period = always.iter().take_while(|key| PERIOD.contains(key)).count();
     let (period, numbers) = always.split_at(period);
-    for key in period.iter().chain(group).chain(numbers).chain(&asked) {
+    for key in period.iter().chain(group).chain(numbers).chain(&last) {
         path.push((*key).to_owned());
-        fields(root, &properties[*key], (first, &[]), path, columns);
+        fields(root, &properties[*key], (first, &[], &[]), path, columns);
         path.pop();
     }
 }

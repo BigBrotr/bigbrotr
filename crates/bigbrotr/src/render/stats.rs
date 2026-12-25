@@ -1,21 +1,22 @@
 //! The texts of `stats` (docs/spec/cli.md#stats). On a terminal an answer is its meaning, its rows, what they rest on,
 //! and the line to cite. A pipe has the rows alone: `under` gives the rest, which the command writes to stderr.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use bigbrotr_core::doc::{
-    AuthorVolumeDoc, AuthorsDoc, By, Change, CitedDoc, Complete, CountBy, Delay, DelayBounds,
-    DeletionsDoc, IndexItem, KeptMonth, KindGroup, Late, Missing, MissingWord, MonthCoverage,
-    Moved, NotStored, OverlapDoc, OverlapPair, Period, Removals, Replication, ReplicationDoc,
-    SeenOnNoOther, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
-    SummaryItem, Unit,
+    Against, AuthorVolumeDoc, AuthorsDoc, By, Change, CitedDoc, Complete, CountBy, Delay,
+    DelayBounds, DeletionsDoc, IndexItem, KeptMonth, KindGroup, Late, Missing, MissingWord,
+    MonthCoverage, Moved, NotStored, OverlapDoc, OverlapPair, Period, Removals, Replication,
+    ReplicationDoc, SeenOnNoOther, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc,
+    StatsSummaryDoc, SummaryItem, Unit,
 };
 use serde::Serialize;
 
 use super::event::{content, npub, short};
 use super::form::{
-    Columns, DASH, DOT, Listing, bytes, count, or_dash, percent, percent_whole, second, span,
-    thousands, whole, word,
+    Columns, DASH, DOT, Listing, bytes, count, or_dash, percent, percent_whole, rounded, second,
+    span, thousands, whole, word,
 };
 use super::inert::{inert, inert_line};
 use super::screen::{Screen, WIDTH, width, words};
@@ -278,7 +279,10 @@ impl Answer for StatsEventsDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        months(&self.coverage)
+        let mut facts = months(&self.coverage);
+        let items = self.items.iter().flatten();
+        facts.extend(not_alike(items.map(|i| (&*i.start, &i.against))));
+        facts
     }
 }
 
@@ -295,22 +299,26 @@ impl Paged for StatsEventsDoc {
             .map(|i| {
                 let mut row = vec![inert_line(&i.start)];
                 row.extend(group(&i.group));
-                row.extend([count(style, i.events), size(style, i.received_bytes)]);
+                let n = &i.numbers;
+                row.extend([count(style, n.events), size(style, n.received_bytes)]);
                 row.extend(
-                    i.disk_bytes
+                    n.disk_bytes
                         .map(|n| n.map_or("—".to_owned(), |n| size(style, n))),
                 );
+                row.extend(against(style, &i.against, |then| {
+                    let events = short_count(style, then.numbers.events);
+                    (on(self.params.period, &then.start), events)
+                }));
                 row
             })
             .collect();
         let start = from(self.params.period);
         let by_month = self.params.period == Period::Month;
-        let numbers: &[&str] = if by_month {
-            &["EVENTS", "RECEIVED", "ON DISK"]
-        } else {
-            &["EVENTS", "RECEIVED"]
-        };
-        grouped(s, style, (self.params.by, start, numbers), &rows, listing);
+        let mut numbers = vec!["EVENTS", "RECEIVED"];
+        numbers.extend(by_month.then_some("ON DISK"));
+        numbers.extend(self.params.compare.map(|_| CHANGE));
+        let columns = (self.params.by, start, &*numbers);
+        grouped(s, style, columns, &rows, listing);
     }
 }
 
@@ -328,7 +336,7 @@ impl Answer for ReplicationDoc {
         let mut facts = vec![("counted".into(), vec![of.into()])];
         // The whole distribution of one month and kind; of more of them `--json` has it.
         if let Some([only]) = self.items.as_deref() {
-            let bucket = only.buckets.iter().map(|b| {
+            let bucket = only.numbers.buckets.iter().map(|b| {
                 let relays = if b.relays_min == b.relays_max {
                     b.relays_min.to_string()
                 } else {
@@ -345,6 +353,8 @@ impl Answer for ReplicationDoc {
             ("coverage".into(), vec![month])
         }));
         facts.extend(not_recorded(&self.not_recorded));
+        let items = self.items.iter().flatten();
+        facts.extend(not_alike(items.map(|i| (&*i.month, &i.against))));
         facts
     }
 }
@@ -356,28 +366,34 @@ impl Paged for ReplicationDoc {
 
     fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
         let item = |i: &Replication| {
+            let n = &i.numbers;
             let one = if style.tty {
                 format!(
                     "{} ({})",
-                    thousands(i.one_relay),
-                    percent_whole(i.one_relay_share)
+                    thousands(n.one_relay),
+                    percent_whole(n.one_relay_share)
                 )
             } else {
-                format!("{}\t{}", i.one_relay, i.one_relay_share)
+                format!("{}\t{}", n.one_relay, n.one_relay_share)
             };
-            vec![
+            let mut row = vec![
                 inert_line(&i.month),
                 i.kind.to_string(),
-                count(style, i.events),
+                count(style, n.events),
                 if style.tty {
-                    format!("{:.1}", i.relays_mean)
+                    format!("{:.1}", n.relays_mean)
                 } else {
-                    i.relays_mean.to_string()
+                    n.relays_mean.to_string()
                 },
-                count(style, i.relays_p50.into()),
-                count(style, i.relays_p90.into()),
+                count(style, n.relays_p50.into()),
+                count(style, n.relays_p90.into()),
                 one,
-            ]
+            ];
+            row.extend(against(style, &i.against, |then| {
+                let part = share(style, then.numbers.one_relay_share);
+                (inert_line(&then.month), part)
+            }));
+            row
         };
         let items = self.items.as_deref().unwrap_or_default();
         let rows: Vec<Vec<String>> = items.iter().map(item).collect();
@@ -385,9 +401,19 @@ impl Paged for ReplicationDoc {
             CountBy::ContentGroups => "IN ONE GROUP",
             _ => "ON ONE RELAY",
         };
+        let header = [
+            "MONTH", "KIND", "EVENTS", "MEAN", "MEDIAN", "90TH", one, CHANGE,
+        ];
+        let is_compared = self.params.compare.is_some();
         let columns = Columns {
-            header: &["MONTH", "KIND", "EVENTS", "MEAN", "MEDIAN", "90TH", one],
-            right: &[1, 2, 3, 4, 5, 6],
+            header: &header[..if is_compared { 8 } else { 7 }],
+            right: &[1, 2, 3, 4, 5, 6, 7],
+            // beside a change the number that it is of is enough for a narrow terminal
+            from: if is_compared {
+                &[(3, WIDE), (4, WIDE), (5, WIDE)]
+            } else {
+                &[]
+            },
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);
@@ -408,6 +434,8 @@ impl Answer for AuthorsDoc {
             );
             facts.push(("other keys".into(), vec![keys]));
         }
+        let items = self.items.iter().flatten();
+        facts.extend(not_alike(items.map(|i| (&*i.start, &i.against))));
         facts
     }
 }
@@ -427,13 +455,19 @@ impl Paged for AuthorsDoc {
                 if of_two_days {
                     row.push(or_dash(i.two_days, |n| count(style, n)));
                 }
+                row.extend(against(style, &i.against, |then| {
+                    let authors = short_count(style, then.authors);
+                    (on(self.params.period, &then.start), authors)
+                }));
                 row
             })
             .collect();
-        let header = [from(self.params.period), "AUTHORS", "ON 2 DAYS OR MORE"];
+        let mut header = vec![from(self.params.period), "AUTHORS"];
+        header.extend(of_two_days.then_some("ON 2 DAYS OR MORE"));
+        header.extend(self.params.compare.map(|_| CHANGE));
         let columns = Columns {
-            header: &header[..if of_two_days { 3 } else { 2 }],
-            right: &[1, 2],
+            header: &header,
+            right: &[1, 2, 3],
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);
@@ -511,7 +545,7 @@ impl Answer for AuthorVolumeDoc {
         let mut facts = Vec::new();
         // The whole distribution of one month and group; of more of them `--json` has it.
         if let Some([only]) = self.items.as_deref() {
-            let bucket = only.buckets.iter().map(|b| {
+            let bucket = only.numbers.buckets.iter().map(|b| {
                 let events = if b.events_min == b.events_max {
                     count(style, b.events_min)
                 } else {
@@ -526,6 +560,8 @@ impl Answer for AuthorVolumeDoc {
             facts.extend(some("by events", bucket.collect()));
         }
         facts.extend(months(&self.coverage));
+        let items = self.items.iter().flatten();
+        facts.extend(not_alike(items.map(|i| (&*i.month, &i.against))));
         facts
     }
 }
@@ -541,15 +577,21 @@ impl Paged for AuthorVolumeDoc {
             .map(|i| {
                 let mut row = vec![inert_line(&i.month)];
                 row.extend(group(&i.group));
-                row.extend([i.authors, i.events, i.in_no_other].map(|n| count(style, n)));
-                let shares = [i.top10_share, i.top100_share, i.top1000_share];
+                let n = &i.numbers;
+                row.extend([n.authors, n.events, n.in_no_other].map(|n| count(style, n)));
+                let shares = [n.top10_share, n.top100_share, n.top1000_share];
                 row.extend(shares.map(|part| share(style, part)));
+                row.extend(against(style, &i.against, |then| {
+                    let authors = short_count(style, then.numbers.authors);
+                    (inert_line(&then.month), authors)
+                }));
                 row
             })
             .collect();
-        let numbers = [
+        let mut numbers = vec![
             "AUTHORS", "EVENTS", "NO OTHER", "TOP 10", "TOP 100", "TOP 1000",
         ];
+        numbers.extend(self.params.compare.map(|_| CHANGE));
         grouped(
             s,
             style,
@@ -596,13 +638,15 @@ fn grouped(
     if by == By::Kind {
         right.push(1);
     }
-    // The authors that signed nothing else, and the shares of more authors than 10, wait for a wide terminal.
-    let from: Vec<(usize, usize)> = [2, 4, 5]
-        .map(|number| 1 + of.len() + number)
-        .into_iter()
-        .filter(|column| numbers.len() > 3 && *column < header.len())
-        .map(|column| (column, 100))
-        .collect();
+    let wait = match numbers {
+        // beside a change the number that it is of is enough for a narrow terminal
+        [_, between @ .., CHANGE] => (1..=between.len()).collect(),
+        // the authors that signed nothing else, and the shares of more authors than 10
+        [_, _, _, _, ..] => vec![2, 4, 5],
+        _ => Vec::new(),
+    };
+    let wait = wait.into_iter().map(|number| (1 + of.len() + number, WIDE));
+    let from: Vec<(usize, usize)> = wait.collect();
     let columns = Columns {
         header: &header,
         right: &right,
@@ -731,6 +775,9 @@ impl Answer for DeletionsDoc {
                 ],
             ));
         }
+        facts.extend(months(self.coverage.as_deref().unwrap_or_default()));
+        let items = self.items.iter().flatten();
+        facts.extend(not_alike(items.map(|i| (&*i.month, &i.against))));
         facts
     }
 }
@@ -745,12 +792,18 @@ impl Paged for DeletionsDoc {
         let rows: Vec<Vec<String>> = items
             .map(|i| {
                 let kind = i.kind.to_string();
-                vec![inert_line(&i.month), kind, count(style, i.requests)]
+                let mut row = vec![inert_line(&i.month), kind, count(style, i.requests)];
+                row.extend(against(style, &i.against, |then| {
+                    (inert_line(&then.month), short_count(style, then.requests))
+                }));
+                row
             })
             .collect();
+        let header = ["MONTH", "KIND", "REQUESTS", CHANGE];
+        let is_compared = self.params.compare.is_some();
         let columns = Columns {
-            header: &["MONTH", "KIND", "REQUESTS"],
-            right: &[1, 2],
+            header: &header[..if is_compared { 4 } else { 3 }],
+            right: &[1, 2, 3],
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);
@@ -913,6 +966,56 @@ fn change(style: &Style, part: f64) -> String {
     } else {
         part.to_string()
     }
+}
+
+/// The head of the column of `against`.
+const CHANGE: &str = "CHANGE";
+/// The width of a terminal from which the numbers show that a narrow one leaves out.
+const WIDE: usize = 100;
+
+/// What `compare` adds to a row: `+4.0 % on 2026-10 (56.0 M)`. In a pipe the change, the other period, its value and
+/// whether the coverage of the two is another. `then`: the period and the value of the other item.
+fn against<C>(
+    style: &Style,
+    of: &Option<Against<C>>,
+    then: impl Fn(&C) -> (String, String),
+) -> Vec<String> {
+    let Some(of) = of else {
+        return Vec::new();
+    };
+    let part = or_dash(of.change, |part| change(style, part));
+    let then = of.compared.as_ref().map(then);
+    if style.tty {
+        return vec![or_dash(then, |(on, value)| {
+            format!("{part} on {on} ({value})")
+        })];
+    }
+    let (on, value) = then.unzip();
+    let [on, value] = [on, value].map(|cell| or_dash(cell, |cell| cell));
+    vec![part, on, value, of.coverage_changed.to_string()]
+}
+
+/// The name of the period that begins on `start` beside a change: `2026-10` for a month.
+fn on(period: Period, start: &str) -> String {
+    let month = start.get(..7).filter(|_| period == Period::Month);
+    inert_line(month.unwrap_or(start))
+}
+
+fn short_count(style: &Style, n: u64) -> String {
+    rounded(style, n).unwrap_or_else(|| count(style, n))
+}
+
+/// The months in which the periods begin whose change can be that of the collector.
+fn not_alike<'a, C: 'a>(
+    periods: impl Iterator<Item = (&'a str, &'a Option<Against<C>>)>,
+) -> Option<Fact> {
+    let months: BTreeSet<&str> = periods
+        .filter(|(_, against)| against.as_ref().is_some_and(|a| a.coverage_changed))
+        .map(|(start, _)| start.get(..7).unwrap_or(start))
+        .collect();
+    let months: Vec<String> = months.into_iter().map(inert_line).collect();
+    let text = || format!("{}: {OTHER_COVERAGE}", months.join(", "));
+    (!months.is_empty()).then(|| ("change".to_owned(), vec![text()]))
 }
 
 impl Answer for StatsSummaryDoc {

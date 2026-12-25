@@ -13,9 +13,10 @@ const AT: u64 = 1_795_867_200;
 const NPUB: &str = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
 
 /// Each question with flags that its rows answer.
-const QUESTIONS: [&str; 17] = [
+const QUESTIONS: [&str; 18] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11 --by nip --sort events",
+    "events --period month --month 2026-11 --compare previous",
     "author-volume --month 2026-11 --by family",
     "cited",
     "delay --month 2026-11 --kinds 1",
@@ -301,6 +302,32 @@ fn analytics_flags_exit() {
         assert_eq!(problem(&out), "/docs/problems#usage", "{question} {flag}");
         assert!(text(&out.stderr).contains(flag), "{question} {flag}");
     }
+}
+
+// Property: `--compare` on a command that has no number for a change exits 2 as a filter that is not valid, by its name; a
+// word that is no other period is a wrong usage. Both end before any query starts. Source of truth: the box of `compare`
+// in docs/spec/api.md#res-stats, "As a file, and against another period", and the table of #res-stats-index.
+#[test]
+fn compare_needs_a_number() {
+    let run = |command: &str, word: &str| {
+        let args = [&args(command)[..], &["--compare", word, "--json"]].concat();
+        let out = bigbrotr(&args, &Env::new(), "");
+        assert_eq!(out.status.code(), Some(2), "{command}");
+        out
+    };
+    for command in [
+        "overlap",
+        "relay wss://r001.example",
+        "delay",
+        "cited",
+        "summary",
+    ] {
+        let out = run(command, "previous");
+        assert_eq!(problem(&out), "/docs/problems#invalid-filter", "{command}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["errors"][0]["field"], "compare", "{command}");
+    }
+    assert_eq!(problem(&run("events", "century")), "/docs/problems#usage");
 }
 
 /// The commands under `path` in the help of the binary: each stands two columns in.

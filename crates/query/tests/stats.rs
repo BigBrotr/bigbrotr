@@ -16,7 +16,7 @@ mod stats_summary;
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{By, CountBy, Headline, Period, Reference};
+use bigbrotr_core::doc::{By, Compare, CountBy, Headline, Period, Reference};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -598,6 +598,8 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         words.split(',').map(family).collect()
     });
     let order = flags.remove("--sort");
+    let compare = flags.remove("--compare");
+    let compare: Option<Compare> = compare.map(|word| serde_json::from_value(json!(word)).unwrap());
     let sort = match order {
         Some("events") => Sort::Events,
         _ => Sort::Start,
@@ -646,6 +648,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
                 groups,
                 sort,
                 period,
+                compare,
                 as_of,
             };
             serde_json::to_value(stats::events(q, &ask, page, ANSWER).await?)
@@ -655,6 +658,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
                 range,
                 groups,
                 sort,
+                compare,
                 as_of,
             };
             serde_json::to_value(stats::author_volume(q, &ask, page, ANSWER).await?)
@@ -672,6 +676,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
                 range,
                 kinds,
                 count_by,
+                compare,
                 as_of,
             };
             serde_json::to_value(stats::replication(q, &ask, page, ANSWER).await?)
@@ -680,6 +685,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             let ask = AuthorsAsk {
                 range,
                 period,
+                compare,
                 as_of,
             };
             serde_json::to_value(stats::authors(q, &ask, page, ANSWER).await?)
@@ -689,7 +695,11 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             serde_json::to_value(stats::cited(q, &ask, page, ANSWER).await?)
         }
         "deletions" => {
-            let ask = DeletionsAsk { range, as_of };
+            let ask = DeletionsAsk {
+                range,
+                compare,
+                as_of,
+            };
             serde_json::to_value(stats::deletions(q, &ask, page, ANSWER).await?)
         }
         "arrival-spread" => {
@@ -779,7 +789,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 41] = [
+const COMMANDS: [&str; 45] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -800,6 +810,10 @@ const COMMANDS: [&str; 41] = [
     "cited",
     "cited --reference reply",
     "deletions --month 2026-11",
+    "events --period month --month 2026-11 --compare previous",
+    "authors --period day --since 2026-11-28 --compare year",
+    "replication --month 2026-11 --count-by content_groups --compare previous",
+    "deletions --month 2026-11 --compare previous",
     "overlap --month 2026-11",
     "overlap --relay wss://old.example.com --group-containment 0.5 --group-min-shared 30",
     "overlap --month 2026-11 --relay-a wss://a.example.com --relay-b wss://b.example.com",
@@ -824,7 +838,7 @@ const COMMANDS: [&str; 41] = [
 ];
 
 /// The first command of `COMMANDS` of the questions on what the relays give and keep.
-const FIRST_ANALYTICS: usize = 27;
+const FIRST_ANALYTICS: usize = 31;
 
 /// Whether the tables of the question of `command` keep every insert day.
 fn is_kept(command: &str) -> bool {
@@ -866,6 +880,7 @@ async fn cites(commands: &[&str]) {
         assert!(cite.starts_with(source), "{cite}");
         let has_two_runs = command.starts_with("overlap --relay")
             || command.starts_with("overlap --since 2026-10")
+            || command.ends_with("content_groups --compare previous")
             || [
                 "author-volume --by family",
                 "deletion-compliance",
@@ -1485,6 +1500,145 @@ async fn replication_item_is_a_month_and_kind() {
     let events = doc["items"][0]["events"].as_u64().unwrap();
     assert_eq!((events, doc["items"].as_array().unwrap().len()), (4, 1));
     assert_eq!(doc["items"][0]["one_relay_share"], 0.75);
+}
+
+// Property: with `compare` each item has the values of the item with the same key in the other period, as the question
+// gives them of that period alone, or none; the relative change of the field that stands for the question; and, by the
+// coverage of the two months, whether that can be the collector's. A month that has not ended has no change. Both
+// periods are at one cut, a walk of small pages gives the same items, and the other months are not in the list. Source
+// of truth: the answers to the two periods, the changes by hand, and docs/spec/api.md#res-stats, "As a file, and
+// against another period".
+#[tokio::test]
+async fn compare_has_both_values() {
+    let group = |key: &str| ["kind", "name", "nip", "family"].contains(&key);
+    let db = world().await;
+    // 2026-10-04 is 20730 and 2025-11-08 is 20400
+    let kind_day = "day, kind, ins, n, bytes, readded";
+    let more = ["20730, 5, 20793, 2, 0, 0", "20400, 1, 20793, 42, 420, 0"];
+    insert(&db, "kind_day", kind_day, &more).await;
+    let q = query(&db).await;
+    let volume = "author-volume";
+    for (question, by, other, want) in [
+        (
+            "events --period month",
+            "previous",
+            "2026-10",
+            json!([9.5, 0.5, null, null]),
+        ),
+        (
+            "events --period month",
+            "year",
+            "2025-11",
+            json!([-0.5, null, null, null]),
+        ),
+        ("replication", "previous", "2026-10", json!([-0.5, null])),
+        (
+            "replication --count-by content_groups",
+            "previous",
+            "2026-10",
+            json!([-0.25]),
+        ),
+        (
+            "authors --period month",
+            "previous",
+            "2026-10",
+            json!([4.0]),
+        ),
+        (
+            &*format!("{volume} --by all"),
+            "previous",
+            "2026-10",
+            json!([2.0]),
+        ),
+        (
+            &*format!("{volume} --by family"),
+            "previous",
+            "2026-10",
+            json!([1.0, null]),
+        ),
+        ("deletions", "previous", "2026-10", json!([0.5, null])),
+    ] {
+        let command = format!("{question} --month 2026-11 --compare {by}");
+        let with = whole(&db, &q, &command).await;
+        assert_eq!(with["params"]["compare"], by, "{command}");
+        let alone = whole(&db, &q, &format!("{question} --month 2026-11")).await;
+        let then = whole(&db, &q, &format!("{question} --month {other}")).await;
+        let mut changes = Vec::new();
+        let mut items = with["items"].as_array().unwrap().clone();
+        for item in &mut items {
+            let item = item.as_object_mut().unwrap();
+            let mut others = then["items"].as_array().unwrap().iter();
+            let is_same = |then: &&Value| {
+                item.iter()
+                    .filter(|(key, _)| group(key))
+                    .all(|(key, value)| then[key] == *value)
+            };
+            let mut same = others.find(is_same).cloned().unwrap_or_default();
+            if let Some(same) = same.as_object_mut() {
+                same.retain(|key, _| !group(key));
+            }
+            assert_eq!(item.remove("compared"), Some(same), "{command}");
+            changes.push(item.remove("change").unwrap());
+            // 1 of 3 relays covered 2026-10, 2 of 3 2026-11, and nobody asked for 2025
+            assert_eq!(item.remove("coverage_changed"), Some(json!(true)));
+        }
+        assert_eq!(json!(changes), want, "{command}");
+        assert_eq!(json!(items), alone["items"], "{command}");
+        let months = with["coverage"].as_array().unwrap();
+        let covered = |month: &str| {
+            let of_month = months.iter().find(|c| c["month"] == month);
+            of_month.map(|c| c["relays_covered"].as_u64().unwrap())
+        };
+        let of_other = if by == "previous" { 1 } else { 0 };
+        assert_eq!(covered("2026-11"), Some(2), "{command}");
+        assert_eq!(covered(other), Some(of_other), "{command}");
+        let pages = walk(&db, &q, &command, 1).await;
+        let walked: Vec<Value> = pages
+            .iter()
+            .flat_map(|page| page["items"].as_array().unwrap().clone())
+            .collect();
+        assert_eq!(json!(walked), with["items"], "{command}");
+    }
+
+    let fields = ["start", "compared", "change", "coverage_changed"];
+    let one = |start: &str, compared: Value, change: Value, is_other: bool| {
+        json!([[start, compared, change, is_other]])
+    };
+    // 2026-12 has not ended on its ninth day
+    let doc = whole(
+        &db,
+        &q,
+        "events --period month --month 2026-12 --kinds 1 --compare previous",
+    )
+    .await;
+    let november =
+        json!({"start": "2026-11-01", "events": 21, "received_bytes": 210, "disk_bytes": 0});
+    let want = one("2026-12-01", november, Value::Null, true);
+    assert_eq!(items(&doc, &fields), want);
+    // a day before with no event, in a month that every relay covered
+    let day = "events --since 2026-12-03 --until 2026-12-03 --kinds 1 --compare previous";
+    let want = one("2026-12-03", Value::Null, Value::Null, false);
+    assert_eq!(items(&whole(&db, &q, day).await, &fields), want);
+    // both months as they stood three days after: 10 and 2 events
+    let cut =
+        "events --period month --month 2026-11 --kinds 1 --compare previous --as-of 2026-12-07";
+    assert_eq!(whole(&db, &q, cut).await["items"][0]["change"], 4.0);
+
+    // An event of 2027-01 was recorded, and one of the month before came on a day without provenance: 2027-01-01 is 20819.
+    insert(&db, "kind_day", kind_day, &["20819, 1, 20793, 1, 0, 0"]).await;
+    insert(&db, "seen_day", "ins, month, events", &["20793, 20819, 1"]).await;
+    let row = ["202701, 1, 1, 20793, 1"];
+    insert(&db, "replication", "month, kind, k, ins, delta", &row).await;
+    provenance_off(&db).await;
+    let january = "replication --month 2027-01 --compare previous";
+    let doc = whole(&db, &q, january).await;
+    assert_eq!(
+        items(&doc, &["month", "compared"]),
+        json!([["2027-01", null]])
+    );
+    assert_eq!(doc["not_recorded"], json!(["2026-12"]));
+    let none = whole(&db, &q, &format!("{january} --kinds 9")).await;
+    assert_eq!((&none["items"], &none["missing"]), (&json!([]), &json!({})));
 }
 
 // Property: an item of `delay` is a month and kind with every event of it, those with a live arrival, the buckets that

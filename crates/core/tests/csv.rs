@@ -147,6 +147,7 @@ fn equals_json() {
         }
     }
     check::<StatsEventsDoc>("stats.events by family", &families);
+    check::<StatsEventsDoc>("stats.events compared", &compared());
     check::<DeletionsDoc>("stats.deletions", &golden("stats.deletions"));
     check::<OverlapDoc>("stats.overlap", &golden("stats.overlap"));
     check::<StatsSummaryDoc>("stats.summary", &golden("stats.summary"));
@@ -179,6 +180,19 @@ fn equals_json() {
     );
 }
 
+/// The events of three days, each against the day before: the first one has none.
+fn compared() -> Value {
+    let mut doc = golden("stats.events");
+    doc["params"]["compare"] = "previous".into();
+    for (n, item) in (0_u64..).zip(doc["items"].as_array_mut().unwrap()) {
+        let then = json!({ "start": "2026-11-27", "events": n * 100, "received_bytes": n });
+        item["compared"] = if n == 0 { Value::Null } else { then };
+        item["change"] = if n == 0 { Value::Null } else { json!(-0.125) };
+        item["coverage_changed"] = (n == 2).into();
+    }
+    doc
+}
+
 // Property: a page with no item is its header alone, the same header as with items. Source of truth: the names of the
 // fields in docs/spec/api.md#res-stats, written by hand.
 #[test]
@@ -192,6 +206,14 @@ fn header_of_no_item() {
         "\"start\",\"kind\",\"name\",\"nip\",\"family\",\"events\",\"received_bytes\"\r\n"
     );
     assert_eq!(file.rows(&doc).unwrap(), (String::new(), 0));
+    let mut page = compared();
+    page["items"] = json!([]);
+    let none: StatsEventsDoc = serde_json::from_value(page).unwrap();
+    let against = file.header().replace("\r\n", "")
+        + ",\"compared.start\",\"compared.events\",\"compared.received_bytes\",\"change\",\"coverage_changed\"\r\n";
+    assert_eq!(Items::of(&none).unwrap().header(), against);
+    let some: StatsEventsDoc = serde_json::from_value(compared()).unwrap();
+    assert_eq!(Items::of(&some).unwrap().header(), against);
     let whole: StatsEventsDoc = serde_json::from_value(golden("stats.events")).unwrap();
     assert_eq!(Items::of(&whole).unwrap(), file);
     let (first, n) = file.rows(&whole).unwrap();
