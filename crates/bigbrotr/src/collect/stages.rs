@@ -23,10 +23,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CollectRelays, Ingest};
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::RelayId;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_store::writer::{Ack, Lane, Lanes, UnsureBodies};
 

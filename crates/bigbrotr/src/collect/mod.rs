@@ -1353,9 +1353,9 @@ pub(crate) use rows::tests::Collecting;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     #![allow(clippy::unwrap_used, clippy::panic)]
 
+    use std::collections::BTreeSet;
     use std::task::Poll;
 
     use bigbrotr_core::EventId;
