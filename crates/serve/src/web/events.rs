@@ -150,27 +150,29 @@ pub(super) async fn events(
         None => None,
     };
     let shown = list.items.as_ref().map_or(0, Vec::len).whole();
-    let total = if !is_first || shown == 0 || filter.sort == EventSort::ArrivedMs {
+    let has_more = list.page.next.is_some();
+    let (total, behind) = if !is_first || shown == 0 || filter.sort == EventSort::ArrivedMs {
         // a cursor does not say how many stand before it, and a window of arrivals has no count
-        None
-    } else if list.page.next.is_none() {
-        Some(Total::Is(shown))
-    } else if let Some(most) = list.matching_at_most {
-        Some(Total::AtMost(most))
+        (None, None)
+    } else if has_more && let Some(events) = collected(&app, &own).await {
+        (Some(Total::Collected(events)), None)
     } else {
-        match collected(&app, &own).await {
-            Some(events) => Some(Total::Collected(events)),
-            None => Some(match q.count_to(&filter, COUNTED + 1, few).await {
-                Ok(Some(n)) if n <= COUNTED => Total::Is(n.max(shown)),
-                Ok(_) => Total::MoreThan(COUNTED),
-                Err(ReadError::QueryTooBroad { .. }) => Total::MoreThan(shown),
-                Err(e) => return Err(e.into()),
-            }),
-        }
-    };
-    let behind = match total {
-        None | Some(Total::Collected(_)) => None,
-        Some(_) => Some(q.behind(&filter, few).await?.said(None)),
+        let count = async {
+            if !has_more {
+                return Ok(Total::Is(shown));
+            }
+            if let Some(most) = list.matching_at_most {
+                return Ok(Total::AtMost(most));
+            }
+            match q.count_to(&filter, COUNTED + 1, few).await {
+                Ok(Some(n)) if n <= COUNTED => Ok(Total::Is(n.max(shown))),
+                Ok(_) => Ok(Total::MoreThan(COUNTED)),
+                Err(ReadError::QueryTooBroad { .. }) => Ok(Total::MoreThan(shown)),
+                Err(e) => Err(e),
+            }
+        };
+        let (total, behind) = visit.both(count, q.behind(&filter, few)).await;
+        (Some(total?), Some(behind?.said(None)))
     };
     let asked = Shown {
         own: &own,

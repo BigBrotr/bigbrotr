@@ -268,6 +268,11 @@ impl Rec {
             out.push(format!(
                 "INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events{not}"
             ));
+            out.push(
+                "INSERT INTO tags SELECT t[1], t[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
+                 FROM events ARRAY JOIN tags AS t WHERE length(t[1]) = 1 AND length(t) > 1"
+                    .to_owned(),
+            );
         }
         if !self.sightings.is_empty() {
             let rows: Vec<String> = self
