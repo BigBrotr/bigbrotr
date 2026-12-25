@@ -140,6 +140,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
     let runs: BTreeSet<String> = of_runs
         .into_iter()
         .map(|(.., run)| run.clone())
+        // the engine gives no partition for a folder whose name it cannot read
         .filter(|run| !run.is_empty())
         .collect();
     for run in &runs {

@@ -569,7 +569,7 @@ fn rank_unavailable(last: Option<RankRun>, over: Option<RankOver>) -> ProblemDoc
             ),
             RETRY_FIRST_RUN_S,
             format!(
-                "ask again in {RETRY_FIRST_RUN_S} s: `bigbrotr status` shows the statistics that are rebuilt"
+                "ask again in {RETRY_FIRST_RUN_S} s: the run follows the rebuild of the statistics"
             ),
         ),
         (Some(run), None) => (

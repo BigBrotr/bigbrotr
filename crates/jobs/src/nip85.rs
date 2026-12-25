@@ -149,7 +149,8 @@ async fn view_of(job: Job<'_>, service_key: PubKey) -> Result<Option<ViewOf>, Er
     Ok(views.into_iter().next())
 }
 
-/// The run whose assertions wait to be signed: the newest that converged, when it is one of `view` as it publishes now.
+/// The run whose assertions wait to be signed: the one in force, when it is one of `view` as it publishes now and newer
+/// than the last one signed. An older one is in force again while the keys of the newest are gone.
 pub async fn due(job: Job<'_>, session: &Session, view: &View) -> Result<Option<u32>, Error> {
     let Some(key) = view.service_key() else {
         return Ok(None);
@@ -157,7 +158,9 @@ pub async fn due(job: Job<'_>, session: &Session, view: &View) -> Result<Option<
     let run = standing(job, session).await?.in_force;
     let run = run.filter(|run| run.service_key == key.0);
     let signed = position(session).await?.run;
-    Ok(run.map(|run| run.run).filter(|run| Some(*run) != signed))
+    Ok(run
+        .map(|run| run.run)
+        .filter(|run| signed.is_none_or(|signed| *run > signed)))
 }
 
 /// Signs what the run that waits changes (`due`). `None`: no run waits, another
