@@ -7,35 +7,57 @@ use std::time::Instant;
 use super::super::marks::winners;
 use super::super::{Body, IN_ORDER, ITEM_BYTES, Item, Reads, join, one_of, prefix, standing_of};
 use super::{Arrival, At, Conditions, whole_groups};
-use crate::ReadError;
+use crate::coverage::DAY_S;
 use crate::filter::Filter;
 use crate::live::{Position, ROWS};
 use crate::slice::Span;
+use crate::{ReadError, TooBroad};
 
-/// The rows of one run in the read of the bodies (start value): neighbours in the key of the table, as those of
-/// `body_reads`.
+/// The rows of one run in the read of the bodies by their authors (start value): neighbours in the key of the table, as
+/// those of `body_reads`.
 const RUN: usize = 50;
+/// The most rows of `events` that the read of the bodies by their times takes (start value): about where the one by their
+/// authors takes as long.
+const BY_TIME: u64 = 4_000_000;
+
+/// How the engine finds the bodies of a page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// By the index `created_at_mm`: new events are in the newest parts, and in few granules of the others.
+    Time,
+    /// By the key too, as old events are anywhere in the parts of their time. The engine holds each author against each
+    /// part, which takes longer than the read of new events.
+    Author,
+}
 
 /// The read of the bodies of `rows` that are stored `full`, in the order of `rows`, up to `room` bytes. Those that share
 /// the first 8 bytes of their ids stay together, for a position is behind such a group.
-fn full(rows: &[Arrival], room: u64) -> String {
+fn full(rows: &[Arrival], by: By, room: u64) -> String {
     let ids = join(rows.iter().map(|r| format!("unhex('{}')", r.idp)));
+    // The authors of a run are held against each part that has one of its times, so each run has those of one time.
     let mut by_key: Vec<&Arrival> = rows.iter().collect();
-    by_key.sort_by(|a, b| (a.kind, &a.pk).cmp(&(b.kind, &b.pk)));
+    by_key.sort_by_key(|r| (r.created_at / DAY_S, r.kind, &r.pk));
+    let len = match by {
+        By::Time => rows.len(),
+        By::Author => RUN,
+    };
     format!(
         "WITH indexOf([{ids}], substring(e.id, 1, 8)) AS place SELECT {} FROM {} AS e WHERE e.level = 'full' \
          WINDOW w AS (ORDER BY place) QUALIFY sum(bytes + {ITEM_BYTES}) OVER w <= {room} OR rank() OVER w = 1 \
          ORDER BY place, id",
         Body::COLUMNS,
-        standing_of(by_key.chunks(RUN).map(run))
+        standing_of(by_key.chunks(len).map(|rows| run(rows, by)))
     )
 }
 
-/// The conditions of the bodies of `rows`. The key has one for each kind, because the engine takes longer to plan one for
-/// each body than to read them; the ids decide.
-fn run(rows: &[&Arrival]) -> String {
+/// The conditions of the bodies of `rows`: the ids decide. The key has one for each kind, because the engine takes longer
+/// to plan one for each body than to read them.
+fn run(rows: &[&Arrival], by: By) -> String {
     let of_row = |r: &&Arrival| format!("({}, unhex('{}'))", r.created_at, r.idp);
     let bodies = join(rows.iter().map(of_row));
+    let mut times: Vec<u64> = rows.iter().map(|r| r.created_at).collect();
+    times.sort_unstable();
+    times.dedup();
     let mut kinds: BTreeMap<u16, BTreeSet<&str>> = BTreeMap::new();
     for r in rows {
         kinds.entry(r.kind).or_default().insert(&r.pk);
@@ -45,10 +67,13 @@ fn run(rows: &[&Arrival]) -> String {
         let authors: Vec<String> = authors.iter().map(of).collect();
         format!("(e.kind = {kind} AND ({}))", authors.join(" OR "))
     };
-    let kinds: Vec<String> = kinds.iter().map(of_kind).collect();
+    let key = match by {
+        By::Time => format!("e.kind IN ({})", join(kinds.keys())),
+        By::Author => kinds.iter().map(of_kind).collect::<Vec<_>>().join(" OR "),
+    };
     format!(
-        "PREWHERE (e.created_at, substring(e.id, 1, 8)) IN ({bodies}) WHERE {}",
-        kinds.join(" OR ")
+        "PREWHERE {} AND (e.created_at, substring(e.id, 1, 8)) IN ({bodies}) WHERE {key}",
+        one_of("e.created_at", &times)
     )
 }
 
@@ -94,13 +119,23 @@ impl Reads<'_> {
         }
 
         let room = self.room();
-        let mut n = rows.len();
-        // No estimate: it would plan the read a second time, which is most of its time. The engine refuses a statement
-        // over the rows of the budget before it reads, and ends one over its time or the memory of its user.
+        let (mut n, mut by) = (rows.len(), By::Time);
+        let budget = self.budget;
+        // No estimate: it would plan the read a second time. The engine refuses a statement over its rows before it reads,
+        // and ends one over its time or the memory of its user.
         let mut bodies: Vec<Body> = loop {
-            self.deadline = Instant::now() + self.budget.max_time;
-            match self.fetch(&full(&rows[..n], room), f).await {
+            self.deadline = Instant::now() + budget.max_time;
+            if by == By::Time {
+                self.budget.max_rows_to_read = budget.max_rows_to_read.min(BY_TIME);
+            }
+            let read = self.fetch(&full(&rows[..n], by, room), f).await;
+            self.budget = budget;
+            match read {
                 Ok(bodies) => break bodies,
+                Err(ReadError::QueryTooBroad {
+                    cause: TooBroad::RowLimit(_),
+                    ..
+                }) if by == By::Time => by = By::Author,
                 Err(e) => n = fewer(&rows, n, &e).ok_or(e)?,
             }
         };
@@ -133,7 +168,6 @@ impl Reads<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TooBroad;
 
     // Property: a page that a limit of the engine ends, by the memory, the rows or the time, is asked again with fewer rows,
     // down to one position, whose rows stay together; any other error comes again as it is. Source of truth:

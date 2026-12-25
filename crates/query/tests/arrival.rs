@@ -1379,6 +1379,122 @@ async fn the_tail_takes_the_row_that_wins() {
     assert_eq!(page.at, q.arrivals_end(Lane::Live).await.unwrap());
 }
 
+// Property: on any mix of rows whose parts are not merged the tail gives the ids that `FINAL` gives, in the order of
+// arrival and each once: a poorer and a richer row of one id, two of one level with another insert day, a lowered row
+// before and after a `full` one, a deleted row, versions that another one has replaced; events of these seconds beside
+// some of the last 20 years, in pages that end by their rows or by their bytes. Source of truth: `events FINAL` and
+// `current` by SQL, over rows that a hash of their number makes.
+#[tokio::test]
+async fn the_tail_gives_what_a_merge_keeps() {
+    const IDS: u64 = 1_500;
+    let db = database().await;
+    let q = query(&db).await;
+    let start = q.arrivals_end(Lane::Live).await.unwrap();
+    // No merge, but the mutation of a delete.
+    let no_merge = "ALTER TABLE events MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1";
+    run(&db, no_merge).await;
+    let h = |of: &str| format!("cityHash64(number, '{of}')");
+    for part in 0..6 {
+        let level = h(&format!("level {part}"));
+        let sql = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+             SELECT [1, 7, 0, 30023][{kind} % 4 + 1], SHA256(toString({author} % 40)), \
+                    if({time} % 3 = 0, {T0} - {time} % 630720000, {T0} + {time} % 7), SHA256(toString(number)), \
+                    unhex(repeat('00', 64)), [['d', toString({author} % 3)]], \
+                    if(l = 'full', repeat('x', {size} % 3000), ''), {size} % 3000, l, {INS} - {ins} % 3, \
+                    {level} % 11 = 0 AS is_lowered \
+             FROM (SELECT number, ['meta', 'lean', 'full', 'full', 'full'][{level} % 5 + 1] AS l FROM numbers({IDS})) \
+             WHERE {there} % 3 = 0",
+            kind = h("kind"),
+            author = h("author"),
+            time = h("time"),
+            size = h("size"),
+            ins = h(&format!("ins {part}")),
+            there = h(&format!("there {part}")),
+        );
+        run(&db, &sql).await;
+    }
+    run(
+        &db,
+        "DELETE FROM events WHERE cityHash64(id, 'gone') % 20 = 0 AND level = 'full'",
+    )
+    .await;
+    let coordinate = "kind, pubkey, if(kind = 0, '', tags[1][2])";
+    run(
+        &db,
+        &format!(
+            "INSERT INTO current SELECT {coordinate} AS d, max((created_at, bitNot(id))), 1 FROM events FINAL \
+             WHERE kind IN (0, 30023) GROUP BY kind, pubkey, d"
+        ),
+    )
+    .await;
+    let epoch = format!("{E0} + cityHash64(id, 'epoch') % 5 * {STEP}");
+    arrive(&db, &epoch, "1").await;
+
+    let of = stored(
+        &db,
+        &format!(
+            "e.level = 'full' AND (e.kind NOT IN (0, 30023) OR (e.created_at, bitNot(e.id)) IN \
+             (SELECT max((created_at, bitNot(id))) FROM events FINAL WHERE kind IN (0, 30023) GROUP BY {coordinate}))"
+        ),
+    )
+    .await;
+    let of: Vec<String> = of.into_iter().map(|(_, id)| id).collect();
+    assert!((400..1_000).contains(&of.len()), "{}", of.len());
+    // the last one has no room for a read by the times
+    for (bytes, budget) in [
+        (1 << 20, ANSWER),
+        (50_000, ANSWER),
+        (1 << 20, budget(3_000)),
+    ] {
+        let (mut ids, mut at) = (Vec::new(), start);
+        loop {
+            let page = q.arrived(Lane::Live, || None, at, bytes, budget).await;
+            let page = page.unwrap();
+            if page.at == at {
+                break;
+            }
+            ids.extend(page.events.iter().map(|e| hex::encode(e.id().0)));
+            at = page.at;
+        }
+        assert_eq!(ids, of, "pages of {bytes} bytes, {budget:?}");
+    }
+}
+
+// Property: a page of new events reads the granules of new events, not one for each author in each older part, though
+// each of these parts has an event that is dated in the future. Source of truth: `read_rows` of `system.query_log`: 4 old
+// parts, in which each of 40 authors fills a granule of 1,024 rows, so by the authors alone the page reads 160,000 rows.
+#[tokio::test]
+async fn new_events_open_no_older_part() {
+    let db = database().await;
+    let q = query(&db).await;
+    let mut at = q.arrivals_end(Lane::Live).await.unwrap();
+    run(&db, "SYSTEM STOP MERGES events").await;
+    let write = async |ids: &str, time: &str, n: u64| {
+        let sql = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, SHA256(toString(number % 40)), {time}, SHA256(concat('{ids}', toString(number))), \
+             unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS} FROM numbers({n})"
+        );
+        run(&db, &sql).await;
+    };
+    for part in 0..4 {
+        let time = format!("if(number = 7, {T0} + 86400, {T0} - number)");
+        write(&format!("old {part} "), &time, 40 * 1_024).await;
+    }
+    write("new ", &format!("{T0} + 60 + number"), 40).await;
+    let new = "id IN (SELECT SHA256(concat('new ', toString(number))) FROM numbers(40))";
+    arrive(&db, &E0.to_string(), new).await;
+    let reads = Reads::from_now(&db).await;
+    let page = q.arrived(Lane::Live, || None, at, 1 << 20, ANSWER).await;
+    let page = page.unwrap();
+    assert_eq!(page.events.len(), 40);
+    let read = rows(&reads.so_far(&db).await);
+    assert!(read < 10 * 1_024, "{read} rows");
+    at = page.at;
+    assert_eq!(at, q.arrivals_end(Lane::Live).await.unwrap());
+}
+
 // Property: a page of the tail asks from when on it takes events once it knows its epochs: one that is acknowledged in
 // between is in the next page, with the events that a subscription wants which began in between. In the other order its
 // events are passed over. Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and the epochs written
