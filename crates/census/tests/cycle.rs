@@ -145,7 +145,7 @@ impl Loop {
         let mut canary = Canaries::spawn().await.canary(Fixed);
         let task = tokio::spawn(async move {
             let mut checks = Checks::new(&net, STILL, listed.as_deref());
-            cycle::rounds(
+            Box::pin(cycle::rounds(
                 &store,
                 &held,
                 &mut checks,
@@ -156,7 +156,7 @@ impl Loop {
                 async {
                     let _ = stopped.await;
                 },
-            )
+            ))
             .await
         });
         open_until(clock, cycle::slice_end(clock.now())).await;

@@ -323,7 +323,7 @@ impl World {
             };
             let mut checks =
                 Checks::new(&net, of, None).with_places(Places::new(None, None, place));
-            cycle::rounds(
+            Box::pin(cycle::rounds(
                 &store,
                 &held,
                 &mut checks,
@@ -334,7 +334,7 @@ impl World {
                 async {
                     let _ = stopped.await;
                 },
-            )
+            ))
             .await
         });
         self.census = Some(Census { stop, task, chain });
