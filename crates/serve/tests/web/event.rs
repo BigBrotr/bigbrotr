@@ -47,8 +47,8 @@ async fn page(addr: SocketAddr, target: &str) -> (Answer, Vec<Tag>) {
     (page, tags)
 }
 
-// Property: the page of an event asks the views of its presence and of its sightings once each, the longest reads that it
-// makes. Source of truth: the statements that ClickHouse logged for two requests.
+// Property: the page of an event asks for its presence and for its sightings once each, the longest reads that it makes.
+// Source of truth: the statements that ClickHouse logged for two requests.
 #[tokio::test]
 async fn event_page_reads_each_view_once() {
     let db = story("mara", "a text").await;
@@ -56,14 +56,58 @@ async fn event_page_reads_each_view_once() {
     for _ in 0..2 {
         page(addr, &format!("/events/{}", id(NOTE))).await;
     }
-    for view in ["bb_presence_of", "bb_sightings_of"] {
+    // the name of the view, or a column that no other view makes: whatever a statement selects of it, it is found
+    for (view, column) in [
+        ("bb_presence", "AS removed_by"),
+        ("bb_sightings_of", "AS delay_ms"),
+    ] {
         let sql = format!(
             "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
-             AND query_kind = 'Select' AND query LIKE '%.{view}(id = %' AND query NOT LIKE '%query_log%'"
+             AND query_kind = 'Select' AND multiSearchAny(query, ['{view}', '{column}']) AND query NOT LIKE '%query_log%'"
         );
         let asked: Vec<String> = db.query_log(&sql, 2).await;
         assert_eq!(asked.len(), 2, "{view}: {asked:#?}");
     }
+}
+
+// Property: the SQL that the page of the relays shows runs as it stands for the reader, and gives every relay of the page
+// with its word. Source of truth: the document of `/v1/events/{id}/relays`.
+#[tokio::test]
+async fn relays_page_shows_sql_that_runs() {
+    let db = story("mara", "a text").await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let note = id(NOTE);
+    let words = "served,announced,absent,unknown";
+    let (_, shown) = page(addr, &format!("/events/{note}?presence={words}")).await;
+    let sql = shown
+        .iter()
+        .find(|t| t.name == "pre" && t.text.contains("bb.presence_of"))
+        .unwrap();
+    let sql = sql.text.replace("SELECT *", "SELECT relay, presence");
+    let mut rows: Vec<(String, String)> = db
+        .clickhouse_as(&db.reader().await)
+        .query(&sql.replace("bb.", &format!("{}.bb_", db.name())))
+        .fetch_all()
+        .await
+        .unwrap();
+    let doc = asked(
+        addr,
+        &format!("/v1/events/{note}/relays?presence={words}"),
+        OPS,
+    )
+    .await
+    .ok();
+    let text = |v: &Value| v.as_str().unwrap().to_owned();
+    let mut relays: Vec<(String, String)> = doc["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (text(&i["relay"]), text(&i["presence"])))
+        .collect();
+    rows.sort();
+    relays.sort();
+    assert_eq!(rows.len(), 10, "{rows:?}");
+    assert_eq!(rows, relays);
 }
 
 // Property (`web::event_presence_line`): the line of the presence and its meter say the counts of the document, each

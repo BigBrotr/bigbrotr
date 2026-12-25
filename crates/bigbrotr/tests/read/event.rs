@@ -27,6 +27,48 @@ async fn sessions_of_each(db: &TempDb, n: u32, (from, to): (u64, u64), ended: i6
     .await;
 }
 
+// Property: `event <ref>` asks for the presence once, its longest read, and prints the counts of its document and the row of
+// the relay that served the event, and no row of one without it; `--raw` prints the signed event and asks for no
+// presence. Source of truth: the statements that ClickHouse logged, and the rows written here.
+#[tokio::test]
+async fn event_asks_the_presence_once() {
+    let now = record::now_ms();
+    let (db, env) = pages::installed(3, now).await;
+    let e = Ev {
+        id: record::hex_of(1, 1),
+        pubkey: record::hex_of(2, 1),
+        kind: 1,
+        created_at: u64::try_from((now - 2 * DAY) / 1000).unwrap(),
+        tags: Vec::new(),
+        content: "first light".into(),
+    };
+    record::event(&db, &e).await;
+    record::sighting(&db, &e, 3, now - 2 * DAY + 1_500).await;
+    let covered = (e.created_at - 3_600, e.created_at + 3_600);
+    sessions_of_each(&db, 3, covered, now - DAY).await;
+    for args in [&["event", &e.id][..], &["event", &e.id, "--raw"]] {
+        let out = bigbrotr(args, &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let shown = text(&out.stdout);
+        assert!(shown.contains("first light"), "{shown}");
+        if args.len() == 2 {
+            let rows: Vec<&str> = shown.lines().filter(|l| l.starts_with("wss://")).collect();
+            assert_eq!(rows.len(), 1, "{shown}");
+            assert!(rows[0].contains("\tserved\t"), "{shown}");
+            assert!(shown.contains("absent\t2"), "{shown}");
+        }
+    }
+    let asked: Vec<String> = db
+        .query_log(
+            "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND query_kind = 'Select' AND multiSearchAny(query, ['bb_presence', 'AS removed_by']) \
+             AND query NOT LIKE '%query_log%'",
+            1,
+        )
+        .await;
+    assert_eq!(asked.len(), 1, "{asked:#?}");
+}
+
 // Property: `event <ref> --relays --presence absent --all` gives each of the 250 relays whose session covered the event
 // without it, and not the relay that served it: 250 rows, 3 page documents with `--json`. A cursor holds in the next
 // command although the record grew between the two: with no `--at` each page is at the newest instant, and with a span
