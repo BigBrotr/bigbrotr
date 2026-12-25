@@ -942,23 +942,19 @@ async fn postgres(
     m: &Manifest,
     known: &mut Proofs,
 ) -> Result<Vec<PostgresProof>, Error> {
-    let mut files = Vec::new();
-    for f in &m.postgres {
-        files.push((f, target.get(&m.path_of(f)).await?));
-    }
-    if files.iter().any(|(_, bytes)| bytes.is_none()) {
-        still_there(target, m, (LEFT, FIX)).await?;
-    }
     pg.batch_execute("BEGIN")
         .await
         .map_err(pg_error("begin the PostgreSQL proof"))?;
     let loaded = async {
         let live = scratch_schema(pg, m.schema.postgres, PG_SCRATCH).await?;
-        copy_files(pg, &live, &files).await
+        copy_files(pg, target, m, &live).await
     }
     .await;
     let _ = pg.batch_execute("ROLLBACK").await;
     let loaded = loaded?;
+    if loaded.iter().any(|(_, failed)| failed.is_some()) {
+        still_there(target, m, (LEFT, FIX)).await?;
+    }
     let mut out = Vec::new();
     for (f, (loaded, detail)) in m.postgres.iter().zip(loaded) {
         let ok = detail.is_none();
@@ -1031,28 +1027,27 @@ async fn scratch_schema(
     Ok(live)
 }
 
-/// The file of one PostgreSQL table, as read at the target (`None`: missing).
-pub(crate) type PgFile<'a> = (&'a PostgresFile, Option<Vec<u8>>);
-
-/// Inside an open transaction, into the tables of the search path: every table of `files` emptied in one `TRUNCATE`
-/// (the rows that a migration seeds go; one statement, since a table that a foreign key names cannot be emptied
-/// alone), then each file checked by its BLAKE3 and loaded with `COPY`, the referenced tables first. A table that the
-/// search path lacks is made `LIKE <like>.<table>`. Per file, in the order of `files`: the rows loaded and the failed
-/// step (`blake3`, `load`, `count`). A file that does not load leaves the others: a savepoint per file.
+/// Inside an open transaction, into the tables of the search path: every table of the files of `m` emptied in one
+/// `TRUNCATE` (the rows that a migration seeds go; one statement, since a table that a foreign key names cannot be
+/// emptied alone), then each file loaded (`load`), the referenced tables first. A table that the search path lacks is
+/// made `LIKE <like>.<table>`. Per file, in the order of `m`: the rows loaded and the failed step (`blake3`, `load`,
+/// `count`). A file that does not load leaves the others: a savepoint per file.
 pub(crate) async fn copy_files(
     pg: &tokio_postgres::Client,
+    target: &Target,
+    m: &Manifest,
     like: &str,
-    files: &[PgFile<'_>],
 ) -> Result<Vec<(Option<u64>, Option<String>)>, Error> {
     let at = || pg_error("load the PostgreSQL files");
-    if let Some(bad) = files.iter().find(|(f, _)| !safe_segment(&f.table)) {
+    let files = &m.postgres;
+    if let Some(bad) = files.iter().find(|f| !safe_segment(&f.table)) {
         return Err(failed(format!(
             "the PostgreSQL table {:?} of the manifest has a name no load can take",
-            bad.0.table
+            bad.table
         )));
     }
     let mut tables = Vec::new();
-    for (f, _) in files {
+    for f in files {
         pg.batch_execute(&format!(
             "CREATE TABLE IF NOT EXISTS \"{t}\" (LIKE {like}.\"{t}\")",
             t = f.table
@@ -1068,71 +1063,78 @@ pub(crate) async fn copy_files(
     }
     let mut out: Vec<(Option<u64>, Option<String>)> = vec![(None, None); files.len()];
     for i in referenced_first(pg, files).await? {
-        let (f, bytes) = &files[i];
-        out[i] = match bytes {
-            None => (
-                None,
-                Some(format!("blake3: {} is missing at the target", f.file)),
+        let f = &files[i];
+        pg.batch_execute("SAVEPOINT f").await.map_err(at())?;
+        let loaded = load(pg, target, f, &m.path_of(f)).await?;
+        let end = match loaded {
+            Ok(_) => "RELEASE SAVEPOINT f",
+            Err(_) => "ROLLBACK TO SAVEPOINT f",
+        };
+        pg.batch_execute(end).await.map_err(at())?;
+        out[i] = match loaded {
+            Ok(rows) => (
+                Some(rows),
+                (rows != f.rows).then(|| {
+                    format!(
+                        "count: {} rows loaded, the manifest names {}",
+                        thousands(rows),
+                        thousands(f.rows)
+                    )
+                }),
             ),
-            Some(b) if blake3::hash(b).to_hex().as_str() != f.blake3 => (
-                None,
-                Some(format!("blake3: {} differs from the manifest", f.file)),
-            ),
-            Some(b) => match zstd::decode_all(b.as_slice()) {
-                Err(e) => (
-                    None,
-                    Some(format!("load: {} does not decompress: {e}", f.file)),
-                ),
-                Ok(raw) => {
-                    pg.batch_execute("SAVEPOINT f").await.map_err(at())?;
-                    let copied = async {
-                        let sink = pg
-                            .copy_in::<_, bytes::Bytes>(&format!("COPY \"{}\" FROM STDIN", f.table))
-                            .await?;
-                        let mut sink = std::pin::pin!(sink);
-                        sink.send(bytes::Bytes::from(raw)).await?;
-                        sink.as_mut().finish().await
-                    }
-                    .await;
-                    match copied {
-                        Ok(rows) => {
-                            pg.batch_execute("RELEASE SAVEPOINT f")
-                                .await
-                                .map_err(at())?;
-                            (
-                                Some(rows),
-                                (rows != f.rows).then(|| {
-                                    format!(
-                                        "count: {} rows loaded, the manifest names {}",
-                                        thousands(rows),
-                                        thousands(f.rows)
-                                    )
-                                }),
-                            )
-                        }
-                        Err(e) => {
-                            pg.batch_execute("ROLLBACK TO SAVEPOINT f")
-                                .await
-                                .map_err(at())?;
-                            // The message of the server: a foreign key names the table that failed before.
-                            let why = e
-                                .as_db_error()
-                                .map_or_else(|| e.to_string(), |d| d.message().to_owned());
-                            (None, Some(format!("load: {why}")))
-                        }
-                    }
-                }
-            },
+            Err(why) => (None, Some(why)),
         };
     }
     Ok(out)
+}
+
+/// Loads the file `f`, which is at `path` of the target, with one `COPY`, one part of it in memory at a time: the rows,
+/// or the failed step. All of it is read before its BLAKE3 is known, and that one is the cause when it is wrong: damaged
+/// bytes can fail the load too.
+async fn load(
+    pg: &tokio_postgres::Client,
+    target: &Target,
+    f: &PostgresFile,
+    path: &str,
+) -> Result<Result<u64, String>, Error> {
+    // The message of the server: a foreign key names the table that failed before.
+    let why = |e: tokio_postgres::Error| {
+        let said = e.as_db_error().map(|d| d.message().to_owned());
+        format!("load: {}", said.unwrap_or_else(|| e.to_string()))
+    };
+    let copy = format!("COPY \"{}\" FROM STDIN", f.table);
+    let mut sink = match pg.copy_in::<_, bytes::Bytes>(&copy).await {
+        Ok(sink) => Box::pin(sink),
+        Err(e) => return Ok(Err(why(e))),
+    };
+    let mut hash = blake3::Hasher::new();
+    let mut failed = None;
+    for part in f.parts_at(path) {
+        let Some(packed) = target.get(&part).await? else {
+            return Ok(Err(format!("blake3: {part} is missing at the target")));
+        };
+        hash.update(&packed);
+        if failed.is_none() {
+            failed = match zstd::decode_all(packed.as_slice()) {
+                Ok(raw) => sink.send(raw.into()).await.err().map(why),
+                Err(e) => Some(format!("load: {} does not decompress: {e}", f.file)),
+            };
+        }
+    }
+    if hash.finalize().to_hex().as_str() != f.blake3 {
+        return Ok(Err(format!("blake3: {} differs from the manifest", f.file)));
+    }
+    match failed {
+        Some(failed) => Ok(Err(failed)),
+        None => Ok(sink.as_mut().finish().await.map_err(why)),
+    }
 }
 
 /// The places in `files` in an order where each table comes after the tables its foreign keys name: a `COPY` checks
 /// its foreign keys at its end. A cycle of foreign keys keeps the order of the files for its tables.
 async fn referenced_first(
     pg: &tokio_postgres::Client,
-    files: &[PgFile<'_>],
+    files: &[PostgresFile],
 ) -> Result<Vec<usize>, Error> {
     let edges: Vec<(String, String)> = pg
         .query(
@@ -1151,9 +1153,7 @@ async fn referenced_first(
     while !left.is_empty() {
         let waits = |i: usize, left: &[usize]| {
             edges.iter().any(|(from, to)| {
-                from == &files[i].0.table
-                    && to != from
-                    && left.iter().any(|&j| files[j].0.table == *to)
+                from == &files[i].table && to != from && left.iter().any(|&j| files[j].table == *to)
             })
         };
         let ready = left.iter().position(|&i| !waits(i, &left)).unwrap_or(0);

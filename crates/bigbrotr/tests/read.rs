@@ -13,6 +13,8 @@ mod csv;
 mod discover;
 #[path = "read/event.rs"]
 mod event;
+#[path = "read/file_errors.rs"]
+mod file_errors;
 #[path = "read/meta.rs"]
 mod meta;
 #[path = "read/pages.rs"]

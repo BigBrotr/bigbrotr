@@ -1899,13 +1899,23 @@ async fn restart_gap_hostile_answers() {
 // grant returns, every pushed copy is in the record as a `live` copy. The push is many relays at one burst each: a
 // relay gets less than the burst of its live token bucket, so its reads never wait for tokens and the brake of the
 // stall is the full channel alone; a relay above the bucket would lose its live subscription for an hour by the
-// no-thrash rule. 20 relays: the memory of the config holds 20. The stall is short: a live socket that is not read for
+// no-thrash rule. The same with the memory of `init` for these 20 relays, the smallest there is, whose live pool is
+// 30 MB, less than the two epochs of the lane. The stall is short: a live socket that is not read for
 // 10 s ends its session, and the rest comes as `req`. Source of truth: docs/spec/flow.md#path (steps 3 and 7: a full
 // queue stops the actor), docs/spec/flow.md#lanes (what may wait before the lane of live: 16 MB of rows and 1,000
 // copies); docs/spec/collect.md#live (the live rate: burst 5,000 per relay, the pause limit); /proc VmRSS; the push
 // list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn full_channel_stops_reads() {
+    Box::pin(stops_reads("8GB")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn full_channel_stops_reads_at_the_smallest_memory() {
+    Box::pin(stops_reads("3GB")).await;
+}
+
+async fn stops_reads(memory: &str) {
     const RELAYS: usize = 20;
     const BURST: usize = 1_000;
     const SIZE: usize = 8_000;
@@ -1917,7 +1927,16 @@ async fn full_channel_stops_reads() {
     let burst: Vec<Event> = (0..RELAYS * BURST)
         .map(|i| sized_at(SIZE, now - u64::try_from(i).unwrap()))
         .collect();
-    let c = live_only(&db, &urls(&net));
+    let env = env(&db, &urls(&net));
+    let (_, file) = env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap();
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("memory = \"8GB\""), "{text}");
+    std::fs::write(
+        file,
+        text.replace("memory = \"8GB\"", &format!("memory = \"{memory}\"")),
+    )
+    .unwrap();
+    let c = Collect::spawn(&env, &[], std::process::Stdio::null());
     live_open(&db, &c, u64::try_from(RELAYS).unwrap()).await;
     let start_kb = c.rss_kb();
 

@@ -469,11 +469,20 @@ impl Stack {
                 .as_u64()
                 .ok_or_else(|| failed("config check --json", format!("no {section}.{key}")))
         };
+        let part = |service: &str| {
+            let parts = doc["memory"]["parts"].as_array().into_iter().flatten();
+            let of = |part: &&Value| part["service"] == service;
+            let bytes = parts
+                .into_iter()
+                .find(of)
+                .and_then(|part| part["bytes"].as_u64());
+            bytes.ok_or_else(|| failed("config check --json", format!("no part of {service}")))
+        };
         Ok(Shape {
             need_bytes: n("collect", "need_bytes")?,
-            clickhouse_bytes: n("memory", "clickhouse_bytes")?,
-            collect_bytes: n("memory", "collect_bytes")?,
-            postgres_bytes: n("memory", "postgres_bytes")?,
+            clickhouse_bytes: part("clickhouse")?,
+            collect_bytes: part("collect")?,
+            postgres_bytes: part("postgres")?,
             sockets: n("collect", "sockets")?,
             live: n("collect", "live")?,
             max_event_size: n("collect", "max_event_size_bytes")?,

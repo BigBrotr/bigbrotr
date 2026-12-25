@@ -143,7 +143,9 @@ impl Manifest {
             && safe_segment(&self.installation)
             && safe_segment(&self.database)
             && self.postgres.iter().all(|f| {
-                safe_segment(&f.table) && f.file == format!("postgres/{}.copy.zst", f.table)
+                safe_segment(&f.table)
+                    && f.file == format!("postgres/{}.copy.zst", f.table)
+                    && f.parts > 0
             })
             && self.config.iter().all(|file| {
                 file.strip_prefix("config/")
@@ -239,23 +241,39 @@ pub struct PostgresFile {
     pub rows: u64,
     /// The path under the backup's folder.
     pub file: String,
-    /// The bytes of the file as written.
+    /// The parts that the file is written in: the first at `file`, the others at `<file>.2`, `<file>.3` and on.
+    pub parts: u32,
+    /// The bytes of the file as written, all parts.
     pub bytes: u64,
-    /// BLAKE3 of the file as written, hex.
+    /// BLAKE3 of the file as written, one part after the other, hex.
     pub blake3: String,
+}
+
+/// The path of the part `n` of the PostgreSQL file at `path`, from 1.
+pub(super) fn part_path(path: &str, n: u32) -> String {
+    match n {
+        1 => path.to_owned(),
+        n => format!("{path}.{n}"),
+    }
 }
 
 impl PostgresFile {
     /// What the target lacks of this file, whose path from the target is `path`; `files`: the paths and sizes there.
     pub(crate) fn missing(&self, path: &str, files: &BTreeMap<String, u64>) -> Option<String> {
-        match files.get(path) {
-            None => Some(format!("{path} is not at the target")),
-            Some(bytes) if *bytes < self.bytes => {
-                let short = thousands(self.bytes - bytes);
-                Some(format!("{path} is {short} bytes short"))
+        let mut there = 0;
+        for part in self.parts_at(path) {
+            match files.get(&part) {
+                None => return Some(format!("{part} is not at the target")),
+                Some(bytes) => there += bytes,
             }
-            Some(_) => None,
         }
+        let short = self.bytes.saturating_sub(there);
+        (short > 0).then(|| format!("{path} is {} bytes short", thousands(short)))
+    }
+
+    /// The path of each part, in order; `path`: that of the file from the target.
+    pub fn parts_at(&self, path: &str) -> impl Iterator<Item = String> {
+        (1..=self.parts).map(move |n| part_path(path, n))
     }
 }
 
@@ -450,6 +468,7 @@ pub(super) mod tests {
             table: "relay".into(),
             rows: 1,
             file: "postgres/relay.copy.zst".into(),
+            parts: 1,
             bytes: 1,
             blake3: String::new(),
         });

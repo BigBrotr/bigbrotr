@@ -426,7 +426,7 @@ async fn cold_total_holds_history() {
 
 // chain::cold_relay_quota_ends_only_its_live and chain::cold_relay_quota_at_small_memory. Property: one replay relay
 // sends events of all 242 partitions live beside 3 relays of the current month: only it reaches the cold bytes that the
-// configuration gives one relay in a lane (32 MB at 48 GB; the least one, 2 MiB, at 6 GB with every relay, where a
+// configuration gives one relay in a lane (32 MB at 48 GB; the least one, 2 MiB, at 5 GB with every relay, where a
 // fixed 32 MB is above the whole total) and stops its reads; the total never holds; its live session ends by the
 // pause limit and, once its rows went out and it read again, also after it filled its quota a second time, it asks its
 // gap as `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#permits (the quota of one
@@ -434,7 +434,7 @@ async fn cold_total_holds_history() {
 // `req`), docs/spec/collect.md#live (rules 2 and 4: the restart after 60 s of reading, the gap from the end of live
 // coverage − 120 s), on the clock of the test, moved by 1 s at a time; the replay log of the relays (the old-month
 // bytes each sent, the `REQ` of the gap) and `sessions FINAL` by SQL; the sizes by hand: a pass of 242 events of 16 kB
-// is 3.9 MB, so two passes more than the quota holds are over it and, at 6 GB, under the total; and 64 more are 1 MB,
+// is 3.9 MB, so two passes more than the quota holds are over it and, at 5 GB, under the total; and 64 more are 1 MB,
 // over the 4 months of at most 11 events (0.7 MB) that the last epoch of a drain takes. Hostile: the relay of 242
 // months, which sends more of them once it is read again. Restricted: the smallest memory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -446,7 +446,7 @@ async fn cold_relay_quota_ends_only_its_live() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_relay_quota_at_small_memory() {
-    let share = share_of(6, 1_812, 5_000_000);
+    let share = share_of(5, 1_812, 5_000_000);
     assert!(share.cold_total < 32_000_000, "{share:?}");
     assert_eq!(share.cold_per_relay, 4 * 512 * 1024);
     Box::pin(heavy_relay(share)).await;
@@ -456,7 +456,7 @@ async fn cold_relay_quota_at_small_memory() {
 /// `bandwidth`.
 fn share_of(memory: u64, relays: u64, bandwidth: u64) -> config::Collect {
     config::Collect::of(
-        config::Split::of(memory * config::GB, config::Helpers::default()).collect,
+        config::Split::of(memory * config::GB, &config::Layout::default()).collect,
         relays,
         Some(bandwidth),
         config::Connections::Auto,

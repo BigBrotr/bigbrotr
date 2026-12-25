@@ -12,7 +12,7 @@ use super::stack::{Release, text};
 const NAME: &str = "bigbrotr.example.org";
 
 /// The status and the body of the answer to `curl ARGS`, which has to reach a server.
-fn curl(args: &[&str]) -> (String, String) {
+pub(super) fn curl(args: &[&str]) -> (String, String) {
     let out = Command::new("curl")
         .args(["-s", "--max-time", "20", "-w", "\n%{http_code}"])
         .args(args)
@@ -24,7 +24,7 @@ fn curl(args: &[&str]) -> (String, String) {
 }
 
 /// The address on the host at which `port` of `service` is published.
-fn published(release: &Release, service: &str, port: &str) -> String {
+pub(super) fn published(release: &Release, service: &str, port: &str) -> String {
     let out = release.compose(&["--profile", "*", "port", service, port]);
     text(&out, "port").trim().to_owned()
 }

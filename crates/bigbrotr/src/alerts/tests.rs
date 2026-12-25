@@ -215,7 +215,7 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 16] = [
+const BY_HAND: [(&str, Edit, Edit); 18] = [
     (
         "CollectionPaused",
         |i| i.paused = Some(false),
@@ -225,6 +225,16 @@ const BY_HAND: [(&str, Edit, Edit); 16] = [
         "EngineDown",
         |i| i.engine_silent_ms = 60_000,
         |i| i.engine_silent_ms = 60_001,
+    ),
+    (
+        "PostgresRestarts",
+        |i| i.postgres_restarts = Some(1),
+        |i| i.postgres_restarts = Some(2),
+    ),
+    (
+        "ClickHouseRestarts",
+        |i| i.clickhouse_restarts = Some(1),
+        |i| i.clickhouse_restarts = Some(2),
     ),
     (
         "NothingLive",

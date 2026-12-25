@@ -24,7 +24,10 @@ use bigbrotr_store::{Store, disk};
 
 use crate::config::edit::{Change, Lowered, Stored, changes};
 use crate::config::seeds::LARGE;
-use crate::config::{Checked, Config, DiskFreeMin, Finding, IndexRow, Relays, kinds, size};
+use crate::config::{
+    Checked, Config, Connections, DiskFreeMin, Finding, IndexRow, Relays, kinds, need, size,
+    sockets_of_need, whole_gb,
+};
 use crate::date::now_ms;
 use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
 use crate::key::{KeyFile, file_mode, identity, npub_text};
@@ -67,6 +70,9 @@ pub(crate) fn compare(
         Ok(url) => url.as_deref().and_then(|url| relays(checked, url)),
         Err(why) => registry_not_read(checked, why),
     };
+    if let Some(active) = relays {
+        above_the_seed_list(checked, active);
+    }
     // The disk and the parts of the record are in system tables that `reader` has no grant for.
     let clickhouse = login::clickhouse(User::Admin, &env).map_err(|refused| refused.to_string());
     let urls = clickhouse.and_then(|clickhouse| Ok(clickhouse.zip(postgres?)));
@@ -146,15 +152,30 @@ fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
         }
         None => None,
     };
-    let plan = content.map(|c| SearchPlan::of(Source::Archive, c.compressed, None, c.largest));
+    let plan = content.map(|c| {
+        SearchPlan::of(
+            Source::Archive,
+            c.compressed,
+            None,
+            c.largest,
+            &derived.layout,
+        )
+    });
     let largest = content.map(|c| c.largest).or(estimate.map(|t| t.largest));
     if let Some(row) = largest.map(IndexRow::of)
-        && row.memory > memory
+        && row.part() > derived.split.clickhouse
     {
+        let more = match row.memory(&derived.layout) {
+            Some(memory) => format!("memory = \"{}\"", size::text(memory)),
+            None => format!(
+                "clickhouse = \"{}\" in [resources.memory_parts]",
+                size::text(whole_gb(row.part()))
+            ),
+        };
         let message = format!(
             "the text index of the search can take {} GB of memory for {} of text in one part of events ({}), and \
-             memory = \"{}\" may not hold it: the index then stops by itself, and collection goes on. Write memory = \
-             \"{}\", or enabled = false in [search]",
+             memory = \"{}\" may not hold it: the index then stops by itself, and collection goes on. Write {more}, or \
+             enabled = false in [search]",
             gb(row.index),
             disk_size(largest.unwrap_or_default()),
             if content.is_some() {
@@ -163,7 +184,6 @@ fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
                 "estimate"
             },
             size::text(memory),
-            size::text(row.memory),
         );
         warn(checked, "resources.memory", "search-memory", message);
     }
@@ -288,6 +308,36 @@ fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
         warn(checked, "collect.relays", "relay-state", message);
     }
     Some(count)
+}
+
+/// With `"discovered"` the file is sized for the seed list. Where the registry has more `active` relays and `memory` is
+/// below their computed need, one warning names the size for these, in place of the one that counts the list.
+fn above_the_seed_list(checked: &mut Checked, active: u64) {
+    let Some((config, derived)) = checked.valid.as_ref() else {
+        return;
+    };
+    let listed = derived.load.relays;
+    let is_sized = matches!(config.relays, Relays::Discovered)
+        && matches!(config.connections, Connections::Auto)
+        && derived.collects;
+    let need = need(sockets_of_need(active, config.bandwidth), &derived.layout);
+    let Some(need) = need.filter(|n| is_sized && active > listed && *n > derived.memory) else {
+        return;
+    };
+    let message = format!(
+        "the registry has {} active relays and the seed list {}: their computed need is {} GB, and memory is {} GB. \
+         Write memory = \"{}\" for every relay live and the full speed of history",
+        thousands(active),
+        thousands(listed),
+        gb1(need),
+        gb(derived.memory),
+        size::text(whole_gb(need)),
+    );
+    let of_the_list = ["out-of-live", "history-pool"];
+    checked
+        .warnings
+        .retain(|w| !of_the_list.contains(&w.rule.as_str()));
+    warn(checked, "resources.memory", "registry-relays", message);
 }
 
 fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {
