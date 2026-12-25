@@ -485,7 +485,7 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
     };
     let estimate = EstimateDoc::of(&draft.config, &draft.derived, None);
     let mut facts = vec![format!(
-        "{} events: {} once, then {} a month",
+        "{} events: {} once, {} a month",
         about(disk.history_events),
         estimate.once().unwrap_or_default(),
         estimate.monthly().unwrap_or_default()
