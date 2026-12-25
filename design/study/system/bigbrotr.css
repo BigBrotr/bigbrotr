@@ -2132,7 +2132,6 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 /* the list of kinds: the small series of 13 months in its cell */
 @container (max-width: 1079px) { .tbl.rows.xl td.spark { width: auto; } }   /* in the list form the label stands before the line */
 .tbl.kinds td .chg { white-space: nowrap; }
-/* a month row of the coverage table starts with its meter of five parts */
 /* end of group new */
 
 /* BigBrotr product stylesheet, part 3: documents and the API reference.

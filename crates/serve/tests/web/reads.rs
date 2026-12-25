@@ -47,18 +47,20 @@ async fn no_chart_reads_raw_events() {
         let answer = asked(addr, door, OPS).await;
         assert_eq!(answer.status, 200, "{door}: {}", answer.text());
     }
-    let sent: Vec<(String, Vec<String>)> = db
+    let sent: Vec<(String, String)> = db
         .query_log(
-            "SELECT query, tables FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+            "SELECT query, arrayStringConcat(tables, ' ') FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
              AND query_kind = 'Select' AND query NOT LIKE '%query_log%' \
              ORDER BY query_start_time_microseconds",
             doors.len() * 2,
         )
         .await;
     let of_doors = sent.split(|(sql, _)| sql.starts_with(mark)).skip(1);
-    let raw_of = |sent: &[(String, Vec<String>)]| -> Vec<String> {
-        let is_raw = |table: &String| RAW.iter().any(|raw| table.ends_with(&format!(".{raw}")));
-        let raw = sent.iter().filter(|(_, tables)| tables.iter().any(is_raw));
+    let raw_of = |sent: &[(String, String)]| -> Vec<String> {
+        let is_raw = |table: &str| RAW.iter().any(|raw| table.ends_with(&format!(".{raw}")));
+        let raw = sent
+            .iter()
+            .filter(|(_, tables)| tables.split(' ').any(is_raw));
         raw.map(|(sql, _)| sql.clone()).collect()
     };
     let read: Vec<(usize, Vec<String>)> = of_doors.map(|sent| (sent.len(), raw_of(sent))).collect();
