@@ -154,8 +154,10 @@ async fn asked(role: Role, at: &str) -> Result<(), String> {
         let client = crate::https::client().map_err(Some)?;
         let answer = client.request(request.map_err(|e| Some(e.to_string()))?);
         let answer = answer.await.map_err(|_| None)?;
-        if answer.status() == StatusCode::OK {
-            return Ok(Ok(()));
+        match answer.status() {
+            StatusCode::OK => return Ok(Ok(())),
+            StatusCode::SERVICE_UNAVAILABLE => {}
+            _ => return Err(Some(format!("another program answers at {at}"))),
         }
         let body = Limited::new(answer.into_body(), LINE_MAX).collect().await;
         let body = body.map_err(|_| None)?.to_bytes();

@@ -241,8 +241,8 @@ fn listen_address() {
 
 // Property: `/readyz` and `bigbrotr health <role>` give the last look of the role at its engines, the second one with the
 // line of the first: not ready before a look, ready after a good one, and not ready with its reason after one that an
-// engine did not answer. `health` is not ready, and says where it asked, when nothing answers on the port, a program that
-// speaks no HTTP answers there, or the connection hangs. Source of truth: docs/spec/deploy.md#ready; the looks of this test.
+// engine did not answer. `health` is not ready, and says where it asked, when nothing answers on the port, the connection
+// hangs, or another program answers there. Source of truth: docs/spec/deploy.md#ready; the looks of this test.
 #[tokio::test]
 async fn health_gives_the_last_look() {
     let engines = LastLook::default();
@@ -263,21 +263,27 @@ async fn health_gives_the_last_look() {
     assert_eq!(asked(Role::Census, closed).await, nothing(closed));
     let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = other.local_addr().unwrap().to_string();
-    for greets in [true, false] {
+    let another = format!("census is not ready: another program answers at {at}");
+    for (bytes, line) in [
+        ("SSH-2.0-other\r\n", nothing(&at)),
+        ("", nothing(&at)),
+        (
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+            Err(another),
+        ),
+    ] {
         // The clock goes on at once when nothing is left to do but the wait for an answer.
         tokio::time::pause();
         let program = async {
             let (mut client, _) = other.accept().await.unwrap();
-            if greets {
-                client.write_all(b"SSH-2.0-other\r\n").await.unwrap();
-            }
+            client.write_all(bytes.as_bytes()).await.unwrap();
             std::future::pending::<()>().await
         };
         let said = tokio::select! {
             said = asked(Role::Census, &at) => said,
             () = program => unreachable!("it never ends"),
         };
-        assert_eq!(said, nothing(&at), "{greets}");
+        assert_eq!(said, line, "{bytes}");
         tokio::time::resume();
     }
 }
