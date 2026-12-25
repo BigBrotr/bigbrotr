@@ -2024,6 +2024,45 @@ mod chain {
         assert_eq!(read(SEAL_MS + 9 * DAY_MS).await, (5, 9, 3, [0, 0, 0]));
     }
 
+    // Property: the list of the relays with a sighting is written only for a relay that it lacks: not by an epoch of
+    // known relays, also the first one after a start; a new relay is added to it. Source of truth: the place of the list
+    // on disk (`pg_column_toast_chunk_id`: PostgreSQL gives a list that it writes again a new one), and the row by SQL.
+    #[tokio::test]
+    async fn known_relays_leave_the_list_as_it_is() {
+        let db = TempDb::without_fsync().await;
+        let r = relays(&db, 3).await;
+        let ev = synthetic(4);
+        let list = async || -> (u32, i32) {
+            let sql = "SELECT pg_column_toast_chunk_id(relays), cardinality(relays) FROM seen WHERE lane = 'live'";
+            let row = db.postgres().query_one(sql, &[]).await.unwrap();
+            (row.get(0), row.get(1))
+        };
+        let commit = async |w: &mut bigbrotr_store::writer::Writer, n: usize, relay: RelayId| {
+            let mut e = testkit::epoch(u64::try_from(n).unwrap());
+            e.push(copy_at(&ev[n], relay, Level::Lean), Seen::New);
+            testkit::seal(&mut e, SEAL_MS, SEAL_MS);
+            w.commit(&e).await.unwrap();
+        };
+        let mut w = db.writer().await;
+        commit(&mut w, 1, r[0]).await;
+        drop(w);
+        // long enough to be stored beside the row: both relays of the next epochs, and 5,000 others
+        let known = format!(
+            "UPDATE seen SET relays = ARRAY[{}, {}] || ARRAY(SELECT generate_series(100000, 104999)) WHERE lane = 'live'",
+            r[0].0, r[1].0
+        );
+        db.postgres().batch_execute(&known).await.unwrap();
+        let before = list().await;
+        assert_eq!(before.1, 5_002);
+
+        let mut w = db.writer().await;
+        commit(&mut w, 2, r[1]).await;
+        assert_eq!(list().await, before);
+        commit(&mut w, 3, r[2]).await;
+        let after = list().await;
+        assert!(after.0 != before.0 && after.1 == 5_003, "{after:?}");
+    }
+
     // Property: a repeat across epochs leaves the later epoch, also when its copy came while the earlier epoch
     // was in flight with its `events` step not done: the read of an epoch runs at its commit, after the epoch before
     // is acknowledged. Source of truth: `events` by SQL with merges stopped.

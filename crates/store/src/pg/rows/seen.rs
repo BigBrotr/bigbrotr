@@ -3,6 +3,7 @@
 //! the row of its lane, so it counts each acknowledged epoch once and no other. `migrate` writes no row: a `restore`
 //! finds the engines of a new installation empty.
 
+use std::collections::HashSet;
 use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
@@ -17,7 +18,8 @@ pub struct Added {
     /// The bodies whose id the record did not hold before the epoch.
     pub events: u64,
     pub sightings: u64,
-    /// The relays of its sightings; one that the row names already changes nothing.
+    /// The relays of its sightings. One that the row names already changes nothing, but the whole list is written
+    /// again: the writer leaves it out (`relays`).
     pub relays: Vec<i32>,
     /// The insert day, a day number, and the seal time.
     pub ins: u16,
@@ -51,6 +53,17 @@ pub async fn add(c: &impl GenericClient, lane: Lane, e: &Added) -> Result<(), Er
     .await
     .map_err(pg_error("count an epoch in what collect has seen"))?;
     Ok(())
+}
+
+/// The relays that the row of `lane` names; none before its first epoch.
+pub(crate) async fn relays(c: &impl GenericClient, lane: Lane) -> Result<HashSet<i32>, Error> {
+    let at = "read the relays that collect has seen";
+    let row = c
+        .query_opt("SELECT relays FROM seen WHERE lane = $1", &[&lane.as_str()])
+        .await
+        .map_err(pg_error(at))?;
+    let relays: Option<Vec<i32>> = row.map(|r| get(&r, 0, at)).transpose()?;
+    Ok(relays.unwrap_or_default().into_iter().collect())
 }
 
 /// The rows of both lanes as one.
