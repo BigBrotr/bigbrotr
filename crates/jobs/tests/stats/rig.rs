@@ -153,8 +153,11 @@ impl Rig {
     /// the go-ahead. So a statement of a job reads that row, as beside a live collection; with no collect each one takes
     /// a whole tick of the governor, whose reads of the engine take most of the time of a run on a few rows. The caller
     /// boxes a job: its future is large.
-    pub(crate) async fn beside_collect<T>(&self, work: impl Future<Output = T>) -> T {
-        self.beside(Bulk::MayStart, work).await
+    pub(crate) fn beside_collect<T>(
+        &self,
+        work: impl Future<Output = T>,
+    ) -> impl Future<Output = T> {
+        self.beside(Bulk::MayStart, work)
     }
 
     /// `beside_collect`, with the go-ahead `bulk` in the row.

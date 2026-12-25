@@ -388,9 +388,10 @@ fn part(query: &str) -> Part {
 }
 
 // Property: a run that fails leaves the rows of the month and its last run, and the table `failed`; the next one puts it
-// right, whatever the first left in the working table. A run of maintain that ends at the history guard fails nothing. A run while another one holds the table changes nothing. A month
-// that `keep` removed from the events keeps its rows, and a month whose sightings alone were removed runs. The role of
-// `collect` cannot run it. Source of truth: the rows written here.
+// right, whatever the first left in the working table. A run of maintain that ends at the history guard fails nothing. A
+// run while another one holds the table changes nothing. A month that `keep` removed from the events keeps its rows, and
+// a month whose sightings alone were removed runs. The role of `collect` cannot run it. Source of truth: the rows
+// written here.
 #[tokio::test]
 async fn a_failed_or_held_run_changes_no_row() {
     let rig = rig().await;
@@ -411,7 +412,7 @@ async fn a_failed_or_held_run_changes_no_row() {
     let before = rig.read(state).await;
     let turns = Turns::default();
     let guarded = rig::month(rig.in_turns(&turns), &mine, volume(), 202_611, ONE);
-    let guarded = rig.beside(Bulk::Days, guarded).await;
+    let guarded = rig.beside(Bulk::Days, Box::pin(guarded)).await;
     assert!(matches!(guarded, Err(Error::HistoryGuard)), "{guarded:?}");
     assert_eq!(rig.read(state).await, before);
     let collect = rig.db.store_as("collect").await;
