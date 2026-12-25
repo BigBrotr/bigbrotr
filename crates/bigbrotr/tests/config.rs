@@ -123,7 +123,8 @@ fn collect_verdict(path: &PathBuf) -> (Option<i32>, Value) {
 /// value past each limit and a file that cannot be read; a file at each limit passes both, and so does one with no
 /// relay list, which means every relay of the registry (`relays = "discovered"`); and a file changed after its check is
 /// judged as it is when collect starts. Source of truth: docs/spec/config.md#config-check ("A role runs the same code
-/// at start and never starts with a file that `config check` refuses").
+/// at start and never starts with a file that `config check` refuses"), and for the least memory, 2,866,489,088 bytes,
+/// the needs of docs/spec/config.md#shares added by hand.
 #[test]
 fn check_and_collect_agree() {
     let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
@@ -144,7 +145,7 @@ fn check_and_collect_agree() {
         ),
         (
             "memory-below",
-            format!("{relays}[resources]\nmemory = \"5GB\"\n"),
+            format!("{relays}[resources]\nmemory = \"2866MB\"\n"),
         ),
     ];
     for (name, text) in &refused {
@@ -170,7 +171,7 @@ fn check_and_collect_agree() {
     let passed = [
         (
             "at-limits",
-            format!("{relays}max_event_size = \"512KiB\"\n[resources]\nmemory = \"6GB\"\n"),
+            format!("{relays}max_event_size = \"512KiB\"\n[resources]\nmemory = \"2867MB\"\n"),
         ),
         ("memory-only", "[resources]\nmemory = \"7GB\"\n".to_owned()),
         (
@@ -250,7 +251,13 @@ fn role_with_no_valid_file_says_what_to_run() {
             "no configuration file at /nonexistent/bigbrotr.toml",
             "bigbrotr config env && docker compose up -d",
         ),
-        (wrong, "memory = 6", "bigbrotr config check"),
+        // Both errors, in the order of the file: the part of ClickHouse follows `memory` and whether collect runs.
+        (
+            wrong,
+            "relays[0] = \"wss://…@relay.example.com\": credentials in a relay URL are refused; remove the part up to \"@\"; \
+             memory = 6: a bare number has no unit",
+            "bigbrotr config check",
+        ),
     ] {
         let mut migrate = bin();
         migrate.args(["-c", path, "migrate", "--json"]);
