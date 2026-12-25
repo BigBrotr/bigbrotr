@@ -88,7 +88,7 @@ pub(crate) struct Inputs {
     /// The history credit of the governor; at 0 no history session starts (docs/spec/flow.md#governor).
     pub(crate) credit: u64,
     /// The relays that a session can start on now, and the free places of the history pool: a relay whose session would
-    /// wait for a new connection gets none, as it would hold its month for the rest of the hour.
+    /// wait for a new connection gets none, as it would hold its month meanwhile.
     pub(crate) ways: Ways,
     /// New NIP-77 sessions may start: the governor's `neg` is `may_start` (docs/spec/flow.md#neg). With `false` a
     /// NIP-77 relay gets only the paged `REQ` of the top of a `refused_size` window, which adds no `wanted` row.

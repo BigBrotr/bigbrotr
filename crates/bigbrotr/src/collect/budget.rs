@@ -7,16 +7,16 @@
 //! them took. Two roles can take the last connection between two reads: the next one is 5 min or 1 min away all the
 //! same (`Conns::taken`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::pace::RELAY_CONNS;
+use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Clock, NewConnection, Table};
 use bigbrotr_store::coordination::Coordination;
 use tokio::sync::{mpsc, oneshot};
 
-use super::rows::Board;
 use crate::date::unix_ms;
 
 /// The budgets are read this often.
@@ -27,8 +27,6 @@ pub(super) struct Budget {
     table: Table,
     /// The clock of the table.
     clock: Arc<dyn Clock>,
-    /// The relays that collect dials.
-    board: Board,
     changes: mpsc::UnboundedReceiver<NewConnection>,
     /// The changes whose write failed: written again at the next read, until the connection is back by itself for sure.
     /// A count whose PostgreSQL connection ended can be in the row already; then the relay counts one more than it got,
@@ -37,20 +35,18 @@ pub(super) struct Budget {
 }
 
 impl Budget {
-    /// From here on the table reports each new connection, so it is called before any actor dials; it has read the
-    /// budgets, with what a collect before this one took.
+    /// From here on the table reports each new connection, so it is called before any actor dials; the table knows the
+    /// budget of each relay then, with what a collect before this one took.
     pub(super) async fn start(
         coordination: Coordination,
         table: Table,
         clock: Arc<dyn Clock>,
-        board: Board,
     ) -> Budget {
         let mut budget = Budget {
             coordination,
             changes: table.new_connections(),
             table,
             clock,
-            board,
             waiting: VecDeque::new(),
         };
         budget.read().await;
@@ -104,8 +100,9 @@ impl Budget {
         }
     }
 
-    /// Reads the budgets and tells the table. While they cannot be read the table goes on from the last read; the others
-    /// open nothing then, as each reads the same rows before it dials.
+    /// Reads the budgets and tells the table, also of the relays that have no actor: one can start before the next read.
+    /// While they cannot be read the table goes on from the last read; the others open nothing then, as each reads the
+    /// same rows before it dials.
     async fn read(&mut self) {
         let old = self.clock.unix_ms().saturating_sub(RELAY_CONNS.whole_ms());
         for new in std::mem::take(&mut self.waiting) {
@@ -123,9 +120,8 @@ impl Budget {
             }
         };
         let full = |t: Option<SystemTime>| t.map_or(0, unix_ms);
-        let rows: HashMap<&str, _> = rows.iter().map(|l| (l.url.as_str(), l)).collect();
-        for url in self.board.all() {
-            if let Some(l) = rows.get(url.as_str()) {
+        for l in rows {
+            if let Ok(url) = canonical(&l.url) {
                 let (relay, host) = (full(l.row.conns_full), full(l.host_conns_full));
                 self.table.told(&url, relay, host);
             }

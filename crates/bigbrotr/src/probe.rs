@@ -555,7 +555,8 @@ impl Sent {
             for _ in 1..self.dials {
                 budget.count_connection(relay, at).await?;
             }
-            for _ in 0..self.back {
+            // With no dial, that of `admitted`: the lookup of the actor failed.
+            for _ in 0..self.back + u64::from(self.dials == 0) {
                 budget.give_back(url).await?;
             }
             let asks = Asks::default();
@@ -1697,6 +1698,11 @@ pub(crate) mod tests {
             ..Sent::default()
         };
         sent(4, 1).count(&c, (three, &url(name)), until).await;
+        assert_eq!(used(name, until).await, (3, 3));
+        // One whose name had no address any more: it dialled nothing.
+        let got = admitted(&c, &url(name), until).await.unwrap();
+        assert_eq!(got, Ok(Some(three)));
+        sent(0, 0).count(&c, (three, &url(name)), until).await;
         assert_eq!(used(name, until).await, (3, 3));
 
         // Two relays of one host: the dials of the one with the higher id count in its own row, so its 13th waits

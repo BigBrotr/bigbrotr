@@ -610,8 +610,8 @@ struct Allowed {
 }
 
 /// The dial to `url`, the relay `relay` of the registry or none, once the turn of its host has come, at the time of
-/// `clock` but not before `from_ms`. `None`, with no connection counted: it is blocked or an alias, or its hourly
-/// ceiling, or the ceiling or the pause of its host, holds the dial (`validate::budget`).
+/// `clock` but not before `from_ms`. `None`, with no connection counted: it is blocked or an alias, or its budget, or
+/// the budget or the pause of its host, holds the dial (`validate::budget`).
 async fn allowed<R>(
     net: &Net<R>,
     (url, relay): (&RelayUrl, Option<&CensusRelay>),

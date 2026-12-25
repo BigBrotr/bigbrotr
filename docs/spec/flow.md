@@ -657,7 +657,7 @@ Metrics per stage:
 
 | Stage | Metric | Type | Unit | Question |
 |---|---|---|---|---|
-| socket | `bb_net_sockets{state}` | gauge | count | is the network arriving? is someone stalled because we do not read? how many live sessions did a pause end? |
+| socket | `bb_net_sockets{state}` | gauge | count | is the network arriving? is someone stalled because we do not read? how many live sessions did a pause end? (a relay in `spent` counts in the state before it) |
 | | `bb_net_received_bytes_total{method}` | counter | bytes | |
 | | `bb_net_read_pause_seconds_total` | counter | seconds | |
 | | `bb_net_live_pause_ends_total` | counter | count | |
