@@ -3,9 +3,10 @@
 //! functions take no access, so no access can reach a restricted id (docs/spec/collect.md#restricted, rule 1).
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{Class, EventId, Kind, Method, Window};
 use bigbrotr_store::coverage::{Held, HistoryEnd};
 
@@ -37,6 +38,18 @@ pub(crate) fn random(ids: &[Known], seed: u64) -> Vec<Known> {
         sample.offer(*k);
     }
     sample.ids()
+}
+
+/// `random` of the ids of each month (docs/spec/collect.md#spot-checks): a session of several months tests its claim for
+/// each as a session of that month alone does.
+pub(crate) fn of_months(ids: &[Known], seed: u64) -> Vec<Known> {
+    let mut months: BTreeMap<Partition, Vec<Known>> = BTreeMap::new();
+    for id in ids {
+        let month = Partition::of(id.created_at);
+        months.entry(month).or_default().push(*id);
+    }
+    let samples = months.values().map(|ids| random(ids, seed));
+    samples.flatten().collect()
 }
 
 /// A random sample of at most `most` of the ids offered one at a time, each id equally likely (Algorithm R, J.
@@ -91,9 +104,9 @@ pub(crate) fn checked(kind: Kind) -> bool {
     !kind.is_restricted() && !kind.has_versions()
 }
 
-/// The sample "absence of ids held elsewhere": ids of `window` that other relays gave, the most replicated first,
-/// ties in a random order. The caller leaves out the ids of the relay's local set, its need list and the walk's
-/// pages, and the kinds not asked.
+/// The ids of the sample "absence of ids held elsewhere", its first ones first: ids of `window` that other relays gave, the
+/// most replicated first, ties in a random order. The caller leaves out the ids of the relay's local set, its need list and
+/// the walk's pages, and the kinds not asked, and takes `SAMPLE`.
 pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<Known> {
     let mut seen = HashSet::new();
     let mut pool: Vec<Held> = held
@@ -107,7 +120,6 @@ pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<Known> 
     shuffle(&mut pool, seed);
     pool.sort_by_key(|h| Reverse(h.copies));
     pool.into_iter()
-        .take(SAMPLE)
         .map(|h| Known {
             id: h.id,
             kind: h.kind,
@@ -140,14 +152,17 @@ pub(crate) struct After {
 /// of the revisits count together, and any other final status takes only those of its own kind out: an `ok` of the
 /// newest hours says nothing of older windows that fail each time. An `inconsistent` `req` session of history whose
 /// asked window lies below the window of an `ok` `req` session that ended in the `RECENT_OK_S` before it does not
-/// count: its top becomes the depth limit and the class stays (docs/spec/collect.md#spot-checks).
+/// count: its top becomes the depth limit and the class stays (docs/spec/collect.md#spot-checks). Nor does an
+/// `inconsistent` range of several months, which says nothing of one of them (docs/spec/collect.md#ranges).
 pub(crate) fn class_after(class: Class, probed_at: u64, ends: &[HistoryEnd]) -> After {
     let mut class = class;
     // Of history, and of the revisits.
     let mut failed = [0; 2];
     let mut depth_limit: Option<u64> = None;
     for (i, e) in ends.iter().enumerate() {
-        if e.ended < probed_at {
+        if e.ended < probed_at
+            || (e.status == Status::Inconsistent && !e.revisit && e.asked.spans_months())
+        {
             continue;
         }
         if e.method == Method::Req && e.status == Status::Inconsistent && !e.revisit {

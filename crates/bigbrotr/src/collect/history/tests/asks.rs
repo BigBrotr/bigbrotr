@@ -850,7 +850,7 @@ pub(super) async fn runner_alone(
             credit: pool.credit(),
             table: shared.table.clone(),
             unserved: metrics::register(&mut registry).unserved_ids,
-            hot: watch::channel(Hot::History(BTreeSet::new())).0,
+            hot: watch::channel(Hot::Recent).0,
             tally: crate::collect::stages::Tally::default(),
             neg: watch::channel(bigbrotr_store::governor::Neg::MayStart).1,
             keys: watch::channel(bigbrotr_store::writer::WantedKeys {

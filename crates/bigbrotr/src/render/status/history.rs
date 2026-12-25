@@ -27,7 +27,7 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
         return s.end();
     }
     answer(&mut s, doc, style);
-    s.row("history", &[done(doc, style), windows(doc, style)]);
+    s.row("history", &[done(doc, style), months(doc, style)]);
     let mut speed = vec![if doc.credit_cap_bytes == 0 {
         "not known: the last tick is of a job, not of collect".to_owned()
     } else {
@@ -77,22 +77,18 @@ fn done(doc: &HistoryDoc, style: &Style) -> Vec<String> {
     }
 }
 
-/// `since all · open months 2026-11 → 2027-05`.
-fn windows(doc: &HistoryDoc, style: &Style) -> Vec<String> {
+/// `since all · 98,204 of 152,208 months done`.
+fn months(doc: &HistoryDoc, style: &Style) -> Vec<String> {
     let Some(since) = &doc.since else {
         return Vec::new();
     };
-    let open = match (&doc.open_from, &doc.open_to) {
-        (Some(from), Some(to)) if from == to => format!("open month {}", inert(from)),
-        (Some(from), Some(to)) => format!(
-            "open months {} {} {}",
-            inert(from),
-            Mark::To.show(style),
-            inert(to)
-        ),
-        _ => "no open month".to_owned(),
-    };
-    vec![format!("since {}", inert(since)), open]
+    let done = doc.months.zip(doc.months_done).map(|(all, done)| {
+        let of = |n: u32| count(style, u64::from(n));
+        format!("{} of {} months done", of(done), of(all))
+    });
+    std::iter::once(format!("since {}", inert(since)))
+        .chain(done)
+        .collect()
 }
 
 /// Each input with its name, its value (`None`: not read) and its threshold.

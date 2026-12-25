@@ -424,6 +424,11 @@ impl Partition {
         self.0
     }
 
+    /// The first second of `created_at` in it.
+    pub fn start(self) -> u64 {
+        *self.seconds().start()
+    }
+
     /// The first and the last second of `created_at` in it.
     pub fn seconds(self) -> RangeInclusive<u64> {
         let start = |date: Date| u64::try_from(date.start_ms() / 1000).unwrap_or(0);

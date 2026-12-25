@@ -182,6 +182,21 @@ impl Window {
     pub fn is_empty(&self) -> bool {
         self.t_to <= self.t_from
     }
+
+    /// The months of the record (`time::Partition`) that the window touches, the newest first; none of an empty one.
+    pub fn months(self) -> impl Iterator<Item = time::Partition> {
+        let mut top = (!self.is_empty()).then(|| self.t_to - 1);
+        std::iter::from_fn(move || {
+            let month = time::Partition::of(top?);
+            top = month.start().checked_sub(1).filter(|t| *t >= self.t_from);
+            Some(month)
+        })
+    }
+
+    /// The window touches more than one month of the record.
+    pub fn spans_months(self) -> bool {
+        !self.is_empty() && time::Partition::of(self.t_to - 1).start() > self.t_from
+    }
 }
 
 // docs/spec/flow.md#permits.

@@ -158,6 +158,18 @@ pub struct SessionOpen {
     pub asked: bool,
 }
 
+/// How a relay answered the range of a history session (docs/spec/collect.md#ranges).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fit {
+    /// Its whole answer came in one page or one list.
+    Whole,
+    /// It is more than one page or one list, or the session ended before it showed.
+    #[default]
+    Cut,
+    /// The relay left a range of several months in silence.
+    Silent,
+}
+
 /// The final row of a session: every field that collect writes (docs/spec/collect.md#sessions).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionEnd {
@@ -167,6 +179,11 @@ pub struct SessionEnd {
     pub method: Method,
     /// The filter asked, with its notes; the asked window of a history session is here.
     pub filter: String,
+    /// The bottom of the window that a history session asked in the end, `since` of `filter`: a range of several months
+    /// whose answer did not fit in one page or one list ends at the start of a month (docs/spec/collect.md#ranges).
+    pub asked_from: u64,
+    /// How the range of a history session was answered.
+    pub fit: Fit,
     /// The written window: `[t_from, t_to)` covered on `created_at`, never the asked one. Empty for `live`, and
     /// empty for a `req` session that ran no spot check (docs/spec/collect.md#sessions, "Partial coverage, one rule").
     pub window: Window,
@@ -416,8 +433,9 @@ pub enum Judged {
 }
 
 /// The ids of the three samples of a NIP-77 session that collect gives on the reply of `Report::Samples`
-/// (docs/spec/collect.md#spot-checks): at most 20 each, random, none of a kind of the restricted set. The actor asks
-/// the first 20 of each list, the most that the reservation of the session covers.
+/// (docs/spec/collect.md#spot-checks), random, none of a kind of the restricted set: at most 20 need ids, and at most
+/// 20 of the two others for each month of the session. The first request takes 20 of each list, the most that the
+/// reservation of the session covers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Samples {
     /// Need ids whose body is known, asked until 3 answers served none of those left: collect judges what came of them
@@ -1123,6 +1141,7 @@ struct Running {
     saturated: Vec<Gap>,
     started_ms: i64,
     window: Window,
+    fit: Fit,
     found: u64,
     cost: Cost,
     received: u64,
@@ -1352,6 +1371,7 @@ impl<R> Ctx<R> {
             saturated: Vec::new(),
             started_ms: at,
             window: Window::EMPTY,
+            fit: Fit::Cut,
             found: 0,
             cost: Cost::default(),
             received: 0,
@@ -1412,6 +1432,8 @@ impl<R> Ctx<R> {
             access: s.access,
             method: s.method,
             filter,
+            asked_from: s.filter.since.unwrap_or(0),
+            fit: s.fit,
             window: s.window,
             started_ms: s.started_ms,
             // A session that got no frame ends at its start when the socket ends at an earlier last frame: it ran

@@ -95,7 +95,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
                     "repeated_bodies_share": 0.0002 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
         "memory": { "used_bytes": 2_100_000_000u64, "limit_bytes": 2_478_704_579u64 },
-        "history": { "since": "all", "open_from": "2026-11", "open_to": "2027-05" },
+        "history": { "since": "all", "months": 152208, "months_done": 98204 },
         "stages": {
             "sockets": { "live": 1744, "live_bytes_per_s": 10.2e6, "read_pause_s": 0.0, "out_of_live": 0,
                          "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
@@ -104,7 +104,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
             "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "received_per_s": 27970.0, "new_share": 0.021,
                            "verify_busy_share": 0.2 },
             "dedupe": { "waiting": 1204, "oldest_ms": 41 },
-            "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64, "cold_holds": false },
+            "writer": { "oldest_ms": 1200, "cold_bytes": 41_000_000u64, "cold_holds": false },
             "wanted": { "oldest_ms": 360_000u64, "fetch_per_s": 8000.0 },
             "derived": { "tables": ["id_index", "tags"], "oldest_ms": 1400 }
         }

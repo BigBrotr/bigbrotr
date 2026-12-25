@@ -890,7 +890,7 @@ fn largest_stages() -> CollectDoc {
     (st.admission.queue_bytes, st.admission.received_per_s) = (LARGEST, 1e13 - 1.0);
     (st.admission.oldest_ms, st.dedupe.oldest_ms) = (LARGEST, LARGEST);
     (st.dedupe.waiting, st.dedupe.entries) = (u32s, Some(LARGEST));
-    (st.writer.hot_months, st.writer.cold_bytes) = (u32s, LARGEST);
+    st.writer.cold_bytes = LARGEST;
     (st.wanted.oldest_ms, st.wanted.fetch_per_s) = (LARGEST, 1e13 - 1.0);
     st.derived.tables = ["id_index", "tags", "by_time", "by_author"]
         .map(str::to_owned)

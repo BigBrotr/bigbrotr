@@ -490,11 +490,7 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
         (
             "writer",
             [
-                vec![format!(
-                    "hot {} month{}",
-                    n(st.writer.hot_months),
-                    if st.writer.hot_months == 1 { "" } else { "s" }
-                )],
+                none(),
                 vec![duration(st.writer.oldest_ms)],
                 none(),
                 std::iter::once(format!(

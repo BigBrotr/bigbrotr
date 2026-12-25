@@ -7,11 +7,12 @@
 //! says what came of each id (`Report::Checked`), and with the claim of each id (`Sampled`) that says how each check
 //! went and gives its `samples` rows, which wait in the stage for the final row of the session.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{EventId, Kind, RelayId, SessionId, Window};
 use bigbrotr_net::actor::{CheckedId, IdOutcome, Samples};
 use bigbrotr_store::coverage::Held;
@@ -438,7 +439,7 @@ const HAVE: usize = 1_000;
 /// (`samples::checked`) or that the session did not ask.
 pub(super) fn have_sample(mut have: Vec<Known>, kinds: &AskedKinds, seed: u64) -> Vec<Known> {
     have.retain(|k| samples::checked(k.kind) && kinds.claimed(k.kind));
-    samples::random(&have, seed)
+    samples::of_months(&have, seed)
 }
 
 /// How many missing known ids the stretch of a walk has, and the sample of them (docs/spec/collect.md#spot-checks), of
@@ -451,7 +452,7 @@ pub(super) fn missing_known(
 ) -> (u64, Vec<Known>) {
     missing.retain(|k| samples::checked(k.kind) && stretch.claims(k.created_at, k.kind));
     let count = u64::try_from(missing.len()).unwrap_or(u64::MAX);
-    (count, samples::random(&missing, seed))
+    (count, samples::of_months(&missing, seed))
 }
 
 /// The ids that one check asks, by their claim.
@@ -472,6 +473,20 @@ impl Sampled {
             have: self.ids(SpotKind::Have),
             elsewhere: self.ids(SpotKind::Elsewhere),
         }
+    }
+
+    /// The months of the ids that `came` as served, of every claim but the need sample: each contradicts the absence that
+    /// the session claims there.
+    pub(super) fn holes(&self, came: &[CheckedId]) -> BTreeSet<Partition> {
+        let served = |id: EventId| {
+            let of = |c: &CheckedId| c.id == id && c.outcome == IdOutcome::Served;
+            came.iter().any(of)
+        };
+        let of = self.0.iter().filter(|(kind, _)| *kind != SpotKind::Need);
+        of.flat_map(|(_, ids)| ids)
+            .filter(|k| served(k.id))
+            .map(|k| Partition::of(k.created_at))
+            .collect()
     }
 
     /// How each claim but the need sample (`Claims::answered_needs`) did (docs/spec/collect.md#spot-checks), from what

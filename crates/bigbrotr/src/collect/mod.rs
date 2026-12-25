@@ -16,6 +16,7 @@
 
 mod admit;
 mod budget;
+mod elsewhere;
 mod evidence;
 mod flow;
 mod health;
@@ -437,14 +438,13 @@ impl Inputs<'_> {
         let acks_rx = Lanes::each(|lane| acks.of(lane).subscribe());
         // The inputs of the chains (docs/spec/flow.md#epoch): the hot months of the history windows, half of the
         // cold quota of the collector share each, and the wall clock.
-        let (hot, hot_rx) = watch::channel(Hot::History(BTreeSet::new()));
         // The scheduler counts a session of an acknowledged epoch as the record does.
         let (told, acked) = mpsc::unbounded_channel();
         // With provenance `off` the chain writes no sighting and counts each copy after the first of its id
         // (docs/spec/config.md#provenance).
         let writers = writers.map(|w| {
             w.with_inputs(chain::Inputs {
-                hot: hot_rx.clone(),
+                hot: Hot::Recent,
                 cold_quota: share.cold_total / 2,
                 clock: Arc::new(chain::Wall),
             })
@@ -577,7 +577,6 @@ impl Inputs<'_> {
                 credit: pool.credit(),
                 table: shared.table.clone(),
                 unserved,
-                hot,
                 tally,
                 neg: neg_rx,
                 keys,
@@ -1584,12 +1583,11 @@ mod tests {
     }
 
     // Property: each run of the role, the first or one after a pause, starts its tally with none of the state that the
-    // run before told of itself: a window that the runner of the run before left open is gone from the stage summary
-    // once the run has paused, as no part of this run (no relay, `since = "none"`) opens one. Restricted: a prune takes
+    // run before told of itself: the months of history that the runner of the run before counted are gone from the stage summary
+    // once the run has paused, as no part of this run (no relay, `since = "none"`) counts one. Restricted: a prune takes
     // `prune_pause` once the start holds its locks, so the run pauses at a tick of its governor. Failing input (#2164,
-    // the review of #658): a `once` that took `self.tally.clone()` showed the window of the run before as
-    // `history.open_from`. Source of truth: docs/spec/cli.md#status (`history.open_from`: the oldest open window of the
-    // run), the doc of `stages::Run`; the window by hand.
+    // the review of #658): a `once` that took `self.tally.clone()` showed the state of the run before. Source of truth:
+    // the doc of `stages::Run`; the months by hand.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn run_after_a_pause_starts_a_new_tally() {
         const LIVE_ONLY: &str = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"none\"\n\n[resources]\nmemory = \"8GB\"\n";
@@ -1602,13 +1600,15 @@ mod tests {
             derived.split.collect,
             String::new(),
         );
-        // What the runner of a run before the pause told: one open window, of November 2026.
-        tally.windows(vec![bigbrotr_core::Window {
-            t_from: 1_793_491_200,
-            t_to: 1_796_083_200,
-        }]);
+        // What the runner of a run before the pause told.
+        let months = scheduler::plan::Months { all: 85, done: 3 };
+        let none = BTreeSet::new;
+        tally.history(none(), none(), BTreeSet::new(), months);
         let before = tally.collect(crate::date::now_ms(), &stages::Reading::default());
-        assert_eq!(before.history.open_from.as_deref(), Some("2026-11"));
+        assert_eq!(
+            (before.history.months, before.history.months_done),
+            (85, 3)
+        );
         let ch = std::env::var("BB_TEST_CLICKHOUSE")
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
         let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());
@@ -1679,10 +1679,7 @@ mod tests {
             Err(_) => panic!("another end"),
         }
         let after = tally.collect(crate::date::now_ms(), &stages::Reading::default());
-        assert_eq!(
-            (after.history.open_from, after.history.open_to),
-            (None, None)
-        );
+        assert_eq!((after.history.months, after.history.months_done), (0, 0));
         assert_eq!(after.since_ms, before.since_ms, "the start of the process");
     }
 

@@ -2166,7 +2166,7 @@ async fn status_rows_tick() {
         &db,
         Counter::from(0),
         calm(),
-        Hot::History(std::collections::BTreeSet::new()),
+        Hot::Recent,
     )
     .await;
     for (relay, url) in &relays {
@@ -2428,7 +2428,7 @@ async fn status_rows_pinned_and_invalid() {
     let relays = relays(&db, &net, 2).await;
     let (quiet, bad) = (relays[0].0, relays[1].0);
     let wiring = || Wiring {
-        hot: Hot::History(BTreeSet::new()),
+        hot: Hot::Recent,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
         clock: wall(),

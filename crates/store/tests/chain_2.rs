@@ -2652,7 +2652,6 @@ mod chain {
         let (mut w, mut cold) = random_writer(&db).await;
         let bytes = w.cold();
         let mut map = Recent::default();
-        let hot = |m: Option<u32>| Hot::History(m.into_iter().collect());
         let of = async |db: &TempDb, e: &Event, table: &str| {
             ch_count(
                 db,
@@ -2672,16 +2671,16 @@ mod chain {
         assert!(matches!(seen, Seen::New), "{seen:?}");
         cold.copy(&mut epoch, a, seen, permit(), CLOCK0);
         assert!(bytes.borrow().relays.contains_key(&r[0]));
-        cold.set_hot(hot(Some(months[0])));
+        // The clock is in the month of the event, then back.
+        let hot = |m: usize| second_ms(starts[m]);
         let b = known_copy(&x, r[1], RECV0 + 1);
         let seen = map.enter(&b, 1);
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
-        cold.copy(&mut epoch, b, seen, permit(), CLOCK0);
+        cold.copy(&mut epoch, b, seen, permit(), hot(0));
         // The buffer left with the copy, and its bytes with it.
         assert_eq!(*bytes.borrow(), ColdBytes::default());
         let known = map.known_id(&x.id).unwrap();
-        cold.announced(&mut epoch, known, r[2], Access::Anon, RECV0 + 2, CLOCK0);
-        cold.set_hot(hot(None));
+        cold.announced(&mut epoch, known, r[2], Access::Anon, RECV0 + 2, hot(0));
         cold.fill(&mut epoch, CLOCK0, false);
         testkit::seal(&mut epoch, CLOCK0, RECV0 + 2);
         w.commit(&epoch).await.unwrap();
@@ -2708,12 +2707,10 @@ mod chain {
         db.refuse_insert_postgres("batch").await;
         assert!(w.commit(&sealed).await.is_err());
         let mut epoch = testkit::epoch(4);
-        cold.set_hot(hot(Some(months[1])));
         let b = known_copy(&y, r[1], RECV0 + 4);
         let seen = map.enter(&b, 4);
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
-        cold.copy(&mut epoch, b, seen, permit(), CLOCK0 + 2_000);
-        cold.set_hot(hot(None));
+        cold.copy(&mut epoch, b, seen, permit(), hot(1));
         db.allow_insert_postgres("batch").await;
         w.commit(&sealed).await.unwrap();
         assert_eq!(broken(&db).await, []);
@@ -2738,10 +2735,9 @@ mod chain {
         testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 5);
         w.commit(&epoch).await.unwrap();
         let mut epoch = testkit::epoch(6);
-        cold.set_hot(hot(Some(months[2])));
         let b = known_copy(&z, r[1], RECV0 + 6);
         let seen = map.enter(&b, 6);
-        cold.copy(&mut epoch, b, seen, permit(), CLOCK0 + 4_000);
+        cold.copy(&mut epoch, b, seen, permit(), hot(2));
         drop((w, cold, epoch, map));
         assert_eq!(broken(&db).await, []);
         assert_eq!(of(&db, &z, "sightings").await, 0);

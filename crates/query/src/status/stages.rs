@@ -86,15 +86,16 @@ pub struct Memory {
     pub limit_bytes: u64,
 }
 
-/// The history line: `since` as the file writes it, and the months of the open windows.
+/// The history line: `since` as the file writes it, and how much of it is asked.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct History {
     /// `all`, `none` or a day `YYYY-MM-DD`.
     pub since: String,
-    /// The oldest and the newest month `YYYY-MM` with an open window; null when no window is open.
-    pub open_from: Option<String>,
-    pub open_to: Option<String>,
+    /// The months of `created_at` that history asks its relays, each relay counting its own, and those of them with
+    /// nothing left to ask.
+    pub months: u32,
+    pub months_done: u32,
     /// The memory of collect is short: no session of history starts until it is below 3/4 of its limit.
     #[serde(default)]
     pub memory_hold: bool,
@@ -204,8 +205,6 @@ pub struct Dedupe {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
 pub struct Writer {
-    /// The months that the open epoch holds.
-    pub hot_months: u32,
     /// The age of the oldest row that waits, in milliseconds.
     pub oldest_ms: u64,
     /// The total of the cold buffers, bytes.

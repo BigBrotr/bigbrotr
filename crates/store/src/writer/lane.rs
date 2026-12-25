@@ -55,6 +55,16 @@ impl Lane {
         }
     }
 
+    /// The buffers of old months that an epoch takes before they are due, the longest waiting first, so that a history of few
+    /// months waits for one epoch and not for 300 s (start value). None in the lane of live, whose old months get a row now
+    /// and then.
+    pub(super) const fn early_parts(self) -> usize {
+        match self {
+            Lane::Live => 0,
+            Lane::Bulk => 4,
+        }
+    }
+
     /// The part of this lane of `total` bytes or rows that the two share.
     pub fn part(self, total: u64) -> u64 {
         let live = total / LIVE_PART;

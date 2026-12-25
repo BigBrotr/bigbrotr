@@ -1,6 +1,6 @@
 //! Hot and cold months (docs/spec/flow.md#epoch). Each month that an epoch touches adds a part per table, so the rows
-//! of a month outside the hot set wait here, one buffer per month, until 8,192 rows or 300 s, and then go out at most
-//! `Lane::cold_parts` in an epoch, the buffer that waited longest first. While a relay has cold rows, its cursor holds
+//! of a month before the previous one wait here, one buffer per month. At 8,192 rows or 300 s a buffer is due; an epoch
+//! takes at most `Lane::cold_parts` that are due, the one that waited longest first, and up to `Lane::early_parts` in all. While a relay has cold rows, its cursor holds
 //! `pinned`, the receive time of its oldest unwritten one; the final row of a session, with its change of the live
 //! `pos`, waits for the cold rows of its relay received before it ended, and the deletes of `wanted` rows for the cold
 //! rows of their relay sent before them (docs/spec/flow.md#cold-wait). A held row that changes the `pos` goes out only
@@ -30,34 +30,23 @@ use crate::dedupe::{KnownId, Seen};
 const COLD_ROWS: usize = 8_192;
 /// Or when its first row has waited this long.
 const COLD_AGE_MS: i64 = 300_000;
-/// The hot months of history windows, besides the current and the previous month.
-const HISTORY_HOT: usize = 4;
 
 /// The months whose rows go out in every epoch.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hot {
-    /// Every month: a producer with no history windows, as collect before its scheduler gives months.
+    /// Every month.
     Every,
-    /// The current and the previous month of the chain's clock, and the newest 4 of these months of history windows
-    /// (`partition` numbers), which the scheduler gives (docs/spec/collect.md#scheduler).
-    History(BTreeSet<u32>),
+    /// The current and the previous month of the chain's clock.
+    Recent,
 }
 
 impl Hot {
-    fn holds(&self, month: u32, now_ms: i64) -> bool {
-        let Hot::History(history) = self else {
+    fn holds(self, month: u32, now_ms: i64) -> bool {
+        if self == Hot::Every {
             return true;
-        };
+        }
         let current = partition(u64::try_from(now_ms.div_euclid(1_000)).unwrap_or(0));
-        let previous = previous(current);
-        month == current
-            || month == previous
-            || history
-                .iter()
-                .rev()
-                .filter(|&&m| m != current && m != previous)
-                .take(HISTORY_HOT)
-                .any(|&m| m == month)
+        month == current || month == previous(current)
     }
 }
 
@@ -97,6 +86,9 @@ pub struct Cold {
     lane: Lane,
     hot: Hot,
     buffers: BTreeMap<u32, Buffer>,
+    /// The months whose buffer has a part's worth of rows, so the next epoch takes it: the later rows of the month go into
+    /// `open` with their permits, and the two are one part.
+    full: BTreeSet<u32>,
     /// The sightings whose body the other lane has not acknowledged.
     waiting: Vec<Waiting>,
     bodies: Bodies,
@@ -234,8 +226,9 @@ impl Cold {
     pub fn of(w: &Writer) -> Cold {
         Cold {
             lane: w.lane,
-            hot: w.inputs.hot.borrow().clone(),
+            hot: w.inputs.hot,
             buffers: BTreeMap::new(),
+            full: BTreeSet::new(),
             waiting: Vec::new(),
             bodies: w.bodies.clone(),
             relays: HashMap::new(),
@@ -251,11 +244,6 @@ impl Cold {
             shown: 0,
             provenance: w.provenance,
         }
-    }
-
-    /// The hot months from now on.
-    pub fn set_hot(&mut self, hot: Hot) {
-        self.hot = hot;
     }
 
     /// A copy and the permit of its bytes: into `open`, after the buffer of its month, when its month is hot at
@@ -441,10 +429,10 @@ impl Cold {
     }
 
     /// Fills `open`, the epoch about to be sealed at `now_ms`: the waiting sightings whose body is stored now; every
-    /// buffer of a month that is hot now; then at most
+    /// buffer of a month that is hot now; at most
     /// `Lane::cold_parts` cold buffers, the longest waiting first, among those at 8,192 rows or 300 s old, or all of
-    /// them while the total holds or when `drain` (a stop writes every cold row); then the held rows that may go, and
-    /// the `pinned` moves of what stays.
+    /// them while the total holds or when `drain` (a stop writes every cold row); more of the others up to
+    /// `Lane::early_parts`; then the held rows that may go, and the `pinned` moves of what stays.
     pub fn fill(&mut self, open: &mut Epoch, now_ms: i64, drain: bool) {
         self.release(open);
         let now_hot: Vec<u32> = self
@@ -456,19 +444,30 @@ impl Cold {
         for month in now_hot {
             self.take(open, month);
         }
-        let mut due: Vec<(i64, u32)> = self
-            .buffers
-            .iter()
-            .filter(|(_, b)| {
-                drain
-                    || self.hold
-                    || b.rows.part_rows() >= COLD_ROWS
-                    || now_ms - b.since_ms >= COLD_AGE_MS
-            })
-            .map(|(&m, b)| (b.since_ms, m))
-            .collect();
-        due.sort_unstable();
-        for (_, month) in due.into_iter().take(self.lane.cold_parts()) {
+        let full = std::mem::take(&mut self.full);
+        // The full ones, whose later rows are in `open`; those that are due; the others: each the longest waiting first.
+        let mut cold: Vec<(u8, i64, u32)> = Vec::with_capacity(self.buffers.len());
+        for (&month, b) in &self.buffers {
+            let due = drain
+                || self.hold
+                || b.rows.part_rows() >= COLD_ROWS
+                || now_ms - b.since_ms >= COLD_AGE_MS;
+            let rank = match (full.contains(&month), due) {
+                (true, _) => 0,
+                (false, true) => 1,
+                (false, false) => 2,
+            };
+            cold.push((rank, b.since_ms, month));
+        }
+        cold.sort_unstable();
+        for (n, (rank, _, month)) in cold.into_iter().enumerate() {
+            let most = match rank {
+                0 | 1 => self.lane.cold_parts(),
+                _ => self.lane.early_parts(),
+            };
+            if n >= most {
+                break;
+            }
             self.take(open, month);
         }
         if self.total < self.quota / 4 * 3 {
@@ -545,10 +544,14 @@ impl Cold {
         self.buffers.is_empty() && self.waiting.is_empty() && self.held.is_empty()
     }
 
-    /// Whether a row of `month` goes into `open` at `now_ms`: the month is hot. Its buffer goes first, so the row
+    /// Whether a row of `month` goes into `open` at `now_ms`: the month is hot, or its buffer is full. The buffer goes
+    /// into the same epoch, so the row
     /// never goes out before an older row of its month, such as the body of a sighting. The hot set at the seal
-    /// cannot decide this: the scheduler or the clock can turn a month hot and cold again inside one epoch.
+    /// cannot decide this: the clock can turn a month hot and cold again inside one epoch.
     fn goes_open(&mut self, open: &mut Epoch, month: u32, now_ms: i64) -> bool {
+        if self.full.contains(&month) {
+            return true;
+        }
         if !self.hot.holds(month, now_ms) {
             return false;
         }
@@ -607,6 +610,9 @@ impl Cold {
         }
         if !fits || self.total >= self.quota {
             self.hold = true;
+        }
+        if buffer.rows.part_rows() >= COLD_ROWS && self.full.len() < self.lane.cold_parts() {
+            self.full.insert(month);
         }
         let (total, hold, of_relay) = (self.total, self.hold, self.relays[&relay]);
         self.published.send_modify(|c| {
@@ -685,8 +691,6 @@ impl Cold {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::{Hot, previous};
     use crate::testkit::TempDb;
 
@@ -713,36 +717,15 @@ mod tests {
         }
     }
 
-    // Property: at a clock in December 2026 the hot months are 2026-12, 2026-11 and the newest four history months
-    // that are neither, or all of them when at most four are given; `Every` holds every month. Source of truth:
-    // docs/spec/flow.md#epoch, "Hot and cold months".
+    // Property: at a clock in December 2026 the hot months are 2026-12 and 2026-11; `Every` holds every month. Source of
+    // truth: docs/spec/flow.md#epoch, "Hot and cold months".
     #[test]
     fn hot_months_case_table() {
         // 2026-12-10 00:00:00 UTC.
         let now = 1_796_860_800_000;
-        let hot = |given: &[u32]| -> Vec<u32> {
-            let history = Hot::History(given.iter().copied().collect());
-            [
-                0, 1, 202_001, 202_305, 202_401, 202_502, 202_509, 202_607, 202_610, 202_611,
-                202_612, 202_701,
-            ]
-            .into_iter()
-            .filter(|&m| history.holds(m, now))
-            .collect()
-        };
-        // Six that are neither, with the previous and the current month, which take no place of the four.
-        assert_eq!(
-            hot(&[
-                202_001, 202_612, 202_305, 202_611, 202_401, 202_607, 202_502, 202_509
-            ]),
-            [202_401, 202_502, 202_509, 202_607, 202_611, 202_612]
-        );
-        assert_eq!(
-            hot(&[0, 202_001, 202_305, 202_401]),
-            [0, 202_001, 202_305, 202_401, 202_611, 202_612]
-        );
-        assert!(Hot::History(BTreeSet::new()).holds(202_611, now));
-        assert!(!Hot::History(BTreeSet::new()).holds(202_610, now));
-        assert!([0, 1, 202_001].iter().all(|&m| Hot::Every.holds(m, now)));
+        let months = [0, 1, 202_001, 202_512, 202_610, 202_611, 202_612, 202_701];
+        let hot = months.into_iter().filter(|&m| Hot::Recent.holds(m, now));
+        assert_eq!(hot.collect::<Vec<u32>>(), [202_611, 202_612]);
+        assert!(months.iter().all(|&m| Hot::Every.holds(m, now)));
     }
 }

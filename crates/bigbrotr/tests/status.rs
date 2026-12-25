@@ -79,7 +79,7 @@ fn part(at_ms: i64) -> Value {
                     "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
-        "history": { "since": "all", "open_from": "2026-11", "open_to": "2027-01" },
+        "history": { "since": "all", "months": 85, "months_done": 7 },
         "stages": {
             "sockets": { "live": 18, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,
                          "history_requests": 19, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
@@ -88,7 +88,7 @@ fn part(at_ms: i64) -> Value {
             "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
                            "verify_busy_share": 0.01 },
             "dedupe": { "waiting": 0, "oldest_ms": 0 },
-            "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
+            "writer": { "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
             "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
             "derived": { "tables": [], "oldest_ms": 0 }
         }

@@ -24,13 +24,14 @@ use std::time::Duration;
 
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{Access, EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{Answer, History, Outcomes, Read, Request, Sub};
 use crate::actor::{
-    IdOutcome, Judged, LocalSet, Report, Room, Running, SAMPLE_MAX, Took, stop_signal, write,
+    Fit, IdOutcome, Judged, LocalSet, Report, Room, Running, SAMPLE_MAX, Took, stop_signal, write,
 };
 use crate::addr::Table;
 use crate::dial::{Resolve, Socket};
@@ -58,6 +59,58 @@ const SAMPLE_BYTES: usize = 3 * SAMPLE_MAX * EVENT_BYTES_START;
 pub(super) struct Piece {
     pub(super) w: Window,
     pub(super) count: Option<Count>,
+}
+
+/// The pieces of a session that it has not asked yet. A stack: the newest is last, so it goes first.
+struct Todo {
+    pieces: Vec<Piece>,
+    /// What the session asks: its range of history, or the newest month of it once the answer did not fit in one list
+    /// (docs/spec/collect.md#ranges).
+    w: Window,
+    /// The window can rise to a month: it is no revisit.
+    by_month: bool,
+    fit: Fit,
+}
+
+impl Todo {
+    fn new(w: Window, by_month: bool) -> Todo {
+        Todo {
+            pieces: vec![Piece { w, count: None }],
+            w,
+            by_month,
+            fit: Fit::Whole,
+        }
+    }
+
+    /// The newest month of a range of several months, whole, takes the place of the range: `false` when there is one
+    /// month, or a revisit. Such a range is one piece until then, so nothing of it was taken. `fit`: why it falls.
+    fn falls(&mut self, fit: Fit) -> bool {
+        let month = Partition::of(self.w.t_to.saturating_sub(1)).start();
+        if !self.by_month || month <= self.w.t_from {
+            return false;
+        }
+        self.fit = fit;
+        self.w.t_from = month;
+        self.pieces = vec![Piece {
+            w: self.w,
+            count: None,
+        }];
+        true
+    }
+
+    /// `parts` of the piece out, the oldest first, go before the other pieces. The first cut of a range of several
+    /// months leaves its newest month alone.
+    fn cut(&mut self, parts: Vec<Piece>) {
+        if parts.len() > 1 {
+            if self.falls(Fit::Cut) {
+                return;
+            }
+            if self.fit == Fit::Whole {
+                self.fit = Fit::Cut;
+            }
+        }
+        self.pieces.extend(parts);
+    }
 }
 
 /// The relay's `COUNT` of a piece.
@@ -281,7 +334,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         let ended = match self.reserve(0).await {
             Err(answer) => Err(unsent(&answer)),
-            Ok(_) => self.pieces(w, (&local, room), session, &mut s).await,
+            Ok(_) => {
+                let todo = Todo::new(w, !revisit);
+                self.pieces(todo, (&local, room), session, &mut s).await
+            }
         };
         self.set_max(self.ctx.shared.limits.message_max);
         // The spot checks take the reservation; every other end gives it back. The local set goes with it: no later
@@ -318,15 +374,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The pieces of `w`, the newest first, each sized by the room of the session and by its `COUNT`, and reconciled:
-    /// the stretch of those that collect took, `w` when it took every one. `Err`: the status of a session that covers
-    /// nothing. An empty window asks nothing.
+    /// the stretch of those that collect took, the whole window when it took every one. `Err`: the status of a session
+    /// that covers nothing. An empty window asks nothing.
     async fn pieces(
         &mut self,
-        w: Window,
+        mut todo: Todo,
         (local, room): (&Local, Room),
         session: SessionId,
         s: &mut Running,
     ) -> Result<Window, Status> {
+        let w = todo.w;
         if w.is_empty() {
             return Ok(w);
         }
@@ -338,9 +395,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Ok(stretch);
         }
         let mut sized = Sized::new(room.ids);
-        // A stack: the newest piece is last, so it goes first.
-        let whole = Piece { w, count: None };
-        let mut todo = whole.newest(room.first.unwrap_or(u64::MAX));
+        if let (Some(first), Some(p)) = (room.first, todo.pieces.pop()) {
+            todo.cut(p.newest(first));
+        }
         // The largest set that the relay serves: strfry's `maxSyncEvents`, until a `NEG-ERR` names a lower one.
         let mut cap = u64::try_from(self.ctx.shared.limits.neg_set_max).unwrap_or(u64::MAX);
         // The most ids that the two lists of a piece keep before the piece is cut.
@@ -352,14 +409,20 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut served = 0;
         // No piece is longer than half of one that the relay left without an answer.
         let mut longest = u64::MAX;
-        while let Some(mut p) = todo.pop() {
+        while let Some(mut p) = todo.pieces.pop() {
+            s.filter.since = Some(todo.w.t_from);
+            // Until it took every piece.
+            s.fit = match todo.fit {
+                Fit::Whole => Fit::Cut,
+                fit => fit,
+            };
             // After a silence the pieces grow from the hour that follows it, also with `COUNT`: at most one more silence
             // finds the length that the relay serves, and the session fits the connections of an hour.
             let grows = !counts || longest < u64::MAX;
             let by_room = if grows { sized.length() } else { None };
             let length = by_room.map_or(longest, |l| l.min(longest));
             if p.length() > length {
-                todo.extend(p.newest(length));
+                todo.cut(p.newest(length));
                 continue;
             }
             if counts && p.count.is_none() {
@@ -381,17 +444,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             u64::MAX
                         };
                         if length < p.length() / k.max(1) {
-                            todo.extend(p.newest(length));
+                            todo.cut(p.newest(length));
                             continue;
                         }
                         if k > 1 {
-                            todo.extend(p.cut(k));
+                            todo.cut(p.cut(k));
                             continue;
                         }
                     }
                     Counted::Unsupported => {
                         counts = false;
-                        todo.push(p);
+                        todo.pieces.push(p);
                         continue;
                     }
                     Counted::Lost => return Err(Status::Interrupted),
@@ -440,7 +503,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         }
                         sized.room = took.room;
                         let length = shorter(&p, took.room, took.wanted);
-                        todo.extend(p.newest(length));
+                        todo.cut(p.newest(length));
                         continue;
                     }
                     if !have.is_empty() {
@@ -455,10 +518,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     s.remote_ids = s.remote_ids.saturating_add(remote_ids);
                     stretch.t_from = p.w.t_from;
                     sized.took(p.length(), named, &took);
-                    if sized.half_used() && !todo.is_empty() {
+                    if sized.half_used() && !todo.pieces.is_empty() {
                         return Ok(stretch);
                     }
                 }
+                // A range of several months: the relay is asked its newest month before it is taken at its word.
+                Reconciled::Blocked(_) | Reconciled::Above if todo.falls(Fit::Cut) => {
+                    note(&p, "months");
+                }
+                Reconciled::Silent if todo.falls(Fit::Silent) => note(&p, "silence"),
                 Reconciled::Blocked(max) => {
                     // The relay's own numbers rule out the size: the refusal is for the age of the window. It needs
                     // proof, since `refused_age` asks nothing further back. An empty piece is at most `served`.
@@ -496,12 +564,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         _ => 2,
                     };
                     note(&p, "blocked");
-                    todo.extend(p.cut(k));
+                    todo.cut(p.cut(k));
                 }
                 Reconciled::Above if p.shortest() => return Err(Status::RefusedSize),
                 Reconciled::Above => {
                     note(&p, "lists");
-                    todo.extend(p.cut(2));
+                    todo.cut(p.cut(2));
                 }
                 // The relay needs longer than the silence limit for so large a set, or it is down: its newest hour
                 // tells which, at the cost of one more silence.
@@ -509,12 +577,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Reconciled::Silent => {
                     note(&p, "silence");
                     longest = (p.length() / 2).max(HOUR);
-                    todo.extend(p.newest(HOUR));
+                    todo.cut(p.newest(HOUR));
                 }
                 Reconciled::End(status) => return Err(status),
             }
         }
-        Ok(w)
+        s.fit = todo.fit;
+        Ok(todo.w)
     }
 
     /// The relay's `COUNT` of `w` for `Handle::count`: `reply` drops when the request did not go out or was refused.
@@ -964,15 +1033,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             () = stop_signal(&mut self.stopped) => return Status::Interrupted,
             given = given => given.unwrap_or_default(),
         };
-        // The three samples go out in one request.
+        // The three samples of one month go out in one request.
         let each = SAMPLE_MAX.min(self.ctx.ids_per_request() / 3).max(1);
-        let first = |mut ids: Vec<EventId>| {
-            ids.truncate(each);
-            ids
-        };
-        // The have and the held-elsewhere ids: asked once, in the first request.
-        let mut once = first(given.have);
-        once.extend(first(given.elsewhere));
+        let mut need = given.need;
+        need.truncate(each);
+        // The have and the held-elsewhere ids: asked once. Those of the other months of a range follow the first request.
+        let mut once = given.have;
+        once.extend(given.elsewhere);
+        let more = once.split_off(once.len().min(2 * each));
         let at = self.ctx.shared.clock.unix_ms();
         let mut r = self
             .ctx
@@ -986,10 +1054,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             inconsistent: false,
         };
         let mut reserve = Some(answers);
-        let mut asked = self
-            .ask_ids(first(given.need), once, &mut check, &mut reserve)
-            .await;
+        let mut asked = self.ask_ids(need, once, &mut check, &mut reserve).await;
         drop(reserve);
+        if asked.is_ok() {
+            asked = self.ask_months(&more, &mut check).await;
+        }
         let status = loop {
             let outcomes = std::mem::take(&mut check.outcomes);
             let status = match asked {
@@ -1033,6 +1102,23 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             *count = count.saturating_add(n);
         }
         status
+    }
+
+    /// The have and the held-elsewhere ids of a range of several months that the first request had no place for, each
+    /// asked once, as many a request as the relay takes. All of them, also after one served: each month with a served id
+    /// is asked again alone.
+    async fn ask_months(
+        &mut self,
+        more: &[EventId],
+        check: &mut Check<'_>,
+    ) -> Result<(), Status> {
+        for ids in more.chunks(self.ctx.ids_per_request()) {
+            let bytes = ids.len().saturating_mul(EVENT_BYTES_START);
+            let mut reserve = Some(self.reserve(bytes).await.map_err(|a| unsent(&a))?);
+            self.ask_ids(Vec::new(), ids.to_vec(), check, &mut reserve)
+                .await?;
+        }
+        Ok(())
     }
 
     /// The need ids that collect names after its sample, as many a request as the relay takes, each with a permit for

@@ -103,8 +103,7 @@ impl Clock for Wall {
 /// What the chain reads besides the rows (`Writer::with_inputs`).
 #[derive(Clone)]
 pub struct Inputs {
-    /// The hot months that the scheduler sends.
-    pub hot: watch::Receiver<Hot>,
+    pub hot: Hot,
     /// The cold quota of the writer in bytes: one half of the total cold quota, which is 1/8 of the rest of the
     /// collector share (docs/spec/flow.md#permits).
     pub cold_quota: u64,
@@ -112,10 +111,10 @@ pub struct Inputs {
 }
 
 impl Default for Inputs {
-    /// Every month hot, the largest quota, the wall clock: the chain of a producer without a scheduler.
+    /// Every month hot, the largest quota, the wall clock.
     fn default() -> Inputs {
         Inputs {
-            hot: watch::channel(Hot::Every).1,
+            hot: Hot::Every,
             cold_quota: COLD_QUOTA_MAX,
             clock: Arc::new(Wall),
         }
@@ -190,7 +189,7 @@ pub async fn lane(
     acks: watch::Sender<Option<Ack>>,
     told: mpsc::UnboundedSender<Acked>,
 ) -> Result<Writer, Error> {
-    let Inputs { mut hot, clock, .. } = writer.inputs.clone();
+    let Inputs { clock, .. } = writer.inputs.clone();
     let mut cold = Cold::of(&writer);
     let (lane, bodies) = (writer.lane, writer.bodies.clone());
     let mut beside = bodies.acks_beside(lane);
@@ -201,8 +200,6 @@ pub async fn lane(
     let deadline = |from: i64| from + i64::try_from(lane.epoch().as_millis()).unwrap_or(i64::MAX);
     let mut due_at = deadline(clock.now_ms());
     let (mut due, mut closed, mut done) = (false, false, false);
-    // The default inputs have no sender: `changed` would answer at once, every time.
-    let mut hot_open = hot.has_changed().is_ok();
     let mut w_ms = 0;
     loop {
         // Read before the bodies that the other lane has not acknowledged: an acknowledgement after them wakes the
@@ -282,10 +279,6 @@ pub async fn lane(
                     Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
                     None => closed = true,
                 }
-            },
-            changed = hot.changed(), if hot_open => match changed {
-                Ok(()) => cold.set_hot(hot.borrow_and_update().clone()),
-                Err(_) => hot_open = false,
             },
             () = clock.until(due_at), if !due && !closed => due = true,
             // The sender is in `bodies`: no end.

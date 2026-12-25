@@ -1119,8 +1119,8 @@ mod chain {
         /// One of the 4 newest events again, often still in a cold buffer, from the relay this many places after the
         /// one that brought it: a copy, or a `neg` announcement when true.
         Again(prop::sample::Index, usize, bool),
-        /// The hot history months become these cold months.
-        Hot(Vec<u32>),
+        /// The clock goes into this month, which is hot then, or back.
+        Hot(Option<usize>),
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -1128,7 +1128,7 @@ mod chain {
             3 => (0..RELAYS, 0..RANDOM_MONTHS.len()).prop_map(|(k, m)| Op::Copy(k, m)),
             3 => (any::<prop::sample::Index>(), 1..RELAYS, any::<bool>())
                 .prop_map(|(i, off, neg)| Op::Again(i, off, neg)),
-            2 => prop::sample::subsequence(RANDOM_MONTHS[2..].to_vec(), 0..=2).prop_map(Op::Hot),
+            2 => prop::option::of(2..RANDOM_MONTHS.len()).prop_map(Op::Hot),
         ]
     }
 
@@ -1389,8 +1389,8 @@ mod chain {
     }
 
     // Property: the order of `cold_flush_and_session_order` over random epochs (`rounds::rounds`) of hot and cold rows,
-    // known copies and `neg` announcements of earlier events, sessions and moves, with hot months that turn on and off
-    // inside an epoch, up to three refused steps and some crashes: a final row is never in the record before a row of its
+    // known copies and `neg` announcements of earlier events, sessions and moves, with months that the clock turns hot and
+    // cold inside an epoch, up to three refused steps and some crashes: a final row is never in the record before a row of its
     // relay received in its window, `pinned` is the receive time of the oldest row of its relay not in the record, no
     // session ends beyond W, no cursor is beyond the record and no sighting is without its body; at the end `doctor`
     // finds nothing broken. Source of truth: the rows the test sent, the rows read by SQL with the rules of
@@ -1425,6 +1425,7 @@ mod chain {
             let before = sent.len();
             number += 1;
             now += c.advance_ms;
+            let mut clock = now;
             let mut epoch = testkit::epoch(number);
             // Per relay: the ids that it announces in this epoch.
             let mut wants: [Vec<[u8; 32]>; RELAYS] = Default::default();
@@ -1442,8 +1443,8 @@ mod chain {
                             (e.clone(), (first + off) % RELAYS, *neg)
                         }
                         Op::Again(..) => continue,
-                        Op::Hot(months) => {
-                            cold.set_hot(Hot::History(months.iter().copied().collect()));
+                        &Op::Hot(month) => {
+                            clock = month.map_or(now, |m| second_ms(starts[m]));
                             continue;
                         }
                     };
@@ -1459,13 +1460,13 @@ mod chain {
                             continue;
                         };
                         wants[k].push(e.id.0);
-                        cold.announced(&mut epoch, known, relay, Access::Anon, recv, now);
+                        cold.announced(&mut epoch, known, relay, Access::Anon, recv, clock);
                         cold.arrived(&mut epoch, relay, vec![e.id]);
                         announced.push((id.clone(), k));
                     } else {
                         let a = known_copy(&e, relay, recv);
                         let seen = map.enter(&a, number);
-                        cold.copy(&mut epoch, a, seen, permit(), now);
+                        cold.copy(&mut epoch, a, seen, permit(), clock);
                     }
                     sent.push(Sent {
                         id,
@@ -1806,6 +1807,7 @@ mod chain {
             let at = format!("step {step}: {c:?}");
             number += 1;
             now += c.advance_ms;
+            let mut clock = now;
             let mut epoch = testkit::epoch(number);
             for (ops, finals) in &c.bursts {
                 for op in ops {
@@ -1821,14 +1823,14 @@ mod chain {
                             (e.clone(), (first + off) % RELAYS)
                         }
                         Op::Again(..) => continue,
-                        Op::Hot(months) => {
-                            cold.set_hot(Hot::History(months.iter().copied().collect()));
+                        &Op::Hot(month) => {
+                            clock = month.map_or(now, |m| second_ms(starts[m]));
                             continue;
                         }
                     };
                     recv += 1;
                     let a = known_copy(&e, relays[k], recv);
-                    cold.copy(&mut epoch, a, Seen::New, permit(), now);
+                    cold.copy(&mut epoch, a, Seen::New, permit(), clock);
                 }
                 for &(k, what, back) in finals {
                     recv += 1;

@@ -27,7 +27,7 @@ pub struct Closed {
     /// history of its relay: it stops nothing and gives no top, and only what it covers history does not ask again. No
     /// window and no clock tells it apart from a session of history.
     pub revisit: bool,
-    /// `since` of its `filter`, which only the window of a recovery needs.
+    /// `since` of its `filter`: the bottom of the window that it asked.
     pub since: Option<u64>,
     /// The written window: exactly what the session covers.
     pub window: Window,
@@ -133,11 +133,18 @@ impl History {
         });
     }
 
+    /// A refused range of several months says nothing of the months: history asks the newest of them alone, and that
+    /// answer counts (docs/spec/collect.md#ranges).
     fn refuse(&mut self, s: &Closed) {
+        let asked = Window {
+            t_from: s.since.unwrap_or(s.window.t_from),
+            t_to: s.window.t_to,
+        };
         if !matches!(
             s.status,
             Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
-        ) {
+        ) || asked.spans_months()
+        {
             return;
         }
         let refused = Refused {

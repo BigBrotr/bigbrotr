@@ -73,10 +73,11 @@ pub(crate) struct HistoryDoc {
     pub(crate) collect: Option<CollectStatus>,
     /// `since` as the configuration resolves it: `all`, `none` or a day.
     pub(crate) since: Option<String>,
-    /// The oldest and the newest month with an open window; null while none is open.
-    pub(crate) open_from: Option<String>,
-    /// The newest month with an open window; null while none is open.
-    pub(crate) open_to: Option<String>,
+    /// The months of `created_at` that history asks its relays, each relay counting its own; null without its part of the
+    /// row.
+    pub(crate) months: Option<u32>,
+    /// Those of `months` with nothing left to ask; null without its part of the row.
+    pub(crate) months_done: Option<u32>,
     /// The memory that collect uses, in bytes; null without its part of the row.
     pub(crate) memory_bytes: Option<u64>,
     /// The limit of the memory of collect, in bytes; null without its part of the row.
@@ -320,8 +321,8 @@ impl Parts for View {
             collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             since: c.map(|c| c.history.since.clone()),
-            open_from: c.and_then(|c| c.history.open_from.clone()),
-            open_to: c.and_then(|c| c.history.open_to.clone()),
+            months: c.map(|c| c.history.months),
+            months_done: c.map(|c| c.history.months_done),
             memory_bytes: c.map(|c| c.memory.used_bytes),
             memory_limit_bytes: c.map(|c| c.memory.limit_bytes),
             credit_bytes: g.credit,

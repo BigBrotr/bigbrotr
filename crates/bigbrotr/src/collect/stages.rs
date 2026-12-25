@@ -10,7 +10,7 @@
 //!   found stored (`Tally::ack`);
 //! - the history runner: the relays of the history classes and those with a second left to ask, by the function of
 //!   the plan (docs/spec/collect.md#history-asks), with the hosts that hold one by their pause (`Tally::history`); the
-//!   months of its open windows (`Tally::windows`); and its body fetch (`Tally::fetched`, `Tally::wanted_since`).
+//!   months that they are asked; and its body fetch (`Tally::fetched`, `Tally::wanted_since`).
 //!
 //! The tick reads the rest at its own instant (`Reading`): the socket states that the relay status rows of the same
 //! tick hold, the host pauses, the relays that wait for their host, the pools, the cold bytes, the chain in flight, the
@@ -31,8 +31,7 @@ use bigbrotr_net::verify::Verify;
 use bigbrotr_store::writer::{Ack, Lane, Lanes, UnsureBodies};
 
 use super::rows::Seen;
-use super::scheduler::plan::{HISTORY_MONTHS, partition};
-use crate::date::Date;
+use super::scheduler::plan::Months;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
     Admission, Collect, Dedupe, Derived, History, Hosts, Lag, Memory, Permits, Sockets, Stages,
@@ -237,7 +236,7 @@ struct Run {
     history: BTreeSet<RelayId>,
     left: BTreeSet<RelayId>,
     holding: BTreeSet<String>,
-    windows: Vec<Window>,
+    months: Months,
     wanted_since_ms: Option<i64>,
     /// The bodies of this run: those that the stage found new, and those that the chain found so.
     bodies: u64,
@@ -506,23 +505,20 @@ impl Tally {
     }
 
     /// At a step of the plan: the relays of the history classes, those of them with a second left to ask
-    /// (`plan::left`), and the hosts that hold one of those: by their refusal pause, or with no new connection of the
-    /// hour left for it.
+    /// (`plan::left`), the hosts that hold one of those: by their refusal pause, or with no new connection of the
+    /// hour left for it, and the months of those relays.
     pub(super) fn history(
         &self,
         history: BTreeSet<RelayId>,
         left: BTreeSet<RelayId>,
         holding: BTreeSet<String>,
+        months: Months,
     ) {
         let mut t = self.inner();
         t.run.history = history;
         t.run.left = left;
         t.run.holding = holding;
-    }
-
-    /// The open windows of the plan.
-    pub(super) fn windows(&self, windows: Vec<Window>) {
-        self.inner().run.windows = windows;
+        t.run.months = months;
     }
 
     /// `n` bodies came for the body fetch at `at_ms`.
@@ -656,14 +652,8 @@ impl Tally {
             history: History {
                 memory_hold: reading.memory_hold,
                 since: t.since.clone(),
-                open_from: t.run.windows.iter().map(|w| w.t_from).min().map(month),
-                open_to: t
-                    .run
-                    .windows
-                    .iter()
-                    .map(|w| w.t_to.saturating_sub(1))
-                    .max()
-                    .map(month),
+                months: count(t.run.months.all),
+                months_done: count(t.run.months.done),
             },
             stages: Stages {
                 sockets: Sockets {
@@ -703,7 +693,6 @@ impl Tally {
                     entries: reading.map_entries,
                 },
                 writer: Writer {
-                    hot_months: hot_months(&t.run.windows, at_ms),
                     oldest_ms: age(reading.pinned_ms),
                     cold_bytes: reading.cold_bytes,
                     cold_holds: reading.cold_holds,
@@ -754,29 +743,6 @@ fn lag(from_ms: i64, to_ms: i64) -> u64 {
 
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
-}
-
-/// `YYYY-MM` of the UTC month of `t`.
-fn month(t: u64) -> String {
-    let day = Date::from_days(i64::try_from(t / 86_400).unwrap_or(i64::MAX)).to_string();
-    day.get(..7).unwrap_or(&day).to_owned()
-}
-
-/// How many months are hot at `at_ms` (docs/spec/collect.md#scheduler, rule 2): the current and the previous month,
-/// and the newest `HISTORY_MONTHS` other months of the open windows.
-fn hot_months(windows: &[Window], at_ms: i64) -> u32 {
-    let now = u64::try_from(at_ms.div_euclid(1000)).unwrap_or(0);
-    let first = Date::from_days(at_ms.div_euclid(DAY_MS))
-        .next_month()
-        .months_ago(1);
-    let first_s = u64::try_from(first.days()).unwrap_or(0) * 86_400;
-    let (current, previous) = (partition(now), partition(first_s.saturating_sub(1)));
-    let others: BTreeSet<u32> = windows
-        .iter()
-        .map(|w| partition(w.t_from))
-        .filter(|m| *m != current && *m != previous)
-        .collect();
-    2 + count(others.len().min(HISTORY_MONTHS))
 }
 
 /// The memory of collect (docs/spec/flow.md#status): `memory.current` and `memory.max` of the cgroup of the process
@@ -996,7 +962,7 @@ mod tests {
 
     // Property: a run of the role after a pause starts with none of what the parts of the run before told of their
     // own state, on the one tally of the process: the live copies that no acknowledgement of that run covered count in
-    // no lag of the next one; the open windows, the copies that waited in the stage, the plan counts and the wait of the
+    // no lag of the next one; the copies that waited in the stage, the plan counts and the wait of the
     // wanted ids are gone. What is since the start of the process stays: its start and its copies. Source of truth: the
     // receive times and the acknowledgement of the second run written here, each lag by hand (the acknowledgement at
     // 191 s less the receipt), rank 95 of 100; a tally that no run told anything, for the values of no state. Race: the
@@ -1028,11 +994,8 @@ mod tests {
             BTreeSet::from([RelayId(1), RelayId(2)]),
             BTreeSet::from([RelayId(2)]),
             BTreeSet::from(["a.example".to_owned()]),
+            Months { all: 85, done: 3 },
         );
-        t.windows(vec![Window {
-            t_from: 0,
-            t_to: 1_000,
-        }]);
         t.wanted_since(Some(base + 57_000));
 
         // The pause, then the next run: 100 live copies that one acknowledgement covers.
@@ -1048,12 +1011,7 @@ mod tests {
         let c = t.collect(at, &Reading::default());
         assert_eq!(c.lag.live_p95_s, p95_by_hand(&lags));
         assert_eq!(c.lag.live_p95_s, 1.95);
-        let none = tally().collect(at, &Reading::default());
-        assert_eq!(
-            (c.history.open_from.as_deref(), c.history.open_to.as_deref()),
-            (None, None)
-        );
-        assert_eq!(c.stages.writer.hot_months, none.stages.writer.hot_months);
+        assert_eq!((c.history.months, c.history.months_done), (0, 0));
         assert_eq!((c.relays.history, c.relays.history_done), (0, 0));
         assert_eq!(c.stages.hosts.holding, 0);
         assert_eq!(
@@ -1289,56 +1247,6 @@ mod tests {
         s.count("refused", None, at);
         s.count("probe", None, at);
         assert_eq!((s.refusing, s.paused, s.probe), (1, 2, 1));
-    }
-
-    // Property: the months of the open windows and the hot months of the writer: the current and the previous month,
-    // open or not, and at most 4 months of history, each once however many windows it has. Source of truth: the
-    // calendar by hand (1,698,796,800 s is 2023-11-01, 1,701,388,800 s is 2023-12-01), docs/spec/collect.md#scheduler
-    // (rule 2); a window before 2020 is in partition 0.
-    #[test]
-    fn months_of_the_windows() {
-        let nov = 1_698_796_800;
-        let dec = 1_701_388_800;
-        let t = tally();
-        t.windows(vec![
-            Window {
-                t_from: nov,
-                t_to: dec,
-            },
-            Window {
-                t_from: 0,
-                t_to: 1_000,
-            },
-        ]);
-        let at = i64::try_from(dec + 4 * 86_400).unwrap() * 1000;
-        let c = t.collect(at, &Reading::default());
-        assert_eq!(
-            (c.history.open_from.as_deref(), c.history.open_to.as_deref()),
-            (Some("1970-01"), Some("2023-11"))
-        );
-        // November is the previous month: partition 0 is the one hot month of history.
-        assert_eq!(c.stages.writer.hot_months, 3);
-
-        // 2023-10 back to 2023-06, two windows in each.
-        let history = [
-            1_696_118_400,
-            1_693_526_400,
-            1_690_848_000,
-            1_688_169_600,
-            1_685_577_600,
-        ];
-        for (open, hot) in [(0, 2), (1, 3), (2, 4), (4, 6), (5, 6)] {
-            let days = history[..open].iter().flat_map(|&t| [t, t + 86_400]);
-            t.windows(
-                days.map(|t_from| Window {
-                    t_from,
-                    t_to: t_from + 86_400,
-                })
-                .collect(),
-            );
-            let c = t.collect(at, &Reading::default());
-            assert_eq!(c.stages.writer.hot_months, hot, "{open} months open");
-        }
     }
 
     // Property: the memory of this process is above 0, and with no limit of its cgroup the collect share is the limit.

@@ -48,12 +48,11 @@ mod chain {
         }
 
         fn start_with(writers: Lanes<Writer>, at_ms: i64, hot: Hot) -> Both {
-            let hot = watch::channel(hot).1;
             let clocks = Lanes::each(|_| Manual::new(at_ms));
             let metrics = StoreMetrics::default();
             let of = |w: Writer, clock: &Manual| {
                 w.with_metrics(metrics.clone()).with_inputs(Inputs {
-                    hot: hot.clone(),
+                    hot,
                     clock: Arc::new(clock.clone()),
                     ..Inputs::default()
                 })
@@ -528,7 +527,7 @@ mod chain {
             .collect();
         let months = "SELECT uniqExact(toYYYYMM(toDateTime(created_at, 'UTC'))) FROM events";
         for (lane, parts) in [(Lane::Live, 4), (Lane::Bulk, 20)] {
-            let cold = Hot::History(BTreeSet::new());
+            let cold = Hot::Recent;
             let mut both = Both::start_with(db.writers().await, SEAL_MS, cold);
             for e in &old {
                 both.send(Item::Copy(

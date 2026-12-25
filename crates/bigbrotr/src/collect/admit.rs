@@ -235,6 +235,8 @@ struct HubState {
     missing_known: HashMap<SessionId, u64>,
     /// The ids of the last spot check of each session that waits for its result (`Hub::sampled`).
     sampled: HashMap<SessionId, Sampled>,
+    /// The months of the ids that the relay served to the checks of each session (`Hub::take_holes`).
+    holes: HashMap<SessionId, BTreeSet<Partition>>,
 }
 
 impl HubState {
@@ -420,6 +422,7 @@ impl Hub {
         let mut s = self.state();
         s.sessions.remove(&session);
         s.queued.remove(&session);
+        s.holes.remove(&session);
         s.tallies.take(session);
     }
 
@@ -537,6 +540,18 @@ impl Hub {
 
     fn take_sampled(&self, session: SessionId) -> Option<Sampled> {
         self.state().sampled.remove(&session)
+    }
+
+    /// The months in which the absence that `session` claims is false: its relay served an id of them by id.
+    fn holes(&self, session: SessionId, months: BTreeSet<Partition>) {
+        let mut s = self.state();
+        if s.sessions.contains(&session) && !months.is_empty() {
+            s.holes.entry(session).or_default().extend(months);
+        }
+    }
+
+    pub(super) fn take_holes(&self, session: SessionId) -> BTreeSet<Partition> {
+        self.state().holes.remove(&session).unwrap_or_default()
     }
 
     /// The ids of a stretch of `session` with the top `top` were not read for its spot check: a stretch of a walk, or
@@ -1879,6 +1894,9 @@ impl Stage {
             return;
         };
         open.samples.extend(sampled.rows(open.relay, session, came));
+        if let Some(hub) = &self.hub {
+            hub.holes(session, sampled.holes(came));
+        }
         let mut results = sampled.results(came);
         let mut judged = Judged::Passed;
         if let Some(claims) = open.claims.as_mut() {

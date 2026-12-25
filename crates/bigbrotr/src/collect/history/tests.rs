@@ -1027,7 +1027,7 @@ impl Role {
             }));
         }
         // The chain of the harness keeps every month hot; the test reads the months that the runner gives.
-        let (hot_tx, hot) = watch::channel(Hot::History(BTreeSet::new()));
+        let (hot_tx, hot) = watch::channel(Hot::Recent);
         let tally = crate::collect::stages::Tally::default();
         let runner = Runner::new(
             Parts {
