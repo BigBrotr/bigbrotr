@@ -2319,7 +2319,7 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
-    let doc = onto(&b, &target, &backup.id).await.unwrap();
+    let doc = Box::pin(onto(&b, &target, &backup.id)).await.unwrap();
     clean(&target).await;
     let rows = b
         .postgres()

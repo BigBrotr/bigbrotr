@@ -301,6 +301,18 @@ impl Part {
         Part::Maintain,
     ];
 
+    /// Its place in `ALL`, and in every list of the parts.
+    pub(crate) const fn at(self) -> usize {
+        match self {
+            Part::ClickHouse => 0,
+            Part::Collect => 1,
+            Part::Postgres => 2,
+            Part::Serve => 3,
+            Part::Census => 4,
+            Part::Maintain => 5,
+        }
+    }
+
     /// Its service in `compose.yaml` and its key in `[resources.memory_parts]`.
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -391,7 +403,7 @@ impl Default for Layout {
 
 impl Layout {
     pub(crate) fn set(&self, part: Part) -> Option<u64> {
-        self.parts[part as usize]
+        self.parts[part.at()]
     }
 
     /// What `part` needs to work here, the ranking apart.
@@ -825,7 +837,7 @@ mod tests {
         }
         let by_hand = |part: Part, bytes: u64| {
             let mut parts = Parts::default();
-            parts[part as usize] = Some(bytes);
+            parts[part.at()] = Some(bytes);
             let layout = Layout {
                 rank: true,
                 parts,

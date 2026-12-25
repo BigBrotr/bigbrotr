@@ -592,7 +592,9 @@ fn sessions_have_the_rest_of_serve() {
     // 16 sessions at the cap: the last one opens when 15 hold theirs, and has half of what is free.
     let full = 850_000_000 - 128 * mib;
     assert!(full >= 17_000_000 * 40);
-    let cases: [(&[(&str, &str)], u64, u64); 7] = [
+    // The keys set, the part of serve, and the records of the sessions in it.
+    type Case<'a> = (&'a [(&'a str, &'a str)], u64, u64);
+    let cases: [Case<'_>; 7] = [
         (&[(part, "\"850MB\"")], 850_000_000, full),
         (&[], 256 * mib, 128 * mib),
         (&[("rank.seeds", key)], 256 * mib + 1_000_000_000, 128 * mib),

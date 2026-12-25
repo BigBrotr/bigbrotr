@@ -109,11 +109,11 @@ macro_rules! part {
             readers: &[Collect, Maintain, Migrate],
             read: |file, item, config| {
                 if let Some(bytes) = file.memory_part($part, item) {
-                    config.memory_parts[$part as usize] = bytes;
+                    config.memory_parts[$part.at()] = bytes;
                 }
             },
             write: |c| {
-                let bytes = c.memory_parts[$part as usize];
+                let bytes = c.memory_parts[$part.at()];
                 Some(string(&bytes.map_or_else(|| "auto".to_owned(), size::text)))
             },
         }

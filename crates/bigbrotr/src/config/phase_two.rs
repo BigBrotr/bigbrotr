@@ -164,7 +164,7 @@ impl File {
         let (set, auto): (Vec<Part>, Vec<Part>) = Part::ALL
             .into_iter()
             .filter(|part| split.part(*part) > 0)
-            .partition(|part| config.memory_parts[*part as usize].is_some());
+            .partition(|part| config.memory_parts[part.at()].is_some());
         let name = |part: &Part| format!("{} {}", part.name(), gb(split.part(*part)));
         let tor = (split.tor > 0).then(|| format!("tor {}", gb(split.tor)));
         let auto: Vec<String> = auto.iter().map(name).chain(tor).collect();
@@ -523,7 +523,7 @@ impl File {
             ),
         ]);
         for part in Part::ALL {
-            if let Some(bytes) = config.memory_parts[part as usize] {
+            if let Some(bytes) = config.memory_parts[part.at()] {
                 let key = format!("resources.memory_parts.{}", part.name());
                 values.push(plain(&key, json!(bytes)));
             }
