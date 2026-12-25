@@ -327,12 +327,12 @@ async fn history_is_read_for_who_is_there() {
     assert_eq!(last, now - HOUR);
 }
 
-// Property (`relay::slow_consumer`): the subscriptions of a client that stops reading end with the reason once more than
-// 1 MiB waits for it, its connection lives and opens a new one, and another client gets every event of the same tail.
-// Source of truth: docs/spec/api.md#archive-relay ("A slow client") and the 100 events of 100 kB of this test.
+// Property (`relay::slow_consumer`): the subscriptions of a client that stops reading end with the reason once 16 MiB of
+// newer events have come, its connection lives and opens a new one, and another client gets every event of the same tail.
+// Source of truth: docs/spec/api.md#archive-relay ("A slow client") and the 240 events of 100 kB of this test.
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_consumer() {
-    const EVENTS: usize = 100;
+    const EVENTS: usize = 240;
     let db = database().await;
     let base = epoch(0);
     acknowledge(&db, &[base]).await;

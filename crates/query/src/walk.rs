@@ -2017,6 +2017,18 @@ fn id_index(prefixes: &[String]) -> String {
     )
 }
 
+/// The rows of `events AS e` that stand, of the `runs`: each the `PREWHERE` and the `WHERE` of a read of its own. Their
+/// conditions are on the key, so each version of a body is there, and the highest one is the row of the table after every
+/// merge: `FINAL` gives the same, in twice the time. The engine reads those of the columns that the outer statement names.
+fn standing_of(runs: impl Iterator<Item = String>) -> String {
+    let read = |run| format!("SELECT {KEY}, {BODY}, ver FROM bigbrotr.events AS e {run}");
+    let runs: Vec<String> = runs.map(read).collect();
+    format!(
+        "(SELECT {KEY}, {BODY} FROM ({}) ORDER BY {KEY}, ver DESC LIMIT 1 BY {KEY})",
+        runs.join(" UNION ALL ")
+    )
+}
+
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
 /// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of `run` neighbours. `words`: the
 /// condition of its search (`Reads::words`).
@@ -2067,23 +2079,15 @@ fn body_reads<T: Item>(
             }
             Member::Filter => String::new(),
         };
-        format!(
-            "SELECT {KEY}, {BODY}, ver FROM bigbrotr.events AS e {member}WHERE {}",
-            terms.join(" OR "),
-        )
+        format!("{member}WHERE {}", terms.join(" OR "))
     };
     let read = |chunk: &[Loc]| {
         let mut chunk: Vec<&Loc> = chunk.iter().collect();
         chunk.sort_by(|a, b| (a.kind, &a.pk, a.created_at).cmp(&(b.kind, &b.pk, b.created_at)));
-        let runs: Vec<String> = chunk.chunks(run).map(rows).collect();
-        // The conditions of a run are on the key, so each version of a body is there, and the highest one is the row of
-        // the table after every merge: `FINAL` gives the same, in twice the time. The engine reads those of the columns
-        // that the outer statement names.
         format!(
-            "SELECT {} FROM (SELECT {KEY}, {BODY} FROM ({}) ORDER BY {KEY}, ver DESC LIMIT 1 BY {KEY}) AS e \
-             WHERE {}{words}{cut} ORDER BY created_at DESC, id",
+            "SELECT {} FROM {} AS e WHERE {}{words}{cut} ORDER BY created_at DESC, id",
             T::COLUMNS,
-            runs.join(" UNION ALL "),
+            standing_of(chunk.chunks(run).map(rows)),
             exact(f, page)
         )
     };

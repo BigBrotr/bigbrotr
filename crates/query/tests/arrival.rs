@@ -1176,7 +1176,7 @@ async fn the_tail_waits_for_no_other_writer() {
 }
 
 // Property: a page of the tail takes the same statements whatever its events are, so that it follows what arrives: the
-// rows, one estimate, the bodies, and the versions of those that have any. It has up to 500 events of any number of
+// rows, the bodies, and the versions of those that have any. It has up to 500 events of any number of
 // epochs, or as many as its bytes hold, and no event comes twice. Source of truth: `system.query_log`, as admin, and the
 // epochs written here.
 #[tokio::test]
@@ -1188,11 +1188,11 @@ async fn a_page_of_the_tail_has_few_statements() {
     let mut number = E0;
     // 99 events of 10 kB, each with 512 bytes beside its content, are the most in 1 MiB
     for (kind, epochs, n, bytes, pages, statements) in [
-        (1, 1, 1, 1, 1, 3),
-        (1, 20, 5, 1, 1, 3),
-        (1, 1, 1_200, 1, 3, 3),
-        (30_023, 1, 1_200, 1, 3, 4),
-        (1, 1, 600, 10_000, 7, 3),
+        (1, 1, 1, 1, 1, 2),
+        (1, 20, 5, 1, 1, 2),
+        (1, 1, 1_200, 1, 3, 2),
+        (30_023, 1, 1_200, 1, 3, 3),
+        (1, 1, 600, 10_000, 7, 2),
     ] {
         let what = format!("{epochs} epochs with {n} of kind {kind}, {bytes} bytes each");
         let first = number;
@@ -1232,6 +1232,110 @@ async fn a_page_of_the_tail_has_few_statements() {
         assert_eq!(taken, pages, "{what}");
         assert_eq!(reads.statements(&db).await, pages * statements, "{what}");
     }
+}
+
+// Property: a limit of the engine does not stop the tail. While the bodies of a page are too large together for the memory
+// of one statement, or read too many rows, the page gets smaller and each event comes once. Source of truth: the events
+// written here: 200 of 100 kB, of which a statement with 50 MB cannot read half; then 40 authors in 20 granules, with a
+// budget of 12.
+#[tokio::test]
+async fn a_limit_of_the_engine_does_not_stop_the_tail() {
+    let db = database().await;
+    let q = query(&db).await;
+    let start = q.arrivals_end(Lane::Live).await.unwrap();
+    let write = async |ids: &str, author: &str, content: &str, n: u64| {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, {author}, {T0} + number, SHA256(concat('{ids}', toString(number))), unhex(repeat('00', 64)), [], \
+                 {content} AS c, length(c), 'full', {INS} FROM numbers({n})"
+            ),
+        )
+        .await;
+    };
+    let tail = async |mut at, max: u64| {
+        let mut ids = Vec::new();
+        loop {
+            let page = q.arrived(Lane::Live, || None, at, 1 << 20, budget(max));
+            let page = page.await.unwrap();
+            if page.at == at {
+                return (at, ids);
+            }
+            ids.extend(page.events.iter().map(|e| hex::encode(e.id().0)));
+            at = page.at;
+        }
+    };
+    let one = format!("unhex('{A1}')");
+    write("large", &one, "repeat('x', 100000)", 200).await;
+    arrive(&db, &E0.to_string(), "1").await;
+    let reader = db.reader().await;
+    let limit = async |bytes: u64| {
+        let sql = format!("ALTER USER {reader} MODIFY SETTINGS max_memory_usage = {bytes}");
+        run(&db, &sql).await;
+    };
+    limit(50_000_000).await;
+    let (at, ids) = tail(start, 1_000_000).await;
+    let of = stored(&db, "1").await;
+    assert_eq!(ids, of.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
+    assert_eq!(ids.len(), 200);
+
+    limit(1_000_000_000).await;
+    write("many", "SHA256(toString(number))", "'x'", 20 * 1_024).await;
+    let few = "id IN (SELECT SHA256(concat('many', toString(number * 500))) FROM numbers(40))";
+    arrive(&db, &(E0 + STEP).to_string(), few).await;
+    let (_, ids) = tail(at, 12 * 1_024).await;
+    let of = stored(&db, &format!("a.epoch = {}", E0 + STEP)).await;
+    assert_eq!(ids, of.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
+    assert_eq!(ids.len(), 40);
+}
+
+// Property: a page of large events asks for the bodies that have room, not for 500 at each step: after a page that its
+// bytes ended the next one has at most twice its rows, and 500 again once no row waits. Source of truth: the 40 events of
+// 500 kB written here, two for each page of 1 MiB, and `system.query_log`, as admin, for the rows that each page asks for.
+#[tokio::test]
+async fn a_page_of_large_events_asks_for_few() {
+    let db = database().await;
+    let q = query(&db).await;
+    let mut at = q.arrivals_end(Lane::Live).await.unwrap();
+    let write = async |number: u64, n: u64| {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, unhex('{A1}'), {T0} + number, SHA256(concat('{number}-', toString(number))), \
+                 unhex(repeat('00', 64)), [], repeat('x', 500000), 500000, 'full', {INS} FROM numbers({n})"
+            ),
+        )
+        .await;
+        let of = format!(
+            "id IN (SELECT SHA256(concat('{number}-', toString(number))) FROM numbers({n}))"
+        );
+        arrive(&db, &number.to_string(), &of).await;
+    };
+    let mut pages = Vec::new();
+    for (number, n) in [(E0, 40), (E0 + STEP, 1)] {
+        write(number, n).await;
+        loop {
+            let page = q.arrived(Lane::Live, || None, at, 1 << 20, ANSWER).await;
+            let page = page.unwrap();
+            if page.at == at {
+                break;
+            }
+            pages.push(page.events.len());
+            at = page.at;
+        }
+    }
+    assert_eq!(pages, [vec![2; 20], vec![1]].concat());
+    let asked: Vec<u64> = db
+        .query_log(
+            "SELECT toUInt64(extract(query, 'LIMIT ([0-9]+) WITH TIES')) FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryFinish' AND log_comment = 'query arrival read' \
+             AND query LIKE '%by_arrival%' ORDER BY event_time_microseconds",
+            pages.len(),
+        )
+        .await;
+    assert_eq!(asked, [vec![500], vec![4; 19], vec![500]].concat());
 }
 
 // Property: the tail gives the body that a merge would keep, though no part is merged: an event once whose `lean` row came

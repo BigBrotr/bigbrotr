@@ -17,15 +17,25 @@ use crate::{Budget, Query, ReadError, walk};
 
 /// The most epochs of one read: a tail that was behind takes the next ones in its next read.
 const EPOCHS: i64 = 64;
+/// The most rows of one read.
+pub(crate) const ROWS: usize = 500;
 
 /// A place in the epochs of a lane: each one up to it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Position(Key);
+pub struct Position {
+    pub(crate) key: Key,
+    /// The most rows of the page after it: fewer after one that had no room for its rows.
+    pub(crate) rows: usize,
+}
 
 impl Position {
+    pub(crate) fn new(key: Key) -> Position {
+        Position { key, rows: ROWS }
+    }
+
     /// The number of its epoch, the millisecond of the seal.
     pub fn epoch(&self) -> u64 {
-        self.0.at
+        self.key.at
     }
 }
 
@@ -113,7 +123,7 @@ impl Query {
     pub async fn arrivals_end(&self, lane: Lane) -> Result<Position, ReadError> {
         let end = self.coordination.lock().await.last_epoch(lane).await?;
         // no epoch yet: the start of the data
-        Ok(Position(end.map_or(
+        Ok(Position::new(end.map_or(
             Key {
                 at: 0,
                 id: EventId([0; 32]),
@@ -139,19 +149,19 @@ impl Query {
     ) -> Result<Arrivals, ReadError> {
         // the epoch of the position too: a page can end inside it
         let coordination = self.coordination.lock().await;
-        let epochs = coordination.epochs(lane, after.0.at, EPOCHS).await?;
+        let epochs = coordination.epochs(lane, after.key.at, EPOCHS).await?;
         drop(coordination);
         // After the epochs: a subscription that begins later and wants older events finds those of these epochs in its
         // stored part, and one that began before is asked here.
         let since = since();
         let reads = walk::Reads::new(self, Plan::Arrival, budget, None).of_bytes(bytes);
-        let (bodies, at) = match reads.tail(since, &epochs, after.0).await {
+        let (bodies, at) = match reads.tail(since, &epochs, after).await {
             // nothing arrived in the lane for longer than the table keeps an arrival
             Err(ReadError::ArrivalNotKept { from }) => {
                 let id = EventId([0; 32]);
                 return Ok(Arrivals {
                     events: Vec::new(),
-                    at: Position(Key { at: from, id }),
+                    at: Position::new(Key { at: from, id }),
                 });
             }
             page => page?,
@@ -175,9 +185,6 @@ impl Query {
                 words: OnceLock::new(),
             });
         }
-        Ok(Arrivals {
-            events,
-            at: Position(at),
-        })
+        Ok(Arrivals { events, at })
     }
 }

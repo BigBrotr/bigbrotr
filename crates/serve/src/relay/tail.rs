@@ -1,6 +1,7 @@
 //! The live tail (docs/spec/api.md#archive-relay): one walker of a serve reads each acknowledged epoch of the two lanes
 //! once, while a connection has an open subscription, and every such connection gets the events that arrived.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -15,10 +16,16 @@ use crate::metrics::ServeMetrics;
 
 /// collect acknowledges an epoch of live about as often.
 const EVERY: Duration = Duration::from_secs(2);
-/// The batches that a connection may be behind (start value). Each has at most `BYTES`, or one event.
-pub(super) const BEHIND: usize = 16;
+/// The most bytes of events, as JSON, that serve holds for all the connections together (start value): only the tail
+/// holds one, so a client that still waits for the oldest is the first that loses it.
+const KEPT: usize = 16 << 20;
+/// A batch has at most so many bytes, or one event.
 const BYTES: usize = 256 * 1024;
-/// The most bytes of a page, which becomes several batches at once: half of those that a connection may be behind.
+/// The batches that a connection may be behind.
+const BEHIND: usize = KEPT / BYTES;
+/// What a batch counts beside its events, so that empty ones leave too.
+const BATCH: usize = 1_024;
+/// The most bytes of a page, which becomes several batches at once.
 const PAGE_BYTES: u64 = 1 << 20;
 /// How much older than its subscription an event of history can be that the subscription still gets: the revisits of a
 /// relay ask for its last 48 h (docs/spec/collect.md#relays), so they bring new events up to this age.
@@ -36,10 +43,25 @@ pub(super) struct Batch {
     pub(super) at: Position,
 }
 
-pub(super) type Batches = broadcast::Receiver<Arc<Batch>>;
+impl Batch {
+    fn bytes(&self) -> usize {
+        BATCH + self.events.iter().map(|e| e.json.len()).sum::<usize>()
+    }
+}
+
+/// The batches as they come. One that the tail holds no more is gone for a client that comes late.
+pub(super) type Batches = broadcast::Receiver<Weak<Batch>>;
+
+/// The last batches, and their bytes.
+#[derive(Default)]
+struct Kept {
+    batches: VecDeque<Arc<Batch>>,
+    bytes: usize,
+}
 
 pub(super) struct Tail {
-    batches: broadcast::Sender<Arc<Batch>>,
+    batches: broadcast::Sender<Weak<Batch>>,
+    kept: Mutex<Kept>,
     is_running: Mutex<bool>,
     /// From when on each open subscription, which holds its value, takes the events of history.
     bounds: Mutex<Vec<Weak<u64>>>,
@@ -51,6 +73,7 @@ impl Default for Tail {
     fn default() -> Tail {
         Tail {
             batches: broadcast::Sender::new(BEHIND),
+            kept: Mutex::default(),
             is_running: Mutex::new(false),
             bounds: Mutex::default(),
             has_started: watch::Sender::default(),
@@ -101,6 +124,22 @@ impl Tail {
         started.map(drop).map_err(|_| Reason::new(why))
     }
 
+    /// Hands `batch` to every connection; `false`: there is none.
+    fn send(&self, batch: Batch) -> bool {
+        let batch = Arc::new(batch);
+        let next = Arc::downgrade(&batch);
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.bytes += batch.bytes();
+        kept.batches.push_back(batch);
+        while kept.bytes > KEPT
+            && let Some(oldest) = kept.batches.pop_front()
+        {
+            kept.bytes -= oldest.bytes();
+        }
+        drop(kept);
+        self.batches.send(next).is_ok()
+    }
+
     /// Whether nobody listens any more: then the walker has ended.
     fn has_ended(&self) -> bool {
         let mut is_running = self
@@ -111,6 +150,7 @@ impl Tail {
             return false;
         }
         *is_running = false;
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Kept::default();
         self.has_started.send_replace(Lanes::default());
         true
     }
@@ -148,10 +188,13 @@ async fn walk(app: Arc<App>) {
 /// is left out.
 async fn follow(app: &App, lane: Lane) {
     let mut every = ticks();
-    let (mut at, mut is_failing, mut lag) = (None, false, Lag::default());
+    let (mut at, mut is_failing, mut lag) = (None, false, Lag::new(clock_ms()));
     loop {
         every.tick().await;
         let read = read(app, lane, &mut at, &mut lag).await;
+        if read.is_err() {
+            lag.waits(app.metrics(), lane, clock_ms());
+        }
         if let (Err(problem), false) = (&read, is_failing) {
             let lane = lane.as_str();
             tracing::warn!(
@@ -164,16 +207,34 @@ async fn follow(app: &App, lane: Lane) {
     }
 }
 
+fn clock_ms() -> u64 {
+    u64::try_from(now_ms()).unwrap_or(0)
+}
+
 /// How far the walk of a lane is behind it.
-#[derive(Default)]
 struct Lag {
     is_long: bool,
+    /// Every epoch up to this millisecond is read.
+    read_ms: u64,
 }
 
 impl Lag {
+    fn new(now_ms: u64) -> Lag {
+        Lag {
+            is_long: false,
+            read_ms: now_ms,
+        }
+    }
+
+    /// A read failed, so nobody knows whether an epoch waits.
+    fn waits(&mut self, metrics: &ServeMetrics, lane: Lane, now_ms: u64) {
+        self.says(metrics, lane, Some(self.read_ms), now_ms);
+    }
+
     /// `read`: the number of the last epoch that was read, the millisecond of its seal, while a later one can wait;
     /// `None`: none waits.
     fn says(&mut self, metrics: &ServeMetrics, lane: Lane, read: Option<u64>, now_ms: u64) {
+        self.read_ms = read.unwrap_or(now_ms);
         let lag = Duration::from_millis(read.map_or(0, |read| now_ms.saturating_sub(read)));
         metrics.tail_lag(lane, lag.as_secs_f64());
         let (lane, seconds) = (lane.as_str(), lag.as_secs());
@@ -208,7 +269,7 @@ async fn read(
         let since = || (lane == Lane::Bulk).then(|| tail.since());
         let page = app.arrived(lane, since, from, PAGE_BYTES).await?;
         if page.at == from {
-            lag.says(app.metrics(), lane, None, 0);
+            lag.says(app.metrics(), lane, None, clock_ms());
             return Ok(());
         }
         let mut events = page.events.into_iter().map(Arc::new).peekable();
@@ -226,14 +287,13 @@ async fn read(
                 lane,
                 at: if is_last { page.at } else { from },
             };
-            if tail.batches.send(Arc::new(batch)).is_err() || is_last {
+            if !tail.send(batch) || is_last {
                 break;
             }
         }
         from = page.at;
         *at = Some(from);
-        let now_ms = u64::try_from(now_ms()).unwrap_or(0);
-        lag.says(app.metrics(), lane, Some(from.epoch()), now_ms);
+        lag.says(app.metrics(), lane, Some(from.epoch()), clock_ms());
     }
 }
 
@@ -245,8 +305,8 @@ mod tests {
     use super::*;
 
     // Property: the metric of a lane is the age of the last epoch that was read while a later one waits, and 0 when none
-    // waits, from the start on; more than 30 s is a long lag, until none waits. Source of truth: docs/spec/flow.md#metrics
-    // (the row of serve), and the times written here.
+    // waits, from the start on; more than 30 s is a long lag, until none waits. While the reads fail it is the time since
+    // the last one that worked. Source of truth: docs/spec/flow.md#metrics (the row of serve), and the times written here.
     #[test]
     fn lag_of_the_tail() {
         let mut registry = Registry::default();
@@ -259,7 +319,8 @@ mod tests {
             value.unwrap().parse::<f64>().unwrap()
         };
         assert_eq!([says("live"), says("bulk")], [0.0, 0.0]);
-        let (mut lag, now) = (Lag::default(), 1_800_000_000_000);
+        let now = 1_800_000_000_000;
+        let mut lag = Lag::new(now);
         for (read, seconds, is_long) in [
             (Some(now - 30_000), 30.0, false),
             (Some(now - 45_500), 45.5, true),
@@ -269,6 +330,12 @@ mod tests {
         ] {
             lag.says(&metrics, Lane::Live, read, now);
             assert_eq!(says("live"), seconds);
+            assert_eq!(lag.is_long, is_long);
+        }
+        lag.says(&metrics, Lane::Live, None, now);
+        for (after, is_long) in [(2_000, false), (45_500, true)] {
+            lag.waits(&metrics, Lane::Live, now + after);
+            assert_eq!(says("live"), Duration::from_millis(after).as_secs_f64());
             assert_eq!(lag.is_long, is_long);
         }
         assert_eq!(says("bulk"), 0.0);
