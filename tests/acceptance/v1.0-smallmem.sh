@@ -89,16 +89,16 @@ mem=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^[[:space:]]*memory[[:spa
 [ "$mem" = 3GB ] || fail "$TOML sets [resources] memory = \"$mem\", not \"3GB\""
 rc=$(cat "$RUN_LOG/RUN_COMMIT")
 want=$(git show "$rc:config/seeds.txt" 2> /dev/null | grep -oE '^wss?://[^[:space:]#]+' | grep -v '\.onion' | head -n 20 | tr '[:upper:]' '[:lower:]' | sed 's:/*$::') || true
-[ "$(echo "$want" | grep -c . || true)" = 20 ] || fail "config/seeds.txt of RUN_COMMIT $rc has no 20 URL lines"
+[ "$(echo "$want" | grep -c . || true)" = 20 ] || fail "config/seeds.txt of RUN_COMMIT $rc has no 20 URL lines on clearnet"
 got=$(python3 -c 'import sys, tomllib
 r = tomllib.load(open(sys.argv[1], "rb")).get("collect", {}).get("relays", "discovered")
 if not isinstance(r, list): sys.exit("[collect] relays is %r, not a list of URLs" % (r,))
 print("\n".join(str(u).strip().lower().rstrip("/") for u in r))' "$TOML") || fail "the [collect] relays of $TOML is not a list of URLs"
 if [ "$got" != "$want" ]; then
   d=$(printf '%s\n' "$got" | grep -nvxF -e "$want" | head -n 1)
-  fail "the [collect] relays of $TOML ($(echo "$got" | grep -c . || true) URLs) is not seeds:20, the first 20 URL lines of config/seeds.txt of $rc in order${d:+; first other URL: $d}"
+  fail "the [collect] relays of $TOML ($(echo "$got" | grep -c . || true) URLs) is not seeds:20, the first 20 URL lines on clearnet of config/seeds.txt of $rc in order${d:+; first other URL: $d}"
 fi
-echo "setup: memory \"3GB\", [collect] relays = the first 20 URLs of config/seeds.txt of $rc (seeds:20)"
+echo "setup: memory \"3GB\", [collect] relays = the first 20 URLs on clearnet of config/seeds.txt of $rc (seeds:20)"
 
 no_oom "$RUN_LOG" "$DIR"
 echo "oom_kill 0 for: $(cut -d' ' -f1 "$RUN_LOG/restarts" | tr '\n' ' ')"
