@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::{EventId, Kind, PubKey};
@@ -833,9 +833,10 @@ pub async fn one_lane_to(
     writer.mark_clean().await
 }
 
-/// The wall clock of a chain of history whose epochs have the length of those of live: a test that waits for the rows
-/// of history does not wait 10 s for each epoch.
-pub struct Short;
+/// The wall clock of the chain of a lane, on which its epochs end after 500 ms: a test that takes each step after the
+/// rows of the one before waits for tens of them. 500 ms is the pace of W in collect (`admit::WATERMARK_EVERY`), so
+/// there is still about one W an epoch.
+pub struct Short(pub Lane);
 
 impl Clock for Short {
     fn now_ms(&self) -> i64 {
@@ -843,18 +844,23 @@ impl Clock for Short {
     }
 
     fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        let less = Lane::Bulk.epoch() - Lane::Live.epoch();
+        let less = self.0.epoch() - Duration::from_millis(500);
         chain::Wall.until(at_ms - i64::try_from(less.as_millis()).unwrap_or(0))
     }
 }
 
-/// `writers`, of which that of history has the clock `Short`.
-pub fn short(mut writers: Lanes<Writer>) -> Lanes<Writer> {
-    writers.bulk = writers.bulk.with_inputs(chain::Inputs {
-        clock: Arc::new(Short),
-        ..chain::Inputs::default()
-    });
-    writers
+/// `writers`, each with the clock `Short` of its lane.
+pub fn short(writers: Lanes<Writer>) -> Lanes<Writer> {
+    let of = |lane, writer: Writer| {
+        writer.with_inputs(chain::Inputs {
+            clock: Arc::new(Short(lane)),
+            ..chain::Inputs::default()
+        })
+    };
+    Lanes {
+        live: of(Lane::Live, writers.live),
+        bulk: of(Lane::Bulk, writers.bulk),
+    }
 }
 
 /// Both chains of collect, running.

@@ -210,7 +210,7 @@ impl Config {
     /// (docs/spec/config.md#questions); with `relays = []` no role asks a relay, and the installation holds what it
     /// imports (docs/spec/config.md#which-relays).
     pub(crate) fn collects(&self) -> bool {
-        self.names_relays() && self.kinds.kept().next().is_some()
+        self.names_relays() && self.kinds.policy().kept().next().is_some()
     }
 
     fn names_relays(&self) -> bool {
