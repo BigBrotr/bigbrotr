@@ -351,14 +351,14 @@ async fn spent_hours_leave_the_fetch_to_the_others() {
             live: SPENT + 1,
             history: OTHER_SOCKETS / 2,
         },
+        one_hour: true,
         ..discovered(SPENT + 1)
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     let (table, actors) = (role.table.clone(), Arc::clone(&role.actors));
     let tell = |conns: usize| {
-        let now = now_ms();
         for (_, url) in spent {
-            table.others(url, now - now.rem_euclid(3_600_000), conns, conns);
+            table.others(url, i64::try_from(START_S * 1_000).unwrap(), conns, conns);
         }
     };
     tell(CONNECTIONS_PER_RELAY);
