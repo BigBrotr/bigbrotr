@@ -17,6 +17,9 @@ const EVERY: Duration = Duration::from_secs(2);
 /// The batches that a connection may be behind (start value). Each has at most `BYTES`, or one event.
 const BEHIND: usize = 16;
 const BYTES: u64 = 256 * 1024;
+/// How much older than its subscription an event of history can be that a filter with a `since` still gets: the revisits
+/// of a relay ask for its last 48 h (docs/spec/collect.md#relays), so they bring new events up to this age.
+pub(super) const LATE_S: u64 = 48 * 3_600;
 /// The longest wait of a subscription for the first look of the walker.
 const START_TIME: Duration = Duration::from_secs(10);
 
@@ -49,7 +52,7 @@ impl Default for Tail {
 
 impl Tail {
     /// The batches from now on. Once `started` has returned, each event that a read does not find comes in one of them,
-    /// but one of history that was created before this call.
+    /// but one of history that was created more than `LATE_S` before this call.
     pub(super) fn join(&self, app: &Arc<App>) -> Batches {
         let mut is_running = self
             .is_running
@@ -58,7 +61,7 @@ impl Tail {
         let batches = self.batches.subscribe();
         if !*is_running {
             *is_running = true;
-            tokio::spawn(walk(Arc::clone(app), now_s()));
+            tokio::spawn(walk(Arc::clone(app), now_s().saturating_sub(LATE_S)));
         }
         batches
     }
@@ -92,8 +95,8 @@ fn ticks() -> Interval {
 }
 
 /// The walker, until nobody listens. Each lane is read on its own, so a long read of history holds back no event of
-/// live. Of history only what was created at `since` or later goes out: the rest is old, and as much as a client with a
-/// broad filter can never take.
+/// live. Of history only what was created at `since` or later goes out: one page of the tail takes several statements, so
+/// a tail with all of history falls behind it.
 async fn walk(app: Arc<App>, since: u64) {
     let lanes = async {
         let history = follow(&app, Lane::Bulk, Some(since));

@@ -76,6 +76,11 @@ impl Watch {
         })
     }
 
+    /// Whether its filter says from when on it wants events.
+    pub fn has_since(&self) -> bool {
+        self.filter.since.is_some()
+    }
+
     /// Whether a read of the filter would give `arrived`, whatever its `limit`.
     pub fn takes(&self, arrived: &Arrived) -> bool {
         self.filter.matches(&arrived.event)

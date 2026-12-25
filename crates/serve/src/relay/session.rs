@@ -28,7 +28,7 @@ use super::frame::{
 };
 use super::history::History;
 use super::sync::{self, Answered, Ended, Rest, Sync};
-use super::tail::{Batch, Batches};
+use super::tail::{Batch, Batches, LATE_S};
 use super::{Reader, auth};
 use crate::http::{Open, Problem};
 
@@ -269,7 +269,8 @@ struct Sub {
     of: u64,
     /// One for each filter.
     watches: Vec<Watch>,
-    /// The second in which it began: an event that the lane `bulk` brings and that was created before is old.
+    /// The second in which it began. An event that the lane `bulk` brings and that was created before is old, but for a
+    /// filter with a `since`, which takes it up to `LATE_S` older.
     began: u64,
     /// The events that history gave, while one of them can still arrive.
     sent: HashSet<EventId>,
@@ -300,7 +301,11 @@ impl Sub {
     /// Takes what arrived, and lets the ids that history gave go once each lane is past the seam.
     fn arrive(&mut self, batch: &Batch, out: &mut Out) {
         for event in &batch.events {
-            if batch.lane == Lane::Live || event.created_at() >= self.began {
+            let is_new = |watch: &Watch| {
+                let late = if watch.has_since() { LATE_S } else { 0 };
+                batch.lane == Lane::Live || event.created_at() >= self.began.saturating_sub(late)
+            };
+            if self.watches.iter().any(|w| is_new(w) && w.takes(event)) {
                 self.take(event, out);
             }
         }
@@ -316,9 +321,6 @@ impl Sub {
 
     /// Sends `event`, or keeps it until history ends.
     fn take(&mut self, event: &Arc<Arrived>, out: &mut Out) {
-        if !self.watches.iter().any(|watch| watch.takes(event)) {
-            return;
-        }
         match &mut self.phase {
             Phase::Stored { held, bytes } => {
                 *bytes += event.json.len();

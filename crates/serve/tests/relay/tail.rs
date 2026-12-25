@@ -1,5 +1,6 @@
 //! What a subscription gets after its `EOSE` (docs/spec/api.md#archive-relay, the live tail).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -192,6 +193,76 @@ async fn new_events_of_history() {
     write_of(&db, "bulk", base + 40, &[new(5)]).await;
     acknowledge_of(&db, "bulk", &[base + 40]).await;
     assert_eq!(next_of(&mut client, "s", 1).await, [new(5).id]);
+}
+
+// Property: a filter with a `since` gets an event that history stores after the subscription began and that was created
+// before it, from its `since` on and up to 48 h back; one with no `since` gets none created before; each filter of a
+// subscription has its own bound, also one with `since` 0. Source of truth: docs/spec/api.md#archive-relay ("The live
+// tail"), and the creation times written here. Each subscription gets the last event, so none of the others can still
+// come.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_events_of_history() {
+    const HOUR: u64 = 3_600;
+    let db = database().await;
+    let base = epoch(0);
+    acknowledge_of(&db, "bulk", &[base]).await;
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    let now = base / 1_000;
+    let subs = [
+        ("none", vec![json!({ "limit": 0 })]),
+        (
+            "since",
+            vec![json!({ "limit": 0, "since": now - 2 * HOUR })],
+        ),
+        ("zero", vec![json!({ "limit": 0, "since": 0 })]),
+        (
+            "two",
+            vec![
+                json!({ "limit": 0, "kinds": [1], "since": now - 5 * HOUR }),
+                json!({ "limit": 0, "kinds": [7], "since": now - 2 * HOUR }),
+            ],
+        ),
+    ];
+    for (sub, filters) in &subs {
+        let req = [&[json!("REQ"), json!(sub)], filters.as_slice()].concat();
+        client.send(&Value::from(req)).await;
+        assert_eq!(client.next().await, json!(["EOSE", sub]));
+    }
+    // the id says the kind and the hours before the start
+    let ago = |id: u8, kind: u16, hours: u64| event(id, kind, now - hours * HOUR, "full");
+    let last = event(99, 1, now + HOUR, "full");
+    let events = [
+        ago(11, 1, 1),
+        ago(13, 1, 3),
+        ago(16, 1, 6),
+        ago(59, 1, 49),
+        ago(71, 7, 1),
+        ago(73, 7, 3),
+    ];
+    write_of(&db, "bulk", base + 10, &events).await;
+    acknowledge_of(&db, "bulk", &[base + 10]).await;
+    write_of(&db, "bulk", base + 20, std::slice::from_ref(&last)).await;
+    acknowledge_of(&db, "bulk", &[base + 20]).await;
+
+    let mut got: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut open = subs.len();
+    while open > 0 {
+        let message = client.next().await;
+        assert_eq!(message[0], "EVENT", "{message}");
+        let [sub, id] = [&message[1], &message[2]["id"]].map(|v| v.as_str().unwrap().to_owned());
+        open -= usize::from(id == last.id);
+        got.entry(sub).or_default().push(id[..2].to_owned());
+    }
+    let want = |ids: &[u8]| -> Vec<String> { ids.iter().map(|id| format!("{id:02x}")).collect() };
+    for (sub, ids) in [
+        ("none", [99].as_slice()),
+        ("since", &[11, 71, 99]),
+        ("zero", &[11, 13, 16, 71, 73, 99]),
+        ("two", &[11, 13, 71, 99]),
+    ] {
+        assert_eq!(got[sub], want(ids), "{sub}");
+    }
 }
 
 // Property (`relay::slow_consumer`): the subscriptions of a client that stops reading end with the reason once more than
