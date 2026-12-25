@@ -584,6 +584,16 @@ async fn doors_have_the_budget() {
         .fetch_one()
         .await
         .unwrap();
+    // of the event and of its month more rows than one, which is the budget that no door fits
+    for sql in [
+        "INSERT INTO sightings (created_at, kind, id, relay, method, ins, first_seen, src) \
+         SELECT created_at, kind, id, 1 + number, 'live', ins, toDateTime64(created_at, 3), 0 \
+         FROM events, numbers(3) AS n",
+        "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
+         SELECT 900 + number, 1 + number, 'anon', 'live', 1796000000, 1796000600, 'ok' FROM numbers(3)",
+    ] {
+        run(&db, sql).await;
+    }
     // the month and the day of the event, for the denominators of a count
     run(
         &db,
@@ -670,8 +680,8 @@ async fn doors_have_the_budget() {
         &["use SQL for scans"],
         &["use SQL for scans"],
     ];
-    for (e, want) in doors(budget(1)).await.into_iter().zip(fixes) {
-        let e = e.unwrap();
+    for (n, (e, want)) in doors(budget(1)).await.into_iter().zip(fixes).enumerate() {
+        let e = e.unwrap_or_else(|| panic!("door {n} fits one row"));
         let (rows, fix) = too_broad(&e);
         assert_eq!(rows, None);
         assert_eq!(fix, want);
