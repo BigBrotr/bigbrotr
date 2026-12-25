@@ -431,7 +431,7 @@ mod host {
         let db = TempDb::new().await;
         let (_net, urls) = one_host(&db, 2).await;
         let time = Manual::new(T0);
-        let first = budget(&db, &time, &urls).await;
+        let first = budget(&db, &time).await;
         let table = first.table.clone();
         table.on_refused(&urls[0]);
         table.on_refused(&urls[0]);
@@ -442,7 +442,7 @@ mod host {
         assert_eq!(table.paces(), []);
 
         time.set(T0 + MIN);
-        let second = budget(&db, &time, &urls).await;
+        let second = budget(&db, &time).await;
         let paces: Vec<u32> = urls.iter().map(|url| second.table.pace_of(url)).collect();
         assert_eq!(paces, [4, 4]);
         let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
