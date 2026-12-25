@@ -28,8 +28,8 @@ use std::num::NonZeroU64;
 use bigbrotr_core::EventId;
 pub use bigbrotr_core::doc::RelayScope as Scope;
 use bigbrotr_core::doc::{
-    ChecksDoc, EventRelaysDoc, Nip11VersionDoc, Nip11VersionsDoc, PresenceWord, Provenance,
-    RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc, SessionsDoc,
+    ChecksDoc, EventRelaysDoc, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, PresenceWord,
+    Provenance, RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
