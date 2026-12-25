@@ -1,0 +1,530 @@
+//! The pace of new connections that the path of the network carries (docs/spec/collect.md#learned-pace): the rule, with
+//! no clock and no I/O. The census feeds it (`bigbrotr_census::pacer`), both roles open at what it gives.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+/// A tick of the counts.
+const TICK_S: u64 = 10;
+/// The ticks of a round of the census.
+const TICKS: usize = 30;
+/// The opens of this many ticks before a break made it.
+const BEFORE: usize = 6;
+/// So long no pace is above half of one that broke, and a row that no probe renewed counts for so long.
+pub const KEEP_MS: i64 = 86_400_000;
+/// This many dials tell whether the path still takes them.
+const FRESH_MIN: u64 = 20;
+/// After so many rounds in a row that fail at the lowest pace the path is full.
+const FULL_ROUNDS: u32 = 2;
+
+/// The gap between two opens of collect over all its addresses: 3/4 of the pace `per_second` of the host
+/// (docs/spec/config.md#resources).
+pub fn collect_gap(per_second: u32) -> Duration {
+    gap(per_second, 3)
+}
+
+/// The gap between two opens of the census, and of a `relay add` of more than one URL: 1/4 of the pace.
+pub fn census_gap(per_second: u32) -> Duration {
+    gap(per_second, 1)
+}
+
+/// ⌈4,000 / (`quarters` × `per_second`)⌉ ms. Whole milliseconds, rounded up: 66.67 ms cut to whole nanoseconds lets
+/// 16 opens into one second where the part is 15.
+fn gap(per_second: u32, quarters: u64) -> Duration {
+    Duration::from_millis(4_000_u64.div_ceil(quarters.saturating_mul(per_second.max(1).into())))
+}
+
+/// Attempts, and those that reached their relay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tried {
+    pub asked: u64,
+    pub passed: u64,
+}
+
+impl Tried {
+    pub fn add(&mut self, passed: bool) {
+        self.asked += 1;
+        self.passed += u64::from(passed);
+    }
+
+    fn plus(self, other: Tried) -> Tried {
+        Tried {
+            asked: self.asked + other.asked,
+            passed: self.passed + other.passed,
+        }
+    }
+
+    fn since(self, before: Tried) -> Option<Tried> {
+        Some(Tried {
+            asked: self.asked.checked_sub(before.asked)?,
+            passed: self.passed.checked_sub(before.passed)?,
+        })
+    }
+
+    /// `part` of the attempts or more passed.
+    fn passes(self, part: u64) -> bool {
+        self.asked > 0 && self.passed * part >= self.asked
+    }
+}
+
+/// What the dials of a process did since its start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opens {
+    /// The opens that took a turn in the pace.
+    pub turns: u64,
+    /// The TCP connections by family. An answer of the relay that its port is closed passed the network too.
+    pub v4: Tried,
+    pub v6: Tried,
+    /// The dials of collect to relays whose dial before did not fail: a relay that is down counts once.
+    pub fresh: Tried,
+    /// The live sockets that are connected now.
+    pub live: u32,
+}
+
+impl Opens {
+    /// What they did after `before`; all of them when the process is a new one.
+    pub fn since(self, before: Opens) -> Opens {
+        let later = || {
+            Some(Opens {
+                turns: self.turns.checked_sub(before.turns)?,
+                v4: self.v4.since(before.v4)?,
+                v6: self.v6.since(before.v6)?,
+                fresh: self.fresh.since(before.fresh)?,
+                live: self.live,
+            })
+        };
+        later().unwrap_or(self)
+    }
+
+    /// With those of another process.
+    #[must_use]
+    pub fn plus(self, other: Opens) -> Opens {
+        Opens {
+            turns: self.turns + other.turns,
+            v4: self.v4.plus(other.v4),
+            v6: self.v6.plus(other.v6),
+            fresh: self.fresh.plus(other.fresh),
+            live: self.live + other.live,
+        }
+    }
+}
+
+/// What a probe of the canary says of the path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    Works,
+    Broken,
+    /// IPv4 alone: the translation of a carrier holds no IPv6. IPv6 alone is never a break: many hosts have none that
+    /// works.
+    BrokenV4,
+}
+
+/// The pace under a key that broke the path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Learned {
+    /// New connections a second of the whole host.
+    pub pace: u32,
+    /// The pace that broke the path last, and when.
+    pub broke: u32,
+    pub broke_at_ms: i64,
+}
+
+/// What the census keeps of the path in PostgreSQL. With no row the pace is the key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub learned: Option<Learned>,
+    /// The connections that collect held open while the path took no new one at the lowest pace: about as many as the
+    /// network holds.
+    pub holds: Option<u32>,
+}
+
+impl Kept {
+    /// The pace of the host under the key.
+    pub fn pace(&self, key: u32) -> u32 {
+        self.learned.map_or(key, |l| l.pace.min(key)).max(1)
+    }
+}
+
+/// The learner of the census.
+#[derive(Debug)]
+pub struct Learner {
+    key: u32,
+    /// The quarters of the pace that the roles of the installation can use: 4 with collect, 1 without.
+    quarters: u64,
+    kept: Kept,
+    /// The last ticks since the pace is what it is, the oldest first.
+    ticks: VecDeque<Opens>,
+    fresh: Tried,
+    /// The rounds in a row that failed at the lowest pace.
+    full: u32,
+}
+
+impl Learner {
+    /// From what the last run kept. `collects`: collect runs in this installation.
+    pub fn new(key: u32, collects: bool, kept: Kept) -> Learner {
+        Learner {
+            key,
+            quarters: if collects { 4 } else { 1 },
+            kept,
+            ticks: VecDeque::new(),
+            fresh: Tried::default(),
+            full: 0,
+        }
+    }
+
+    pub fn kept(&self) -> Kept {
+        self.kept
+    }
+
+    pub fn pace(&self) -> u32 {
+        self.kept.pace(self.key)
+    }
+
+    /// The opens of all roles in one tick. Whether a probe is due at once: under half of `FRESH_MIN` dials passed, and
+    /// there is a lower pace.
+    pub fn tick(&mut self, opens: Opens) -> bool {
+        self.ticks.push_back(opens);
+        if self.ticks.len() > TICKS {
+            self.ticks.pop_front();
+        }
+        self.fresh = self.fresh.plus(opens.fresh);
+        if self.fresh.asked < FRESH_MIN {
+            return false;
+        }
+        !std::mem::take(&mut self.fresh).passes(2) && self.pace() > 1
+    }
+
+    /// The probe at the end of a round at `at_ms`.
+    pub fn round(&mut self, path: Path, at_ms: i64) {
+        if path == Path::Works {
+            (self.full, self.kept.holds) = (0, None);
+            self.raise(at_ms);
+        } else if self.pace() > 1 {
+            self.broke(path, at_ms);
+        } else {
+            self.at_the_lowest(path);
+        }
+    }
+
+    /// A path that takes nothing new at the lowest pace, but carries what is open, is up and full: no pace helps.
+    fn at_the_lowest(&mut self, path: Path) {
+        let live = self.ticks.back().map_or(0, |t| t.live);
+        let all = (self.ticks.iter()).fold(Tried::default(), |all, t| all.plus(t.v4).plus(t.v6));
+        if path != Path::Broken || live == 0 || all.passes(2) {
+            self.full = 0;
+            return;
+        }
+        self.full += 1;
+        if self.full >= FULL_ROUNDS {
+            self.kept.holds = Some(live);
+        }
+    }
+
+    /// A probe at `at_ms` that found the path broken: down to one connection a second at once, for half the pace can
+    /// break it again before it is whole. Only opens at the pace break a path: with fewer of them before the failure
+    /// the line is down, or the relays of the canary are.
+    pub fn broke(&mut self, path: Path, at_ms: i64) {
+        let of = |t: &Opens| match path {
+            Path::BrokenV4 => t.v4,
+            Path::Broken | Path::Works => t.v4.plus(t.v6),
+        };
+        let broke = self.pace();
+        if path == Path::Works || broke == 1 {
+            return;
+        }
+        // The break is after the last tick in which a quarter passed: a broken path still lets some through. A pace
+        // far over the path has no such tick, but its first.
+        let last = (self.ticks.iter()).rposition(|t| of(t).passes(4));
+        let Some(last) = last.or_else(|| self.ticks.iter().position(|t| of(t).passed > 0)) else {
+            return;
+        };
+        let turns: Vec<u64> = (self.ticks.range(last.saturating_sub(BEFORE - 1)..=last))
+            .map(|t| t.turns)
+            .collect();
+        // Two ticks together: collect counts at its own tick, whose rows come here one time late and one time double.
+        let ticks = turns.len().min(2);
+        let used = turns.windows(ticks).map(|w| w.iter().sum::<u64>()).max();
+        if !self.at_the_pace(used.unwrap_or(0), ticks) {
+            return;
+        }
+        self.kept.learned = Some(Learned {
+            pace: 1,
+            broke,
+            broke_at_ms: at_ms,
+        });
+        self.ticks.clear();
+    }
+
+    /// Whether `turns` in `ticks` are half of what the roles can open at the pace.
+    fn at_the_pace(&self, turns: u64, ticks: usize) -> bool {
+        let ticks = u64::try_from(ticks).unwrap_or(u64::MAX);
+        turns * 2 * 4 >= u64::from(self.pace()) * TICK_S * ticks * self.quarters
+    }
+
+    /// Twice the pace after a round that used half of it: opens that did not go out prove nothing.
+    fn raise(&mut self, at_ms: i64) {
+        let turns = self.ticks.iter().map(|t| t.turns).sum();
+        let used = self.at_the_pace(turns, TICKS);
+        let Some(l) = self.kept.learned.as_mut().filter(|_| used) else {
+            return;
+        };
+        let most = match at_ms.saturating_sub(l.broke_at_ms) < KEEP_MS {
+            true => l.broke / 2,
+            false => u32::MAX,
+        };
+        let pace = l.pace.saturating_mul(2).min(most).max(l.pace);
+        if pace == l.pace {
+            return;
+        }
+        if pace >= self.key {
+            self.kept.learned = None;
+        } else {
+            l.pace = pace;
+        }
+        self.ticks.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tick with `turns` opens, all IPv4, of which `passed` passed; collect dialled each for the first time.
+    fn tick(turns: u64, passed: u64) -> Opens {
+        let v4 = Tried {
+            asked: turns,
+            passed,
+        };
+        Opens {
+            turns,
+            v4,
+            fresh: v4,
+            live: 300,
+            ..Opens::default()
+        }
+    }
+
+    fn feed(l: &mut Learner, ticks: usize, turns: u64, passed: u64) -> bool {
+        (0..ticks).fold(false, |due, _| l.tick(tick(turns, passed)) || due)
+    }
+
+    const DAY: i64 = KEEP_MS;
+
+    // Property: what each probe does to the pace, from a first start with the key 20. Source of truth: the rule of
+    // docs/spec/collect.md#learned-pace, each case worked out here by hand: 200 turns in a tick are 20 a second.
+    #[test]
+    fn a_path_that_breaks_goes_down_at_once_and_comes_back_by_doubling() {
+        let mut l = Learner::new(20, true, Kept::default());
+        assert!(!feed(&mut l, 2, 200, 190), "a path that takes them");
+        assert!(
+            feed(&mut l, 1, 200, 12),
+            "under half passed: a probe is due"
+        );
+        l.broke(Path::Broken, 30_000);
+        let broke = Learned {
+            pace: 1,
+            broke: 20,
+            broke_at_ms: 30_000,
+        };
+        assert_eq!(l.kept().learned, Some(broke));
+        assert!(!feed(&mut l, 26, 10, 2), "there is no lower pace");
+        l.round(Path::Broken, 300_000);
+        assert_eq!(
+            l.kept().learned,
+            Some(broke),
+            "nor does a failed round change it"
+        );
+
+        // Up once a round; never above half of 20 in the first 24 h; then to the key, where nothing is kept.
+        let mut at = 300_000;
+        for pace in [2, 4, 8, 10, 10] {
+            feed(&mut l, TICKS, u64::from(l.pace()) * 10, 9);
+            at += 300_000;
+            l.round(Path::Works, at);
+            assert_eq!(l.pace(), pace);
+        }
+        feed(&mut l, TICKS, 100, 90);
+        l.round(Path::Works, 30_000 + DAY - 1);
+        assert_eq!(l.pace(), 10);
+        l.round(Path::Works, 30_000 + DAY);
+        assert_eq!((l.pace(), l.kept()), (20, Kept::default()));
+    }
+
+    // Property: a round raises the pace only when the opens of the round went out at half of it or more, counted from
+    // the last change; a second break under the first one holds the pace under its own half.
+    #[test]
+    fn only_a_pace_that_was_used_is_proven() {
+        let learned = |pace, broke| Kept {
+            learned: Some(Learned {
+                pace,
+                broke,
+                broke_at_ms: 0,
+            }),
+            holds: None,
+        };
+        let mut l = Learner::new(20, true, learned(4, 20));
+        feed(&mut l, TICKS, 19, 19);
+        l.round(Path::Works, 1);
+        assert_eq!(l.pace(), 4, "1.9 a second");
+        feed(&mut l, TICKS, 20, 20);
+        l.round(Path::Works, 1);
+        assert_eq!(l.pace(), 8);
+        l.round(Path::Works, 1);
+        assert_eq!(l.pace(), 8, "no open since the change");
+        feed(&mut l, 3, 80, 80);
+        l.broke(Path::Broken, 5);
+        assert_eq!(
+            l.kept(),
+            Kept {
+                learned: Some(Learned {
+                    pace: 1,
+                    broke: 8,
+                    broke_at_ms: 5
+                }),
+                holds: None
+            }
+        );
+        for pace in [2, 4, 4] {
+            feed(&mut l, TICKS, 100, 100);
+            l.round(Path::Works, 6);
+            assert_eq!(l.pace(), pace);
+        }
+        // Without collect the census has a quarter of the pace, and half of that proves it.
+        let mut alone = Learner::new(20, false, learned(4, 20));
+        feed(&mut alone, TICKS, 5, 5);
+        alone.round(Path::Works, 1);
+        assert_eq!(alone.pace(), 8);
+    }
+
+    // Property: a failed probe is no break when no opens at the pace came before it: the line is down, or the relays
+    // of the canary are. A key far over the path breaks it in its first tick, with few of its opens through.
+    #[test]
+    fn a_line_that_is_down_is_no_break() {
+        let broken = |ticks: &[(usize, u64, u64)], path| {
+            let mut l = Learner::new(20, true, Kept::default());
+            for (n, turns, passed) in ticks {
+                feed(&mut l, *n, *turns, *passed);
+            }
+            l.broke(path, 1);
+            l.pace() == 1
+        };
+        assert!(!broken(&[], Path::Broken), "no open at all");
+        assert!(
+            !broken(&[(30, 200, 0)], Path::Broken),
+            "down from the start"
+        );
+        assert!(
+            !broken(&[(28, 9, 8), (2, 200, 0)], Path::Broken),
+            "a calm hour, then down"
+        );
+        assert!(
+            !broken(&[(3, 200, 190), (10, 9, 8), (5, 9, 0)], Path::Broken),
+            "a wave long before"
+        );
+        assert!(!broken(&[(3, 200, 190)], Path::Works));
+        assert!(
+            broken(&[(2, 200, 190), (20, 200, 12)], Path::Broken),
+            "long after the break"
+        );
+        assert!(
+            broken(&[(2, 200, 190), (5, 40, 0)], Path::Broken),
+            "nothing passes any more"
+        );
+        assert!(
+            broken(&[(1, 10_000, 320)], Path::Broken),
+            "in the first tick"
+        );
+        // The counts of collect come late and double.
+        assert!(broken(
+            &[(1, 0, 0), (1, 200, 190), (3, 50, 2)],
+            Path::Broken
+        ));
+        // No network of a host translates IPv6: it goes on beside a broken IPv4.
+        let two = |v4| Opens {
+            v6: Tried {
+                asked: 100,
+                passed: 100,
+            },
+            ..tick(200, v4)
+        };
+        let mut l = Learner::new(20, true, Kept::default());
+        for t in [two(190), two(190), two(3), two(3)] {
+            l.tick(t);
+        }
+        l.broke(Path::BrokenV4, 1);
+        assert_eq!(l.pace(), 1);
+    }
+
+    // Property: the count of open connections is the reason after two failed rounds in a row at the lowest pace while
+    // they stay open and most new ones fail; not with the line down, not where only the canary fails, and not after a
+    // round that passed.
+    #[test]
+    fn a_full_path_names_its_connections() {
+        let after = |live: u32, passed: u64, rounds: &[Path]| {
+            let mut l = Learner::new(1, true, Kept::default());
+            for path in rounds {
+                for _ in 0..TICKS {
+                    l.tick(Opens {
+                        live,
+                        ..tick(10, passed)
+                    });
+                }
+                l.round(*path, 1);
+            }
+            l.kept().holds
+        };
+        let (works, broken) = (Path::Works, Path::Broken);
+        assert_eq!(after(320, 1, &[broken]), None);
+        assert_eq!(after(320, 1, &[broken, broken]), Some(320));
+        assert_eq!(after(320, 1, &[broken, broken, works]), None);
+        assert_eq!(after(0, 0, &[broken, broken]), None);
+        assert_eq!(after(320, 9, &[broken, broken]), None);
+        assert_eq!(after(320, 1, &[Path::BrokenV4, Path::BrokenV4]), None);
+    }
+
+    // Property: a probe is due when under half of 20 dials passed, counted over ticks, and once for them; the key and
+    // what a run before kept give the first pace.
+    #[test]
+    fn dials_that_fail_ask_for_a_probe() {
+        let mut l = Learner::new(20, true, Kept::default());
+        assert!(!l.tick(tick(19, 0)));
+        assert!(l.tick(tick(1, 0)));
+        assert!(!l.tick(tick(19, 0)), "counted anew");
+        assert!(!l.tick(tick(1, 10)), "half passed");
+        let kept = |pace| Kept {
+            learned: Some(Learned {
+                pace,
+                broke: 40,
+                broke_at_ms: 0,
+            }),
+            holds: None,
+        };
+        assert_eq!(kept(8).pace(20), 8);
+        assert_eq!(kept(8).pace(5), 5, "the key is the ceiling");
+        assert_eq!(Kept::default().pace(20), 20);
+        // A lower key than what was learned holds, and goes: the path took more than it.
+        let mut l = Learner::new(5, true, kept(8));
+        feed(&mut l, TICKS, 50, 50);
+        l.round(Path::Works, 1);
+        assert_eq!(l.kept(), Kept::default());
+    }
+
+    // Property: the counts of a process that started again are all new.
+    #[test]
+    fn counts_since() {
+        let (a, b) = (tick(5, 5), tick(9, 6));
+        assert_eq!(
+            b.since(a),
+            Opens {
+                live: 300,
+                ..tick(4, 1)
+            }
+        );
+        assert_eq!(a.since(b), a);
+        assert_eq!(a.plus(a).turns, 10);
+    }
+}
