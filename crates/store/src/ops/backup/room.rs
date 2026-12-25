@@ -56,8 +56,11 @@ fn stay(
 }
 
 /// The bytes that a day writes, by the backups after the oldest one: the first of an installation copies everything, so
-/// it says nothing of a day. `None` before the backups span a day.
+/// it says nothing of a day. `None` before the backups span a day. One that is later than the newest one is of a clock that
+/// was ahead: its time says nothing of a day either.
 fn daily(all: &[Manifest]) -> Option<u64> {
+    let last = all.last()?;
+    let all: Vec<&Manifest> = all.iter().filter(|m| m.id <= last.id).collect();
     let (oldest, newest) = (all.first()?, all.last()?);
     let span = u64::try_from(newest.started_ms()? - oldest.started_ms()?).ok()?;
     let day = DAY_MS.unsigned_abs();
@@ -94,8 +97,8 @@ mod tests {
     }
 
     // Property (docs/spec/deploy.md#target-room): a day writes the mean of the backups after the first one, over the
-    // time from the first to the newest; one backup, and backups of less than a day, say nothing. Source of truth: the
-    // bytes and the times written here: 300 + 100 over two days.
+    // time from the first to the newest; one backup, and backups of less than a day, say nothing, and so does one of a clock
+    // that was ahead. Source of truth: the bytes and the times written here: 300 + 100 over two days.
     #[test]
     fn a_day_writes_the_mean() {
         let (a, b, c) = (
@@ -107,7 +110,9 @@ mod tests {
         assert_eq!(daily(std::slice::from_ref(&a)), None);
         assert_eq!(daily(&[a.clone(), of("2027-01-02T0259Z", 5, &[])]), None);
         assert_eq!(daily(&[a.clone(), b.clone()]), Some(300));
-        assert_eq!(daily(&[a, b, c]), Some(200));
+        assert_eq!(daily(&[a.clone(), b.clone(), c.clone()]), Some(200));
+        let ahead = of("2028-01-01T0300Z", 7_000, &[]);
+        assert_eq!(daily(&[ahead, a, b, c]), Some(200));
     }
 
     // Property (docs/spec/deploy.md#target-room): what stays is the pieces and the folder of each backup that expiry

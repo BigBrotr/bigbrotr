@@ -1348,6 +1348,61 @@ async fn damaged_target() {
     clean(&target).await;
 }
 
+// Property (docs/spec/deploy.md#unreadable-backup): at a target where no manifest reads, because another build made every
+// backup there, the last one stays at any age until a new one is complete. Two backups 36 days old whose manifests have
+// no `number`: a run that fails after its expiry leaves the folder of the last one and each piece as they were, and the
+// one before it goes. The run that passes then copies the month whole and removes the rest. Source of truth: the bytes of
+// each file at the target before and after the runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_run_keeps_the_last_that_does_not_read() {
+    let db = TempDb::new().await;
+    let shared = target(&db).await;
+    let own = OwnCollection::new(&db);
+    let refused = own.target(&db, SECRET).await;
+    let t0 = start();
+    let mut ids = Vec::new();
+    for (n, at) in [(0, t0), (100, t0 + 60)] {
+        insert(&db, DEC, 5, n).await;
+        ids.push(run(db.store(), &shared, plan(at)).await.unwrap().id);
+    }
+    for id in &ids {
+        let path = format!("backups/{id}/BACKUP.json");
+        let of = shared.get(&path).await.unwrap().unwrap();
+        let mut of: serde_json::Value = serde_json::from_slice(&of).unwrap();
+        of.as_object_mut().unwrap().remove("number").unwrap();
+        let of = serde_json::to_vec(&of).unwrap();
+        shared.put(&path, of).await.unwrap();
+    }
+    let first = format!("backups/{}/", ids[0]);
+    let before = files(&shared).await;
+
+    let later = t0 + 36 * 86_400;
+    let wrong = Hooks::awaiting(
+        Point::Listed("events"),
+        own.set("secret_access_key = 'wrong'"),
+    );
+    let e = run_with(db.store(), &refused, plan(later), wrong).await;
+    assert!(e.unwrap_err().to_string().contains("ACCESS_DENIED"));
+    let after: BTreeMap<String, Vec<u8>> = files(&shared).await.into_iter().collect();
+    for (path, bytes) in &before {
+        let there = after.get(path) == Some(bytes);
+        assert_eq!(there, !path.starts_with(&first), "{path}");
+    }
+
+    let next = run(db.store(), &shared, plan(later + 60)).await.unwrap();
+    assert_eq!(
+        (next.expiry_before.backups, next.expiry_after.backups),
+        (0, 1)
+    );
+    let m = manifest(&shared, &next.id).await;
+    let dec = entry(&m, "events", "202412");
+    assert_eq!((m.number, dec.rows, dec.chain.len()), (1, 10, 0));
+    let left = files(&shared).await;
+    let of_old = |path: &str| ids.iter().any(|id| path.contains(id.as_str()));
+    assert!(!left.iter().any(|(path, _)| of_old(path)), "{left:?}");
+    clean(&shared).await;
+}
+
 // Property (docs/spec/deploy.md#backup-changed): what a partition holds says whether it is copied, never a clock or a
 // count. After a backup whose clock was a day ahead, a month that lost one event and got another one is copied, though its
 // rows are as many and its parts older than that backup; the other month is not, though the delete gave its parts new

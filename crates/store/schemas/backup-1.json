@@ -58,6 +58,13 @@
       "description": "The random id of the installation that wrote it.",
       "type": "string"
     },
+    "number": {
+      "title": "Number",
+      "description": "One more than the highest number at the target when the backup was made: of two backups the newer one has the higher number, also when a clock was wrong and their ids say otherwise.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
     "postgres": {
       "title": "PostgreSQL",
       "description": "The files of the PostgreSQL tables.",
@@ -100,6 +107,7 @@
   "required": [
     "format",
     "id",
+    "number",
     "tag",
     "installation",
     "bigbrotr",

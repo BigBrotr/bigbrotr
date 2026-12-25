@@ -772,7 +772,7 @@ async fn busy(pg: &tokio_postgres::Client, wait: Duration) -> Error {
 /// What stands under `backups/` at the target.
 #[derive(Debug, Default)]
 pub(crate) struct Backups {
-    /// The complete backups that this build reads, newest last.
+    /// The complete backups that this build reads, newest last (`Manifest::order`).
     pub(crate) all: Vec<Manifest>,
     /// Those whose manifest does not read, by id. They hold back no other backup: a person who restores can need just one
     /// of the others.
@@ -791,7 +791,7 @@ impl Backups {
                 Some(Err(e)) => drop(found.unreadable.insert(id, e)),
             }
         }
-        found.all.sort_by(|a, b| a.id.cmp(&b.id));
+        found.all.sort_by(|a, b| a.order().cmp(&b.order()));
         Ok(found)
     }
 
@@ -915,11 +915,14 @@ async fn expire(
     let kept = manifest::kept(&found.all, cutoff, &verify::passed(lock.pg()).await?);
     let (stay, go): (Vec<&Manifest>, Vec<&Manifest>) =
         found.all.iter().partition(|m| kept.contains(&m.id));
-    // Of a backup that does not read only the time is known, by its id.
+    // Of a backup that does not read only the time is known, by its id. With none that reads, the last of them stays at any
+    // age, as the newest complete one does (`manifest::kept`): the run in hand has no manifest yet, and can fail.
+    let last = found.unreadable.keys().last();
+    let last = last.filter(|_| found.all.is_empty());
     let (held, old): (Vec<&String>, Vec<&String>) = found
         .unreadable
         .keys()
-        .partition(|id| id.as_str() >= cutoff);
+        .partition(|id| id.as_str() >= cutoff || Some(*id) == last);
     let go: Vec<&String> = go.iter().map(|m| &m.id).chain(old).collect();
     let mut done = Expired::default();
     if !go.is_empty() {
@@ -1072,6 +1075,7 @@ async fn backup(
     let manifest = Manifest {
         format: ManifestFormat::V1,
         id: id.to_owned(),
+        number: newest.map_or(1, |m| m.number.saturating_add(1)),
         tag: run.tag.clone(),
         installation: own.id.clone(),
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),

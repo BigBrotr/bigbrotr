@@ -16,7 +16,7 @@ use tokio::sync::oneshot;
 use super::backup::{
     DEC, NOV, clean, entry, files, ids_at, insert, manifest, plan, start, target, target_url,
 };
-use super::restore::{Folder, User, command, facts, seeded, tables};
+use super::restore::{Folder, User, command, facts, onto, seeded, tables};
 use super::verify::done;
 
 /// Writes passed proofs of `pieces` beside the backup `id`, as another machine left them.
@@ -237,10 +237,119 @@ async fn a_proof_outlives_its_backup() {
     clean(&target).await;
 }
 
-/// The manifest of a complete backup with no table.
-fn empty_manifest(id: &str) -> Vec<u8> {
+/// The complete backups of the list in its order, the one to take, and how many are later than the clock of this host.
+async fn takes(target: &Target) -> (Vec<String>, String, u64) {
+    let doc = list::page(target, usize::MAX, None).await.unwrap();
+    let mut take = doc.items.iter().filter(|i| i.take);
+    let one = take.next().unwrap().id.clone();
+    assert_eq!(take.count(), 0, "{:?}", doc.items);
+    (
+        doc.items.into_iter().map(|i| i.id).collect(),
+        one,
+        doc.ahead,
+    )
+}
+
+// Property (docs/spec/deploy.md#backup-order): a backup made while the clock was 400 days ahead is not the newest one once
+// others were made after it. The list names it as later than the clock, and the one to take is the last one made, which
+// has every event; `backup verify` proves that one, the next backup is an increment on its piece, and a restore of it can
+// take a damaged month from the one of the wrong clock. Source of truth: the order and the rows of the backups made here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clock_that_was_ahead() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    let now = start() - 3_600;
+    insert(&db, DEC, 3, 0).await;
+    let ahead = run(db.store(), &target, plan(now + 400 * 86_400)).await;
+    let ahead = ahead.unwrap().id;
+    assert_eq!(
+        takes(&target).await,
+        (vec![ahead.clone()], ahead.clone(), 1)
+    );
+    let mut made = vec![ahead.clone()];
+    for at in [now - 180, now - 120] {
+        insert(&db, DEC, 2, 100 * u64::try_from(made.len()).unwrap()).await;
+        let done = run(db.store(), &target, plan(at)).await.unwrap();
+        assert_eq!(done.expiry_after.backups, 0, "{done:?}");
+        made.push(done.id);
+    }
+    let [_, second, third] = &made[..] else {
+        panic!("{made:?}")
+    };
+    let listed = vec![ahead.clone(), third.clone(), second.clone()];
+    assert_eq!(takes(&target).await, (listed, third.clone(), 1));
+
+    let m = manifest(&target, third).await;
+    let dec = entry(&m, "events", "202412");
+    let on = |id: &str| format!("pieces/events/202412/{id}");
+    assert_eq!((dec.rows, &dec.piece), (7, &on(third)));
+    assert_eq!(dec.chain, [on(&ahead), on(second)]);
+    let doc = done(&db, &collect, &target, None, Scope::Next).await;
+    assert_eq!(&doc.backup, third);
+
+    // The month is damaged in the last one and in the one before it.
+    for id in [second, third] {
+        let of = target.files(&on(id)).await.unwrap();
+        target.delete(of.keys().next().unwrap()).await.unwrap();
+    }
+    let new = TempDb::unmigrated().await;
+    let doc = onto(&new, &target, third).await.unwrap();
+    let instead: Vec<_> = doc.damaged.iter().map(|d| d.instead.as_ref()).collect();
+    assert_eq!(instead, [Some(&ahead)], "{doc:?}");
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#backup-order): on a host whose clock is 12 days behind, some of the good backups are later
+// than its clock and one is not. The list names how many, and the one to take is still the last one made. A backup of this
+// clock removes nothing and stands on that one, and is then the one to take, though its time is between the others; the next
+// backup with the right time removes nothing either. Source of truth: the order and the rows of the backups made here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clock_that_is_behind() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let now = start() - 3_600;
+    let day = 86_400;
+    let mut made = Vec::new();
+    // In the order of the times that they get: the fourth is the one of the clock that is behind.
+    for (n, at) in [
+        now - day,
+        now + 10 * day,
+        now + 11 * day,
+        now,
+        now + 12 * day,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = u64::try_from(n).unwrap();
+        insert(&db, DEC, 1, 100 * n).await;
+        let done = run(db.store(), &target, plan(at)).await.unwrap();
+        let gone = [done.expiry_before, done.expiry_after].map(|e| (e.backups, e.pieces));
+        assert_eq!(gone, [(0, 0); 2], "{done:?}");
+        let m = manifest(&target, &done.id).await;
+        let dec = entry(&m, "events", "202412");
+        assert_eq!((m.number, dec.rows), (n + 1, n + 1), "{m:?}");
+        assert_eq!(
+            dec.chain.last(),
+            made.last()
+                .map(|id| format!("pieces/events/202412/{id}"))
+                .as_ref()
+        );
+        made.push(done.id);
+        let mut listed = made.clone();
+        listed.sort_by(|a, b| b.cmp(a));
+        let later = [0, 1, 2, 2, 3][made.len() - 1];
+        let last = made.last().unwrap().clone();
+        assert_eq!(takes(&target).await, (listed, last, later));
+    }
+    clean(&target).await;
+}
+
+/// The manifest of a complete backup with no table, the one of this `number` at its target.
+fn empty_manifest(id: &str, number: u64) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
-        "format": "bigbrotr.backup/1", "id": id, "tag": null, "bigbrotr": "0.3.0", "database": "bigbrotr",
+        "format": "bigbrotr.backup/1", "id": id, "number": number, "tag": null, "bigbrotr": "0.3.0", "database": "bigbrotr",
         "installation": "5e4fb6bc-0b2f-4f0e-a8b9-3c0f4f0f9a11", "files": {},
         "bytes_written": 1, "schema": {"clickhouse": 1, "postgres": 1},
         "epoch": {"last_acked": 1, "insert_day": "2026-12-09"}, "tables": [], "postgres": [], "config": []
@@ -265,7 +374,7 @@ async fn pages_of_a_target() {
     assert_eq!(read(2, None).await.unwrap(), (Vec::new(), None));
     let put = async |id: &str| {
         let path = format!("backups/{id}/BACKUP.json");
-        target.put(&path, empty_manifest(id)).await.unwrap();
+        target.put(&path, empty_manifest(id, 1)).await.unwrap();
     };
     for id in [
         "2027-01-02T0000Z",

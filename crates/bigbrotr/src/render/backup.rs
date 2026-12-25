@@ -1,4 +1,4 @@
-//! `backup list` (docs/spec/cli.md#backup): one row per complete backup, newest first, with what is known of it and the
+//! `backup list` (docs/spec/cli.md#backup): one row per complete backup, the latest first, with what is known of it and the
 //! one to take, from `bigbrotr.backups/1`. The manifests are files of the target, so their strings pass `inert`.
 
 use std::cmp::Reverse;
@@ -35,6 +35,16 @@ pub(crate) fn list(doc: &ListDoc, style: &Style, listing: &mut Listing) -> Strin
         if doc.items.is_empty() && doc.unreadable.is_empty() {
             s.push_str("none is complete\n");
             return s;
+        }
+        let later = match doc.ahead {
+            0 => String::new(),
+            1 => "1 backup is".to_owned(),
+            n => format!("{} backups are", count(style, n)),
+        };
+        if !later.is_empty() {
+            s.push_str(&format!(
+                "{later} later than the clock of this host. Is it behind? See date -u\n"
+            ));
         }
     }
     let unreadable = |u: &Unreadable| {

@@ -89,11 +89,13 @@ pub(super) fn older<'a>(
     out
 }
 
-/// The backups of `all` before `m` that this build restores, the newest first.
+/// The backups of `all`, newest last, before `m` that this build restores, the newest first.
 fn before<'a>(all: &'a [Manifest], m: &Manifest) -> impl Iterator<Item = &'a Manifest> {
-    all.iter()
+    let at = all.iter().position(|other| other.id == m.id).unwrap_or(0);
+    all[..at]
+        .iter()
         .rev()
-        .filter(|other| other.id < m.id && other.same_schema_files().is_ok())
+        .filter(|other| other.same_schema_files().is_ok())
 }
 
 /// The refusal of the backup `m`, whose `what` has no month and is damaged as `detail` says: the record is no record
@@ -222,6 +224,7 @@ pub(super) async fn settle(
             result: Outcome::Fail,
             detail: Some(d.detail.clone()),
             record_bad: false,
+            of_an_older: false,
             restored: None,
         };
         backup_proof::put(pg, &proof).await?;

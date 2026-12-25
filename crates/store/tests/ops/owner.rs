@@ -13,6 +13,7 @@ use bigbrotr_store::pg::rows::job::{BACKUP_RUN, BACKUP_VERIFY, State};
 use bigbrotr_store::testkit::TempDb;
 
 use super::backup::{DEC, NOV, clean, entry, ids_at, insert, manifest, plan, start, target};
+use super::governor::with_go_ahead;
 use super::restore::onto;
 
 const OWNER: &str = "INSTALLATION.json";
@@ -210,6 +211,37 @@ async fn taken_over_in_an_expiry() {
     assert_eq!(e.exit_code(), 1, "{e}");
     assert!(e.to_string().contains("another installation took"), "{e}");
     assert_eq!(ids_at(&target).await, ids[1..]);
+    clean(&target).await;
+}
+
+// Property (race; docs/spec/deploy.md#target-owner): an installation that takes the target over while another one proves
+// its backup there gets no byte of the other from then on: the run ends with exit 1 at its next proof, which stays in the
+// PostgreSQL of the other. Source of truth: the bytes of every file at the target after the take-over and after the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn taken_over_in_a_verify() {
+    let (a, b) = (TempDb::new().await, TempDb::new().await);
+    let collect = a.store().collect_lock().await.unwrap();
+    let target = target(&a).await;
+    insert(&a, NOV, 4, 0).await;
+    insert(&a, DEC, 4, 0).await;
+    insert(&b, DEC, 3, 0).await;
+    let t0 = start();
+    let first = run(a.store(), &target, plan(t0)).await.unwrap().id;
+    let mut there = BTreeMap::new();
+    let taken = Hooks::awaiting(verify::Point::Proven(1), async {
+        run(b.store(), &target, over(t0 + 60)).await.unwrap();
+        there = all(&target).await;
+    });
+    let v = super::verify::v();
+    let of_a = verify::run_with(a.store(), &target, Some(&first), Scope::All, &v, taken);
+    let e = with_go_ahead(&a, &collect, of_a).await.unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert!(e.to_string().contains("another installation took"), "{e}");
+    assert!(there.contains_key(&format!("backups/{first}/PROOF.json")));
+    assert!(
+        all(&target).await == there,
+        "a file changed after the take-over"
+    );
     clean(&target).await;
 }
 

@@ -10,9 +10,9 @@ use super::common::terminal;
 use super::{bigbrotr, pages, problem, record, text};
 
 /// A complete backup with no table: `BACKUP.json` alone.
-async fn backup(target: &Target, id: &str) {
+async fn backup(target: &Target, (number, id): (usize, &str)) {
     let manifest = json!({
-        "format": "bigbrotr.backup/1", "id": id, "tag": null, "bigbrotr": "0.3.0", "database": "bigbrotr",
+        "format": "bigbrotr.backup/1", "id": id, "number": number, "tag": null, "bigbrotr": "0.3.0", "database": "bigbrotr",
         "installation": "5e4fb6bc-0b2f-4f0e-a8b9-3c0f4f0f9a11", "files": {},
         "bytes_written": 612_004_118, "schema": {"clickhouse": 1, "postgres": 1},
         "epoch": {"last_acked": 1, "insert_day": "2026-12-09"}, "tables": [], "postgres": [], "config": []
@@ -22,7 +22,7 @@ async fn backup(target: &Target, id: &str) {
     target.put(&path, bytes).await.unwrap();
 }
 
-// Property: `backup list --all` prints each of the 120 complete backups of a target once, newest first, and a folder
+// Property: `backup list --all` prints each of the 120 complete backups of a target once, the latest first, and a folder
 // with no manifest never: as ids with `-q`, as 2 page documents with `--json`, as rows in a pipe, and on a terminal as
 // one table under one line of the target. A cursor of another list exits 2. A backup whose manifest does not read is on
 // its page with the word `unreadable`, `-q` leaves it out, and the walk goes on to its end. Source of truth:
@@ -35,14 +35,14 @@ async fn list_all_pages() {
     let mut ids = Vec::new();
     for day in 1..=5 {
         for hour in 0..24 {
-            ids.push(format!("2027-01-{day:02}T{hour:02}00Z"));
+            ids.push(format!("2026-01-{day:02}T{hour:02}00Z"));
         }
     }
-    for id in &ids {
-        backup(&target, id).await;
+    for (number, id) in ids.iter().enumerate() {
+        backup(&target, (number, id)).await;
     }
     target
-        .put("backups/2027-01-03T0930Z/postgres/relay", b"x".to_vec())
+        .put("backups/2026-01-03T0930Z/postgres/relay", b"x".to_vec())
         .await
         .unwrap();
     ids.reverse();
@@ -73,7 +73,7 @@ async fn list_all_pages() {
     let rows = pages::printed(&["backup", "list", "--all"], &env);
     assert_eq!(rows.lines().count(), 120);
     assert!(
-        rows.starts_with("2027-01-05T2300Z\t—\t612004118\t0\t0\tnot_proven\t0\t0\ttake\t—\n"),
+        rows.starts_with("2026-01-05T2300Z\t—\t612004118\t0\t0\tnot_proven\t0\t0\ttake\t—\n"),
         "{rows}"
     );
     let (code, shown) = terminal::run(&["backup", "list", "--all"], "", |c| {
@@ -84,12 +84,12 @@ async fn list_all_pages() {
     assert_eq!(lines.len(), 123, "{shown}");
     assert!(lines[0].starts_with("backups at s3://"), "{shown}");
     assert!(lines[3].contains("take this one"), "{shown}");
-    assert!(lines[1].starts_with("BACKUP ") && lines[122].starts_with("2027-01-01T0000Z "));
+    assert!(lines[1].starts_with("BACKUP ") && lines[122].starts_with("2026-01-01T0000Z "));
 
     let out = bigbrotr(&["backup", "list", "--json", "--cursor", "e30"], &env, "");
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert_eq!(problem(&out), "/docs/problems#cursor-filter-mismatch");
-    let damaged = "2027-01-01T0500Z";
+    let damaged = "2026-01-01T0500Z";
     let path = format!("backups/{damaged}/BACKUP.json");
     target.put(&path, b"{\"format\":".to_vec()).await.unwrap();
     let shown = pages::printed(&["backup", "list", "--all", "-q"], &env);

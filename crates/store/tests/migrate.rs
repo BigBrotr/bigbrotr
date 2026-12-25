@@ -1508,6 +1508,7 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
     Manifest {
         format: ManifestFormat::V1,
         id: id.to_owned(),
+        number: 1,
         tag: tag.map(str::to_owned),
         installation: "5e4fb6bc-0b2f-4f0e-a8b9-3c0f4f0f9a11".to_owned(),
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
@@ -1532,8 +1533,9 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
 // Property: with a backup target and record rows, a pending migration needs a complete backup tagged
 // `pre-<version of this binary>`: without one migrate exits 2, names `backup run --tag pre-<version>`, and writes
 // nothing; with it, with `--no-backup`, or with an empty record it applies. A manifest of another tag, of another
-// folder, a folder with no manifest, or a file that is no manifest is no such backup (hostile); a target that cannot be
-// read is exit 1 with nothing written (restricted). Sources of truth: the layout of docs/spec/deploy.md#backup
+// folder, a folder with no manifest, a file that is no manifest, or a manifest that only another build reads is no such
+// backup (hostile), and the message says "that this build reads"; a target that cannot be read is exit 1 with nothing
+// written (restricted). Sources of truth: the layout of docs/spec/deploy.md#backup
 // (`backups/<id>/BACKUP.json`, the manifest bigbrotr.backup/1) written here, and the rows of system.tables.
 #[tokio::test]
 async fn pre_backup_required() {
@@ -1585,12 +1587,22 @@ async fn pre_backup_required() {
         format!("{{\"tag\":\"{tag}\"}}"),
     )
     .unwrap();
+    // The backup of a build with another form of the manifest: it has the tag, and this build cannot restore it.
+    let mut other = serde_json::to_value(manifest("2026-12-18T0905Z", Some(&tag))).unwrap();
+    other.as_object_mut().unwrap().remove("number").unwrap();
+    std::fs::create_dir_all(folder.0.join("backups/2026-12-18T0905Z")).unwrap();
+    std::fs::write(
+        folder.0.join("backups/2026-12-18T0905Z/BACKUP.json"),
+        other.to_string(),
+    )
+    .unwrap();
     let ledger = ch_versions(&db).await;
     let e = run(2, false, false).await.unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
     assert!(
-        e.to_string()
-            .contains(&format!("bigbrotr backup run --tag {tag}")),
+        e.to_string().contains(&format!(
+            "no complete backup tagged {tag} that this build reads: run bigbrotr backup run --tag {tag} first"
+        )),
         "{e}"
     );
     assert!(
