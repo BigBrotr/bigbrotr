@@ -2,7 +2,7 @@ $ bigbrotr relay show wss://relay.example.com
 This relay asks for a login (NIP-42): nothing can be read without it, and this
 version of bigbrotr answers no such request. Nothing to do.
 relay       wss://relay.example.com
-            204 · clearnet · class nip77
+            204 · clearnet · class nip77 · at most 500 events an answer
 state       ◌ active    it asks for a login (NIP-42): nothing can be read
                         without it
 discovered  2024-03-11 08:02:51 UTC · source event
