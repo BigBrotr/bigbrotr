@@ -342,7 +342,8 @@ mod tests {
         // Up once a round; never above half of 20 in the first 24 h; then to the key, where nothing is kept.
         let mut at = 300_000;
         for pace in [2, 4, 8, 10, 10] {
-            feed(&mut l, TICKS, u64::from(l.pace()) * 10, 9);
+            let turns = u64::from(l.pace()) * 10;
+            feed(&mut l, TICKS, turns, turns);
             at += 300_000;
             l.round(Path::Works, at);
             assert_eq!(l.pace(), pace);
