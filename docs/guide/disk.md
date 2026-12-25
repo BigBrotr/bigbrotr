@@ -22,6 +22,10 @@ The steps follow the data: a step is as large as the space that the largest mont
 rate of the whole network, history stops at about 68 GB free (estimate). `disk_free_min` in `bigbrotr.toml` sets another
 size.
 
+Once a day the statistics put the events of that day into working tables, which take up to 0.4 times the space that the
+day added to your data, and stay until the next day. That is no space to add: near step 2 the statistics wait, as history
+does.
+
 ## Make room
 
 From the least loss to the most:

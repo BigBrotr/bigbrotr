@@ -13,9 +13,9 @@ use crate::render::form::{gb, gb_short, gb1, thousands};
 
 use super::kinds::{Left, Rule, SearchKinds};
 use super::{
-    Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR,
-    MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, WORKING_MEMORY, Window, build,
-    census, derived, keys, kinds, serve,
+    AS_THE_LARGEST, Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB,
+    HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, WORKING_MEMORY,
+    Window, build, census, derived, keys, kinds, serve,
 };
 
 impl File {
@@ -94,9 +94,13 @@ impl File {
             && collects
             && live_month > cap
         {
+            let outside = match derived.load.known {
+                true => String::new(),
+                false => format!("{AS_THE_LARGEST}; "),
+            };
             let message = format!(
                 "expected live traffic is about {} GB a month (estimate: {} copies a day, 2,500 B a copy, 30.4 days; \
-                 {}), above transfer_per_month = {} GB; live is never limited, so history gets no quota. \
+                 {outside}{}), above transfer_per_month = {} GB; live is never limited, so history gets no quota. \
                  Raise transfer_per_month or list fewer relays",
                 gb(live_month),
                 thousands(derived.load.copies_per_day),

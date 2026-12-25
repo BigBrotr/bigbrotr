@@ -387,7 +387,8 @@ pub(crate) struct Text {
     pub(crate) largest: u64,
     /// The text of a received event, uncompressed.
     pub(crate) per_event: u64,
-    /// The header knows no share of the listed kinds: the numbers are those of every kind.
+    /// An upper bound: the header knows no share of the listed kinds, so the numbers are those of every kind, or the
+    /// events are one (`Load::at_most`).
     pub(crate) at_most: bool,
 }
 
@@ -435,7 +436,7 @@ pub(super) fn text(
         month: month.saturating_mul(compressed),
         largest: month.saturating_mul(plain),
         per_event: plain,
-        at_most: matches!(config.search.kinds, SearchKinds::List(_)),
+        at_most: matches!(config.search.kinds, SearchKinds::List(_)) || load.at_most,
     })
 }
 

@@ -854,7 +854,14 @@ fn traffic_lines<'a>(
         let _ = write!(history, ", in what live leaves of {cap} a month");
     }
     let live = format!("live about {} a month (estimate)", about_bytes(live_month));
-    let mut traffic = vec![live, history];
+    let outside = e
+        .live_month_bytes
+        .is_none()
+        .then(|| crate::config::AS_THE_LARGEST.to_owned());
+    let mut traffic: Vec<String> = [Some(live), outside, Some(history)]
+        .into_iter()
+        .flatten()
+        .collect();
     if let Some(download) = &e.history_download {
         let end = match download.cause {
             Cause::LargestHosts => "set by the largest hosts",
