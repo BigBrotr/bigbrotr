@@ -304,7 +304,8 @@ pub(super) async fn backup_check(
                     return Err(Error::MigrateRefused {
                         reason: format!(
                             "a migration is pending, the record holds rows, and the backup target {shown} holds no \
-                             complete backup tagged {tag}: run bigbrotr backup run --tag {tag} first"
+                             complete backup tagged {tag} that this build reads: run bigbrotr backup run --tag {tag} \
+                             first"
                         ),
                         fix: format!(
                             "bigbrotr backup run --tag {tag}; or bigbrotr migrate --no-backup, and a rollback is \

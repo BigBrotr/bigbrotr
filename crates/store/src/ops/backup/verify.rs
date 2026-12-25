@@ -617,14 +617,16 @@ fn proven_lately(p: &LastProof, (all, m): (&[Manifest], &Manifest), now_ms: i64)
             .is_some_and(|at| now_ms.saturating_sub(at) < cycle_ms))
 }
 
-/// When the backup `id` was made. A time later than now is of a wrong clock: it was made before the next one of `all`,
-/// the complete ones, newest last, whose time has been, so that time stands for its own, and now when there is none.
-/// `None` for one that is not there and has such a time.
+/// When the backup `id` was made, at the latest: it was made before each later one of `all`, the complete ones, newest last,
+/// and before now, so the earliest of those times and its own stands. A clock that was ahead then makes nothing younger,
+/// neither before its date nor after it. `None` for one that is not there and has a time later than now.
 fn made_ms(all: &[Manifest], id: &str, now_ms: i64) -> Option<i64> {
-    let been = |id: &str| started_ms(id).filter(|at| *at <= now_ms);
     match all.iter().position(|m| m.id == id) {
-        Some(at) => all[at..].iter().find_map(|m| been(&m.id)).or(Some(now_ms)),
-        None => been(id),
+        Some(at) => {
+            let times = all[at..].iter().filter_map(Manifest::started_ms);
+            times.chain([now_ms]).min()
+        }
+        None => started_ms(id).filter(|at| *at <= now_ms),
     }
 }
 
@@ -1393,32 +1395,44 @@ mod tests {
         let (gone, new) = (proof(6, false, None), || proof(20, true, Some(20)));
         let rows = vec![("a", new()), ("b", new()), ("gone", gone)];
         assert_eq!(of(rows), (2, 0, at(20), Some(at(20))));
-        // The first backup is of a clock that was a year ahead: it was made before the one of the 5th. So a partition that
-        // it names, and one that was proven on it alone, count from the 5th, and are late with it.
-        let ahead = "2028-03-01T0300Z";
-        let first = manifest(ahead, None, vec![entry("a"), entry("b")]);
-        let with = [&[first], &all[..]].concat();
-        let with = with.as_slice();
-        let on_ahead = || LastProof {
-            passed: Some(ahead.to_owned()),
-            ..new()
-        };
+        // The first two backups are of a clock that was ahead, a year or 20 days, so that their times are past at the end:
+        // they were made before the one of the 5th. So a partition that they name, and one that was proven on one of them
+        // alone, count from the 5th, and are late with it, before the wrong date and after it.
         let later = at(5) + 40 * 86_400_000;
-        for (b, unproven) in [(None, 1), (Some(on_ahead()), 0)] {
-            let key = |p: &str| ("events".to_owned(), p.to_owned());
-            let mut rows = BTreeMap::from([(key("a"), new())]);
-            rows.extend(b.map(|b| (key("b"), b)));
-            let now = standing(with, &rows, later).unwrap();
-            assert_eq!(
-                (now.unproven, now.oldest_ms, now.late),
-                (unproven, at(5), 1)
-            );
+        let with = |ahead: [&str; 2]| {
+            let ahead = ahead.map(|id| manifest(id, None, vec![entry("a"), entry("b")]));
+            [&ahead[..], &all[..]].concat()
+        };
+        for ahead in [
+            ["2028-03-01T0300Z", "2028-03-02T0300Z"],
+            ["2027-03-25T0300Z", "2027-03-26T0300Z"],
+        ] {
+            let with = with(ahead);
+            let newest = with.last().unwrap();
+            let on = |id: &str| LastProof {
+                passed: Some(id.to_owned()),
+                ..new()
+            };
+            let of_b = [(None, 1), (Some(on(ahead[0])), 0), (Some(on(ahead[1])), 0)];
+            for (b, unproven) in of_b {
+                let key = |p: &str| ("events".to_owned(), p.to_owned());
+                let mut rows = BTreeMap::from([(key("a"), new())]);
+                rows.extend(b.map(|b| (key("b"), b)));
+                let now = standing(&with, &rows, later).unwrap();
+                assert_eq!(
+                    (now.unproven, now.oldest_ms, now.late),
+                    (unproven, at(5), 1),
+                    "{ahead:?}"
+                );
+            }
+            for id in ahead {
+                assert!(!proven_lately(&on(id), (&with, newest), later), "{id}");
+                assert!(proven_lately(&on(id), (&with, newest), at(20)), "{id}");
+            }
         }
-        let newest = &with[3];
-        assert!(!proven_lately(&on_ahead(), (with, newest), later));
-        assert!(proven_lately(&on_ahead(), (with, newest), at(20)));
         // On a host whose clock is behind all of them, each was made just now.
-        let behind = standing(with, &BTreeMap::new(), at(1)).unwrap();
+        let with = with(["2028-03-01T0300Z", "2028-03-02T0300Z"]);
+        let behind = standing(&with, &BTreeMap::new(), at(1)).unwrap();
         assert_eq!(
             (behind.unproven, behind.oldest_ms, behind.late),
             (2, at(1), 0)
