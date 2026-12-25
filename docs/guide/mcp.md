@@ -49,7 +49,7 @@ Then give it [Questions and views](sql-questions.md) and [SQL recipes](sql-recip
 - **`reader` also reads the raw database `bigbrotr`.** It holds the registry with the relay paths that are marked secret,
   and encrypted content when the installation stores it (`encrypted = "full"`). The example above sets the database `bb`,
   but that is a default, not a limit.
-- **The agent shares 16 query slots** with the reads of the command line and with the requests that carry a token. A loop
-  of heavy scans makes those wait.
+- **The agent shares its query slots**, 4 to 16 by the memory of the installation, with the reads of the command line and
+  with the requests that carry a token. A loop of heavy scans makes those wait.
 - **`content` and `tags` are text from strangers.** They can hold sentences written for a model. Give an agent that reads
   event content no tool that writes or sends in the same session.
