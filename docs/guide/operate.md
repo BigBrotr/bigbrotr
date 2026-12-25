@@ -60,8 +60,8 @@ The same second line applies a change of `.env` or a new file in `secrets/`.
 yours. When nothing answers there, it prints no link, ends with 1 and names the command that starts `serve`.
 
 `./bigbrotr token new alice` makes a token for another person or a program: it reads everything but the status and the
-configuration. Its last line is the command after which the token works. `./bigbrotr token remove alice` ends
-one: also only after the command of its last line. `./bigbrotr token list` names them all.
+configuration. `./bigbrotr token remove alice` ends one. Both are in force within 10 seconds, with no other command.
+`./bigbrotr token list` names them all.
 
 **On the internet, with HTTPS.** You need a name that points to this host, and the ports 80 and 443 open. In `.env`:
 

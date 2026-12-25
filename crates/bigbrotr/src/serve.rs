@@ -26,8 +26,8 @@ use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
 use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::{Error, Store};
 use tokio::net::TcpListener;
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
+use tokio::time::MissedTickBehavior;
 
 use crate::cli::{Class, Failure, Global, Out, Role};
 use crate::collect::schema;
@@ -53,6 +53,8 @@ const COOKIE_KEY: &str = "serve_cookie_key";
 const PUBLIC_USER: &str = "reader_public";
 /// What a login takes that has no limit: that of `reader` on a large machine (docs/spec/flow.md#reader-limits).
 const UNLIMITED: usize = 16;
+/// The tokens file is looked at this often (start value): a change is in force after two or three looks, within 10 s.
+const LOOK: Duration = Duration::from_secs(2);
 /// At the stop, the answers in flight get this long: under the 10 s after which Compose kills the process.
 const STOP_WAIT: Duration = Duration::from_secs(8);
 
@@ -151,8 +153,7 @@ async fn run(
     (of_store, metrics): (StoreMetrics, ServeMetrics),
 ) -> Result<Stopped, Failure> {
     let config = &start.config;
-    let signals = Signals::new().and_then(|ends| Ok((ends, signal(SignalKind::hangup())?)));
-    let (mut signals, mut again) = signals
+    let mut signals = Signals::new()
         .map_err(|e| Failure::internal("the signal handlers do not start".into(), e.to_string()))?;
     let begun = async {
         let failed = |e: Error| Failure::store(&e);
@@ -178,6 +179,7 @@ async fn run(
         how = signals.next() => return Ok(how),
     };
     let names = names(&secrets.tokens);
+    let in_force = Look::Tokens(secrets.tokens.clone());
     let access = Access::new(secrets.tokens, secrets.cookie_key);
     if start.derived.is_none() {
         tracing::warn!(
@@ -235,10 +237,12 @@ async fn run(
         let _ = stopped.await;
     }));
     let mut held = std::pin::pin!(hold(&store, lock));
+    let replace = |tokens| app.access.replace(tokens);
+    let mut watched = std::pin::pin!(watch(secrets.tokens_file, in_force, replace));
     let how = loop {
         tokio::select! {
             how = signals.next() => break how,
-            _ = again.recv() => read_again(&app.access, &secrets.tokens_file),
+            () = &mut watched => {}
             e = &mut held => return Err(Failure::store(&e)),
             // The listener answers until the stop, so its end here is a fault.
             ended = &mut served => {
@@ -313,19 +317,53 @@ fn names(tokens: &[Token]) -> String {
     format!("{} ({})", names.len(), names.join(", "))
 }
 
-/// At SIGHUP: the tokens of the file in place of those in force. A file that a start would refuse changes nothing, so
-/// a slip of the pen closes no door.
-fn read_again(access: &Access, file: &Path) {
-    match open::read(file) {
-        Ok(tokens) => {
-            let names = names(&tokens);
-            access.replace(tokens);
-            tracing::info!(tokens = %names, "the tokens file is read again");
+/// What a look at the tokens file found.
+#[derive(Clone, PartialEq, Eq)]
+enum Look {
+    Tokens(Vec<Token>),
+    /// A start would refuse the file: why, with no byte of it.
+    Refused(String),
+}
+
+impl Look {
+    fn at(file: &Path) -> Look {
+        open::read(file).map_or_else(
+            |e| Look::Refused(format!("{}: {}", e.problem.title, e.problem.detail)),
+            Look::Tokens,
+        )
+    }
+}
+
+/// Gives each change of the tokens `file` to `replace`, from the tokens `in_force` on; it does not end. A change counts once
+/// two looks in a row found the same, so a file that is half written, or away for a moment, closes no door. One that a
+/// start would refuse changes nothing, and the log says it once.
+async fn watch(file: PathBuf, in_force: Look, replace: impl Fn(Vec<Token>)) {
+    let file: Arc<Path> = file.into();
+    let (mut last, mut said) = (in_force.clone(), in_force);
+    let mut every = tokio::time::interval(LOOK);
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        // The disk can stand still: a task of its own holds no answer up.
+        let of = Arc::clone(&file);
+        let Ok(found) = tokio::task::spawn_blocking(move || Look::at(&of)).await else {
+            continue;
+        };
+        let settled = found == last;
+        last = found;
+        if !settled || last == said {
+            continue;
         }
-        Err(failure) => {
-            let why = format!("{}: {}", failure.problem.title, failure.problem.detail);
-            tracing::error!(%why, "the tokens file is refused: the tokens in force stay");
+        match &last {
+            Look::Tokens(tokens) => {
+                replace(tokens.clone());
+                tracing::info!(tokens = %names(tokens), "the tokens file is read again");
+            }
+            Look::Refused(why) => {
+                tracing::error!(%why, "the tokens file is refused: the tokens in force stay");
+            }
         }
+        said = last.clone();
     }
 }
 
@@ -461,7 +499,82 @@ fn password(path: &Path) -> Result<String, Failure> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::cell::RefCell;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use bigbrotr_serve::tokens::Scope;
+
     use super::*;
+
+    // Property: a change of the tokens file is in force within 10 s, and once. A file that is half written, or away,
+    // for less than a look changes nothing, also when its half is a whole file; nor does one that a start would refuse:
+    // away, open to others, with no right to read it, with a line that does not parse, or with no token. Source of
+    // truth: docs/spec/api.md#access, and the files written here, on the paused clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_change_of_the_tokens_file_comes_within_10_s() {
+        const MOST: Duration = Duration::from_secs(10);
+        let moment = LOOK / 2;
+        let dir = std::env::temp_dir().join(format!("bb-tokens-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("serve_tokens");
+        let write = |text: &str, mode: u32| {
+            let _ = fs::remove_file(&path);
+            fs::write(&path, text).unwrap();
+            fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        };
+        let line =
+            |name: &str, n: u8| bigbrotr_serve::tokens::line(name, &[n; 24], "5M", Scope::Ops);
+        let (ops, lab) = (line("ops", 1), line("lab", 2));
+        let both = format!("{ops}{lab}");
+        write(&both, 0o600);
+        let in_force = Look::at(&path);
+        assert!(matches!(&in_force, Look::Tokens(t) if t.len() == 2));
+        let taken = RefCell::new(Vec::new());
+        let replace = |tokens: Vec<Token>| {
+            let names: Vec<String> = tokens.into_iter().map(|t| t.name).collect();
+            taken.borrow_mut().push(names.join(" "));
+        };
+        let steps = async {
+            // Half of a longer file, which is a file of one token, then the whole.
+            let three = format!("{ops}{lab}{}", line("new", 3));
+            for (first, then) in [(&ops, &both), (&String::new(), &both), (&ops, &three)] {
+                write(first, 0o600);
+                tokio::time::sleep(moment).await;
+                write(then, 0o600);
+                tokio::time::sleep(MOST).await;
+            }
+            assert_eq!(*taken.borrow(), ["ops lab new"]);
+            fs::remove_file(&path).unwrap();
+            tokio::time::sleep(moment).await;
+            write(&three, 0o600);
+            tokio::time::sleep(MOST).await;
+            for (text, mode) in [
+                (&ops, 0o640),
+                (&ops, 0o000),
+                (&format!("{ops}lab\n"), 0o600),
+                (&"# none\n".to_owned(), 0o600),
+                (&String::new(), 0o600),
+            ] {
+                write(text, mode);
+                tokio::time::sleep(MOST).await;
+            }
+            fs::remove_file(&path).unwrap();
+            tokio::time::sleep(MOST).await;
+            assert_eq!(taken.borrow().len(), 1, "{taken:?}");
+            write(&lab, 0o600);
+            tokio::time::sleep(MOST).await;
+            assert_eq!(*taken.borrow(), ["ops lab new", "lab"]);
+        };
+        tokio::select! {
+            () = watch(path.clone(), in_force, replace) => {}
+            () = steps => {}
+        }
+        assert_eq!(taken.borrow().len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     // Property: in a container of the release serve names the port that Compose publishes on this computer, not the one
     // of its listener, which nothing outside the container reaches; with a port that is none, or on a computer with no
