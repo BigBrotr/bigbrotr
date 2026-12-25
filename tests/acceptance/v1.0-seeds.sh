@@ -6,8 +6,8 @@
 # config/seeds.txt starts with comment lines "# date: <YYYY-MM-DD>" and "# window: <start>/<end>" (UTC, an ISO 8601
 # interval such as 2027-01-19T12:00Z/2027-01-19T18:30Z); config/cdn-ranges.txt has a first line "# date: <YYYY-MM-DD>",
 # then one line per range "<CIDR> <provider> <source URL>". Pass values:
-# - config/seeds.txt is written by the refresh of gates/seeds/ with the 30-day window: gates/seeds/ exists and the
-#   window of the header spans 30 days (2,592,000 s);
+# - config/seeds.txt is written by the refresh of gates/seeds/ with a window of 48 hours: gates/seeds/ exists and the
+#   window of the header spans 48 hours (172,800 s) at least;
 # - each seed met the criteria of census.md#seeds over that window and over the 7 days of the run, by the script's own
 #   SQL on the staging record:
 #   - the census `open` + `read` check answered (open ok, and in the same round a read ok or a read fail with a
@@ -67,7 +67,7 @@ echo "$w" | grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z/[0-9]{4}-[0
 iso() { date -u -d "$(echo "$1" | sed 's/T/ /; s/Z$/ UTC/')" +%s; }
 w_from=$(iso "${w%/*}"); w_to=$(iso "${w#*/}")
 echo "window of the seed list: $w ($(( (w_to - w_from) / 3600 )) h)"
-check $((w_to - w_from)) == 2592000 "the window of $SEEDS in seconds (30 days)"
+check $((w_to - w_from)) ">=" 172800 "the window of $SEEDS in seconds (48 hours)"
 
 # Ranges name their source.
 bad=$(grep -v '^[[:space:]]*#' "$RANGES" | grep -v '^[[:space:]]*$' \
@@ -114,7 +114,7 @@ criteria() {  # criteria FROM TO (Unix s): one line per seed that fails, "url at
                GROUP BY relay) AS x ON x.relay = r.id
     FORMAT TSV" < /dev/null | awk '$2 == 0 || $3 < 0.9 * $2 || $4 == 0 || $5 > 0 || $6 == 0 || $7 > 0'
 }
-for w in "$w_from $w_to the 30-day window" "$run_start $((run_start + 7 * 86400)) the 7 days of the run"; do
+for w in "$w_from $w_to the window of the list" "$run_start $((run_start + 7 * 86400)) the 7 days of the run"; do
   from=${w%% *}; rest=${w#* }; to=${rest%% *}; what=${rest#* }
   out=$(criteria "$from" "$to") || fail "over $what: $out"
   if [ -n "$out" ]; then

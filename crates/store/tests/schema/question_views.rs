@@ -484,7 +484,7 @@ async fn overlap_says_the_coverage_of_both() {
 }
 
 // Property: a month with no denominator reads NULL in each view that joins one, never 0 or false, and a relay that the
-// registry does not name keeps its row, for `reader_public` as for `reader`: its session ignores the SETTINGS of a view,
+// registry does not name keeps its row, for a session that ignores the SETTINGS of a view as for `reader`,
 // so no view turns NULL on by one. Source of truth: docs/spec/data.md#views, and the rows written here for months that
 // no relay was asked for.
 #[tokio::test]

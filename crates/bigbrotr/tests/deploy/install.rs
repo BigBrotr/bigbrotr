@@ -636,7 +636,8 @@ fn install_failure_keeps_the_old_stack() {
 // Property: install --fresh starts the stack on empty engines: after it the file that the old stack left in the data
 // folder is gone, for another build (which install alone starts on the kept data) and for the same SHA (which install
 // alone leaves as it is), and every RUN_START goes, because the rows of that run are gone. A start that fails after the
-// drop starts no old build on the empty folder. Hostile words (an unknown option, the option after the SHA, the option
+// drop starts no old build on the empty folder, and the data that it set aside goes with the next install that ends
+// well. Hostile words (an unknown option, the option after the SHA, the option
 // twice, two SHAs) exit 1 with one line that gives the usage and touch nothing; a run that holds the stack refuses
 // --fresh before anything is dropped. Source of truth: the file in the data folder, docs/spec/deploy.md#staging (the
 // data stays when the schema is the same) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the
@@ -667,6 +668,13 @@ fn install_fresh_starts_on_empty_engines() {
     let fresh = || {
         let out = install_command(&root(), &dir, &["--fresh", &sha]).output();
         out.unwrap()
+    };
+    // The folders of dropped data that wait for the sweep.
+    let aside = || {
+        names(&dir)
+            .iter()
+            .filter(|n| n.starts_with("gone-"))
+            .count()
     };
     start_old();
     build(&new, &project, &keep(""));
@@ -710,6 +718,7 @@ fn install_fresh_starts_on_empty_engines() {
     );
     assert!(!run.exists() && !mark.exists(), "a failed start");
     assert_eq!(running(&dir, &project), "", "a failed start");
+    assert_eq!(aside(), 1, "a failed start: the data is set aside");
     drop(port);
     build(&new, &project, &keep(""));
 
@@ -719,6 +728,7 @@ fn install_fresh_starts_on_empty_engines() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(mark.exists(), "another build: the data stays");
     assert!(!old.exists() && !run.exists());
+    assert_eq!(aside(), 0, "what the failed install left goes");
     std::fs::write(&run, &over).unwrap();
     let out = install(&root(), &dir, &sha);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -738,6 +748,7 @@ fn install_fresh_starts_on_empty_engines() {
         assert!(out.status.success(), "{case}: {}", stderr(&out));
         assert!(!mark.exists() && !run.exists(), "{case}");
         assert!(new.join(".done").exists() && !old.exists(), "{case}");
+        assert_eq!(aside(), 0, "{case}: the old data goes");
         assert_eq!(running(&dir, &project), "keep", "{case}");
         assert_eq!(
             std::fs::read_link(dir.join("current")).unwrap(),

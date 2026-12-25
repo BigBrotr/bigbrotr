@@ -619,9 +619,9 @@ fn vantage_unknown() {
     }
 }
 
-/// Property: with `"tor"` in `networks` 256 MiB come off `memory` before the shares, in the document, on the memory
-/// line, in the computed need and in the share of a role; a Tor relay is then read. Without it the parts are those of
-/// the table. Source of truth: step 1 of docs/spec/config.md#shares, by hand: 62/28/7/3% of 11 GB - 2 GiB - 256 MiB.
+/// Property: with `"tor"` in `networks` 256 MiB of `memory` go to the proxy before the rest is given away, in the
+/// document, on its line, in the computed need and in the share of a role; a Tor relay is then read. Without it no part
+/// is that of the proxy. Source of truth: docs/spec/config.md#shares, by hand: the needs and 69/31% of the rest of 11 GB.
 #[test]
 fn tor_fixed_part() {
     let onion =
@@ -629,16 +629,16 @@ fn tor_fixed_part() {
     let path = whole("tor", &onion, "");
     let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(code, 0, "{doc}");
-    let m = &doc["memory"];
-    assert_eq!(m["tor_bytes"], 268_435_456);
-    assert_eq!(m["fixed_bytes"], 2_415_919_104_u64);
-    assert_eq!(m["clickhouse_bytes"], 5_322_130_155_u64);
-    assert_eq!(m["collect_bytes"], 2_403_542_650_u64);
+    let part = |doc: &Value, service: &str| -> Option<u64> {
+        let parts = doc["memory"]["parts"].as_array().unwrap();
+        let part = parts.iter().find(|p| p["service"] == service)?;
+        part["bytes"].as_u64()
+    };
+    assert_eq!(part(&doc, "tor"), Some(268_435_456));
+    assert_eq!(part(&doc, "clickhouse"), Some(6_769_079_344));
+    assert_eq!(part(&doc, "collect"), Some(3_224_287_695));
     let (_, text) = on_terminal(&path, &[]);
-    assert!(
-        text.contains("fixed first: census 1.07 · maintain 1.07 · tor 0.27\n"),
-        "{text}"
-    );
+    assert!(text.contains("0.27 GB  the Tor proxy\n"), "{text}");
     assert_eq!(
         value(&doc, "collect.networks").unwrap()["value"],
         serde_json::json!(["clearnet", "tor"])
@@ -655,8 +655,7 @@ fn tor_fixed_part() {
 
     let plain = whole("no-tor", "networks = [\"clearnet\", \"clearnet\"]\n", "");
     let (_, plain) = check(&plain, &[]);
-    assert_eq!(plain["memory"]["tor_bytes"], 0);
-    assert_eq!(plain["memory"]["fixed_bytes"], 2_147_483_648_u64);
+    assert_eq!(part(&plain, "tor"), None);
     assert!(plain["collect"]["need_bytes"].as_u64() < doc["collect"]["need_bytes"].as_u64());
 }
 
@@ -688,7 +687,7 @@ fn only_imports_check() {
 /// Property: a file in which every kind is `skip` passes, also with `--strict`, and says that collect does not run, and
 /// no number of it speaks of an event, a live socket or a need of collect. Keys of collect that an edit left there
 /// change nothing of that; `provenance = "off"` still warns, and one rule that keeps a kind starts collect again. Source
-/// of truth: docs/spec/config.md#questions (the answer `nothing`) and #shares (the fixed part, 2 GiB).
+/// of truth: docs/spec/config.md#questions (the answer `nothing`) and #shares (the needs without collect, 2.08 GB).
 #[test]
 fn monitor_only_check() {
     let skip = "default = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n";
@@ -710,7 +709,7 @@ fn monitor_only_check() {
         assert_eq!(doc["notes"], serde_json::json!([line]));
         assert_eq!(doc["estimate"]["collects"], false);
         for (part, key, number) in [
-            ("collect", "need_bytes", 2 * 1_073_741_824_u64),
+            ("collect", "need_bytes", 2_080_374_784_u64),
             ("collect", "sockets", 0),
             ("estimate", "events_per_day", 0),
             ("estimate", "history_bytes", 0),

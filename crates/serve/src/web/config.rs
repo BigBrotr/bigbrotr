@@ -170,11 +170,6 @@ impl<'a> ConfigPage<'a> {
         }
     }
 
-    fn helpers(&self) -> u64 {
-        let memory = &self.doc.loaded.memory;
-        memory.fixed_bytes.saturating_sub(memory.tor_bytes)
-    }
-
     fn history(&self) -> &'static str {
         match self.doc.loaded.history_from.as_str() {
             "all" => "every event that a relay gives",
