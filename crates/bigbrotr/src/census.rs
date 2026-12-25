@@ -84,7 +84,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Ok(hosts) => hosts,
         Err(e) => return Failure::store(&e).print(out),
     };
-    crate::metrics::serving(Role::Census, out, |handles| {
+    crate::metrics::with_port(Role::Census, out, |handles, port| {
         runtime.block_on(async {
             let (mut signals, resolver) = match (Signals::new(), Resolver::new()) {
                 (Ok(s), Ok(r)) => (s, r),
@@ -130,6 +130,9 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 }
                 Err(e) => return Failure::store(&e).print(out),
             };
+            if let Err(code) = port.open(out) {
+                return code;
+            }
             // The engines answered: each name of their URLs has its address now (step 8 of the dial guard).
             let engines = match engine_addresses(&hosts, &resolver, Duration::ZERO).await {
                 Ok(engines) => engines,

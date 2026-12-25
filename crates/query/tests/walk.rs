@@ -575,7 +575,9 @@ async fn a_refused_read_is_busy() {
                 assert!(ended.contains("TOO_MANY_SIMULTANEOUS_QUERIES"), "{ended}");
             }
         });
-        let runs = format!("SELECT count() FROM system.processes WHERE user = '{user}'");
+        let runs = format!(
+            "SELECT count() FROM system.processes WHERE user = '{user}' AND query LIKE 'SELECT sleepEachRow%'"
+        );
         while db
             .clickhouse()
             .query(&runs)
