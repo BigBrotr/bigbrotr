@@ -1164,7 +1164,7 @@ async fn role_user_cannot_verify() {
 // backup starts a new base for it the problem is gone and `last_failure_ms` stays. A file of the newest backup that is
 // not at the target is a problem `backup.files`, a target that this installation may not write to a warning
 // `backup.installation`, and so is `backup.manifest`: the manifest of an older backup that does not read, which the
-// section leaves out. A target that cannot be read is a problem `backup`, and the rest of the document still comes.
+// section leaves out, or of every one, and then it says that the target restores nothing. A target that cannot be read is a problem `backup`, and the rest of the document still comes.
 // Each document validates against the committed schema.
 // The failed proof is that of one byte changed in a data file of a piece, which passes RESTORE and count() and fails at
 // its checksum: `result = 'fail'` with `chain_bad`, and `backup verify <id> --all` exits 3 while every other partition
@@ -1337,7 +1337,25 @@ async fn doctor_reports_the_cycle() {
         f.detail.contains(&path) && f.fix[0].contains(&first.id),
         "{f:?}"
     );
+    assert!(
+        f.detail.contains("Every command goes on with the others"),
+        "{f:?}"
+    );
     assert_eq!(doc.backup.unwrap().last_ok_ms, Some(started(t0 + 60)));
+
+    t.case("doctor with no manifest that reads");
+    let newest = format!("backups/{}/BACKUP.json", second.id);
+    let of_newest = target.get(&newest).await.unwrap().unwrap();
+    target.put(&newest, of_newest[1..].to_vec()).await.unwrap();
+    let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
+    assert_eq!(code, 0, "{doc:?}");
+    let f = doc.findings.iter().find(|f| f.key == "backup.manifest");
+    let f = f.unwrap();
+    assert!(f.detail.contains("the target restores nothing"), "{f:?}");
+    assert!(f.detail.contains(&newest), "{f:?}");
+    assert!(f.fix[0].starts_with("bigbrotr backup run: "), "{f:?}");
+    assert_eq!(doc.backup.unwrap().last_ok_ms, None);
+    target.put(&newest, of_newest).await.unwrap();
     target.put(&path, whole).await.unwrap();
 
     t.case("doctor on a target that lost its installation");

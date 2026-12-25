@@ -26,7 +26,7 @@ Three things can be outside of it:
 ## What stays
 
 - The backups at the backup target. Delete them there.
-- Your copy of `identity_key`.
+- Your copies of `identity_key` and, when you made one, of `probe_key`.
 - The check at the service of `heartbeat_url`. Delete it, or it tells you that the host is down.
 - What the installation published, if you turned that on: the relays that took it have it.
 

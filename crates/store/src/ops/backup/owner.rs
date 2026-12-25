@@ -121,17 +121,18 @@ impl Own {
         refused(self.at(target).await?)
     }
 
-    /// Ends a run whose target another installation took over since `claim`, before its next write or delete.
+    /// Ends a run whose target another installation took over since it began, before its next write or delete.
     pub(crate) async fn still(&self, target: &Target) -> Result<(), Error> {
         let (detail, fix) = match self.at(target).await? {
             Owner::This => return Ok(()),
             Owner::Nobody | Owner::Another => (
-                "another installation took the backup target over while this backup ran".to_owned(),
+                "another installation took the backup target over while this command ran"
+                    .to_owned(),
                 ways(),
             ),
             lost @ Owner::Lost => {
                 let (detail, fix) = lost.refusal().unwrap_or_default();
-                (format!("{detail}, since this backup began"), fix)
+                (format!("{detail}, since this command began"), fix)
             }
         };
         Err(Error::BackupFailed { detail, fix })

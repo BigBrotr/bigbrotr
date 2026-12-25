@@ -481,6 +481,13 @@ fn ops_references() -> Vec<Reference> {
     (newest.trust, newest.take, newest.proven) = (Trust::NotProven, true, 0);
     newest.damaged.clear();
     (older.trust, older.take, older.proven) = (Trust::Proven, false, older.parts);
+    // The first of the two is of a clock that was ahead: the other one was made after it.
+    let mut later = checked.clone();
+    (later.items[0].id, later.ahead) = ("2028-06-20T0911Z".to_owned(), 1);
+    (later.items[0].take, later.items[1].take) = (false, true);
+    // On a host whose clock is behind, the times of all are later.
+    let mut behind = checked.clone();
+    behind.ahead = 2;
     let mut unread = checked.clone();
     unread.items[1].take = true;
     unread.items.remove(0);
@@ -508,6 +515,8 @@ fn ops_references() -> Vec<Reference> {
     let mut all = vec![
         Reference::new("backup/list", list, &backups_doc, backups),
         Reference::new("backup/list-proven", list, &checked, backups),
+        Reference::new("backup/list-later", list, &later, backups),
+        Reference::new("backup/list-behind", list, &behind, backups),
         Reference::new("backup/list-unreadable", list, &unread, backups),
         Reference::new("backup/list-empty", list, &no_backup, backups),
         Reference::fixed(

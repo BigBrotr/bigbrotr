@@ -771,7 +771,7 @@ async fn busy(pg: &tokio_postgres::Client, wait: Duration) -> Error {
 /// What stands under `backups/` at the target.
 #[derive(Debug, Default)]
 pub(crate) struct Backups {
-    /// The complete backups that this build reads, newest last.
+    /// The complete backups that this build reads, newest last (`Manifest::order`).
     pub(crate) all: Vec<Manifest>,
     /// Those whose manifest does not read, by id. They hold back no other backup: a person who restores can need just one
     /// of the others.
@@ -790,7 +790,7 @@ impl Backups {
                 Some(Err(e)) => drop(found.unreadable.insert(id, e)),
             }
         }
-        found.all.sort_by(|a, b| a.id.cmp(&b.id));
+        found.all.sort_by(|a, b| a.order().cmp(&b.order()));
         Ok(found)
     }
 
@@ -1071,6 +1071,7 @@ async fn backup(
     let manifest = Manifest {
         format: ManifestFormat::V1,
         id: id.to_owned(),
+        number: newest.map_or(1, |m| m.number.saturating_add(1)),
         tag: run.tag.clone(),
         installation: own.id.clone(),
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),

@@ -378,7 +378,7 @@ async fn record_rows(store: &Store) -> Result<u64, Error> {
 /// The id of the newest complete backup with `tag`: a manifest `backups/<id>/BACKUP.json` of format 1 whose id is its
 /// folder. A file that is no such manifest is not that backup; `backup verify` judges it.
 async fn tagged(target: &BackupTarget, tag: &str) -> Result<Option<String>, Error> {
-    let mut found = None;
+    let mut newest: Option<Manifest> = None;
     for id in target.children("backups").await? {
         let Some(bytes) = target.get(&format!("backups/{id}/BACKUP.json")).await? else {
             continue;
@@ -386,12 +386,15 @@ async fn tagged(target: &BackupTarget, tag: &str) -> Result<Option<String>, Erro
         let Ok(m) = serde_json::from_slice::<Manifest>(&bytes) else {
             continue;
         };
-        if m.format == ManifestFormat::V1 && m.id == id && m.tag.as_deref() == Some(tag) {
-            // `children` is sorted, and an id is a UTC time: the last one is the newest.
-            found = Some(id);
+        if m.format == ManifestFormat::V1
+            && m.id == id
+            && m.tag.as_deref() == Some(tag)
+            && newest.as_ref().is_none_or(|n| n.order() < m.order())
+        {
+            newest = Some(m);
         }
     }
-    Ok(found)
+    Ok(newest.map(|m| m.id))
 }
 
 /// The heavy ClickHouse migration that `--confirm=<name>` names, by its full name.

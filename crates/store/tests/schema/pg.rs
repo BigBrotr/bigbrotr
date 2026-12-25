@@ -1195,6 +1195,7 @@ async fn checkpoint_rows() {
         result: backup_proof::Outcome::Fail,
         detail: Some(s("count")),
         record_bad: false,
+        of_an_older: false,
         restored: None,
     };
     backup_proof::put(pg, &proof).await.unwrap();
@@ -1279,20 +1280,25 @@ async fn checkpoint_rows() {
 
     // The newest backup with a passed proof stays through a proof of an older backup and through a failed one of another
     // piece; a failed proof of the piece that passed, on whatever backup, leaves none.
-    for (backup, piece, result, want) in [
-        ("b1", "p1", backup_proof::Outcome::Fail, None),
-        ("b2", "p2", backup_proof::Outcome::Ok, Some("b2")),
-        ("b1", "p1", backup_proof::Outcome::Ok, Some("b2")),
-        ("b3", "p3", backup_proof::Outcome::Fail, Some("b2")),
-        ("b3", "p3", backup_proof::Outcome::Fail, Some("b2")),
-        ("b2", "p2", backup_proof::Outcome::Fail, None),
-        ("b4", "p4", backup_proof::Outcome::Ok, Some("b4")),
-        ("b5", "p4", backup_proof::Outcome::Fail, None),
+    let (ok, fail) = (backup_proof::Outcome::Ok, backup_proof::Outcome::Fail);
+    for ((backup, of_an_older), piece, result, want) in [
+        (("b1", false), "p1", fail, None),
+        (("b2", false), "p2", ok, Some("b2")),
+        (("b1", true), "p1", ok, Some("b2")),
+        (("b3", false), "p3", fail, Some("b2")),
+        (("b3", false), "p3", fail, Some("b2")),
+        (("b2", true), "p2", fail, None),
+        (("b4", false), "p4", ok, Some("b4")),
+        (("b5", false), "p4", fail, None),
+        // Its clock was behind: the order is the one that the caller knows, never that of the ids.
+        (("b6", false), "p6", ok, Some("b6")),
+        (("a7", false), "p7", ok, Some("a7")),
     ] {
         let next = Proof {
             partition: s("202501"),
             backup: s(backup),
             piece: s(piece),
+            of_an_older,
             result,
             ..proof.clone()
         };

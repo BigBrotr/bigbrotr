@@ -33,6 +33,9 @@ pub struct Proof {
     pub detail: Option<String>,
     /// The same partition of the record is damaged on the data disk of this host: a new copy of it is damaged again.
     pub record_bad: bool,
+    /// The backup is older than the one on which a proof passed last: a person proves an old one, and the newer one stays the
+    /// last proven.
+    pub of_an_older: bool,
     /// Which files a restore brought back by which engine (`verify::Way`); `None` for a proof that restored nothing.
     pub restored: Option<String>,
 }
@@ -40,8 +43,8 @@ pub struct Proof {
 /// Writes `p` as the one row of its partition. A failed proof sets `chain_bad`, or `record_bad` in its place. A proof of a
 /// partition that passes keeps `chain_bad`, since only the next backup ends it (`end_marks`); a PostgreSQL file has no
 /// chain, so a good copy ends its mark.
-/// `ok_backup` is the newest backup on which a proof passed (ids sort as times): a proof of an older one, by hand, leaves
-/// it, and so does a failed proof of another piece. When the piece that passed fails, no backup is proven any more. A
+/// `ok_backup` is the newest backup on which a proof passed: a proof of an older one leaves it (`Proof::of_an_older`), and
+/// so does a failed proof of another piece. When the piece that passed fails, no backup is proven any more. A
 /// proof that passed with no restore keeps what the last one restored.
 pub async fn put(c: &impl GenericClient, p: &Proof) -> Result<(), Error> {
     c.execute(
@@ -54,7 +57,8 @@ pub async fn put(c: &impl GenericClient, p: &Proof) -> Result<(), Error> {
            detail = EXCLUDED.detail, record_bad = EXCLUDED.record_bad, \
            chain_bad = EXCLUDED.chain_bad OR (b.chain_bad AND b.tbl NOT LIKE 'pg:%'), \
            ok_backup = CASE \
-             WHEN EXCLUDED.result = 'ok' THEN greatest(b.ok_backup, EXCLUDED.backup) \
+             WHEN EXCLUDED.result = 'ok' AND NOT $11 THEN EXCLUDED.backup \
+             WHEN EXCLUDED.result = 'ok' THEN b.ok_backup \
              WHEN b.ok_backup = EXCLUDED.backup OR (b.result = 'ok' AND b.piece = EXCLUDED.piece) THEN NULL \
              ELSE b.ok_backup END, \
            restored = CASE WHEN EXCLUDED.result = 'ok' THEN coalesce(EXCLUDED.restored, b.restored) END, \
@@ -70,6 +74,7 @@ pub async fn put(c: &impl GenericClient, p: &Proof) -> Result<(), Error> {
             &p.detail,
             &p.record_bad,
             &p.restored,
+            &p.of_an_older,
         ],
     )
     .await

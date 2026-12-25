@@ -1508,6 +1508,7 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
     Manifest {
         format: ManifestFormat::V1,
         id: id.to_owned(),
+        number: 1,
         tag: tag.map(str::to_owned),
         installation: "5e4fb6bc-0b2f-4f0e-a8b9-3c0f4f0f9a11".to_owned(),
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
