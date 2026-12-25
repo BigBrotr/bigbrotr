@@ -62,12 +62,12 @@ const LOOKUP: usize = 500;
 /// most 20 digits and a comma.
 const AT: usize = 10_000;
 
-/// The settings of each `FINAL` read: the keys of a page, the count of the bar. `FINAL` merges
+/// The settings of each `FINAL` read: the keys of a page, the count of the bar and that of a restore. `FINAL` merges
 /// the parts of a partition side by side, so it holds the readers of the columns it reads in each active part; here
 /// only small key columns, up to 1.1 MiB per part (ClickHouse 26.8: 110 MiB at most with the staging record in 99
 /// parts of one partition, 52 MiB with 50 parts of 200,000 rows). With 600 parts, the last threshold of the governor
 /// (docs/spec/flow.md#the-governor), about 700 MiB. One thread: each thread holds readers of its own.
-const KEYS: &str = "max_threads = 1, max_block_size = 1024";
+pub(super) const KEYS: &str = "max_threads = 1, max_block_size = 1024";
 
 /// The settings of the body read. With no `FINAL` and one thread, the engine reads one part after the other, so its
 /// memory does not grow with the parts: the readers of one part and a block of 16 rows of at most `max_event_size`

@@ -391,7 +391,8 @@ async fn whole_run(
 async fn uncounted(store: &Store, pg: &tokio_postgres::Client) -> Result<i64, Error> {
     let events: i64 = bulk::limited(store.clickhouse())
         .query(&format!(
-            "SELECT toInt64(count()) FROM events FINAL {PER_PARTITION}"
+            "SELECT toInt64(count()) FROM events FINAL {PER_PARTITION}, {}",
+            scrub::KEYS
         ))
         .fetch_one()
         .await
