@@ -219,11 +219,17 @@ const JANUARY: u64 = 1_735_689_600;
 const FEBRUARY: u64 = 1_738_368_000;
 
 /// The known repeats that make January of `events` due for compaction (docs/spec/data.md#compaction, rule 2).
-/// The engine removes the parts that a rewrite replaced after 1 s, in place of 480 s: a compaction waits for that.
+/// The engine removes the parts that a rewrite replaced after 1 s, in place of 480 s: a compaction waits for that. The
+/// cleanup takes its period at the start of the table, so the table is loaded again.
 async fn repeats(db: &TempDb) {
-    let soon = "ALTER TABLE events MODIFY SETTING old_parts_lifetime = 1, cleanup_delay_period = 1, \
-                max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0";
-    db.clickhouse().query_raw(soon).execute().await.unwrap();
+    for sql in [
+        "ALTER TABLE events MODIFY SETTING old_parts_lifetime = 1, cleanup_delay_period = 1, \
+         max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0",
+        "DETACH TABLE events SYNC",
+        "ATTACH TABLE events",
+    ] {
+        db.clickhouse().query_raw(sql).execute().await.unwrap();
+    }
     let sql = "INSERT INTO repeats (tbl, part, rows) VALUES ('events', 202501, 1000)";
     db.postgres().batch_execute(sql).await.unwrap();
 }
