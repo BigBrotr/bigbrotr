@@ -4,10 +4,12 @@
 use std::collections::BTreeSet;
 
 use bigbrotr_core::policy::RESTRICTED;
+use bigbrotr_jobs::stats::health;
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
 
 use crate::month::answers;
 use crate::rebuild::{every_table, months, prune_before, rig};
-use crate::rig::{D, DAY, Ev, Rig, T};
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, after};
 
 /// The one author of the restricted events, whom they name and what they cite: no other event has these bytes.
 const WRITER: &str = "c1a7d3e5f1c2b3a4d5e6f7a8b9cadbecfd1e2f3a4b5c6d7e8f9aabbccddeeff1";
@@ -80,10 +82,23 @@ async fn tables(rig: &Rig) -> Vec<String> {
     .await
 }
 
+/// The tables and views that give `user` a trace, and those that the engine refuses it.
+async fn look(rig: &Rig, user: &str) -> (Vec<String>, BTreeSet<String>) {
+    let (mut read, mut refused) = (Vec::new(), BTreeSet::new());
+    for table in tables(rig).await {
+        match traces(rig, Some(user), &table).await {
+            Some(0) => {}
+            Some(rows) => read.push(format!("{table}: {rows}")),
+            None => _ = refused.insert(table),
+        }
+    }
+    (read, refused)
+}
+
 // Property: after the jobs of the days and of a month, and a removed month, `reader_public` reads no trace of a restricted
 // event in any table or view of the database, though the admin user finds them in the copies that the jobs left; and it
-// is refused each copy of a table with such a trace, by each of the names that a job gives one. Source of truth: the
-// events written here, and the tables that the engine lists.
+// is refused each copy of a table with such a trace, by each of the names that a job gives one. The same after a rebuild
+// of every table. Source of truth: the events written here, and the tables that the engine lists.
 #[tokio::test]
 async fn no_working_table_for_a_visitor() {
     let rig = rig().await;
@@ -122,15 +137,30 @@ async fn no_working_table_for_a_visitor() {
     assert!(copies.len() > 20, "{copies:?}");
 
     let visitor = rig.db.reader_public().await;
-    let (mut read, mut refused) = (Vec::new(), BTreeSet::new());
-    for table in tables(&rig).await {
-        match traces(&rig, Some(&visitor), &table).await {
-            Some(0) => {}
-            Some(rows) => read.push(format!("{table}: {rows}")),
-            None => _ = refused.insert(table),
-        }
-    }
+    let (read, refused) = look(&rig, &visitor).await;
     assert_eq!(read, Vec::<String>::new());
     let open: Vec<&String> = copies.difference(&refused).collect();
     assert_eq!(open, Vec::<&String>::new());
+
+    // A rebuild puts another table under each name and takes the copies away. The tables of the census need a day that a
+    // later round ended.
+    rig.ch(&format!(
+        "INSERT INTO rounds (round, monitor, started, finished, canary, status) \
+         VALUES (1, 1, {T}, {T} + 300, 'ok', 'ok'), (2, 1, {T} + {DAY}, {T} + {DAY} + 300, 'ok', 'ok')"
+    ))
+    .await;
+    health::run(rig.job(), after(D + 2)).await.unwrap();
+    let names = rebuild::names().unwrap();
+    let again = Box::pin(rebuild::run(
+        rig.job(),
+        &names,
+        Removed::Keep,
+        after(D + 2),
+        ONE,
+    ));
+    let again = rig.beside_collect(again).await.unwrap().unwrap();
+    assert!(again.failed.is_empty(), "{:?}", again.failed);
+    assert!(traces(&rig, None, "author_kind").await > Some(0));
+    let (read, _) = look(&rig, &visitor).await;
+    assert_eq!(read, Vec::<String>::new());
 }

@@ -613,6 +613,8 @@ async fn counts_do_not_tell() {
     let (with, without) = (serve(&with).await, serve(&without).await);
     let p = "%23p";
     let count = "/v1/events/count";
+    // a list with no end takes the minute of the request, which can pass between the two reads
+    let list = "/v1/events?until=2026-12-31";
     let of_people = [
         format!("{count}?{p}={RECEIVER}"),
         format!("{count}?{p}={RECEIVER}&by=kind"),
@@ -624,11 +626,11 @@ async fn counts_do_not_tell() {
         format!("{count}?%23t={MARK}"),
         format!("{count}?search={WORD}"),
         format!("{count}?search={WORD}&authors={WRITER}"),
-        format!("/v1/events?search={WORD}&limit=2"),
+        format!("{list}&search={WORD}&limit=2"),
         format!("/v1/authors/{WRITER}"),
-        format!("/v1/events?{p}={RECEIVER}"),
-        format!("/v1/events?authors={WRITER}&limit=1"),
-        format!("/v1/events?authors={WRITER}&with=relays"),
+        format!("{list}&{p}={RECEIVER}"),
+        format!("{list}&authors={WRITER}&limit=1"),
+        format!("{list}&authors={WRITER}&with=relays"),
         format!("/v1/events/{}", id(1)),
         format!("{count}?coordinates=30078:{WRITER}:{MARK}"),
         format!("{count}?since=2020-01-01&by=kind"),

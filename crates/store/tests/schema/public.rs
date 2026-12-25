@@ -463,7 +463,7 @@ const NO_NAME: [&str; 13] = [
 
 /// The tables with an id or a key and no kind that the anonymous reader reads whole, each with the reason that no row of
 /// it tells that a person has an event of a restricted kind.
-const OPEN: [(&str, &str); 9] = [
+const OPEN: [(&str, &str); 10] = [
     (
         "author_counts",
         "counts of kinds 1, 7 and 1984, and a first time without the restricted kinds",
@@ -474,6 +474,10 @@ const OPEN: [(&str, &str); 9] = [
         "the ids that events of the kinds 1, 6, 7, 16, 1111 and 9735 name",
     ),
     ("deletion", "the targets that a public kind 5 or 62 names"),
+    (
+        "prune_log",
+        "the ids and the keys that the operator removed, of any kind, and how many rows: an answer gives none of the three",
+    ),
     ("rank", "the ranking over kind 3"),
     (
         "rank_runs",
@@ -481,7 +485,7 @@ const OPEN: [(&str, &str); 9] = [
     ),
     (
         "sessions",
-        "ids that a relay did not serve, of any kind: no kind, key or tag is beside them, and no route reads them",
+        "ids that a relay did not serve, of any kind: no kind, key or tag is beside them, and an answer gives none",
     ),
     (
         "transitions",
@@ -567,9 +571,10 @@ async fn policy_on_each_table() {
     for (table, name, kind) in columns {
         let has = tables.entry(table).or_default();
         has.0 |= name == "kind" && kind.contains("UInt16");
-        // The column `row` of `prune_stats` is the text of a row of another table, with the keys in it.
+        // The column `row` of `prune_stats` is the text of a row of another table, with the keys in it, and `arg` of
+        // `prune_log` that of a removal by an id or a key.
         has.1 |= kind.contains("FixedString(") && !NO_NAME.contains(&name.as_str())
-            || name == "row" && kind.contains("String");
+            || ["arg", "row"].contains(&name.as_str()) && kind.contains("String");
         has.2 |= name == "restricted";
     }
     let (reader, public) = (db.reader().await, db.reader_public().await);
