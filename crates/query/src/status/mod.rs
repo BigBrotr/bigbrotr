@@ -627,7 +627,7 @@ pub struct Limits {
     /// Bytes a calendar month; `None` for no limit.
     pub transfer_per_month: Option<u64>,
     /// The global pace of new connections, a second.
-    pub new_connections_per_second: usize,
+    pub new_connections_per_second: u32,
     pub collect_memory: u64,
     pub clickhouse_memory: u64,
     pub postgres_memory: u64,

@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::pace::OwnHosts;
+use bigbrotr_core::path::{census_gap, collect_gap};
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::time::quantity;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
@@ -64,7 +65,7 @@ use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
     Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Layout, MESSAGE_POOL,
-    POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list, census_gap, need,
+    POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list, need,
     sockets_of_need, whole_gb,
 };
 use estimate::Estimate;
@@ -134,7 +135,7 @@ pub(crate) struct Config {
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
-    pub(crate) new_connections_per_second: usize,
+    pub(crate) new_connections_per_second: u32,
     /// The hosts of the user, where no limit of a host or of its address holds.
     pub(crate) own_hosts: OwnHosts,
     pub(crate) search: Search,
@@ -317,8 +318,8 @@ pub(crate) struct FromKeys {
     pub(crate) collects: bool,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
-    pub(crate) new_connections_per_second: usize,
-    /// The gaps between two opens of collect and of the census (`derived::collect_gap`, `derived::census_gap`): the
+    pub(crate) new_connections_per_second: u32,
+    /// The gaps between two opens of collect and of the census (`core::path`): the
     /// one place of their parts of `new_connections_per_second`.
     pub(crate) collect_gap: Duration,
     pub(crate) census_gap: Duration,
@@ -366,8 +367,8 @@ impl FromKeys {
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,
-            collect_gap: derived::collect_gap(config.new_connections_per_second),
-            census_gap: derived::census_gap(config.new_connections_per_second),
+            collect_gap: collect_gap(config.new_connections_per_second),
+            census_gap: census_gap(config.new_connections_per_second),
             since: config.since.resolve(today),
             filters: Filters::of(&config.kinds),
         }
@@ -729,7 +730,7 @@ impl Origin {
 const TOP_LEVEL: &str = "the top level";
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
-const NEW_CONNECTIONS_MAX: usize = 1000;
+const NEW_CONNECTIONS_MAX: u32 = 1000;
 /// The most of `cores`: above every machine.
 const CORES_MAX: u64 = 1024;
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).
@@ -1679,11 +1680,11 @@ impl File {
     }
 
     /// `new_connections_per_second`: a whole number from 1 to `NEW_CONNECTIONS_MAX`. 0 would open no connection.
-    fn new_connections(&mut self, item: &Item<'_>) -> Option<usize> {
+    fn new_connections(&mut self, item: &Item<'_>) -> Option<u32> {
         if let DeValue::Integer(i) = item.get_ref()
             && let Some(n) = i64::from_str_radix(i.as_str(), i.radix())
                 .ok()
-                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| u32::try_from(n).ok())
                 .filter(|n| (1..=NEW_CONNECTIONS_MAX).contains(n))
         {
             return Some(n);

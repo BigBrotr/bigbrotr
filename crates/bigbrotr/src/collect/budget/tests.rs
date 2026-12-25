@@ -208,7 +208,7 @@ async fn budget(db: &TempDb, time: &Manual, urls: &[RelayUrl]) -> (Budget, Table
         board.add(bigbrotr_core::RelayId(i), url.clone(), 0);
     }
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let budget = Budget::start(coordination, table.clone(), clock.clone(), board).await;
+    let budget = Budget::start(coordination, (table.clone(), 20), clock.clone(), board).await;
     (budget, table, clock)
 }
 

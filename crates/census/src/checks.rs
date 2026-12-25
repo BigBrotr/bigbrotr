@@ -78,6 +78,7 @@ use crate::monitor::{self, Check, Document, NoDocument, Open, Read, ReadEnd, Rea
 use crate::nip11::{self, Bad};
 use crate::offset::Offsets;
 use crate::own::Monitor;
+use crate::pacer::Pacer;
 use crate::part::{Parts, Share, Unit, Use};
 use crate::places::{Editions, Places};
 use crate::probe::Probes;
@@ -142,6 +143,8 @@ pub struct Net<R> {
     tor: Semaphore,
     /// The times that the hosts of the `nip11` checks say.
     offsets: Offsets,
+    /// Learns the pace of the installation; `None`: the pace of the table stays as it is.
+    pub(crate) pacer: Option<Pacer>,
     /// The comparisons of the alias test that open their two sockets now: one fewer than the sockets of the census on
     /// an address. As many as the sockets could each hold one and wait for the other without end.
     pub(crate) pairs: Semaphore,
@@ -226,6 +229,7 @@ impl<R> Net<R> {
             changed: Mutex::default(),
             tor: Semaphore::new(TOR_PARALLEL),
             offsets: Offsets::default(),
+            pacer: None,
             pairs: Semaphore::new(Part::CENSUS.other_sockets - 1),
         }
     }
@@ -249,6 +253,13 @@ impl<R> Net<R> {
     pub fn with_own_hosts(mut self, own: OwnHosts) -> Net<R> {
         self.table.own_hosts(own.clone());
         self.parts = self.parts.with_own(own);
+        self
+    }
+
+    /// The dialer of a run that learns the pace of the installation under the key `[resources]
+    /// new_connections_per_second` (docs/spec/collect.md#learned-pace). After `in_role`, which says whether collect runs.
+    pub fn with_learned_pace(mut self, key: u32) -> Net<R> {
+        self.pacer = Some(Pacer::new(key, self.beside_live));
         self
     }
 
@@ -1247,13 +1258,14 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         else {
             return Err(Done::Late);
         };
-        self.ended(
-            s,
-            &r.url,
-            status.as_deref(),
-            (&open, read.as_ref(), requested),
-        )
-        .await;
+        self.net
+            .ended(
+                s,
+                &r.url,
+                status.as_deref(),
+                (&open, read.as_ref(), requested),
+            )
+            .await;
         let http = Check::http(&open).row(s);
         Ok(([Check::Open(open).row(s), Check::Read(read).row(s)], http))
     }
@@ -1337,7 +1349,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             Err(why) => Got::Row(Check::Nip11(Err(why)).row(s)),
         })
     }
+}
 
+impl<R: Resolve + Sync> Net<R> {
     /// What a check of `url`, the relay of `s`, leaves once it has ended (`Net::open_read`), of a round or of a probe of
     /// the canary: its `REQ` and its refused answer in the day counters of the relay, the pause of the host for both
     /// roles after a refused answer, and the time of an answer. `status`: the row of the relay before the check.
@@ -1348,9 +1362,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         status: Option<&RelayStatus>,
         (open, read, requested): (&Open, Option<&Read>, bool),
     ) {
-        let table = &self.net.table;
+        let table = &self.table;
         if requested {
-            self.net.asks.request(s.relay, s.at_ms);
+            self.asks.request(s.relay, s.at_ms);
         }
         let refused = monitor::refusal(open, read, s.at_ms);
         // The first answer that is no flat no after the 403 rule ends the run of refusals of the host, and a refusal
@@ -1364,14 +1378,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 -bigbrotr_core::refusal::SPREAD_PERMILLE..=bigbrotr_core::refusal::SPREAD_PERMILLE,
             );
             let pause = table.refused(url, refusal, own, spread);
-            self.net.refusal(s.relay, s.at_ms, pause, refusal).await;
+            self.refusal(s.relay, s.at_ms, pause, refusal).await;
         } else if read.is_some_and(|r| matches!(r.end, ReadEnd::Eose | ReadEnd::Event)) {
             table.on_success(url);
         }
     }
-}
 
-impl<R: Resolve + Sync> Net<R> {
     /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count, there and in
     /// the part of the census with `share`; it leaves the relay `kept` connections of its hour. Its rows of PostgreSQL
     /// are those of this time: the round began up to a slice before.

@@ -143,6 +143,13 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// What the row that a probe left at `renewed_ms` says at `now_ms`: no longer renewed for `KEEP_MS`, nothing.
+    pub fn at(row: Option<(i64, Kept)>, now_ms: i64) -> Kept {
+        row.filter(|(renewed_ms, _)| now_ms.saturating_sub(*renewed_ms) < KEEP_MS)
+            .map(|(_, kept)| kept)
+            .unwrap_or_default()
+    }
+
     /// The pace of the host under the key.
     pub fn pace(&self, key: u32) -> u32 {
         self.learned.map_or(key, |l| l.pace.min(key)).max(1)
@@ -507,11 +514,39 @@ mod tests {
         assert_eq!(kept(8).pace(20), 8);
         assert_eq!(kept(8).pace(5), 5, "the key is the ceiling");
         assert_eq!(Kept::default().pace(20), 20);
+        assert_eq!(Kept::at(None, 5), Kept::default());
+        assert_eq!(Kept::at(Some((5, kept(8))), 5 + DAY - 1), kept(8));
+        assert_eq!(Kept::at(Some((5, kept(8))), 5 + DAY), Kept::default());
         // A lower key than what was learned holds, and goes: the path took more than it.
         let mut l = Learner::new(5, true, kept(8));
         feed(&mut l, TICKS, 50, 50);
         l.round(Path::Works, 1);
         assert_eq!(l.kept(), Kept::default());
+    }
+
+    // Property: every value that `config check` takes, 1 to 1,000, gives the census a gap of ⌈4,000 / value⌉
+    // ms and collect one of ⌈4,000 / (3 × value)⌉ ms, never zero, so no role that dials at the gap of its file runs
+    // unpaced (`Table::pace` reads a zero gap as no pace). Source of truth: the formula of
+    // docs/spec/config.md#resources, checked by the definition of the ceiling: the smallest whole m with m × parts >=
+    // 4,000.
+    #[test]
+    fn gaps_never_zero() {
+        let ceiling = |m: u128, parts: u128| m * parts >= 4_000 && (m - 1) * parts < 4_000;
+        for value in 1..=1_000_u32 {
+            let census = census_gap(value).as_millis();
+            let collect = collect_gap(value).as_millis();
+            assert!(
+                census > 0 && ceiling(census, value.into()),
+                "{value}: {census} ms"
+            );
+            assert!(
+                collect > 0 && ceiling(collect, 3 * u128::from(value)),
+                "{value}: {collect} ms"
+            );
+        }
+        assert_eq!(census_gap(1), Duration::from_secs(4));
+        assert_eq!(census_gap(5), Duration::from_millis(800));
+        assert_eq!(census_gap(1_000), Duration::from_millis(4));
     }
 
     // Property: the counts of a process that started again are all new.

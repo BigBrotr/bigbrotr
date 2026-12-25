@@ -28,11 +28,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::pace::OwnHosts;
+use bigbrotr_core::path::Opens;
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, reached};
 use tokio::sync::{Notify, mpsc};
 
+use crate::dial::{Outcomes, Tcp};
 use crate::metrics::{AnswerLabel, NetMetrics};
 
 mod cdn;
@@ -44,7 +46,7 @@ pub const OPENS_PER_SECOND: usize = 4;
 /// a second of the whole host. Each process that dials relays paces its table at its part of the key, as a gap
 /// between two opens (`Table::pace`; docs/spec/config.md#resources). A start value, no limit measured on any path
 /// (`DECISIONS.md`, the row of the key).
-pub const NEW_CONNECTIONS_PER_SECOND: usize = 20;
+pub const NEW_CONNECTIONS_PER_SECOND: u32 = 20;
 /// Live sockets of collect per address; the relays beyond get socket state `revisit`.
 pub const LIVE_SOCKETS: usize = 32;
 /// History, audit and body fetch sockets of collect per address.
@@ -578,6 +580,8 @@ struct State {
     pool: Pool,
     /// Where each new connection goes (`Table::new_connections`); `None`: nowhere.
     counted: Option<mpsc::UnboundedSender<NewConnection>>,
+    /// What the dials did since the start (`Table::opens`).
+    done: Opens,
 }
 
 impl State {
@@ -709,6 +713,32 @@ impl Table {
     /// paced, has no global pace. An open that waits for its turn holds none: a cancelled one frees it.
     pub fn pace(&self, gap: Duration) {
         self.inner.state().pace = (!gap.is_zero()).then_some(gap);
+    }
+
+    /// What the dials of the process did since its start, for the pace that the census learns
+    /// (docs/spec/collect.md#learned-pace). Its `live` is 0: the table does not know which sockets are connected.
+    pub fn opens(&self) -> Opens {
+        self.inner.state().done
+    }
+
+    /// The race of a dial to the addresses of a relay ended with `outcomes`; of a race that was won, that of the winner
+    /// alone, as the loser can still run.
+    pub(crate) fn raced(&self, outcomes: Outcomes) {
+        let passed = |tcp| matches!(tcp, Tcp::Ok | Tcp::PortClosed);
+        let done = &mut self.inner.state().done;
+        if let Some(tcp) = outcomes.v4.filter(|tcp| *tcp != Tcp::NotTried) {
+            done.v4.add(passed(tcp));
+        }
+        // A host with no IPv6 says nothing of its path.
+        if let Some(tcp) = (outcomes.v6).filter(|tcp| !matches!(tcp, Tcp::NotTried | Tcp::Monitor))
+        {
+            done.v6.add(passed(tcp));
+        }
+    }
+
+    /// The dial of an actor whose dial before did not fail reached its relay, or did not.
+    pub(crate) fn fresh(&self, passed: bool) {
+        self.inner.state().done.fresh.add(passed);
     }
 
     /// From now on the table holds its process to `part`: the census sets `Part::CENSUS` on the table of its process
@@ -916,6 +946,7 @@ impl Table {
         if let Some(opens) = opens {
             opens.take(now);
         }
+        state.done.turns += 1;
         Ok(())
     }
 

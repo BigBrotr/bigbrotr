@@ -55,7 +55,7 @@ fn add_names_the_one_way() {
 }
 
 /// The census gap of `[resources] new_connections_per_second = key`, from a file read as `config check` reads it.
-fn census_gap(key: usize) -> Duration {
+fn census_gap(key: u32) -> Duration {
     let example = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../config/example.toml"

@@ -18,6 +18,7 @@ use std::time::Duration;
 use bigbrotr_census::checks::{CLI_GAP, Net, PARALLEL};
 use bigbrotr_census::validate::{self, Outcome};
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::path::census_gap;
 use bigbrotr_core::url::{Network, RelayUrl, reference};
 use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
@@ -36,7 +37,7 @@ use tokio::task::JoinSet;
 use super::normalize::rejection;
 use crate::cli::{COPY_OR_GIVE, Failure, Global, Out, RelayAddArgs, Style, out_of_sight};
 use crate::config::Relays;
-use crate::date::unix_ms;
+use crate::date::{now_ms, unix_ms};
 use crate::host::{Resolver, engine_addresses, no_address, tor_proxy};
 use crate::login::User;
 use crate::render::form::{count, first_width, second, word};
@@ -170,12 +171,18 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
                 .await
                 .map_err(|e| Failure::store(&e))
         };
+        let coordination = connect(pg.clone()).await?;
+        // The path carries both roles and this command.
+        let kept = coordination.path(now_ms()).await;
+        let pace = kept
+            .map_err(|e| Failure::store(&e))?
+            .pace(derived.new_connections_per_second);
         let net = net(
             config.guard(engines, tor),
             resolver,
             clock,
-            connect(pg.clone()).await?,
-            (inputs.len(), derived.census_gap),
+            coordination,
+            (inputs.len(), census_gap(pace)),
         )
         .with_own_hosts(config.own_hosts.clone());
         let writes = connect(pg).await?;
@@ -194,8 +201,8 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// The dialer of `relay add` for `urls` URLs: a table paced at `census_gap` (the census part of `[resources]
-/// new_connections_per_second`) for a list, and with no pace for one URL, which waits for no turn.
+/// The dialer of `relay add` for `urls` URLs: a table paced at `census_gap` (the census part of the pace of
+/// the host) for a list, and with no pace for one URL, which waits for no turn.
 pub(crate) fn net<R: Resolve>(
     guard: Guard,
     resolver: R,

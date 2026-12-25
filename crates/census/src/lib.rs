@@ -28,6 +28,7 @@ pub mod nip11;
 pub mod nip66;
 mod offset;
 pub mod own;
+mod pacer;
 pub mod part;
 pub mod places;
 pub mod probe;

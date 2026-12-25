@@ -275,8 +275,7 @@ impl Parts for View {
                 bandwidth_bytes_per_s: self.limits.bandwidth,
                 live_pool_bytes: self.limits.live_pool,
                 cold_quota_bytes: self.limits.cold_quota,
-                new_connections_per_s: u64::try_from(self.limits.new_connections_per_second)
-                    .unwrap_or(u64::MAX),
+                new_connections_per_s: self.limits.new_connections_per_second.into(),
                 wanted_max: self.governor.wanted_max,
             },
         }

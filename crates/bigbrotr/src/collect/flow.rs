@@ -29,6 +29,7 @@ use bigbrotr_core::permit::{Credit, Pool, PoolKind};
 use bigbrotr_core::{EventId, Method, RelayId};
 use bigbrotr_net::actor::status::{Socket, Status};
 use bigbrotr_net::actor::{Handle, LiveSub};
+use bigbrotr_net::addr::Table;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_store::governor::{self, Clock, Governor, Live, Neg};
@@ -582,6 +583,8 @@ pub(super) struct Summary {
     pub(super) tally: Tally,
     pub(super) pool: Pool,
     pub(super) net: NetMetrics,
+    /// Its counts of the dials go into the row, for the pace that the census learns.
+    pub(super) table: Table,
     pub(super) map: SharedMap,
     /// The memory of history, which the stage and the runner fill.
     pub(super) account: Account,
@@ -1054,6 +1057,7 @@ impl Flow {
             memory_hold: self.memory.held(),
             map_entries: Some(entries),
             verify: Some(stages::Worked::of(&self.summary.verify)),
+            opens: self.summary.table.opens(),
         }
     }
 }

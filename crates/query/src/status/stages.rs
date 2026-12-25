@@ -2,6 +2,7 @@
 //! bottleneck rule that reads it (docs/spec/flow.md#status). `status` owns this shape; collect fills it (#1416).
 
 use bigbrotr_core::doc::{CollectRelays, Ingest, every_key_required};
+use bigbrotr_core::path::Opens;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +35,9 @@ pub struct Collect {
     /// The sample of the seen-on-no-other shares; `None` in a part that does not say it.
     #[serde(default)]
     pub no_other: Option<NoOther>,
+    /// The counts of its dials, which the census reads (docs/spec/collect.md#learned-pace).
+    #[serde(default)]
+    pub opens: Opens,
     pub relays: CollectRelays,
     pub ingest: Ingest,
     pub lag: Lag,

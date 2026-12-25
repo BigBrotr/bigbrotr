@@ -324,6 +324,11 @@ impl Probe {
         self.relays.passed() && self.dns()
     }
 
+    /// Two relays did not answer.
+    pub(crate) fn failed(&self) -> bool {
+        self.relays.failed()
+    }
+
     fn dns(&self) -> bool {
         self.names.asked == 0 || self.names.answered > 0
     }
@@ -493,7 +498,7 @@ impl<R: Resolve + Sync> Canary<R> {
     /// rows. `Err` when the registry, the budget or the counts of the pool cannot be read.
     pub async fn probe(
         &mut self,
-        checks: &Checks<'_, R>,
+        (net, of): (&Net<R>, Installation),
         store: &Store,
         clock: &dyn chain::Clock,
         ended_ms: i64,
@@ -502,7 +507,7 @@ impl<R: Resolve + Sync> Canary<R> {
         let relay = |url: &RelayUrl| registry.iter().find(|r| r.url == *url);
         let pool = self
             .pools
-            .at(store, &registry, checks.installation(), ended_ms)
+            .at(store, &registry, of, ended_ms)
             .await
             .map_err(Error::Store)?;
         if pool.urls != self.pool {
@@ -535,7 +540,7 @@ impl<R: Resolve + Sync> Canary<R> {
             }
             let asks = batch.iter().map(|url| async {
                 let found = find(resolver, url).await;
-                ask(checks, (url, relay(url)), found, None, (clock, 0)).await
+                ask(net, (url, relay(url)), found, None, (clock, 0)).await
             });
             for a in join_all(asks).await {
                 if let Some(a) = a? {
@@ -576,7 +581,7 @@ impl<R: Resolve + Sync> Canary<R> {
                         break;
                     };
                     let of = (&url, relay(&url));
-                    if let Some(a) = ask(checks, of, found, Some(family), (clock, from_ms)).await? {
+                    if let Some(a) = ask(net, of, found, Some(family), (clock, from_ms)).await? {
                         a.count(&mut probe);
                         answers.push(a);
                     }
@@ -778,13 +783,12 @@ fn other(family: Family) -> Family {
 /// with `over`, on those of that family alone. `None`: not asked, with no connection, as `allowed` does not let it, or
 /// as its dial would wait for the next hour (`Turn::open`). `when`: as in `allowed`.
 async fn ask<R: Resolve + Sync>(
-    checks: &Checks<'_, R>,
+    net: &Net<R>,
     of: (&RelayUrl, Option<&CensusRelay>),
     found: Found,
     over: Option<Family>,
     when: (&dyn chain::Clock, i64),
 ) -> Result<Option<Answer>, Error> {
-    let net = checks.net();
     let (url, relay) = of;
     let Some(Allowed {
         turn,
@@ -822,8 +826,7 @@ async fn ask<R: Resolve + Sync>(
     let relay = relay.map(|r| (r.id, r.host));
     if let Some((relay, host)) = relay {
         let s = Subject { relay, host, at_ms };
-        checks
-            .ended(s, url, status, (&open, read.as_ref(), requested))
+        net.ended(s, url, status, (&open, read.as_ref(), requested))
             .await;
     } else if let Some((refusal, own)) = monitor::refusal(&open, read.as_ref(), at_ms) {
         // No row counts a relay that the registry does not have; its host is paused for both roles as any other.

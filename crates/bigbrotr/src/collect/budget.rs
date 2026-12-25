@@ -11,6 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, NewConnection, Table};
 use bigbrotr_store::coordination::Coordination;
@@ -133,6 +134,8 @@ pub(super) struct Budget {
     /// Connections whose count was not written: written again at the next read, while their hour runs. A count whose
     /// connection ended can be in the row already; then the relay counts one more than it got, never one less.
     waiting: VecDeque<NewConnection>,
+    /// `[resources] new_connections_per_second`, the most that the pace of the host can be.
+    key: u32,
 }
 
 impl Budget {
@@ -140,7 +143,7 @@ impl Budget {
     /// counts of the others, those of a collect before this one with them.
     pub(super) async fn start(
         coordination: Coordination,
-        table: Table,
+        (table, key): (Table, u32),
         clock: Arc<dyn Clock>,
         board: Board,
     ) -> Budget {
@@ -157,6 +160,7 @@ impl Budget {
             opened,
             written: Written::default(),
             waiting: VecDeque::new(),
+            key,
         };
         budget.read().await;
         budget
@@ -205,6 +209,10 @@ impl Budget {
     /// Reads what the others counted and tells the table. While the rows cannot be read the table keeps the counts of
     /// the last read; the others open nothing then, as each reads the same rows before it dials.
     async fn read(&mut self) {
+        // The pace that the census learned (docs/spec/collect.md#learned-pace); with no answer it stays as it is.
+        if let Ok(kept) = self.coordination.path(self.told.clock.unix_ms()).await {
+            self.told.table.pace(collect_gap(kept.pace(self.key)));
+        }
         self.told.tell(&self.board.all());
         let hour_ms = self.told.hour();
         for new in std::mem::take(&mut self.waiting) {

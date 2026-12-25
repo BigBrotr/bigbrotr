@@ -1,0 +1,139 @@
+//! The census learns the pace of the new connections that the path of the network carries, for both roles that dial
+//! (docs/spec/collect.md#learned-pace). The rule is `core::path`; here are its inputs, the counts of both roles at each
+//! 10 s tick and the probes of the canary, and its outputs, the pace of this process and the row `path_pace`, which
+//! collect reads.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use bigbrotr_core::path::{Kept, Learner, Opens, Path, census_gap};
+use bigbrotr_store::chain::Clock;
+use tokio::sync::{Notify, watch};
+
+use crate::Error;
+use crate::canary::{Family, Probe};
+use crate::checks::{Net, system_time};
+
+pub(crate) struct Pacer {
+    state: Mutex<State>,
+    /// The dials of collect fail: a probe says at once whether the path broke.
+    due: Notify,
+}
+
+struct State {
+    key: u32,
+    collects: bool,
+    learner: Learner,
+    /// The counts at the last tick: those of this process and those of collect.
+    before: (Opens, Opens),
+}
+
+impl Pacer {
+    /// `key`: `[resources] new_connections_per_second`. `collects`: collect runs in this installation.
+    pub(crate) fn new(key: u32, collects: bool) -> Pacer {
+        Pacer {
+            state: Mutex::new(State {
+                key,
+                collects,
+                learner: Learner::new(key, collects, Kept::default()),
+                before: Default::default(),
+            }),
+            due: Notify::new(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Goes on from what the last run learned, before the first dial.
+    pub(crate) async fn start<R>(&self, net: &Net<R>, clock: &dyn Clock) -> Result<(), Error> {
+        let kept = net.coordination.path(clock.now_ms()).await;
+        let kept = kept.map_err(Error::Store)?;
+        // Those of a collect that ran before.
+        let opens = net.coordination.collect_opens().await;
+        let opens = opens.map_err(Error::Store)?.unwrap_or_default();
+        let mut state = self.state();
+        state.learner = Learner::new(state.key, state.collects, kept);
+        state.before = (net.table.opens(), opens);
+        let pace = state.learner.pace();
+        net.table.pace(census_gap(pace));
+        if pace < state.key {
+            tracing::info!(pace, key = state.key, "the pace is what the path carried");
+        }
+        Ok(())
+    }
+
+    /// Reads the counts at each tick. It never ends.
+    pub(crate) async fn run<R>(&self, net: &Net<R>, mut ticks: watch::Receiver<()>) {
+        while ticks.changed().await.is_ok() {
+            // With no answer the next tick has the counts of both.
+            let Ok(collect) = net.coordination.collect_opens().await else {
+                continue;
+            };
+            let own = net.table.opens();
+            let mut state = self.state();
+            let (own_before, collect_before) = state.before;
+            let collect = collect.unwrap_or(collect_before);
+            state.before = (own, collect);
+            let opens = own.since(own_before).plus(collect.since(collect_before));
+            if state.learner.tick(opens) {
+                self.due.notify_one();
+            }
+        }
+        std::future::pending().await
+    }
+
+    /// Ends when a probe is to say at once whether the path broke.
+    pub(crate) async fn due(&self) {
+        loop {
+            self.due.notified().await;
+            if self.state().learner.pace() > 1 {
+                return;
+            }
+        }
+    }
+
+    /// What `probe`, made at `at_ms`, says of the pace: at the end of a round (`round`), or because dials failed.
+    pub(crate) async fn judged<R>(&self, net: &Net<R>, probe: &Probe, round: bool, at_ms: i64) {
+        let Some(path) = probe.path() else { return };
+        let (before, kept, pace) = {
+            let mut state = self.state();
+            let before = (state.learner.pace(), state.learner.kept().holds);
+            if round {
+                state.learner.round(path, at_ms);
+            } else {
+                state.learner.broke(path, at_ms);
+            }
+            (before, state.learner.kept(), state.learner.pace())
+        };
+        net.table.pace(census_gap(pace));
+        if pace < before.0 {
+            tracing::warn!(
+                "the network broke at {} new connections a second: {pace} a second from now",
+                before.0
+            );
+        } else if pace > before.0 {
+            tracing::info!(
+                "the network carries {} new connections a second: {pace} a second from now",
+                before.0
+            );
+        }
+        if let (None, Some(holds)) = (before.1, kept.holds) {
+            tracing::warn!("the network takes no new connection beside the {holds} that are open");
+        }
+        if let Err(e) = net.coordination.keep_path(kept, system_time(at_ms)).await {
+            tracing::warn!(error = %e, "the pace is not written; the next round writes it");
+        }
+    }
+}
+
+impl Probe {
+    /// `None`: no relay was asked, or too few to say.
+    pub(crate) fn path(&self) -> Option<Path> {
+        match (self.passed(), self.lost()) {
+            (true, Some(Family::V4)) => Some(Path::BrokenV4),
+            (true, _) => Some(Path::Works),
+            (false, _) => self.failed().then_some(Path::Broken),
+        }
+    }
+}
