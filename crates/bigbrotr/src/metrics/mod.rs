@@ -820,11 +820,11 @@ mod tests {
         // histogram; one lane of the commit limit;
         // one pool in each of the two permit families; one method of the received bytes; one socket state; one state
         // and health of the census relays; one job of the lags of maintain; one series per alert rule; the version and
-        // the commit; the five states of the verdict.
+        // the commit; the five states of the verdict; the two lanes of the tail of serve.
         let rules = crate::alerts::RULES.len();
         assert_eq!(
             labels,
-            15 * 2 + 12 + 1 + 2 + (13 + 2) * 2 + 1 + 2 + 1 + 1 + 2 + 1 + rules + 2 + 5
+            15 * 2 + 12 + 1 + 2 + (13 + 2) * 2 + 1 + 2 + 1 + 1 + 2 + 1 + rules + 2 + 5 + 2
         );
     }
 
