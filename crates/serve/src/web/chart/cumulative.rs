@@ -1,10 +1,13 @@
 //! A cumulative curve: how many things, the largest first, hold together how much of the whole.
 
 use super::axis::{self, Tick};
-use super::draw::{Anchor, Drawing, FIELD, Mark, Part, Path, Pc, Px, Scale, Text, cut, width};
+use super::draw::{
+    Across, Anchor, Drawing, FIELD, Mark, Part, Path, Pc, Px, Scale, Text, cut, width,
+};
+use super::hit::{Hit, Tip};
 use super::lines::colour;
 use super::stacked::PARTS;
-use super::{Cell, Frame, Head, NO_NUMBER, both, figure, key, no_rows, single, table};
+use super::{Cell, Chart, Frame, Head, NO_NUMBER, both, figure, key, no_rows, single, table};
 use crate::web::fmt;
 use crate::web::html::Html;
 
@@ -35,7 +38,7 @@ pub struct Curve<'a> {
 
 /// Step lines on a log scale of the ranks: between two things nothing was measured, so no slope joins them. Their marks
 /// say how many things hold 50 %, 90 % and 99 %.
-pub fn cumulative(frame: &Frame<'_>, cover: &Cover<'_>) -> Html {
+pub fn cumulative(frame: &Frame<'_>, cover: &Cover<'_>) -> Chart {
     let Some(drawn) = Drawn::of(cover) else {
         return no_rows(frame);
     };
@@ -50,12 +53,7 @@ pub fn cumulative(frame: &Frame<'_>, cover: &Cover<'_>) -> Html {
         frame,
         parts.map(|((_, form), name)| (*form, name)).collect(),
     );
-    figure(
-        frame,
-        key,
-        both(frame, forms, &below),
-        numbers(frame, &drawn),
-    )
+    figure(key, both(frame, forms, &below), numbers(frame, &drawn))
 }
 
 /// The curves at the ranks that a box can show, which are the rows of the numbers too.
@@ -259,7 +257,15 @@ fn write_marks(drawing: &mut Drawing, scale: &Scale, drawn: &Drawn<'_>, i: usize
                 ("u", " %".to_owned()),
             ]
         };
-        let title = label(usize::MAX, true);
+        let lines = vec![(format!("{count} {}", drawn.things), format!("{percent} %"))];
+        let hit = Hit {
+            x: Across::Pixels(Pc(at), Px(24.0), Anchor::Middle),
+            y: Px(y - 12.0),
+            height: Px(24.0),
+            lit: None,
+            tip: Tip::over(drawing, at, y - 6.0, 0.0, lines),
+        };
+        drawing.hits.push(hit);
         drawing.marks.extend([
             Mark::Vertical {
                 x: Pc(at),
@@ -272,7 +278,6 @@ fn write_marks(drawing: &mut Drawing, scale: &Scale, drawn: &Drawn<'_>, i: usize
                 y: Px(y),
                 radius: Px(3.5),
                 class: colour(i, many),
-                title: title.into_iter().map(|(_, words)| words).collect(),
             },
         ]);
         // under the line at the right of the mark, where the line is higher; else over it at the left; and never on the

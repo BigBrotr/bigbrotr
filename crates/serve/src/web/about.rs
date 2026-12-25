@@ -65,7 +65,6 @@ struct AboutPage<'a> {
     now: Option<&'a CollectPeriod>,
     periods: Vec<Period>,
     surfaces: Vec<Surface>,
-    source: Html,
 }
 
 impl<'a> AboutPage<'a> {
@@ -76,7 +75,10 @@ impl<'a> AboutPage<'a> {
             page: Page {
                 as_of_ms: Some(doc.as_of_ms),
                 place: Some(Place::About),
-                json: json.iter().cloned().collect(),
+                sources: vec![Source {
+                    json,
+                    ..Source::new(&["bigbrotr.meta/1"], doc.as_of_ms)
+                }],
                 cli: Some("bigbrotr meta".to_owned()),
                 share: Some(Share {
                     path: PATH.to_owned(),
@@ -88,7 +90,6 @@ impl<'a> AboutPage<'a> {
             },
             title: Title {
                 kind: "About this installation".to_owned(),
-                json: json.clone(),
                 ..Title::default()
             }
             .into(),
@@ -97,11 +98,6 @@ impl<'a> AboutPage<'a> {
             now: collect.last(),
             periods: periods(collect),
             surfaces: surfaces(doc),
-            source: Source {
-                json,
-                ..Source::new(&["bigbrotr.meta/1"], doc.as_of_ms)
-            }
-            .into(),
         }
     }
 

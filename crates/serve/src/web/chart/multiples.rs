@@ -2,11 +2,12 @@
 
 use askama::Template;
 
-use super::columns::bars;
+use super::columns::{bars, lit};
 use super::draw::{Drawing, Mark, Px, Scale};
+use super::hit::draw_hits;
 use super::{
-    Column, Frame, LOW, Plot, Series, Value, draw_gaps, figure, hatches, key, named, nothing,
-    number, numbers,
+    Chart, Column, Frame, LOW, Plot, Series, Value, draw_gaps, figure, hatches, key, named,
+    nothing, number, numbers,
 };
 use crate::web::html::Html;
 
@@ -18,7 +19,7 @@ const SMALLEST: f64 = 200.0;
 
 /// One small chart for each series, with its last and its largest value in words. A stack would show the trend of its
 /// lowest part only.
-pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> Html {
+pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> Chart {
     #[derive(Template)]
     #[template(path = "chart-multiples.html")]
     struct Multiples<'a> {
@@ -65,7 +66,7 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> H
         below: plot.x.words(plot.period, n),
     });
     let numbers = numbers(frame, plot, n, &columns);
-    figure(frame, key(frame, hatches(&drawings)), body, numbers)
+    figure(key(frame, hatches(&drawings)), body, numbers)
 }
 
 /// A value with the words that it never stands without, or why there is none.
@@ -96,11 +97,13 @@ fn draw(plot: &Plot<'_>, column: &Column, n: usize) -> Drawing {
     let scale = Scale::to(most, 2.0, HEIGHT - 2.0);
     let mut drawing = Drawing::bare("ch-mult", SMALLEST, HEIGHT + 1.0);
     let column = std::slice::from_ref(column);
-    draw_gaps(&mut drawing, plot, column, n, (2.0, HEIGHT - 2.0));
-    bars(&mut drawing, plot, &scale, values, BAR);
+    draw_gaps(&mut drawing, column, n, (2.0, HEIGHT - 2.0));
+    bars(&mut drawing, &scale, values, BAR);
     drawing.marks.push(Mark::Horizontal {
         y: Px(HEIGHT + 0.5),
         class: "axis",
     });
+    let lit = lit(&scale, values, BAR);
+    draw_hits(&mut drawing, plot, (column, n), (2.0, HEIGHT), lit);
     drawing
 }

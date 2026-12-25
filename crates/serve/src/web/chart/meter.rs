@@ -4,7 +4,7 @@
 use askama::Template;
 
 use super::draw::portions;
-use super::{Cell, Frame, Head, figure, no_rows, table};
+use super::{Cell, Chart, Frame, Head, figure, no_rows, table};
 use crate::web::fmt;
 use crate::web::html::Html;
 
@@ -84,7 +84,7 @@ const WIDE: u64 = 720;
 const NARROW: u64 = 236;
 
 /// A meter with its key, its numbers and its source line: two to five parts, which add up to the whole.
-pub fn meter(frame: &Frame<'_>, parts: &[Part]) -> Html {
+pub fn meter(frame: &Frame<'_>, parts: &[Part]) -> Chart {
     if parts.iter().all(|part| part.count == 0) {
         return no_rows(frame);
     }
@@ -115,7 +115,7 @@ pub fn meter(frame: &Frame<'_>, parts: &[Part]) -> Html {
             ]
         })
         .collect();
-    figure(frame, Html::default(), body, table(frame, head, rows))
+    figure(Html::default(), body, table(frame, head, rows))
 }
 
 /// The line alone, for a place whose words or cells have its numbers beside it. Nothing for a whole of 0.

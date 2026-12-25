@@ -1,4 +1,4 @@
-<details class="chart-nums" id="nums-{{ id }}"{% if open %} open{% endif %}><summary>The numbers</summary><div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr>
+<div class="chart-nums" id="nums-{{ id }}"><h3>{{ what }}</h3><div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr>
 {%- for head in head -%}
 {%- match head -%}
 {%- when Head::Words(name) -%}<th>{{ name }}</th>
@@ -21,4 +21,4 @@
 {%- endfor -%}
 </tr>
 {%- endfor -%}
-</tbody></table></div></details>
+</tbody></table></div></div>

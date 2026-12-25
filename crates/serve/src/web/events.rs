@@ -668,7 +668,6 @@ struct EventsPage<'a> {
     next: Option<String>,
     /// The end of the data on a list by arrival: `next` is where the new events come.
     is_at_end: bool,
-    source: Html,
 }
 
 impl<'a> EventsPage<'a> {
@@ -699,7 +698,7 @@ impl<'a> EventsPage<'a> {
         let without = ["cursor", "sort", "limit"];
         let count = own.to("/v1/events/count", &without, until.as_slice());
         EventsPage {
-            title: title(json.clone(), Some(filter.sort)),
+            title: title(Some(filter.sort)),
             notice: skipped(list).or_else(|| restricted(list)),
             rows: items.map(Vec::len),
             limit: usize::from(filter.limit),
@@ -720,13 +719,14 @@ impl<'a> EventsPage<'a> {
                 .to_vec(),
             next: next.map(|next| own.to(PATH, &[], &[("cursor", next)])),
             is_at_end: is_by_arrival && is_empty && next.is_some() && next == cursor,
-            source: Source {
-                json: json.clone(),
-                sql: sql(filter),
-                ..Source::new(&[view(filter)], as_of_ms)
-            }
-            .into(),
-            page: page(base, own, filter, as_of_ms, json),
+            page: Page {
+                sources: vec![Source {
+                    json: json.clone(),
+                    sql: sql(filter),
+                    ..Source::new(&[view(filter)], as_of_ms)
+                }],
+                ..page(base, own, filter, as_of_ms, json)
+            },
             form,
             list,
             total,
@@ -796,14 +796,13 @@ fn page(
 }
 
 /// `sort`: the order of the rows, on a page that has them.
-fn title(json: Option<String>, sort: Option<EventSort>) -> Html {
+fn title(sort: Option<EventSort>) -> Html {
     let order = sort.map(|sort| match sort {
         EventSort::CreatedAt => "The events that this installation has stored, the newest first",
         EventSort::ArrivedMs => "The events in the order in which this installation stored them",
     });
     Title {
         kind: "Events".to_owned(),
-        json,
         facts: order.into_iter().map(Html::text).collect(),
         ..Title::default()
     }
@@ -946,7 +945,7 @@ fn wrong(base: Page, address: &Address, errors: &[ProblemField]) -> Html {
             place: Some(Place::Events),
             ..base
         },
-        title: title(None, None),
+        title: title(None),
         form: Form {
             is_open: true,
             ..Form::written(address, None)
@@ -1072,9 +1071,9 @@ fn refused(
         page: Page {
             as_of_ms: None,
             share: None,
-            ..page(base, own, filter, 0, json.clone())
+            ..page(base, own, filter, 0, json)
         },
-        title: title(json, None),
+        title: title(None),
         form: Form {
             is_open: true,
             ..form

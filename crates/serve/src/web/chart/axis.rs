@@ -74,6 +74,17 @@ impl Axis {
         cut.map(ToOwned::to_owned).unwrap_or(key)
     }
 
+    /// Period `k` in the words of a page, "November 2026" and "8 December 2026": what stands under a pointer.
+    pub(super) fn said(&self, k: usize) -> String {
+        let step = i64::try_from(k).unwrap_or(i64::MAX);
+        match self {
+            Axis::Time { .. } => format!("{} UTC", self.key(k)),
+            Axis::Days { first } => fmt::day_said(first.saturating_add(step)),
+            Axis::Months { year, month } => fmt::month_said(*year, month.saturating_add(step)),
+            Axis::Buckets { .. } => self.key(k),
+        }
+    }
+
     /// The head of the first column of the numbers.
     pub(super) fn head(&self, period: &str) -> String {
         match self {

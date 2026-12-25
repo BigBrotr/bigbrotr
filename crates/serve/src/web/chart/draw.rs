@@ -6,6 +6,7 @@ use std::fmt;
 use askama::Template;
 
 use super::axis::index;
+use super::hit::Hit;
 use super::{Frame, LOW};
 use crate::web::html::Html;
 
@@ -120,20 +121,17 @@ pub(super) enum Mark {
         y1: Px,
         class: &'static str,
     },
-    /// A rect that says something has a title.
     Rect {
         x: Across,
         y: Px,
         height: Px,
         class: &'static str,
-        title: String,
     },
     Dot {
         x: Pc,
         y: Px,
         radius: Px,
         class: String,
-        title: String,
     },
     /// The hatches of a drawing that has many, in one group, so that each writes only its place and its title.
     Hatches(Vec<Hatch>),
@@ -197,6 +195,8 @@ pub(super) struct Drawing {
     pub right: f64,
     pub height: Px,
     pub marks: Vec<Mark>,
+    /// The targets of the pointer, painted over every mark.
+    pub hits: Vec<Hit>,
     /// The words of hatches that found no room in the drawing: the key says them.
     pub unnamed: Vec<&'static str>,
     /// What a letter of the y axis stands for: "M is a million".
@@ -231,6 +231,7 @@ impl Drawing {
             right: 0.0,
             height: Px(height),
             marks: Vec::new(),
+            hits: Vec::new(),
             unnamed: Vec::new(),
             scale: "",
             taken: Vec::new(),
@@ -336,7 +337,6 @@ impl Drawing {
         least: f64,
         (top, height): (f64, f64),
         form: &[(&'static str, f64, f64)],
-        title: &str,
     ) {
         let own = Across::Share(Pc(from), Pc(to - from));
         let under = self.widened((from, to), least, (0.0, 1.0));
@@ -346,7 +346,6 @@ impl Drawing {
                 y: Px(top),
                 height: Px(height),
                 class: "plate",
-                title: String::new(),
             });
             for (class, y, height) in form {
                 self.marks.push(Mark::Rect {
@@ -354,7 +353,6 @@ impl Drawing {
                     y: Px(*y),
                     height: Px(*height),
                     class,
-                    title: title.to_owned(),
                 });
             }
         }
@@ -388,7 +386,6 @@ impl Drawing {
         top: f64,
         height: f64,
         words: &'static str,
-        title: String,
     ) {
         let x = self
             .widened((from, to), HATCH_MIN, (0.0, 1.0))
@@ -398,7 +395,6 @@ impl Drawing {
             y: Px(top),
             height: Px(height),
             class: "hatchbox",
-            title,
         });
         self.name_gap((from, to), top, words);
     }
@@ -419,7 +415,7 @@ impl Drawing {
     }
 
     /// A value of a period with low coverage: the hatch with the height of the value, named in the key.
-    pub(super) fn low(&mut self, x: Across, scale: &Scale, value: f64, title: String) {
+    pub(super) fn low(&mut self, x: Across, scale: &Scale, value: f64) {
         self.unnamed.push(LOW);
         let height = scale.height_of(value);
         self.marks.push(Mark::Rect {
@@ -427,7 +423,6 @@ impl Drawing {
             y: Px(scale.floor() - height),
             height: Px(height),
             class: "hatchbox lowbar",
-            title,
         });
     }
 }

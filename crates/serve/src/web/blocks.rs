@@ -6,12 +6,62 @@ use askama::Template;
 use super::fmt::{self, To};
 use super::html::Html;
 
+/// What a number is, in one or two short sentences, behind the "i" of a title (docs/spec/web.md#text). A popover of the
+/// browser: no script, and it opens with the keyboard and with a tap.
+#[derive(Clone, Debug, Template)]
+#[template(
+    source = r#"<button type="button" class="info" popovertarget="i-{{ id }}" aria-label="What is this: {{ of }}">i</button><div class="pop" id="i-{{ id }}" popover><p>{{ text }}</p></div>"#,
+    ext = "html"
+)]
+pub struct Info {
+    /// Its own in the page.
+    pub id: &'static str,
+    /// The words of the title.
+    pub of: String,
+    /// The field `meaning` of the document, where it has one.
+    pub text: String,
+}
+
+/// The answer of a page or of a block: one large number, what it is of, and its change; under it two smaller numbers at
+/// most.
+#[derive(Clone, Debug, Default, Template)]
+#[template(
+    source = r#"<p class="ans"><b class="ans-n">{{ value }}</b> <span class="ans-w">{{ words }}</span>{% if let Some(change) = change %} <span class="ans-c">{{ change }}</span>{% endif %}</p>
+{%- if !also.is_empty() %}<p class="also">{% for (value, words) in also %}<span><b>{{ value }}</b> {{ words }}</span>{% endfor %}</p>{% endif %}"#,
+    ext = "html"
+)]
+pub struct Answer {
+    pub value: Html,
+    pub words: Html,
+    pub change: Option<Html>,
+    pub also: Vec<(Html, String)>,
+}
+
+/// One value of a choice: the same page with another period, by day, of another kind.
+#[derive(Clone, Debug)]
+pub struct Choice {
+    pub text: String,
+    pub href: String,
+    pub is_here: bool,
+}
+
+/// The row over a chart that changes what it shows: one group of links for each choice.
+#[derive(Clone, Debug, Default, Template)]
+#[template(
+    source = r#"<div class="choices">{% for (name, values) in groups %}<nav aria-label="{{ name }}">{% for c in values %}<a href="{{ c.href }}"{% if c.is_here %} aria-current="true"{% endif %}>{{ c.text }}</a>{% endfor %}</nav>{% endfor %}</div>"#,
+    ext = "html"
+)]
+pub struct Choices {
+    /// What a group chooses, "Period", and its values.
+    pub groups: Vec<(&'static str, Vec<Choice>)>,
+}
+
 /// The title line of a page: the kind of thing in words, then its id, and short facts under it.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
     source = r#"<div class="title">
   <h1>{{ kind }}{% if let Some(id) = id %} <span class="ent">{{ id }}</span>{% endif %}</h1>
-  {% if let Some(json) = json %}<a class="twin" href="{{ json }}">JSON</a>{% endif %}
+  {%- if let Some(info) = info %}{{ info }}{% endif %}
 </div>{% if !facts.is_empty() %}
 <ul class="inline sub">{% for fact in facts %}<li>{{ fact }}</li>{% endfor %}</ul>{% endif %}"#,
     ext = "html"
@@ -19,8 +69,7 @@ use super::html::Html;
 pub struct Title {
     pub kind: String,
     pub id: Option<Html>,
-    /// The document of the thing, as a path of the API.
-    pub json: Option<String>,
+    pub info: Option<Html>,
     pub facts: Vec<Html>,
 }
 
@@ -75,18 +124,16 @@ pub struct Notice {
     pub ways: Vec<String>,
 }
 
-/// The source line of a block: the views it reads, "as of", and the same numbers as JSON and as SQL, where there are
-/// some. Blocks of one document have one line between them.
+/// Where the numbers of a page come from: the views, "as of", and the same numbers as JSON and as SQL, where there are
+/// some. The lines of a page stand together in "Cite, download, query" (`templates/folds.html`), one for each document.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r#"{% if !views.is_empty() %}<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if json.is_some() || sql.is_some() %}<span class="twins">
-{%- if let Some(json) = json %}<a href="{{ json }}">JSON</a>{% endif -%}
-{%- if let Some(sql) = sql %}<details><summary>SQL</summary><pre>{{ sql }}</pre></details>{% endif -%}
-</span>{% endif %}</div>{% endif %}"#,
+    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if let Some(json) = json %}<span>JSON: <a href="{{ json }}"><code>{{ json }}</code></a></span>{% endif %}
+{%- if let Some(sql) = sql %}<pre>{{ sql }}</pre>{% endif -%}
+</div>"#,
     ext = "html"
 )]
 pub struct Source {
-    /// None: another line of the page names them, and this one is not drawn.
     pub views: Vec<String>,
     /// `None` before the first acknowledged row.
     pub as_of: Option<Html>,
@@ -95,7 +142,7 @@ pub struct Source {
 }
 
 impl Source {
-    /// The line of a block that reads `views`, whose document says `as_of_ms`.
+    /// The line of what reads `views`, whose document says `as_of_ms`.
     pub fn new(views: &[&str], as_of_ms: i64) -> Source {
         Source {
             views: views.iter().map(|v| (*v).to_owned()).collect(),
@@ -115,4 +162,4 @@ macro_rules! as_html {
         }
     )+};
 }
-as_html!(Title, Notice, Source);
+as_html!(Title, Notice, Source, Info, Answer, Choices);

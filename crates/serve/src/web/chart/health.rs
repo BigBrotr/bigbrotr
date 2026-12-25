@@ -9,8 +9,8 @@ use super::draw::{
 };
 use super::strips::{names, strips};
 use super::{
-    Axis, Cell, Column, Frame, Head, Panel, Plot, Value, both, figure, gaps, hatches, key, lines,
-    no_rows, run, table,
+    Axis, Cell, Chart, Column, Frame, Head, Panel, Plot, Value, both, figure, gaps, hatches, key,
+    lines, no_rows, run, table,
 };
 use crate::web::fmt;
 use crate::web::html::Html;
@@ -80,7 +80,7 @@ pub struct Health<'a> {
 /// a day is a column of its rounds by outcome, and a day with no round is the hatch. One relay has the daily medians
 /// of its open and read checks under its strip. The numbers of a day are in the table, and the drawing does not repeat
 /// them, so that four relays leave the page its room (docs/spec/web.md#speed).
-pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_>]) -> Html {
+pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_>]) -> Chart {
     let plot = Plot {
         x: Axis::Days { first },
         period: "Day",
@@ -125,7 +125,7 @@ pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_
         let body = strips(rows.collect(), axis, below);
         (key(&mut drawings.iter()), body)
     };
-    figure(frame, key, body, numbers(frame, &plot, relays, &days))
+    figure(key, body, numbers(frame, &plot, relays, &days))
 }
 
 /// One relay: its strip, and the medians under it.

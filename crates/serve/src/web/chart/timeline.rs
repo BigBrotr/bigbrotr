@@ -6,7 +6,7 @@ use super::axis::{self, Tick, index};
 use super::draw::{
     Across, Anchor, Drawing, FIELD, Mark, NAME, Part, Path, Pc, Px, Text, cut, width,
 };
-use super::{Cell, Frame, Head, both, figure, message, no_rows, single, table};
+use super::{Cell, Chart, Frame, Head, both, figure, message, no_rows, single, table};
 use crate::web::fmt::{self, To};
 use crate::web::html::Html;
 
@@ -27,7 +27,7 @@ pub struct Arrival<'a> {
 
 /// One mark for each live sighting. A history sighting has no mark: its time says when this installation asked, not
 /// when the event came, and the numbers say how it was found.
-pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -> Html {
+pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -> Chart {
     if sightings.is_empty() {
         return no_rows(frame);
     }
@@ -50,7 +50,7 @@ pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -
         });
         both(frame, forms, &below(created_at))
     };
-    figure(frame, Html::default(), body, numbers(frame, sightings))
+    figure(Html::default(), body, numbers(frame, sightings))
 }
 
 fn below(created_at: u64) -> Html {
@@ -201,7 +201,7 @@ fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
             y: Px(words),
             anchor: Anchor::End,
             class: "",
-            parts: figures.clone(),
+            parts: figures,
         });
         let x = log.place(*delay);
         drawing.marks.extend([
@@ -214,18 +214,12 @@ fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
                 y: Px(track),
                 height: Px(1.0),
                 class: "lead-r",
-                title: String::new(),
             },
             Mark::Dot {
                 x: Pc(x),
                 y: Px(track + 0.5),
                 radius: Px(5.0),
                 class: "c-live".to_owned(),
-                title: format!(
-                    "{} · live · {} after created_at",
-                    fmt::visible(sighting.relay),
-                    text(&figures)
-                ),
             },
         ]);
     }
@@ -270,7 +264,7 @@ fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
     drawing
 }
 
-/// The host of a relay, and its scheme where it is not the common one: the title and the numbers have the whole URL.
+/// The host of a relay, and its scheme where it is not the common one: the numbers have the whole URL.
 fn host(relay: &str) -> String {
     fmt::visible(relay.strip_prefix("wss://").unwrap_or(relay))
 }
@@ -278,10 +272,6 @@ fn host(relay: &str) -> String {
 /// Whole characters that fit.
 fn characters(room: f64) -> usize {
     usize::try_from(fmt::whole(room)).unwrap_or(0).max(3)
-}
-
-fn text(parts: &[Part]) -> String {
-    parts.iter().map(|(_, words)| words.as_str()).collect()
 }
 
 fn numbers(frame: &Frame<'_>, sightings: &[Arrival<'_>]) -> Html {

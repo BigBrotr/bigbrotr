@@ -1,6 +1,6 @@
 //! The charts of the pages (docs/spec/web.md#charts), drawn by the server as SVG with classes and attributes only: the
-//! stylesheet of the design system gives every colour, and no reader needs a script. A chart is one `Html`: its key,
-//! the drawing, "The numbers" as a table, and the source line.
+//! stylesheet of the design system gives every colour, and no reader needs a script. A chart is its figure, a key and the
+//! drawing, and its values as a table, which stands with those of the other charts in the fold "The numbers" of the page.
 //!
 //! Each form of a chart is drawn twice, for a wide and for a narrow box, and the stylesheet shows the one that fits. A
 //! place along x is a percent of the plot, so a drawing grows with its box; a length in pixels that must hold (the
@@ -12,6 +12,7 @@ mod columns;
 mod cumulative;
 mod draw;
 mod health;
+mod hit;
 mod lines;
 mod meter;
 mod multiples;
@@ -25,7 +26,6 @@ use askama::Template;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 
-use super::blocks::Source;
 use super::fmt;
 use super::html::Html;
 use crate::http::{Problem, params};
@@ -99,13 +99,6 @@ impl Value {
             Value::None(words) => Some(words),
         }
     }
-
-    /// The same at the end of a title: ` · low coverage`.
-    fn noted(&self) -> String {
-        self.note()
-            .map(|words| format!(" · {words}"))
-            .unwrap_or_default()
-    }
 }
 
 /// Whether "The numbers" of the charts of a page are open: `?tables=open` (docs/spec/web.md#technology).
@@ -127,6 +120,13 @@ impl<S: Sync> FromRequestParts<S> for Tables {
     }
 }
 
+/// A chart where it stands, and its values as a table for the fold "The numbers" of its page.
+#[derive(Clone, Debug, Default)]
+pub struct Chart {
+    pub figure: Html,
+    pub numbers: Html,
+}
+
 /// What every chart has around its drawing.
 #[derive(Clone, Debug)]
 pub struct Frame<'a> {
@@ -134,8 +134,6 @@ pub struct Frame<'a> {
     pub id: &'a str,
     /// What the chart shows, in words: the name of the drawing for a reader who does not see it.
     pub what: &'a str,
-    pub source: Source,
-    pub tables: Tables,
 }
 
 /// The two axes of a chart.
@@ -182,7 +180,7 @@ fn shown(values: &[Value], n: usize) -> Vec<Value> {
 #[template(path = "chart-numbers.html")]
 struct Numbers<'a> {
     id: &'a str,
-    open: bool,
+    what: &'a str,
     head: Vec<Head>,
     rows: Vec<Vec<Cell>>,
 }
@@ -215,7 +213,7 @@ fn unrecorded(row: &[Cell]) -> bool {
 fn table(frame: &Frame<'_>, head: Vec<Head>, rows: Vec<Vec<Cell>>) -> Html {
     Html::of(&Numbers {
         id: frame.id,
-        open: frame.tables == Tables::Open,
+        what: frame.what,
         head,
         rows,
     })
@@ -269,22 +267,21 @@ fn silent(columns: &[Column], k: usize) -> Option<&'static str> {
     why
 }
 
-/// The partial of every chart: the key, the drawing in its forms, the numbers, the source line.
-fn figure(frame: &Frame<'_>, key: Html, body: Html, numbers: Html) -> Html {
+/// The partial of every chart, the key and the drawing in its forms, with its numbers beside it.
+fn figure(key: Html, body: Html, numbers: Html) -> Chart {
     #[derive(Template)]
-    #[template(path = "chart.html")]
+    #[template(
+        source = r#"<figure class="chart">{{ key }}{{ body }}</figure>"#,
+        ext = "html"
+    )]
     struct Figure {
         key: Html,
         body: Html,
-        numbers: Html,
-        source: Html,
     }
-    Html::of(&Figure {
-        key,
-        body,
+    Chart {
+        figure: Html::of(&Figure { key, body }),
         numbers,
-        source: frame.source.clone().into(),
-    })
+    }
 }
 
 /// The key: each form of a mark with its words. Nothing for a chart that names its marks beside them.
@@ -362,16 +359,11 @@ fn plotted(
     mut parts: Vec<(Form, String)>,
     forms: [Drawing; 2],
     numbers: Html,
-) -> Html {
+) -> Chart {
     parts.extend(hatches(&forms));
     let forms = forms.map(|drawing| single(frame, drawing.above(plot.unit), drawing));
     let below = plot.x.words(plot.period, n);
-    figure(
-        frame,
-        key(frame, parts),
-        both(frame, forms, &below),
-        numbers,
-    )
+    figure(key(frame, parts), both(frame, forms, &below), numbers)
 }
 
 /// In place of a drawing that has nothing to draw: an empty plot would read as zero.
@@ -389,13 +381,12 @@ fn message(lead: &str, words: &str) -> Html {
 }
 
 /// In place of a chart of no period at all.
-fn nothing(frame: &Frame<'_>) -> Html {
+fn nothing(frame: &Frame<'_>) -> Chart {
     let words = format!(
         "{}: the question names no day or month that is over.",
         frame.what
     );
     figure(
-        frame,
         Html::default(),
         message("No period to draw.", &words),
         Html::default(),
@@ -403,10 +394,9 @@ fn nothing(frame: &Frame<'_>) -> Html {
 }
 
 /// In place of a chart whose document has no row, or only zeros.
-fn no_rows(frame: &Frame<'_>) -> Html {
+fn no_rows(frame: &Frame<'_>) -> Chart {
     let words = format!("{}: the document counts nothing.", frame.what);
     figure(
-        frame,
         Html::default(),
         message("Nothing to draw.", &words),
         Html::default(),
@@ -453,17 +443,10 @@ fn gaps(
 }
 
 /// Draws the runs of periods in which no column has a value, from `top` on.
-fn draw_gaps(
-    drawing: &mut Drawing,
-    plot: &Plot<'_>,
-    columns: &[Column],
-    n: usize,
-    (top, height): (f64, f64),
-) {
+fn draw_gaps(drawing: &mut Drawing, columns: &[Column], n: usize, (top, height): (f64, f64)) {
     for (first, last, words) in gaps(n, |k| silent(columns, k)) {
-        let title = format!("{words} · {}", run(plot, first, last));
         let span = (index(first) / index(n), index(last + 1) / index(n));
-        drawing.gap(span, top, height, words, title);
+        drawing.gap(span, top, height, words);
     }
 }
 

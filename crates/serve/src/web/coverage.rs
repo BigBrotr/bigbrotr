@@ -14,8 +14,11 @@ use bigbrotr_core::time::{self, Axis, End, Time, created_day};
 use bigbrotr_query::{By, CoverageFilter, missing};
 
 use super::address::Address;
-use super::blocks::{Source, Title};
-use super::chart::{self, Band, Frame, Part, Share as Of, Tables};
+use super::blocks::{Answer, Source, Title};
+use super::chart::{
+    self, Axis as Along, Band, Chart, Frame, Part, Plot, Series, Share as Of, Tables,
+    Value as Drawn,
+};
 use super::fmt;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
@@ -49,8 +52,10 @@ pub(super) async fn coverage(
     visit: Visit,
     State(app): State<Arc<App>>,
     RawQuery(query): RawQuery,
+    tables: Tables,
     mut p: Params,
 ) -> Result<Html, Problem> {
+    p.one("tables", params::word::<String>);
     let by = p.one("by", params::word::<By>);
     let filter = filter(&mut p);
     let asked = p.page();
@@ -96,6 +101,7 @@ pub(super) async fn coverage(
         relays,
         so_far,
         collects,
+        tables,
     };
     Ok(Html::of(&CoveragePage::new(
         base, &address, &filter, &lists,
@@ -110,6 +116,7 @@ struct Lists {
     so_far: Option<StatusDoc>,
     /// This installation reads relays, so a day will be complete.
     collects: bool,
+    tables: Tables,
 }
 
 /// How far the history is before a day is complete.
@@ -125,36 +132,122 @@ fn so_far(status: &StatusDoc) -> Option<String> {
     ))
 }
 
-/// One month: the meter of its five parts, and the numbers beside it.
+/// The numbers of the months, the newest first: the table of their chart.
+#[derive(Template)]
+#[template(path = "coverage-months.html")]
+struct Months {
+    months: Vec<Month>,
+}
+
+/// One month with its five parts.
 struct Month {
     month: String,
     /// The coverage of the relays in this month.
     href: String,
     is_low: bool,
-    meter: Html,
     collected: u64,
     parts: Vec<Part>,
     weighted: Option<Html>,
     events: Html,
 }
 
-/// The five parts of the collected relays of a month, and their meter.
-pub(super) fn parts(m: &MonthRelays) -> (Html, Vec<Part>) {
+/// The five parts of the collected relays of a month.
+pub(super) fn parts(m: &MonthRelays) -> [Part; 5] {
     let part = |share, name, count| Part { share, name, count };
-    let parts = vec![
+    [
         part(Of::Yes, "covered", m.relays_covered),
         part(Of::Partly, "partly", m.partial),
         part(Of::Unknown, "refused", m.refused),
         part(Of::Unknown, "paused", m.paused),
         part(Of::Unknown, "not asked", m.not_asked),
-    ];
-    let names: Vec<&str> = parts.iter().map(|part| part.name).collect();
-    let what = format!("Coverage of {}: {}", m.month, names.join(", "));
-    (chart::meter_bar(&what, &parts), parts)
+    ]
+}
+
+/// The month as days since 1970-01-01 of its first one, and its words, "November 2026".
+fn month_said(month: &str) -> String {
+    let read = month.split_once('-');
+    let read = read.and_then(|(year, month)| Some((year.parse().ok()?, month.parse().ok()?)));
+    read.map_or_else(
+        || month.to_owned(),
+        |(year, month)| fmt::month_said(year, month),
+    )
+}
+
+/// The share of the collected relays that covered the newest month whose every day is counted.
+fn answer(items: &[MonthRelays], complete_to: &str) -> Option<Html> {
+    let last = super::home::last_month(complete_to)?;
+    let of = items.iter().find(|item| item.month == last)?;
+    let before = items.iter().skip_while(|item| item.month != last).nth(1);
+    let share = |m: &MonthRelays| fmt::ratio(m.relays_covered, m.relays_collected);
+    let low = if of.low_coverage {
+        " (low coverage)"
+    } else {
+        ""
+    };
+    let answer = Answer {
+        value: fmt::share(share(of)),
+        words: Html::text(&format!(
+            "of the relays collected covered {}{low}",
+            month_said(&of.month)
+        )),
+        change: before.map(|before| {
+            #[derive(Template)]
+            #[template(source = "{{ share }} in {{ month }}", ext = "html")]
+            struct Before {
+                share: Html,
+                month: String,
+            }
+            Html::of(&Before {
+                share: fmt::share(share(before)),
+                month: month_said(&before.month),
+            })
+        }),
+        also: vec![(
+            fmt::number(of.relays_covered),
+            format!("of {} relays", fmt::count(of.relays_collected)),
+        )],
+    };
+    Some(answer.into())
+}
+
+/// The relays of each month as a column of five parts, the oldest month first, and their table.
+fn of_months(items: &[MonthRelays], address: &Address) -> Option<Chart> {
+    let (year, first) = items.last()?.month.split_once('-')?;
+    let axis = Along::Months {
+        year: year.parse().ok()?,
+        month: first.parse().ok()?,
+    };
+    let plot = Plot {
+        x: axis,
+        period: "Month of the events",
+        unit: "relays",
+    };
+    let columns: Vec<[Part; 5]> = items.iter().rev().map(parts).collect();
+    let series: Vec<Series<'_>> = (0..5)
+        .filter_map(|i| {
+            let part = columns.first()?.get(i)?;
+            let values = columns.iter().filter_map(|parts| parts.get(i));
+            Some(Series {
+                name: part.name,
+                values: values
+                    .map(|part| Drawn::Whole(fmt::float(part.count)))
+                    .collect(),
+            })
+        })
+        .collect();
+    let frame = Frame {
+        id: "months",
+        what: "The collected relays by how they covered each month",
+    };
+    Some(Chart {
+        numbers: Html::of(&Months {
+            months: items.iter().map(|m| month(m, address)).collect(),
+        }),
+        ..chart::stacked(&frame, &plot, &series)
+    })
 }
 
 fn month(m: &MonthRelays, address: &Address) -> Month {
-    let (meter, parts) = parts(m);
     Month {
         href: address.to(
             PATH,
@@ -162,9 +255,8 @@ fn month(m: &MonthRelays, address: &Address) -> Month {
             &[("month", &m.month)],
         ),
         is_low: m.low_coverage,
-        meter,
         collected: m.relays_collected,
-        parts,
+        parts: parts(m).to_vec(),
         weighted: m.weighted_share.map(fmt::share),
         events: fmt::rounded(m.events),
         month: m.month.clone(),
@@ -228,8 +320,6 @@ fn relays(
     let frame = Frame {
         id: "bands",
         what: "History asked for",
-        source: Source::default(),
-        tables: Tables::Closed,
     };
     let drawn = chart::band_lines(&frame, axis, &bands);
     let rows = items.iter().zip(drawn.lines).map(|(item, band)| {
@@ -349,18 +439,19 @@ struct CoveragePage {
     range: Option<(Option<Html>, Option<Html>)>,
     /// The page with every time.
     all_times: String,
-    months: Option<Vec<Month>>,
+    answer: Option<Html>,
+    /// The chart of the months; empty for none.
+    months: Option<Html>,
+    /// The months with low coverage, in words.
+    low: String,
     earlier: Option<String>,
-    months_source: Html,
     relays: Option<Vec<Relay>>,
     choices: Vec<Choice>,
     key: Html,
     years: Html,
-    from: String,
     is_first: bool,
     first: String,
     next: Option<String>,
-    relays_source: Html,
 }
 
 impl CoveragePage {
@@ -381,14 +472,14 @@ impl CoveragePage {
             }
         });
         let relays_json = base.context.json(address.to(JSON, &["by"], &[]));
-        let json = [
-            months_json.clone().filter(|_| lists.months.is_some()),
-            relays_json.clone().filter(|_| lists.relays.is_some()),
-        ];
-        let months = lists.months.as_ref().map(|doc| match &doc.items {
-            CoverageItems::Months(items) => items.iter().map(|m| month(m, address)).collect(),
-            CoverageItems::Relays(_) => Vec::new(),
+        let months: Option<&[MonthRelays]> = lists.months.as_ref().map(|doc| match &doc.items {
+            CoverageItems::Months(items) => items.as_slice(),
+            CoverageItems::Relays(_) => &[],
         });
+        let chart = months.and_then(|items| of_months(items, address));
+        let day = complete_to.as_deref().unwrap_or_default();
+        let low = months.unwrap_or_default().iter().filter(|m| m.low_coverage);
+        let low: Vec<String> = low.map(|m| month_said(&m.month)).collect();
         let earlier = lists
             .months
             .as_ref()
@@ -401,12 +492,36 @@ impl CoveragePage {
         let axis = axis(items, filter, complete_to.as_deref().unwrap_or_default());
         let (rows, key, years) = relays(&base.context, items, axis);
         let next = of_relays.and_then(|doc| doc.page.next.as_deref());
+        let mut sources = Vec::new();
+        if lists.months.is_some() {
+            sources.push(Source {
+                json: months_json,
+                ..Source::new(&["bb.coverage_month"], as_of_ms)
+            });
+        }
+        if of_relays.is_some() {
+            sources.push(Source {
+                json: relays_json,
+                sql: items.first().and_then(sql),
+                ..Source::new(&["bb.coverage"], as_of_ms)
+            });
+        }
         CoveragePage {
-            title: title(json.iter().flatten().next(), complete_to.as_deref()),
+            title: Title {
+                kind: "Coverage".to_owned(),
+                facts: vec![Html::text(
+                    "how much of its past each relay was asked for, and what came of it",
+                )],
+                ..Title::default()
+            }
+            .into(),
             page: Page {
                 as_of_ms: Some(as_of_ms),
                 place: Some(Place::Coverage),
-                json: json.into_iter().flatten().collect(),
+                tables: lists.tables,
+                numbers: chart.iter().map(|chart| chart.numbers.clone()).collect(),
+                method: method(complete_to.as_deref(), of_relays.map(|_| axis.0)),
+                sources,
                 share: Some(Share {
                     path: address.to(PATH, &["cursor", "limit"], &[]),
                     description: "How much of the history of each collected relay was asked for, \
@@ -423,28 +538,18 @@ impl CoveragePage {
                 (day(filter.since), day(filter.until))
             }),
             all_times: address.to(PATH, &["cursor", "month", "since", "until"], &[]),
-            months,
+            answer: months.and_then(|items| answer(items, day)),
+            low: low.join(", "),
+            months: months.map(|_| chart.map(|chart| chart.figure).unwrap_or_default()),
             earlier: earlier
                 .map(|next| address.to(PATH, of_months, &[("by", "month"), ("cursor", next)])),
-            months_source: Source {
-                json: months_json,
-                ..Source::new(&["bb.coverage_month"], as_of_ms)
-            }
-            .into(),
             relays: of_relays.map(|_| rows),
             choices: choices(address, filter),
             key,
             years,
-            from: created_day(axis.0),
             is_first: !address.has("cursor"),
             first: address.to(PATH, &["by", "cursor"], &[]),
             next: next.map(|next| address.to(PATH, &["by"], &[("cursor", next)])),
-            relays_source: Source {
-                json: relays_json,
-                sql: items.first().and_then(sql),
-                ..Source::new(&["bb.coverage"], as_of_ms)
-            }
-            .into(),
         }
     }
 
@@ -469,14 +574,34 @@ fn sql(item: &RelayCoverage) -> Option<String> {
     })
 }
 
-fn title(json: Option<&String>, complete_to: Option<&str>) -> Html {
-    let what = "how much of its past each relay was asked for, and what came of it";
-    let day = complete_to.map(|day| fmt::said(&format!("complete to {day}")));
-    Title {
-        kind: "Coverage".to_owned(),
-        json: json.cloned(),
-        facts: [Html::text(what)].into_iter().chain(day).collect(),
-        ..Title::default()
+/// How the two lists are counted. `from`: the first second of the bands.
+fn method(complete_to: Option<&str>, from: Option<u64>) -> Vec<Html> {
+    let Some(day) = complete_to else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!(
+        "The lists are counted once a day, and complete to {day}."
+    )];
+    lines.extend(
+        [
+            "A month is that of the date in the event (created_at).",
+            "Collected: the relays read at any time from the start of the month to the last complete day, so an older \
+             month has more.",
+            "Covered, partly, refused, paused, not asked: each collected relay is counted once, in the first of them that \
+             holds for it. An ok session covers the month; a session covers a part of it; the relay refused; its host is \
+             paused; no session asked yet. The five add up to collected.",
+            "Weighted: the covered share with each relay weighted by its events of the three months before.",
+            "Low coverage: a month whose covered share or weighted share is under 0.8. A number that rests on it says \
+             so: these months are the denominators of the statistics.",
+        ]
+        .map(ToOwned::to_owned),
+    );
+    if let Some(from) = from {
+        lines.push(format!(
+            "Each band runs from {}, and a thin line marks each new year. Covered: the share of the asked time with an \
+             ok session.",
+            created_day(from)
+        ));
     }
-    .into()
+    lines.iter().map(|line| fmt::said(line)).collect()
 }

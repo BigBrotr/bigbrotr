@@ -121,6 +121,21 @@ pub fn number(n: impl Whole) -> Html {
     Html::of(&Value { value: &value })
 }
 
+/// `1 relay`, `1,993 relays`.
+pub fn relays(n: impl Whole) -> Html {
+    #[derive(Template)]
+    #[template(source = "{{ number }}&nbsp;{{ word }}", ext = "html")]
+    struct Relays {
+        number: Html,
+        word: &'static str,
+    }
+    let word = if n.whole() == 1 { "relay" } else { "relays" };
+    Html::of(&Relays {
+        number: number(n.whole()),
+        word,
+    })
+}
+
 /// `88 ms`.
 pub fn quantity(value: &str, unit: &str) -> Html {
     Html::of(&Quantity {
@@ -321,6 +336,36 @@ pub(super) fn clock(ms: i64, to: To) -> String {
 /// `2026-12-08`, from days since 1970-01-01.
 pub fn day(days: i64) -> String {
     time::Date::from_days(days).to_string()
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// `November 2026`, from a year and a month from 1 on: month 13 is the first one of the year after.
+pub(super) fn month_said(year: i64, month: i64) -> String {
+    let months = year.saturating_mul(12).saturating_add(month - 1);
+    let name = usize::try_from(months.rem_euclid(12))
+        .ok()
+        .and_then(|m| MONTHS.get(m));
+    format!("{} {}", name.unwrap_or(&""), months.div_euclid(12))
+}
+
+/// `8 December 2026`, from days since 1970-01-01.
+pub(super) fn day_said(days: i64) -> String {
+    let (year, month, day) = civil(days);
+    format!("{day} {}", month_said(year, month))
 }
 
 /// Year, month and day of days since 1970-01-01 (H. Hinnant, "chrono-Compatible Low-Level Date Algorithms").

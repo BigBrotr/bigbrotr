@@ -1,6 +1,8 @@
 //! The frame of every page (`templates/base.html`): the head, the bar, the context line, the footer.
 
 use super::assets;
+use super::blocks::Source;
+use super::chart::Tables;
 use super::head::{Context, Share};
 use super::html::Html;
 use super::login;
@@ -87,6 +89,12 @@ pub struct Page {
     pub script: bool,
     /// The page has the universal box in its body, so the bar has none.
     pub own_box: bool,
+    /// The values of its charts, as tables.
+    pub numbers: Vec<Html>,
+    pub tables: Tables,
+    /// How the numbers are counted, a sentence each: method, a case left out, a definition.
+    pub method: Vec<Html>,
+    pub sources: Vec<Source>,
     /// The documents that the page shows, as paths of the API.
     pub json: Vec<String>,
     /// The address of the page with the data of this instant.
@@ -96,6 +104,29 @@ pub struct Page {
 }
 
 impl Page {
+    /// The tables of the charts. A ranked list is its own, and has none here.
+    pub fn number_tables(&self) -> Vec<&Html> {
+        self.numbers
+            .iter()
+            .filter(|table| !table.as_str().is_empty())
+            .collect()
+    }
+
+    /// The documents that no line of `sources` leads to. A serve has the reference exactly when it has the API.
+    pub fn other_json(&self) -> Vec<&String> {
+        let is_other = |json: &&String| self.sources.iter().all(|s| s.json.as_ref() != Some(*json));
+        let has_api = self.context.leads("/docs");
+        self.json
+            .iter()
+            .filter(|json| has_api && is_other(json))
+            .collect()
+    }
+
+    pub fn is_cited(&self) -> bool {
+        let is_known = self.instant.is_some() || self.cli.is_some();
+        is_known || !self.sources.is_empty() || !self.other_json().is_empty()
+    }
+
     pub fn is_at(&self, place: &Place) -> bool {
         self.place.as_ref() == Some(place)
     }

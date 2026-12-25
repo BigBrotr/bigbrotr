@@ -21,6 +21,5 @@
   {%- endif %}
   <div class="pager"><span>{{ fmt::number(rows.len()) }} on this page</span><span class="pager-r"><span class="sizes">{% for (n, query) in sizes %}{% if !loop.first %}&nbsp;· {% endif %}<a href="{{ query }}"><span class="d">{{ n }}</span></a>{% endfor %} rows</span>
   {%- if let Some(next) = next %}<a class="btn" href="{{ next }}">Next page</a>{% endif %}</span></div>
-  {{ source }}
 </section>
 {% endblock %}

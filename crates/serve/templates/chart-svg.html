@@ -8,16 +8,16 @@
 <line x1="0" x2="100%" y1="{{ y }}" y2="{{ y }}" class="{{ class }}"/>
 {%- when Mark::Vertical { x, y0, y1, class } -%}
 <line x1="{{ x }}" x2="{{ x }}" y1="{{ y0 }}" y2="{{ y1 }}" class="{{ class }}"/>
-{%- when Mark::Rect { x, y, height, class, title } -%}
-<rect {% call across(x) %}{% endcall %} y="{{ y }}" height="{{ height }}" class="{{ class }}"{% if class.starts_with("hatchbox") %} fill="url(#pat-{{ id }})"{% endif %}{% if title.is_empty() %}/>{% else %}><title>{{ title }}</title></rect>{% endif %}
+{%- when Mark::Rect { x, y, height, class } -%}
+<rect {% call across(x) %}{% endcall %} y="{{ y }}" height="{{ height }}" class="{{ class }}"{% if class.starts_with("hatchbox") %} fill="url(#pat-{{ id }})"{% endif %}/>
 {%- when Mark::Hatches(hatches) -%}
 <g class="hatchbox" fill="url(#pat-{{ id }})">
 {%- for hatch in hatches -%}
 <rect {% call across(hatch.x) %}{% endcall %} y="{{ hatch.y }}" height="{{ hatch.height }}"{% if hatch.title.is_empty() %}/>{% else %}><title>{{ hatch.title }}</title></rect>{% endif %}
 {%- endfor -%}
 </g>
-{%- when Mark::Dot { x, y, radius, class, title } -%}
-<svg x="{{ x }}" y="{{ y }}" width="1" height="1" overflow="visible" class="{{ class }}"><title>{{ title }}</title><circle r="{{ radius }}" class="mk"/></svg>
+{%- when Mark::Dot { x, y, radius, class } -%}
+<svg x="{{ x }}" y="{{ y }}" width="1" height="1" overflow="visible" class="{{ class }}"><circle r="{{ radius }}" class="mk"/></svg>
 {%- when Mark::Paths { y, height, paths } -%}
 <svg x="0" y="{{ y }}" width="100%" height="{{ height }}" viewBox="0 0 {{ FIELD }} {{ FIELD }}" preserveAspectRatio="none" overflow="visible">{% for path in paths %}<path d="{{ path.d }}" class="{{ path.class }}"{% if path.title.is_empty() %}/>{% else %}><title>{{ path.title }}</title></path>{% endif %}{% endfor %}</svg>
 {%- when Mark::Text(text) -%}
@@ -27,5 +27,15 @@
 {%- endfor -%}
 </text>
 {%- endmatch -%}
+{%- endfor -%}
+{%- for hit in drawing.hits -%}
+<g class="hit"><rect {% call across(hit.x) %}{% endcall %} y="{{ hit.y }}" height="{{ hit.height }}" class="ht"/>
+{%- if let Some((x, y, height)) = hit.lit -%}<rect {% call across(x) %}{% endcall %} y="{{ y }}" height="{{ height }}" class="lit"/>{%- endif -%}
+<g class="tip"><rect {% call across(hit.tip.x) %}{% endcall %} y="{{ hit.tip.y }}" height="{{ hit.tip.height }}" rx="3"/>
+{%- for line in hit.tip.lines -%}
+<text x="{{ hit.tip.start.0 }}" dx="{{ hit.tip.start.1 }}" y="{{ line.y }}">{{ line.name }}</text>
+{%- if !line.value.is_empty() -%}<text x="{{ hit.tip.end.0 }}" dx="{{ hit.tip.end.1 }}" y="{{ line.y }}" text-anchor="end" class="val">{{ line.value }}</text>{%- endif -%}
+{%- endfor -%}
+</g></g>
 {%- endfor -%}
 </svg>

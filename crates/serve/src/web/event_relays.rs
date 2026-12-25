@@ -56,10 +56,18 @@ pub(super) async fn page(
         page: Page {
             as_of_ms: Some(list.as_of_ms),
             place: Some(Place::Events),
-            json: of_page.iter().cloned().collect(),
+            sources: vec![Source {
+                json: of_page,
+                sql: Some(format!(
+                    "SELECT * FROM bb.presence_of(id = '{}', at = '{}') ORDER BY relay",
+                    doc.event.id,
+                    fmt::moment(list.at_ms, To::Milli)
+                )),
+                ..Source::new(&["bb.presence_of"], list.as_of_ms)
+            }],
             ..visit.page(format!("Relays of event {}", fmt::cut_id(&doc.event.id)))
         },
-        title: title(context, doc, json),
+        title: title(context, doc),
         event: &doc.event.id,
         created_at: doc.event.created_at,
         heads: heads(&words, &list),
@@ -77,16 +85,6 @@ pub(super) async fn page(
             .map(|n| (n, format!("{path}{}", query(n))))
             .to_vec(),
         next,
-        source: Source {
-            json: of_page,
-            sql: Some(format!(
-                "SELECT * FROM bb.presence_of(id = '{}', at = '{}') ORDER BY relay",
-                doc.event.id,
-                fmt::moment(list.at_ms, To::Milli)
-            )),
-            ..Source::new(&["bb.presence_of"], list.as_of_ms)
-        }
-        .into(),
         rows,
         list: &list,
     }))
@@ -179,7 +177,6 @@ struct RelaysPage<'a> {
     rows: Vec<Row>,
     sizes: Vec<(u16, String)>,
     next: Option<String>,
-    source: Html,
 }
 
 impl RelaysPage<'_> {
