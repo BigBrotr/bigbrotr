@@ -47,6 +47,7 @@ memory = "7GB"
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
 # requests_per_minute = 60           # the most to one relay host; collect finds what each host takes, from 18 up
 # page_max = 5000                    # the most events of one request; less when the relay or the memory gives less
+# own_hosts = []                     # your own machines, by name: no limit per host or address holds there
 # quiet_hour = "03:00"               # the heavy daily jobs start here; UTC, or "03:00+09:00"; the statistics at 00:15 UTC
 # connections = "auto"               # a live socket per relay, then the history pool, as the part of collect holds
 # arrivals = "35 days"               # how far back the pages in the order of arrival go; the events themselves stay

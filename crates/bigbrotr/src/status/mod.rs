@@ -108,17 +108,19 @@ pub(crate) struct HostDoc {
     /// The requests to the host on this UTC day, and the most in any minute.
     pub(crate) requests_today: i64,
     /// The most requests to the host in a minute: those of collect, at the pace that it found from the answers of the host,
-    /// and those of the census.
-    pub(crate) requests_per_minute_max: u32,
+    /// and those of the census. Null on a host of the user, where that limit holds only for the 24 h after a refusal
+    /// (docs/spec/collect.md#own-hosts).
+    pub(crate) requests_per_minute_max: Option<u32>,
     /// The new connections that the relay has left now, and the most it can have: one comes back each 5 min.
     pub(crate) relay_connections_left: usize,
     /// The most new connections that the relay can have left.
     pub(crate) relay_connections_max: usize,
-    /// The new connections that the host has left now, over all its relays: one comes back each minute.
-    pub(crate) host_connections_left: usize,
-    /// The most new connections that the host can have left.
-    pub(crate) host_connections_max: usize,
-    /// When the next new connection can go; null while the relay and its host have one left.
+    /// The new connections that the host has left now, over all its relays: one comes back each minute; null on a
+    /// host of the user.
+    pub(crate) host_connections_left: Option<usize>,
+    /// The most new connections that the host can have left; null on a host of the user.
+    pub(crate) host_connections_max: Option<usize>,
+    /// When the next new connection can go; null while one can go now.
     pub(crate) next_connection_ms: Option<i64>,
     /// The refusals of the host on this UTC day.
     pub(crate) refusals_today: i64,
@@ -127,21 +129,28 @@ pub(crate) struct HostDoc {
 }
 
 impl HostDoc {
-    /// `relay`: when every new connection of the relay is back.
-    fn of(host: &HostStatus, relay: Option<SystemTime>, now_ms: i64) -> HostDoc {
+    /// `relay`: when every new connection of the relay is back; `own`: the host is one of the user.
+    fn of(host: &HostStatus, relay: Option<SystemTime>, own: bool, now_ms: i64) -> HostDoc {
         let room = |conns: Conns, full| conns.room_at(full, instant(now_ms), 0);
-        let (of_relay, of_host) = (room(RELAY_CONNS, relay), room(HOST_CONNS, host.conns_full));
+        let of_relay = room(RELAY_CONNS, relay);
+        let of_host = (!own).then(|| room(HOST_CONNS, host.conns_full));
         HostDoc {
             requests_today: host.requests_day,
-            requests_per_minute_max: host
-                .pace
-                .map_or(Budget::default().requests_per_minute, |p| p.per_minute)
-                + Budget::CENSUS.requests_per_minute,
+            requests_per_minute_max: (!own || host.pace.is_some_and(|p| p.is_held(now_ms))).then(
+                || {
+                    host.pace
+                        .map_or(Budget::default().requests_per_minute, |p| p.per_minute)
+                        + Budget::CENSUS.requests_per_minute
+                },
+            ),
             relay_connections_left: of_relay.unwrap_or(0),
             relay_connections_max: RELAY_CONNS.size,
-            host_connections_left: of_host.unwrap_or(0),
-            host_connections_max: HOST_CONNS.size,
-            next_connection_ms: of_relay.err().max(of_host.err()).map(unix_ms),
+            host_connections_left: of_host.map(|room| room.unwrap_or(0)),
+            host_connections_max: of_host.map(|_| HOST_CONNS.size),
+            next_connection_ms: of_relay
+                .err()
+                .max(of_host.and_then(Result::err))
+                .map(unix_ms),
             refusals_today: host.refusals_day,
             paused_until_ms: host
                 .refused_until
@@ -277,11 +286,11 @@ pub(crate) async fn sightings(clickhouse: Option<&str>) -> Sightings {
 const SCHEMA_REFUSED: &str = "SchemaRefused";
 
 /// The state of collect, `None` with no tick that this build reads, and what it does now with the relay of `url`, `None`
-/// while it has written no row for it.
+/// while it has written no row for it. `own`: its host is one of the user.
 pub(crate) async fn relay_now(
     postgres_url: &str,
     url: &RelayUrl,
-    cold_per_relay: u64,
+    (cold_per_relay, own): (u64, bool),
     now_ms: i64,
 ) -> Result<(Option<CollectNow>, Option<RelayNow>), Error> {
     let mut c = Coordination::connect(postgres_url).await?;
@@ -298,7 +307,7 @@ pub(crate) async fn relay_now(
     // `None` is a host with no relay: this one left the registry between the two reads.
     let host = c.url_host(url, instant(now_ms)).await?;
     let now = host.map(|(counts, host)| {
-        let host = HostDoc::of(&host, counts.conns_full, now_ms);
+        let host = HostDoc::of(&host, counts.conns_full, own, now_ms);
         RelayNow::of(&row, cold_per_relay, host)
     });
     Ok((collect, now))

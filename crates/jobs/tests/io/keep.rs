@@ -1063,7 +1063,7 @@ async fn a_disk_guard_counts_the_locators() {
         ..rig.job()
     };
     let held = go::go_ahead(guarded.store, guarded.disk_free_min).await;
-    assert_eq!(held, Bulk::Pause);
+    assert_ne!(held, Bulk::MayStart);
 
     let (locators, rows) = rig.locators(&["202601"]).await;
     let part = locators.iter().map(|l| l.0).sum::<u64>() * rows / locators[0].1;
@@ -1320,9 +1320,9 @@ async fn waits_for_the_go_ahead() {
 
 // Property: a month that is due stays while a statistics table waits for its rebuild, as each one before its first and after
 // a restore, and while a day of the day job or a rebuild runs: the announcement stands, and the same round removes the month
-// once both are over. Under a disk guard, where no rebuild runs, the month goes all the same, and the round names the table
-// that never counts it. Source of truth: docs/spec/data.md#prune-stats, the
-// rows of `derived` and the lock written here.
+// once both are over. Past the history guard, where no rebuild goes on but the day job does, the round waits for a day
+// alone: else the month goes, and the round names the table that never counts it. Source of truth:
+// docs/spec/data.md#prune-stats, the rows of `derived` and the locks written here.
 #[tokio::test]
 async fn waits_for_the_statistics() {
     let rig = Rig::new().await;
@@ -1362,8 +1362,24 @@ async fn waits_for_the_statistics() {
         disk_free_min: DiskFreeMin::Bytes(free / 3 * 2),
         ..rig.job()
     };
-    let round = keep::round(guarded, &keep, at(JULY + 2 * DAY)).await;
-    let round = round.unwrap().unwrap();
+    let round = async || {
+        let round = keep::round(guarded, &keep, at(JULY + 2 * DAY)).await;
+        round.unwrap().unwrap()
+    };
+    // The day job goes on past the history guard, and ends by itself.
+    pg.batch_execute(
+        "SELECT pg_advisory_lock(hashtext('day_job')::bigint), pg_advisory_lock(hashtext('day_pass')::bigint)",
+    )
+    .await
+    .unwrap();
+    let waits = round().await;
+    assert_eq!(waits.waits.as_deref(), Some(&["relay_day"][..]));
+    assert_eq!(waits.removed, None);
+    // A rebuild has that lock alone, and stands still.
+    pg.batch_execute("SELECT pg_advisory_unlock(hashtext('day_job')::bigint)")
+        .await
+        .unwrap();
+    let round = round().await;
     assert_eq!(round.removed.unwrap().0, month("2026-02"));
     assert_eq!(round.not_counted_by, ["relay_day"]);
 }

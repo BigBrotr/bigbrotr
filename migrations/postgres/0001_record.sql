@@ -106,7 +106,7 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   credit     bigint NOT NULL,            -- history credit, bytes
   cap        bigint NOT NULL,
   live       text NOT NULL CHECK (live IN ('reading', 'no_other_closed', 'closed')),
-  bulk       text NOT NULL CHECK (bulk IN ('may_start', 'pause', 'stop')),
+  bulk       text NOT NULL CHECK (bulk IN ('may_start', 'days', 'pause', 'stop')),
   guard      text NOT NULL CHECK (guard IN ('none', 'history', 'collection')),  -- disk guard (flow.md#disk)
   p          real, m real, l real,       -- the governor signals of flow.md
   delayed    bigint NOT NULL,            -- engine DelayedInserts, last value

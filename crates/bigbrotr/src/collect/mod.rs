@@ -40,6 +40,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{ProblemType, Provenance};
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{KindPolicy, RelayId, SessionId};
@@ -219,7 +220,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let ended = runtime.block_on(run(
         &ch,
         &pg,
-        (urls, &config.identity),
+        (urls, &config.identity, &config.own_hosts),
         admitting,
         (&derived, config.disk_free_min),
         (setup, tally, logged(&config, since)),
@@ -288,6 +289,7 @@ struct Inputs<'a> {
     pg: &'a str,
     urls: Vec<RelayUrl>,
     identity: &'a config::Identity,
+    own_hosts: &'a OwnHosts,
     admitting: (Limits, Arc<KindPolicy>),
     pools: Pools,
     setup: history::Setup,
@@ -300,7 +302,7 @@ struct Inputs<'a> {
 async fn run(
     ch: &str,
     pg: &str,
-    (urls, identity): (Vec<RelayUrl>, &config::Identity),
+    (urls, identity, own_hosts): (Vec<RelayUrl>, &config::Identity, &OwnHosts),
     (limits, policy): (Limits, KindPolicy),
     (derived, disk_free_min): (&config::Derived, config::DiskFreeMin),
     (setup, tally, logged): (history::Setup, stages::Tally, ConfigStart),
@@ -324,6 +326,7 @@ async fn run(
         pg,
         urls,
         identity,
+        own_hosts,
         admitting: (limits, Arc::new(policy)),
         pools,
         setup,
@@ -433,6 +436,7 @@ impl Inputs<'_> {
             (bandwidth, gap, provenance, lists),
             (Arc::new(TokioClock::default()), &handles.net),
         );
+        shared.table.own_hosts(self.own_hosts.clone());
         let verify = shared.verify.clone();
 
         let (sinks, inbox) = admit::Inbox::new(QUEUE);
@@ -1383,7 +1387,7 @@ mod tests {
     use bigbrotr_core::EventId;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::dial::{DialError, Why};
-    use bigbrotr_store::testkit::{self, TempDb};
+    use bigbrotr_store::testkit::{self, Running, TempDb};
     use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
 
     use super::*;
@@ -1615,10 +1619,7 @@ mod tests {
         let runner = runner.with_places(Places::HISTORY_READS);
         let mut held = Vec::new();
         for _ in 0..Places::HISTORY_READS.most {
-            let long = "SELECT number FROM numbers(1000000000000)";
-            let mut rows = runner.clickhouse().query(long).fetch::<u64>();
-            rows.next().await.unwrap();
-            held.push(rows);
+            held.push(Running::on(&runner).await);
         }
         let ch = std::env::var("BB_TEST_CLICKHOUSE")
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
@@ -1668,6 +1669,7 @@ mod tests {
             pg: &pg,
             urls: Vec::new(),
             identity: &config::Identity::default(),
+            own_hosts: &OwnHosts::default(),
             admitting: (Limits::start(512 * 1024), Arc::clone(&kinds)),
             pools: (
                 (

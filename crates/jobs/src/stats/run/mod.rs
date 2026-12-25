@@ -16,7 +16,7 @@ use std::time::Duration;
 use bigbrotr_store::Store;
 use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{self, Turn, Turns};
+use bigbrotr_store::governor::{self, Bulk, Turn, Turns};
 use clickhouse::{RowOwned, RowRead};
 use serde_json::Value;
 
@@ -42,8 +42,18 @@ pub struct Job<'s> {
     /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the disk guard of a
     /// go-ahead while collect does not run (docs/spec/flow.md#governor).
     pub disk_free_min: DiskFreeMin,
-    /// The turns that each block takes one of, for a job that lets another one of its process go between two blocks.
-    pub turns: Option<&'s Turns>,
+    /// Of a job of maintain.
+    pub turns: Option<InTurns<'s>>,
+}
+
+/// How a job of maintain goes beside the others.
+#[derive(Clone, Copy)]
+pub struct InTurns<'s> {
+    /// Each block takes a turn of these, so another job goes between two blocks.
+    pub of: &'s Turns,
+    /// The daily statistics: they go on past the history guard, where every other job ends with `Error::HistoryGuard`.
+    /// One that waited there for free space would hold the place and the locks that they need.
+    pub days: bool,
 }
 
 /// The bounds of a run of a job. A number alone is `k`, with the start values of the others.
@@ -79,7 +89,7 @@ impl From<u64> for Limits {
 /// 128 KiB as text (`http_max_field_value_size`), about 20,000 relay ids: a longer list is a table that the SQL reads.
 pub type Params<'a> = &'a [(&'a str, Value)];
 
-/// Runs one block of a job: waits until the governor gives bulk work the go-ahead, proves that `session` still holds the
+/// Runs one block of a job: waits until the governor gives it the go-ahead, proves that `session` still holds the
 /// job lock of the table that it fills, then sends `sql`, an `INSERT … SELECT`, and returns when the engine has ended it.
 /// `kind` names the statement in its query id: the name of its SQL file. A block that fails wrote whole parts or
 /// nothing, into a `<table>_next` that the next run makes new.
@@ -100,7 +110,7 @@ pub async fn statement(
 
 /// Sends `query`, a block that fills a table (`statement`).
 async fn send(job: Job<'_>, session: &Session, query: Query, kind: &str) -> Result<(), Error> {
-    let _turn = may_start(job).await;
+    let _turn = may_start(job).await?;
     session.prove().await?;
     query.execute().await.map_err(failed(kind))
 }
@@ -112,7 +122,7 @@ pub async fn rows<T: RowOwned + RowRead>(
     params: Params<'_>,
     kind: &str,
 ) -> Result<Vec<T>, Error> {
-    let _turn = may_start(job).await;
+    let _turn = may_start(job).await?;
     read(job, sql, params, kind).await
 }
 
@@ -124,7 +134,7 @@ pub(crate) async fn stream<'s, T>(
     params: Params<'_>,
     kind: &str,
 ) -> Result<(Option<Turn<'s>>, RowStream<T>), Error> {
-    let turn = may_start(job).await;
+    let turn = may_start(job).await?;
     Ok((turn, open(job.store, sql, params, kind)?.fetch()))
 }
 
@@ -140,11 +150,16 @@ pub(crate) async fn read<T: RowOwned + RowRead>(
 }
 
 /// The wait before a block, and the turn that the block holds. A block that is not one statement of this module, a file
-/// of `export`, asks for it too.
-pub async fn may_start<'s>(job: Job<'s>) -> Option<Turn<'s>> {
+/// of `export`, asks for it too. The error: `InTurns::days`.
+pub async fn may_start<'s>(job: Job<'s>) -> Result<Option<Turn<'s>>, Error> {
+    let (turns, days) = (
+        job.turns.map(|turns| turns.of),
+        job.turns.is_some_and(|turns| turns.days),
+    );
     loop {
-        match governor::may_start(job.store, job.disk_free_min, job.turns).await {
-            Ok(turn) => return turn,
+        match governor::may_start(job.store, job.disk_free_min, turns, days).await {
+            Ok(turn) => return Ok(turn),
+            Err(Bulk::Days) if turns.is_some() => return Err(Error::HistoryGuard),
             Err(_) => tokio::time::sleep(GO_AHEAD_POLL).await,
         }
     }

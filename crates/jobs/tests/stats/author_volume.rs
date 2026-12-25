@@ -1,8 +1,10 @@
 //! `author_volume_month` (docs/spec/statistics.md#author-volume-month): the monthly table that is counted from the
 //! events of each author. Its clock is the last insert day that `kind_day` holds.
 
+use bigbrotr_jobs::Error;
 use bigbrotr_jobs::stats::monthly::{self, Run, Table};
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_store::governor::{Bulk, Turns};
 
 use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, hex32};
 use crate::run::{Sent, limited, memory, sent};
@@ -386,9 +388,10 @@ fn part(query: &str) -> Part {
 }
 
 // Property: a run that fails leaves the rows of the month and its last run, and the table `failed`; the next one puts it
-// right, whatever the first left in the working table. A run while another one holds the table changes nothing. A month
-// that `keep` removed from the events keeps its rows, and a month whose sightings alone were removed runs. The role of
-// `collect` cannot run it. Source of truth: the rows written here.
+// right, whatever the first left in the working table. A run of maintain that ends at the history guard fails nothing. A
+// run while another one holds the table changes nothing. A month that `keep` removed from the events keeps its rows, and
+// a month whose sightings alone were removed runs. The role of `collect` cannot run it. Source of truth: the rows
+// written here.
 #[tokio::test]
 async fn a_failed_or_held_run_changes_no_row() {
     let rig = rig().await;
@@ -405,6 +408,13 @@ async fn a_failed_or_held_run_changes_no_row() {
     let held = rig::month(rig.job(), &mine, volume(), 202_611, ONE).await;
     assert_eq!(held.unwrap(), None);
     other.unlock("rebuild:author_volume_month").await.unwrap();
+    let state = "SELECT state FROM derived_state FINAL WHERE tbl = 'author_volume_month'";
+    let before = rig.read(state).await;
+    let turns = Turns::default();
+    let guarded = rig::month(rig.in_turns(&turns), &mine, volume(), 202_611, ONE);
+    let guarded = rig.beside(Bulk::Days, Box::pin(guarded)).await;
+    assert!(matches!(guarded, Err(Error::HistoryGuard)), "{guarded:?}");
+    assert_eq!(rig.read(state).await, before);
     let collect = rig.db.store_as("collect").await;
     let refused = rig::month(rig.job_on(&collect), &mine, volume(), 202_611, ONE).await;
     assert!(refused.unwrap_err().to_string().contains("privileges"));
@@ -414,7 +424,6 @@ async fn a_failed_or_held_run_changes_no_row() {
         .await;
     let failed = rig::month(rig.job(), &mine, volume(), 202_611, ONE).await;
     assert!(failed.unwrap_err().to_string().contains("held"));
-    let state = "SELECT state FROM derived_state FINAL WHERE tbl = 'author_volume_month'";
     assert_eq!(rig.read(state).await, ["failed"]);
     assert_eq!(rig.read(ROWS).await, first);
     assert_eq!(

@@ -323,7 +323,7 @@ fn spent_relay() -> RelayShown {
     (
         now.host.relay_connections_left,
         now.host.host_connections_left,
-    ) = (0, 41);
+    ) = (0, Some(41));
     now.host.next_connection_ms = now.next_attempt_ms;
     doc
 }

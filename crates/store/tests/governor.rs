@@ -202,7 +202,7 @@ fn wanted_holds_nip77_not_the_credit() {
     let no_other = State {
         live: Live::NoOtherClosed,
         disk: Disk::History,
-        ..state(0, Bulk::Pause)
+        ..state(0, Bulk::Days)
     };
     // (name, signals, state before, bound, state after)
     let cases: Vec<(&str, Signals, State, u64, State)> = vec![
@@ -400,7 +400,7 @@ fn decide_worked_example() {
     }
 }
 
-// Property: past the history guard live is `no_other_closed`, the credit 0 and bulk paused, whatever the parts; at the
+// Property: past the history guard live is `no_other_closed`, the credit 0 and bulk `days` on a calm engine; at the
 // collection guard live is `closed` and bulk `stop`; a guard holds until free space is above it by the resume
 // margin, and is then left in the give-up order (collection, then history, then none).
 // Source of truth: the rule and the live and bulk states of docs/spec/flow.md#governor, the threshold table and
@@ -416,7 +416,7 @@ fn no_other_closes_first() {
     let no_other = State {
         live: Live::NoOtherClosed,
         disk: Disk::History,
-        ..state(0, Bulk::Pause)
+        ..state(0, Bulk::Days)
     };
     let closed = State {
         live: Live::Closed,
@@ -1309,7 +1309,50 @@ fn bulk_go_ahead() {
             going,
             Bulk::MayStart,
         ),
-        ("history guard", on(calm, 299), going, Bulk::Pause),
+        ("history guard", on(calm, 299), going, Bulk::Days),
+        ("history guard, dead band", on(dead, 299), going, Bulk::Days),
+        (
+            "history guard, dead band keeps the days",
+            on(dead, 299),
+            state(0, Bulk::Days),
+            Bulk::Days,
+        ),
+        (
+            "history guard, dead band keeps a pause",
+            on(dead, 299),
+            state(0, Bulk::Pause),
+            Bulk::Pause,
+        ),
+        (
+            "history guard, hot",
+            on(sig(301, 0.5, 0.1), 299),
+            state(0, Bulk::Days),
+            Bulk::Pause,
+        ),
+        (
+            "history guard, P > 600",
+            on(sig(601, 0.5, 0.1), 299),
+            going,
+            Bulk::Pause,
+        ),
+        (
+            "history guard, calm again",
+            on(calm, 299),
+            state(0, Bulk::Pause),
+            Bulk::Days,
+        ),
+        (
+            "above the guard, the dead band lets nothing more start",
+            dead,
+            state(0, Bulk::Days),
+            Bulk::Days,
+        ),
+        (
+            "above the guard, calm",
+            calm,
+            state(0, Bulk::Days),
+            Bulk::MayStart,
+        ),
         ("collection guard", on(calm, 239), going, Bulk::Stop),
         (
             "dead band keeps a pause",
@@ -1326,6 +1369,25 @@ fn bulk_go_ahead() {
             "{name}"
         );
     }
+    // A change under the guard says which jobs it holds; no change says nothing.
+    let held = State {
+        live: Live::NoOtherClosed,
+        disk: Disk::History,
+        ..state(0, Bulk::Days)
+    };
+    let hot = on(sig(301, 0.5, 0.1), 299);
+    let said = step(&hot, &held, MAX, WANTED_MAX, &GUARDS, false);
+    assert_eq!(
+        said.reason.as_deref(),
+        Some("no job may start: parts 301 > 300")
+    );
+    let said = step(&on(calm, 299), &said.state, MAX, WANTED_MAX, &GUARDS, false);
+    assert_eq!(
+        (said.state, said.reason.as_deref()),
+        (held, Some("only the daily statistics may start"))
+    );
+    let said = step(&on(calm, 299), &held, MAX, WANTED_MAX, &GUARDS, false);
+    assert_eq!(said.reason, None);
     // After the collection guard, 400 GB free: a dead band, then a calm tick.
     let closed = gov::decide(
         &on(calm, 239),
@@ -1439,11 +1501,11 @@ async fn free_space(db: &TempDb) -> u64 {
 }
 
 /// The floors of `disk_free_min` that put free space `free` under the history guard (collection guard at 8/9 of it,
-/// history guard at 10/9) and under the collection guard (at 8/3 of it), with the `bulk` and the guard of each. The
-/// margins are 11% of the free space of the test host, far above what the other tests write meanwhile.
+/// history guard at 10/9) and under the collection guard (at 8/3 of it), with the `bulk` of a calm tick and the guard of
+/// each. The margins are 11% of the free space of the test host, far above what the other tests write meanwhile.
 fn under_guards(free: u64) -> [(DiskFreeMin, Bulk, Disk); 2] {
     [
-        (DiskFreeMin::Bytes(free / 3 * 2), Bulk::Pause, Disk::History),
+        (DiskFreeMin::Bytes(free / 3 * 2), Bulk::Days, Disk::History),
         (
             DiskFreeMin::Bytes(free.saturating_mul(2)),
             Bulk::Stop,
@@ -1475,7 +1537,7 @@ async fn over_the_parts_limit(db: &TempDb) {
 
 // Property: with no session on the collect lock and no `governor` row, `go_ahead` runs one governor tick itself and
 // writes its row: on calm engines `may_start`, and the row of that tick has no `collect` key, L 0 (no writer feeds
-// it), cap and credit 0 (no history pool). Free disk under the history guard gives `pause`, under the collection guard
+// it), cap and credit 0 (no history pool). Free disk under the history guard gives `days`, under the collection guard
 // `stop`, each with its guard in the row, also over a fresh `may_start` row that no collect holds (hostile: a row
 // left by a stopped collect, or written by hand, is no go-ahead then). A partition with 601 active parts gives `pause`
 // with the reason of the parts limit.
@@ -1502,10 +1564,18 @@ async fn go_ahead_without_collect() {
     );
 
     for (min, bulk, guard) in under_guards(free_space(&db).await) {
-        row::upsert(db.postgres(), &row_at(SystemTime::now(), Bulk::MayStart))
-            .await
-            .unwrap();
-        assert_eq!(gov::go_ahead(db.store(), min).await, bulk, "{min:?}");
+        // A busy moment of the shared merge pool gives `pause`, as in `alone_may_start`.
+        let mut got = Bulk::Pause;
+        for _ in 0..CALM_TRIES {
+            row::upsert(db.postgres(), &row_at(SystemTime::now(), Bulk::MayStart))
+                .await
+                .unwrap();
+            got = gov::go_ahead(db.store(), min).await;
+            if got != Bulk::Pause {
+                break;
+            }
+        }
+        assert_eq!(got, bulk, "{min:?}");
         let r = row::read(db.postgres()).await.unwrap().unwrap();
         assert_eq!((r.bulk, r.guard), (bulk, guard), "{min:?}");
         assert!(r.reason.contains("guard"), "{}", r.reason);
@@ -1526,8 +1596,8 @@ fn merge_class(m: Option<f32>) -> Option<u8> {
 
 // Property (differential): on the same engine state, the `bulk` of the tick without collect equals the `bulk` that
 // collect's governor writes with live load 0 (its writer alive with no chain in flight, nothing received, a `collect`
-// part sent), each from the state after a start: on calm engines (`may_start` at least once), under the history guard,
-// under the collection guard and over the parts limit. Only the merge pool, shared with every test on the engine, can
+// part sent), each from the state after a start: on calm engines (`may_start` at least once), under the history guard
+// (`days` at least once), under the collection guard and over the parts limit. Only the merge pool, shared with every test on the engine, can
 // change between the two ticks; a pair whose rows read M in two classes of the rule (0.7, 0.9) is no same state, and
 // the pair runs again.
 // Source of truth: collect's governor itself (`Governor::new` with the history cap of a test and the same
@@ -1537,9 +1607,9 @@ fn merge_class(m: Option<f32>) -> Option<u8> {
 async fn go_ahead_alone_equals_collect_tick() {
     let db = TempDb::new().await;
     let free = free_space(&db).await;
-    let mut cases = vec![(FREE, None)];
-    cases.extend(under_guards(free).map(|(min, bulk, _)| (min, Some(bulk))));
-    cases.push((FREE, Some(Bulk::Pause)));
+    let mut cases = vec![(FREE, Bulk::MayStart)];
+    cases.extend(under_guards(free).map(|(min, bulk, _)| (min, bulk)));
+    cases.push((FREE, Bulk::Pause));
     for (i, (min, want)) in cases.into_iter().enumerate() {
         if i == 3 {
             over_the_parts_limit(&db).await;
@@ -1572,11 +1642,10 @@ async fn go_ahead_alone_equals_collect_tick() {
                 continue;
             }
             assert_eq!(alone, c.bulk, "{min:?}: {a:?} against {c:?}");
-            match want {
-                Some(w) => assert_eq!(alone, w, "{min:?}"),
-                // Calm engines: a dead band or a hot moment of the shared merge pool gives both `pause`.
-                None if alone != Bulk::MayStart => continue,
-                None => {}
+            if alone != want {
+                // A dead band or a hot moment of the shared merge pool gives both `pause`.
+                assert_eq!(alone, Bulk::Pause, "{min:?}");
+                continue;
             }
             compared = true;
             break;

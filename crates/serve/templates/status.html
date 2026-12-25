@@ -143,6 +143,9 @@
 {%- if let Some(w) = m.waits_for_space -%}
 <dt>waits for space</dt><dd class="w"><code>{{ fmt::visible(w.table) }}</code> {{ self.size(w.need_bytes) }}<span class="note">needs {{ self.size(w.missing_free_bytes) }} more free space</span></dd>
 {%- endif -%}
+{%- if m.statistics_held_by.is_some() -%}
+<dt>daily statistics</dt><dd class="w">wait for a prune</dd>
+{%- endif -%}
 {%- if let Some(index) = m.text_index -%}
 <dt>text index</dt><dd class="w">{{ self.word(index.state) }}&nbsp;· {{ fmt::number(index.progress) }} %{% if let Some(stop) = index.stop %}<span class="note">{{ bigbrotr_query::status::index_stopped(stop) }}&nbsp;· {{ self.at(stop.at_ms) }}</span>{% endif %}</dd>
 {%- endif -%}

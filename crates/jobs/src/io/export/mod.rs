@@ -831,7 +831,7 @@ async fn write(
         })
     };
     let query = run::open(job.store, sql, params, kind)?.with_setting("wait_end_of_query", "1");
-    let _turn = run::may_start(job).await;
+    let _turn = run::may_start(job).await?;
     let (query, _alone) = match &select.session {
         Some(session) => (session.of(query), Some(session.alone().await)),
         None => (query, None),

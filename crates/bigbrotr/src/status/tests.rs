@@ -10,7 +10,9 @@ use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Liv
 use bigbrotr_store::pg::rows::job::{self, BackupRun, BackupStatus};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
-use bigbrotr_store::pg::rows::role_status::{self, PRUNE_PAUSE, Role, RoleStatus, Sessions, State};
+use bigbrotr_store::pg::rows::role_status::{
+    self, PRUNE_PAUSE, REMOVAL, Role, RoleStatus, Sessions, State,
+};
 use bigbrotr_store::pg::rows::status_hour::Hour;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::Lanes;
@@ -901,7 +903,7 @@ async fn renders_from_document() {
         let mut g = governor(NOW - 1_000, Some(part(at_ms)));
         g.p = Some(412.0);
         row::upsert(db.postgres(), &g).await.unwrap();
-        let (collect, _) = relay_now(&url, &relay_url, 1, NOW).await.unwrap();
+        let (collect, _) = relay_now(&url, &relay_url, (1, false), NOW).await.unwrap();
         let ticks = collect.unwrap().state == RoleState::Running;
         assert_eq!(ticks, at_ms == NOW - 2_000);
         let v = view(&engines(&url), &d.limits(), no_file(), NOW)
@@ -925,9 +927,8 @@ async fn renders_from_document() {
         let stages = text::collect(&v.collect_part().unwrap(), &TTY);
         assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
     }
-    let (collect, now) = relay_now(&url, &relay_url, d.collect.cold_per_relay, NOW)
-        .await
-        .unwrap();
+    let of_file = (d.collect.cold_per_relay, false);
+    let (collect, now) = relay_now(&url, &relay_url, of_file, NOW).await.unwrap();
     let doc = crate::relay::RelayShown {
         relay: crate::render::examples::golden("relay"),
         now,
@@ -948,7 +949,66 @@ async fn renders_from_document() {
     let added = canonical("wss://added.example.org").unwrap();
     db.store().relay_id(&added, "operator").await.unwrap();
     for none in [added, canonical("wss://no.such.example.org").unwrap()] {
-        assert_eq!(relay_now(&url, &none, 1, NOW).await.unwrap().1, None);
+        assert_eq!(
+            relay_now(&url, &none, (1, false), NOW).await.unwrap().1,
+            None
+        );
+    }
+}
+
+// Property: `relay show` of a relay whose host spent its budget names the time of the next connection; on a host of the
+// user it names no limit of the host, and the budget of the relay stays. Source of truth: docs/spec/collect.md#own-hosts,
+// and #limits: 60 a host and one back each minute, 12 a relay, 20 requests a minute.
+#[tokio::test]
+async fn an_own_host_shows_no_limit() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let relay = canonical("wss://relay.example.org").unwrap();
+    let id = db.store().relay_id(&relay, "operator").await.unwrap();
+    let c = Coordination::connect(&url).await.unwrap();
+    c.count_connection(id, at(NOW)).await.unwrap();
+    let spent = "UPDATE host SET conns_full = $1";
+    db.postgres()
+        .execute(spent, &[&at(NOW + 3_600_000)])
+        .await
+        .unwrap();
+    for (own, left, per_minute, next, words) in [
+        (
+            false,
+            Some((0, 60)),
+            Some(20),
+            Some(NOW + 60_000),
+            "(host 0 of 60)",
+        ),
+        (true, None, None, None, "(your own host: no limit)"),
+    ] {
+        let now = relay_now(&url, &relay, (1, own), NOW).await.unwrap().1;
+        let h = now.as_ref().unwrap().host;
+        assert_eq!(h.host_connections_left.zip(h.host_connections_max), left);
+        assert_eq!(
+            (h.requests_per_minute_max, h.next_connection_ms),
+            (per_minute, next)
+        );
+        assert_eq!(
+            (h.relay_connections_left, h.relay_connections_max),
+            (11, 12)
+        );
+        let doc = crate::relay::RelayShown {
+            relay: crate::render::examples::golden("relay"),
+            now,
+            collect: None,
+        };
+        let text = crate::render::relay::relay(
+            &doc,
+            &crate::cli::Style {
+                detail: true,
+                ..PIPE
+            },
+        );
+        assert!(
+            text.contains(&format!("new connections left 11 of 12 {words}")),
+            "{text}"
+        );
     }
 }
 
@@ -2627,6 +2687,35 @@ fn a_prune_has_collect_wait() {
         assert_eq!(v.reason.as_deref(), down.then_some("RoleDown"));
         assert_eq!(v.fix.first().map(String::as_str), fix);
         assert_eq!(text.contains(start), fix == Some(start), "{text}");
+    }
+}
+
+// status::a_removal_holds_the_daily_statistics. Property: while a removal of whole months runs, maintain names it for the
+// daily statistics, in the document and on its line, also with no pause of collect, and the verdict stays `ok`; with none
+// it says nothing. Source of truth: docs/spec/data.md#prune-stats, docs/spec/cli.md#status.
+#[test]
+fn a_removal_holds_the_daily_statistics() {
+    for removes in [true, false] {
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        if removes {
+            rows.sessions.live.insert(REMOVAL.into(), Some(at(NOW)));
+        }
+        let doc = build(&rows, &derived().limits(), NOW).unwrap().doc;
+        assert_eq!(doc.verdict.state, VerdictState::Ok);
+        let held_by = doc
+            .roles
+            .maintain
+            .as_ref()
+            .unwrap()
+            .statistics_held_by
+            .as_deref();
+        assert_eq!(held_by, removes.then_some("prune"));
+        let text = text::status(&doc, &PIPE);
+        assert_eq!(
+            text.contains("daily statistics wait for a prune"),
+            removes,
+            "{text}"
+        );
     }
 }
 

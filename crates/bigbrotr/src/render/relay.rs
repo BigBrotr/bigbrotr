@@ -789,10 +789,12 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
         "host",
         &[
             vec![
-                format!(
-                    "requests today {} (at most {} a minute)",
-                    n(h.requests_today),
-                    h.requests_per_minute_max
+                h.requests_per_minute_max.map_or_else(
+                    || format!("requests today {}", n(h.requests_today)),
+                    |max| {
+                        let today = n(h.requests_today);
+                        format!("requests today {today} (at most {max} a minute)")
+                    },
                 ),
                 format!("refusals today {}", n(h.refusals_today)),
                 h.paused_until_ms.map_or_else(
@@ -802,11 +804,13 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
             ],
             [
                 Some(format!(
-                    "new connections left {} of {} (host {} of {})",
+                    "new connections left {} of {} ({})",
                     h.relay_connections_left,
                     h.relay_connections_max,
-                    h.host_connections_left,
-                    h.host_connections_max
+                    match (h.host_connections_left, h.host_connections_max) {
+                        (Some(left), Some(max)) => format!("host {left} of {max}"),
+                        _ => "your own host: no limit".to_owned(),
+                    }
                 )),
                 h.next_connection_ms
                     .map(|t| format!("the next at {} UTC", second(t))),

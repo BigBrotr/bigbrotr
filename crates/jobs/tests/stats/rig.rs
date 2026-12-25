@@ -6,11 +6,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::stats::day::{self, Report};
 use bigbrotr_jobs::stats::monthly::{self, Run, Table};
-use bigbrotr_jobs::stats::run::{Job, Limits, Session};
+use bigbrotr_jobs::stats::run::{InTurns, Job, Limits, Session};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Change};
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{Bulk, Disk, Live};
+use bigbrotr_store::governor::{Bulk, Disk, Live, Turns};
 use bigbrotr_store::ops::rebuild;
 use bigbrotr_store::pg::rows::governor::{self, Governor};
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -141,11 +141,30 @@ impl Rig {
         }
     }
 
+    /// `job` as maintain has it for each job but the daily statistics.
+    pub(crate) fn in_turns<'s>(&'s self, turns: &'s Turns) -> Job<'s> {
+        Job {
+            turns: Some(InTurns {
+                of: turns,
+                days: false,
+            }),
+            ..self.job()
+        }
+    }
+
     /// `work` beside a collect that ticks each second: a session of the test holds the collect lock, and its row gives
     /// the go-ahead. So a statement of a job reads that row, as beside a live collection; with no collect each one takes
     /// a whole tick of the governor, whose reads of the engine take most of the time of a run on a few rows. The caller
     /// boxes a job: its future is large.
-    pub(crate) async fn beside_collect<T>(&self, work: impl Future<Output = T>) -> T {
+    pub(crate) fn beside_collect<T>(
+        &self,
+        work: impl Future<Output = T>,
+    ) -> impl Future<Output = T> {
+        self.beside(Bulk::MayStart, work)
+    }
+
+    /// `beside_collect`, with the go-ahead `bulk` in the row.
+    pub(crate) async fn beside<T>(&self, bulk: Bulk, work: impl Future<Output = T>) -> T {
         const LOCK: &str = "x'6262636f6c6c6563'::bigint";
         let (pg, connection) = tokio_postgres::connect(&self.url, tokio_postgres::NoTls)
             .await
@@ -167,7 +186,7 @@ impl Rig {
                     credit: 0,
                     cap: 1,
                     live: Live::Reading,
-                    bulk: Bulk::MayStart,
+                    bulk,
                     guard: Disk::None,
                     p: None,
                     m: None,

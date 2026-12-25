@@ -323,7 +323,7 @@ fn pace(
     // A dormant relay does not stand in the line of its host.
     let interval = match r.state {
         RelayState::Dormant => base,
-        _ => base.max(collect.host_plan(host_active).interval_s),
+        _ => base.max(collect.host_plan(&r.host.1, host_active).interval_s),
     };
     Pace::try_from(PaceFields {
         interval_s: interval,

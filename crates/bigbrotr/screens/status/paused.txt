@@ -7,6 +7,9 @@ collect   ○ paused    live subscriptions closed
 census    ● running   last check 4 min ago
 serve     ● running   127.0.0.1:7070 private · 1,204 requests
 maintain  ● idle      next: backup in 12 min · verify in 42 min
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
 stored    about 857 M events on 1,702 relays · today 401,220 · yesterday 1.1 M
           8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full !

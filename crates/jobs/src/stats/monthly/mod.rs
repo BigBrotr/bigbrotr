@@ -463,7 +463,7 @@ async fn months_of(
         Ok(pass) => pass,
         Err(error) => {
             for table in of_pass {
-                failed(job, session, table).await;
+                failed(job, session, table, &error).await;
             }
             return Err(error);
         }
@@ -526,14 +526,18 @@ async fn took(
     match locked(job, session, table, month, pass, k).await {
         Ok(run) => ran.done.extend(table.step().into_iter().map(|t| (t, run))),
         Err(error) => {
-            failed(job, session, table).await;
+            failed(job, session, table, &error).await;
             ran.failed.push((table.name, error));
         }
     }
 }
 
-/// With an engine or the session gone this write fails too, and the first error says what happened.
-async fn failed(job: Job<'_>, session: &Session, table: Table) {
+/// With an engine or the session gone this write fails too, and the first error says what happened. A run that ended at
+/// the history guard is no failure.
+async fn failed(job: Job<'_>, session: &Session, table: Table, error: &Error) {
+    if matches!(error, Error::HistoryGuard) {
+        return;
+    }
     for name in table.step() {
         let _ = session
             .change(job, name, |row| row.state = State::Failed)

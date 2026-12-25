@@ -203,6 +203,31 @@ async fn full_address_waits_for_a_place() {
     role.stop().await;
 }
 
+// Property: 33 relays at one address, each on a host of the user, are all live, and they take none of the 32 places of
+// the address: a relay of another host that comes to it is live too. Source of truth: docs/spec/collect.md#own-hosts;
+// the live subscriptions that the replay relays count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn own_hosts_are_all_live() {
+    let db = TempDb::new().await;
+    let net = replay(34, Vec::new(), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    let other = relays[33].0;
+    set_state(&db, other, "dormant").await;
+    let own = relays[..33].iter().map(|(_, url)| url.host().to_owned());
+    let wiring = Wiring {
+        own_hosts: OwnHosts::new(own),
+        ..discovered(1_000)
+    };
+    let mut role = Role::start_with(&db, &relays, START_S, wiring).await;
+    let live = || (0..34).filter(|&i| net.live_subscriptions(i) == 1).count();
+    role.until("33 live relays", || async { live() == 33 })
+        .await;
+    set_state(&db, other, "active").await;
+    role.until("the relay of another host too", || async { live() == 34 })
+        .await;
+    role.stop().await;
+}
+
 /// The open connections of the relays of `net`, as the kernel lists them: their ends at the relay, each with its peer.
 /// The whole address counts: a relay of another test can have the same port on another loopback address. The kernel
 /// gives its table in parts, so one listing can hold a socket that closed before the next one of it opened: only a

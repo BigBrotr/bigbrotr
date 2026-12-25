@@ -69,7 +69,11 @@ async fn census(db: &TempDb, state: &str) {
 }
 
 fn collects(runs: bool, relays: Relays) -> Collect {
-    Collect { runs, relays }
+    Collect {
+        runs,
+        relays,
+        own_hosts: Default::default(),
+    }
 }
 
 // Property (`meta::fields_per_installation`): for a default, a census-only, a relay-list, a census-off and an

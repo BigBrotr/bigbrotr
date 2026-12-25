@@ -241,6 +241,21 @@ fn a_prune_is_named_beside_the_last_values() {
     assert!(!roles.contains("relays live"), "{roles}");
 }
 
+// Property: while a removal holds the daily statistics the part of maintain says so, as the command does; else it names
+// them not at all. Source of truth: docs/spec/web.md#status, and `statistics_held_by` of docs/spec/api.md#res-status.
+#[test]
+fn a_prune_is_named_beside_the_statistics() {
+    let mut doc = documents().remove(0).1;
+    let mut of = |held_by: Option<&str>| {
+        let maintain = doc.roles.maintain.as_mut().unwrap();
+        maintain.statistics_held_by = held_by.map(ToOwned::to_owned);
+        said(within(&page(&doc, true), "maintain"))
+    };
+    let held = of(Some("prune"));
+    assert!(held.contains("daily statisticswait for a prune"), "{held}");
+    assert!(!of(None).contains("daily statistics"));
+}
+
 // Property: in the first seconds the page says `starting` with what comes, and its part of the disk says that the disk is
 // not known yet, with no size. Source of truth: docs/spec/api.md#res-status (`verdict`, and `disk` null before the first
 // row).

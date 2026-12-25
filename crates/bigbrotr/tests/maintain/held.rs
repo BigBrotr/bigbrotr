@@ -2,6 +2,7 @@
 //! `crates/bigbrotr/src/maintain/tick/tests.rs`, in a file of `tests/` because its way to the engine opens sockets, and
 //! under `src` only `net::dial` opens one (docs/spec/census.md#dial-guard, `dial::only_dial_opens_sockets`).
 
+use bigbrotr_store::testkit::Running;
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -117,6 +118,7 @@ async fn a_busy_engine_is_named() {
         db.clickhouse().query(&sql).execute().await.unwrap();
     }
     let store = db.store_as(&user).await;
+    let beside = db.store_as(&user).await;
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(Some(hook), Some(beats))).await;
@@ -136,12 +138,7 @@ async fn a_busy_engine_is_named() {
 
     assert_eq!(tick(&mut m, NOW).await, none);
     beat.recv().await.unwrap();
-    let mut held = db
-        .clickhouse_as(&user)
-        .query("SELECT number FROM numbers(1000000000000)")
-        .fetch::<u64>()
-        .unwrap();
-    held.next().await.unwrap();
+    let held = Running::on(&beside).await;
     m.answer_wait = Duration::from_millis(300);
     let since = NOW + 5_000;
     for now in [NOW + 10_000, NOW + 60_000] {

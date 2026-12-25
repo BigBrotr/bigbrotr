@@ -148,6 +148,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             let guard = config.guard(engines, tor);
             let net = net(guard, resolver, clock, &handles.net, coordination, gap)
                 .in_role(config.collects())
+                .with_own_hosts(config.own_hosts.clone())
                 .with_probe(probe)
                 .with_publication(monitor)
                 .with_ranks(ranks);

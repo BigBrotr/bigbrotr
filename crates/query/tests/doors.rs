@@ -123,6 +123,7 @@ async fn nip11_and_counts_doors() {
     assert_eq!(doc.document, Some(json!({"name": "open"})));
     let collect = Collect {
         runs: true,
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
     let counts = q.relay_counts(&known(&[]), RelaysBy::State, ANSWER).await;

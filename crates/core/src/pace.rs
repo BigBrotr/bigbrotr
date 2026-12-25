@@ -1,7 +1,11 @@
 //! How often the census connects to the relays of one host (docs/spec/census.md#pace, rule 2; #host-part; #cadence).
 //! One rule for the census, which plans by it, and for `relay show`, which prints it.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+use crate::url::RelayUrl;
 
 /// A budget of new connections, of all roles and the CLI together (docs/spec/collect.md#limits): `size` of them, and
 /// each one taken comes back `every_ms` after the one taken before it. It is kept as one time in Unix milliseconds, at
@@ -38,7 +42,7 @@ const REFUSED_MS: i64 = 24 * 3_600_000;
 impl Pace {
     /// The next larger pace, an eighth more, at most `max` a minute; `None`: the host may get no more at `now_ms`.
     pub fn grown(self, now_ms: i64, max: u32) -> Option<Pace> {
-        let refused = self.refused.filter(|(_, until_ms)| now_ms < *until_ms);
+        let refused = self.refused.filter(|_| self.is_held(now_ms));
         let most = refused.map_or(max, |(at, _)| at.saturating_sub(1).min(max));
         let step = (self.per_minute / 8).max(1);
         let per_minute = self.per_minute.saturating_add(step).min(most);
@@ -46,6 +50,11 @@ impl Pace {
             per_minute,
             refused,
         })
+    }
+
+    /// The host refused less than 24 h before `now_ms`, so the pace stays below the refused one.
+    pub fn is_held(self, now_ms: i64) -> bool {
+        self.refused.is_some_and(|(_, until_ms)| now_ms < until_ms)
     }
 
     /// The pace after a refusal at `now_ms`: half, and at least 1.
@@ -138,6 +147,45 @@ pub const SLOW_S: u32 = 21_600;
 /// collect needs the rest, or, where it does not run, the CLI.
 pub const fn host_part(collects: bool) -> u32 {
     if collects { 10 } else { 50 }
+}
+
+/// The hosts of the user, `[resources] own_hosts`: no limit of a host or of its address holds there
+/// (docs/spec/collect.md#own-hosts).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnHosts(Arc<BTreeSet<String>>);
+
+impl OwnHosts {
+    /// `names`: as `RelayUrl::host` gives them.
+    pub fn new(names: impl IntoIterator<Item = String>) -> OwnHosts {
+        OwnHosts(Arc::new(names.into_iter().collect()))
+    }
+
+    // Not a parser: the host is a key of the set.
+    pub fn has(&self, host: &str) -> bool {
+        self.0.contains(host)
+    }
+
+    /// Whether `url` is on one of them.
+    pub fn hold(&self, url: &RelayUrl) -> bool {
+        self.has(url.host())
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
+    /// The plan of `host` with `active` relays, whose part is `part` connections an hour. No part holds the relays of a
+    /// host of the user, and the whole of it is for the rest.
+    // Not a parser: the host is a key of the set.
+    pub fn plan(&self, host: &str, active: u64, part: u32) -> HostPlan {
+        if !self.has(host) {
+            return HostPlan::of(active, part);
+        }
+        HostPlan {
+            rest: part.max(1),
+            ..HostPlan::of(active, u32::MAX)
+        }
+    }
 }
 
 /// What the census plans for the `active` relays of one host.
@@ -287,6 +335,16 @@ mod tests {
                     "{n} relays: {plan:?}"
                 );
             }
+        }
+        // A host of the user: each relay as if it stood alone, however many there are.
+        let hosts = OwnHosts::new(["mine".to_owned()]);
+        assert_eq!(hosts.plan("other", 40, 10), HostPlan::of(40, 10));
+        for n in [1, 40, 1_500] {
+            let own = hosts.plan("mine", n, 10);
+            assert_eq!(
+                (own.interval_s, own.get_s, own.rest),
+                (OPEN_READ_S, SLOW_S, 10)
+            );
         }
         let none = HostPlan::of(0, 10);
         assert_eq!((none.interval_s, none.rest), (OPEN_READ_S, 10));

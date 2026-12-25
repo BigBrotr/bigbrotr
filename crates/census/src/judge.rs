@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
-use bigbrotr_core::pace::HostPlan;
+use bigbrotr_core::pace::{OPEN_READ_S, OwnHosts};
 use bigbrotr_core::relay_state::{
     self, Attempt, ChangeReason, CheckReason, Open, Outcome, Read, Relay, Round, Slice, Words,
     Writer,
@@ -174,17 +174,20 @@ pub struct Judge {
     known: HashMap<RelayId, Known>,
     /// The connections of an hour that the census opens to a host at most.
     part: u32,
-    /// The `active` relays of each host at the last read of the registry.
-    active_on: HashMap<u32, u64>,
+    /// The hosts of the user, whose relays are planned each as if it stood alone.
+    own: OwnHosts,
+    /// The seconds between two checks of a relay in the plan of each host, at the last read of the registry.
+    planned_s: HashMap<u32, u32>,
 }
 
 impl Judge {
-    /// A judge that knows no relay yet, for a census whose part of a host is `part` (`Net::host_part`).
-    pub fn new(part: u32) -> Judge {
+    /// A judge that knows no relay yet, for a census whose part of a host is `part`, with the hosts `own` of the user.
+    pub fn new(part: u32, own: OwnHosts) -> Judge {
         Judge {
             known: HashMap::new(),
             part,
-            active_on: HashMap::new(),
+            own,
+            planned_s: HashMap::new(),
         }
     }
 
@@ -192,8 +195,7 @@ impl Judge {
     /// (docs/spec/census.md#health-word). No relay of a host is checked more often than the plan of the host says, and
     /// a `down` one waits up to the last step of the retry ladder.
     fn holds(&self, host: u32, health: Health) -> Duration {
-        let active = self.active_on.get(&host).copied().unwrap_or(1);
-        let host_s = u64::from(HostPlan::of(active, self.part).interval_s);
+        let host_s = u64::from(self.planned_s.get(&host).copied().unwrap_or(OPEN_READ_S));
         let longest_s = match health {
             Health::Down => host_s.max(retry::LATE_S),
             Health::Up | Health::Unknown => host_s,
@@ -221,7 +223,13 @@ impl Judge {
             .pop()
             .unwrap_or_default();
         let relays = store.census_relays().await.map_err(Error::Store)?.relays;
-        self.active_on = active_on(&relays);
+        let active_on = active_on(&relays);
+        let hosts = relays
+            .iter()
+            .filter_map(|r| Some((r.host, r.url.host(), *active_on.get(&r.host)?)));
+        self.planned_s = hosts
+            .map(|(id, host, n)| (id, self.own.plan(host, n, self.part).interval_s))
+            .collect();
         let registry: HashMap<RelayId, CensusRelay> =
             relays.into_iter().map(|r| (r.id, r)).collect();
         self.known.retain(|id, k| {

@@ -582,6 +582,7 @@ mod tests {
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             Collect {
                 runs: true,
+                own_hosts: Default::default(),
                 relays: Relays::Discovered,
             },
             KindPolicy::all(Level::Full),

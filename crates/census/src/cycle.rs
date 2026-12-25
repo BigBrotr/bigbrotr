@@ -56,7 +56,6 @@ use crate::checks::{Checks, DORMANT_MS, Net, Seen, system_time};
 use crate::discover::{Discoverer, Options};
 use crate::epochs::{Epochs, OpenRound};
 use crate::installation::Installation;
-use crate::judge::Judge;
 use crate::metrics::CensusMetrics;
 use crate::own::Judged;
 use crate::places::Places;
@@ -155,7 +154,7 @@ pub async fn rounds<R: Resolve + Sync>(
         return Ok(());
     }
     let net = checks.net();
-    let mut judge = Judge::new(net.host_part());
+    let mut judge = net.parts.judge();
     let seeds = canary.seeds().to_vec();
     let mut tor_works = true;
     // Whether the clock was right in the round before, as far as the census knows.
@@ -289,7 +288,7 @@ pub async fn rounds<R: Resolve + Sync>(
                     "census round {number}: the clock was set back: this round is not stored, the next one starts now"
                 );
                 // What is known of the rounds before has the times of the clock before.
-                (judge, right) = (Judge::new(net.host_part()), true);
+                (judge, right) = (net.parts.judge(), true);
                 checks.clock_set_back(clock.now_ms());
                 probed.clear();
                 started = clock.now_ms();

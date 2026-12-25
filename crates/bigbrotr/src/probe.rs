@@ -278,8 +278,8 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         Ok(url) => url,
         Err(code) => return code,
     };
-    let identity = match crate::config::alone(&global.config) {
-        Ok(config) => config.identity,
+    let config = match crate::config::alone(&global.config) {
+        Ok(config) => config,
         Err(errors) => {
             return crate::file_error(global, &errors, "no relay is tested").print(out);
         }
@@ -308,7 +308,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let engines = engine_addresses(&hosts, &resolver, Duration::ZERO)
             .await
             .map_err(Fail::Engine)?;
-        let guard = identity.guard(engines);
+        let guard = config.identity.guard(engines);
         if let Err(no) = guarded(&url, &guard, &resolver).await {
             return Ok((Err(no), false));
         }
@@ -324,7 +324,8 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let ids = step_ids(&store, relay, now, seed)
             .await
             .map_err(Fail::Store)?;
-        let row_of = match admitted(&budget, &url, SystemTime::now())
+        let own = config.own_hosts.hold(&url);
+        let row_of = match admitted(&budget, &url, SystemTime::now(), own)
             .await
             .map_err(Fail::Store)?
         {
@@ -497,12 +498,14 @@ fn document(
 /// The shared budget at `at` before the first dial of a command to `url` (docs/spec/collect.md#limits): the pause of
 /// its host, then the budgets of new connections of its host (60) and of the relay of the row that counts the dial (12),
 /// which collect, the census and the CLI share; then the count of that dial. The row is that of the relay, or of the
-/// lowest relay of its host for a URL that the registry does not have, so no URL has a budget of its own. `Ok(Ok(row))`: the dial goes; `None` for a host with no relay in the
-/// registry, which has no row: nothing counts its connections. `Ok(Err)`: the wait, with nothing counted.
+/// lowest relay of its host for a URL that the registry does not have, so no URL has a budget of its own. `Ok(Ok(row))`:
+/// the dial goes; `None` for a host with no relay in the registry, which has no row: nothing counts its connections.
+/// `Ok(Err)`: the wait, with nothing counted. `own`: the host is one of the user, which has no budget of its own.
 pub(crate) async fn admitted(
     budget: &Coordination,
     url: &RelayUrl,
     at: SystemTime,
+    own: bool,
 ) -> Result<Result<Option<RelayId>, NoClass>, Error> {
     let Some((row, host)) = budget.url_host(url, at).await? else {
         return Ok(Ok(None));
@@ -511,6 +514,7 @@ pub(crate) async fn admitted(
         return Ok(Err(NoClass::Paused(until)));
     }
     let of_host = HOST_CONNS.room_at(host.conns_full, at, 0).err();
+    let of_host = of_host.filter(|_| !own);
     let of_relay = RELAY_CONNS.room_at(row.conns_full, at, 0).err();
     if let Some(until) = of_host.max(of_relay) {
         return Ok(Err(NoClass::Spent {
@@ -1601,7 +1605,8 @@ pub(crate) mod tests {
     // next one is back, 5 min and 1 min later, with nothing counted; a pause of the host waits until its end, with
     // budget left; below both it counts the dial, and `Sent::count` the later dials of a probe less those that reached
     // nothing, in the row of the relay itself, also when another relay of its host has a lower id. A URL of no relay has
-    // the 12 of the row that counts it. A host with no relay has no row: the dial goes, with nothing written. Source of
+    // the 12 of the row that counts it. On a host of the user the budget of the host holds no dial. A host with no relay
+    // has no row: the dial goes, with nothing written. Source of
     // truth: docs/spec/collect.md#limits (12 a relay, 60 a host; the pause wins) and the rows, read by
     // `Coordination::url_host`.
     #[tokio::test]
@@ -1629,7 +1634,9 @@ pub(crate) mod tests {
         };
 
         assert_eq!(
-            admitted(&c, &url("wss://nobody.test"), at).await.unwrap(),
+            admitted(&c, &url("wss://nobody.test"), at, false)
+                .await
+                .unwrap(),
             Ok(None)
         );
         let rows: i64 = db
@@ -1644,16 +1651,16 @@ pub(crate) mod tests {
         let name = "wss://one.test";
         let one = relay(name).await;
         for i in 0..12 {
-            let got = admitted(&c, &url(name), at).await.unwrap();
+            let got = admitted(&c, &url(name), at, false).await.unwrap();
             assert_eq!(got, Ok(Some(one)), "dial {i}");
         }
         assert_eq!(
-            admitted(&c, &url(name), at).await.unwrap(),
+            admitted(&c, &url(name), at, false).await.unwrap(),
             spent(300, false)
         );
         assert_eq!(used(name, at).await, (12, 12));
         assert_eq!(
-            admitted(&c, &url(name), after(300)).await.unwrap(),
+            admitted(&c, &url(name), after(300), false).await.unwrap(),
             Ok(Some(one))
         );
         assert_eq!(used(name, after(300)).await, (12, 8));
@@ -1669,9 +1676,22 @@ pub(crate) mod tests {
             two.push(r);
         }
         let last = url("wss://two.test/5");
-        assert_eq!(admitted(&c, &last, at).await.unwrap(), Ok(Some(two[5])));
-        assert_eq!(admitted(&c, &last, at).await.unwrap(), spent(60, true));
+        assert_eq!(
+            admitted(&c, &last, at, false).await.unwrap(),
+            Ok(Some(two[5]))
+        );
+        assert_eq!(
+            admitted(&c, &last, at, false).await.unwrap(),
+            spent(60, true)
+        );
         assert_eq!(used("wss://two.test/5", at).await, (10, 60));
+        // A host of the user has no budget of its own: this dial is the 61st, and the relay ends its 12 with the next.
+        for _ in 0..2 {
+            let got = admitted(&c, &last, at, true).await.unwrap();
+            assert_eq!(got, Ok(Some(two[5])));
+        }
+        let got = admitted(&c, &last, at, true).await.unwrap();
+        assert_eq!(got, spent(300, false));
 
         // A pause with budget left: no dial until its end, nothing counted; after it the dial goes.
         let name = "wss://three.test";
@@ -1679,12 +1699,12 @@ pub(crate) mod tests {
         let until = after(600);
         c.pause_host(three, at, until, 600).await.unwrap();
         assert_eq!(
-            admitted(&c, &url(name), at).await.unwrap(),
+            admitted(&c, &url(name), at, false).await.unwrap(),
             Err(NoClass::Paused(until))
         );
         assert_eq!(used(name, at).await, (0, 0));
         assert_eq!(
-            admitted(&c, &url(name), until).await.unwrap(),
+            admitted(&c, &url(name), until, false).await.unwrap(),
             Ok(Some(three))
         );
 
@@ -1697,7 +1717,7 @@ pub(crate) mod tests {
         sent(4, 1).count(&c, (three, &url(name)), until).await;
         assert_eq!(used(name, until).await, (3, 3));
         // One whose name had no address any more: it dialled nothing.
-        let got = admitted(&c, &url(name), until).await.unwrap();
+        let got = admitted(&c, &url(name), until, false).await.unwrap();
         assert_eq!(got, Ok(Some(three)));
         sent(0, 0).count(&c, (three, &url(name)), until).await;
         assert_eq!(used(name, until).await, (3, 3));
@@ -1709,10 +1729,13 @@ pub(crate) mod tests {
         assert!(low.0 < high.0);
         let (a, b) = ("wss://four.test/a", "wss://four.test/b");
         for i in 0..12 {
-            let got = admitted(&c, &url(b), at).await.unwrap();
+            let got = admitted(&c, &url(b), at, false).await.unwrap();
             assert_eq!(got, Ok(Some(high)), "dial {i}");
         }
-        assert_eq!(admitted(&c, &url(b), at).await.unwrap(), spent(300, false));
+        assert_eq!(
+            admitted(&c, &url(b), at, false).await.unwrap(),
+            spent(300, false)
+        );
         assert_eq!((used(b, at).await, used(a, at).await), ((12, 12), (0, 12)));
         let hour = after(3_600);
         sent(2, 0).count(&c, (high, &url(b)), hour).await;
@@ -1724,10 +1747,13 @@ pub(crate) mod tests {
         relay("wss://five.test/b").await;
         let unknown = url("wss://five.test/unknown");
         for i in 0..12 {
-            let got = admitted(&c, &unknown, at).await.unwrap();
+            let got = admitted(&c, &unknown, at, false).await.unwrap();
             assert_eq!(got, Ok(Some(first)), "dial {i}");
         }
-        assert_eq!(admitted(&c, &unknown, at).await.unwrap(), spent(300, false));
+        assert_eq!(
+            admitted(&c, &unknown, at, false).await.unwrap(),
+            spent(300, false)
+        );
         assert_eq!(used("wss://five.test/a", at).await, (12, 12));
         assert_eq!(used("wss://five.test/b", at).await, (0, 12));
     }

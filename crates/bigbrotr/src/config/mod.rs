@@ -32,6 +32,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use bigbrotr_core::doc::SetupGap;
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::time::quantity;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
@@ -141,6 +142,8 @@ pub(crate) struct Config {
     pub(crate) requests_per_minute: u32,
     /// The most events that a page of a walk asks for; the memory can lower it (`derived::Collect::page_max`).
     pub(crate) page_max: usize,
+    /// The hosts of the user, where no limit of a host or of its address holds.
+    pub(crate) own_hosts: OwnHosts,
     pub(crate) search: Search,
     /// When the daily jobs of maintain start.
     pub(crate) quiet_hour: QuietHour,
@@ -176,6 +179,7 @@ impl Default for Config {
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
             requests_per_minute: bigbrotr_net::addr::REQUESTS_PER_MINUTE_MAX,
             page_max: bigbrotr_net::walk::PAGE_MAX,
+            own_hosts: OwnHosts::default(),
             search: Search::default(),
             quiet_hour: QuietHour::default(),
             arrivals: ARRIVALS,
@@ -495,7 +499,7 @@ pub(crate) struct Finding {
     /// `relay-state`, `machine-memory`, `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`,
     /// `directory`, `geohash`, `geo-places`, `network`, `publish-relays`, `key-file`, `key-separation`, `vantage`,
     /// `rank-seeds`, `service-key`, `not-own-relay`, `access`, `origin`, `proxy-address`, `surface`,
-    /// `relay-url`.
+    /// `relay-url`, `own-host`.
     pub(crate) rule: String,
     /// What is wrong and how to repair it.
     pub(crate) message: String,
@@ -1729,6 +1733,43 @@ impl File {
         );
         self.error_at(key, item.span().start, "type", message);
         None
+    }
+
+    /// `own_hosts`: each entry the host of a relay URL as `RelayUrl::host` gives it, whatever its case.
+    fn own_hosts(&mut self, item: &Item<'_>) -> Option<OwnHosts> {
+        const KEY: &str = "resources.own_hosts";
+        const FORM: &str = "write the name alone, own_hosts = [\"relay.example.com\"]";
+        let DeValue::Array(list) = item.get_ref() else {
+            let message = format!(
+                "own_hosts = {}: wrong type; {FORM}",
+                self.written_relay(item)
+            );
+            self.error_at(KEY, item.span().start, "type", message);
+            return None;
+        };
+        let mut hosts = Vec::with_capacity(list.len());
+        for (i, entry) in list.iter().enumerate() {
+            let host = match entry.get_ref() {
+                DeValue::String(text) => url::reference(&format!("wss://{text}"))
+                    .ok()
+                    .map(|u| u.host().to_owned())
+                    // A port, a path or a login is more than a host, and the URL rules take a `*`.
+                    .filter(|host| host.eq_ignore_ascii_case(text) && !host.contains('*')),
+                _ => None,
+            };
+            match host {
+                Some(host) => hosts.push(host),
+                None => {
+                    let message = format!(
+                        "own_hosts[{i}] = {}: not the host of a relay; {FORM}",
+                        self.written_relay(entry)
+                    );
+                    let at = entry.span().start;
+                    self.error_at(&format!("{KEY}[{i}]"), at, "own-host", message);
+                }
+            }
+        }
+        (hosts.len() == list.len()).then(|| OwnHosts::new(hosts))
     }
 
     fn quiet_hour(&mut self, item: &Item<'_>) -> Option<QuietHour> {

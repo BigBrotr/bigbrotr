@@ -1150,7 +1150,7 @@ pub(in crate::render) fn largest_relay_now() -> RelayNow {
         Some(json!({ "id": LARGEST, "signature": LARGEST, "filter": LARGEST, "size": LARGEST }));
     let h = &mut far.host;
     (h.requests_today, h.refusals_today) = (i64::MAX, i64::MAX);
-    (h.relay_connections_left, h.host_connections_left) = (0, 0);
+    (h.relay_connections_left, h.host_connections_left) = (0, Some(0));
     h.next_connection_ms = Some(NOW + 300_000);
     h.paused_until_ms = Some(NOW);
     far.next_attempt_ms = Some(NOW + 86_400_000);
@@ -1417,6 +1417,76 @@ fn a_wait_for_space_on_the_maintain_line() {
         with(json!(null)),
         status(&serde_json::from_value(cli_status()).unwrap(), &TTY)
     );
+}
+
+// Property: below a disk guard the lines of maintain name the jobs that wait and the free space that they wait for: past
+// the history guard every one but the daily statistics, past the collection guard these too; at a guard, and above it, no
+// line. The space is that at which the guard ends, 1/15 of the engine refusal above it. The ranking is named only where
+// there is one. Source of truth: docs/spec/flow.md#days and #disk, the guards in the document.
+#[test]
+fn a_disk_guard_names_the_jobs_that_wait() {
+    let said = |free: u64, ranks: bool, line: &str| {
+        let mut doc = cli_status();
+        doc["disk"]["free_bytes"] = json!(free);
+        doc["disk"]["history_guard_bytes"] = json!(50_000_000_000_u64);
+        doc["disk"]["collection_guard_bytes"] = json!(40_000_000_000_u64);
+        doc["disk"]["refuse_bytes"] = json!(30_000_000_000_u64);
+        let rank =
+            json!({ "state": "no_converged_run", "in_force": null, "last": null, "over": null });
+        doc["roles"]["maintain"]["rank"] = ranks.then_some(rank).into();
+        // A line that is longer than the screen goes on in the next one.
+        let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.join(" ").contains(line)
+    };
+    let days = "daily statistics wait for more than 42 GB of free space";
+    let others =
+        "monthly statistics, rebuilds and compaction wait for more than 52 GB of free space";
+    let ranking = format!("ranking, {others}");
+    for (free, of_days, of_others) in [
+        (50_000_000_000, false, false),
+        (49_999_999_999, false, true),
+        (40_000_000_000, false, true),
+        (39_999_999_999, true, true),
+    ] {
+        assert_eq!(said(free, true, days), of_days, "{free}");
+        assert_eq!(said(free, true, &ranking), of_others, "{free}");
+        assert_eq!(said(free, false, others), of_others, "{free}");
+        assert!(!said(free, false, "ranking, monthly"), "{free}");
+    }
+}
+
+// Property: while a removal of whole months holds the daily statistics their one line names the prune, also below the
+// collection guard, whose space that removal frees, and with no reading of the disk; the jobs that the history guard holds
+// keep their line. Source of truth: docs/spec/cli.md#status.
+#[test]
+fn a_prune_names_the_daily_statistics() {
+    let of = |free: Option<u64>, held_by: Value| {
+        let mut doc = cli_status();
+        match free {
+            Some(free) => {
+                doc["disk"]["free_bytes"] = json!(free);
+                doc["disk"]["history_guard_bytes"] = json!(50_000_000_000_u64);
+                doc["disk"]["collection_guard_bytes"] = json!(40_000_000_000_u64);
+            }
+            None => doc["disk"] = json!(null),
+        }
+        doc["roles"]["maintain"]["statistics_held_by"] = held_by;
+        let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let line = "daily statistics wait for a prune";
+    for (free, others) in [
+        (Some(60_000_000_000), false),
+        (Some(39_000_000_000), true),
+        (None, false),
+    ] {
+        let text = of(free, json!("prune"));
+        assert!(text.contains(line), "{text}");
+        assert_eq!(text.matches("daily statistics").count(), 1, "{text}");
+        assert_eq!(text.contains("compaction wait"), others, "{text}");
+        assert!(!of(free, json!(null)).contains(line), "{free:?}");
+    }
 }
 
 // Property: the lines of the census name a clock that is off by more than 60 s, ahead or behind, with the offset, and

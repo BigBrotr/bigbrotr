@@ -615,7 +615,8 @@ pub(in crate::stats) async fn last_census_day(
 
 /// Runs `step` for the insert days `days`, whose working tables have `slices`, and writes its checkpoint with the last
 /// one. The error of a step leaves `failed` in the checkpoint, but for a `sum` table whose rows never began to go in
-/// place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once).
+/// place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once). A step that ended at the history
+/// guard, in a rebuild, is no failure.
 pub(super) async fn run(
     job: Job<'_>,
     session: &Session,
@@ -627,7 +628,7 @@ pub(super) async fn run(
     let Err(error) = in_place(job, session, step, days, slices, limits).await else {
         return Ok(());
     };
-    if step.place != Place::Once {
+    if step.place != Place::Once && !matches!(error, Error::HistoryGuard) {
         // With an engine or the session gone this write fails too, and the first error says what happened: the table
         // keeps its checkpoint, and the step runs again.
         let _ = session

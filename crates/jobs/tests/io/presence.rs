@@ -83,6 +83,7 @@ async fn core(here: &Here) -> Query {
         .unwrap();
     let collect = Collect {
         runs: true,
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
     let source = Source {

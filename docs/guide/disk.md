@@ -11,9 +11,9 @@ later.
 It shows the free space, how many days or years are left, and the four steps with their sizes on your disk:
 
 1. The alert `DiskLow`, long before the rest: 14 days before step 2 at the growth of the last week, or earlier.
-2. History stops. Live goes on.
-3. Live stops, with the alert `CollectionPaused`. The relays still have what is missed now, and history reads it later. Its
-   first sighting is then the time of that read.
+2. History stops, and the monthly statistics, the ranking and compaction wait. Live and the daily statistics go on.
+3. Live stops, with the alert `CollectionPaused`, and the daily statistics wait too. The relays still have what is missed
+   now, and history reads it later. Its first sighting is then the time of that read.
 4. The database refuses writes: the last defence.
 
 After you make room, everything goes on within a minute, with no restart.
@@ -23,8 +23,8 @@ rate of the whole network, history stops at about 338 GB free (estimate, with th
 size.
 
 Once a day the statistics put the events of that day into working tables, which take up to 0.4 times the space that the
-day added to your data, and stay until the next day. That is no space to add: near step 2 the statistics wait, as history
-does.
+day added to your data, and stay until the next day. That is no space to add: near step 3 the statistics wait, and
+nothing is lost.
 
 ## Make room
 
