@@ -7,7 +7,7 @@ mod common;
 
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{EventId, Kind, PubKey};
-use bigbrotr_query::{Newest, Query, ReadError};
+use bigbrotr_query::{EventRelayFilter, Newest, Query, ReadError};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::rebuild::{self, Rebuild, Step};
@@ -189,13 +189,12 @@ fn walks_arrival(json: &str) -> bool {
 }
 
 // Property: after a rebuild of a locator that stopped behind its first month, each read that goes through it and can
-// miss an event of the second month is `503 index-incomplete` with no insert day: one event, by id and by address, a
-// list of ids, a walk over `tags`, `by_time`, `by_author` or the sightings of a relay, and the count of each but the
-// relay. An id of the month that is read is found, and the walks of the other locators, also of a filter that two of them
-// can read, give all their events. Once the rebuild has ended
-// an unknown id is `404`, and every read gives all its events. Source of truth: docs/spec/statistics.md#rebuild ("While
-// `state = 'rebuilding'`, a miss in the locator answers index incomplete"), a direct query over `events`, and
-// `ops::rebuild`, the code of `bigbrotr rebuild`.
+// miss an event of the second month is `503 index-incomplete` with no insert day: one event and the page of its relays,
+// by id and by address, a list of ids, a walk over `tags`, `by_time`, `by_author` or the sightings of a relay, and the
+// count of each but the relay. An id of the month that is read is found, and the walks of the other locators, also of a
+// filter that two of them can read, give all their events. Once the rebuild has ended an unknown id is `404`, and every
+// read gives all its events. Source of truth: docs/spec/statistics.md#rebuild ("While `state = 'rebuilding'`, a miss in
+// the locator answers index incomplete"), a direct query over `events`, and `ops::rebuild`, the code of `bigbrotr rebuild`.
 #[tokio::test]
 async fn stopped_rebuild_is_not_absent() {
     let db = record().await;
@@ -219,6 +218,12 @@ async fn stopped_rebuild_is_not_absent() {
     // by `tags`, or by `by_time` while that one is rebuilt
     let either = r##"{"kinds": [1], "#t": ["nostr"]}"##.to_owned();
     reads.push((None, either, stored(&db, "kind = 1").await));
+    let served = EventRelayFilter::default();
+    let relays = async |input: &Input| {
+        let found = q.event_found(input, None, ANSWER).await?;
+        let page = q.event_relays(&found, None, &served, 5, None).await;
+        page.map(|_| ())
+    };
     for rebuilt in ALL {
         rebuild_of(&db, rebuilt, Hooks::killed(Step::Month(1))).await;
         let gap = |of: Option<Locator>| match of {
@@ -239,6 +244,8 @@ async fn stopped_rebuild_is_not_absent() {
         ] {
             let got = answer(q.event(input, None, ANSWER).await).map(|_| ());
             assert_eq!(got, gap(of), "{rebuilt:?}: {name}");
+            let got = answer(relays(input).await);
+            assert_eq!(got, gap(of), "{rebuilt:?}: the relays of {name}");
         }
         let p = q
             .event(&id(MISSING), None, ANSWER)
