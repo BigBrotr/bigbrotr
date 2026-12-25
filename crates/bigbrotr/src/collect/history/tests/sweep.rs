@@ -278,6 +278,43 @@ async fn open_rows_go_to_another_relay() {
     }
 }
 
+// Property: the rows of a relay that is down go to the other relay that announced the same ids, with a live socket and
+// with none (`revisit`), and history dials the dead one by the failure ladder alone: a dial that reached nothing is
+// given back, so the budget never ends such dials. Source of truth: docs/spec/collect.md#history-reach; the waits of
+// #backoff by hand: 2, 4, 8, 16 and 32 s are over at the next step, and 64, 128, 256, 512 and 900 s sum to 31 min, so
+// at most 11 dials in 20 steps of 1 min, each a fifth shorter at most.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_leave_a_relay_that_is_down() {
+    let events = synthetic(600);
+    for live in [2, 0] {
+        let db = TempDb::new().await;
+        let mut own = Own::default();
+        let first = own.add(&db, &[], ReplayClass::Paged, None).await;
+        let second = own.add(&db, &events, ReplayClass::Paged, None).await;
+        own.nets[0].kill(0).await;
+        for relay in [first, second] {
+            want(&db, relay, &events).await;
+        }
+        let wiring = Wiring {
+            sockets: Sockets { live, history: 2 },
+            discovered: true,
+            ..Wiring::default()
+        };
+        let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
+        let steps = Arc::clone(&role.steps);
+        role.until("20 steps with the relay down", || async {
+            steps.load(Ordering::SeqCst) >= 20
+        })
+        .await;
+        let rows = wanted_rows(&db, first).await + wanted_rows(&db, second).await;
+        assert_eq!(rows, 0, "{live} live places");
+        for relay in [first, second] {
+            assert_eq!(sighted(&db, relay).await, hex_ids(&events));
+        }
+        role.stop().await;
+    }
+}
+
 // Property: 16 requests to relays that write one event in 5 s, as many as the connections of the fetch and the turns of
 // the sweep, hold both until they are late: then one more relay is served, in the same step, while those 16 are still
 // open. No row of the 16 is lost and none counts an attempt. Source of truth: `wanted`, `sightings` and the requests

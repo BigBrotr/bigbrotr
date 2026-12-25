@@ -160,6 +160,12 @@ pub(crate) struct Turn {
 }
 
 impl Turn {
+    /// The budget counted a connection to `url`, and the turn dials nothing: it is given back.
+    pub(crate) fn undialled(&self, url: &RelayUrl) {
+        let mut back = self.back.lock().unwrap_or_else(PoisonError::into_inner);
+        back.push(url.clone());
+    }
+
     /// Runs `open`, the one open of the turn, whose dials are to the URLs of the turn, and ends the turn with it. `None`:
     /// the dial came to wait for a new connection (`Table::holding`). The table of the process has none left for the URL
     /// or for its host, which the budget rows do not always say: no row counts a dial to a host with no relay. The open

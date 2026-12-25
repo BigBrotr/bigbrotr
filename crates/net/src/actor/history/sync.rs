@@ -681,7 +681,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The history socket and the room for the lists of a reconciliation of `ids` ids. The dial comes first and holds
-    /// nothing, as it can wait for hours (`History::open`), and so does the wait for the ceiling of the host and for a
+    /// nothing, as it can wait for a connection (`History::open`), and so does the wait for the ceiling of the host and for a
     /// hold of collect. The slot itself comes with the request, after the room: it counts the request at the time that
     /// it is given. When the relay closed the socket while the session waited for our room, one more dial goes out with
     /// the room in hand, so the wait was not for nothing, for at most the time of an answer.
