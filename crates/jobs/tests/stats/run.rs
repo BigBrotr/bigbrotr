@@ -39,7 +39,7 @@ pub(crate) fn memory(bytes: u64) -> String {
 
 /// The profile of `limited`.
 pub(crate) fn jobs(rig: &Rig) -> String {
-    format!("{}_jobs", rig.db.name())
+    rig.db.own("jobs")
 }
 
 /// One statement that a job sent to fill a table.

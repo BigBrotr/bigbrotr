@@ -1,10 +1,15 @@
 //! What a killed test leaves on the shared engines, and what removes it (docs/spec/code.md#isolation).
 
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use futures_util::future::join_all;
+
 use super::{
-    LEFT_AFTER_S, LOCK, Names, TempDb, Whose, clickhouse_client, fresh_name, leftovers, pair,
-    remove,
+    LEFT_AFTER_S, LOCK, NUMBERS, Names, Number, TempDb, Whose, clickhouse_admin, clickhouse_client,
+    fresh_name, leftovers, pair, postgres_url, prefix, remove,
 };
 
 /// A guard against a hang only: every wait of these tests ends on a fact long before it.
@@ -18,7 +23,7 @@ fn name_at(unix: u64) -> String {
 }
 
 /// The admin connections of a test, as the drop of a `TempDb` opens them, and its clock. Every test on these engines
-/// removes leftovers at its end, so a leftover of a test here is old by the clock of that test only, twice
+/// removes leftovers at its end, so a leftover pair of a test here is old by the clock of that test only, twice
 /// `LEFT_AFTER_S` ahead: for every other process it is new.
 struct Admin {
     ch: clickhouse::Client,
@@ -58,8 +63,8 @@ impl Admin {
         done.unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
 
-    /// Makes what a killed test of the pair `name` leaves: the pair, the companions with a table, the users of the pair,
-    /// and grants of the shared user `reader` on each database.
+    /// Makes what a killed test of the pair `name` leaves: the pair, the companions with a table, and grants of the
+    /// shared user `reader` on each database.
     async fn leave(&self, name: &str) {
         self.pg(&format!("CREATE DATABASE {name}")).await;
         for database in ["", "_verify", "_seeds"].map(|s| format!("{name}{s}")) {
@@ -71,12 +76,6 @@ impl Admin {
             self.ch(&format!("GRANT SELECT ON {database}.* TO reader"))
                 .await;
         }
-        for role in ["collect", "census", "reader", "reader_public"] {
-            self.ch(&format!("CREATE USER {name}_{role} HOST NONE"))
-                .await;
-            self.ch(&format!("GRANT SELECT ON {name}.* TO {name}_{role}"))
-                .await;
-        }
     }
 
     /// What the engines hold under names that start with `name`, sorted.
@@ -85,11 +84,9 @@ impl Admin {
             .ch
             .query(
                 "SELECT concat('clickhouse ', name) FROM system.databases WHERE startsWith(name, ?) \
-                 UNION ALL SELECT concat('user ', name) FROM system.users WHERE startsWith(name, ?) \
                  UNION ALL SELECT concat('grant on ', assumeNotNull(database), ' to ', assumeNotNull(user_name)) \
                  FROM system.grants WHERE startsWith(database, ?)",
             )
-            .bind(name)
             .bind(name)
             .bind(name)
             .fetch_all()
@@ -110,9 +107,8 @@ impl Admin {
 
     /// What the drop of a `TempDb` reads, of `names` only.
     async fn read(&self, names: &[&str]) -> Names {
-        let mine = |n: &str| names.iter().any(|name| n.starts_with(name));
         let there = Names::read(&self.ch, &self.pg).await.unwrap();
-        there.of(mine, mine)
+        there.of(|n| names.iter().any(|name| n.starts_with(name)))
     }
 
     /// One removal of leftovers as every test does it at its end, on those of `names` only.
@@ -183,8 +179,8 @@ fn only_a_whole_name_has_a_pair() {
     }
 }
 
-// Property: what a killed test left goes once its name is older than `LEFT_AFTER_S`: the pair, its companions, its users, and the
-// grants of a shared user on each; also where only a user and a grant are left of a database that is gone. All that
+// Property: what a killed test left goes once its name is older than `LEFT_AFTER_S`: the pair, its companions, and the
+// grants of a shared user on each; also where only a grant is left of a database that is gone. All that
 // has another name stays: a pair one second younger, and a name that only starts as an old pair. An old pair with a client on its
 // PostgreSQL database stays until that client ends. Race: two processes at once, each on its own connection, both end
 // with no error; so does one that read the names before the other removed them. Source of truth: the system tables of both engines, read by the names that this test made.
@@ -195,10 +191,8 @@ async fn left_pairs_go() {
     let (left, gone, at_work, new) = (a.old_name(), a.old_name(), a.old_name(), a.new_name());
     let near = format!("{left}_keep");
     tokio::join!(a.leave(&left), a.leave(&at_work), a.leave(&new));
-    a.ch(&format!("CREATE USER {gone}_reader HOST NONE")).await;
     a.ch(&format!("GRANT SELECT ON {gone}.* TO reader")).await;
     a.ch(&format!("CREATE DATABASE {near}")).await;
-    a.ch(&format!("CREATE USER {near} HOST NONE")).await;
     a.ch(&format!("GRANT SELECT ON {near}.* TO reader")).await;
     a.pg(&format!("CREATE DATABASE {near}")).await;
     let mut config = db.pg_admin.clone();
@@ -209,16 +203,16 @@ async fn left_pairs_go() {
         .unwrap();
     let connection = tokio::spawn(connection);
     let (whole, whole_new) = (a.holds(&at_work).await, a.holds(&new).await);
-    assert_eq!((whole.len(), whole_new.len()), (15, 15), "{whole:?}");
+    assert_eq!((whole.len(), whole_new.len()), (7, 7), "{whole:?}");
 
     let all = [&*left, &gone, &at_work, &new];
     let before = b.read(&[&left, &gone]).await;
-    let before = before.of(|d| d != near, |u| u != near);
+    let before = before.of(|d| d != near);
     tokio::join!(a.step(&all), b.step(&all));
     let near_only = tokio::time::timeout(HANG, async {
         loop {
             let holds = a.holds(&left).await;
-            if holds.len() <= 4 && a.holds(&gone).await.is_empty() {
+            if holds.len() <= 3 && a.holds(&gone).await.is_empty() {
                 return holds;
             }
             tokio::join!(a.step(&all), b.step(&all));
@@ -232,7 +226,7 @@ async fn left_pairs_go() {
     let _ = connection.await;
     a.until_gone(&all, &at_work).await;
     for name in [&near, &new] {
-        remove(name, Some(&db.ch_admin), Some(&db.pg_admin))
+        remove(name, None, Some(&db.ch_admin), Some(&db.pg_admin))
             .await
             .unwrap();
     }
@@ -242,7 +236,6 @@ async fn left_pairs_go() {
             format!("clickhouse {near}"),
             format!("grant on {near} to reader"),
             format!("postgres {near}"),
-            format!("user {near}"),
         ]
     );
     assert_eq!(stay, (whole, whole_new));
@@ -260,7 +253,7 @@ async fn refused_leftover_fails_nothing() {
     let (refused, other) = (admin.old_name(), admin.old_name());
     let both = [&*refused, &other];
     tokio::join!(admin.leave(&refused), admin.leave(&other));
-    let limited = format!("{}_limited", db.name());
+    let limited = db.own("limited");
     let password = db.clickhouse_password();
     admin
         .ch(&format!(
@@ -299,6 +292,271 @@ async fn refused_leftover_fails_nothing() {
     assert_eq!(after, whole);
     let rest = whole.iter().filter(|n| !n.starts_with("postgres"));
     assert!(half.expect("the step ends").iter().eq(rest));
+}
+
+// The marker of a process that `Process::start` made, with its place for the test.
+const HOLDS: &str = "BB_TESTKIT_HOLDS";
+
+/// Another process of this binary that has a pair with users, as a test of nextest has. Its end is SIGKILL.
+struct Process {
+    child: Child,
+    /// Its database and its number.
+    name: String,
+    n: i32,
+}
+
+impl Process {
+    /// In the process that `start` made, the test never goes past this call: it makes a pair and a reader, by hand a
+    /// user, a profile and a grant that no pair has, prints its number, and stays until it is killed.
+    async fn stay() {
+        if std::env::var_os(HOLDS).is_none() {
+            return;
+        }
+        let db = TempDb::new().await;
+        db.reader().await;
+        let by_hand = db.own("by_hand");
+        for sql in [
+            format!("CREATE USER {by_hand} HOST NONE"),
+            format!("CREATE SETTINGS PROFILE {by_hand}"),
+            format!("GRANT SELECT ON system.one TO {}", db.user("collect")),
+        ] {
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+        let n = db.number.as_ref().unwrap().n;
+        writeln!(std::io::stdout(), "\nholds {n} {}", db.name()).unwrap();
+        std::future::pending::<()>().await;
+    }
+
+    /// Starts `test` of this module, whose first line is `stay`, in a process of its own.
+    async fn start(test: &str) -> Process {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg(format!("testkit::tests::{test}"))
+            .env(HOLDS, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut process = Process {
+            child,
+            name: String::new(),
+            n: 0,
+        };
+        let said = tokio::task::spawn_blocking(move || {
+            let mut lines = lines.map(Result::unwrap);
+            lines.find_map(|line| line.strip_prefix("holds ").map(str::to_owned))
+        });
+        let said = said.await.unwrap();
+        let said = said.expect("the process ended before it had its pair");
+        let (n, name) = said.split_once(' ').unwrap();
+        (process.n, process.name) = (n.parse().unwrap(), name.to_owned());
+        process
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Removes the pair `name` of a killed `Process`, which would stay for `LEFT_AFTER_S`.
+async fn remove_left(name: &str) {
+    let pg = postgres_url().parse().unwrap();
+    let removed = remove(name, None, Some(&clickhouse_admin()), Some(&pg)).await;
+    removed.unwrap();
+}
+
+/// The users and the profiles of the number `n` by name, with the id of each: the next test makes others of the same
+/// name.
+async fn users(ch: &clickhouse::Client, n: i32) -> Vec<(String, String)> {
+    let all = ch.query(
+        "SELECT name, toString(id) FROM system.users WHERE startsWith(name, ?) \
+         UNION ALL SELECT name, toString(id) FROM system.settings_profiles WHERE startsWith(name, ?)",
+    );
+    let all = all.bind(prefix(n)).bind(prefix(n)).fetch_all();
+    let mut all: Vec<(String, String)> = all.await.unwrap();
+    all.sort();
+    all
+}
+
+/// A client of the shared PostgreSQL, in the database that has the locks of the numbers.
+async fn shared_postgres() -> tokio_postgres::Client {
+    let shared: tokio_postgres::Config = postgres_url().parse().unwrap();
+    let (pg, connection) = shared.connect(tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    pg
+}
+
+/// Takes the number `n` as a new pair does, once no other test holds it: one that starts in between can be first.
+async fn take(ch: &clickhouse::Client, n: i32) -> Number {
+    let pg = shared_postgres().await;
+    let taken = async {
+        loop {
+            for f in ["pg_advisory_lock", "pg_advisory_unlock"] {
+                let sql = format!("SELECT {f}({NUMBERS}, {n})");
+                pg.batch_execute(&sql).await.unwrap();
+            }
+            let number = Number::take(ch, n - 1).await;
+            if number.n == n {
+                return number;
+            }
+        }
+    };
+    let taken = tokio::time::timeout(HANG, taken).await;
+    taken.unwrap_or_else(|_| panic!("the number {n} never comes back"))
+}
+
+// Property: no two tests hold one number, in two processes or in one, however close together they start. Source of
+// truth: the numbers that they say, and `pg_locks`, which shows one session for each. Race: two processes and 8 sessions
+// of this one take a number at the same time.
+#[tokio::test]
+async fn no_two_tests_hold_one_number() {
+    const TEST: &str = "no_two_tests_hold_one_number";
+    Process::stay().await;
+    let ch = clickhouse_client(&clickhouse_admin());
+    let (a, b, here) = tokio::join!(
+        Process::start(TEST),
+        Process::start(TEST),
+        join_all((0..8).map(|_| Number::take(&ch, 0)))
+    );
+    let mut all: Vec<i32> = here.iter().map(|number| number.n).collect();
+    all.extend([a.n, b.n]);
+    let distinct: BTreeSet<i32> = all.iter().copied().collect();
+    assert_eq!(distinct.len(), 10, "{all:?}");
+    let pg = shared_postgres().await;
+    let holders: i64 = pg
+        .query_one(
+            "SELECT count(DISTINCT pid) FROM pg_locks WHERE locktype = 'advisory' AND granted \
+             AND classid::int = $1 AND objid::int = ANY($2)",
+            &[&NUMBERS, &all],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let names = [a.name.clone(), b.name.clone()];
+    drop((a, b));
+    for name in names {
+        remove_left(&name).await;
+    }
+    assert_eq!(holders, 10);
+}
+
+// Property: a killed test gives its number back, and the next one that takes it finds no user, no profile and no grant
+// of it, also none that the test made by hand. Source of truth: SIGKILL, which lets the process do nothing more; the
+// system tables of ClickHouse before and after.
+#[tokio::test]
+async fn a_killed_test_gives_its_number_back() {
+    Process::stay().await;
+    let ch = clickhouse_client(&clickhouse_admin());
+    let killed = Process::start("a_killed_test_gives_its_number_back").await;
+    let (n, name) = (killed.n, killed.name.clone());
+    let made = users(&ch, n).await;
+    let of = ["by_hand", "by_hand", "census", "collect", "reader"];
+    let names: Vec<&str> = made.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, of.map(|what| format!("{}{what}", prefix(n))));
+    drop(killed);
+
+    let next = take(&ch, n).await;
+    assert_eq!(users(&ch, n).await, []);
+    let grants: Vec<String> = ch
+        .query("SELECT DISTINCT assumeNotNull(user_name) FROM system.grants WHERE database = ? ORDER BY 1")
+        .bind(&name)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(grants, ["reader", "reader_public"]);
+    drop(next);
+    remove_left(&name).await;
+}
+
+// Property: a number whose user still runs a statement is not given to the next test, whose reader has all its query
+// slots; it comes back when the statement ends. The number is let go with its user there, as a killed test lets it go.
+// Source of truth: `system.processes`, and the numbers that the takes give.
+#[tokio::test]
+async fn a_number_at_work_is_passed_over() {
+    let ch = clickhouse_client(&clickhouse_admin());
+    let number = Number::take(&ch, 0).await;
+    let (n, user) = (number.n, format!("{}busy", prefix(number.n)));
+    let sql = format!("CREATE USER {user} IDENTIFIED WITH no_password");
+    ch.query(&sql).execute().await.unwrap();
+    let busy = ch.clone().with_user(&user).with_password("");
+    let query = tokio::spawn(async move {
+        busy.query("SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100")
+            .execute()
+            .await
+    });
+    let runs = format!("SELECT count() FROM system.processes WHERE user = '{user}'");
+    while ch.query(&runs).fetch_one::<u64>().await.unwrap() == 0 {
+        assert!(!query.is_finished(), "the query ended before it ran");
+    }
+    drop(number);
+    let mut passed = Vec::new();
+    for _ in 0..3 {
+        passed.push(Number::take(&ch, n - 1).await.n);
+    }
+    let sql = format!("KILL QUERY WHERE user = '{user}' SYNC");
+    ch.query(&sql).execute().await.unwrap();
+    assert!(query.await.unwrap().is_err());
+    assert!(passed.iter().all(|other| *other > n), "{n}: {passed:?}");
+    take(&ch, n).await;
+}
+
+// Property: the users that a killed test left go at the end of any other test, whatever their age, and those of a test
+// that runs stay. Source of truth: `system.users`, by the id of each user. The first number is let go with its users
+// there, as a killed test lets it go; the pair that stays holds the other one.
+#[tokio::test]
+async fn left_users_go() {
+    let db = TempDb::new().await;
+    let admin = Admin::of(&db).await;
+    let n = db.number.as_ref().unwrap().n;
+    let stay = users(&admin.ch, n).await;
+    assert_eq!(stay.len(), 2, "{stay:?}");
+    let killed = Number::take(&admin.ch, 0).await;
+    let (left, of_left) = (killed.n, prefix(killed.n));
+    for role in ["collect", "reader"] {
+        admin
+            .ch(&format!("CREATE USER {of_left}{role} HOST NONE"))
+            .await;
+        admin
+            .ch(&format!(
+                "GRANT SELECT ON {}.* TO {of_left}{role}",
+                db.name()
+            ))
+            .await;
+    }
+    let made = users(&admin.ch, left).await;
+    // While its test holds the number, no other takes the users away.
+    let there = Names::read(&admin.ch, &admin.pg).await.unwrap();
+    assert!(!there.left.contains(&left) && !there.left.contains(&n));
+    drop(killed);
+    let step = async |left: BTreeSet<i32>| {
+        let there = Names {
+            left,
+            ..there.of(|_| false)
+        };
+        leftovers(&there, &admin.ch, &admin.pg, admin.now_s)
+            .await
+            .unwrap();
+        // The lock is of the session: a test ends its own here.
+        admin.pg("SELECT pg_advisory_unlock_all()").await;
+    };
+    let gone = async {
+        while users(&admin.ch, left)
+            .await
+            .iter()
+            .any(|u| made.contains(u))
+        {
+            step(Names::read(&admin.ch, &admin.pg).await.unwrap().left).await;
+        }
+    };
+    tokio::time::timeout(HANG, gone)
+        .await
+        .expect("the users go");
+    // A test that took its number after the step read who holds one.
+    step(BTreeSet::from([n])).await;
+    assert_eq!(users(&admin.ch, n).await, stay);
 }
 
 // Property: every test removes leftovers at its end: a pair that is dropped removes an old one, and a pair that is made
