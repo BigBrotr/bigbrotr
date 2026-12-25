@@ -188,7 +188,11 @@ async fn no_step_with_history_off() {
     }
     tokio::time::timeout(DEADLINE, async {
         let relay = &relays[..1];
-        while db.store().probes(relay).await.unwrap()[0].probe.broad_filters_refused != Some(true) {}
+        while db.store().probes(relay).await.unwrap()[0]
+            .probe
+            .broad_filters_refused
+            != Some(true)
+        {}
     })
     .await
     .expect("the last result is not in the record");
