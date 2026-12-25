@@ -206,7 +206,7 @@ async fn miss_is_index_incomplete() {
     assert_eq!(err(got), Some(1));
     let seen = EventRelayFilter::default();
     let no_id = id(&hex_of(9, 9));
-    let got = lookup::event_relays(&store, &no_id, instant(S0), NOW_MS, &seen, 10, None);
+    let got = fixture::event_relays(&store, &no_id, instant(S0), NOW_MS, &seen, 10, None);
     assert!(matches!(got.await, Err(LookupError::IndexIncomplete(_))));
     db.postgres()
         .execute("DELETE FROM marked_day", &[])
@@ -252,7 +252,7 @@ async fn miss_is_index_incomplete() {
     // proves no absence
     let one = EventRelayFilter::Relay(w1());
     for filter in [fixture::words(&[PresenceWord::Absent]), one] {
-        let page = lookup::event_relays(
+        let page = fixture::event_relays(
             &store,
             &id(&off.id),
             instant(S0 + DAY),
@@ -362,7 +362,7 @@ async fn presence_defaults_to_now_before_collect() {
             .doc;
         let at = at_ms.and_then(instant);
         let seen = EventRelayFilter::default();
-        let page = lookup::event_relays(&store, &id(&e.id), at, now_ms, &seen, 10, None)
+        let page = fixture::event_relays(&store, &id(&e.id), at, now_ms, &seen, 10, None)
             .await
             .unwrap();
         let on = fixture::on_relay(&store, &id(&e.id), "wss://w1.example", at_ms, now_ms).await;
@@ -769,7 +769,7 @@ async fn event_relays_items() {
     let seen = EventRelayFilter::default();
     let page = async |filter: &EventRelayFilter, limit: usize, after: Option<String>| {
         let after = after.as_deref();
-        lookup::event_relays(&store, &id, instant(at), NOW_MS, filter, limit, after)
+        fixture::event_relays(&store, &id, instant(at), NOW_MS, filter, limit, after)
             .await
             .unwrap()
     };
@@ -1011,7 +1011,7 @@ async fn cursor_is_bound_to_its_page() {
     let page =
         async |e: EventId, at: Option<i64>, filter: &EventRelayFilter, after: Option<String>| {
             let at = at.and_then(instant);
-            lookup::event_relays(&store, &e, at, NOW_MS, filter, 1, after.as_deref())
+            fixture::event_relays(&store, &e, at, NOW_MS, filter, 1, after.as_deref())
                 .await
                 .map(|p| (p.items.len(), p.next))
         };
@@ -1101,7 +1101,7 @@ async fn one_instant_of_a_span() {
     let absent = fixture::words(&[PresenceWord::Absent]);
     let page = async |at: &str, now_ms: i64, after: Option<&str>| {
         let at = bigbrotr_core::time::parse(at, Axis::Clock, End::First).unwrap();
-        lookup::event_relays(&store, &id, Some(at), now_ms, &absent, 1, after)
+        fixture::event_relays(&store, &id, Some(at), now_ms, &absent, 1, after)
             .await
             .map(|p| {
                 let relays: Vec<String> = p.items.into_iter().map(|i| i.relay).collect();

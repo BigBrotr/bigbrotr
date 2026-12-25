@@ -2,12 +2,13 @@
 //! these values and the rules of docs/spec/data.md, never from a view.
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{EventRelay, PresenceWord};
+use bigbrotr_core::doc::{EventRelay, EventRelaysDoc, PresenceWord};
+use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Store;
-use bigbrotr_store::lookup::{self, EventRelayFilter};
+use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
 use bigbrotr_store::testkit::TempDb;
 
 /// 2026-12-01 00:00 UTC, ms: the sessions start around it.
@@ -407,6 +408,20 @@ pub(crate) fn words(words: &[PresenceWord]) -> EventRelayFilter {
     EventRelayFilter::Words(words.to_vec())
 }
 
+/// The page of the relays of the event `id`, found by its id.
+pub(crate) async fn event_relays(
+    store: &Store,
+    id: &EventId,
+    at: Option<Time>,
+    now_ms: i64,
+    filter: &EventRelayFilter,
+    limit: usize,
+    after: Option<&str>,
+) -> Result<EventRelaysDoc, LookupError> {
+    let head = lookup::event_head(store, &Input::Event(*id), None, now_ms).await?;
+    lookup::event_relays(store, &head, at, now_ms, filter, limit, after).await
+}
+
 /// The one item of the relay of `url`, whatever its word; `None` when the page has none.
 pub(crate) async fn on_relay(
     store: &Store,
@@ -416,7 +431,7 @@ pub(crate) async fn on_relay(
     now_ms: i64,
 ) -> Option<EventRelay> {
     let filter = EventRelayFilter::Relay(canonical(url).unwrap());
-    let page = lookup::event_relays(
+    let page = event_relays(
         store,
         id,
         at_ms.and_then(instant),

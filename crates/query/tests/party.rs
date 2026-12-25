@@ -14,6 +14,7 @@ use bigbrotr_query::{
     Budget, EventRelayFilter, NOT_SHOWN, Newest, Party, Query, ReadError, RowCount,
 };
 use common::fixture::{A2, A3, Ev, insert_events, tag};
+use common::whole::Whole as _;
 use common::{
     A1, ALL, ANSWER, INS, T0, anonymous, arrive, bodies, budget, database, done, filter, merge,
     query, rebuild, run, with_limit,
@@ -450,7 +451,7 @@ async fn of_ids(
             "event" => serde_json::to_value(q.event(&Input::Event(id), None, budget).await?),
             "relays" => {
                 let every = EventRelayFilter::Words(vec![PresenceWord::Served]);
-                serde_json::to_value(q.event_relays(&id, None, &every, 10, None, budget).await?)
+                serde_json::to_value(q.relays_of(&id, None, &every, 10, None, budget).await?)
             }
             "short" => {
                 let short = ShortId::read(&short(last)).unwrap();
