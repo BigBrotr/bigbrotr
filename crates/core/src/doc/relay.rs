@@ -9,7 +9,10 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{CheckStatus, Cost, GoneByCause, Health, Missing, Network, RelayState, present};
+use super::{
+    CheckStatus, Cost, GoneByCause, Health, Missing, Network, RelayState, every_key_required,
+    present,
+};
 use crate::num::float;
 use crate::relay_state::{CheckReason, Failing, Words};
 use crate::session::Status;
@@ -57,17 +60,19 @@ pub struct RegistryCounts {
     pub addresses: AddressCounts,
 }
 
-/// The distinct addresses that the latest `open` of the relays connected to; those in the CDN ranges apart.
+/// The distinct addresses that the latest `open` of the relays connected to; those in the CDN ranges apart. Null while no
+/// check of one of these relays has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct AddressCounts {
     /// The addresses of the relays that this installation collects from, without those of a CDN.
-    pub collected: u64,
+    pub collected: Option<u64>,
     /// The addresses of these relays in the ranges of a CDN.
-    pub collected_cdn: u64,
+    pub collected_cdn: Option<u64>,
     /// The addresses of every relay of the registry, without those of a CDN.
-    pub known: u64,
+    pub known: Option<u64>,
     /// The addresses of these relays in the ranges of a CDN.
-    pub known_cdn: u64,
+    pub known_cdn: Option<u64>,
 }
 
 /// Which relays a list or a count holds. A closed list.
@@ -94,6 +99,7 @@ pub enum RelaysBy {
 
 /// The relays of a filter by the values of one field, the value of the most relays first and `null` last.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct RelayCountsDoc {
     pub format: RelayCountsFormat,
     pub by: RelaysBy,
@@ -102,20 +108,23 @@ pub struct RelayCountsDoc {
     /// The relays that match the filter: the sum of the items.
     pub total: u64,
     /// The distinct addresses of all of them outside the CDN ranges: an address that two values share counts once here.
-    pub addresses: u64,
-    pub addresses_cdn: u64,
+    /// Null while no check of one of them has ended, as each count of addresses.
+    pub addresses: Option<u64>,
+    /// Their addresses in the CDN ranges.
+    pub addresses_cdn: Option<u64>,
     /// The relays of each scope, whatever the filter.
     pub scopes: ScopeCounts,
     pub as_of_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct RelayCount {
     /// Null for the relays without a value.
     pub value: Option<String>,
     pub relays: u64,
-    pub addresses: u64,
-    pub addresses_cdn: u64,
+    pub addresses: Option<u64>,
+    pub addresses_cdn: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

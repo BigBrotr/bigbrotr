@@ -692,22 +692,24 @@ struct Turn<'a> {
 }
 
 impl Turn<'_> {
-    /// One try. `Err(None)`: another open goes first, and `head` tells the end of its wait.
-    fn take(&self, ip: Option<IpAddr>) -> Result<(), Option<Duration>> {
+    /// One try, or the wait until the address has room, or until the turns of the opens before this one are over.
+    fn take(&self, ip: Option<IpAddr>) -> Result<(), Duration> {
         let mut state = self.table.inner.state();
         let now = self.table.inner.clock.now();
         if let Err(wait) = state.address_room(now, ip) {
             self.leave(&mut state);
-            return Err(Some(wait));
+            return Err(wait);
         }
-        if state.pace.is_some() {
+        if let Some(gap) = state.pace {
             let waiting = &mut state.turns.waiting;
             waiting.entry(self.key).or_insert(Arc::clone(&self.head));
-            if waiting.first_key_value().map(|(key, _)| *key) != Some(self.key) {
-                return Err(None);
+            let before = u32::try_from(waiting.range(..self.key).count()).unwrap_or(u32::MAX);
+            if before > 0 {
+                let next = state.all_opens.room(now, gap, 1).err().unwrap_or_default();
+                return Err(next.saturating_add(gap.saturating_mul(before)));
             }
         }
-        state.take_open(now, ip).map_err(Some)?;
+        state.take_open(now, ip)?;
         self.leave(&mut state);
         Ok(())
     }
@@ -1006,12 +1008,9 @@ impl Table {
             }
         };
         while let Err(wait) = turn.take(ip) {
-            match wait {
-                Some(wait) => tokio::select! {
-                    () = self.inner.clock.sleep(wait) => {}
-                    () = turn.head.notified() => {}
-                },
-                None => turn.head.notified().await,
+            tokio::select! {
+                () = self.inner.clock.sleep(wait) => {}
+                () = turn.head.notified() => {}
             }
         }
     }

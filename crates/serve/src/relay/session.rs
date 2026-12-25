@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::EventId;
 use bigbrotr_query::live::{Arrived, Lane, Lanes, Watch};
-use bigbrotr_query::{Filter, Party};
+use bigbrotr_query::{Filter, Party, ServedCount};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
@@ -265,10 +265,15 @@ impl Job {
     }
 }
 
-/// The number of the events that a `REQ` of `filters` sends with no `limit`.
-async fn counted(reader: &Reader, filters: &[Filter]) -> Result<(u64, Option<Open>), Reason> {
+/// The number of the events that a `REQ` of `filters` sends with no `limit`. A filter with no condition has the events of
+/// each one beside it.
+async fn counted(
+    reader: &Reader,
+    filters: &[Filter],
+) -> Result<(ServedCount, Option<Open>), Reason> {
     reader.admit(filters.iter()).await?;
-    if let [one] = filters {
+    let of_all = filters.iter().find(|filter| filter.is_of_all());
+    if let ([one], _) | (_, Some(one)) = (filters, of_all) {
         let read =
             reader.ask(async |core, budget| core.served_count(one, &reader.party, budget).await);
         return read.await.map_err(|e| reason(&e));
@@ -290,7 +295,11 @@ async fn counted(reader: &Reader, filters: &[Filter]) -> Result<(u64, Option<Ope
             return Err(Reason::new(&why));
         }
     }
-    Ok((u64::try_from(ids.len()).unwrap_or(u64::MAX), open))
+    let count = ServedCount {
+        count: u64::try_from(ids.len()).unwrap_or(u64::MAX),
+        is_about: false,
+    };
+    Ok((count, open))
 }
 
 /// An open subscription.

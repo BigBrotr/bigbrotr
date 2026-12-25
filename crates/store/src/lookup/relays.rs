@@ -351,15 +351,15 @@ pub(super) async fn relay_counts(
         .chain(of.iter().map(|(_, ids)| ids.as_slice()))
         .collect();
     let mut addresses = addresses::counts(&found.opens, &sets).into_iter();
-    let of_all = addresses.next().unwrap_or_default();
+    let of_all = addresses.next().flatten();
     let items = of
         .iter()
         .zip(addresses)
         .map(|((value, ids), a)| RelayCount {
             value: value.clone(),
             relays: count(ids.len()),
-            addresses: a.addresses,
-            addresses_cdn: a.cdn,
+            addresses: a.map(|a| a.addresses),
+            addresses_cdn: a.map(|a| a.cdn),
         });
     Ok(RelayCountsDoc {
         format: RelayCountsFormat::V1,
@@ -367,8 +367,8 @@ pub(super) async fn relay_counts(
         scope: filter.scope,
         items: items.collect(),
         total: count(all.len()),
-        addresses: of_all.addresses,
-        addresses_cdn: of_all.cdn,
+        addresses: of_all.map(|a| a.addresses),
+        addresses_cdn: of_all.map(|a| a.cdn),
         scopes: ScopeCounts {
             collected: found.counts.collected,
             known: found.counts.known,
@@ -418,7 +418,7 @@ fn counts(
         registry.iter().map(|r| RelayId(r.id)).collect(),
     ];
     let addresses = addresses::counts(opens, &sets);
-    let of = |i: usize| addresses.get(i).copied().unwrap_or_default();
+    let of = |i: usize| addresses.get(i).copied().flatten();
     let (mut paused, mut refusing) = (0, 0);
     for r in &collected {
         match r.words(false, false, now_ms) {
@@ -440,10 +440,10 @@ fn counts(
                 .count(),
         ),
         addresses: AddressCounts {
-            collected: of(0).addresses,
-            collected_cdn: of(0).cdn,
-            known: of(1).addresses,
-            known_cdn: of(1).cdn,
+            collected: of(0).map(|a| a.addresses),
+            collected_cdn: of(0).map(|a| a.cdn),
+            known: of(1).map(|a| a.addresses),
+            known_cdn: of(1).map(|a| a.cdn),
         },
     }
 }

@@ -164,6 +164,7 @@ pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
         clickhouse_memory: 5_000_000_000,
         postgres_memory: 300_000_000,
         collects: true,
+        records_relays: true,
         rules: &[],
         disk: || None,
         relays: Relays::Discovered,

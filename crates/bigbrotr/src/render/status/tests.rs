@@ -61,6 +61,7 @@ fn first_start() -> StatusDoc {
     collect["history"] = json!({ "days_left": null, "end": null });
     roles["census"]["last_check_ms"] = Value::Null;
     roles["maintain"]["next"] = json!([{ "job": "compaction", "at_ms": now + 58 * 60_000 }]);
+    doc["stored"] = json!(7_204);
     doc["seen"] = json!({
         "events": 7_204, "relays": 398, "since_ms": since, "events_today": 7_204, "events_yesterday": 0
     });
@@ -240,7 +241,7 @@ fn no_answer_yet() -> StatusDoc {
     (c.relays.connecting, c.relays.spent, c.relays.backoff) = (1812, 0, 0);
     (c.relays.live, c.ingest.events_per_s) = (0, 0.0);
     (c.relays.first_dial, c.relays.first_dial_s) = (1812, Some(122));
-    (doc.seen, doc.lag.live_p95_s) = (None, None);
+    (doc.stored, doc.seen, doc.lag.live_p95_s) = (None, None, None);
     doc.sightings = nothing_so_far(now);
     doc.pending = Some(vec![Pending {
         name: NOTHING_LIVE.to_owned(),
@@ -263,7 +264,7 @@ pub(super) fn starting() -> StatusDoc {
 /// The documents of the first screen: calm, in the first seconds and hours, paused, and with the largest values.
 pub(super) fn documents() -> Vec<(&'static str, StatusDoc)> {
     let mut empty = first_start();
-    empty.seen = None;
+    (empty.stored, empty.seen) = (None, None);
     empty.sightings = nothing_so_far(empty.as_of_ms);
     let mut stale = first_screen();
     if let Some(collect) = &mut stale.roles.collect {
@@ -871,7 +872,7 @@ fn status_first_start() {
     }
 
     let mut empty = doc;
-    empty.seen = None;
+    (empty.stored, empty.seen) = (None, None);
     let text = status(&empty, &TTY);
     assert!(text.starts_with("verdict   ok · first start\n"), "{text}");
     assert!(text.contains("\nstored    nothing yet\n"), "{text}");
@@ -1004,9 +1005,9 @@ fn largest_first_screen() -> StatusDoc {
     doc.roles.maintain.as_mut().unwrap().rank = serde_json::from_value(rank).unwrap();
     doc.lag.live_p95_s = Some(1e9);
     let seen = doc.seen.as_mut().unwrap();
-    (seen.events, seen.relays) = (LARGEST, u32s);
+    (seen.events, seen.relays) = (LARGEST, Some(u32s));
     (seen.events_today, seen.events_yesterday) = (LARGEST, LARGEST);
-    doc.sightings.count = Some(LARGEST);
+    (doc.stored, doc.sightings.count) = (Some(LARGEST), Some(LARGEST));
     let traffic = doc.traffic.as_mut().unwrap();
     traffic.cap_bytes = 999_000_000_000_000;
     traffic.month_bytes = Some(998_900_000_000_000);
@@ -1565,6 +1566,7 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
     let v = build(&r, &monitor_only().limits(), NOW).unwrap();
     let mut first = v.doc.clone();
     first.seen = first_screen().seen.filter(|_| left);
+    first.stored = first.seen.map(|seen| seen.events);
     let mut relays = out_of_live();
     relays.collects = false;
     (relays.collect, relays.heartbeat_age_s) = (None, None);
@@ -1591,6 +1593,7 @@ fn only_imports() -> StatusDoc {
         events: 2_143_008,
         ok: Some(true),
     });
+    doc.stored = Some(2_143_008);
     doc
 }
 
@@ -1620,10 +1623,10 @@ fn the_last_import() {
 
     let mut first = first_start();
     first.seen = None;
-    first.imported = only_imports().imported;
+    (first.stored, first.imported) = (Some(2_143_008), only_imports().imported);
     let text = status(&first, &PIPE);
     assert!(
-        text.contains("\nstored\tnothing from relays yet\t31880 sightings so far, at 10:14 UTC\n"),
+        text.contains("\nstored\t2143008 events\tnothing from relays yet\t31880 sightings so far, at 10:14 UTC\n"),
         "{text}"
     );
     for (age_ms, shown) in [(86_400_000, 1), (86_400_001, 0)] {
@@ -1711,7 +1714,8 @@ fn a_record_of_one_relay() {
     (r.first_dial, r.first_dial_s) = (0, None);
     (r.history, r.history_done) = (1, 0);
     let seen = doc.seen.as_mut().unwrap();
-    (seen.events, seen.relays) = (1, 1);
+    (seen.events, seen.relays) = (1, Some(1));
+    doc.stored = Some(1);
     let text = status(&doc, &TTY);
     for line in [
         "\ncollect   ● running   1 of 1 relay answer\n",

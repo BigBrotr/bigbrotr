@@ -11,7 +11,10 @@ use tokio::sync::oneshot;
 use crate::cost::costed;
 use crate::doors::Rest;
 use crate::filter::invalid;
-use crate::{Budget, EventSort, Filter, Path, Query, ReadError, first_plan, no_kind_left, walk};
+use crate::walk::Counted;
+use crate::{
+    Budget, EventSort, Filter, Path, Plan, Query, ReadError, first_plan, no_kind_left, walk,
+};
 
 /// The number of a count, with all of its document but how complete it is.
 pub struct Number {
@@ -126,6 +129,32 @@ impl Query {
         Ok(number.doc)
     }
 
+    /// The number of all events: the one that `status` shows, less those of the restricted kinds for a reader who does not
+    /// get them (`open_alone`). `None` where that number is not the one of the record: the writers have counted nothing
+    /// yet, or a prune has removed events, which they still count.
+    pub(crate) async fn stored(
+        &self,
+        open_alone: bool,
+        rest: Rest,
+    ) -> Result<Option<u64>, ReadError> {
+        let Some(all) = self.coordination.lock().await.stored().await? else {
+            return Ok(None);
+        };
+        if self.has_pruned(rest.left().max_time).await? {
+            return Ok(None);
+        }
+        if !open_alone {
+            return Ok(Some(all));
+        }
+        // the engine hides their rows from a reader without a token, who gets no number of them
+        let reads = walk::Reads::new(self.whole(), Plan::EventsKey, rest.left(), None);
+        match reads.restricted().await {
+            Ok(n) => Ok(Some(all.saturating_sub(n))),
+            Err(ReadError::QueryTooBroad { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     async fn number(
         &self,
         f: &Filter,
@@ -165,11 +194,19 @@ impl Query {
             doc.missing = Missing(vec![("count".to_owned(), word)]);
             return Ok(Number { doc, cited: None });
         }
+        let is_of_all = f.is_of_all() && by.is_none() && path.is_none();
         // the number and all that is said of it are of the kinds that this caller gets
         let f = &self.open_part(f);
         let reads = walk::Reads::new(self, plan, rest.budget, question);
         let now = self.cut_of_now(doc.as_of_ms, rest).await?;
-        let counted = reads.count(f, by, path).await?;
+        let stored = match is_of_all {
+            true => self.stored(f.without_restricted, rest).await?,
+            false => None,
+        };
+        let counted = match stored {
+            Some(n) => Counted::stored(n),
+            None => reads.count(f, by, path).await?,
+        };
         doc.count = Some(counted.count);
         doc.basis = counted.basis;
         doc.items = counted.items;

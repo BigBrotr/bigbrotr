@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::{CountBasis, CountGroup, Cut, DayCount, GroupBy, KindCount};
+use bigbrotr_core::kinds::RESTRICTED;
 
 use super::estimate::sum;
-use super::{FINAL, Id, Reads, SET, Source, Start, between, fix, now};
+use super::{FINAL, Id, Reads, SET, Source, Start, between, fix, now, one_of};
 use crate::error::{date, first_of_month};
 use crate::filter::Filter;
 use crate::plan::{self, Path, Table};
@@ -39,6 +40,19 @@ pub(crate) struct Counted {
     pub(crate) plan: Plan,
     /// The last insert day of the statistics table, and its cut.
     pub(crate) cut: Option<(String, Cut)>,
+}
+
+impl Counted {
+    /// What the writers have counted (`Query::stored`).
+    pub(crate) fn stored(count: u64) -> Counted {
+        Counted {
+            count,
+            items: None,
+            basis: CountBasis::Stored,
+            plan: Plan::Stored,
+            cut: None,
+        }
+    }
 }
 
 /// The events of each group: a kind, or the first day of a period in days since 1970-01-01. One group with no `by`.
@@ -175,8 +189,9 @@ impl Reads<'_> {
         while let Some((mut slice, mut rows)) = left {
             // The pace of the last statement says whether the rest ends in time: a refusal now, not when the time has
             // ended.
+            let (rest, time) = (all.saturating_sub(read), self.remaining(f)?);
             if let Some((n, took)) = pace
-                && in_time(n, took, self.remaining(f)?) < all.saturating_sub(read)
+                && in_time(n, took, time) < rest
             {
                 if let Some(counted) = self.of_statistics(f, by).await? {
                     return Ok(counted);
@@ -185,7 +200,8 @@ impl Reads<'_> {
                 let since = self
                     .since_of(&source, f, &slicer, whole, estimate_of(paced))
                     .await?;
-                let cause = TooBroad::OverBudget(self.rows(all));
+                let whole = self.budget.max_time.saturating_sub(time) + needs(n, took, rest);
+                let cause = TooBroad::OverTime(self.rows(all), whole);
                 return Err(self.too_broad(cause, fix(f)).with_fits(since));
             }
             // A range with no match of a search is passed over whole.
@@ -245,6 +261,21 @@ impl Reads<'_> {
             plan: self.plan,
             cut: None,
         })
+    }
+
+    /// The number of the events of the restricted kinds, by the start of the key of `events`: `by_time` would be read whole
+    /// for them.
+    pub(crate) async fn restricted(self) -> Result<u64, ReadError> {
+        let f = Filter {
+            kinds: RESTRICTED.map(|kind| kind.0).to_vec(),
+            ..Filter::default()
+        };
+        let sql = format!(
+            "SELECT count() FROM bigbrotr.events FINAL WHERE {} {}",
+            one_of("kind", &f.kinds),
+            self.q.settings(FINAL)
+        );
+        Ok(self.fetch::<u64>(&sql, &f).await?.into_iter().sum())
     }
 
     /// The number of the distinct events of `f`, up to `most`: a number for a person beside a list. A filter with more of
@@ -376,6 +407,12 @@ impl Reads<'_> {
     }
 }
 
+/// The time that a read which took `took` for `n` rows needs for `rows`.
+fn needs(n: u64, took: Duration, rows: u64) -> Duration {
+    let micros = took.as_micros() * u128::from(rows) / u128::from(n.max(1));
+    Duration::from_micros(u64::try_from(micros).unwrap_or(u64::MAX))
+}
+
 /// The rows that a read which took `took` for `rows` reads in `time`.
 fn in_time(rows: u64, took: Duration, time: Duration) -> u64 {
     let rows = u128::from(rows) * time.as_micros() / took.as_micros().max(1);
@@ -436,7 +473,7 @@ mod tests {
     use super::*;
 
     // Property: a count goes on while its pace so far reads the rest in the time left, and a refused one names a range
-    // that the same pace reads. Source of truth: the rule of three, by hand.
+    // that the same pace reads and the time that it would need. Source of truth: the rule of three, by hand.
     #[test]
     fn pace_of_a_count() {
         let ms = Duration::from_millis;
@@ -445,6 +482,12 @@ mod tests {
         assert_eq!(in_time(7, ms(0), ms(1)), 7_000);
         assert_eq!(in_time(u64::MAX, ms(1), ms(10)), u64::MAX);
         assert_eq!(in_time(5, ms(1), ms(0)), 0);
+        assert_eq!(needs(4_000_000, ms(900), 40_000_000), ms(9_000));
+        assert_eq!(
+            needs(PACE, ms(1_000), 18_063_146),
+            Duration::from_micros(4_515_786)
+        );
+        assert_eq!(needs(1, ms(1), 0), ms(0));
     }
 
     // Property: a month starts at its first day, leap years and the last month of the calendar too, and what is dated

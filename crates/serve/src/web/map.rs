@@ -15,6 +15,7 @@ use super::fmt;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
+use super::state;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
@@ -71,6 +72,10 @@ pub(super) async fn map(
     Ok(Html::of(&page))
 }
 
+#[derive(Template)]
+#[template(source = r#"<span class="na">–</span>"#, ext = "html")]
+struct Dash;
+
 /// The countries of a scope, when an address has one.
 struct Countries {
     chart: Html,
@@ -124,7 +129,7 @@ impl<'a> MapPage<'a> {
         let placed = placed(countries);
         let shown = has_geo && !placed.is_empty();
         let chart = shown.then(|| ranked(&context, &placed, scope));
-        let cdn = cdn.map_or((0, 0), |i| (i.relays, i.addresses_cdn));
+        let cdn = cdn.map_or((0, 0), |i| (i.relays, i.addresses_cdn.unwrap_or(0)));
         MapPage {
             page: Page {
                 as_of_ms: Some(networks.as_of_ms),
@@ -166,12 +171,20 @@ impl<'a> MapPage<'a> {
         }
     }
 
-    fn is_overlay(&self, network: &RelayCount) -> bool {
-        network.value.as_deref() != Some(Network::Clearnet.as_str())
+    /// The addresses in the CDN ranges; an overlay relay has none that could be in one.
+    fn on_a_cdn(&self, network: &RelayCount) -> Html {
+        let is_clearnet = network.value.as_deref() == Some(Network::Clearnet.as_str());
+        self.or_dash(&network.addresses_cdn.filter(|_| is_clearnet))
+    }
+
+    /// `n`, and a dash for a number that is not there.
+    fn or_dash(&self, n: &Option<u64>) -> Html {
+        n.map_or_else(|| Html::of(&Dash), fmt::number)
     }
 }
 
-/// How many countries have a relay, and the first one of them; with no place for any relay, how many relays there are.
+/// How many countries have a relay, and the first one of them; with no place for any relay, how many relays there are,
+/// and with no check of one of them that nothing more is known.
 fn answer(
     networks: &RelayCountsDoc,
     placed: Option<&[&RelayCount]>,
@@ -194,26 +207,36 @@ fn answer(
             (
                 countries,
                 format!("{words} a {scope} relay"),
-                (
-                    fmt::share(fmt::ratio(first.relays, all)),
-                    format!("of the relays with a place are in {code}"),
-                ),
+                vec![
+                    (
+                        fmt::share(fmt::ratio(first.relays, all)),
+                        format!("of the relays with a place are in {code}"),
+                    ),
+                    (fmt::number(cdn), edges),
+                ],
             )
         }
         None => (
             networks.total,
             format!("{scope} {}", one(networks.total, "relay", "relays")),
-            (
-                fmt::number(networks.addresses),
-                one(networks.addresses, "address", "addresses").to_owned(),
-            ),
+            match networks.addresses {
+                Some(n) => vec![
+                    (fmt::number(n), one(n, "address", "addresses").to_owned()),
+                    (fmt::number(cdn), edges),
+                ],
+                None => vec![(
+                    state::unknown("not checked yet"),
+                    "on which addresses they are, and which are behind a CDN: the census checks each relay in turn"
+                        .to_owned(),
+                )],
+            },
         ),
     };
     let answer = Answer {
         value: fmt::number(value),
         words: Html::text(&words),
         change: None,
-        also: vec![beside, (fmt::number(cdn), edges)],
+        also: beside,
     };
     answer.into()
 }
@@ -261,7 +284,12 @@ fn ranked(context: &Context, countries: &[&RelayCount], scope: &str) -> Chart {
         heads: &["Relays", "Addresses"],
         rows: countries
             .iter()
-            .filter_map(|c| Some((c.value.as_deref()?, vec![c.relays, c.addresses])))
+            .filter_map(|c| {
+                Some((
+                    c.value.as_deref()?,
+                    vec![c.relays, c.addresses.unwrap_or(0)],
+                ))
+            })
             .collect(),
     };
     chart::ranked_over(&frame, &ranking, &rows, &numbers)

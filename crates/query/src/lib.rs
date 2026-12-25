@@ -125,6 +125,15 @@ pub struct Served {
     pub next: Option<Cursor>,
 }
 
+/// The number of the events that a relay serves for a filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServedCount {
+    pub count: u64,
+    /// Of a filter with no condition: every event that the record has got, also one that a newer version has replaced or
+    /// that has no content here, which a relay does not serve.
+    pub is_about: bool,
+}
+
 /// The reads of one installation as one ClickHouse user, `reader` for the operator.
 pub struct Query {
     store: Arc<Store>,
@@ -386,17 +395,30 @@ impl Query {
     }
 
     /// The number of the events that `served` gives to its end; refused with `422 query-too-broad` when it cannot be
-    /// exact inside the budget.
+    /// exact inside the budget. With no condition it is the number of `count`, and of the restricted kinds the events of
+    /// which `party` is a party.
     pub async fn served_count(
         &self,
         f: &Filter,
         party: &Party,
         budget: Budget,
-    ) -> Result<u64, ReadError> {
+    ) -> Result<ServedCount, ReadError> {
+        let rest = doors::Rest::of(budget);
         let (_, _, f) = &self.admit(f, None)?;
-        let parts = self.parts(f, party).await?;
+        let mut parts = self.parts(f, party).await?;
+        let (open, budget) = match f.is_of_all() {
+            true => (self.stored(true, rest).await?, rest.left()),
+            false => (None, budget),
+        };
+        if open.is_some() {
+            parts.retain(|part| part.share != Share::Open);
+        }
         let reads = self.reads_served(f, budget).await?;
-        Box::pin(reads.served_count(&parts)).await
+        let exact = Box::pin(reads.served_count(&parts)).await?;
+        Ok(ServedCount {
+            count: open.unwrap_or(0).saturating_add(exact),
+            is_about: open.is_some(),
+        })
     }
 
     /// The `created_at` and the id of the same events, in no order; more than `most` when there are more.
@@ -528,6 +550,20 @@ impl Query {
             })
         })?;
         Ok(is_running || self.coordination.lock().await.is_queued(locators).await?)
+    }
+
+    /// Whether a prune has ever removed events: what the writers have counted then has more than the record.
+    async fn has_pruned(&self, left: Duration) -> Result<bool, ReadError> {
+        let sql =
+            "SELECT count() > 0 FROM bigbrotr.prune_log WHERE what NOT IN ('provenance', 'level')";
+        let reading = self.store.reading().within(left);
+        let found = reading.query(&self.target.statement(sql));
+        found.fetch_one().await.map_err(|source| {
+            ReadError::Store(bigbrotr_store::Error::ClickHouse {
+                at: "read the prunes".to_owned(),
+                source,
+            })
+        })
     }
 
     /// `sql` as the user of the core, with the limits of its request (docs/spec/api.md#budget): the time `left`, and the

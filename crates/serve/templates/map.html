@@ -22,9 +22,9 @@
   <div class="head"><h2 id="h-networks">By network</h2></div>
   <table class="tbl dense"><thead><tr><th>Network</th><th class="num">Relays</th><th class="num">Addresses</th><th class="num">CDN</th></tr></thead><tbody>
   {%- for n in networks.items -%}
-  <tr><td>{% if let Some(name) = n.value %}<span class="d">{{ name }}</span>{% endif %}</td><td class="num">{{ fmt::number(n.relays) }}</td><td class="num">{{ fmt::number(n.addresses) }}</td><td class="num">{% if self.is_overlay(n) %}<span class="na">–</span>{% else %}{{ fmt::number(n.addresses_cdn) }}{% endif %}</td></tr>
+  <tr><td>{% if let Some(name) = n.value %}<span class="d">{{ name }}</span>{% endif %}</td><td class="num">{{ fmt::number(n.relays) }}</td><td class="num">{{ self.or_dash(n.addresses) }}</td><td class="num">{{ self.on_a_cdn(n) }}</td></tr>
   {%- endfor -%}
-  <tr><td><b><span class="words">all networks</span></b></td><td class="num"><b>{{ fmt::number(networks.total) }}</b></td><td class="num"><b>{{ fmt::number(networks.addresses) }}</b></td><td class="num"><b>{{ fmt::number(networks.addresses_cdn) }}</b></td></tr></tbody></table>
+  <tr><td><b><span class="words">all networks</span></b></td><td class="num"><b>{{ fmt::number(networks.total) }}</b></td><td class="num"><b>{{ self.or_dash(networks.addresses) }}</b></td><td class="num"><b>{{ self.or_dash(networks.addresses_cdn) }}</b></td></tr></tbody></table>
 </section>
 </div>
 {% endblock %}

@@ -17,7 +17,7 @@
   {%- when Total::Is(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event{% if is_filtered %} matches{% endif %}{% else %}events{% if is_filtered %} match{% endif %}{% endif %}
   {%- when Total::MoreThan(n) %}More than {{ fmt::number(n) }} events{% if is_filtered %} match{% endif %}
   {%- when Total::AtMost(n) %}At most {{ fmt::number(n) }} {% if *n == 1 %}event matches{% else %}events match{% endif %}
-  {%- when Total::Collected(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event{% else %}events{% endif %} collected from relays so far
+  {%- when Total::Stored(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event{% else %}events{% endif %} stored so far
   {%- endmatch %}
   {%- if let Some(behind) = behind %}, {{ behind }}{% endif %}
   {%- if let Some(count_json) = count_json %}&nbsp;· <a href="{{ count_json }}">count them all, as JSON</a>{% endif %}</p>

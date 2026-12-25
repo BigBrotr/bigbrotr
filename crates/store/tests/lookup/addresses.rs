@@ -27,8 +27,8 @@ fn ids(relays: &[u32]) -> Vec<RelayId> {
     relays.iter().copied().map(RelayId).collect()
 }
 
-fn counted(addresses: u64, cdn: u64) -> AddressCount {
-    AddressCount { addresses, cdn }
+fn counted(addresses: u64, cdn: u64) -> Option<AddressCount> {
+    Some(AddressCount { addresses, cdn })
 }
 
 /// The host of `relay`: a clearnet relay is alone on its host, of the same id; the tor relays share `ONION_HOST`.
@@ -113,7 +113,7 @@ async fn collect(db: &TempDb, number: u64, relay: u32, at_ms: i64, ip: Option<Ip
 
 /// The counts of `set` by the test's own SQL: the newest row of each relay by a window over its rows, then the
 /// distinct addresses with and without a provider.
-async fn by_sql(db: &TempDb, set: &[RelayId]) -> AddressCount {
+async fn by_sql(db: &TempDb, set: &[RelayId]) -> Option<AddressCount> {
     let list = set
         .iter()
         .map(|r| r.0.to_string())
@@ -210,7 +210,7 @@ async fn address_counts_newest_row() {
     .await;
     collect(&db, 1, 23, t(5), ip(123)).await;
 
-    let cases: [(&[u32], AddressCount); 13] = [
+    let cases: [(&[u32], Option<AddressCount>); 13] = [
         (&[20], counted(0, 0)),
         (&[21], counted(1, 0)),
         (&[21, 22], counted(1, 0)),
@@ -238,9 +238,9 @@ async fn address_counts_newest_row() {
 
 // Property: `reader` and `census`, the ClickHouse users of the CLI and of the census, read the same counts as the
 // admin user, under their own grants and the limits of `bb_reader`. A relay with no `ok` or `fail` census `open` row
-// gives 0: one with only a `skip`, a tor relay with only an `unknown` (the proxy down) and a `read`, a relay with
-// only a collect `open`; so do an id with no row and an empty set. Restricted: the two users, never the admin. Source
-// of truth: the rows written here.
+// has no count, which is no 0: one with only a `skip`, a tor relay with only an `unknown` (the proxy down) and a `read`,
+// a relay with only a collect `open`; so does an id with no row. Beside a checked relay it adds nothing, and an empty
+// set has 0. Restricted: the two users, never the admin. Source of truth: the rows written here.
 #[tokio::test]
 async fn address_counts_users() {
     let db = TempDb::without_fsync().await;
@@ -268,15 +268,17 @@ async fn address_counts_users() {
         ids(&[50]),
         ids(&[51]),
         ids(&[u32::MAX]),
+        ids(&[50, TOR + 1, u32::MAX]),
         Vec::new(),
     ];
     let want = [
         counted(2, 1),
         counted(1, 0),
-        counted(0, 0),
-        counted(0, 0),
-        counted(0, 0),
-        counted(0, 0),
+        None,
+        None,
+        None,
+        None,
+        counted(1, 0),
         counted(0, 0),
     ];
     assert_eq!(
@@ -323,7 +325,7 @@ async fn address_counts_one_state() {
         let mut reads = 0_u32;
         while !done.load(std::sync::atomic::Ordering::SeqCst) {
             let got = lookup::address_counts(&reader, &set).await.unwrap();
-            assert!([counted(0, 0), one, two].contains(&got[0]), "{got:?}");
+            assert!([None, one, two].contains(&got[0]), "{got:?}");
             reads += 1;
         }
         reads

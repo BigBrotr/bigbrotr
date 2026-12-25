@@ -13,7 +13,7 @@ use bigbrotr_core::Level;
 use bigbrotr_core::doc::{CountBasis, EventsDoc, Source};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::plan::{self, Path, Table};
-use bigbrotr_query::{Budget, Collect, Cursor, Filter, Query, ReadError, Relays};
+use bigbrotr_query::{Budget, Collect, Cursor, Filter, Query, ReadError, Relays, ServedCount};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
@@ -126,6 +126,14 @@ pub(crate) fn source() -> Source {
     Source {
         name: Some("observatory".to_owned()),
         npub: Some("npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj".to_owned()),
+    }
+}
+
+/// The number of a `COUNT` that is exact.
+pub(crate) fn exact(n: usize) -> ServedCount {
+    ServedCount {
+        count: u64::try_from(n).unwrap(),
+        is_about: false,
     }
 }
 

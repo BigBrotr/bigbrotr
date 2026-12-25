@@ -344,7 +344,7 @@ fn first_block(first: &Summary<'_>, doc: &StatusDoc) -> Html {
     }
     Html::of(&First {
         first,
-        nothing_stored: doc.seen.is_none(),
+        nothing_stored: doc.stored.is_none(),
     })
 }
 

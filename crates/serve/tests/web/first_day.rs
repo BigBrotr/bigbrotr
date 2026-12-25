@@ -6,9 +6,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::policy::KindPolicy;
-use bigbrotr_core::{Level, unix_ms};
+use bigbrotr_core::{KindRuns, Level, unix_ms};
 use bigbrotr_serve::http::{self, App};
 use bigbrotr_serve::web;
+use bigbrotr_store::ops::text_index::TextIndex;
+use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::{governor, seen};
 use bigbrotr_store::testkit::TempDb;
@@ -279,10 +281,7 @@ async fn list_ends_at_now() {
 
     let first = page(get(addr, "/events?limit=2").await);
     let text = words(within(&first, "list"));
-    assert!(
-        text.contains("7 events collected from relays so far"),
-        "{text}"
-    );
+    assert!(text.contains("7 events stored so far"), "{text}");
     let mut links = first.iter().filter_map(|t| t.get("href"));
     let json = links.find(|href| href.starts_with("/v1/events?"));
     let doc = asked(addr, json.unwrap(), OPS).await.ok();
@@ -316,6 +315,116 @@ async fn list_ends_at_now() {
     );
     // the axis of the chart is the time after the date
     assert!(!one.iter().any(|t| t.get("id") == Some("arrivals")));
+}
+
+// Property: an event that its author dated 14 minutes ahead is on no page of the newest events, with a filter and with
+// none, nor of a search: the list starts at now, one line says how many are dated later, and its link shows them. The
+// JSON API has them first, as before. Source of truth: the events written here, and docs/spec/api.md#newest for the API.
+#[tokio::test]
+async fn a_clock_ahead_is_not_first() {
+    let db = first_hour().await;
+    let index = TextIndex::of(db.store()).await.unwrap();
+    index.on(&KindRuns::all()).await.unwrap();
+    let ahead: Vec<String> = (8..=10).map(recorded::id).collect();
+    let at = ago(0) + 14 * 60;
+    let rows_of = |n: u32, at: u64| {
+        let id = recorded::id(n);
+        format!(
+            "(1, unhex('{AUTHOR}'), {at}, unhex('{id}'), unhex(repeat('00', 64)), [], 'comes from tomorrow', 19, 'full', {D})"
+        )
+    };
+    let mut values: Vec<String> = (8..=10).map(|n| rows_of(n, at)).collect();
+    values.push(rows_of(11, ago(1)));
+    let insert = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                  SETTINGS exclude_materialize_skip_indexes_on_insert = '' VALUES";
+    ch(&db, &format!("{insert} {}", values.join(", "))).await;
+    for locator in [Locator::IdIndex, Locator::ByTime, Locator::ByAuthor] {
+        marked_day::mark(db.postgres(), locator, D.into(), SystemTime::now())
+            .await
+            .unwrap();
+    }
+    repair::rebuild_marked_with(db.store(), None, Hooks::default())
+        .await
+        .unwrap();
+    let ready = r#"UPDATE role_status SET fields = coalesce(fields, '{}') ||
+        '{"text_index": {"state": "ready", "progress": 100, "kinds": [[0, 65535]], "stop": null}}' WHERE role = 'maintain'"#;
+    assert_eq!(db.postgres().execute(ready, &[]).await.unwrap(), 1);
+    let addr = serve(&db).await;
+    let page = async |path: &str| {
+        let answer = asked(addr, path, OPS).await;
+        assert_eq!(answer.status, 200, "{path}: {}", answer.text());
+        tags(answer.text())
+    };
+    let own = recorded::id(11);
+    for (query, later) in [("", 4), ("kinds=1", 4), ("search=tomorrow", 3)] {
+        let list = page(&format!("/events?{query}")).await;
+        let shown = rows(&list);
+        assert!(shown.contains(&own), "{query}: {shown:?}");
+        assert!(
+            !shown.iter().any(|id| ahead.contains(id)),
+            "{query}: {shown:?}"
+        );
+        let text = words(within(&list, "list"));
+        let says = format!("{later} events are dated later than");
+        assert!(text.contains(&says), "{query}: {text}");
+        let link = list.iter().find(|t| t.text == "show them").unwrap();
+        let shown = rows(&page(link.get("href").unwrap()).await);
+        assert!(
+            ahead.iter().all(|id| shown.contains(id)),
+            "{query}: {shown:?}"
+        );
+    }
+    let doc = asked(addr, "/v1/events?kinds=1&limit=3", OPS).await.ok();
+    let ids = doc["items"].as_array().unwrap().iter();
+    let ids: Vec<&str> = ids.map(|i| i["event"]["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ahead);
+}
+
+// Property: before the first check of a relay has ended, the map says that the addresses and the CDN are not checked
+// yet, and the document of the count has null for them, never 0. A relay whose check has ended gives numbers. Source of
+// truth: the rows of `checks` written here.
+#[tokio::test]
+async fn an_unchecked_map_has_no_zero() {
+    let db = first_hour().await;
+    ch(&db, "TRUNCATE TABLE checks").await;
+    let addr = serve(&db).await;
+    let counts = async || {
+        let doc = asked(addr, "/v1/relays/count?by=network&scope=known", OPS)
+            .await
+            .ok();
+        let item = &doc["items"][0];
+        let of = |v: &serde_json::Value| (v["addresses"].clone(), v["addresses_cdn"].clone());
+        assert_eq!((&doc["total"], &item["relays"]), (&4.into(), &4.into()));
+        (of(&doc), of(item))
+    };
+    let map = async || {
+        let answer = asked(addr, "/map?scope=known", OPS).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        words(&tags(answer.text()))
+    };
+    let none = || (serde_json::Value::Null, serde_json::Value::Null);
+    assert_eq!(counts().await, (none(), none()));
+    let text = map().await;
+    assert!(
+        text.contains("4 known relaysnot checked yet on which addresses"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("0 addresses") && !text.contains("0 behind"),
+        "{text}"
+    );
+    assert!(text.contains("clearnet4––"), "{text}");
+
+    let checked = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ip) \
+         VALUES ('open', 1, 1, now64(3), 1, 1, 1, 'ok', toIPv6('192.0.2.1'))";
+    ch(&db, checked).await;
+    let one = || (1.into(), 0.into());
+    assert_eq!(counts().await, (one(), one()));
+    let text = map().await;
+    assert!(
+        text.contains("4 known relays1 address0 behind a CDN"),
+        "{text}"
+    );
 }
 
 // Property: an installation with no event says so, with no zero and no closed door; one that holds imports only names

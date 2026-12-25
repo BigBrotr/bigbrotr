@@ -117,3 +117,26 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
     })
     .transpose()
 }
+
+/// The events that the record has got: those of `seen`, and what each import brought new. `None` before the first of
+/// either. A removal does not lower it, but for an import that is undone, whose job row goes with it.
+pub async fn stored(c: &impl GenericClient) -> Result<Option<u64>, Error> {
+    let at = "read how many events the record has got";
+    let row = c
+        .query_one(
+            "SELECT (SELECT sum(events) FROM seen)::bigint, \
+               (SELECT sum(coalesce((checkpoint -> 'events' ->> 'new')::bigint, 0) \
+                         + coalesce((checkpoint ->> 'new_before')::bigint, 0)) \
+                FROM job WHERE name ~ '^import:[0-9]+$' AND checkpoint ? 'started_ms')::bigint",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let of: [Option<i64>; 2] = [get(&row, 0, at)?, get(&row, 1, at)?];
+    let number = |n: i64| u64::try_from(n).unwrap_or(0);
+    Ok(of
+        .into_iter()
+        .flatten()
+        .map(number)
+        .reduce(u64::saturating_add))
+}

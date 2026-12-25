@@ -112,8 +112,8 @@ pub async fn beside(
     };
     Ok(Beside {
         addresses: Addresses {
-            active: counts.first().copied().unwrap_or_default(),
-            dormant: counts.get(1).copied().unwrap_or_default(),
+            active: counts.first().copied().flatten().unwrap_or_default(),
+            dormant: counts.get(1).copied().flatten().unwrap_or_default(),
         },
         limited,
         canary,
@@ -150,11 +150,11 @@ pub async fn role_fields(
         .await?
         .first()
         .copied()
-        .unwrap_or_default();
-    let whole = |n: u64| Some(u32::try_from(n).unwrap_or(u32::MAX));
+        .flatten();
+    let whole = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
     let relays = CensusRelays {
-        addresses: whole(on.addresses),
-        addresses_cdn: whole(on.cdn),
+        addresses: on.map(|on| whole(on.addresses)),
+        addresses_cdn: on.map(|on| whole(on.cdn)),
         ..CensusRelays::default()
     };
     Ok(Map::from_iter([

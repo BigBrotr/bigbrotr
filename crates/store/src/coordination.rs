@@ -68,6 +68,8 @@ pub struct Snapshot {
     pub open_epoch: Lanes<Option<i64>>,
     /// What collect has written since its first epoch, or `None` before it.
     pub seen: Option<Seen>,
+    /// The events that the record has got (`seen::stored`).
+    pub stored: Option<u64>,
 }
 
 /// The relay row that counts the dials to a URL: that of the relay with the URL when the registry has it, else that of
@@ -258,6 +260,15 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let w = pg::w_ms(&c, Lane::Live).await.map_err(pg_error("read W"));
             (c, w)
+        })
+        .await
+    }
+
+    /// The events that the record has got (`seen::stored`).
+    pub async fn stored(&self) -> Result<Option<u64>, Error> {
+        self.run(Again::Always, |c| async move {
+            let stored = seen::stored(&c).await;
+            (c, stored)
         })
         .await
     }
@@ -602,7 +613,7 @@ pub(crate) async fn read_only(c: &mut Client) -> Result<Transaction<'_>, Error> 
         .map_err(pg_error("start a read-only transaction"))
 }
 
-/// The four reads of `Coordination::snapshot`, in one transaction of `read_only`.
+/// The reads of `Coordination::snapshot`, in one transaction of `read_only`.
 async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
     let tx = read_only(c).await?;
     let snapshot = Snapshot {
@@ -613,6 +624,7 @@ async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
         sessions: role_status::sessions(&tx).await?,
         open_epoch: open_epoch::of_collect(&tx).await?,
         seen: seen::read(&tx).await?,
+        stored: seen::stored(&tx).await?,
     };
     end(tx).await?;
     Ok(snapshot)

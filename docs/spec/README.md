@@ -308,7 +308,7 @@ A name of this section is the name that a surface takes. Where a built document,
 |---|---|---|---|---|---|---|
 | count | a number of distinct things; exact, or refused | `events`, `relays`, `authors`, `requests`; `bigbrotr.count/1` | the thing, with what was observed: "Events seen, 2026-11" | thousands separators | all | `n`, `k`, `count`, `total` alone |
 | seen | counted from what this installation received: a sighting exists, or a row of a statistics table built from them; a later prune does not lower it | no prefix in a field; `status.seen` | "Events seen" | head `SEEN 30D` | A C W | "stored" (false after a prune), "indexed", "observed" (longer) |
-| stored | in the record now | `data.events` of `doctor`; `seen` of `status`, which an import does not change and a prune does not lower | "in the record"; "stored" on the status screen | `doctor`; the line `stored` of `status` | C A | "seen" |
+| stored | in the record now | `data.events` of `doctor`; `stored` of `status`, which a prune does not lower | "in the record"; "stored" on the status screen | `doctor`; the line `stored` of `status` | C A | "seen" |
 | share | a part of a counted whole, 0 to 1 | `*_share` | percent with one decimal, with its base: "3.1 % (of 1,294 covering)" | the same | all | `_ratio`, `_rate`, `availability`, "percentage" as a field |
 | change | the value of a closed period against another, signed | `change`, `compared {start, …}`, `coverage_changed` | "+4.0 % on 2026-10 (56.0 M)" | the same | A C W | an arrow or a colour alone; "growth"; "MoM" |
 | percentile | a value below which a share of the measurements lies | `<what>_p50_<unit>`, `p95_<unit>` | "median" for p50 | head `OPEN P50` | A C W S | `open_ms_p50`, `msat_median` |

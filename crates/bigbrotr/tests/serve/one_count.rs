@@ -304,3 +304,127 @@ async fn first_day_so_far() {
     want["as_of"] = json!(day_of(&db, now).await);
     surfaces.all_have(&want, "4 sightings up to ");
 }
+
+/// An event of today of `kind`, the `n`th of the fixture.
+fn event(n: u64, kind: u16) -> record::Ev {
+    record::Ev {
+        id: record::hex_of(1, n),
+        pubkey: record::hex_of(2, 1),
+        kind,
+        created_at: u64::try_from((record::now_ms() - HOUR) / 1000).unwrap(),
+        tags: Vec::new(),
+        content: String::new(),
+    }
+}
+
+/// The row of an import run that brought `new` events.
+async fn imported(db: &TempDb, new: u64) {
+    let row = format!(
+        "INSERT INTO job (name, state, ended, checkpoint) VALUES ('import:1', 'done', now(), \
+         '{{\"started_ms\": 1, \"source\": {{\"name\": \"jsonl:x\"}}, \"events\": {{\"new\": {new}}}, \"new_before\": 0, \
+           \"report\": {{\"ok\": true}}}}')"
+    );
+    db.postgres().batch_execute(&row).await.unwrap();
+}
+
+/// Property: the count with no condition is the number of `status` on the command, on `/v1` and on the archive relay,
+/// with a `limit` too and beside another filter, and the home and the list of the events have it; the relay leaves out
+/// the restricted kinds, for a client that has proven no key, and says that its number is about. Source of truth: the
+/// number written here into the tables of the writers, which the record has no rows for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn events_are_one_count() {
+    let db = record::database().await;
+    let now = record::now_ms();
+    record::registry(
+        &db,
+        &[R::active(1, "wss://relay.example.com", 1, "up")],
+        now,
+    )
+    .await;
+    super::conformance::tick(&db).await;
+    for (n, kind) in [(1, 1), (2, 1), (3, 4)] {
+        record::event(&db, &event(n, kind)).await;
+    }
+    collected(&db).await;
+    imported(&db, 39).await;
+    let surfaces = Surfaces::new(&db).await;
+
+    let status = surfaces.document(&["status"]);
+    let text = surfaces.run(&["status"]).1;
+    assert!(text.contains("stored\t42 events on 1 relay\t"), "{text}");
+    for filter in ["{}", r#"{"limit": 1}"#] {
+        let doc = surfaces.document(&["query", "--count", filter]);
+        assert_eq!(doc["count"], 42, "{filter}: {doc}");
+        assert_eq!(doc["count"], status["stored"], "{filter}: {status}");
+        let (exit, out, err) = surfaces.run(&["query", "--count", filter]);
+        assert_eq!((exit, out.trim()), (Some(0), "42"), "{filter}: {err}");
+    }
+    for query in ["", "?limit=1"] {
+        let doc = surfaces.served(&format!("/v1/events/count{query}"));
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        assert_eq!(
+            (&doc["count"], &doc["basis"]),
+            (&json!(42), &json!("stored"))
+        );
+    }
+    let mut socket = super::Socket::open(surfaces.addr, &ops());
+    for filters in ["{}", r#"{"kinds":[1]},{}"#] {
+        let answer = socket.ask(&format!(r#"["COUNT","c",{filters}]"#), &["[\"C"]);
+        let want = r#"["COUNT","c",{"count":41,"approximate":true}]"#;
+        assert_eq!(answer, want, "{filters}");
+    }
+    let one = socket.ask(r#"["COUNT","c",{"kinds":[1]}]"#, &["[\"C"]);
+    assert_eq!(one, r#"["COUNT","c",{"count":2}]"#);
+    for (path, says) in [
+        ("/", "Events stored42"),
+        ("/events?limit=1", "42 events stored so far"),
+    ] {
+        let page = words(&surfaces.served(path));
+        assert!(page.contains(says), "{path} does not say {says}: {page}");
+    }
+}
+
+/// Property: `status` gives no number for what nobody wrote down: with `provenance = "off"` no number of relays beside
+/// the events, null in the document; and an installation that only imports, with its sightings not recorded, gives the
+/// number of its events. Source of truth: docs/spec/api.md#res-status, and the numbers written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn not_known_is_no_zero() {
+    let db = record::database().await;
+    super::conformance::tick(&db).await;
+    let (folder, env) = installed(&db, "").await;
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let status = |collect: &str| {
+        let config =
+            format!("[collect]\nprovenance = \"off\"\n{collect}\n[resources]\nmemory = \"11GB\"\n");
+        folder.write("bigbrotr.toml", &config);
+        let doc = folder.run(&["status", "--json"], &env).1;
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        let text = folder.run(&["status"], &env).1;
+        let line = text.lines().find(|line| line.starts_with("stored\t"));
+        (doc, line.unwrap_or_else(|| panic!("{text}")).to_owned())
+    };
+    let added = seen::Added {
+        events: 38_151,
+        relays: Vec::new(),
+        ins: u16::try_from(record::now_ms() / DAY).unwrap(),
+        at: SystemTime::now(),
+    };
+    seen::add(db.postgres(), Lane::Live, &added).await.unwrap();
+    let (doc, line) = status("relays = [\"wss://relay.example.com\"]");
+    assert_eq!(doc["seen"]["events"], 38_151);
+    assert_eq!(doc["seen"]["relays"], Value::Null);
+    assert!(line.starts_with("stored\t38151 events\t"), "{line}");
+    assert!(!line.contains("relay"), "{line}");
+
+    db.postgres()
+        .batch_execute("DELETE FROM seen")
+        .await
+        .unwrap();
+    imported(&db, 147_832).await;
+    let (doc, line) = status("relays = []");
+    assert_eq!(
+        (&doc["stored"], &doc["seen"]),
+        (&json!(147_832), &Value::Null)
+    );
+    assert!(line.starts_with("stored\t147832 events\t"), "{line}");
+}

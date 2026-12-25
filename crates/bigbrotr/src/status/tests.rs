@@ -201,6 +201,7 @@ pub(crate) fn rows(g: Governor) -> Rows {
         growth_per_day: None,
         backup: BackupStatus::default(),
         seen: None,
+        stored: None,
     }
 }
 

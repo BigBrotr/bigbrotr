@@ -187,4 +187,7 @@ pub enum CountBasis {
     Locator,
     /// An exact statistics table.
     Statistics,
+    /// The number of the events that the record has got, as `bigbrotr status` shows it: that of a count with no
+    /// condition.
+    Stored,
 }

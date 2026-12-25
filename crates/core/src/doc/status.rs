@@ -69,6 +69,9 @@ pub struct StatusDoc {
     /// `roles.collect` is null.
     pub collects: bool,
     pub roles: Roles,
+    /// The events that the record has got: what collect has written and what the imports brought. The count with no
+    /// condition gives the same number. A later removal does not lower it. Null before the first of either.
+    pub stored: Option<u64>,
     /// What collect has written since the first start; null before the first acknowledged epoch.
     pub seen: Option<Seen>,
     /// The one count of sightings, which every surface prints.
@@ -259,11 +262,13 @@ pub struct HistoryLeft {
 
 /// The counts that the writer keeps at each acknowledged epoch; an import is not in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct Seen {
     /// The new events: an event that the record held already is not one.
     pub events: u64,
-    /// The relays that gave or announced one of them.
-    pub relays: u32,
+    /// The relays that gave or announced one of them. Null when it is not known: with `provenance = "off"` no row says
+    /// which relay gave an event.
+    pub relays: Option<u32>,
     /// The first acknowledged epoch.
     pub since_ms: i64,
     /// The new events of the current and of the previous UTC day.

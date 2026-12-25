@@ -2,6 +2,7 @@
 //! of the API and the exit code of the CLI (docs/spec/cli.md#exit-codes).
 
 use std::fmt;
+use std::time::Duration;
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
@@ -37,6 +38,8 @@ pub enum TooBroad {
     /// The next read is under the budget and over what the request has left for it: earlier reads took a part, and a
     /// part is kept for later ones. The estimate is that of the read.
     OverRest(Estimate),
+    /// The rows are inside the budget, and at the pace of the first ones the request needs this time for all of them.
+    OverTime(Estimate, Duration),
     /// ClickHouse counted a read over the row limit of the user: it refused to estimate the read, or stopped a lookup
     /// (`None`), or it stopped the read, after reads of this estimate.
     RowLimit(Option<Estimate>),
@@ -53,9 +56,16 @@ impl TooBroad {
     fn estimate(&self) -> Option<Estimate> {
         match *self {
             TooBroad::NoPath | TooBroad::Groups => None,
-            TooBroad::OverBudget(e) | TooBroad::OverRest(e) => Some(e),
+            TooBroad::OverBudget(e) | TooBroad::OverRest(e) | TooBroad::OverTime(e, _) => Some(e),
             TooBroad::RowLimit(e) | TooBroad::Time(e) | TooBroad::Memory(e) => e,
         }
+    }
+}
+
+impl TooBroad {
+    /// Whether the time is what did not suffice: a number of rows then says nothing, for it is inside the budget.
+    fn is_of_time(&self) -> bool {
+        matches!(self, TooBroad::OverTime(..) | TooBroad::Time(_))
     }
 }
 
@@ -78,6 +88,12 @@ impl fmt::Display for TooBroad {
                 e.plan.as_str(),
                 e.rows
             ),
+            TooBroad::OverTime(e, needs) => write!(
+                f,
+                "the plan {} would need about {} s for all it has to read",
+                e.plan.as_str(),
+                needs.as_millis().div_ceil(1_000)
+            ),
             TooBroad::RowLimit(_) => {
                 f.write_str("ClickHouse counted more rows for one read than its row limit")
             }
@@ -88,9 +104,8 @@ impl fmt::Display for TooBroad {
             TooBroad::Time(None) => f.write_str("the time of the request ended"),
             TooBroad::Time(Some(e)) => write!(
                 f,
-                "the time of the request ended in the plan {}, with reads estimated at about {} rows",
-                e.plan.as_str(),
-                e.rows
+                "the time of the request ended in the plan {}",
+                e.plan.as_str()
             ),
         }
     }
@@ -301,11 +316,14 @@ impl ReadError {
                             .to_owned()
                     },
                     |b| {
-                        format!(
-                            "the budget is {} rows or {} s",
-                            b.max_rows_to_read,
-                            b.max_time.as_secs()
-                        )
+                        // a read that comes second has what the first one left
+                        let time = b.max_time.as_millis().div_ceil(1_000);
+                        match cause.is_of_time() {
+                            true => format!("a request has {time} s"),
+                            false => {
+                                format!("the budget is {} rows or {time} s", b.max_rows_to_read)
+                            }
+                        }
                     },
                 );
                 ProblemDoc {
@@ -780,7 +798,8 @@ mod tests {
     }
 
     // Property: a refusal says why in one sentence for each cause, true also when its rows are under the budget, with
-    // the budget after it; the `estimate` of the document is that of the cause. Source of truth: docs/spec/api.md#errors
+    // the budget after it; one of the time says the time alone, and no number of rows; the `estimate` of the document is
+    // that of the cause. Source of truth: docs/spec/api.md#errors
     // (the `detail` of `query-too-broad`), the texts written by hand.
     #[test]
     fn too_broad_says_why() {
@@ -789,42 +808,56 @@ mod tests {
             plan: Plan::ByAuthor,
         };
         let budget = "the budget is 200000000 rows or 10 s";
-        for (cause, rows, why) in [
+        let time = "a request has 10 s";
+        for (cause, rows, why, budget) in [
             (
                 TooBroad::NoPath,
                 None,
                 "no read path of this build answers the filter inside the budget",
+                budget,
             ),
             (
                 TooBroad::OverBudget(e(1_900_000_000)),
                 Some(1_900_000_000),
                 "the plan by_author would read about 1900000000 rows",
+                budget,
             ),
             (
                 TooBroad::OverRest(e(73_728)),
                 Some(73_728),
                 "the next read of the plan by_author takes about 73728 rows, more than this request has left for it \
                  (all the reads of a request share its budget)",
+                budget,
+            ),
+            (
+                TooBroad::OverTime(e(22_063_146), Duration::from_millis(15_200)),
+                Some(22_063_146),
+                "the plan by_author would need about 16 s for all it has to read",
+                time,
             ),
             (
                 TooBroad::RowLimit(None),
                 None,
                 "ClickHouse counted more rows for one read than its row limit",
+                budget,
             ),
             (
                 TooBroad::RowLimit(Some(e(5))),
                 Some(5),
                 "ClickHouse counted more rows for one read than its row limit",
+                budget,
             ),
             (
                 TooBroad::Time(Some(e(3_000_000))),
                 Some(3_000_000),
-                "the time of the request ended in the plan by_author, with reads estimated at about 3000000 rows",
+                "the time of the request ended in the plan by_author",
+                time,
             ),
             (
                 TooBroad::Memory(Some(e(7))),
                 Some(7),
                 "one read took more memory than ClickHouse gives one query of this user",
+                budget,
             ),
         ] {
             let problem = ReadError::QueryTooBroad {

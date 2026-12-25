@@ -196,6 +196,8 @@ struct Progress {
     /// Which reading of the source by this run: 1, and one more for each `--again` after its end. Each has a report and
     /// a file of rejects of its own.
     nth: u32,
+    /// The new events of its earlier readings: the counts of a reading start at 0.
+    new_before: u64,
     levels: Levels,
     /// The steps of a folder that are done (`Work::folder`), or the bytes of the text of a file that are read.
     done: u64,
@@ -225,6 +227,7 @@ impl Progress {
             source,
             started_ms: now_ms,
             nth,
+            new_before: 0,
             levels,
             done: 0,
             events: Events::default(),
@@ -367,7 +370,10 @@ impl ImportCmd {
                 fix: format!("{}\nit goes on after its last whole block", run.command),
             },
         };
-        let first = Progress::new(key, run.now_ms, nth, levels);
+        let mut first = Progress::new(key, run.now_ms, nth, levels);
+        if let Some(earlier) = earlier.as_ref().filter(|e| !e.goes_on) {
+            first.new_before = earlier.progress.new_before + earlier.progress.events.new;
+        }
         let writer = job
             .store
             .import(number, &first.checkpoint())

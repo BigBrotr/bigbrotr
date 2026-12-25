@@ -239,10 +239,7 @@ async fn relay_twin_and_counts() {
             (c.addresses.collected, c.addresses.collected_cdn),
             (c.addresses.known, c.addresses.known_cdn)
         ],
-        [
-            (want[0].addresses, want[0].cdn),
-            (want[1].addresses, want[1].cdn)
-        ]
+        [0, 1].map(|i: usize| (want[i].map(|n| n.addresses), want[i].map(|n| n.cdn)))
     );
     // by hand: .1 and the CDN address .2 collected; .3 too in the known set
     assert_eq!(
@@ -250,7 +247,7 @@ async fn relay_twin_and_counts() {
             (c.addresses.collected, c.addresses.collected_cdn),
             (c.addresses.known, c.addresses.known_cdn)
         ],
-        [(1, 1), (2, 1)]
+        [(Some(1), Some(1)), (Some(2), Some(1))]
     );
     assert_eq!(list.matching, 4);
     // collect off: no relay is collected, so no relay is counted paused or refusing either
@@ -271,7 +268,7 @@ async fn relay_twin_and_counts() {
         ),
         (0, 0, 0, 0)
     );
-    assert_eq!(list.counts.addresses.collected, 0);
+    assert_eq!(list.counts.addresses.collected, Some(0));
 }
 
 // Property: an item of the list shows the census checks of the last 30 days: the check at the first millisecond of the
@@ -344,8 +341,9 @@ async fn relay_list_shows_thirty_days() {
         ]
     );
     let addresses = list.counts.addresses;
-    assert_eq!((addresses.known, addresses.known_cdn), (1, 1));
-    assert_eq!((addresses.collected, addresses.collected_cdn), (0, 1));
+    assert_eq!((addresses.known, addresses.known_cdn), (Some(1), Some(1)));
+    let collected = (addresses.collected, addresses.collected_cdn);
+    assert_eq!(collected, (Some(0), Some(1)));
     for (u, at) in [
         ("wss://b.example", NOW - 30 * DAY - 1),
         ("wss://c.example", NOW - 90 * DAY),
