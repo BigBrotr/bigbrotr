@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AuthorVolumeMeaning, By, KindGroup, MonthCoverage, share};
+use super::{Against, AuthorVolumeMeaning, By, Compare, KindGroup, MonthCoverage, share};
 use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
 
 use crate::doc::page::costed;
@@ -34,10 +34,14 @@ pub struct AuthorVolumeDoc {
     pub page: StatsPage,
 }
 
-/// `params` of a question whose one read parameter is `by`.
+/// `params` of a question with the read parameter `by`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ByParams {
     pub by: By,
+    /// Absent when no comparison was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Compare")]
+    pub compare: Option<Compare>,
 }
 
 /// The authors of the group in one month: an author counts once in it, so a sum over groups counts a person twice.
@@ -49,6 +53,25 @@ pub struct AuthorVolume {
     pub as_of: String,
     #[serde(flatten)]
     pub group: KindGroup,
+    #[serde(flatten)]
+    pub numbers: AuthorVolumeNumbers,
+    #[serde(flatten)]
+    pub against: Option<Against<AuthorVolumeThen>>,
+}
+
+/// The item of the same group in another month.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorVolumeThen {
+    /// `YYYY-MM` of `created_at`.
+    pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the run that counted it.
+    pub as_of: String,
+    #[serde(flatten)]
+    pub numbers: AuthorVolumeNumbers,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorVolumeNumbers {
     /// The authors with an event of the group in the month.
     #[schemars(title = "Authors")]
     pub authors: u64,

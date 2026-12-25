@@ -4,18 +4,21 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeMeaning, By, ByParams, Cost,
-    Missing, Period, Question, StatsPage, VolumeBucket, top_shares,
+    AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeMeaning, AuthorVolumeNumbers,
+    AuthorVolumeThen, By, ByParams, Compare, Cost, Missing, Period, Question, StatsPage,
+    VolumeBucket, top_shares,
 };
+use bigbrotr_core::num::float;
 use clickhouse::Row;
 use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, first_day};
+use super::compare::{Comparison, Value, covered, ends, is_one_of};
 use super::events::{Which, one_period};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months};
 use super::groups::{Groups, GroupsAsk, Sort, families, nips, place_of};
 use crate::cost::costed;
-use crate::denominator::month_name;
+use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
@@ -33,6 +36,7 @@ pub struct AuthorVolumeAsk {
     /// With `kinds` only `by=kind`: the table has no count of the authors of a chosen set of kinds.
     pub groups: GroupsAsk,
     pub sort: Sort,
+    pub compare: Option<Compare>,
     /// An insert day: refused, as the table keeps only its last state.
     pub as_of: Option<u16>,
 }
@@ -49,6 +53,23 @@ struct Volume {
     top: Vec<u64>,
     /// The bucket, its authors and their events.
     buckets: Vec<(u8, u64, u64)>,
+}
+
+impl Volume {
+    fn numbers(&self) -> Option<AuthorVolumeNumbers> {
+        let [top10_share, top100_share, top1000_share] = top_shares(&self.top, self.events)?;
+        let bucket =
+            |(b, authors, events): &(u8, u64, u64)| VolumeBucket::of(*b, *authors, *events);
+        Some(AuthorVolumeNumbers {
+            authors: self.authors,
+            events: self.events,
+            in_no_other: self.in_no_other,
+            top10_share,
+            top100_share,
+            top1000_share,
+            buckets: self.buckets.iter().map(bucket).collect::<Option<_>>()?,
+        })
+    }
 }
 
 /// The authors of each month and group of kinds.
@@ -71,6 +92,7 @@ pub async fn author_volume(
         let mut filter = Filter::default();
         filter.range(&ask.range);
         groups.cite(&mut filter, ask.sort);
+        filter.compare(ask.compare);
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
@@ -93,28 +115,49 @@ pub async fn author_volume(
         } else {
             found.last().map(|v| v.month)
         };
-        let months = found.iter().map(|v| v.month).collect();
-        let coverage = of_months(r, months, last, frame.day).await?;
+        let comparison = Comparison::of(ask.compare, Period::Month);
+        let page = found.iter().map(|v| (first_day(v.month), v.g));
+        let keys = comparison.map_or(Vec::new(), |c| c.others(page));
+        let others = if keys.is_empty() {
+            Vec::new()
+        } else {
+            read(Which::Of(&keys)).await?
+        };
+        let months = found.iter().map(|v| v.month);
+        let months = months.chain(keys.iter().map(|(start, _)| month_of(*start)));
+        let coverage = of_months(r, months.collect(), last, frame.day).await?;
 
         let runs: BTreeMap<u32, u16> = found
             .iter()
+            .chain(&others)
             .filter_map(|v| Some((v.month, *frame.runs.get(&v.month)?)))
             .collect();
-        let items = found.into_iter().filter_map(|v| {
-            let [top10_share, top100_share, top1000_share] = top_shares(&v.top, v.events)?;
-            let buckets = v.buckets.into_iter();
-            let buckets = buckets.map(|(b, authors, events)| VolumeBucket::of(b, authors, events));
+        let value = |v: &Volume| {
+            let as_of = *runs.get(&v.month)?;
+            let of = float(v.authors);
+            Some(Value { of, as_of })
+        };
+        let then = others.iter().filter_map(|v| {
+            let value = value(v)?;
+            let then = AuthorVolumeThen {
+                month: month_name(v.month),
+                as_of: date(value.as_of.into()),
+                numbers: v.numbers()?,
+            };
+            Some(((first_day(v.month), v.g), (value, then)))
+        });
+        let then = then.collect();
+        let items = found.iter().filter_map(|v| {
+            let value = value(v)?;
             Some(AuthorVolume {
                 month: month_name(v.month),
-                as_of: date((*runs.get(&v.month)?).into()),
+                as_of: date(value.as_of.into()),
                 group: groups.group(v.g),
-                authors: v.authors,
-                events: v.events,
-                in_no_other: v.in_no_other,
-                top10_share,
-                top100_share,
-                top1000_share,
-                buckets: buckets.collect::<Option<_>>()?,
+                numbers: v.numbers()?,
+                against: comparison.map(|c| {
+                    let covered = |start| covered(&coverage.months, start);
+                    c.against(((first_day(v.month), v.g), value), &then, covered)
+                }),
             })
         });
         let items = items.collect();
@@ -123,7 +166,10 @@ pub async fn author_volume(
         Ok(AuthorVolumeDoc {
             format: AuthorVolumeFormat::V1,
             meaning: AuthorVolumeMeaning::Sentence,
-            params: ByParams { by: groups.by },
+            params: ByParams {
+                by: groups.by,
+                compare: ask.compare,
+            },
             items: frame.known(q, items, ("items", &groups.asked()), &mut missing),
             coverage: coverage.months,
             missing,
@@ -145,10 +191,13 @@ async fn volumes(
     r: Reads<'_>,
     frame: &Frame<2>,
     groups: &Groups,
-    (which, sort): (Which<2>, Sort),
+    (which, sort): (Which<'_, 2>, Sort),
 ) -> Result<Vec<Volume>, ReadError> {
     // a month of 16 bits as a day: the first month after the last one of the range begins behind it
-    let (from, to) = (first_day(frame.months.0), first_day(frame.months.1));
+    let (from, to) = match which {
+        Which::Of(keys) => ends(keys),
+        _ => (first_day(frame.months.0), first_day(frame.months.1)),
+    };
     let label = "toString(label)";
     let (scope, group) = match groups.by {
         By::Kind => ("kind", groups.of_kind()),
@@ -163,6 +212,10 @@ async fn volumes(
     };
     let (key, order, limit) = match (which, sort) {
         (Which::Last, _) => (String::new(), "month DESC, g", 1),
+        (Which::Of(keys), _) => {
+            let is_asked = is_one_of("(month, g)", keys, month_of);
+            (is_asked, "month, g", keys.len())
+        }
         (Which::Page(after, limit), Sort::Start) => {
             let after = after.map(|[month, g]| format!(" AND (month, g) > ({month}, {g})"));
             (after.unwrap_or_default(), "month, g", limit)
