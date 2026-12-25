@@ -26,6 +26,27 @@ pub const HEADER: [&str; 14] = [
     "text",
     "text_all",
 ];
+/// Hosts of quick tunnels: a name lasts as long as one run of the tunnel, so a list must not hold it.
+const TUNNELS: [&str; 6] = [
+    "trycloudflare.com",
+    "ngrok-free.app",
+    "ngrok.io",
+    "loca.lt",
+    "lhr.life",
+    "serveo.net",
+];
+
+/// The URL does not last: its host is a quick tunnel, or its last path segment is two or three words of letters joined
+/// by dashes, the form of the paths that bots make up and that a host serves as its one relay (census.md, alias test).
+pub fn passing(url: &RelayUrl) -> bool {
+    let host = url.host();
+    let tunnel = |t: &&str| host.strip_suffix(*t).is_some_and(|h| h.ends_with('.'));
+    let last = url.path().rsplit('/').next().unwrap_or("");
+    let words: Vec<&str> = last.split('-').collect();
+    let word = |w: &&str| w.len() >= 3 && w.bytes().all(|b| b.is_ascii_alphabetic());
+    TUNNELS.iter().any(tunnel) || (matches!(words.len(), 2 | 3) && words.iter().all(word))
+}
+
 /// The shortest window of a list: one validation pass (start value).
 pub const HOURS: u64 = 6;
 
@@ -151,6 +172,11 @@ pub fn check(text: &str, exclude: &Exclude) -> Result<usize, String> {
             .ok_or_else(|| format!("relay {n}: the URL is not in its canonical form"))?;
         if url.secret_path() {
             return Err(format!("relay {n}: the URL has a secret path"));
+        }
+        if passing(&url) {
+            return Err(format!(
+                "relay {n}, {address}: a quick tunnel, or a path that a bot made up"
+            ));
         }
         if exclude.holds(&url) {
             return Err(format!(

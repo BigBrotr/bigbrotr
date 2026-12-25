@@ -22,6 +22,7 @@
 //!   `read` row of the window with reason `auth-required` or `payment-required`.
 //! - not an alias: the newest `relay_state_log` row is not `alias`; a `blocked` relay, which nothing contacts, is
 //!   left out too. A URL with a secret path (URL rule R11) is never published, so it is never listed.
+//! - a URL that lasts: no quick tunnel, and no path that a bot made up (list.rs, `passing`).
 //! - one URL per host: the order takes the first relay of each host (greedy.rs).
 //! - left out on request: its host is in `config/seeds-exclude.txt` (census.md#seeds-exclude). With no such file nothing
 //!   is built.
@@ -266,6 +267,7 @@ struct Out {
     auth: usize,
     state: usize,
     secret: usize,
+    passing: usize,
     asked: usize,
 }
 
@@ -402,7 +404,9 @@ pub(crate) async fn build(
     let mut eligible: Vec<&RelayRow> = Vec::new();
     for r in &relays {
         // A URL that the rules of today refuse is no canonical one, so it can be on no list.
-        let asked = bigbrotr_core::url::canonical(&r.url).map_or(true, |u| exclude.holds(&u));
+        let url = bigbrotr_core::url::canonical(&r.url);
+        let asked = url.as_ref().map_or(true, |u| exclude.holds(u));
+        let passing = url.is_ok_and(|u| list::passing(&u));
         let fails = [
             (!answered_ok.contains(&r.id), &mut out.answered),
             (!history_ok.contains(&r.id), &mut out.history),
@@ -413,6 +417,7 @@ pub(crate) async fn build(
             ),
             (states.contains(&r.id), &mut out.state),
             (r.secret_path != 0, &mut out.secret),
+            (passing, &mut out.passing),
             (asked, &mut out.asked),
         ];
         let mut ok = true;
@@ -580,8 +585,8 @@ pub(crate) async fn build(
 
     let summary = format!(
         "build: {} lines; {} relays, {} pass every criterion; not passed: answered {}, history {}, event {}, \
-         AUTH or payment {}, alias or blocked {}, secret path {}, left out on request {}; {} left out as a second URL of \
-         a listed host; {} distinct events in the window; {rounds_ok} of {rounds} rounds of the window are ok",
+         AUTH or payment {}, alias or blocked {}, secret path {}, quick tunnel or path of a bot {}, left out on request {}; {} left out as a \
+         second URL of a listed host; {} distinct events in the window; {rounds_ok} of {rounds} rounds of the window are ok",
         list.len(),
         relays.len(),
         eligible.len(),
@@ -591,6 +596,7 @@ pub(crate) async fn build(
         out.auth,
         out.state,
         out.secret,
+        out.passing,
         out.asked,
         eligible.len() - list.len(),
         events

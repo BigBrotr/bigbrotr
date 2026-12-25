@@ -33,7 +33,7 @@ const WANT: [&str; 8] = [
 
 /// id, URL, host, secret_path. Every relay that is not on WANT breaks one rule and has an author of its own, so that
 /// it would be on the list if the rule were not read.
-const RELAYS: [(u32, &str, u32, u8); 20] = [
+const RELAYS: [(u32, &str, u32, u8); 22] = [
     (1, "wss://a.example", 1, 0),
     (2, "wss://b.example", 2, 0),
     (3, "wss://a.example/path", 1, 0), // a second URL of host 1
@@ -59,14 +59,16 @@ const RELAYS: [(u32, &str, u32, u8); 20] = [
     (18, "wss://s.example", 17, 0), // no history session: it was not asked, so it is in no sum of the NIP-77 share
     (19, "wss://t.example", 18, 0), // another URL of its host is on the list of those that asked to leave
     (20, "wss://u.example/inbox", 19, 0), // its host is
+    (21, "wss://v.example/yankee-ivory-whiskey", 20, 0), // a path that a bot made up
+    (22, "wss://one-two-three.trycloudflare.com", 21, 0), // a quick tunnel
 ];
 /// The relays that asked to leave, in the form of docs/spec/census.md#seeds-exclude.
 const EXCLUDED: &str =
     "# A comment line.\n\nwss://t.example/chat  # 2027-01-02 #12\nu.example  # 2027-01-03 #13\n";
-/// The header line `nip77_share`. a, e and m have a session of NIP-77 that ended ok, and 13 of the 35 copies on the
+/// The header line `nip77_share`. a, e and m have a session of NIP-77 that ended ok, and 13 of the 37 copies on the
 /// relays with a history session; with one URL per host, the shortest, the copy of a.example/path is not counted: 13 of
-/// 34. A sum with the copy of s would be 13 of 36.
-const NIP77_SHARE: &str = "0.37 0.38";
+/// 36. A sum with the copy of s would be 13 of 38.
+const NIP77_SHARE: &str = "0.35 0.36";
 
 /// A relay that no relay of the fixture is: the newer versions list it.
 const W: &str = "wss://zzz.example";
@@ -318,7 +320,7 @@ async fn record(ch: &Client) -> Result<Record, String> {
             .map(|t| t.iter().map(|s| (*s).to_owned()).collect())
             .collect(),
     };
-    for n in 0..=30u32 {
+    for n in 0..=32u32 {
         let when = if n == 0 {
             b - 7 * day
         } else {
@@ -539,6 +541,8 @@ async fn record(ch: &Client) -> Result<Record, String> {
     served.insert(18, x(&[28]));
     served.insert(19, x(&[29]));
     served.insert(20, x(&[30]));
+    served.insert(21, x(&[31]));
+    served.insert(22, x(&[32]));
     let by_id: HashMap<&str, &Event> = events.iter().map(|e| (e.id.as_str(), e)).collect();
     let mut rows = Vec::new();
     let mut sighting = |relay: u32, e: &Event, first_seen: u64, method: &str| {
@@ -586,12 +590,36 @@ async fn record(ch: &Client) -> Result<Record, String> {
     })
 }
 
+/// `passing` on the forms that it takes and on those that it leaves.
+fn passing_self_test() -> Result<(), String> {
+    for (address, want) in [
+        ("wss://one-two-three.trycloudflare.com", true),
+        ("wss://a.ngrok-free.app/relay", true),
+        ("wss://a.example/yankee-ivory-whiskey", true),
+        ("wss://a.example/chat/alpha-prism", true),
+        ("wss://trycloudflare.com", false),
+        ("wss://nottrycloudflare.com", false),
+        ("wss://two-words.example", false),
+        ("wss://a.example/inbox", false),
+        ("wss://a.example/nip78-relay", false),
+        ("wss://a.example/r/relais-public-1", false),
+    ] {
+        let url =
+            bigbrotr_core::url::canonical(address).map_err(|e| format!("{address}: {e:?}"))?;
+        if list::passing(&url) != want {
+            return Err(format!("passing({address}) is not {want}"));
+        }
+    }
+    Ok(())
+}
+
 /// The self-test of `build`.
 pub async fn run() -> Result<String, String> {
     let db = TempDb::new().await;
     let ch = db.clickhouse();
     let record = record(ch).await?;
     let window = record.window;
+    passing_self_test()?;
     let exclude = Exclude::parse(EXCLUDED)?;
     let now = 1_800_000_000;
     let staging =
@@ -605,6 +633,11 @@ pub async fn run() -> Result<String, String> {
         .with_setting("max_partition_size_to_drop", "1");
     let (text, summary) = build::build(&small, &hold, window, staging, &exclude, now).await?;
     check_list(&text, &record, now, staging)?;
+    if !summary.contains(", quick tunnel or path of a bot 2,") {
+        return Err(format!(
+            "build self-test: want 2 URLs that do not last: {summary}"
+        ));
+    }
     leftover(ch).await?;
 
     // The two relays that asked to leave are on the list of a file that does not name them: only the file keeps them out.
