@@ -2468,7 +2468,8 @@ mod chain {
     }
 
     // Property: a cold month goes out at 8,192 rows or 300 s after its first row, and not 1 ms before; at most 4 a
-    // epoch, the one that waited longest first. A final session row, the change of the live `pos` that rides with it
+    // epoch, the one that waited longest first. The rows of a month past the 8,192 go out with them and take nothing of the
+    // cold quota. A final session row, the change of the live `pos` that rides with it
     // and its cursor move wait while the relay has a cold row received before the end of the session, and land in the
     // epoch that writes those rows; a final row of
     // a relay without such rows goes at once. A crash before that leaves the open row, which the restart closes at
@@ -2497,14 +2498,22 @@ mod chain {
         let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
         let mut seen = HashSet::new();
 
-        // 8,192 rows: 8,191 wait, the next one sends the month.
+        // 8,192 rows: 8,191 wait, the next one sends the month, with the 500 after it.
         for _ in 0..8_191 {
             run.send(f.copy(r[0], 202_305, 10).0).await;
         }
         run.epoch().await;
         assert!(new_parts(&db, &mut seen).await.is_empty());
         run.send(f.copy(r[0], 202_305, 10).0).await;
+        run.settle().await;
+        let of_month = run.cold.borrow().total;
+        for _ in 0..500 {
+            run.send(f.copy(r[0], 202_305, 10).0).await;
+        }
+        run.settle().await;
+        assert_eq!(run.cold.borrow().total, of_month);
         run.epoch().await;
+        assert_eq!(run.cold.borrow().total, 0);
         assert_eq!(
             new_parts(&db, &mut seen).await,
             BTreeSet::from(["202305".to_owned()])
@@ -2515,7 +2524,7 @@ mod chain {
                 "SELECT count() FROM sightings WHERE created_at < 1700000000"
             )
             .await,
-            8_192
+            8_692
         );
 
         // 300 s: six months whose first rows come 1 ms apart, newest month first.

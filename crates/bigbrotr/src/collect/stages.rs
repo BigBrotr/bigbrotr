@@ -879,8 +879,8 @@ mod tests {
 
     // Property: `stages.hosts.holding` counts each host once that holds history work that is due: by its pause, as the
     // runner finds it, or by a request of a relay with work left that waits for the host at the tick; the wait of a
-    // relay with no work left (its revisit) is none. Source of truth: docs/spec/flow.md#status (the bottleneck rule,
-    // step 3).
+    // relay with no work left (its revisit) is none. The months of those relays go into the summary as they are. Source of
+    // truth: docs/spec/flow.md#status (the bottleneck rule, step 3; `history.months`).
     #[test]
     fn hosts_that_hold_work() {
         let t = tally();
@@ -889,9 +889,12 @@ mod tests {
             (1..=4).map(RelayId).collect(),
             (1..=3).map(RelayId).collect(),
             BTreeSet::from([host("paused.example")]),
+            Months { all: 340, done: 91 },
         );
         let mut reading = Reading::default();
-        assert_eq!(t.collect(1, &reading).stages.hosts.holding, 1);
+        let c = t.collect(1, &reading);
+        assert_eq!(c.stages.hosts.holding, 1);
+        assert_eq!((c.history.months, c.history.months_done), (340, 91));
         reading.seen.host_waits = BTreeMap::from([
             (RelayId(1), host("paused.example")),
             (RelayId(2), host("full.example")),

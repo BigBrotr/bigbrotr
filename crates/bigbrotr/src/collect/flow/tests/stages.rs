@@ -563,7 +563,8 @@ async fn rule_values_from_state() {
     role.spawn(relay, &url);
     role.live(relay, Status::Open).await;
     let paged = BTreeSet::from([relay]);
-    role.tally.history(paged.clone(), paged, BTreeSet::new());
+    let months = crate::collect::scheduler::plan::Months::default();
+    role.tally.history(paged.clone(), paged, BTreeSet::new(), months);
     let mut at = SystemTime::now();
     let mut tick = async |role: &mut Role| {
         let first = tokio::time::Instant::now();

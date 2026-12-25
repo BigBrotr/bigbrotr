@@ -514,19 +514,20 @@ mod chain {
         assert_eq!(broken(&db).await, []);
     }
 
-    // Property: the rows of 24 old months that have waited 300 s go out at the same pace in both lanes, 2 parts a
-    // second: 4 months in each epoch of 2 s of live, 20 in one of 10 s of history, and not one before the 300 s. Source
-    // of truth: the months of the stored bodies by SQL, docs/spec/flow.md#epoch ("Hot and cold months").
+    // Property: the rows of 30 old months that have waited 300 s go out at the same pace in both lanes, 2 parts a
+    // second: 4 months in each epoch of 2 s of live, 20 in one of 10 s of history. Before the 300 s an epoch of live takes
+    // none and one of history 4. Source of truth: the months of the stored bodies by SQL, docs/spec/flow.md#epoch ("Hot
+    // and cold months").
     #[tokio::test]
     async fn cold_parts_follow_the_length_of_the_epoch() {
         let db = TempDb::without_fsync().await;
         let relay = relays(&db, 1).await[0];
         // 31 days apart: each in a month of its own.
-        let old: Vec<Event> = (0..24)
+        let old: Vec<Event> = (0..30)
             .map(|i| synthetic_at(1, 1_609_459_200 + i * 31 * 86_400).remove(0))
             .collect();
         let months = "SELECT uniqExact(toYYYYMM(toDateTime(created_at, 'UTC'))) FROM events";
-        for (lane, parts) in [(Lane::Live, 4), (Lane::Bulk, 20)] {
+        for (lane, after) in [(Lane::Live, [0, 4, 8]), (Lane::Bulk, [4, 24, 30])] {
             let cold = Hot::Recent;
             let mut both = Both::start_with(db.writers().await, SEAL_MS, cold);
             for e in &old {
@@ -537,15 +538,14 @@ mod chain {
                 ));
             }
             both.epoch(lane).await;
-            assert_eq!(ch_count(&db, months).await, 0, "{lane:?}");
+            assert_eq!(ch_count(&db, months).await, after[0], "{lane:?}");
             let mut acks = both.acks.of(lane).clone();
             acks.mark_unchanged();
             both.clocks.of(lane).set(SEAL_MS + 300_000);
             acks.changed().await.unwrap();
-            assert_eq!(ch_count(&db, months).await, parts, "{lane:?}");
+            assert_eq!(ch_count(&db, months).await, after[1], "{lane:?}");
             both.epoch(lane).await;
-            let more = 24.min(2 * parts);
-            assert_eq!(ch_count(&db, months).await, more, "{lane:?}");
+            assert_eq!(ch_count(&db, months).await, after[2], "{lane:?}");
             both.kill().await;
             db.clickhouse()
                 .query("TRUNCATE TABLE events")

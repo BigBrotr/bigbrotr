@@ -395,7 +395,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Ok(stretch);
         }
         let mut sized = Sized::new(room.ids);
-        if let (Some(first), Some(p)) = (room.first, todo.pieces.pop()) {
+        if let Some(first) = room.first
+            && let Some(p) = todo.pieces.pop()
+        {
             todo.cut(p.newest(first));
         }
         // The largest set that the relay serves: strfry's `maxSyncEvents`, until a `NEG-ERR` names a lower one.
