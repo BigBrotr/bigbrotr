@@ -1107,11 +1107,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// The have and the held-elsewhere ids of a range of several months that the first request had no place for, each
     /// asked once, as many a request as the relay takes. All of them, also after one served: each month with a served id
     /// is asked again alone.
-    async fn ask_months(
-        &mut self,
-        more: &[EventId],
-        check: &mut Check<'_>,
-    ) -> Result<(), Status> {
+    async fn ask_months(&mut self, more: &[EventId], check: &mut Check<'_>) -> Result<(), Status> {
         for ids in more.chunks(self.ctx.ids_per_request()) {
             let bytes = ids.len().saturating_mul(EVENT_BYTES_START);
             let mut reserve = Some(self.reserve(bytes).await.map_err(|a| unsent(&a))?);

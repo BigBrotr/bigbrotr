@@ -436,8 +436,8 @@ impl Inputs<'_> {
         // The stage confirms the ids of each acknowledged epoch in the dedupe map; readiness reads the `batch` rows.
         let acks = Lanes::each(|_| watch::Sender::new(None));
         let acks_rx = Lanes::each(|lane| acks.of(lane).subscribe());
-        // The inputs of the chains (docs/spec/flow.md#epoch): the hot months of the history windows, half of the
-        // cold quota of the collector share each, and the wall clock.
+        // The inputs of the chains (docs/spec/flow.md#epoch): the hot months, half of the cold quota of the collector
+        // share each, and the wall clock.
         // The scheduler counts a session of an acknowledged epoch as the record does.
         let (told, acked) = mpsc::unbounded_channel();
         // With provenance `off` the chain writes no sighting and counts each copy after the first of its id
@@ -1605,10 +1605,7 @@ mod tests {
         let none = BTreeSet::new;
         tally.history(none(), none(), BTreeSet::new(), months);
         let before = tally.collect(crate::date::now_ms(), &stages::Reading::default());
-        assert_eq!(
-            (before.history.months, before.history.months_done),
-            (85, 3)
-        );
+        assert_eq!((before.history.months, before.history.months_done), (85, 3));
         let ch = std::env::var("BB_TEST_CLICKHOUSE")
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
         let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());

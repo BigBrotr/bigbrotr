@@ -57,8 +57,7 @@ const NOV_1: u64 = 1_698_796_800;
 const DEC_1: u64 = 1_701_388_800;
 /// 2023-10-15 00:00: the events of the older month start here; `synthetic` starts at 2023-11-14.
 const OCT_15: u64 = 1_697_328_000;
-/// The months of history of the plan at its first step, the newest first: the start of 2023-10 back to 2023-06, and
-/// each as the chain names it.
+/// The months of history of the plan at its first step, the newest first: the start of 2023-10 back to 2023-06.
 const HISTORY: [u64; 5] = [
     OCT_1,
     1_693_526_400,
@@ -66,12 +65,11 @@ const HISTORY: [u64; 5] = [
     1_688_169_600,
     1_685_577_600,
 ];
-const MONTHS: [u32; 5] = [202_310, 202_309, 202_308, 202_307, 202_306];
 /// The clock of the plan at its first step: 2023-12-05 00:00.
 const START_S: u64 = DEC_1 + 4 * 86_400;
 /// The top of the newest window of a NIP-77 relay at that clock (docs/spec/collect.md#settled-top).
 const SETTLED: u64 = START_S - 600;
-/// Each step moves the plan's clock on by this: one past the 10 min of `plan::CLOSE_AFTER_S`.
+/// Each step moves the plan's clock on by this.
 const STEP_S: u64 = 601;
 /// A wait on the engines or the relays that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(120);
@@ -509,9 +507,6 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
     }
 }
 
-/// The months of history that the runner gave the chain, one entry per change (`Role::hot_months`).
-type SeenMonths = Arc<Mutex<Vec<BTreeSet<u32>>>>;
-
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
     /// The dedupe map of the stage.
@@ -520,8 +515,6 @@ struct Role {
     acks: Lanes<watch::Receiver<Option<Ack>>>,
     /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`).
     keys: watch::Receiver<bigbrotr_store::writer::WantedKeys>,
-    /// The hot months that the runner gives the chain: the months of its open windows.
-    hot: watch::Receiver<Hot>,
     /// What the runner tells the stage summary.
     tally: crate::collect::stages::Tally,
     /// The verdicts of the stage (`bb_collect_admitted_total`), and its board with the reject counts of each relay's
@@ -1026,8 +1019,6 @@ impl Role {
                 }
             }));
         }
-        // The chain of the harness keeps every month hot; the test reads the months that the runner gives.
-        let (hot_tx, hot) = watch::channel(Hot::Recent);
         let tally = crate::collect::stages::Tally::default();
         let runner = Runner::new(
             Parts {
@@ -1051,7 +1042,6 @@ impl Role {
                 credit: pool.credit(),
                 table: shared.table.clone(),
                 unserved,
-                hot: hot_tx,
                 tally: tally.clone(),
                 neg,
                 keys,
@@ -1090,7 +1080,6 @@ impl Role {
             account,
             acks,
             keys: waiting,
-            hot,
             tally,
             verdicts,
             board: stage_board,
@@ -1122,20 +1111,6 @@ impl Role {
             stage,
             chain,
         }
-    }
-
-    /// Every change of the hot months from now on, in order, and the task that writes it.
-    fn hot_months(&self) -> (SeenMonths, JoinHandle<()>) {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let (mut hot, to) = (self.hot.clone(), Arc::clone(&seen));
-        let watcher = tokio::spawn(async move {
-            while hot.changed().await.is_ok() {
-                if let Hot::History(months) = hot.borrow_and_update().clone() {
-                    to.lock().unwrap().push(months);
-                }
-            }
-        });
-        (seen, watcher)
     }
 
     /// The held NEG ends and the held fetch end of `relay` go to the stage, and its later NEG ends pass.
@@ -2497,14 +2472,12 @@ async fn attempts(db: &TempDb, relay: RelayId) -> Vec<i16> {
 // scheduler::rate_limited_fetch_ends (docs/spec/collect.md#backoff, rules 1, 3 and 4; #nip77, "Wanted rows and the
 // body fetch"; #history-wait). Property: a body request refused with a host pause ends its NEG session `refused`, adds
 // no attempt to the wanted row, and the pause, not the history wait, holds the relay back: no session of it starts
-// while its pause runs, and its window closes, so another relay gets that month of the hot set. Five NIP-77 replay
-// relays of one server hold one event in each month of `HISTORY`. Four answer every `REQ` with `ids` with `CLOSED
+// while its pause runs, and a relay beside them loses nothing. Five NIP-77 replay relays of one server hold one event in each month of `HISTORY`. Four answer every `REQ` with `ids` with `CLOSED
 // rate-limited:` and 1 h as their own wait (`Refusal::RateLimitedIds`); the fifth serves. A session row of the test
 // covers each relay down to its month (the four 2023-10 to 2023-07, the fifth 2023-06), so each is the sole announcer
-// of the event of its month; the four have the lower registry ids, so the plan gives them the 4 months of history
-// first, and the fifth waits for a window to close. Hostile: the refused fetch. Race: the refusals of the four in the
-// same steps. Oracles: the opens and final rows that the tap saw at their plan steps; the host pause of each relay at
-// each step (`Table::paused` on the plan's clock); the hot months that the runner gives; the request log of each
+// of the event of its month; the four have the lower registry ids, so the plan takes them first. Hostile: the refused
+// fetch. Race: the refusals of the four in the same steps. Oracles: the opens and final rows that the tap saw at their
+// plan steps; the host pause of each relay at each step (`Table::paused` on the plan's clock); the request log of each
 // replay relay; the `wanted` rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rate_limited_fetch_ends() {
@@ -2543,7 +2516,6 @@ async fn rate_limited_fetch_ends() {
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, HISTORY[4], wiring).await;
-    let (seen, watcher) = role.hot_months();
     let tapped = Arc::clone(&role.tapped);
     let refused = |relay: RelayId| {
         tapped
@@ -2630,16 +2602,6 @@ async fn rate_limited_fetch_ends() {
         );
         assert_eq!(attempts(&db, relay).await, vec![0], "{relay:?}");
     }
-    // The windows of the four close, then the month of the fifth is hot: never 5 months of history at once.
-    let seen = seen.lock().unwrap().clone();
-    let first_of_it = seen
-        .iter()
-        .position(|m| m.contains(&MONTHS[4]))
-        .unwrap_or_else(|| panic!("2023-06 never hot: {seen:?}"));
-    let of_the_four = BTreeSet::from_iter(MONTHS[..4].iter().copied());
-    assert!(seen[..first_of_it].contains(&of_the_four), "{seen:?}");
-    assert!(seen.iter().any(|m| m.is_disjoint(&of_the_four)), "{seen:?}");
-    assert!(seen.iter().all(|m| m.len() <= 4), "{seen:?}");
     assert!(
         ended
             .iter()
@@ -2647,7 +2609,6 @@ async fn rate_limited_fetch_ends() {
         "{ended:?}"
     );
     role.stop().await;
-    watcher.abort();
 }
 
 /// The broad-filters flag of `relay` in its status row.
@@ -2735,7 +2696,6 @@ mod credit;
 mod endpoints;
 mod failed;
 mod line;
-mod months;
 mod neg;
 mod probe;
 mod refetch;
@@ -2748,3 +2708,4 @@ mod samples;
 mod spot;
 mod stages;
 mod sweep;
+mod walk;

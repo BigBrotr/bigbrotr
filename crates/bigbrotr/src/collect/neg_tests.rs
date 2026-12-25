@@ -42,7 +42,8 @@ use super::flow::changed;
 use super::metrics;
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Wanted};
-use super::scheduler::plan::{self, Assign, Inputs};
+use super::scheduler::plan::{self, Inputs};
+use super::scheduler::range::Range;
 use super::scheduler::samples;
 use super::scheduler::unserved::Tally;
 use super::scheduler::ways::Ways;
@@ -589,9 +590,10 @@ async fn unserved_id_covers_window() {
             probed_at: None,
             refused: Vec::new(),
             recovered: Vec::new(),
+            range: Range::default(),
             walks_history: true,
         }],
-        open: Vec::new(),
+        busy: HashSet::new(),
         credit: 1,
         ways: Ways::free(1),
         nip77: true,
@@ -600,17 +602,8 @@ async fn unserved_id_covers_window() {
     // The need ids of each session, in order.
     let mut needs: Vec<Vec<EventId>> = Vec::new();
     for _ in 0..2 {
-        let Some((window, class)) = plan::next(&inputs(run.covered(relay).await))
-            .into_iter()
-            .find_map(|a| match a {
-                Assign::History {
-                    relay: r,
-                    window,
-                    class,
-                } if r == relay => Some((window, class)),
-                _ => None,
-            })
-        else {
+        let starts = plan::next(&inputs(run.covered(relay).await));
+        let [plan::Start { window, class, .. }] = starts[..] else {
             panic!("the plan asks no history of the relay");
         };
         assert_eq!(class, Class::Nip77);
@@ -618,12 +611,8 @@ async fn unserved_id_covers_window() {
         assert_eq!(status, Status::Ok);
         needs.push(need);
     }
-    assert!(
-        !plan::next(&inputs(run.covered(relay).await))
-            .iter()
-            .any(|a| matches!(a, Assign::History { .. })),
-        "both months covered: no more history"
-    );
+    let more = plan::next(&inputs(run.covered(relay).await));
+    assert_eq!(more, [], "both months covered: no more history");
     let registry = run.finish(vec![handle]).await;
 
     let held: HashSet<EventId> = corpus.iter().map(|e| e.id).collect();

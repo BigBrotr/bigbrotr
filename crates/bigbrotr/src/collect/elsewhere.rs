@@ -1,6 +1,6 @@
 //! The ids held elsewhere that the spot check of a long stretch asks (docs/spec/collect.md#spot-checks): of each month the
-//! 100 most replicated ids of a day, read once for every relay and kept in RAM. So a check reads no more of the record than
-//! which of its candidates the relay gave. A stretch of a day or less reads its own ids: the pool would be too thin.
+//! 50 most replicated ids of each day, read once for every relay and kept in RAM. So a check reads no more of the record
+//! than which of its candidates the relay gave. A stretch of two days or less reads its own ids: the pool would be too thin.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -13,14 +13,16 @@ use bigbrotr_store::coverage::Held;
 use super::scheduler::samples::{self, Known, SAMPLE};
 use super::spot::Stretch;
 
-pub(super) const DAY_S: u64 = 86_400;
-/// The ids of one day.
-const A_DAY: usize = 100;
+const DAY_S: u64 = 86_400;
+/// The longest stretch that reads its own ids: the recent window of a revisit.
+pub(super) const OWN_S: u64 = 2 * DAY_S;
+/// The ids of one day: 48 B each, so 6 MB for 85 full months.
+const A_DAY: usize = 50;
 /// The ids of the one partition before 2020, or from 2040: those of the days of a month.
 const A_MONTH: usize = 31 * A_DAY;
 /// A pool is read again after this time, so that no relay learns the ids that it is asked by.
 const KEPT_MS: i64 = 86_400_000;
-/// A pool with a day that is not full: the record can hold more of it since. Its month is small, so the read is.
+/// A pool with less than half of its ids: the record can hold more of the month since. The month is small, so its read is.
 const KEPT_THIN_MS: i64 = 3_600_000;
 
 /// The pools of the months that a check asked for.
@@ -83,7 +85,8 @@ impl Elsewhere {
             if asked.is_empty() {
                 break;
             }
-            let ids: Vec<(u64, EventId)> = asked.iter().map(|(_, k)| (k.created_at, k.id)).collect();
+            let ids: Vec<(u64, EventId)> =
+                asked.iter().map(|(_, k)| (k.created_at, k.id)).collect();
             let given = self.store.given_by(relay, &ids, i64::MAX).await?;
             let given: HashSet<EventId> = given.into_iter().map(|(_, id, _)| id).collect();
             for (n, k) in asked {
@@ -97,7 +100,11 @@ impl Elsewhere {
     }
 
     /// The pool of `month`, read when it is too old.
-    async fn pool(&mut self, month: Partition, now_ms: i64) -> Result<&[Held], bigbrotr_store::Error> {
+    async fn pool(
+        &mut self,
+        month: Partition,
+        now_ms: i64,
+    ) -> Result<&[Held], bigbrotr_store::Error> {
         let old = |p: &Pool| p.until_ms <= now_ms || p.until_ms > now_ms.saturating_add(KEPT_MS);
         if self.months.get(&month).is_none_or(old) {
             let seconds = month.seconds();
@@ -112,9 +119,8 @@ impl Elsewhere {
                 (A_MONTH, u64::MAX)
             };
             let ids = self.store.most_held(window, part, self.seed).await?;
-            let days = usize::try_from((window.t_to - window.t_from) / DAY_S).unwrap_or(usize::MAX);
-            let full = if calendar { days * A_DAY } else { A_MONTH };
-            let kept = if ids.len() < full { KEPT_THIN_MS } else { KEPT_MS };
+            let thin = ids.len() < A_MONTH / 2;
+            let kept = if thin { KEPT_THIN_MS } else { KEPT_MS };
             let until_ms = now_ms.saturating_add(kept);
             self.months.insert(month, Pool { ids, until_ms });
         }

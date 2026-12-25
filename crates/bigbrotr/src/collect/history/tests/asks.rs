@@ -8,7 +8,12 @@ use super::*;
 
 /// The class of `relay`, probed at the plan's first instant with no flag, so the role does not probe it.
 pub(super) async fn write_class(db: &TempDb, relay: RelayId, class: Class) {
-    let start = UNIX_EPOCH + Duration::from_secs(START_S);
+    write_class_at(db, relay, class, START_S).await;
+}
+
+/// `write_class` for a role whose plan starts at `at`.
+pub(super) async fn write_class_at(db: &TempDb, relay: RelayId, class: Class, at: u64) {
+    let start = UNIX_EPOCH + Duration::from_secs(at);
     let probe = bigbrotr_store::pg::Probe {
         class: Some(class),
         probed_at: Some(start),
@@ -850,7 +855,6 @@ pub(super) async fn runner_alone(
             credit: pool.credit(),
             table: shared.table.clone(),
             unserved: metrics::register(&mut registry).unserved_ids,
-            hot: watch::channel(Hot::Recent).0,
             tally: crate::collect::stages::Tally::default(),
             neg: watch::channel(bigbrotr_store::governor::Neg::MayStart).1,
             keys: watch::channel(bigbrotr_store::writer::WantedKeys {

@@ -1,0 +1,352 @@
+//! The ranges of many months (docs/spec/collect.md#ranges), and the relays that go on beside a slow one.
+
+use super::asks::{write_class, write_class_at};
+use super::spot::elsewhere;
+use super::*;
+
+/// 2026-12-15 12:00 and 2026-12-01 00:00: 84 months from the bottom of the calendar ones.
+const DEC_15_2026: u64 = 1_797_336_000;
+const DEC_2026: u64 = 1_796_083_200;
+/// 2022-02-01, 2022-03-01, 2022-04-01, 2024-07-01 and 2024-08-01 00:00.
+const FEB_2022: u64 = 1_643_673_600;
+const MAR_2022: u64 = 1_646_092_800;
+const APR_2022: u64 = 1_648_771_200;
+const JUL_2024: u64 = 1_719_792_000;
+const AUG_2024: u64 = 1_722_470_400;
+
+/// Each closed session of history of `relay` that is no revisit, in order: its status, the window that it asked and the
+/// one that it covers.
+async fn sessions(db: &TempDb, relay: RelayId) -> Vec<(String, (u64, u64), (u64, u64))> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(status), (JSONExtractUInt(filter, 'since'), JSONExtractUInt(filter, 'until') + 1), \
+               (t_from, t_to) \
+             FROM sessions FINAL WHERE relay = ? AND method IN ('req', 'neg') AND status != 'open' \
+               AND NOT JSONExtractBool(filter, 'revisit') ORDER BY id",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// Waits until the `ok` sessions of history of each of `relays` reach down to `bottom`, and returns the windows that each
+/// of them asked. They leave nothing out and ask nothing twice.
+async fn down_to(
+    db: &TempDb,
+    role: &mut Role,
+    relays: &[RelayId],
+    bottom: u64,
+) -> Vec<Vec<(u64, u64)>> {
+    role.until("every relay down to the bottom", || async {
+        let mut all = true;
+        for r in relays {
+            let rows = sessions(db, *r).await;
+            all &= rows.iter().any(|(s, _, w)| s == "ok" && w.0 == bottom);
+        }
+        all
+    })
+    .await;
+    let mut out = Vec::new();
+    for r in relays {
+        let mut asked = Vec::new();
+        for (status, window, covered) in sessions(db, *r).await {
+            assert_eq!((status.as_str(), window), ("ok", covered), "{r:?}");
+            asked.push(window);
+        }
+        for pair in asked.windows(2) {
+            assert_eq!(pair[1].1, pair[0].0, "{r:?}: {asked:?}");
+        }
+        out.push(asked);
+    }
+    out
+}
+
+/// A paged and a NIP-77 replay relay with `corpus`, and `relays` of the registry.
+async fn both(
+    db: &TempDb,
+    corpus: Vec<Event>,
+    nip77: Nip77,
+    at: u64,
+) -> (bigbrotr_replay::Handle, Vec<(RelayId, RelayUrl)>) {
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus,
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged, ReplayClass::Nip77(nip77)],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(db, &net).await;
+    write_class_at(db, relays[0].0, Class::Paged, at).await;
+    write_class_at(db, relays[1].0, Class::Nip77, at).await;
+    (net, relays)
+}
+
+// walk::empty_months_are_asked_together. Property: a relay with 46 events in 2 months of 84, and none in the partition before
+// them, is done in 7 history sessions, of 1, 2, 4, 8, 16, 32 and 22 months, by pages and by NIP-77 alike, and gives every
+// event, also those in the first and in the last second of a month. An installation that asks one month at a time takes 85.
+// Restricted: the record holds events of another relay in an empty month, so the check of the range asks them, each once.
+// Source of truth: docs/spec/collect.md#ranges; the months counted by hand; `sessions FINAL`, the request logs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn empty_months_are_asked_together() {
+    let db = TempDb::new().await;
+    let mut corpus = Vec::new();
+    for (from, to) in [(MAR_2022, APR_2022), (JUL_2024, AUG_2024)] {
+        corpus.extend(synthetic_at(1, from));
+        corpus.extend(synthetic_at(21, from + 10 * 86_400));
+        corpus.extend(synthetic_at(1, to - 1));
+    }
+    assert_eq!(corpus.len(), 46);
+    let (net, relays) = both(&db, corpus.clone(), Nip77::default(), DEC_15_2026).await;
+    let of: Vec<RelayId> = relays.iter().map(|(r, _)| *r).collect();
+    let other = elsewhere(&db).await;
+    let held = super::spot::of_kinds(&[1; 30], FEB_2022 + 86_400);
+    let given: Vec<(&Event, RelayId)> = held.iter().map(|e| (e, other)).collect();
+    sightings_by_writer(&db, &given).await;
+    let wiring = Wiring {
+        first_step: (DEC_15_2026 - START_S).div_ceil(STEP_S),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, 0, wiring).await;
+    let asked = down_to(&db, &mut role, &of, 0).await;
+    let ids = hex_ids(&corpus);
+    role.until("a sighting of each event on each relay", || async {
+        sighted(&db, of[0]).await == ids && sighted(&db, of[1]).await == ids
+    })
+    .await;
+    role.stop().await;
+    for (i, asked) in asked.iter().enumerate() {
+        let lengths: Vec<usize> = asked
+            .iter()
+            .map(|&(t_from, t_to)| Window { t_from, t_to }.months().count())
+            .collect();
+        assert_eq!(lengths, [1, 2, 4, 8, 16, 32, 22], "{i}");
+        assert_eq!(asked[0].0, DEC_2026);
+        // The 30 ids of one month: 20 of them were asked, once.
+        let held: BTreeSet<EventId> = held.iter().map(|e| e.id).collect();
+        let of_held = asked_by_id(&net, i);
+        let of_held: Vec<&EventId> = of_held
+            .iter()
+            .flatten()
+            .filter(|id| held.contains(id))
+            .collect();
+        assert_eq!(of_held.len(), 20, "{i}");
+        assert_eq!(of_held.iter().collect::<BTreeSet<_>>().len(), 20, "{i}");
+    }
+}
+
+// walk::range_falls_back_to_a_month. Property: a full month after many empty ones is read whole, no event lost and none asked
+// for beside the pages of its range, and the next range is one month again. The month 2022-03 holds 1,200 events, above the
+// page of 500 of the walk and above the largest set of the NIP-77 relay (1,000), the last second of 2022-02 one more. By
+// pages the range of 16 months that meets it ends at its first second; by NIP-77 a range that holds it is refused `blocked`
+// and ends at its own newest month, each time, until the month is asked alone or as the newest one, and is cut. Source of
+// truth: docs/spec/collect.md#ranges, #req-walk (rule 12), #nip77 ("Windows"); the ranges by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn range_falls_back_to_a_month() {
+    let db = TempDb::new().await;
+    let mut corpus = synthetic_at(1_200, MAR_2022 + 3 * 86_400);
+    corpus.extend(synthetic_at(1, FEB_2022 + 28 * 86_400 - 1));
+    let nip77 = Nip77 {
+        max_sync: 1_000,
+        ..Nip77::default()
+    };
+    let (_net, relays) = both(&db, corpus.clone(), nip77, START_S).await;
+    let of: Vec<RelayId> = relays.iter().map(|(r, _)| *r).collect();
+    let mut role = Role::start(&db, &relays, 0).await;
+    let asked = down_to(&db, &mut role, &of, 0).await;
+    let ids = hex_ids(&corpus);
+    role.until("a sighting of each event on each relay", || async {
+        sighted(&db, of[0]).await == ids && sighted(&db, of[1]).await == ids
+    })
+    .await;
+    role.stop().await;
+    let lengths = asked.iter().map(|asked| {
+        let months = |&(t_from, t_to): &(u64, u64)| Window { t_from, t_to }.months().count();
+        asked.iter().map(months).collect::<Vec<usize>>()
+    });
+    // From 2023-12 back: 15 months down to 2022-10, then 7 down to 2022-03, and 27 more.
+    let by_pages = vec![1, 2, 4, 8, 7, 1, 2, 4, 8, 12];
+    // The range of 16 leaves 2022-09, that of 4 below it 2022-05, that of 2 below it 2022-03, which is cut.
+    let by_lists = vec![1, 2, 4, 8, 1, 1, 2, 1, 1, 1, 1, 2, 4, 8, 12];
+    assert_eq!(lengths.collect::<Vec<_>>(), [by_pages, by_lists]);
+    assert!(
+        asked
+            .iter()
+            .all(|a| a.iter().any(|(from, _)| *from == MAR_2022))
+    );
+}
+
+// walk::range_ends_where_our_set_ends. Property: a relay with nothing makes no list longer than one session may hold, however
+// much we have of it: it gave 4,000 events of 2023-11 and as many of 2023-10 before, and has none now. A session with the
+// least memory has a set of 6,250 ids (`memory::FIRST`), so the range of these two months ends inside 2023-10, at the
+// newest second below which ours do not fit, and the next one is one month, the rest of 2023-10. Hostile: the relay lists
+// nothing. Restricted: no memory for the lists of the sessions but the first bytes of each. Source of truth:
+// docs/spec/collect.md#ranges ("Our own list"), docs/spec/flow.md#history-memory (rule 4); the events of the test counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn range_ends_where_our_set_ends() {
+    let db = TempDb::new().await;
+    let (_net, relays) = both(&db, Vec::new(), Nip77::default(), START_S).await;
+    let relay = relays[1].clone();
+    let mut own = synthetic_at(4_000, NOV_1 + 10 * 86_400);
+    own.extend(synthetic_at(4_000, OCT_1 + 10 * 86_400));
+    let given: Vec<(&Event, RelayId)> = own.iter().map(|e| (e, relay.0)).collect();
+    sightings_by_writer(&db, &given).await;
+    let wiring = Wiring {
+        room: 0,
+        ..Wiring::default()
+    };
+    let bottom = HISTORY[4];
+    let mut role = Role::start_with(&db, std::slice::from_ref(&relay), bottom, wiring).await;
+    let asked = down_to(&db, &mut role, &[relay.0], bottom).await.remove(0);
+    role.stop().await;
+    let (from, to) = asked[1];
+    assert!(from > OCT_1 && from < NOV_1 && to == DEC_1, "{asked:?}");
+    let below = |t: u64| {
+        own.iter()
+            .filter(|e| (t..DEC_1).contains(&e.created_at))
+            .count()
+    };
+    assert!(below(from) <= 6_250 && below(from - 1) > 6_250, "{asked:?}");
+    let sep = HISTORY[1];
+    let want = [
+        (OCT_1, from),
+        (sep, OCT_1),
+        (HISTORY[3], sep),
+        (bottom, HISTORY[3]),
+    ];
+    assert_eq!(asked[2..], want);
+}
+
+// walk::hole_in_one_month_of_a_range. Property: a range of 4 months with one month whose events the relay hides from pages
+// and lists, and serves by id, ends `inconsistent` and covers no month. The month of the served ids is then asked alone, and
+// the others beside it are covered while it still fails; once the relay lists its events, it is covered too. Hostile: the
+// relay hides half of its events (`Hostile::HideFromSet`), all of them in 2023-08. Source of truth:
+// docs/spec/collect.md#ranges, #spot-checks ("What a failed check does"), #history-wait; the ranges by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hole_in_one_month_of_a_range() {
+    let db = TempDb::new().await;
+    let [_, sep, aug, jul, jun] = HISTORY;
+    let day = 10 * 86_400;
+    let hides = |e: &Event| e.id.0[0].is_multiple_of(2);
+    let of_kind_1 = |at| super::spot::of_kinds(&[1; 60], at + day);
+    let mut corpus: Vec<Event> = [sep, jul, jun].into_iter().flat_map(of_kind_1).collect();
+    corpus.retain(|e| !hides(e));
+    corpus.extend(of_kind_1(aug).into_iter().filter(hides));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: corpus.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::HideFromSet { broad_req: true }; 2],
+        classes: vec![ReplayClass::Paged, ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let of: Vec<RelayId> = relays.iter().map(|(r, _)| *r).collect();
+    write_class(&db, of[0], Class::Paged).await;
+    write_class(&db, of[1], Class::Nip77).await;
+    let other = elsewhere(&db).await;
+    let given: Vec<(&Event, RelayId)> = corpus.iter().map(|e| (e, other)).collect();
+    sightings_by_writer(&db, &given).await;
+
+    let mut role = Role::start(&db, &relays, jun).await;
+    role.until("the month beside the hole on both relays", || async {
+        let mut all = true;
+        for r in &of {
+            let rows = sessions(&db, *r).await;
+            all &= rows.iter().any(|(s, _, w)| s == "ok" && w.0 == jun);
+        }
+        all
+    })
+    .await;
+    for r in &of {
+        let rows = sessions(&db, *r).await;
+        let got: Vec<(&str, (u64, u64))> = rows.iter().map(|(s, w, _)| (s.as_str(), *w)).collect();
+        let want = [
+            ("ok", (OCT_1, DEC_1)),
+            ("inconsistent", (jun, OCT_1)),
+            ("ok", (sep, OCT_1)),
+            ("inconsistent", (aug, sep)),
+            ("ok", (jul, aug)),
+            ("ok", (jun, jul)),
+        ];
+        assert_eq!(got[1..7], want, "{r:?}");
+        let failed = rows.iter().filter(|(s, ..)| s == "inconsistent");
+        assert!(failed.clone().all(|(_, _, w)| w.0 == w.1), "{r:?}");
+        // Alone from then on.
+        assert!(failed.skip(1).all(|(_, w, _)| *w == (aug, sep)), "{r:?}");
+    }
+    for i in 0..2 {
+        net.set_hostile(i, None).unwrap();
+    }
+    role.until("the month of the hole", || async {
+        let mut all = true;
+        for r in &of {
+            let rows = sessions(&db, *r).await;
+            all &= rows.iter().any(|(s, _, w)| s == "ok" && *w == (aug, sep));
+        }
+        all
+    })
+    .await;
+    role.stop().await;
+}
+
+// walk::slow_relays_hold_no_month. Property: no relay waits for the month of another. Four slow paged relays are each
+// inside one month, 2023-10 to 2023-07: the tap holds each from the spot check of its walk on, so its session never ends. A
+// fifth paged relay, with one event in each of these months and in 2023-06, gets all of them meanwhile, in ranges of 1, 2
+// and 2 months. Hostile: the slow relays. Sources of truth: `sessions FINAL`; the calendar by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_relays_hold_no_month() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: one_a_month(),
+        relays: 5,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged; 5],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let slow: Vec<RelayId> = relays[..4].iter().map(|(r, _)| *r).collect();
+    let fast = relays[4].0;
+    asks_one_month_each(&db, &slow, Class::Paged).await;
+    write_class(&db, fast, Class::Paged).await;
+    super::asks::covered_from(&db, 6, fast, NOV_1).await;
+    let wiring = Wiring {
+        hold_from: slow
+            .iter()
+            .zip(HISTORY)
+            .map(|(&relay, start)| (relay, Trigger::Check(start + 86_400)))
+            .collect(),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, HISTORY[4], wiring).await;
+    let of_history = |w: &BTreeMap<u32, Vec<(u64, u64)>>, relay: RelayId| -> Vec<(u64, u64)> {
+        let rows = w.get(&relay.0).into_iter().flatten();
+        let below = rows.filter(|(from, to)| *from < NOV_1 && *to <= NOV_1);
+        let mut windows: Vec<(u64, u64)> = below.copied().collect();
+        windows.sort_unstable_by(|a, b| b.cmp(a));
+        windows
+    };
+    let ranges = [
+        (HISTORY[0], NOV_1),
+        (HISTORY[2], HISTORY[0]),
+        (HISTORY[4], HISTORY[2]),
+    ];
+    role.until("the fifth relay down to the bottom", || async {
+        of_history(&written(&db).await, fast) == ranges
+    })
+    .await;
+    let rows = written(&db).await;
+    for relay in &slow {
+        assert_eq!(of_history(&rows, *relay), [], "{relay:?} is not held");
+        role.release(*relay);
+    }
+    role.stop().await;
+}

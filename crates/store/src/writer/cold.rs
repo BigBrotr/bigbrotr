@@ -1,7 +1,7 @@
 //! Hot and cold months (docs/spec/flow.md#epoch). Each month that an epoch touches adds a part per table, so the rows
 //! of a month before the previous one wait here, one buffer per month. At 8,192 rows or 300 s a buffer is due; an epoch
-//! takes at most `Lane::cold_parts` that are due, the one that waited longest first, and up to `Lane::early_parts` in all. While a relay has cold rows, its cursor holds
-//! `pinned`, the receive time of its oldest unwritten one; the final row of a session, with its change of the live
+//! takes at most `Lane::cold_parts` that are due, the one that waited longest first, and up to `Lane::early_parts` in
+//! all. While a relay has cold rows, its cursor holds `pinned`, the receive time of its oldest unwritten one; the final row of a session, with its change of the live
 //! `pos`, waits for the cold rows of its relay received before it ended, and the deletes of `wanted` rows for the cold
 //! rows of their relay sent before them (docs/spec/flow.md#cold-wait). A held row that changes the `pos` goes out only
 //! after every row of its relay held before it that changes it (docs/spec/flow.md#move-order).
@@ -545,9 +545,8 @@ impl Cold {
     }
 
     /// Whether a row of `month` goes into `open` at `now_ms`: the month is hot, or its buffer is full. The buffer goes
-    /// into the same epoch, so the row
-    /// never goes out before an older row of its month, such as the body of a sighting. The hot set at the seal
-    /// cannot decide this: the clock can turn a month hot and cold again inside one epoch.
+    /// into the same epoch, so the row never goes out before an older row of its month, such as the body of a sighting.
+    /// The hot set at the seal cannot decide this: the clock can turn a month hot and cold again inside one epoch.
     fn goes_open(&mut self, open: &mut Epoch, month: u32, now_ms: i64) -> bool {
         if self.full.contains(&month) {
             return true;

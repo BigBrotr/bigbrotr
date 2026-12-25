@@ -909,7 +909,7 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | Wanted ids without a body | the rows that the PostgreSQL share holds, at most 5 M in total, and at most a fifth of that per relay ([flow.md#wanted-share](flow.md#wanted-share)); above the total no new NIP-77 session starts, and the body fetch keeps the credit; 3 attempts | a relay that announces ids it does not serve must not stop the others |
 | NIP-77 sample proof | 20 random announced ids fetched per session, and 20 ids of the `have` list | a relay can announce ids it does not hold, and leave out ids it holds |
 | Governor | every 10 s; parts > 300, merges > 0.9 or chain > 50% of the epoch: credit halved; parts > 600: credit 0 | thresholds from the load test, not taste |
-| Hot months | 6: the two current months and at most four from history | each hot month is one more synced part per epoch |
+| Hot months | 2: the current and the previous one | each hot month is one more synced part per epoch; the rows of the others wait for each other ([flow.md#hot-and-cold](flow.md#hot-and-cold)) |
 | Memory shares | ClickHouse 62%, collect 28%, serve 7%, PostgreSQL 3%, after the fixed helper amounts | one key only |
 | Smallest supported memory | `"6GB"`; below it `config check` exits 2, and on a machine with less available memory `init` writes nothing and exits 2 (`--force` writes) | the small-memory load test passes there (`seeds:20`); an 8 GB machine leaves about 6 GB after the system |
 | REQ page | min(500, the page size that the probe measures on the relay); from v0.5 also at most the NIP-11 `max_limit`, which the census fetches | the relay shows its own limit; no NIP-11 fetch before v0.5 ([collect.md#class](collect.md#class)) |

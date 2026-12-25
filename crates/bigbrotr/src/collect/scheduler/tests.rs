@@ -12,7 +12,8 @@ use bigbrotr_replay::{Config, Nip77, Rate};
 use bigbrotr_store::coverage::Held;
 use bigbrotr_store::testkit::TempDb;
 
-use super::plan::{self, Assign, CLOSE_AFTER_S, Inputs, Open};
+use super::plan::{self, Inputs, Start};
+use super::range::Range;
 use super::ways::Ways;
 use crate::collect::neg_tests::{Harness, ids_of};
 
@@ -82,7 +83,6 @@ async fn overflow_window_covers() {
         .collect();
 
     let mut clock = FEB_15;
-    let mut open: Vec<Open> = Vec::new();
     // Per relay index: the windows asked, and the part of the request log of its session of partition 0.
     let mut asked: Vec<Vec<Window>> = vec![Vec::new(); 2];
     let mut bottom: Vec<Option<(usize, usize)>> = vec![None; 2];
@@ -103,55 +103,42 @@ async fn overflow_window_covers() {
                 probed_at: None,
                 refused: Vec::new(),
                 recovered: Vec::new(),
+                range: Range::default(),
                 walks_history: true,
             });
         }
-        let steps = plan::next(&Inputs {
+        let starts = plan::next(&Inputs {
             clock,
             since: 0,
             relays: state,
-            open: open.clone(),
+            busy: HashSet::new(),
             credit: 1,
             ways: Ways::free(2),
             nip77: true,
         });
-        if open.is_empty() && steps.is_empty() {
+        if starts.is_empty() {
             break;
         }
-        for step in steps {
-            match step {
-                Assign::Close(c) => open.retain(|o| o.window != c),
-                Assign::Open(window) => open.push(Open {
-                    window,
-                    relays: Vec::new(),
-                    idle_since: clock,
-                }),
-                Assign::History {
-                    relay,
-                    window,
-                    class,
-                } => {
-                    let i = relays.iter().position(|(id, _)| *id == relay).unwrap();
-                    let before = net.counters(i).reqs.len();
-                    let status = match class {
-                        Class::Nip77 => run.nip77(&handles[i], relay, window).await.0,
-                        _ => run.paged(&handles[i], window, &held).await,
-                    };
-                    assert_eq!(status, bigbrotr_core::session::Status::Ok, "{window:?}");
-                    if window.t_to <= Y2020 {
-                        assert!(bottom[i].is_none(), "a second session below 2020");
-                        bottom[i] = Some((before, net.counters(i).reqs.len()));
-                    }
-                    asked[i].push(window);
-                    let o = open
-                        .iter_mut()
-                        .find(|o| o.window.t_from <= window.t_from && window.t_to <= o.window.t_to)
-                        .unwrap();
-                    o.idle_since = clock;
-                }
+        for Start {
+            relay,
+            window,
+            class,
+        } in starts
+        {
+            let i = relays.iter().position(|(id, _)| *id == relay).unwrap();
+            let before = net.counters(i).reqs.len();
+            let status = match class {
+                Class::Nip77 => run.nip77(&handles[i], relay, window).await.0,
+                _ => run.paged(&handles[i], window, &held).await,
+            };
+            assert_eq!(status, bigbrotr_core::session::Status::Ok, "{window:?}");
+            if window.t_to <= Y2020 {
+                assert!(bottom[i].is_none(), "a second session below 2020");
+                bottom[i] = Some((before, net.counters(i).reqs.len()));
             }
+            asked[i].push(window);
         }
-        clock += CLOSE_AFTER_S;
+        clock += 600;
     }
     run.finish(handles).await;
 

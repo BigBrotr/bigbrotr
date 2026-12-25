@@ -90,9 +90,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
 use super::admit::{Hub, NegCheck, SharedMap, SpotCheck, Toward};
+use super::elsewhere::{Elsewhere, OWN_S};
 use super::flow::{Acting, Actors, Shares, read_actors};
 use super::memory::{self, Charge, Lists};
-use super::elsewhere::{DAY_S, Elsewhere};
 use super::relays::{self, Candidate, Placement, Reason, Sockets, Standing};
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Request, Wanted};
@@ -473,6 +473,7 @@ pub(super) struct Runner {
     /// The `wanted` rows of every relay were counted once.
     counted: bool,
     ladder: Ladder,
+    ranges: Ranges,
     neg_errors: HashMap<RelayId, u32>,
     probing: HashSet<RelayId>,
     /// The relays that wait for their probe, the ones with the fewest failed probes in a row first: a probe takes a
@@ -1664,8 +1665,8 @@ impl Runner {
     }
 
     /// Gives a session of `relay` on `window`, all or the newest part of `range`, to its actor, by the method of the first
-    /// class; the second is that of the relay. `local` is the local set of a NIP-77 session, which `charge` counts. `false`: the relay has no actor, or the
-    /// cut sessions above the window were not read; a later step starts it.
+    /// class; the second is that of the relay. `local` is the local set of a NIP-77 session, which `charge` counts.
+    /// `false`: the relay has no actor, or the cut sessions above the window were not read; a later step starts it.
     async fn launch(
         &mut self,
         relay: RelayId,
@@ -3069,7 +3070,7 @@ impl Checker {
         if window.is_empty() {
             return Ok((known, Vec::new()));
         }
-        let elsewhere = if window.t_to - window.t_from > DAY_S {
+        let elsewhere = if window.t_to - window.t_from > OWN_S {
             let claimed = |id: &EventId| self.hub.open_in(check.session, id);
             let stretch = (&check.stretch, window);
             let pools = &mut self.pools;
@@ -3085,7 +3086,7 @@ impl Checker {
         Ok((known, elsewhere))
     }
 
-    /// The ids of `window`, of at most a day, that other relays gave and the relay of `check` did not. The store cuts its
+    /// The ids of `window`, of at most `OWN_S`, that other relays gave and the relay of `check` did not. The store cuts its
     /// answer at a limit, the most replicated first, before the ids that the session itself named leave it: those are
     /// popular ids most of all, so each read asks for as many more, and for more again while fewer than a sample are
     /// left of a cut answer.
@@ -3116,9 +3117,9 @@ impl Checker {
 }
 
 /// The spans that `relay_set` reads `window` in, in order: each `KNOWN_READ_S` long, or 1/`KNOWN_READS` of a longer
-/// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. Every month is read by days, so no
-/// read is longer than one of a day; the window before 2020 (`plan::month`), 18,262 days that hold 1,026,522 ids in the
-/// corpus, fewer than its worst day, is read in 32 spans: a read for each day kept the runner on empty reads for
+/// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. A month is read by days, so no read of
+/// it is longer than one of a day. The month before 2020, 18,262 days that hold 1,026,522 ids in the corpus, fewer than its
+/// worst day, is read in 32 spans, as a range of several months is: a read for each day kept the runner on empty reads for
 /// most of a minute.
 fn read_spans(window: Window) -> impl Iterator<Item = Window> {
     let span = read_length(window);

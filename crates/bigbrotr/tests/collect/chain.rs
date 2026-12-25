@@ -1,6 +1,5 @@
-//! The inputs of the chain of collect as the role gives them (docs/spec/flow.md#epoch, "Hot and cold months"): the
-//! months of the history windows are hot, every other old month waits in a cold buffer with the `pinned` of its relay,
-//! and the clean stop writes every cold row.
+//! The inputs of the chain of collect as the role gives them (docs/spec/flow.md#epoch, "Hot and cold months"): an old
+//! month waits in a cold buffer, that of a live relay with its `pinned`, and the clean stop writes every cold row.
 
 use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -114,20 +113,19 @@ async fn relay(
     (net, url, id)
 }
 
-// chain::window_month_hot_other_months_cold (#1570). Property: collect gives its chain the months of its history
-// windows as hot and keeps every other old month cold (docs/spec/flow.md#epoch, "Hot and cold months"; #cold-wait):
-// the rows of a window's month go out in the next epoch, the rows of another old month that a live relay sends wait in
-// a cold buffer while that relay's cursor holds `pinned`, and the clean stop writes them and clears `pinned`
-// (docs/spec/collect.md#start-stop-crash). Relay H (`paged`) holds 5 events of month W, about 100 days ago, inside `since` (200 days); a session
-// row of the test covers H from the month after W up to tomorrow, so its first plan step asks W. Relay L (class
-// `live`: no history) holds nothing and, once its live session is open, pushes 4 events of month T, about 400 days
-// ago, before `since`, so no history window of H is ever in T; the test checks these premises of the months on the day
-// it runs. Race: the window of W opens while L's rows of T come.
-// Restricted: a cold row waits up to 300 s, longer than any wait of this test, so the W rows in the record went out
-// hot. Oracles: the months by ClickHouse (`toStartOfMonth`), the ids given to the replay relays, `events` and the
-// `cursor` row by SQL.
+// chain::old_months_wait_in_live_only (#1570). Property: every month before the previous one is cold for the chains of
+// collect (docs/spec/flow.md#epoch, "Hot and cold months"; #cold-wait): the rows of an old month that history brings go
+// out in the next epochs, as few buffers wait, and those that a live relay sends wait while that relay's cursor holds
+// `pinned`; the clean stop writes them and clears `pinned` (docs/spec/collect.md#start-stop-crash). Relay H (`paged`)
+// holds 5 events of month W, about 100 days ago, inside `since` (200 days); a session row of the test covers H from the
+// month after W up to tomorrow, so its first plan step asks W. Relay L (class `live`: no history) holds nothing and, once
+// its live session is open, pushes 4 events of month T, about 400 days ago, before `since`, so no history of H is ever in
+// T; the test checks these premises of the months on the day it runs. Race: the session of W runs while L's rows of T
+// come. Restricted: a cold row of live waits up to 300 s, longer than any wait of this test, so the rows of W in the
+// record did not wait for that. Oracles: the months by ClickHouse (`toStartOfMonth`), the ids given to the replay
+// relays, `events` and the `cursor` row by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn window_month_hot_other_months_cold() {
+async fn old_months_wait_in_live_only() {
     let db = TempDb::new().await;
     let now = now_s();
     let (w_from, w_to, t_from, t_to) = months(&db, now).await;

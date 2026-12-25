@@ -2,7 +2,10 @@
 //! `t_to` is not, and a window with `t_to <= t_from` holds nothing.
 //! Source of truth: `std::ops::Range<u64>`, the half-open range of the standard library.
 
+use std::collections::BTreeSet;
+
 use bigbrotr_core::Window;
+use bigbrotr_core::time::Partition;
 use proptest::prelude::*;
 
 /// Values near each other and near the ends of `u64`, so the bounds meet often.
@@ -53,4 +56,21 @@ fn empty_window_holds_nothing() {
     assert!(Window::EMPTY.is_empty());
     assert!(!Window::EMPTY.contains(0));
     assert_eq!(Window::EMPTY, Window { t_from: 0, t_to: 0 });
+}
+
+proptest! {
+    // Property: the months of a window are the partitions of its seconds, the newest first, and none of an empty one; it
+    // spans months when there is more than one. Source of truth: the partition of one second of each day of the window, and
+    // of its last one: no month is shorter than a day.
+    #[test]
+    fn months_of_a_window(t_from in 1_500_000_000_u64..2_300_000_000, length in 0_u64..200_000_000, point in any::<bool>()) {
+        let w = Window { t_from, t_to: t_from + if point { length % 2 } else { length } };
+        let days: BTreeSet<Partition> = (w.t_from..w.t_to)
+            .step_by(86_400)
+            .chain((!w.is_empty()).then(|| w.t_to - 1))
+            .map(Partition::of)
+            .collect();
+        prop_assert!(w.months().eq(days.iter().rev().copied()));
+        prop_assert_eq!(w.spans_months(), days.len() > 1);
+    }
 }

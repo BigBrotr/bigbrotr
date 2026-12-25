@@ -1632,6 +1632,8 @@ fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
         access: Access::Anon,
         method: Method::Req,
         filter: "{}".into(),
+        asked_from: 0,
+        fit: Fit::Whole,
         window: Window {
             t_from: NOV_1,
             t_to: DEC_1,

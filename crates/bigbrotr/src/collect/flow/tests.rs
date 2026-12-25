@@ -2162,13 +2162,7 @@ async fn status_rows_tick() {
     .unwrap();
     let relays = relays(&db, &net, 2).await;
     // Only the months of now are hot: the history rows of the corpus wait as cold rows of their relay.
-    let mut role = Role::start(
-        &db,
-        Counter::from(0),
-        calm(),
-        Hot::Recent,
-    )
-    .await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Recent).await;
     for (relay, url) in &relays {
         role.spawn(*relay, url);
         role.live(*relay, Status::Open).await;

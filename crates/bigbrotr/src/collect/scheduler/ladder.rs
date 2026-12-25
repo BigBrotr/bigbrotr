@@ -1,8 +1,8 @@
 //! The history wait (docs/spec/collect.md#history-wait): per relay, a run of failed history sessions and a run of
 //! violations, and the wait that each gives by `core::retry`. While a wait runs, the role leaves the relay out of the
-//! relays of `plan::next`, so its window closes 10 min after its last session and its last final row (rule 2), and
-//! another month gets work. A window that ended `violation` or `inconsistent` waits by itself too, after the other
-//! windows of its relay (`turn`).
+//! relays of `plan::next`, so its place is free for another. A month that ended `violation` or `inconsistent` waits by
+//! itself too, after the other windows of its relay (`turn`). The failed end of a range of several months is no end here:
+//! it says nothing of the relay (docs/spec/collect.md#ranges).
 //! The probes of the class have a `Ladder` of their own, where a failed probe is a failure and a result covers.
 //!
 //! In RAM only: after a restart no relay waits. No clock and no random: the role passes the time and the spread of
@@ -20,7 +20,7 @@ use super::plan::{self, Inputs};
 /// What an end is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Of {
-    /// A session of history (`plan::Assign::History`): the class that the relay had then and the window that it asked.
+    /// A session of history (`plan::Start`): the class that the relay had then and the window that it asked.
     /// That class is not always the method of the session: the `refused_size` window of a NIP-77 relay goes by paged
     /// `REQ`.
     History(Class, Window),
@@ -222,7 +222,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{End, Ladder, Of};
-    use crate::collect::scheduler::plan::{self, Assign, Inputs, Open, Relay};
+    use crate::collect::scheduler::plan::{self, Inputs, Relay};
+    use crate::collect::scheduler::range::Range;
     use crate::collect::scheduler::ways::Ways;
 
     const DAY: u64 = 86_400;
@@ -369,6 +370,7 @@ mod tests {
             probed_at: None,
             refused: Vec::new(),
             recovered: Vec::new(),
+            range: Range::default(),
             walks_history: true,
         }
     }
@@ -388,7 +390,6 @@ mod tests {
         sessions: HashMap<RelayId, u64>,
         /// Each session: the second since `NOW`, the relay, the bottom of its window.
         asked: Vec<(u64, u32, u64)>,
-        closed: Vec<Window>,
         /// The relays at the end.
         relays: Vec<Relay>,
     }
@@ -417,7 +418,6 @@ mod tests {
         mut spread: impl FnMut() -> i32,
     ) -> Run {
         let mut state = relays.to_vec();
-        let mut open: Vec<Open> = Vec::new();
         let mut out = Run::default();
         for i in 0..steps {
             let clock = NOW + i * STEP_S;
@@ -431,7 +431,7 @@ mod tests {
                 clock,
                 since: 0,
                 relays: Vec::new(),
-                open: open.clone(),
+                busy: HashSet::new(),
                 credit: 1 << 30,
                 ways: Ways::free(slots),
                 nip77: true,
@@ -442,38 +442,18 @@ mod tests {
                 }
             }
             input.relays = planned;
-            for step in plan::next(&input) {
-                match step {
-                    Assign::Close(w) => {
-                        open.retain(|o| o.window != w);
-                        out.closed.push(w);
-                    }
-                    Assign::Open(w) => open.push(Open {
-                        window: w,
-                        relays: Vec::new(),
-                        idle_since: clock,
-                    }),
-                    Assign::History { relay, window, .. } => {
-                        *out.sessions.entry(relay).or_default() += 1;
-                        out.asked.push((clock - NOW, relay.0, window.t_from));
-                        let o = open
-                            .iter_mut()
-                            .find(|o| {
-                                o.window.t_from <= window.t_from && window.t_to <= o.window.t_to
-                            })
-                            .unwrap();
-                        o.idle_since = clock;
-                        let k = kind(relay, window).unwrap_or(Kind::Ok);
-                        let mut end = end_of(k, clock * 1_000, spread()).unwrap();
-                        let r = state.iter_mut().find(|r| r.id == relay).unwrap();
-                        end.of = Of::History(r.class, window);
-                        if end.covered {
-                            r.covered.push(window);
-                        }
-                        if let Some(l) = ladder.as_deref_mut() {
-                            l.end(relay, end);
-                        }
-                    }
+            for plan::Start { relay, window, .. } in plan::next(&input) {
+                *out.sessions.entry(relay).or_default() += 1;
+                out.asked.push((clock - NOW, relay.0, window.t_from));
+                let k = kind(relay, window).unwrap_or(Kind::Ok);
+                let mut end = end_of(k, clock * 1_000, spread()).unwrap();
+                let r = state.iter_mut().find(|r| r.id == relay).unwrap();
+                end.of = Of::History(r.class, window);
+                if end.covered {
+                    r.covered.push(window);
+                }
+                if let Some(l) = ladder.as_deref_mut() {
+                    l.end(relay, end);
                 }
             }
         }
@@ -481,8 +461,7 @@ mod tests {
         out
     }
 
-    /// Relays 1 to 5, the poorest first, each with its gap in a month of history of its own: one month more than may be
-    /// open at once.
+    /// Relays 1 to 5, the poorest first, each with one month to ask.
     fn five_relays() -> Vec<Relay> {
         (1..)
             .zip(MONTHS)
@@ -520,29 +499,35 @@ mod tests {
         n
     }
 
-    fn check_freed(name: &str, got: &Run, most: u64) {
-        let sessions = |id| got.sessions.get(&RelayId(id)).copied().unwrap_or(0);
-        for (id, (from, to)) in (1..).zip(&MONTHS[..4]) {
-            let n = sessions(id);
-            assert!(n <= most, "{name}: relay {id}: {n} sessions, most {most}");
-            assert!(
-                got.closed
-                    .iter()
-                    .any(|c| *from <= c.t_from && c.t_to <= *to),
-                "{name}: no window of relay {id} closed: {:?}",
-                got.closed
-            );
+    /// Relays 1 to 4 end each session as `kind`: each gets at most `most` in 2 h, at every spread, and the fifth, the last
+    /// in the queue, its one session, also when the pool has one place. Without the ladder the first of them takes that
+    /// place at every step.
+    fn check_freed(kind: Kind, most: u64) {
+        let failing = |r: RelayId| (r.0 != 5).then_some(kind);
+        for slots in [100, 1] {
+            for (name, spread) in spreads() {
+                let mut ladder = Ladder::default();
+                let got = run(&five_relays(), slots, Some(&mut ladder), failing, spread);
+                let sessions = |id| got.sessions.get(&RelayId(id)).copied().unwrap_or(0);
+                for id in 1..=4 {
+                    let n = sessions(id);
+                    assert!(
+                        (1..=most).contains(&n),
+                        "{kind:?}, {name}, {slots}: {id}: {n}"
+                    );
+                }
+                assert_eq!(sessions(5), 1, "{kind:?}, {name}, {slots}");
+            }
         }
-        assert_eq!(sessions(5), 1, "{name}: the fifth gets its one window");
+        let without = run(&five_relays(), 1, None, failing, || 0);
+        assert_eq!(without.sessions, HashMap::from([(RelayId(1), STEPS)]));
     }
 
-    // Property: four relays that fail at once at every history session, each in its own month of history, wait by the
-    // failure ladder: their windows close, a fifth relay gets the fifth month, and each of the four gets at most 16
-    // sessions in 2 h (the ladder by hand at -20% spread gives 15), at every spread and with 1 free slot. With no
-    // ladder: 240 each, no window closes, none for the fifth.
-    // Source of truth: docs/spec/collect.md#history-wait, #backoff (the failure ladder table), #scheduler rule 2.
+    // Property: four relays that fail at once at every history session wait by the failure ladder, so their place is free
+    // for a fifth relay, and each gets at most 16 sessions in 2 h (the ladder by hand at -20% spread gives 15). Source of
+    // truth: docs/spec/collect.md#history-wait, #backoff (the failure ladder table).
     #[test]
-    fn down_relays_free_months() {
+    fn down_relays_free_their_place() {
         let by_hand = sessions_by_hand(|n, at| {
             let base = if at < 3_600_000 {
                 (2_000 << (n - 1).min(20)).min(900_000)
@@ -552,41 +537,18 @@ mod tests {
             base * 4 / 5
         });
         assert_eq!(by_hand, 15);
-        let failing = |r: RelayId| (r.0 != 5).then_some(Kind::Dial);
-        for slots in [100, 1] {
-            for (name, spread) in spreads() {
-                let mut ladder = Ladder::default();
-                let got = run(&five_relays(), slots, Some(&mut ladder), failing, spread);
-                check_freed(&format!("{name}, {slots} slots"), &got, 16);
-            }
-        }
-
-        let without = run(&five_relays(), 100, None, failing, || 0);
-        let each = (1..=4).map(|id| (RelayId(id), STEPS)).collect();
-        assert_eq!(without.sessions, each, "the fifth waits for ever");
-        assert!(without.closed.is_empty());
+        check_freed(Kind::Dial, 16);
     }
 
     // Property: the same with `violation` and with `inconsistent` ends: at most 4 sessions each in 2 h (15 min doubling,
-    // -20% spread: by hand 4), the windows close and the fifth relay gets its month. Source of truth:
-    // docs/spec/collect.md#history-wait, #backoff (the violation wait: 15 min doubling up to 24 h).
+    // -20% spread: by hand 4). Source of truth: docs/spec/collect.md#history-wait, #backoff (the violation wait: 15 min
+    // doubling up to 24 h).
     #[test]
-    fn violating_relays_free_months() {
+    fn violating_relays_free_their_place() {
         let by_hand = sessions_by_hand(|n, _| (900_000 << (n - 1).min(10)).min(86_400_000) * 4 / 5);
         assert_eq!(by_hand, 4);
-        for kind in [Kind::UnservedAbove, Kind::Inconsistent] {
-            let violating = |r: RelayId| (r.0 != 5).then_some(kind);
-            for slots in [100, 1] {
-                for (name, spread) in spreads() {
-                    let mut ladder = Ladder::default();
-                    let got = run(&five_relays(), slots, Some(&mut ladder), violating, spread);
-                    check_freed(&format!("{kind:?}, {name}, {slots} slots"), &got, 4);
-                }
-            }
-            let without = run(&five_relays(), 100, None, violating, || 0);
-            let each = (1..=4).map(|id| (RelayId(id), STEPS)).collect();
-            assert_eq!(without.sessions, each);
-        }
+        check_freed(Kind::UnservedAbove, 4);
+        check_freed(Kind::Inconsistent, 4);
     }
 
     /// The steps of 24 h.
@@ -629,7 +591,7 @@ mod tests {
                 clock: NOW,
                 since: 0,
                 relays: Vec::new(),
-                open: Vec::new(),
+                busy: HashSet::new(),
                 credit: 1,
                 ways: Ways::free(1),
                 nip77: true,
@@ -728,7 +690,7 @@ mod tests {
                 clock: NOW,
                 since: 0,
                 relays: Vec::new(),
-                open: Vec::new(),
+                busy: HashSet::new(),
                 credit: 1,
                 ways: Ways::free(1),
                 nip77: true,
@@ -847,16 +809,12 @@ mod tests {
             clock,
             since: 0,
             relays: planned,
-            open: Vec::new(),
+            busy: HashSet::new(),
             credit: 1,
             ways: Ways::free(1),
             nip77: true,
         };
-        assert!(
-            plan::next(&input)
-                .iter()
-                .any(|s| matches!(s, Assign::History { relay, .. } if *relay == a))
-        );
+        assert!(plan::next(&input).iter().any(|s| s.relay == a));
 
         ladder.end(a, fail(at, 0));
         assert!(ladder.waits(a, at + 1_999) && !ladder.waits(a, at + 2_000));
