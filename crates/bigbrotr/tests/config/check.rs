@@ -124,6 +124,14 @@ fn dir() -> PathBuf {
     std::env::temp_dir().join(format!("bigbrotr-config-{}", std::process::id()))
 }
 
+/// Writes the file `path` whole, by a rename. Every test of the screens writes the files of `references`, in one process at
+/// the same time, and a write in place leaves the file empty for a moment.
+fn put(path: &Path, text: &str) {
+    let part = path.with_extension(format!("{:?}", std::thread::current().id()));
+    std::fs::write(&part, text).unwrap();
+    std::fs::rename(&part, path).unwrap();
+}
+
 /// The root folder of a machine with `available` kB of `MemAvailable` and, in the cgroup of the process, `memory.max`.
 /// A machine with `total` kB of RAM, half of it free, and the limit of the cgroup of this process.
 fn machine(name: &str, total: u64, limit: Option<&str>) -> PathBuf {
@@ -131,7 +139,7 @@ fn machine(name: &str, total: u64, limit: Option<&str>) -> PathBuf {
     let write = |path: &str, text: String| {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+        put(&path, &text);
     };
     let free = total / 2;
     let info = format!("MemTotal: {total} kB\nMemAvailable: {free} kB\n");
@@ -1277,7 +1285,7 @@ fn named(case: &str, text: &str) -> PathBuf {
     let dir = dir().join("config-named").join(case);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("bigbrotr.toml");
-    std::fs::write(&path, text).unwrap();
+    put(&path, text);
     path
 }
 

@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AuthorsMeaning, MonthCoverage, PeriodParams};
+use super::{Against, AuthorsMeaning, MonthCoverage, PeriodParams};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 use crate::doc::page::costed;
@@ -37,7 +37,7 @@ pub struct AuthorsDoc {
 }
 
 /// The keys with a stored event of another kind than those and whose `created_at` is in the period.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AuthorsPerPeriod {
     /// The first day of the period, `YYYY-MM-DD`.
     pub start: String,
@@ -46,5 +46,18 @@ pub struct AuthorsPerPeriod {
     pub authors: u64,
     /// Those with an event on two or more days of the month, as of the last month end (`author_cohort`): many keys of a
     /// month never write again. Null for a day, for a week and for a month that has not ended by then.
+    pub two_days: Option<u64>,
+    #[serde(flatten)]
+    pub against: Option<Against<AuthorsThen>>,
+}
+
+/// The item of another period.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorsThen {
+    /// The first day of the period, `YYYY-MM-DD`.
+    pub start: String,
+    /// The keys that signed an event in the period.
+    pub authors: u64,
+    /// Those with an event on two or more days of the month; null as in an item.
     pub two_days: Option<u64>,
 }

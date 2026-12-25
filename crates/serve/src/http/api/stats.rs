@@ -75,6 +75,7 @@ async fn events(caller: Caller, mut p: Params) -> Answer<StatsEventsDoc> {
         groups: groups(&mut p),
         sort: p.one("sort", params::word).unwrap_or_default(),
         period: p.one("period", params::word),
+        compare: None,
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();
@@ -96,6 +97,7 @@ async fn replication(caller: Caller, mut p: Params) -> Answer<ReplicationDoc> {
         count_by: p
             .one("count_by", params::word)
             .unwrap_or(CountBy::SeenAtAnyTime),
+        compare: None,
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();
@@ -110,6 +112,7 @@ async fn authors(caller: Caller, mut p: Params) -> Answer<AuthorsDoc> {
     let ask = AuthorsAsk {
         range: range(&mut p),
         period: p.one("period", params::word),
+        compare: None,
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();
@@ -129,6 +132,7 @@ async fn author_volume(caller: Caller, mut p: Params) -> Answer<AuthorVolumeDoc>
         range: range(&mut p),
         groups: groups(&mut p),
         sort: p.one("sort", params::word).unwrap_or_default(),
+        compare: None,
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();
@@ -169,6 +173,7 @@ async fn delay(caller: Caller, mut p: Params) -> Answer<StatsDelayDoc> {
 async fn deletions(caller: Caller, mut p: Params) -> Answer<DeletionsDoc> {
     let ask = DeletionsAsk {
         range: range(&mut p),
+        compare: None,
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();

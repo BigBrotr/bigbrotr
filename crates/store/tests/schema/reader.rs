@@ -36,11 +36,11 @@ fn refused(error: Option<&str>, code: &str) -> bool {
 }
 
 // Property: reader and reader_public change nothing: INSERT, ALTER, DROP and CREATE fail in both their databases, and
-// the record is unchanged after them; each reads the raw tables and the views of its database, reader_public without the
-// rows of a restricted kind, and no table of another database or of the access system, no query of another user and no
-// file; and PostgreSQL has no such user. Source of truth: docs/spec/api.md#sql-limits (readonly = 2 and 1; SELECT on bigbrotr.* and bb.*; the READONLY error of its
-// example), docs/spec/data.md#global-objects (PostgreSQL has the one role of the image) and the row count that the
-// admin user reads before and after.
+// the record is unchanged after them; each reads the raw tables and the views of its database, reader_public those of
+// its grants and without the rows of a restricted kind, and no table of another database or of the access system, no query
+// of another user and no file; and PostgreSQL has no such user. Source of truth: docs/spec/api.md#sql-limits (readonly = 2
+// and 1; the grants; the READONLY error of its example), docs/spec/data.md#global-objects (PostgreSQL has the one role of
+// the image) and the row count that the admin user reads before and after.
 #[tokio::test]
 async fn reader_cannot_write() {
     let db = TempDb::new().await;
