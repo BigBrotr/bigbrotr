@@ -1,9 +1,9 @@
 # Try it small
 
 20 relays and the last 7 days: events come within a minute, and the machine is the smallest one of
-[What it needs](requirements.md), with 3 GB of memory free. The cost (estimates): about 7 GB of disk for the 7 days, then
-about 30 GB a month; and at most 120 GB of traffic for the 7 days, then about 0.23 TB a month. It is a whole installation:
-when you like it, you let it grow, and nothing starts again.
+[What it needs](requirements.md), with 3 GB of memory free. The cost (estimates): about 13 to 18 GB of disk for the 7 days,
+then about 54 to 74 GB a month; and at most 460 GB of traffic for the 7 days, then about 0.45 TB a month. It is a whole
+installation: when you like it, you let it grow, and nothing starts again.
 
 ## Start
 
