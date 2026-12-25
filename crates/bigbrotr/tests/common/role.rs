@@ -78,9 +78,14 @@ impl Collect {
         args: &[&str],
         stdout: Stdio,
     ) -> Collect {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-            .args(args)
-            .arg(role)
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+        command.args(args).arg(role);
+        Self::run(command, env, stdout)
+    }
+
+    /// Starts a role by `command`, which ends as the role itself (`exec`).
+    pub(crate) fn run(mut command: Command, env: &[(&str, String)], stdout: Stdio) -> Collect {
+        let mut child = command
             .envs(env.iter().map(|(k, v)| (*k, v)))
             .stdin(Stdio::null())
             .stdout(stdout)
@@ -398,6 +403,25 @@ pub(crate) async fn get(addr: SocketAddr, path: &str) -> Option<(u16, String)> {
         .unwrap();
     assert_eq!(body.len(), length, "a cut answer: {text}");
     Some((head[9..12].parse().unwrap(), body.to_owned()))
+}
+
+/// `bigbrotr health <role>` in a process beside the role that listens at `at`, with no variable but that address, so it
+/// can ask no engine: its exit code and its stderr. It prints nothing on stdout.
+pub(crate) fn health(role: &str, at: SocketAddr) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["health", role])
+        .env_clear()
+        .env("BIGBROTR_METRICS_LISTEN", at.to_string())
+        .output()
+        .unwrap();
+    assert!(out.stdout.is_empty(), "{out:?}");
+    (out.status.code(), String::from_utf8(out.stderr).unwrap())
+}
+
+/// The exit code and the line of `health` when no role listens at `at`.
+pub(crate) fn no_role_at(role: &str, at: SocketAddr) -> (Option<i32>, String) {
+    let line = format!("{role} is not ready: no role answers at {at}\n");
+    (Some(1), line)
 }
 
 /// The address of the endpoints, from the log line of the role.

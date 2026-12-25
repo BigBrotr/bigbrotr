@@ -434,6 +434,36 @@ fn limited_503(a: &Attempt, last_answered_ms: Option<i64>) -> bool {
         && last_answered_ms.is_some_and(|t| a.at_ms.saturating_sub(t) <= LIMITED_503_MS)
 }
 
+/// The newest message on a socket of collect in `slice`.
+fn last_live(slice: &Slice) -> Option<i64> {
+    let of = slice.live.iter();
+    of.filter(|&&(at, last_at)| at < slice.to_ms && last_at >= slice.from_ms)
+        .map(|&(_, last_at)| last_at)
+        .max()
+}
+
+/// The newest evidence of `slice` for a relay of `health` (docs/spec/census.md#health-word): a connection with an
+/// outcome, or a message on a socket. `None` in a slice stored `unknown`. One failed connection of collect is a part of
+/// a round, so it is evidence for `down` alone, whose relay the census does not check while collect reads it.
+pub fn evidence_ms(slice: &Slice, health: Health) -> Option<i64> {
+    let says = |a: &&Attempt| match said(a) {
+        None | Some(Said::Unknown) => false,
+        Some(Said::Failed) => a.writer == Writer::Census || health == Health::Down,
+        Some(_) => true,
+    };
+    let checks = slice.attempts.iter().filter(says).map(|a| a.at_ms).max();
+    checks.max(last_live(slice)).filter(|_| !slice.unknown)
+}
+
+/// The newest check of `slice` that the census left out because the host of the relay is in a pause.
+pub fn skipped_ms(slice: &Slice) -> Option<i64> {
+    let skipped = |a: &&Attempt| {
+        a.writer == Writer::Census
+            && (a.open.status, a.open.reason) == (CheckStatus::Skip, Some(CheckReason::Monitor))
+    };
+    slice.attempts.iter().filter(skipped).map(|a| a.at_ms).max()
+}
+
 /// Judges the rounds of one slice in the order of `at`: the relay after them, every round with its outcome, and a
 /// change for each round that changed the state, the health or the outcome (so each change is one of the rounds). A
 /// `limited` round ends the run of failed rounds, as it ends the run of collect; refused and unknown rounds neither
@@ -447,12 +477,7 @@ pub fn judge(relay: &Relay, slice: &Slice) -> (Relay, Vec<Round>, Vec<Change>) {
     }
     let mut attempts: Vec<&Attempt> = slice.attempts.iter().collect();
     attempts.sort_by_key(|a| a.at_ms);
-    let last_live = slice
-        .live
-        .iter()
-        .filter(|&&(at, last_at)| at < slice.to_ms && last_at >= slice.from_ms)
-        .map(|&(_, last_at)| last_at)
-        .max();
+    let last_live = last_live(slice);
     let live = last_live.is_some();
 
     if slice.unknown {

@@ -1,5 +1,5 @@
 $ bigbrotr relay show wss://relay.example.com
-This relay is down: it is asked again by itself. Nothing to do.
+This relay is down: it is asked again by itself.
 relay       wss://relay.example.com
             204 · clearnet · class nip77
 state       ○ active    it does not answer since 2026-12-09 10:12 UTC

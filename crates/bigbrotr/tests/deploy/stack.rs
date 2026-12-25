@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::generated::{BASE, BIN, SEEDS};
 use super::release::{IMAGE, var};
-use super::{EXEC, Removed, read, root, until};
+use super::{EXEC, Removed, cores, read, root, until};
 
 /// The version and the image that the tests give `release-files`: no registry holds this digest, so a test that starts
 /// a service names its own image.
@@ -204,6 +204,8 @@ impl Release {
         .arg("-v")
         .arg(format!("{}:/run/bigbrotr", release.dir.display()));
         run.args(["-e", &format!("BIGBROTR_SEEDS={SEEDS}")]);
+        // As the services: the settings of ClickHouse follow the cores, and `doctor` compares them.
+        run.args(["--cpuset-cpus", &cores()]);
         let (image, mut mounts) = release.image();
         if !released() {
             let file = at.join("release.yaml");
@@ -237,8 +239,8 @@ impl Release {
         (BASE.to_owned(), mounts)
     }
 
-    /// The operator's additions of the test: free ports of 127.0.0.1, health checks each second, so a wait for a healthy
-    /// role takes no minute, and `more`; for a test build also its image and the engine images of compose.yaml.
+    /// The operator's additions of the test: free ports of 127.0.0.1, health checks of the engines each second, and
+    /// `more`; for a test build also its image and the engine images of compose.yaml.
     fn overrides(&self, relays: &[String], more: &Value) -> String {
         let (image, volumes) = self.image();
         let set = |service: &mut Value, key: &str, value: Value| {
@@ -262,14 +264,14 @@ impl Release {
             set(&mut role, "image", json!(image));
             set(&mut role, "entrypoint", json!([BIN]));
             set(&mut role, "stop_signal", json!("SIGTERM")); // that of BASE is SIGINT
-            if ["collect", "maintain", "serve"].contains(&name) {
-                role["healthcheck"] = json!({"interval": "1s", "timeout": "10s", "retries": 90});
-            }
             services[name] = role;
         }
         // JSON is YAML; the tag is not JSON, so the lines that need it go in as text.
         let mut file = json!({"services": services});
         merge(&mut file, more);
+        for service in file["services"].as_object_mut().unwrap().values_mut() {
+            service["cpuset"] = json!(cores());
+        }
         let mut text = file.to_string();
         for (service, port) in [("clickhouse", 8123), ("proxy", 443)] {
             let ports = format!("\"{service}\": {{\"ports\": !override [\"127.0.0.1::{port}\"], ");
@@ -300,11 +302,9 @@ impl Release {
             .unwrap()
     }
 
-    /// `docker compose up -d`, and every role but the census is healthy: the census is after its first round, which
-    /// takes up to 5 minutes.
+    /// `docker compose up -d --wait`: every role is healthy.
     pub(super) fn up(&self) {
-        self.wait_for(&["collect", "maintain", "serve"]);
-        text(&self.compose(&["up", "-d"]), "up");
+        self.wait_for(&[]);
     }
 
     /// `docker compose up -d --wait SERVICES`, which has to end well; else the state and the log of every container.

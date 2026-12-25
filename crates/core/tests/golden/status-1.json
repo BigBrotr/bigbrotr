@@ -22,7 +22,9 @@
     }
   ],
   "config_hash": "5e1d07c2",
+  "config_error": null,
   "config_applied": true,
+  "not_applied": [],
   "generated_current": true,
   "config_fix": [],
   "schema": {
@@ -40,6 +42,7 @@
         "live": 0,
         "beyond_live_budget": 0,
         "connecting": 1641,
+        "spent": 0,
         "backoff": 159,
         "paused": 9,
         "refusing": 3,
@@ -71,6 +74,7 @@
       "since_ms": 1810107600000,
       "heartbeat_age_s": 7,
       "last_check_ms": 1815125760000,
+      "last_round_ms": 1815125700000,
       "clock_offset_s": 0,
       "relays": {
         "up": 1684,
@@ -114,11 +118,20 @@
   },
   "seen": {
     "events": 857204118,
-    "sightings": 8301402211,
     "relays": 1702,
     "since_ms": 1801563120000,
     "events_today": 401220,
     "events_yesterday": 1104871
+  },
+  "sightings": {
+    "count": 8301557004,
+    "relays": 1688,
+    "first_seen_ms": 1810113101000,
+    "last_seen_ms": 1810598289000,
+    "span_s": 485188,
+    "as_of": "2027-05-17",
+    "so_far_ms": null,
+    "missing": {}
   },
   "imported": {
     "import_id": 3,

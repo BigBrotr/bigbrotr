@@ -655,15 +655,18 @@ async fn signals_from_engine() {
 }
 
 // Property: a tick that cannot read ClickHouse halves the credit (no signal is no proof of calm), still writes the
-// row with P, M and L unknown, and names the reason.
+// row with P, M and L unknown, and names the reason; `/readyz` of collect gives that reason too (docs/spec/deploy.md#ready),
+// where the ticks before say that both engines answer.
 // Source of truth: the transient engine error row of docs/spec/code.md (the governor lowers the credit); the
 // ClickHouse database is dropped for real, so every read of the governor fails.
 #[tokio::test]
 async fn engine_unreadable_halves() {
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
-    let (mut g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
+    let metrics = metrics::StoreMetrics::default();
+    let (mut g, _w) = new_governor(&pool, metrics.clone());
     let t = raise_credit(&mut g, &pool, &db, 2_000).await;
+    assert_eq!(metrics.engines.answer(), Ok(()));
     let before = pool.credit().get();
     let known = row::read(db.postgres()).await.unwrap().unwrap();
 
@@ -675,10 +678,33 @@ async fn engine_unreadable_halves() {
     run(&mut g, &db, &[t]).await;
 
     assert_eq!(pool.credit().get(), before / 2);
+    let why = metrics.engines.answer().unwrap_err();
+    assert!(why.starts_with("ClickHouse refused a statement: "), "{why}");
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert_eq!((r.at, r.p, r.m, r.l), (time(t), None, None, None));
     assert_eq!(r.disk_free, known.disk_free, "the last read, not 0");
     assert!(r.reason.contains("engine read failed"), "{}", r.reason);
+}
+
+// Property: a tick whose row PostgreSQL refuses makes collect not ready at once, with that reason, though both engines gave
+// their signals; the next row that it takes makes it ready again. Source of truth: docs/spec/deploy.md#ready; a table that
+// this test takes away and gives back.
+#[tokio::test]
+async fn a_refused_row_is_not_ready() {
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let metrics = metrics::StoreMetrics::default();
+    let (mut g, _w) = new_governor(&pool, metrics.clone());
+    let t = raise_credit(&mut g, &pool, &db, 2_000).await;
+    assert_eq!(metrics.engines.answer(), Ok(()));
+    let sql = async |sql: &str| db.postgres().batch_execute(sql).await.unwrap();
+    sql("ALTER TABLE governor RENAME TO away").await;
+    assert!(g.tick(db.store(), time(t)).await.is_err());
+    let why = metrics.engines.answer().unwrap_err();
+    assert!(why.starts_with("PostgreSQL "), "{why}");
+    sql("ALTER TABLE away RENAME TO governor").await;
+    g.tick(db.store(), time(t + 10)).await.unwrap();
+    assert_eq!(metrics.engines.answer(), Ok(()));
 }
 
 // Property: a ClickHouse that takes each request and never answers holds no tick: the row, the heartbeat of collect, is

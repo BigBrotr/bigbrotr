@@ -1,6 +1,93 @@
 //! How often the census connects to the relays of one host (docs/spec/census.md#pace, rule 2; #host-part; #cadence).
 //! One rule for the census, which plans by it, and for `relay show`, which prints it.
 
+use std::time::{Duration, SystemTime};
+
+/// A budget of new connections, of all roles and the CLI together (docs/spec/collect.md#limits): `size` of them, and
+/// each one taken comes back `every_ms` after the one taken before it. It is kept as one time in Unix milliseconds, at
+/// which all of them are back; 0 for one that nobody took from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Conns {
+    pub size: usize,
+    pub every_ms: i64,
+}
+
+/// The new connections to a relay (start value).
+pub const RELAY_CONNS: Conns = Conns {
+    size: 12,
+    every_ms: 300_000,
+};
+/// The new connections to a host, over all its relays (start value).
+pub const HOST_CONNS: Conns = Conns {
+    size: 60,
+    every_ms: 60_000,
+};
+
+impl Conns {
+    /// The time in which all of them come back.
+    pub fn whole_ms(self) -> i64 {
+        self.every_ms
+            .saturating_mul(i64::try_from(self.size).unwrap_or(i64::MAX))
+    }
+
+    /// How long after `now_ms` all are back. A time further away than the whole budget needs is that of a clock that
+    /// stepped back since: one connection can go, and its count puts the time right.
+    fn owed(self, full_ms: i64, now_ms: i64) -> i64 {
+        let owed = full_ms.saturating_sub(now_ms).max(0);
+        if owed >= self.whole_ms().saturating_add(self.every_ms) {
+            return self.whole_ms().saturating_sub(self.every_ms);
+        }
+        owed.min(self.whole_ms())
+    }
+
+    /// The connections that are not back at `now_ms`.
+    pub fn used(self, full_ms: i64, now_ms: i64) -> usize {
+        let used = self.owed(full_ms, now_ms).cast_unsigned();
+        usize::try_from(used.div_ceil(self.every_ms.cast_unsigned())).unwrap_or(self.size)
+    }
+
+    /// The connections that can go at `now_ms` and leave `kept` in the budget; `Err`: none can, and the first can
+    /// after this many milliseconds.
+    pub fn room(self, full_ms: i64, now_ms: i64, kept: usize) -> Result<usize, i64> {
+        let left = self
+            .size
+            .saturating_sub(self.used(full_ms, now_ms))
+            .saturating_sub(kept);
+        if left > 0 {
+            return Ok(left);
+        }
+        // The time that may still be owed when one more can go; none can beside `size` that stay.
+        let may = self.size.saturating_sub(kept).checked_sub(1);
+        let wait = may
+            .and_then(|n| i64::try_from(n).ok())
+            .map_or(self.every_ms, |n| {
+                self.owed(full_ms, now_ms)
+                    .saturating_sub(n.saturating_mul(self.every_ms))
+            });
+        Err(wait.max(1))
+    }
+
+    /// `room` for a time of a row: `Err` is the time at which the first connection can go.
+    pub fn room_at(
+        self,
+        full: Option<SystemTime>,
+        at: SystemTime,
+        kept: usize,
+    ) -> Result<usize, SystemTime> {
+        self.room(full.map_or(0, crate::unix_ms), crate::unix_ms(at), kept)
+            .map_err(|ms| at + Duration::from_millis(ms.unsigned_abs()))
+    }
+
+    /// The time at which all are back once one is taken at `now_ms`: never later than the whole budget needs, so the
+    /// next one is `every_ms` away at most, also after two roles took the last one together.
+    pub fn taken(self, full_ms: i64, now_ms: i64) -> i64 {
+        full_ms
+            .max(now_ms)
+            .saturating_add(self.every_ms)
+            .min(now_ms.saturating_add(self.whole_ms()))
+    }
+}
+
 /// The interval of the `open` + `read` check of an `active` relay that answers, in seconds (start value).
 pub const OPEN_READ_S: u32 = 1_800;
 /// `OPEN_READ_S` in the unit of a check's time.
@@ -12,10 +99,9 @@ pub const LIVE_OPEN_READ_S: u32 = 7_200;
 pub const LIVE_OPEN_READ_MS: i64 = 7_200_000;
 /// The interval of the slow facts of a relay and of its host, the NIP-11 `GET` among them (start value).
 pub const SLOW_S: u32 = 21_600;
-/// New connections to a host in a UTC hour, of all roles together (start value, docs/spec/collect.md#limits).
-pub const HOST_PER_HOUR: u32 = 60;
 
-/// The part of the census in `HOST_PER_HOUR` (start values): collect needs the rest, or, where it does not run, the CLI.
+/// The part of the census in the 60 new connections that a host gets back in an hour (`HOST_CONNS`; start values):
+/// collect needs the rest, or, where it does not run, the CLI.
 pub const fn host_part(collects: bool) -> u32 {
     if collects { 10 } else { 50 }
 }
@@ -66,6 +152,49 @@ impl HostPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: a budget gives its connections at once and one more every `every_ms`, never more than `size` together; the
+    // wait of a spent one is at most `every_ms`, and its end is the first instant with a connection; those that stay are
+    // kept from it; a time of a clock that stepped back lets one go, whose count puts the time right. Source of truth: a
+    // count by hand of a budget of 3 with one each 10 ms.
+    #[test]
+    fn a_budget_comes_back_one_by_one() {
+        let budget = Conns {
+            size: 3,
+            every_ms: 10,
+        };
+        let mut full = 0;
+        for left in [3, 2, 1] {
+            assert_eq!(budget.room(full, 100, 0), Ok(left));
+            full = budget.taken(full, 100);
+        }
+        assert_eq!((full, budget.used(full, 100)), (130, 3));
+        for (now, kept, room) in [
+            (100, 0, Err(10)),
+            (101, 0, Err(9)),
+            (109, 0, Err(1)),
+            (110, 0, Ok(1)),
+            (110, 1, Err(10)),
+            (119, 0, Ok(1)),
+            (120, 1, Ok(1)),
+            (120, 0, Ok(2)),
+            (130, 0, Ok(3)),
+            (130, 3, Err(10)),
+            (9_000, 0, Ok(3)),
+        ] {
+            assert_eq!(budget.room(full, now, kept), room, "{now} {kept}");
+        }
+        // One taken beyond the budget, by two roles together, moves nothing: the next is there after 10.
+        assert_eq!(budget.taken(full, 100), 130);
+        // The clock stepped back to 50: `full` is further away than the budget can be.
+        assert_eq!(budget.room(full, 50, 0), Ok(1));
+        let right = budget.taken(full, 50);
+        assert_eq!((right, budget.room(right, 50, 0)), (80, Err(10)));
+        for wild in [i64::MIN, i64::MAX] {
+            assert!(budget.room(wild, 0, 0).is_ok());
+            assert!((10..=30).contains(&budget.taken(wild, 0)));
+        }
+    }
 
     // Property: the interval of a host is the smallest multiple of 30 min at which its `active` relays take 8/10 of the
     // part of the census or less, with one `GET` of a relay every 6 h or every second check, whichever is later; at

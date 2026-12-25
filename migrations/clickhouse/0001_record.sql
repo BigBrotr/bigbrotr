@@ -49,7 +49,7 @@ ORDER BY (kind, pubkey, created_at, id)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,  -- the forced merge keeps the 150 GiB limit
-         min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
+         min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
          exclude_materialize_skip_indexes_on_merge = 'search_text',  -- until maintain turns search on (docs/spec/config.md#search)
          text_index_max_memory_usage_before_flush = 268435456,  -- 256 MiB
          storage_policy = 'record';
@@ -74,7 +74,7 @@ PRIMARY KEY (created_at, id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,
-         min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
+         min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
          storage_policy = 'record';
 
 -- A session has a row at its open and one at its end, which replaces it: only when both have the same `started`, as the
@@ -176,8 +176,10 @@ CREATE TABLE IF NOT EXISTS id_index (
   id8        FixedString(8) CODEC(ZSTD(3)),
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
-  pk4        FixedString(4) CODEC(ZSTD(3))
+  pk4        FixedString(4) CODEC(ZSTD(3)),
+  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})   -- 1: hidden from a reader without a token
 ) ENGINE = ReplacingMergeTree
+PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
 SETTINGS index_granularity = 256, storage_policy = 'derived';
 
@@ -188,7 +190,7 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
   id4        FixedString(4) CODEC(ZSTD(3)),
-  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})   -- 1: hidden from a reader without a token
+  restricted UInt8          MATERIALIZED kind IN ({restricted_kinds})
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
@@ -769,8 +771,9 @@ CREATE TABLE IF NOT EXISTS author_kind (
   n         SimpleAggregateFunction(sum, UInt64) COMMENT 'Events.',
   first_ca  SimpleAggregateFunction(min, UInt64) COMMENT 'Smallest created_at.',
   last_ca   SimpleAggregateFunction(max, UInt64) COMMENT 'Largest created_at.',
-  first_ins SimpleAggregateFunction(min, UInt16) COMMENT 'Insert day on which this installation first stored such an event.'
-) ENGINE = AggregatingMergeTree ORDER BY (pubkey, kind)
+  first_ins SimpleAggregateFunction(min, UInt16) COMMENT 'Insert day on which this installation first stored such an event.',
+  restricted UInt8 MATERIALIZED kind IN ({restricted_kinds}) COMMENT '1: a restricted kind, which a reader without a token does not get.'
+) ENGINE = AggregatingMergeTree PARTITION BY restricted ORDER BY (pubkey, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -1561,6 +1564,11 @@ GRANT SELECT(query_id) ON system.processes TO collect;
 
 GRANT SELECT ON system.detached_parts TO collect;
 
+-- What the server started with, which maintain compares with the files of the installation (docs/spec/config.md#reload):
+-- one macro of the release. system.macros holds no other value of it, and no row of any database.
+
+GRANT SELECT ON system.macros TO collect;
+
 -- The error counts of the governor tick: an insert that ClickHouse refuses for free disk (code 243,
 -- NOT_ENOUGH_SPACE) leaves RejectedInserts as it was, and only system.errors counts it by its code
 -- (docs/spec/flow.md#governor, #1936). The columns name, value and remote only: last_error_message,
@@ -1739,12 +1747,13 @@ GRANT dictGet ON bigbrotr.canon TO reader_public;
 -- reads every row. {restricted_kinds} is the list of the binary, the one of docs/spec/collect.md#restricted. A granted
 -- table with a kind beside an id or an author belongs here: the test schema::public::policy_on_each_table reads the columns.
 CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival,
-    bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_span, bigbrotr.selective_absence_author
+    bigbrotr.events, bigbrotr.sightings, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.current, bigbrotr.list_span,
+    bigbrotr.selective_absence_author
   USING kind NOT IN ({restricted_kinds}) TO reader_public;
--- The tables whose key starts with a person: the hidden rows are a partition, so that the rows of a read do not tell how
--- many this person has (docs/spec/api.md#restricted-cost).
-CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay
+-- The tables whose key starts with an id or a person: the hidden rows are a partition, so that the rows of a read do not
+-- tell that the id is there, or how many this person has (docs/spec/api.md#restricted-cost).
+CREATE ROW POLICY OR REPLACE restricted ON
+    bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay, bigbrotr.author_kind
   USING restricted = 0 TO reader_public;
 
 -- Scan views. Each merges with FINAL per partition, so its memory is bounded by the largest month

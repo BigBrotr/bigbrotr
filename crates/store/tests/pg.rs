@@ -1254,13 +1254,13 @@ async fn probe_fields_read_and_write() {
         .execute(
             "INSERT INTO relay_status (relay, at, socket, class, probed_at, page, depth_limit, auth_required, \
                refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
-               hour_start, conns_hour, day, conns_day, requests_day, refusals_day, \
+               conns_full, day, conns_day, requests_day, refusals_day, \
                spot_checks_day, broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
                bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, pinned, wanted, invalid, \
                silence_closes, seen_on_no_other) \
              VALUES ($1, '2026-12-01 00:00:00+00', 'connected', 'live', '1900-01-01 00:00:00+00', -2147483648, \
                9223372036854775807, true, '2026-12-02 00:00:00+00', 60, true, '2026-12-01 00:00:00+00', 'refused', \
-               'rate-limited: slow down', '2026-12-01 00:00:01+00', 7, '2026-12-01 00:00:00+00', 5, \
+               'rate-limited: slow down', '2026-12-01 00:00:01+00', 7, '2026-12-01 00:25:00+00', \
                '2026-12-01', 9, 11, '{\"429\": 2}', '{\"absence\": {\"pass\": 3}}', false, 4, \
                '2026-12-03 00:00:00+00', 'boom', 1.5, '2026-12-01 00:00:02+00', 0.25, 12, 13, 14, 15, 16, 17, \
                '{\"sig\": 1}', 18, 0.5)",
@@ -1328,10 +1328,7 @@ async fn probe_fields_read_and_write() {
     tokio::join!(count, write);
     assert_eq!(probed(&db, full).await, written);
     let after = status_row(&db, full).await;
-    assert_eq!(
-        (&after["conns_hour"], &after["conns_day"]),
-        (&serde_json::json!(50), &serde_json::json!(50))
-    );
+    assert_eq!(&after["conns_day"], &serde_json::json!(50));
     let read = collect.probes(&[full]).await.unwrap();
     assert_eq!(
         (read[0].probe.clone(), read[0].depth_limit),
@@ -1363,13 +1360,13 @@ async fn probe_fields_read_and_write() {
     for c in [
         "refused_until",
         "refused_wait",
-        "hour_start",
+        "conns_full",
         "day",
         "refusals_day",
     ] {
         assert_eq!(fresh[c], serde_json::Value::Null, "{c}");
     }
-    for c in ["conns_hour", "conns_day", "requests_day"] {
+    for c in ["conns_day", "requests_day"] {
         assert_eq!(fresh[c], serde_json::json!(0), "{c}");
     }
 
@@ -2159,13 +2156,14 @@ async fn opened_since(db: &TempDb, name: &str, at: SystemTime) -> i64 {
         .get(0)
 }
 
-/// `conns_hour` and `conns_day` of the row of `relay`, by SQL.
+/// The connections of `relay` taken since `DAY_START`, from the time at which all are back, and its `conns_day`, by SQL.
 async fn conns(db: &TempDb, relay: RelayId) -> (i16, i32) {
     let r = db
         .postgres()
         .query_one(
-            "SELECT conns_hour, conns_day FROM relay_status WHERE relay = $1",
-            &[&key(relay)],
+            "SELECT round(extract(epoch FROM conns_full - $2) / 300)::smallint, conns_day \
+             FROM relay_status WHERE relay = $1",
+            &[&key(relay), &t(DAY_START)],
         )
         .await
         .unwrap();
@@ -2538,7 +2536,7 @@ async fn pipe(client: TcpStream, target: (String, u16), fault: Arc<Mutex<Fault>>
 
 /// A part of the text of each statement that counts in `relay_status`, and of no other statement of these tests: a
 /// connection, the requests and refusals of a role, and those of the tick of collect.
-const COUNT_CONNECTION: &[u8] = b"attempts, hour_start, conns_hour";
+const COUNT_CONNECTION: &[u8] = b"attempts, conns_full, day";
 const COUNT_ASKED: &[u8] = b"attempts, day, requests_day";
 const COUNT_TICK: &[u8] = b"revisit_reason, day, requests_day";
 

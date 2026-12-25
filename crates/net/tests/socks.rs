@@ -89,11 +89,20 @@ mod socks {
         got
     }
 
-    /// The reason of a dial of `onion` through a proxy that plays `play`, and how long the dial took.
+    /// The reason of a dial of `onion` through a proxy that plays `play`, and how long the dial took. Its connection went
+    /// back to the budget, but for one that the proxy connected to the relay.
     async fn reason_of(play: Play) -> (DialError, Duration) {
+        let connected = play.reply.as_deref() == Some(CONNECTED);
         let proxy = fake::Proxy::play(play).await;
+        let (names, table) = (Lookups::default(), table());
+        let mut counted = table.new_connections();
         let start = Instant::now();
-        let failed = dial_with(&onion(), &tor(&proxy.url())).await.unwrap_err();
+        let (guard, onion) = (tor(&proxy.url()), onion());
+        let failed = dial(&onion, &guard, &names, &table, Kind::Other, MESSAGE_MAX);
+        let failed = failed.await.unwrap_err();
+        let back = std::iter::from_fn(|| counted.try_recv().ok()).map(|new| new.back);
+        let want: &[bool] = if connected { &[false] } else { &[false, true] };
+        assert_eq!(back.collect::<Vec<_>>(), want);
         assert_eq!(proxy.accepted(), 1);
         assert_eq!((failed.peer, failed.phases.dns_ms), (None, None));
         assert_eq!(failed.families.settled().await, Outcomes::default());
@@ -411,7 +420,7 @@ mod socks {
 
     /// Property: the limits of a resolved address do not hold for the proxy, which every Tor relay shares: one live
     /// socket more than the cap of an address, opened with no wait for its opens of a second. The limits of the
-    /// relay, its host and the process hold (docs/spec/collect.md#limits): 12 new connections of a relay in an hour,
+    /// relay, its host and the process hold (docs/spec/collect.md#limits): 12 new connections of a relay,
     /// the refusal pause, the pace of the opens.
     #[tokio::test(start_paused = true)]
     async fn the_proxy_is_no_relay_address() {
@@ -473,7 +482,7 @@ mod socks {
         assert_eq!(failed.reason, DialError::Paused(pause));
         assert_eq!(proxy.accepted(), before);
 
-        // The connections of the relay in the hour: the one after the last waits.
+        // The connections of the relay: the one after the last waits.
         for _ in 2..CONNECTIONS_PER_RELAY {
             open.push(
                 dial(&relay, &guard, &names, &table, Kind::Live, MESSAGE_MAX)

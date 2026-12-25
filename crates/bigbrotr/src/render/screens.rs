@@ -466,9 +466,10 @@ const ANSWERED: [&str; 7] = [
     "bigbrotr.status.relays/1",
 ];
 
-// Property: a screen of details starts with its answer: whole sentences, and then `Nothing to do.` or what to do, on
-// the next line as a command or in the sentence. `-q` prints the sentences alone. Source of truth:
-// docs/spec/cli.md#first-screen, rule 5.
+// Property: a screen of details starts with the verdict of the installation and its way forward while that is not `ok`,
+// then with its answer: whole sentences, and then `Nothing to do.` or what to do, on the next line as a command or in
+// the sentence. `-q` prints these lines alone, up to the sentences. Source of truth: docs/spec/cli.md#first-screen,
+// rule 5.
 #[test]
 fn a_detail_screen_starts_with_its_answer() {
     let mut found = BTreeSet::new();
@@ -478,6 +479,25 @@ fn a_detail_screen_starts_with_its_answer() {
             continue;
         }
         let pipe = screen.text(&PIPE);
+        let at = if pipe.starts_with("answer\t") {
+            0
+        } else {
+            pipe.find("\nanswer\t").unwrap() + 1
+        };
+        let (verdict, pipe) = pipe.split_at(at);
+        let state = screen.doc.pointer("/verdict/state");
+        assert_eq!(
+            state.is_some(),
+            format.starts_with("bigbrotr.status."),
+            "{}",
+            screen.name
+        );
+        assert_eq!(
+            verdict.starts_with("verdict\t"),
+            state.is_some_and(|state| state != "ok"),
+            "{}: {verdict}",
+            screen.name
+        );
         let (first, rest) = pipe.split_once('\n').unwrap();
         let answer = first.strip_prefix("answer\t").unwrap_or("");
         assert!(answer.ends_with('.'), "{}: {first}", screen.name);
@@ -485,13 +505,86 @@ fn a_detail_screen_starts_with_its_answer() {
             quiet: true,
             ..PIPE
         });
-        assert_eq!(quiet, format!("{first}\n"), "{}", screen.name);
+        assert_eq!(quiet, format!("{verdict}{first}\n"), "{}", screen.name);
         if answer.ends_with("Nothing to do.") {
             assert!(!rest.starts_with("fix\t"), "{}: {rest}", screen.name);
         }
         found.insert(format);
     }
     assert_eq!(found, ANSWERED.map(str::to_owned).into());
+}
+
+/// The documents that say how the installation is.
+const JUDGED: [&str; 8] = [
+    "bigbrotr.doctor/1",
+    "bigbrotr.status.backup/1",
+    "bigbrotr.status.census/1",
+    "bigbrotr.status.collect/1",
+    "bigbrotr.status.disk/1",
+    "bigbrotr.status.history/1",
+    "bigbrotr.status.relays/1",
+    "bigbrotr.status/1",
+];
+
+// screens::no_calm_beside_an_alert. Property: with a verdict that is not `ok`, whatever rule gave
+// it and however calm the numbers of a screen are, each screen that says how the installation is starts with that
+// verdict and its reason, prints its way forward, and nowhere says that there is nothing to do; with `-q` too the
+// verdict stands first. Hostile: a value with a control character prints inert. Restricted: a verdict with no reason
+// and no way forward, as while maintain does not run, is as good as an alert. Source of truth: docs/spec/cli.md#judges.
+#[test]
+fn no_calm_beside_an_alert() {
+    let rules = crate::alerts::RULES.iter().map(|rule| ("fail", rule.name));
+    let others = [
+        ("warn", "RoleLate"),
+        ("fail", "SchemaRefused"),
+        ("starting", ""),
+        ("unknown", ""),
+    ];
+    let verdicts: Vec<Value> = rules
+        .chain(others)
+        .map(|(state, reason)| {
+            let (reason, fix) = match reason {
+                "" => (Value::Null, json!([])),
+                name => (
+                    json!(name),
+                    json!(["docker compose logs collect --tail 50"]),
+                ),
+            };
+            json!({ "state": state, "reason": reason, "value": "a \u{1b}[2J value", "fix": fix })
+        })
+        .collect();
+    let mut found = BTreeSet::new();
+    for screen in all() {
+        let format = screen.doc["format"].as_str().unwrap_or_default().to_owned();
+        if !JUDGED.contains(&&*format) {
+            continue;
+        }
+        for verdict in &verdicts {
+            let mut doc = screen.doc.clone();
+            doc["verdict"] = verdict.clone();
+            for quiet in [false, true] {
+                let text = screen.of(&doc, &Style { quiet, ..PIPE }).unwrap();
+                let name = screen.name;
+                let first = text.lines().next().unwrap();
+                let state = verdict["state"].as_str().unwrap();
+                assert!(
+                    first.starts_with(&format!("verdict\t{state}\t")),
+                    "{name}: {first}"
+                );
+                let reason = verdict["reason"].as_str().unwrap_or_default();
+                assert!(first.contains(reason), "{name}: {first}");
+                assert!(!text.contains('\u{1b}'), "{name}: {text:?}");
+                let calm = text.to_lowercase().contains("nothing to do");
+                assert!(!calm, "{name} is calm beside {first}: {text}");
+                let ways = verdict["fix"].as_array().unwrap().iter();
+                let printed =
+                    |way: &Value| text.contains(&format!("fix\t{}\n", way.as_str().unwrap()));
+                assert!(quiet || ways.clone().all(printed), "{name}: {text}");
+            }
+        }
+        found.insert(format);
+    }
+    assert_eq!(found, JUDGED.map(str::to_owned).into());
 }
 
 // Property: the command above each screen is one of this binary, with options that it has; the command of a screen of
@@ -897,6 +990,11 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.doctor/1",
+        "one word stands for the relays and the times",
+        "/data/sightings/missing/first_seen_ms /data/sightings/missing/last_seen_ms /data/sightings/missing/span_s",
+    ),
+    (
+        "bigbrotr.doctor/1",
         "`status backup` has the cycle of the checks",
         "/backup/verify/cycle_done",
     ),
@@ -925,6 +1023,29 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.status.history/1",
         "a late tick is in the state of collect",
         "/governor_tick_ms",
+    ),
+    (
+        "bigbrotr.status.disk/1",
+        "a late tick is in the state of collect",
+        "/governor_tick_ms",
+    ),
+    (
+        "bigbrotr.status/1",
+        "the line `config` names the services of `not_applied`",
+        "/roles/collect/config_applied /roles/census/config_applied /roles/serve/config_applied \
+         /roles/maintain/config_applied",
+    ),
+    (
+        "bigbrotr.status.relays/1",
+        "`status` prints it",
+        "/relays/history /relays/history_done",
+    ),
+    (
+        "bigbrotr.status/1",
+        "`doctor` prints the relays and the times of the sightings",
+        "/sightings/relays /sightings/first_seen_ms /sightings/last_seen_ms /sightings/span_s \
+         /sightings/missing/relays /sightings/missing/first_seen_ms /sightings/missing/last_seen_ms \
+         /sightings/missing/span_s",
     ),
     (
         "bigbrotr.status.history/1",
@@ -971,7 +1092,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.relays/1",
         "a name is enough for `relay show`, which prints the rest",
-        "/backoff/*/relay_id /paused/*/relays /revisit/*/relay_id",
+        "/backoff/*/relay_id /paused/*/relays /revisit/*/relay_id /spent/*/relay_id",
     ),
 ];
 

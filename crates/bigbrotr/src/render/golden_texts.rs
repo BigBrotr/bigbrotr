@@ -140,6 +140,12 @@ fn relay_references() -> Vec<Reference> {
             relay,
         ),
         Reference::new("relay/show-down", show, &down_relay(), relay),
+        Reference::new(
+            "relay/show-spent",
+            format!("{show} -v"),
+            &spent_relay(),
+            relay,
+        ),
         Reference::new("relay/show-paused", show, &refused_relay("paused"), relay),
         Reference::new(
             "relay/show-blocked",
@@ -301,6 +307,24 @@ fn down_relay() -> RelayShown {
     (now.attempts, now.live_rate) = (4, None);
     now.next_attempt_ms = Some(READ_AT + 3 * MINUTE);
     now.last_error = Some("timeout: no TCP connect in 10 s".to_owned());
+    doc
+}
+
+/// A relay whose live socket waits for a new connection: its 12 are used, those of its host are not.
+fn spent_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["live"] = json!({
+        "socket": "spent", "sockets": { "live": 0, "history": 0 }, "session": null, "since_ms": null
+    });
+    let mut doc = shown(serde_json::from_value(relay).unwrap());
+    let now = doc.now.as_mut().unwrap();
+    (now.attempts, now.live_rate) = (1, None);
+    now.next_attempt_ms = Some(READ_AT + 3 * MINUTE);
+    (
+        now.host.relay_connections_left,
+        now.host.host_connections_left,
+    ) = (0, 41);
+    now.host.next_connection_ms = now.next_attempt_ms;
     doc
 }
 

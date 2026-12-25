@@ -6,12 +6,14 @@
 //!   docs/spec/collect.md#backoff), and the census the pause of the 403 rule (`pause_403`, `end_403`);
 //! - the census writes `refused_since`, in a statement of its own (`refused_since`): no tick, which writes from a row
 //!   read earlier, can write over it (docs/spec/census.md#registry-writes);
-//! - every role and the CLI count each new connection before its dial (`count_connection`); the census at its own tick
-//!   and the CLI add their requests and refusals (`add_asked`, docs/spec/collect.md#limits).
+//! - every role and the CLI count each new connection before its dial (`count_connection`) and give back one that never
+//!   reached the relay (`give_back`); the census at its own tick and the CLI add their requests and refusals
+//!   (`add_asked`, docs/spec/collect.md#limits).
 //!
-//! Per host by sum: each row counts its own relay, and the count of a host is the sum over the rows of its relays
-//! (`read_host`). Day counters: `conns_day`, `requests_day`, `refusals_day` and `spot_checks_day` start again at 0 when
-//! the UTC day changes (docs/spec/data.md#postgresql).
+//! The counts of a day are per host by sum: each row counts its own relay (`read_host`). The budget of new connections
+//! has a time of the relay here and one of the host in `host`: a sum would come back faster with each relay of a
+//! host. Day counters: `conns_day`, `requests_day`, `refusals_day` and `spot_checks_day` start again at 0 when the UTC
+//! day changes (docs/spec/data.md#postgresql).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -19,6 +21,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::asks::Asked;
+use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::unix_ms;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{GenericClient, Row};
@@ -35,6 +38,8 @@ text_enum! {
         Backoff = "backoff",
         /// Its host is paused.
         Refused = "refused",
+        /// The new connections of the relay or of its host are spent: it waits for the next one to come back.
+        Spent = "spent",
         /// No live socket: live budget or address cap.
         Revisit = "revisit",
     }
@@ -215,8 +220,8 @@ pub struct RelayStatus {
     pub refused_daily: bool,
     /// The first refused round of the current run of refusals, as the census wrote it (`refused_since`).
     pub refused_since: Option<SystemTime>,
-    pub hour_start: Option<SystemTime>,
-    pub conns_hour: i16,
+    /// When every new connection of the budget of the relay is back (`pace::RELAY_CONNS`).
+    pub conns_full: Option<SystemTime>,
     /// The UTC day of the day counters, days since 1970-01-01.
     pub day: Option<i32>,
     pub conns_day: i32,
@@ -225,13 +230,14 @@ pub struct RelayStatus {
     pub refusals_day: Option<serde_json::Value>,
 }
 
-/// The counts of one host at one time: the sums over the rows of its relays, each counted only in its current hour
-/// or day, and the pause that a new connection to the host must obey.
+/// The counts of one host at one time, the sums over the rows of its relays, each counted only in its current day; and
+/// the budget and the pause that a new connection to the host must obey.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostStatus {
     pub refused_until: Option<SystemTime>,
     pub refused_wait: Option<i32>,
-    pub conns_hour: i64,
+    /// When every new connection of the budget of the host is back (`pace::HOST_CONNS`).
+    pub conns_full: Option<SystemTime>,
     pub conns_day: i64,
     pub requests_day: i64,
     pub refusals_day: i64,
@@ -430,6 +436,8 @@ pub struct Listed {
     /// The stored text of the registry.
     pub url: String,
     pub row: RelayStatus,
+    /// `HostStatus::conns_full` of its host.
+    pub host_conns_full: Option<SystemTime>,
 }
 
 /// The one read of the rows: the columns of `decode`, with the URL of each relay, in relay order. `filter` is the
@@ -438,10 +446,11 @@ pub struct Listed {
 fn select_sql(filter: &str) -> String {
     let tick: Vec<String> = TICK.iter().map(|(c, _)| format!("s.{c}")).collect();
     format!(
-        "SELECT s.relay, r.url, s.at, s.refused_until, s.refused_wait, s.hour_start, s.conns_hour, \
+        "SELECT s.relay, r.url, s.at, s.refused_until, s.refused_wait, s.conns_full, h.conns_full, \
            s.day - DATE '1970-01-01', s.conns_day, s.requests_day, s.refusals_day, \
            s.refused_since, s.refused_daily, {} \
-         FROM relay r LEFT JOIN relay_status s ON s.relay = r.id {filter} ORDER BY s.relay",
+         FROM relay r LEFT JOIN relay_status s ON s.relay = r.id LEFT JOIN host h ON h.id = r.host {filter} \
+         ORDER BY s.relay",
         tick.join(", ")
     )
 }
@@ -491,13 +500,13 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
             refused_wait: get(r, 4, at)?,
             refused_daily: get(r, 12, at)?,
             refused_since: get(r, 11, at)?,
-            hour_start: get(r, 5, at)?,
-            conns_hour: get(r, 6, at)?,
+            conns_full: get(r, 5, at)?,
             day: get(r, 7, at)?,
             conns_day: get(r, 8, at)?,
             requests_day: get(r, 9, at)?,
             refusals_day: json(r, 10, at)?,
         },
+        host_conns_full: get(r, 6, at)?,
     })
 }
 
@@ -558,12 +567,12 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
     rows.iter().map(|r| decode(r, at)).collect()
 }
 
-/// The rows of the relays in the state `active` whose socket is in `backoff` or `revisit`, or whose host is paused at
-/// `at`: an actor that ended leaves the last socket state in the row of a relay that collect no longer asks.
+/// The rows of the relays in the state `active` whose socket is in `backoff`, `spent` or `revisit`, or whose host is
+/// paused at `at`: an actor that ended leaves the last socket state in the row of a relay that collect no longer asks.
 pub async fn out_of_live(c: &impl GenericClient, at: SystemTime) -> Result<Vec<Listed>, Error> {
     let step = "read the relays without a live socket";
     let filter = "WHERE r.state = 'active' \
-                    AND (s.socket IN ('backoff', 'revisit') OR s.refused_until > $1)";
+                    AND (s.socket IN ('backoff', 'spent', 'revisit') OR s.refused_until > $1)";
     c.query(select_sql(filter).as_str(), &[&at])
         .await
         .map_err(pg_error(step))?
@@ -572,8 +581,8 @@ pub async fn out_of_live(c: &impl GenericClient, at: SystemTime) -> Result<Vec<L
         .collect()
 }
 
-/// The counts and the pause of `host` at `at`, in one statement. A row whose hour or day is not the one of `at`
-/// counts 0 in that hour or day.
+/// The counts, the budget and the pause of `host` at `at`, in one statement. A row whose day is not the one of `at`
+/// counts 0.
 pub async fn read_host(
     c: &impl GenericClient,
     host: i32,
@@ -583,7 +592,7 @@ pub async fn read_host(
     let r = c
         .query_one(
             "SELECT max(s.refused_until), max(s.refused_wait), \
-               coalesce(sum(s.conns_hour) FILTER (WHERE s.hour_start = date_trunc('hour', $2::timestamptz, 'UTC')), 0)::bigint, \
+               (SELECT conns_full FROM host WHERE id = $1), \
                coalesce(sum(s.conns_day) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
                coalesce(sum(s.requests_day) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
                coalesce(sum(f.n) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
@@ -598,7 +607,7 @@ pub async fn read_host(
     Ok(HostStatus {
         refused_until: get(&r, 0, step)?,
         refused_wait: get(&r, 1, step)?,
-        conns_hour: get(&r, 2, step)?,
+        conns_full: get(&r, 2, step)?,
         conns_day: get(&r, 3, step)?,
         requests_day: get(&r, 4, step)?,
         refusals_day: get(&r, 5, step)?,
@@ -716,22 +725,31 @@ pub async fn refused_since(
     Ok(())
 }
 
-/// Counts one new connection attempt to `relay` at `at`, in its hour and its day: refused and failed ones too. A
-/// connection of a later hour than the row's starts that hour again at this one; the day is that of `ADD_DAY`, and a
-/// new one starts the spot checks of collect again too.
+/// `Conns::taken` in SQL: the time `full` of the budget `conns` after one more connection at `at`.
+fn taken(conns: Conns, full: &str, at: &str) -> String {
+    let (every, whole) = (conns.every_ms, conns.whole_ms());
+    format!("least(greatest({full}, {at}) + interval '{every} ms', {at} + interval '{whole} ms')")
+}
+
+/// Counts one new connection attempt to `relay` at `at`: it takes one of the budgets of the relay and of its host, and
+/// counts in the day of the relay, also when it is refused or fails. The day is that of `ADD_DAY`, and a new one starts
+/// the spot checks of collect again too. The row of the relay is taken before that of the host, as `give_back` takes
+/// them, so two counts at once never deadlock.
 pub async fn count_connection(
     c: &impl GenericClient,
     relay: i32,
     at: SystemTime,
 ) -> Result<(), Error> {
+    let of_host = taken(HOST_CONNS, "conns_full", "$2::timestamptz");
+    let of_relay = taken(RELAY_CONNS, "s.conns_full", "$2::timestamptz");
+    let first = taken(RELAY_CONNS, "NULL", "$2::timestamptz");
     c.execute(
         &format!(
-            "INSERT INTO relay_status AS s (relay, at, socket, attempts, hour_start, conns_hour, day, conns_day) \
-             VALUES ($1, $2, $3, 0, date_trunc('hour', $2::timestamptz, 'UTC'), 1, \
-               ($2::timestamptz AT TIME ZONE 'UTC')::date, 1) \
-             ON CONFLICT (relay) DO UPDATE SET \
-               conns_hour = CASE WHEN s.hour_start >= EXCLUDED.hour_start THEN s.conns_hour + 1 ELSE 1 END, \
-               hour_start = greatest(s.hour_start, EXCLUDED.hour_start), \
+            "WITH of_host AS (UPDATE host SET conns_full = {of_host} \
+               WHERE id = (SELECT host FROM relay WHERE id = $1)) \
+             INSERT INTO relay_status AS s (relay, at, socket, attempts, conns_full, day, conns_day) \
+             VALUES ($1, $2, $3, 0, {first}, ($2::timestamptz AT TIME ZONE 'UTC')::date, 1) \
+             ON CONFLICT (relay) DO UPDATE SET conns_full = {of_relay}, \
                spot_checks_day = CASE WHEN s.day >= EXCLUDED.day THEN s.spot_checks_day END, \
                {ADD_DAY}"
         ),
@@ -739,5 +757,22 @@ pub async fn count_connection(
     )
     .await
     .map_err(pg_error("count a connection on a relay status row"))?;
+    Ok(())
+}
+
+/// Gives one connection of `relay` back to the budgets of the relay and of its host: `count_connection` took it, and
+/// its dial never reached the relay. The attempt stays in the count of the day.
+pub async fn give_back(c: &impl GenericClient, relay: i32) -> Result<(), Error> {
+    let (of_relay, of_host) = (RELAY_CONNS.every_ms, HOST_CONNS.every_ms);
+    c.execute(
+        &format!(
+            "WITH of_host AS (UPDATE host SET conns_full = conns_full - interval '{of_host} ms' \
+               WHERE id = (SELECT host FROM relay WHERE id = $1)) \
+             UPDATE relay_status SET conns_full = conns_full - interval '{of_relay} ms' WHERE relay = $1"
+        ),
+        &[&relay],
+    )
+    .await
+    .map_err(pg_error("give back a connection on a relay status row"))?;
     Ok(())
 }

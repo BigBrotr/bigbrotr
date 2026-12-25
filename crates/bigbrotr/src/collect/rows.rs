@@ -54,7 +54,7 @@ use super::scheduler::samples::After;
 use super::stages::{States, Tally};
 use crate::date::{now_ms, unix_ms};
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
-use crate::status::stages::{MaintainSeen, NoOther};
+use crate::status::stages::NoOther;
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
 pub(super) type Urls = Arc<RwLock<BTreeMap<RelayId, RelayUrl>>>;
@@ -196,16 +196,6 @@ impl Board {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&relay)
             .cloned()
-    }
-
-    /// The URL of each relay that had an actor in this run.
-    pub(super) fn all(&self) -> Vec<RelayUrl> {
-        self.urls
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect()
     }
 
     /// The registry host id of `relay`, when its row has one.
@@ -481,7 +471,6 @@ pub(super) struct Seen {
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
     /// The flow fills it in.
-    pub(super) maintain: MaintainSeen,
     pub(super) no_other: Option<NoOther>,
 }
 
@@ -937,6 +926,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
         Socket::Connected => relay_status::Socket::Connected,
         Socket::Backoff => relay_status::Socket::Backoff,
         Socket::Refused => relay_status::Socket::Refused,
+        Socket::Spent => relay_status::Socket::Spent,
         Socket::Revisit => relay_status::Socket::Revisit,
     };
     (t.outcome, t.outcome_reason) = match s.outcome {
@@ -1495,6 +1485,7 @@ pub(super) mod tests {
         let mut tick = Tick::new(relay);
         tick.invalid = invalid;
         Listed {
+            host_conns_full: None,
             url: format!("wss://r{relay}.example"),
             row: relay_status::RelayStatus {
                 at: at(at_ms),
@@ -1503,8 +1494,7 @@ pub(super) mod tests {
                 refused_wait: None,
                 refused_daily: false,
                 refused_since: None,
-                hour_start: None,
-                conns_hour: 0,
+                conns_full: None,
                 day: None,
                 conns_day: 0,
                 requests_day: 0,

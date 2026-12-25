@@ -46,12 +46,11 @@ use super::admit::SharedMap;
 use super::memory::{self, Account, Guard};
 use super::rows::{Seen, Writing};
 use super::stages::{self, Reading, Tally};
-use crate::alerts::{Starts, maintain_seen};
 use crate::config::{self, Derived};
 use crate::date::unix_ms;
 use crate::metrics::CollectMetrics;
 use crate::render::form::ratio;
-use crate::status::stages::{MaintainSeen, NoOther};
+use crate::status::stages::NoOther;
 
 /// The spans over which `Shares` counts: 24 h in hours for the seen-on-no-other share, and 7 days in parts of 6 h for
 /// the order of the live budget (docs/spec/collect.md#relays, rule 2).
@@ -640,9 +639,6 @@ pub(super) struct Flow {
     /// The time at which each chain took the epoch in flight.
     pub(super) running: Lanes<watch::Receiver<Option<SystemTime>>>,
     pub(super) rows: Writing,
-    /// The starts of maintain that the ticks saw, and what the last tick that read its row said of it.
-    pub(super) starts: Starts,
-    pub(super) maintain: MaintainSeen,
     pub(super) summary: Summary,
     /// The bytes of the sockets, given to the governor before its tick.
     pub(super) transfer: Transfer,
@@ -973,21 +969,10 @@ impl Flow {
         }
     }
 
-    /// One tick at `at`: the relay status rows, the stage summary of the same instant, with
-    /// `RoleDown` for maintain, so a dead evaluator shows in `status` (docs/spec/flow.md#alerts), then the governor row
-    /// with it. That row is the heartbeat of collect: the write of the relay status rows only begins here (`Writing`).
+    /// One tick at `at`: the relay status rows, the stage summary of the same instant, then the governor
+    /// row with it. That row is the heartbeat of collect: the write of the relay status rows only begins here (`Writing`).
     async fn tick(&mut self, store: &Store, at: SystemTime) {
-        let mut seen = self.rows.tick(at);
-        match store.roles_alive().await {
-            Ok((rows, sessions)) => {
-                self.maintain = maintain_seen(&rows, &sessions, &mut self.starts, unix_ms(at));
-            }
-            // This tick says what the last one said.
-            Err(e) => {
-                tracing::warn!(error = %e, "the status row of maintain was not read; the next tick reads it");
-            }
-        }
-        seen.maintain = self.maintain.clone();
+        let seen = self.rows.tick(at);
         let reading = self.reading(seen);
         // The one set point of the gauge (docs/spec/flow.md#metrics): the part and the gauge come from the same read.
         if let Some(n) = reading.map_entries {

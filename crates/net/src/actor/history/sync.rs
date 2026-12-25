@@ -353,7 +353,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut longest = u64::MAX;
         while let Some(mut p) = todo.pop() {
             // After a silence the pieces grow from the hour that follows it, also with `COUNT`: at most one more silence
-            // finds the length that the relay serves, and the session fits the connections of an hour.
+            // finds the length that the relay serves, and the session fits the connections that history has in a row.
             let grows = !counts || longest < u64::MAX;
             let by_room = if grows { sized.length() } else { None };
             let length = by_room.map_or(longest, |l| l.min(longest));
@@ -681,7 +681,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The history socket and the room for the lists of a reconciliation of `ids` ids. The dial comes first and holds
-    /// nothing, as it can wait for hours (`History::open`), and so does the wait for the ceiling of the host and for a
+    /// nothing, as it can wait for a connection (`History::open`), and so does the wait for the ceiling of the host and for a
     /// hold of collect. The slot itself comes with the request, after the room: it counts the request at the time that
     /// it is given. When the relay closed the socket while the session waited for our room, one more dial goes out with
     /// the room in hand, so the wait was not for nothing, for at most the time of an answer.

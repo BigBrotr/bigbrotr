@@ -7,14 +7,16 @@ mod common;
 
 use std::cmp::Reverse;
 
-use bigbrotr_core::doc::{EventBody, GroupBy};
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::doc::{EventBody, GroupBy, PresenceWord};
+use bigbrotr_core::nip19::{Input, ShortId, short};
 use bigbrotr_core::{EventId, PubKey};
-use bigbrotr_query::{NOT_SHOWN, Newest, Party, Query, RowCount};
+use bigbrotr_query::{
+    Budget, EventRelayFilter, NOT_SHOWN, Newest, Party, Query, ReadError, RowCount,
+};
 use common::fixture::{A2, A3, Ev, insert_events, tag};
 use common::{
-    A1, ALL, ANSWER, INS, T0, anonymous, bodies, budget, database, done, filter, merge, query,
-    rebuild, run, with_limit,
+    A1, ALL, ANSWER, INS, T0, anonymous, arrive, bodies, budget, database, done, filter, merge,
+    query, rebuild, run, with_limit,
 };
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -178,9 +180,9 @@ async fn one_set_for_a_party() {
 // Property: what a request without a token reads for a receiver, an author or both, in a list, a slice of time, a count
 // and the document of the author, the plan that the answer names, and the estimate and the words of a refusal for its
 // size are the same when the person has no restricted event and when it has 20,000, in every read that aims at it. So
-// neither the quota nor an answer tells the two apart. An id of a restricted event has the answer and the cost of one that
-// nothing has. Events of any kind move the ends of the granules, for everybody: so the measure is what the 20,000 add for
-// their person over what they add for another one, with as many public events and none of these. Source of truth:
+// neither the quota nor an answer tells the two apart. Events of any kind move the ends of the granules, for everybody:
+// so the measure is what the 20,000 add for their person over what they add for another one, with as many public events
+// and none of these. Source of truth:
 // docs/spec/api.md#restricted-cost and #without-a-token, the rows that ClickHouse says it read, and the same requests on
 // the same record before and after.
 #[tokio::test]
@@ -364,48 +366,254 @@ async fn pays_the_same(others: &[(&str, u64)]) {
             "{what}: {before} rows, then {after}"
         );
     }
-    // and an id of theirs costs what one costs that nothing has: a granule more only where it starts one
-    let hidden = common::direct(
-        &db,
-        &format!("pubkey = unhex('{A1}') AND kind IN (4, 1059)"),
-    )
-    .await;
-    let unknown = (0..9).map(|n| format!("{n}{}", "ab7".repeat(21)));
-    let mut costs = Vec::new();
-    for ids in [
-        hidden
-            .into_iter()
-            .step_by(1_000)
-            .take(9)
-            .collect::<Vec<_>>(),
-        unknown.collect(),
-    ] {
-        let mut of_each = Vec::new();
-        for id in &ids {
-            let rows = RowCount::new(u64::MAX);
-            let of_id = Input::Event(EventId(key(id).0));
-            let f = filter(&format!(r#"{{"ids": ["{id}"]}}"#));
-            let answers = rows.over(async {
-                let doc = q.event(&of_id, None, ANSWER).await.unwrap_err();
-                let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
-                (doc.problem(), page.not_found, page.restricted)
-            });
-            let (doc, not_found, restricted) = Box::pin(answers).await;
-            assert_eq!(doc.detail, format!("this id is {NOT_SHOWN}"));
-            assert_eq!(
-                (not_found, restricted),
-                (Some(vec![id.clone()]), Some(vec![]))
-            );
-            of_each.push(rows.rows());
-        }
-        of_each.sort_unstable();
-        costs.push(of_each[4]);
-    }
-    assert_eq!(costs[0], costs[1]);
     // the operator reads them, so they are there
     let whole = query(&db).await;
     let all = whole.count(&filter(&aims[0]), None, ANSWER).await.unwrap();
     assert_eq!(all.count, Some(20_150));
+}
+
+/// The epochs of the arrivals: four, one second after the other. 2026-12-01T04:40:00Z.
+const E0: u64 = 1_796_100_000_000;
+
+/// The reads that take ids: the first five and `arrived one` of the last of them alone, `arrived then` too, in the epoch
+/// of its arrival, and the last three of a relay.
+const READS: [&str; 13] = [
+    "event",
+    "relays",
+    "short",
+    "resolve",
+    "one",
+    "list",
+    "count",
+    "arrived",
+    "arrived one",
+    "arrived then",
+    "served",
+    "set",
+    "served count",
+];
+/// Those of which the test looks for the edge of the budget, which takes some reads.
+const EDGES: [&str; 6] = [
+    "list",
+    "count",
+    "arrived",
+    "arrived one",
+    "arrived then",
+    "served count",
+];
+
+/// The position of a cursor, JSON in base64url, without the hash of its filter.
+fn position(cursor: &str) -> Value {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let (mut held, mut n, mut wire) = (0_usize, 0, Vec::new());
+    for c in cursor.bytes() {
+        held = (held << 6) | CHARS.iter().position(|of| *of == c).unwrap();
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            wire.push(u8::try_from(held >> n).unwrap());
+            held &= (1 << n) - 1;
+        }
+    }
+    let wire: Value = serde_json::from_slice(&wire).unwrap();
+    wire["k"].clone()
+}
+
+/// What `read` says of `ids` inside `budget`, with its `n`th id as `ID`: whether it is answered, the words of the answer
+/// or of the refusal, and the rows that it took.
+async fn of_ids(
+    q: &Query,
+    read: &str,
+    party: &Party,
+    ids: &[String],
+    budget: Budget,
+) -> (bool, String, u64) {
+    let last = ids.last().unwrap();
+    let id = EventId(key(last).0);
+    let ids = if ["one", "arrived one", "arrived then"].contains(&read) {
+        &ids[ids.len() - 1..]
+    } else {
+        ids
+    };
+    let mut f = json!({ "ids": ids });
+    if read.starts_with("arrived") {
+        f["sort"] = json!("arrived_ms");
+    }
+    if read == "arrived then" {
+        let at = json!(format!("2026-12-01T04:40:0{}Z", id.0[0] % 4));
+        (f["arrived_since"], f["arrived_until"]) = (at.clone(), at);
+    }
+    let f = filter(&f.to_string());
+    let rows = RowCount::new(u64::MAX);
+    let doc = async {
+        let doc = match read {
+            "event" => serde_json::to_value(q.event(&Input::Event(id), None, budget).await?),
+            "relays" => {
+                let every = EventRelayFilter::Words(vec![PresenceWord::Served]);
+                serde_json::to_value(q.event_relays(&id, None, &every, 10, None, budget).await?)
+            }
+            "short" => {
+                let short = ShortId::read(&short(last)).unwrap();
+                serde_json::to_value(hex::encode(q.event_of(&short, budget).await?.0))
+            }
+            "resolve" => serde_json::to_value(format!("{:?}", q.resolve(last, budget).await?)),
+            "one" | "list" | "arrived" | "arrived one" | "arrived then" => {
+                serde_json::to_value(q.events(&f, Newest::OfAnyDate, None, budget).await?)
+            }
+            "count" => serde_json::to_value(q.count(&f, None, budget).await?),
+            "served" => {
+                let page = q.served(&f, party, None, 1 << 20, budget).await?;
+                serde_json::to_value(page.events.iter().map(|e| &e.json).collect::<Vec<_>>())
+            }
+            "set" => {
+                let set = q.served_ids(&f, party, 1_000, budget).await?;
+                serde_json::to_value(set.iter().map(|(at, id)| (at, id.0)).collect::<Vec<_>>())
+            }
+            _ => serde_json::to_value(q.served_count(&f, party, budget).await?),
+        };
+        Ok::<Value, ReadError>(doc.unwrap())
+    };
+    let doc = Box::pin(rows.over(doc)).await;
+    let is_answered = doc.is_ok();
+    let mut doc = doc.unwrap_or_else(|e| serde_json::to_value(e.problem()).unwrap());
+    // the two clocks of an answer
+    if let Some(doc) = doc.as_object_mut() {
+        doc.remove("as_of_ms");
+        doc.remove("cost");
+        if let Some(next) = doc.get_mut("next").filter(|next| next.is_string()) {
+            *next = position(next.as_str().unwrap());
+        }
+    }
+    (
+        is_answered,
+        doc.to_string().replace(last, "ID"),
+        rows.rows(),
+    )
+}
+
+// Property: to a reader that is no party of it, the id of a restricted event is an id that nothing has: each read that
+// takes an id or a list of ids, the walk by arrival too, gives both the same words and takes the same rows, also for an
+// id that would start a block of an index with every id, or every hidden one, in one order; and so where the budget
+// ends. The smallest budget that answers the list with the unknown id answers the one with the hidden id, and one row
+// less refuses both with the same estimate. So for a visitor, for one of the archive relay that has proven a key of its
+// own, and for the operator's user there. A cursor written by hand is the known exception
+// (docs/spec/api.md#arrival-cost). Source of truth: docs/spec/api.md#restricted-cost, the rows of this test in the
+// order of the index, the rows that ClickHouse says it read, and the two answers beside each other.
+#[tokio::test]
+async fn an_id_tells_no_cost() {
+    let db = database().await;
+    let author = "SHA256(toString(number % 50))";
+    let at = format!("{T0} + number");
+    let others = format!("[['p', '{A3}']]");
+    bodies(&db, "open", 6_000, ["1", author, &at, "[]"]).await;
+    for kind in ["4", "78", "1059", "30078"] {
+        bodies(&db, kind, 1_000, [kind, author, &at, &others]).await;
+    }
+    rebuild(&db, &ALL).await;
+    let epoch = |id: &str| format!("{E0} + reinterpretAsUInt8(substring({id}, 1, 1)) % 4 * 1000");
+    arrive(&db, &epoch("id"), "1").await;
+    let tables = [
+        "events",
+        "by_time",
+        "by_author",
+        "tags",
+        "id_index",
+        "by_arrival",
+    ];
+    merge(&db, &tables).await;
+    // the engine remembers the granules with no match, so the same read a second time counts fewer rows
+    let reader = db.reader().await;
+    run(
+        &db,
+        &format!(
+            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', use_query_condition_cache = 0"
+        ),
+    )
+    .await;
+    // `id_index` has a block for each 256 rows, and the first one starts below every id: two hidden ids that would start
+    // one among all ids, then two that would among the hidden ones
+    let start = "SELECT lower(hex(id)) FROM (\
+                   SELECT id, kind, row_number() OVER (ORDER BY id) AS n, \
+                          row_number() OVER (PARTITION BY kind = 1 ORDER BY id) AS m FROM events) \
+                 WHERE kind != 1 AND (n > 256 AND n % 256 = 1 OR m > 256 AND m % 256 = 1) \
+                 ORDER BY m % 256 = 1, id LIMIT 2 BY m % 256 = 1";
+    let mut starts: Vec<String> = db.clickhouse().query(start).fetch_all().await.unwrap();
+    assert_eq!(starts.len(), 4);
+    // and two that start a block of 1,024 rows of `by_arrival`, which has every id in one order
+    let start = format!(
+        "SELECT lower(hex(id)) FROM (SELECT id, kind, row_number() OVER (ORDER BY {}, id) AS n FROM events) \
+         WHERE kind != 1 AND n > 1024 AND n % 1024 = 1 ORDER BY n LIMIT 2",
+        epoch("id")
+    );
+    let of_arrival: Vec<String> = db.clickhouse().query(&start).fetch_all().await.unwrap();
+    assert_eq!(of_arrival.len(), 2);
+    starts.extend(of_arrival);
+    let open = common::direct(&db, "kind = 1 AND created_at % 700 = 1").await;
+    let with = |id: &String| -> Vec<String> { open.iter().chain([id]).cloned().collect() };
+
+    let (visitor, operator) = (anonymous(&db).await, query(&db).await);
+    let (nobody, stranger) = (Party::default(), Party::default().with(key(A1)));
+    let readers = [
+        ("a visitor", &visitor, &nobody, &READS[..]),
+        ("a visitor with a key", &visitor, &stranger, &READS[10..]),
+        ("the operator's user", &operator, &nobody, &READS[10..]),
+        ("the same with a key", &operator, &stranger, &READS[10..]),
+    ];
+    let (starts, with) = (&starts, &with);
+    let each = readers
+        .iter()
+        .flat_map(|(who, q, party, reads)| reads.iter().map(move |read| (who, q, party, *read)));
+    // a few side by side: the time of this test is that of its reads
+    let checks = each.map(|(who, q, party, read)| {
+        Box::pin(async move {
+            for (n, hidden) in starts.iter().enumerate() {
+                // no id of the record is between them, and a short id of 8 characters tells them apart
+                let next = u32::from_str_radix(&hidden[..8], 16).unwrap() + 1;
+                let unknown = with(&format!("{next:08x}{}", &hidden[8..]));
+                let hidden = with(hidden);
+                let of_hidden = of_ids(q, read, party, &hidden, ANSWER).await;
+                let of_unknown = of_ids(q, read, party, &unknown, ANSWER).await;
+                assert!(of_unknown.2 > 0, "{who}, {read}");
+                assert_eq!(of_hidden, of_unknown, "{who}, {read}");
+                if read == "event" {
+                    assert!(of_hidden.1.contains(NOT_SHOWN), "{}", of_hidden.1);
+                }
+                if read.starts_with("arrived ") {
+                    assert!(of_hidden.1.contains(r#""items":[]"#), "{}", of_hidden.1);
+                }
+                if !EDGES.contains(&read) || n % 2 == 1 {
+                    continue;
+                }
+                let (mut refused, mut answered) = (0, 2 * of_unknown.2);
+                while answered - refused > 1 {
+                    let half = refused + (answered - refused) / 2;
+                    match of_ids(q, read, party, &unknown, budget(half)).await.0 {
+                        true => answered = half,
+                        false => refused = half,
+                    }
+                }
+                for (rows, is_answered) in [(answered, true), (refused, false)] {
+                    let of_hidden = of_ids(q, read, party, &hidden, budget(rows)).await;
+                    let of_unknown = of_ids(q, read, party, &unknown, budget(rows)).await;
+                    assert_eq!(of_unknown.0, is_answered, "{who}, {read}, {rows}");
+                    assert_eq!(of_hidden, of_unknown, "{who}, {read}, {rows}");
+                }
+            }
+        })
+    });
+    stream::iter(checks)
+        .buffer_unordered(4)
+        .collect::<()>()
+        .await;
+    // they are there for the user with no policy
+    let all = filter(&json!({ "ids": starts }).to_string());
+    assert_eq!(
+        operator.count(&all, None, ANSWER).await.unwrap().count,
+        Some(6)
+    );
+    let all = filter(&json!({ "ids": starts, "sort": "arrived_ms" }).to_string());
+    let all = operator.events(&all, Newest::OfAnyDate, None, ANSWER).await;
+    assert_eq!(all.unwrap().items.unwrap().len(), 6);
 }
 
 // Property: the restricted events of others cost a reader no read: 40,000 more of them beside 20,000, newer than

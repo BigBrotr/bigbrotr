@@ -29,6 +29,9 @@ pub enum Socket {
     Backoff,
     /// The refusal pause of the host holds the live socket or its subscription.
     Refused,
+    /// The dial of the live socket waits for a new connection of the budget of the relay or of its host
+    /// (docs/spec/collect.md#limits).
+    Spent,
     /// No live place on the address: the address cap of docs/spec/collect.md#limits.
     Revisit,
 }
@@ -41,6 +44,7 @@ impl Socket {
             Socket::Connected => "connected",
             Socket::Backoff => "backoff",
             Socket::Refused => "refused",
+            Socket::Spent => "spent",
             Socket::Revisit => "revisit",
         }
     }
@@ -157,7 +161,7 @@ pub struct Status {
     /// The time the live socket was not read that day (`bb_net_read_pause_seconds_total`).
     pub read_pause: Duration,
     /// A history request of the actor waits for its host: for the request ceiling of the host, or in the dial of the
-    /// history socket for the new connections of the hour of the relay or of the host (`Table::holding`). collect
+    /// history socket for a new connection of the relay or of the host (`Table::holding`). collect
     /// counts the host in `stages.hosts.holding` (docs/spec/flow.md#status, the bottleneck rule, step 3). A wait for
     /// credit or for the bandwidth budget is no wait for the host, nor is a live request that waits for the ceiling,
     /// nor any wait while collect holds the relay (`Handle::hold_history`): the request waits for collect too. The

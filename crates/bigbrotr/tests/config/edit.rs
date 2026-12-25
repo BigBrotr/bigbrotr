@@ -116,6 +116,8 @@ fn changed() -> ConfigCheckDoc {
         census: Some(false),
         serve: Some(false),
         maintain: Some(true),
+        clickhouse: None,
+        postgres: None,
         // 2027-11-02 08:14 UTC.
         collect_since_ms: Some(1_825_143_240_000),
     };
@@ -424,6 +426,8 @@ fn commands_whole_and_collect_stops() {
         census: Some(false),
         serve: None,
         maintain: Some(true),
+        clickhouse: None,
+        postgres: None,
         collect_since_ms: None,
     };
     let shown = |collect: &str, kinds: &str| {

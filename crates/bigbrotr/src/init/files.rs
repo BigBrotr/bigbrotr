@@ -317,9 +317,10 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             ),
             (Since::None, _) => of_default("live only: no history"),
             (_, Ok(disk)) if collects => format!(
-                "history about {} once, then about {} a month (estimate)",
+                "history {word} {} once, then {word} {} a month (estimate)",
                 disk_size(disk.history),
-                disk_size(disk.month)
+                disk_size(disk.month),
+                word = derived.load.about(),
             ),
             _ => of_default("the oldest created_at that history asks for"),
         },
