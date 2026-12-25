@@ -28,7 +28,10 @@ fn texts(style: &Style) -> Vec<(&'static str, String)> {
     let page: EventRelaysDoc = golden("event_relays");
     vec![
         ("status", status(&golden::<StatusDoc>("status"), style)),
-        ("event", event(&golden::<EventDoc>("event"), &page, style)),
+        (
+            "event",
+            event(&golden::<EventDoc>("event"), &page.items, style),
+        ),
         ("event --relays", event_relays(&page, style)),
         ("relay list", relays(&golden::<RelaysDoc>("relays"), style)),
         ("relay show", relay(&shown(), style)),
@@ -96,7 +99,11 @@ fn pipe_is_tab_separated_words() {
         "{relays_pipe}"
     );
     // The two tags of the event of api.md are two fields.
-    let event_pipe = event(&golden("event"), &golden("event_relays"), &PIPE);
+    let event_pipe = event(
+        &golden("event"),
+        &golden::<EventRelaysDoc>("event_relays").items,
+        &PIPE,
+    );
     assert!(
         event_pipe.contains("\ntags\tt nostr\tt relays\n"),
         "{event_pipe}"

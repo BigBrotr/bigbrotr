@@ -121,8 +121,12 @@ async fn no_working_table_for_a_visitor() {
         .collect();
     assert!(left.len() > 4, "the jobs leave no copy: {held:?}");
 
-    let is_view = |table: &str| table.starts_with("bb_");
-    let whole = held.iter().filter(|t| !left.contains(t) && !is_view(t));
+    let views =
+        "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine = 'View'";
+    let views = rig.read(views).await;
+    let whole = held
+        .iter()
+        .filter(|t| !left.contains(t) && !views.contains(t));
     let mut copies = BTreeSet::new();
     for table in whole {
         for copy in COPIES {

@@ -105,8 +105,9 @@ impl Reading {
 /// The index of the database of a store.
 pub struct TextIndex<'a> {
     store: &'a Store,
-    /// The user of the inserts of collect: `collect`, but in a test database that has a user `<database>_collect` for
-    /// itself, that one: the setting of a user holds for every database of the server.
+    /// The user of the inserts of collect: `collect`, but in a test database that has a user for itself, that one: the
+    /// setting of a user holds for every database of the server. Its name is one that only the test kit makes
+    /// (docs/spec/code.md#test-numbers), so no user that an operator adds is taken for it.
     collect: String,
 }
 
@@ -115,8 +116,8 @@ impl<'a> TextIndex<'a> {
         let collect = store
             .clickhouse()
             .query(
-                "SELECT if((SELECT count() FROM system.users WHERE name = own) > 0, own, 'collect') \
-                 FROM (SELECT concat(currentDatabase(), '_collect') AS own)",
+                "SELECT ifNull(any(user_name), 'collect') FROM system.grants \
+                 WHERE database = currentDatabase() AND match(user_name, '^t_u[0-9]+_collect$')",
             )
             .fetch_one()
             .await
