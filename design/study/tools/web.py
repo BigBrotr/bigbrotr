@@ -255,7 +255,7 @@ def more(text):
 
 
 def figs(items, label="In short", source=None):
-    """Up to four figures: (label, number, sub). With a source, the strip ends with its source line."""
+    """Up to four figures: (label, number, sub). source: its source line, for the closed part at the end."""
     cells = []
     for lab, num, sub in items:
         unk = " unk" if num.startswith(("<span class=\"state unknown", "<span class=\"state none")) else ""   # words, not a number
@@ -264,7 +264,7 @@ def figs(items, label="In short", source=None):
                      + (f'<p class="fig-sub">{sub}</p>' if sub else "") + "</div>")
     k = f" n{len(items)}" if len(items) < 4 else ""
     out = f'<div class="figs{k}" role="group" aria-label="{esc(label)}">' + "".join(cells) + "</div>"   # a group, not a landmark
-    return out + (f'\n<div class="figs-src">{source}</div>' if source else "")
+    return out + (source or "")
 
 
 def change(share, period=None, before=None):
@@ -1000,7 +1000,7 @@ def folded(body, p):
     methods = [text for _, text in METHOD.findall(body)]
     body = METHOD.sub("", body)
     sources = list(dict.fromkeys(SOURCE.findall(body)))
-    body = SOURCE.sub("", body).replace('<div class="figs-src"></div>', "")
+    body = SOURCE.sub("", body)
     folds = NUMBERS
     if methods:
         folds += '<details id="method"><summary><h2>How it is counted</h2></summary><div class="prose">' + "".join(methods) + "</div></details>"

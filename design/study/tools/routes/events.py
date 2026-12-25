@@ -85,7 +85,7 @@ MARKS = {DEL_ID: "deletion requested", OLD_ID: "replaced"}
 def events_table(rows, with_author=True, with_kind=True):
     """The rows of an event list. with_author, with_kind: a column that would hold one value on every row is not
     drawn (one author in the filter, one kind)."""
-    cols = [C("<code>created_at</code>", "time", k="created_at")]
+    cols = [C("Created <span class=\"unit\">(UTC)</span>", "time", k="created (UTC)")]
     if with_kind:
         cols.append(C("Kind", "val", r=True))
     if with_author:

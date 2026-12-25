@@ -24,10 +24,9 @@ API = {  # the country and the CDN group come from the geo check: no bb view has
 }
 
 
-def head(sub, by="country"):
+def head(sub=None):
     """The page is the second tab of Relays: the title of the place, its tabs, then what this tab shows."""
-    return (W.title("Relays") + RS.relays_tabs("map")
-            + W.inline(sub, "sub"))
+    return W.title("Relays") + RS.relays_tabs("map") + (W.inline(sub, "sub") if sub else "")
 
 
 def scope_choice():
@@ -52,6 +51,7 @@ def network_block(span):
 
 
 METHOD = W.how([
+    "A place is that of the address on which the relay answered, seen from this installation.",
     "The CDN group: an address in the ranges of a CDN is the edge of the CDN, not the relay, and its country would be the country of the "
     "edge. These relays are one group outside the countries, and their addresses are counted apart.",
     "An overlay relay (Tor, I2P, Lokinet) counts its host name as its address, and has no country.",
@@ -61,7 +61,7 @@ METHOD = W.how([
 def normal():
     first, _, relays, _ = S.COUNTRIES[0]
     placed = sum(c[2] for c in S.COUNTRIES) + OTHER[1]
-    body = (head(["every place is the place of the address the relay answered on, seen from this installation"])
+    body = (head()
             + W.headline(n(len(S.COUNTRIES) + OTHER[0]), "countries have a collected relay",
                          also=[(W.pct(relays / placed), f"of the relays with a place are in {first}"), BEHIND])
             + scope_choice()
@@ -73,7 +73,7 @@ def normal():
 
 
 def no_geo():
-    body = (head(["no place: no geo database"], by="network")
+    body = (head(["no place: no geo database"])
             + W.headline(n(S.COLLECTED), "collected relays", also=[(n(S.ADDRESSES), "addresses"), BEHIND])
             + scope_choice()
             + W.notice("note", "Location not measured: no geo database in <code>[census]</code>",

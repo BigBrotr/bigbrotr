@@ -407,7 +407,7 @@ impl StatusPage<'_> {
     fn seconds(&self, seconds: &Option<f64>) -> Html {
         match seconds {
             Some(s) => fmt::quantity(&format!("{s:.2}"), "s"),
-            None => self.dash(),
+            None => state::unknown("not measured yet"),
         }
     }
 

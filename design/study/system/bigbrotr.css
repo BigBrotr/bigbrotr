@@ -1696,7 +1696,6 @@ main > .cap { margin-top: var(--s-4); }
 
 
 /* ---------- end of the pages of the routes ---------- */
-.figs-src > .src { margin-top: var(--s-3); }
 .tbl td.bandc .yticks.inrow { display: none; }
 @container (max-width: 959px) { .tbl.rows.wide > tbody > tr:first-child td.bandc .yticks.inrow { display: block; } }
 @container (max-width: 619px) { .tbl.rows.mid > tbody > tr:first-child td.bandc .yticks.inrow { display: block; } }
@@ -1825,19 +1824,9 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 /* the box of the home has its own label over it */
 .ubox-l { display: block; margin-top: var(--s-5); font: 650 var(--text-md)/var(--lh-md) var(--font-text); color: var(--ink); }
 .ubox-l + .ubox { margin-top: var(--s-2); }
-/* the lines under the tiles of the home: yesterday, then the coverage of the month with its meter and its key */
+/* the lines of the home on the first day: the largest kinds, and how far the past is read */
 .home-lines { margin-top: var(--s-5); border-top: var(--hair) solid var(--line); padding-top: var(--s-3); }
 .home-lines > .say { margin: 0 0 var(--s-1); max-width: none; }
-.home-lines > .cov { display: grid; grid-template-columns: max-content minmax(120px, 1fr); align-items: center; column-gap: var(--s-5); }
-.home-lines > .cov > .say { margin: 0; max-width: none; }
-.home-lines > .cov > .meter { max-width: 520px; }
-.home-lines > .cap { margin-top: var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: none; }
-.home-lines > .src { margin-top: var(--s-3); }
-@media (max-width: 900px) {
-  .home-lines > .cov { grid-template-columns: minmax(0, 1fr); row-gap: var(--s-2); }
-  .home-lines > .cov > .meter { max-width: none; }
-  .home-lines > .cap { max-width: var(--measure); }
-}
 /* what changed: one sentence a line */
 .changes { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3) var(--s-6); }
 .changes > li { max-width: var(--measure); }
@@ -2022,7 +2011,6 @@ details.filters > summary .d.nowrap { white-space: nowrap; }
 /* group stats: the statistics index, the question pages, the headline numbers */
 /* a question page: the sentence of meaning under the answer, in the reading size */
 p.lede.meaning { margin-top: var(--s-5); color: var(--ink); }
-.figs-src + p.lede.meaning { margin-top: var(--s-4); }
 .grid.qmain { margin-top: var(--s-6); }
 /* the line of denominator under a chart, over its source line */
 p.denom { margin-top: var(--s-3); max-width: var(--measure); font-size: var(--text-md); line-height: var(--lh-md); color: var(--ink-2); }
@@ -2145,8 +2133,6 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 @container (max-width: 1079px) { .tbl.rows.xl td.spark { width: auto; } }   /* in the list form the label stands before the line */
 .tbl.kinds td .chg { white-space: nowrap; }
 /* a month row of the coverage table starts with its meter of five parts */
-.tbl td.meterc { width: 18%; min-width: 120px; vertical-align: middle; }
-.tbl td.meterc > .meter { margin-top: 0; }
 /* end of group new */
 
 /* BigBrotr product stylesheet, part 3: documents and the API reference.

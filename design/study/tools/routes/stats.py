@@ -64,7 +64,7 @@ def title(question, json, facts=(), csv=None, complete=S.COMPLETE_TO, complete_w
 def answer(items, source=None):
     """The answer: up to four figures in the form of the tiles of the home, each with its period in its label and
     its change under it; then the source line of the summary that they read."""
-    return W.tiles(items, "The answer") + (f'<div class="figs-src">{source}</div>' if source else "")
+    return W.tiles(items, "The answer") + (source or "")
 
 
 def meaning(text):
