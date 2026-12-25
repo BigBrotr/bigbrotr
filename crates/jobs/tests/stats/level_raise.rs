@@ -203,6 +203,77 @@ async fn facet_month_marked() {
     assert!(again.is_none(), "{again:?}");
 }
 
+// Property (race): the marks of a raise and the end of their rebuild lock the rows of `level_raise` in the order in which
+// an epoch transaction of collect adds its late rows, by kind. So a transaction that has the mark of a low kind takes
+// each higher one while the job waits for the first, and neither ends in a deadlock. Source of truth: the deadlock check
+// of PostgreSQL on two real transactions. The rows that stand there make the order of the plan another one: a raise of
+// ten kinds, beside a hundred marks, comes out of a hash; the two marks that end lie on disk with the higher kind first.
+#[tokio::test]
+async fn raises_wait_in_no_cycle() {
+    let rig = Rig::new().await;
+    rig.write(&[Ev::new(5, &hex32(1, 1), T, &hex32(1, 2), D)])
+        .await;
+    let (mut epoch, connection) =
+        tokio_postgres::connect(&rig.db.postgres_url(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    tokio::spawn(connection);
+    let mut beside = async |table: &str, low: i32, job: Job| {
+        let tx = epoch.transaction().await.unwrap();
+        let first = "SELECT FROM level_raise WHERE tbl = $1 AND kind = $2 FOR UPDATE";
+        assert_eq!(tx.execute(first, &[&table, &low]).await.unwrap(), 1);
+        let job = async {
+            match job {
+                Job::Mark => drop(rig.run(D).await),
+                Job::End => {
+                    let report = rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
+                    assert!(report.unwrap().failed.is_empty());
+                }
+            }
+        };
+        let later = async {
+            let waits = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                         AND wait_event_type = 'Lock' AND query LIKE '%level_raise%'";
+            let waiting = async || -> i64 {
+                let row = rig.db.postgres().query_one(waits, &[]).await.unwrap();
+                row.get(0)
+            };
+            while waiting().await == 0 {}
+            let rest =
+                "SELECT FROM level_raise WHERE tbl = $1 AND kind > $2 ORDER BY kind FOR UPDATE";
+            let rest = tx.execute(rest, &[&table, &low]).await;
+            assert!(rest.as_ref().is_ok_and(|n| *n > 0), "{table}: {rest:?}");
+            tx.commit().await.unwrap();
+        };
+        Box::pin(async { tokio::join!(job, later) }).await;
+    };
+
+    rig.pg("INSERT INTO level_raise (tbl, kind, raised, state) \
+         SELECT 'facet_month', kind, to_timestamp(0), 'done' FROM generate_series(0, 99) AS kind; \
+         ANALYZE level_raise")
+        .await;
+    levels(&rig, T, r#"{"10-19":"meta","default":"full"}"#).await;
+    levels(&rig, T + 1, r#"{"default":"full"}"#).await;
+    beside("facet_month", 10, Job::Mark).await;
+
+    rig.pg(
+        "TRUNCATE level_raise; \
+         INSERT INTO level_raise (tbl, kind, raised, state) \
+         VALUES ('deletion', 62, to_timestamp(0), 'waiting'), ('deletion', 5, to_timestamp(0), 'waiting'); \
+         ANALYZE level_raise",
+    )
+    .await;
+    beside("deletion", 5, Job::End).await;
+    let done = |kind: u16| format!("deletion {kind} done 0 0 true");
+    assert_eq!(marks(&rig, "deletion").await, [done(5), done(62)]);
+}
+
+/// A job of maintain that writes `level_raise`.
+enum Job {
+    Mark,
+    End,
+}
+
 // Property: a raise of kind 30023 from `meta` to `full` marks both tables of the tag facets; one of kind 30078 from
 // `lean` to `full` brings no tag that was not there, so it marks `facet_month` only, whose facet `level` it changes; and
 // `cited_day` has a mark for a kind that refers to events, kind 16 here, and for no other one.

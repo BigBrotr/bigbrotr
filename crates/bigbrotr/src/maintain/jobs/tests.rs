@@ -298,10 +298,9 @@ impl S3 {
     }
 }
 
-/// The ClickHouse user of maintain in the test of `db`. The end of `db` drops it: its name starts with that of the
-/// database.
+/// The ClickHouse user of maintain in the test of `db`, whose end drops it.
 fn name(db: &TempDb) -> String {
-    format!("{}_admin", db.name())
+    db.own("admin")
 }
 
 /// Makes the user `name(db)`, with the grants of the admin of the test engine, which has no user `admin`. Each `BACKUP`

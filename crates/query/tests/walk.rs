@@ -139,7 +139,7 @@ async fn same_events_by_every_path() {
         for path in paths {
             let ids = walked(&q, &f, &path).await;
             assert_eq!(ids, expected, "{path}, {json}");
-            let count = q.count_by(&f, None, Some(path.clone()), ANSWER).await;
+            let count = q.number_by(&f, None, Some(path.clone()), ANSWER).await;
             let count = count.unwrap();
             assert_eq!(
                 count.count,
@@ -431,7 +431,7 @@ async fn same_without_a_token() {
                 .events_by(&f, Newest::OfAnyDate, None, Some(path.clone()), ANSWER)
                 .await;
             assert_eq!(page.unwrap().items, same.unwrap().items, "{path}, {json}");
-            let count = visitor.count_by(&f, Some(GroupBy::Month), Some(path.clone()), ANSWER);
+            let count = visitor.number_by(&f, Some(GroupBy::Month), Some(path.clone()), ANSWER);
             let count = count.await.unwrap();
             let expected = counted(&db, &sql, relay, count.basis).await;
             assert_eq!(count.count, expected, "{path}, {json}");

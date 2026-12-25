@@ -5,7 +5,9 @@
 
 mod common;
 
-use bigbrotr_core::doc::{EventDoc, EventRequest, GroupBy, Marks, MissingWord, References};
+use bigbrotr_core::doc::{
+    EventDoc, EventRequest, GroupBy, Marks, MissingWord, PresenceWord, References,
+};
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
@@ -642,7 +644,7 @@ async fn one_slot_has_one_statement() {
         assert_eq!(doc.items.unwrap().len(), 2);
         let found = q.event_found(&input(1), None, ANSWER).await.unwrap();
         q.event_marked(&found).await.unwrap();
-        q.event_seen(&found, 5).await.unwrap();
+        q.event_seen(&found, &PresenceWord::ALL, 5).await.unwrap();
         q.author(&PubKey(bytes(A1)), ANSWER).await.unwrap();
     });
     Box::pin(in_turn).await;

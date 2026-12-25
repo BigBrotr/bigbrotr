@@ -368,6 +368,7 @@ fn handles_reach_the_role() {
             collect,
             admission,
             census,
+            serve,
             alerts,
             lag,
         } = handles;
@@ -487,6 +488,7 @@ fn handles_reach_the_role() {
         notify_failed.inc_by(38);
         heartbeat_sent.inc_by(39);
         lag.set(crate::maintain::lag::STATS, Some(40_500));
+        serve.tail_lag(Lane::Bulk, 45.25);
         relays
             .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Down))
             .set(33);
@@ -560,6 +562,7 @@ fn handles_reach_the_role() {
             ("bb_jobs_notify_failed_total", 38.0),
             ("bb_jobs_heartbeat_sent_total", 39.0),
             ("bb_jobs_lag_seconds{job=\"stats\"}", 40.5),
+            ("bb_serve_tail_lag_seconds{lane=\"bulk\"}", 45.25),
         ] {
             assert_eq!(sample(&body, name), Some(value), "{name}: {body}");
         }

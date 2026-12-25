@@ -30,7 +30,7 @@ impl Query {
         // The bodies, through no locator: one that waits for its repair, as each does on the first day and after an unclean
         // stop, has no answer for a count, and the home needs one.
         let bodies = Some(Path::new(Table::Events, &every));
-        let counted = self.count_by(&every, Some(GroupBy::Kind), bodies, few);
+        let counted = self.number_by(&every, Some(GroupBy::Kind), bodies, few);
         match counted.await {
             Ok(doc) => {
                 let kinds = doc
