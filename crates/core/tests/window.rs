@@ -57,6 +57,8 @@ fn empty_window_holds_nothing() {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
     // Property: the months of a window are the partitions of its seconds, the newest first, and none of an empty one; it
     // spans months when there is more than one. Source of truth: the partition of one second of each day of the window, and
     // of its last one: no month is shorter than a day.
