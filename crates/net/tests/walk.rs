@@ -3092,16 +3092,23 @@ async fn large_pages_share_the_pool() {
     }
     assert_eq!(pool.in_use(PoolKind::History), 15 * page);
     last.actor.history(w, Class::Paged, SessionId(101), None);
-    let (reports, _, end) = walk_to_end(&mut last, SessionId(101), &[]).await;
+    // Each copy gives its bytes back at once, as an acknowledged epoch does.
+    let mut copies = 0;
+    let end = loop {
+        match last.next().await {
+            Report::Copy { .. } => copies += 1,
+            Report::Checkpoint { session, .. } => last.actor.check(session, Vec::new()),
+            Report::SessionEnd(e) => break e,
+            _ => {}
+        }
+    };
     assert_eq!((end.status, end.window), (Status::Ok, w));
-    let copies = reports.iter().filter(|r| matches!(r, Report::Copy { .. }));
-    assert_eq!(copies.count(), 3_000);
+    assert_eq!(copies, 3_000);
     assert!(
         start.elapsed() < Duration::from_secs(30),
         "{:?}",
         start.elapsed()
     );
-    drop(reports);
     assert_eq!(
         pool.in_use(PoolKind::History),
         15 * page,
