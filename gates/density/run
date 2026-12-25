@@ -72,7 +72,7 @@ STARTED_MS=$(($(date +%s%N) / 1000000))
 BASE=/work/scratch/density
 OUT=$BASE/$(date -u +%Y-%m-%dT%H%M%SZ)
 # The free space that the run wants, GB: 60 bytes for each sighting (measured on a full month: 28.7 bytes merged, and
-# 21 more while OPTIMIZE FINAL writes events again) and 40 GB for the profile of the bucket (22.5 GB measured).
+# 21 more while OPTIMIZE FINAL writes events again) and 40 GB for the profile of the bucket (24 GB measured).
 FREE_GB=$((ROWS * 60 / 1000000000 + 40))
 log() { echo "density: $*" >&2; [ ! -d "$OUT" ] || echo "$(date -u +%FT%TZ) $*" >> "$OUT/run.log"; }
 left() { echo $((T0 + BUDGET - $(date +%s))); }
