@@ -450,12 +450,12 @@ async fn of_ids(
 }
 
 // Property: to a reader that is no party of it, the id of a restricted event is an id that nothing has: each read that
-// takes an id or a list of ids gives both the same words and takes the same rows, also for an id that would start a block
-// of an index with every id, or every hidden one, in one order; and so where the budget ends. The smallest budget that answers the list with the
-// unknown id answers the one with the hidden id, and one row less refuses both with the same estimate. So for a visitor,
-// for one of the archive relay that has proven a key of its own, and for the operator's user there. Source of truth:
-// docs/spec/api.md#restricted-cost, the rows of this test in the order of the index, the rows that ClickHouse says it
-// read, and the two answers beside each other.
+// takes an id or a list of ids gives both the same words and takes the same rows, also for an id that would start a
+// block of an index with every id, or every hidden one, in one order; and so where the budget ends. The smallest budget
+// that answers the list with the unknown id answers the one with the hidden id, and one row less refuses both with the
+// same estimate. So for a visitor, for one of the archive relay that has proven a key of its own, and for the
+// operator's user there. Source of truth: docs/spec/api.md#restricted-cost, the rows of this test in the order of the
+// index, the rows that ClickHouse says it read, and the two answers beside each other.
 #[tokio::test]
 async fn an_id_tells_no_cost() {
     let db = database().await;
