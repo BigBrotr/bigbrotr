@@ -36,7 +36,7 @@ enum By {
 }
 
 fn is_new(r: &Arrival) -> bool {
-    r.created_at + NEW_S > r.epoch / 1_000
+    r.created_at.saturating_add(NEW_S) > r.epoch / 1_000
 }
 
 /// The read of the bodies of `rows` that are stored `full`, in the order of `rows`, up to `room` bytes. Those that share
@@ -179,6 +179,30 @@ impl Reads<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: an event is new while its epoch began less than an hour after its time, and each time that a row can have is
+    // on one side of that border, the last one too. Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and
+    // the times written here.
+    #[test]
+    fn an_event_is_new_for_an_hour() {
+        let now = 1_796_100_000;
+        for (created_at, new) in [
+            (0, false),
+            (now - 3_600, false),
+            (now - 3_599, true),
+            (now + 86_400, true),
+            (u64::MAX, true),
+        ] {
+            let row = Arrival {
+                epoch: now * 1_000 + 999,
+                idp: "00".repeat(8),
+                kind: 1,
+                created_at,
+                pk: "00".repeat(4),
+            };
+            assert_eq!(is_new(&row), new, "{created_at}");
+        }
+    }
 
     // Property: a page that a limit of the engine ends, by the memory, the rows or the time, is asked again with fewer rows,
     // down to one position, whose rows stay together; any other error comes again as it is. Source of truth:
