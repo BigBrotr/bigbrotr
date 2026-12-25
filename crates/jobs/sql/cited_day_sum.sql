@@ -22,7 +22,7 @@ near AS (
 -- toFixedString: a comparison of a FixedString with a String drops the zero bytes at its end
 own AS (
   SELECT id8, groupUniqArray(pk4) AS keys FROM id_index
-  WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) FROM near) AND NOT has({restricted:Array(UInt16)}, kind)
+  WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) FROM near) AND restricted = 0
   GROUP BY id8)
 SELECT {d:UInt16}, k - 1 AS ref, target, c AS authors, others[2], others[3], others[4], others[5], others[6]
 FROM (

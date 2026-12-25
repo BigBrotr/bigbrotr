@@ -9,7 +9,7 @@
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
-use super::{RankSurface, SearchSurface};
+use super::{Missing, MissingWord, RankSurface, SearchSurface};
 use crate::path::Kept;
 use crate::policy::KindRuns;
 
@@ -50,11 +50,16 @@ pub struct StatusDoc {
     pub verdict: Verdict,
     /// The parts of the installation that are not set up; they never set the verdict. `[]`: read, and none.
     pub setup: Option<Vec<SetupGap>>,
-    /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the three
+    /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the five
     /// after it are null outside an install folder.
     pub config_hash: Option<String>,
-    /// The files are applied to every role that is compared; null with none to compare.
+    /// The first error in `bigbrotr.toml`: the roles run on the file applied last; null with none.
+    pub config_error: Option<String>,
+    /// The files are applied to every service that is compared; null with none to compare.
     pub config_applied: Option<bool>,
+    /// The services that run something else than the files say, the engines too, which `docker compose up -d` starts
+    /// again; null when none was compared.
+    pub not_applied: Option<Vec<String>>,
     /// No input of `config env` changed after its last run.
     pub generated_current: Option<bool>,
     // docs/spec/config.md#reload.
@@ -67,6 +72,8 @@ pub struct StatusDoc {
     pub roles: Roles,
     /// What collect has written since the first start; null before the first acknowledged epoch.
     pub seen: Option<Seen>,
+    /// The one count of sightings, which every surface prints.
+    pub sightings: Sightings,
     /// The import that started last; null with none.
     pub imported: Option<Imported>,
     /// The transfer of this calendar month; null with no `transfer_per_month`.
@@ -107,6 +114,18 @@ pub struct Verdict {
     /// What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.
     pub value: Option<String>,
     pub fix: Vec<String>,
+}
+
+impl Verdict {
+    /// Nothing is wrong.
+    pub fn ok() -> Verdict {
+        Verdict {
+            state: VerdictState::Ok,
+            reason: None,
+            value: None,
+            fix: Vec::new(),
+        }
+    }
 }
 
 /// `fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires;
@@ -245,8 +264,7 @@ pub struct HistoryLeft {
 pub struct Seen {
     /// The new events: an event that the record held already is not one.
     pub events: u64,
-    pub sightings: u64,
-    /// The relays that gave a sighting.
+    /// The relays that gave or announced one of them.
     pub relays: u32,
     /// The first acknowledged epoch.
     pub since_ms: i64,
@@ -274,6 +292,75 @@ pub struct Imported {
     pub ok: Option<bool>,
 }
 
+// docs/spec/statistics.md#sighting-count.
+/// The sightings of the record: each event once for each relay that gave or announced it, an alias counted as its
+/// relay. All of it is of one cut: the end of the insert day `as_of`, or, before the first closed day, the time
+/// `so_far_ms`. A later removal does not lower the count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct Sightings {
+    /// Null with its word in `missing`, as each of the values below.
+    pub count: Option<u64>,
+    /// The relays that they are on.
+    pub relays: Option<u64>,
+    /// When the first event arrived here, Unix milliseconds; an import brings no time. Null with no arrival.
+    pub first_seen_ms: Option<i64>,
+    /// When a relay last gave or announced an event for the first time, Unix milliseconds. Null with no arrival.
+    pub last_seen_ms: Option<i64>,
+    /// The whole seconds between the two. Null with no arrival.
+    pub span_s: Option<u64>,
+    /// The closed insert day up to which all of it holds; null before the first one.
+    pub as_of: Option<String>,
+    /// The time of the read, Unix milliseconds, while no insert day is closed; null after.
+    pub so_far_ms: Option<i64>,
+    pub missing: Missing,
+}
+
+impl Sightings {
+    const COUNT: &str = "count";
+    const RELAYS: &str = "relays";
+    /// What rests on the arrivals of each relay.
+    const ARRIVALS: [&str; 4] = [Self::RELAYS, "first_seen_ms", "last_seen_ms", "span_s"];
+
+    /// Nothing, for the cause `word`.
+    pub fn none(word: MissingWord) -> Sightings {
+        let paths = [Self::COUNT].into_iter().chain(Self::ARRIVALS);
+        Sightings {
+            count: None,
+            relays: None,
+            first_seen_ms: None,
+            last_seen_ms: None,
+            span_s: None,
+            as_of: None,
+            so_far_ms: None,
+            missing: Missing(paths.map(|path| (path.to_owned(), word)).collect()),
+        }
+    }
+
+    /// The count alone, up to `as_of`: the relays and the times wait for their table.
+    pub fn count_alone(count: u64, as_of: String) -> Sightings {
+        let mut doc = Sightings::none(MissingWord::NotYet);
+        doc.missing.0.retain(|(path, _)| path != Self::COUNT);
+        (doc.count, doc.as_of) = (Some(count), Some(as_of));
+        doc
+    }
+
+    /// Why there is no count; `None` with one.
+    pub fn no_count(&self) -> Option<MissingWord> {
+        self.why(Self::COUNT)
+    }
+
+    /// Why the relays, and the times of their arrivals, are not there; `None` with them.
+    pub fn no_relays(&self) -> Option<MissingWord> {
+        self.why(Self::RELAYS)
+    }
+
+    fn why(&self, path: &str) -> Option<MissingWord> {
+        let word = |(of, word): &(String, MissingWord)| (of == path).then_some(*word);
+        self.missing.0.iter().find_map(word)
+    }
+}
+
 // docs/spec/flow.md#transfer.
 /// The bytes received in this calendar month (UTC), live included, against `transfer_per_month`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -296,7 +383,7 @@ pub struct NetworkPace {
     /// The new connections a second of all roles together now.
     pub connections_per_s: u32,
     /// The most of them: `new_connections_per_second`.
-    pub limit_per_s: u32,
+    pub connections_per_s_max: u32,
     /// The pace that broke the path last, and when; null when none did.
     pub broke_per_s: Option<u32>,
     pub broke_ms: Option<i64>,
@@ -312,7 +399,7 @@ impl NetworkPace {
         let learned = kept.learned.filter(|_| pace < key);
         (learned.is_some() || kept.holds.is_some()).then_some(NetworkPace {
             connections_per_s: pace,
-            limit_per_s: key,
+            connections_per_s_max: key,
             broke_per_s: learned.map(|l| l.broke),
             broke_ms: learned.map(|l| l.broke_at_ms),
             holds: kept.holds,
@@ -331,14 +418,16 @@ pub struct CensusStatus {
     pub heartbeat_age_s: u64,
     /// Null before the first check.
     pub last_check_ms: Option<i64>,
+    /// The end of its newest round of checks; null before the first.
+    pub last_round_ms: Option<i64>,
     /// How far the clock of the host is ahead of the hosts that answer the census, in seconds.
     /// Null while it is not known.
     pub clock_offset_s: Option<i64>,
     pub relays: CensusRelays,
 }
 
-/// The active relays by health, the refusing ones, and the distinct addresses of all of them. Null while the census has
-/// not counted them.
+/// The active relays that the census measures. `up`, `down` and `unknown` add up to all of them; they are of the time
+/// of this answer, and null while the census is stopped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct CensusRelays {
@@ -346,10 +435,11 @@ pub struct CensusRelays {
     pub up: Option<u32>,
     /// The active relays that could not be reached from this installation in the last rounds.
     pub down: Option<u32>,
-    /// The active relays with no recent answer to judge.
+    /// The active relays that no check has judged yet, or not for a long time, and those that refuse.
     pub unknown: Option<u32>,
-    /// The active relays that refuse this installation.
+    /// Of `unknown`, the relays that have refused this installation for 7 days.
     pub refusing: Option<u32>,
+    /// The distinct addresses of all of them, outside the ranges of a CDN.
     pub addresses: Option<u32>,
     /// The addresses in the CDN ranges, counted apart.
     pub addresses_cdn: Option<u32>,
@@ -364,7 +454,7 @@ pub struct ServeStatus {
     pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
-    /// The address and the port that serve listens on.
+    /// The address of serve for this computer: the port that Compose publishes, else the one that serve listens on.
     pub listen: String,
     pub access_mode: AccessMode,
     /// The requests since the start of the role.
@@ -561,6 +651,10 @@ pub struct CollectRelays {
     pub beyond_live_budget: u32,
     /// The relays that collect connects to now.
     pub connecting: u32,
+    // docs/spec/collect.md#limits.
+    /// The relays with no new connection left in the budget that the roles share: collect connects when the next one is
+    /// back.
+    pub spent: u32,
     /// The relays that collect asks again later, after a failed connection.
     pub backoff: u32,
     /// The host is paused after a refusal, in a run of refused rounds shorter than 7 days.
@@ -617,13 +711,15 @@ pub struct Lag {
     /// The seconds that an epoch of live events is open.
     #[schemars(title = "Epoch")]
     pub epoch_s: Option<f64>,
-    /// The seconds of the write of an epoch of live events.
+    /// The seconds of the write of an epoch of live events: the p95 of the last ones, or the time that the one in
+    /// flight has taken when that is longer and above 5 s.
     #[schemars(title = "Write")]
     pub chain_s: Option<f64>,
     /// The seconds until the lookup tables hold an epoch.
     #[schemars(title = "Lookup tables")]
     pub derived_s: Option<f64>,
-    /// The seconds from the receipt of a live event to its acknowledged write.
+    /// The seconds from the receipt of a live event to its acknowledged write, and at least the time of a write above
+    /// 5 s that has not ended.
     #[schemars(title = "Live lag, p95")]
     pub live_p95_s: Option<f64>,
 }
@@ -644,8 +740,19 @@ pub struct Disk {
     pub collection_guard_bytes: u64,
     /// Below it history stops: × 5/3.
     pub history_guard_bytes: u64,
+    /// The guard that holds: from its free space on, until there is 1/15 of `disk_free_min` more.
+    pub guard: DiskGuard,
     /// At the growth of the last 7 days; null while the growth is not known, and while the tables do not grow.
     pub days_to_history_guard: Option<u32>,
+}
+
+/// A guard of the free space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskGuard {
+    None,
+    History,
+    Collection,
 }
 
 /// The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.

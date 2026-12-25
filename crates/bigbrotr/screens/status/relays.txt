@@ -1,6 +1,7 @@
 $ bigbrotr status relays
-7 relays are not read live now: 2 are read once a day, 1 waits, 2 refuse, 2 are
-down. Nothing to do: each is asked again by itself.
+1,804 of 1,812 relays are read live now: 1 has no new connection left, 2 do not
+connect now, 1 waits, 2 refuse, 2 are read once a day. Each of these is asked
+again by itself. Nothing to do.
 daily     2 relays read once a day
   wss://small.example.net · over the limit of live relays
   wss://shared.example.net · over the limit of live relays at one address
@@ -8,7 +9,10 @@ waiting   2 hosts that refused
   relay.example.com · waits (rate limit) · 429 · ends in 12 min · 1 relay
   filter.example.org · refuses this installation · 403 · ends in 21 h 30 min
           since 2027-05-02 00:00 UTC · 2 relays
-down      2 relays after a failed connection
+spent     1 relay with no new connection left
+  wss://busy.example.net · the shared budget of new connections is spent
+          next attempt in 4 min
+backoff   2 relays after a failed connection
   wss://down.example.org · timeout · 4 attempts failed · next attempt in 3 min
   wss://gone.example.org · dns · 19 attempts failed · next attempt in 55 min
 more      bigbrotr relay show <relay>

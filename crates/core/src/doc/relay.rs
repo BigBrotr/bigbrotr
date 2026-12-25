@@ -190,11 +190,13 @@ pub struct RelayItem {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LiveSocket {
     /// `probe` (also before collect wrote a status), `connected`, `backoff` (it waits after a failure), `refused` (its
-    /// host is paused) or `revisit` (no live socket: a visit a day).
+    /// host is paused), `spent` (the shared budget of new connections of the relay or of its host is spent) or `revisit`
+    /// (no live socket: a visit a day).
     pub socket: String,
     /// Failed attempts in a row.
     pub attempts: u32,
-    /// The end of the wait: of the backoff, or of the pause of a refused host. Null when no attempt waits.
+    /// The end of the wait: of the backoff, of the pause of a refused host, or for the next new connection. Null when no
+    /// attempt waits.
     pub next_attempt_ms: Option<i64>,
     /// The reason word of the last failure or refusal (`dns`, `tls`, `http`, `rate-limited`, …).
     pub last_error: Option<String>,

@@ -6,7 +6,7 @@
 //! each relay whose hour has come (`nip66::build`, from the stored rows) and what changed of its 10166, 10002 and
 //! kind 0. `deliver` sends the own events of each `Route`, those of NIP-66 and of every other publication: one line for
 //! each relay that a user listed, on one connection that stays open, so a batch each round costs the host no new
-//! connection of its hour (docs/spec/collect.md#limits). It reads what is due from the table alone, so it needs no key of
+//! connection (docs/spec/collect.md#limits). It reads what is due from the table alone, so it needs no key of
 //! a publication. Without a publication only `expire` runs.
 //!
 //! A relay sees no event that it is not listed for, and a log names no relay.
@@ -656,14 +656,14 @@ impl<R: Resolve + Sync> Line<'_, R> {
     }
 
     /// A connection in the turn and the budget of the host of the relay, of which it leaves the live sockets their part:
-    /// a relay that closes after each batch would take the whole hour. It takes a place of the live sockets, which the
+    /// a relay that closes after each batch would take the whole budget. It takes a place of the live sockets, which the
     /// checks do not wait for, as it stays open.
     async fn open(&self) -> Result<Opened, Shut> {
         let net = self.net;
         let turn = net.host_turn(self.url).await;
         let now = self.clock.now_ms();
         let late = || Shut::Until(now.saturating_add(LATE_MS));
-        // A live dial waits for the next hour with the turn in its hand: the table says before whether it would.
+        // A live dial waits for a new connection with the turn in its hand: the table says before whether it would.
         if net.table.reach(self.url) == Reach::Wait {
             return Err(late());
         }

@@ -649,8 +649,7 @@ pub struct Dialed {
     /// holds it (docs/spec/nip66.md#announcement).
     pub local: Option<IpAddr>,
     /// The wall clock of the table, in Unix milliseconds, when `Table::admit` counted the connection: the dial waits
-    /// there for the new connections of the hour and for the pause of its host, so the row is in the hour that the
-    /// table counted.
+    /// there for a new connection and for the pause of its host, so the row has the time at which the budget counted.
     pub at_ms: i64,
 }
 
@@ -845,7 +844,7 @@ pub(crate) async fn reach(
 }
 
 /// The TCP connection of `reach` to a clearnet relay: one lookup of the host, every answer checked
-/// (`Guard::resolve`); then `Table::admit` waits for the hourly counts of the relay and the host with nothing held, and
+/// (`Guard::resolve`); then `Table::admit` waits for the budgets of the relay and the host with nothing held, and
 /// for the host's refusal pause on a live socket (any other ends there: `DialError::Paused`), then takes a socket
 /// place on the addresses of the race and counts the connection in one step (no live place: `DialError::Revisit`);
 /// then one open on each address. The waits for room are not part of `timeout`. It fails only when every family it
@@ -876,7 +875,8 @@ pub(crate) async fn direct(
     if places.is_empty() {
         return Err(Failed::new(DialError::Revisit, dns));
     }
-    // `admit` counted the connection in the step that returned, with no wait since.
+    // `admit` counted the connection in the step that returned, with no wait since. It goes back when `places` drops
+    // before `reached`.
     let at_ms = table.unix_ms();
     // Both families open before the race, so no attempt waits inside the timeout. A second family that the race
     // does not reach still counted one open: the safe side of the limit.
@@ -888,6 +888,7 @@ pub(crate) async fn direct(
     match connect(&checked, deadline).await {
         Ok(won) => {
             table.raced(Outcomes::won(won.peer.ip()));
+            places.iter().for_each(|(_, slot)| slot.reached());
             let local = won.stream.local_addr().ok().map(|a| url::reached(a.ip()));
             let wire = Wire {
                 peer: Some(won.peer),
@@ -939,20 +940,23 @@ async fn proxied(
     let asked = socks::connect(proxy, url.host(), url.port(), deadline).await;
     let connected = Instant::now();
     match asked {
-        Ok(tcp) => Ok((
-            tcp,
-            Wire {
-                peer: None,
-                started,
-                connected,
-                families: Families::default(),
-                places: vec![(None, slot)],
-                dns_ms: None,
-                deadline,
-                at_ms,
-                local: None,
-            },
-        )),
+        Ok(tcp) => {
+            slot.reached();
+            Ok((
+                tcp,
+                Wire {
+                    peer: None,
+                    started,
+                    connected,
+                    families: Families::default(),
+                    places: vec![(None, slot)],
+                    dns_ms: None,
+                    deadline,
+                    at_ms,
+                    local: None,
+                },
+            ))
+        }
         Err(reason) => {
             let mut failed = Failed::new(reason, Phases::lost(started, connected));
             failed.at_ms = Some(at_ms);

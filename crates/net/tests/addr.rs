@@ -122,7 +122,7 @@ mod addr {
     fn table_matches_spec() {
         // The hand-written copy of docs/spec/collect.md#limits: each spec row, its value, and the value in the code.
         // The new connections of a relay and of a host are the "Together" column: the table counts those that the
-        // role read for the other roles beside its own (`shared_hour_budget`); the census column of the other sockets
+        // role read for the other roles beside its own (`shared_budget_refills`); the census column of the other sockets
         // and of the requests is the part of the census (`Part::CENSUS`), the collect column the part of every other
         // table.
         let n = |v: u32| usize::try_from(v).unwrap();
@@ -153,12 +153,12 @@ mod addr {
                 Part::CENSUS.other_sockets,
             ),
             (
-                "| new connections per relay | the rest | 3 an hour | 12 an hour |",
+                "| new connections per relay | the rest | 3 an hour | 12, one back each 5 min |",
                 12,
                 CONNECTIONS_PER_RELAY,
             ),
             (
-                "| new connections per host, all relays of the host | the rest | 10 an hour, 50 where collect does not run ([census.md#host-part](census.md#host-part)) | 60 an hour |",
+                "| new connections per host, all relays of the host | the rest | 10 an hour, 50 where collect does not run ([census.md#host-part](census.md#host-part)) | 60, one back each minute |",
                 60,
                 CONNECTIONS_PER_HOST,
             ),
@@ -275,9 +275,9 @@ mod addr {
         OwnHosts::new([relay(0, 0).host().to_owned()])
     }
 
-    /// Property: on a host of the user 100 relays at one address have a live and a history socket each, at once and in
-    /// one hour that the others spent whole, and 500 requests go out in one minute; each relay keeps its 12 new
-    /// connections of the hour. Beside them a host of somebody else at the same address has all its own limits, with
+    /// Property: on a host of the user 100 relays at one address have a live and a history socket each, at once and with the
+    /// 60 connections of the host taken by the others, and 500 requests go out in one minute; each relay keeps its own
+    /// budget of 12. Beside them a host of somebody else at the same address has all its own limits, with
     /// nothing of the host of the user in them. Source of truth: docs/spec/collect.md#own-hosts and #limits.
     #[test]
     fn own_host_has_no_limit() {
@@ -285,7 +285,7 @@ mod addr {
         let (table, metrics) = table(&clock);
         table.history_pool(100);
         table.own_hosts(own());
-        table.others(&relay(0, 0), UNIX0_MS, 0, CONNECTIONS_PER_HOST);
+        told(&table, &clock, &relay(0, 0), 0, CONNECTIONS_PER_HOST);
         let mut open = Vec::new();
         for n in 0..100 {
             for kind in [Kind::Live, Kind::Other] {
@@ -310,6 +310,32 @@ mod addr {
             drop(table.try_request(&relay(0, 1)).unwrap());
         }
         assert_eq!(table.try_request(&relay(0, 1)).unwrap_err(), MINUTE);
+    }
+
+    /// Property: a live dial to a host of the user waits for the budget of its relay alone, and says so: 30 s, where the
+    /// spent budget of any other host makes it 60 s. Source of truth: docs/spec/collect.md#own-hosts, a count by hand.
+    #[tokio::test]
+    async fn own_host_waits_for_its_relay_alone() {
+        for (host, wait_ms) in [(0, 30_000), (1, 60_000)] {
+            let clock = FakeClock::new();
+            let (table, _) = table(&clock);
+            table.own_hosts(own());
+            let r = relay(0, host);
+            told(&table, &clock, &r, CONNECTIONS_PER_RELAY, 0);
+            clock.advance(Duration::from_secs(270));
+            // The budget of the relay has 55.5 min to go, and the others take all of the host now.
+            table.told(&r, clock.unix_ms() + 3_330_000, clock.unix_ms() + 3_600_000);
+            let waiter = tokio::spawn({
+                let (table, r) = (table.clone(), r.clone());
+                async move { table.admit(&r, &at(0), Kind::Live).await.map(|s| s.len()) }
+            });
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            let until = Some(clock.unix_ms() + wait_ms);
+            assert_eq!(table.spent_until(&r), until, "host {host}");
+            waiter.abort();
+        }
     }
 
     /// Property: a refusal of a host of the user pauses it, and halves its requests as those of any host, until the
@@ -363,20 +389,17 @@ mod addr {
 
     #[tokio::test]
     async fn live_connection_goes_first() {
-        // At 30 min the host is full for its UTC hour: 59 connections of this process and 1 that the role read for
-        // the other roles.
+        // The other roles took the 60 connections of the host: one comes back each minute.
         let clock = FakeClock::new();
         let (table, metrics) = table(&clock);
-        clock.advance(Duration::from_secs(30 * 60));
-        table.others(&relay(0, 0), UNIX0_MS, 0, 1);
-        for n in 1..CONNECTIONS_PER_HOST {
-            table.try_admit(&relay(n, 0), &at(0), Kind::Other).unwrap();
-        }
+        told(&table, &clock, &relay(0, 0), 0, CONNECTIONS_PER_HOST);
         let mut waiting = JoinSet::new();
         for (n, kind) in [(100, Kind::Other), (101, Kind::Live)] {
             let table = table.clone();
             waiting.spawn(async move {
-                drop(table.admit(&relay(n, 0), &at(0), kind).await.unwrap());
+                for (_, slot) in table.admit(&relay(n, 0), &at(0), kind).await.unwrap() {
+                    slot.reached();
+                }
                 kind
             });
         }
@@ -385,36 +408,46 @@ mod addr {
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }
-        // A later reading of the hour: the other roles have 0, so one place of the hour is free. Before any waiter
-        // runs, a new history dial finds it kept for the live waiter: this check does not depend on the order in
-        // which the runtime wakes the two waiters.
-        table.others(&relay(0, 0), UNIX0_MS, 0, 0);
+        // The live one says until when.
+        assert_eq!(table.spent_until(&relay(101, 0)), Some(UNIX0_MS + 60_000));
+        assert_eq!(table.spent_until(&relay(100, 0)), None);
+        // One is back. Before any waiter runs, a new history dial finds it kept for the live waiter: this check does not
+        // depend on the order in which the runtime wakes the two waiters.
+        clock.advance(MINUTE);
         assert_eq!(
             table
                 .try_admit(&relay(102, 0), &at(0), Kind::Other)
                 .unwrap_err(),
-            Some(Duration::from_secs(30 * 60))
+            Some(MINUTE)
         );
         assert_eq!(waiting.join_next().await.unwrap().unwrap(), Kind::Live);
+        assert_eq!(table.spent_until(&relay(101, 0)), None);
         assert!(
             waiting.try_join_next().is_none(),
             "the other connection took a second place"
         );
-        clock.advance(Duration::from_secs(30 * 60));
+        clock.advance(MINUTE);
         assert_eq!(waiting.join_next().await.unwrap().unwrap(), Kind::Other);
-        assert_eq!(metrics.connections_opened.get(), 61);
+        assert_eq!(metrics.connections_opened.get(), 2);
+    }
+
+    /// The role read that `of_relay` connections of `url` and `of_host` of its host are not back yet, all taken now.
+    fn told(table: &Table, clock: &FakeClock, url: &RelayUrl, of_relay: usize, of_host: usize) {
+        let full =
+            |n: usize, minutes: i64| clock.unix_ms() + i64::try_from(n).unwrap() * minutes * 60_000;
+        table.told(url, full(of_relay, 5), full(of_host, 1));
     }
 
     /// The connections of `kind` that the table lets through now, one dial after the other to each of `to` in turn,
-    /// until none goes; each socket closes at once. A dial that waits, waits for the end of the hour, `left` away.
-    fn opened(table: &Table, to: &[RelayUrl], kind: Kind, left: Duration) -> usize {
+    /// until none goes; each socket closes at once.
+    fn opened(table: &Table, to: &[RelayUrl], kind: Kind) -> usize {
         let mut n = 0;
         loop {
             let before = n;
             for url in to {
                 match table.try_admit(url, &at(0), kind) {
                     Ok(places) => n += places.len(),
-                    Err(wait) => assert_eq!(wait, Some(left)),
+                    Err(wait) => assert!(wait.is_some()),
                 }
             }
             if n == before {
@@ -423,14 +456,14 @@ mod addr {
         }
     }
 
-    /// Property: with a history pool, history opens no connection of the part of live in an hour, 6 of the 12 to a
-    /// relay and 30 of the 60 to a host, whatever came before it; live opens what the others and history left; and the
-    /// next hour starts again. Source of truth: docs/spec/collect.md#limits, each count by hand. Hostile: every history
-    /// socket closes at once, so each request of history dials. Race: live dials before history and after it.
-    /// Restricted: the CLI took most of the hour, or all of it.
+    /// Property: with a history pool, history opens a connection only while it leaves 6 of the 12 to a relay and 30 of
+    /// the 60 to a host, whatever came before it; live opens what the others and history left but one of the host, which
+    /// is the census's; and an hour later all are back. Source of truth: docs/spec/collect.md#limits, each count by hand.
+    /// Hostile: every history socket closes at once, so each request of history dials. Race: live dials before history
+    /// and after it. Restricted: the CLI took
+    /// most of the budget, or all of it.
     #[test]
     fn history_leaves_the_part_of_live() {
-        let half = Duration::from_secs(30 * 60);
         // What the others opened; then the dials of live, of history, and of live again.
         let one = |others, live| (vec![relay(0, 0)], (others, 0), live);
         let ten = |on_host, live| {
@@ -438,38 +471,39 @@ mod addr {
             (relays, (0, on_host), live)
         };
         for ((relays, (of_relay, of_host), live), history, after) in [
-            (one(2, 0), 4, 6),
-            (one(2, 1), 4, 5),
-            (one(2, 6), 4, 0),
-            (one(2, 8), 2, 0),
             (one(0, 0), 6, 6),
-            (one(5, 1), 1, 5),
+            (one(2, 0), 4, 6),
+            (one(2, 1), 3, 6),
+            (one(2, 6), 0, 4),
+            (one(5, 1), 0, 6),
             (one(7, 0), 0, 5),
             (one(12, 0), 0, 0),
-            (ten(10, 0), 20, 30),
-            (ten(10, 10), 20, 20),
-            (ten(10, 40), 10, 0),
-            (ten(40, 0), 0, 20),
+            (ten(10, 0), 20, 29),
+            (ten(10, 10), 10, 29),
+            (ten(10, 40), 0, 9),
+            (ten(40, 0), 0, 19),
         ] {
             let clock = FakeClock::new();
             let (table, _) = table(&clock);
+            let mut changes = table.new_connections();
             table.history_pool(1);
             let case = format!("others {of_relay} {of_host}, live {live}");
-            for hour in 0..2 {
-                let start_ms = UNIX0_MS + hour * 3_600_000;
+            for _ in 0..2 {
                 for url in &relays {
-                    table.others(url, start_ms, of_relay, of_host);
+                    told(&table, &clock, url, of_relay, of_host);
                 }
-                clock.advance(half);
                 for n in 0..live {
                     let url = &relays[n % relays.len()];
                     assert_eq!(table.try_admit(url, &at(0), Kind::Live).unwrap().len(), 1);
                 }
-                let got = opened(&table, &relays, Kind::Other, half);
+                let got = opened(&table, &relays, Kind::Other);
                 assert_eq!(got, history, "{case}: history");
-                let got = opened(&table, &relays, Kind::Live, half);
+                let got = opened(&table, &relays, Kind::Live);
                 assert_eq!(got, after, "{case}: live after it");
-                clock.advance(half);
+                while let Ok(new) = changes.try_recv() {
+                    table.written(&new);
+                }
+                clock.advance(HOUR);
             }
         }
     }
@@ -477,7 +511,7 @@ mod addr {
     /// Property: a history request goes out on the socket of its relay while that has its place, in a visit for 15 min
     /// from its dial and also behind an idle time, and else on a new connection while the relay and its host have one
     /// left for history; a live socket carries none. Source of truth: docs/spec/collect.md#limits ("History sockets",
-    /// "The part of live"), the counts by hand: 12 a relay less 6 of live, 60 a host less 30.
+    /// "The part of live"), the counts by hand: 60 of a host less 30 of live and those that are not back.
     #[test]
     fn reach_of_a_history_request() {
         let clock = FakeClock::new();
@@ -486,7 +520,7 @@ mod addr {
         let (a, b) = (relay(0, 0), relay(1, 1));
         let dial = |url, kind| table.try_admit(url, &at(0), kind).unwrap();
         let live = dial(&a, Kind::Live);
-        assert_eq!(table.reach(&a), Reach::Dial(30));
+        assert_eq!(table.reach(&a), Reach::Dial(29));
         let first = dial(&a, Kind::Other);
         clock.advance(VISIT - Duration::from_millis(1));
         let second = dial(&b, Kind::Other);
@@ -502,24 +536,20 @@ mod addr {
         drop((first, second));
         assert_eq!(
             (table.reach(&a), table.reach(&b)),
-            (Reach::Dial(29), Reach::Dial(29))
+            (Reach::Dial(30), Reach::Dial(29))
         );
         let again = dial(&a, Kind::Other);
         assert_eq!(table.reach(&a), Reach::Visit);
         drop((again, live));
     }
 
-    /// Property: `reach` says `Wait` exactly when a history dial would wait for the new connections of the hour, and a
-    /// dial that does not wait has as many left on the host as the host then lets through. The count of the relay and that
-    /// of its host each use the hour up; the next hour, or a lower count of the other roles, ends it. Hostile: another relay of the host takes the last one. Restricted: a
-    /// table with no history pool, whose dials leave live no part. Source of truth: the dials of `try_admit` at the same
-    /// instant.
+    /// Property: `reach` says `Wait` exactly when a history dial would wait for a new connection, and a dial that does not
+    /// wait has as many left on the host as the host then lets through. The budget of the relay and that of its host are
+    /// each spent; time, or a sooner reading of the role, ends it. Hostile: another relay of the host takes the last one.
+    /// Restricted: a table with no history pool, whose dials leave live no part. Source of truth: the dials of
+    /// `try_admit` at the same instant.
     #[test]
     fn reach_agrees_with_the_dial() {
-        let hour_ms = |clock: &FakeClock| {
-            let now = clock.unix_ms();
-            now - now.rem_euclid(3_600_000)
-        };
         for pool in [Some(100), None] {
             for (relay_conns, host_conns) in [
                 (0, 0),
@@ -539,9 +569,10 @@ mod addr {
                     table.history_pool(sockets);
                 }
                 let url = relay(0, 0);
-                table.others(&url, hour_ms(&clock), relay_conns, host_conns);
+                let mut changes = table.new_connections();
+                told(&table, &clock, &url, relay_conns, host_conns);
                 let reach = table.reach(&url);
-                // Other relays of the host open what it has left, each its first connection of the hour.
+                // Other relays of the host open what it has left, each its first connection.
                 let mut open = 0;
                 for n in 1..100 {
                     match table.try_admit(&relay(n, 0), &at(0), Kind::Other) {
@@ -550,14 +581,14 @@ mod addr {
                             open += 1;
                         }
                         Err(wait) => {
-                            assert!(wait.is_some(), "{case}: no wait for the hour");
+                            assert!(wait.is_some(), "{case}: no wait for a connection");
                             break;
                         }
                     }
                 }
                 match reach {
                     Reach::Dial(left) => assert_eq!(left, open, "{case}"),
-                    // The hour of the relay alone can be used up.
+                    // The budget of the relay alone can be spent.
                     Reach::Wait => {
                         let dial = table.try_admit(&url, &at(0), Kind::Other);
                         assert!(dial.is_err(), "{case}");
@@ -573,14 +604,17 @@ mod addr {
                 clock.advance(HOUR);
                 assert!(
                     matches!(table.reach(&url), Reach::Dial(_)),
-                    "{case}: the next hour"
+                    "{case}: all are back"
                 );
-                table.others(&url, hour_ms(&clock), 12, 12);
+                while let Ok(new) = changes.try_recv() {
+                    table.written(&new);
+                }
+                told(&table, &clock, &url, 12, 12);
                 assert_eq!(table.reach(&url), Reach::Wait, "{case}");
-                table.others(&url, hour_ms(&clock), 2, 2);
+                told(&table, &clock, &url, 2, 2);
                 assert!(
                     matches!(table.reach(&url), Reach::Dial(_)),
-                    "{case}: a lower count"
+                    "{case}: a sooner reading"
                 );
             }
         }
@@ -596,14 +630,13 @@ mod addr {
         Connection(usize, bool, u8),
         Refuse(usize),
         AdvanceMs(u64),
-        /// The role read for the other roles the connections of a relay and of its host, in the hour of the clock or,
-        /// when `true`, in the hour before it.
-        Tell(usize, usize, usize, bool),
+        /// The role read that so many connections of a relay and of its host are not back.
+        Tell(usize, usize, usize),
     }
 
     const ADDRS: u8 = 2;
     const HOSTS: usize = 2;
-    /// 6 relays a host: 72 connections an hour, so the host count binds before the relay counts.
+    /// 6 relays a host have 72 connections, so the budget of the host binds before those of the relays.
     const RELAYS: usize = 12;
 
     fn op() -> impl Strategy<Value = Op> {
@@ -615,8 +648,7 @@ mod addr {
             4 => (0..RELAYS, any::<bool>(), 0..ADDRS).prop_map(|(r, live, a)| Op::Connection(r, live, a)),
             1 => (0..HOSTS).prop_map(Op::Refuse),
             3 => prop_oneof![0..2_000u64, 0..120_000u64, 0..1_800_000u64].prop_map(Op::AdvanceMs),
-            2 => (0..RELAYS, 0..14usize, 0..62usize, any::<bool>())
-                .prop_map(|(r, n, h, past)| Op::Tell(r, n, h, past)),
+            2 => (0..RELAYS, 0..13usize, 0..61usize).prop_map(|(r, n, h)| Op::Tell(r, n, h)),
         ]
     }
 
@@ -626,17 +658,30 @@ mod addr {
         stamps.iter().filter(|s| **s + span > now).count()
     }
 
-    /// The UTC clock hour of an instant of the fake clock, which starts at the start of an hour.
-    fn hour(at: Duration) -> u64 {
-        at.as_secs() / HOUR.as_secs()
-    }
+    /// A budget of the spec text as the instants at which its connections come back, the first one first: each comes back
+    /// `every` after the one taken before it, or after its own dial when all are back.
+    #[derive(Default)]
+    struct Returns(VecDeque<Duration>);
 
-    /// The new connections of the hour of `now`: the stamps of this process in that hour, and what the role read for
-    /// the other roles when it read that hour.
-    fn in_hour(stamps: &VecDeque<Duration>, told: Option<&(u64, usize)>, now: Duration) -> usize {
-        let ours = stamps.iter().filter(|s| hour(**s) == hour(now)).count();
-        let others = told.filter(|(h, _)| *h == hour(now)).map_or(0, |(_, n)| *n);
-        ours + others
+    impl Returns {
+        fn take(&mut self, now: Duration, every: Duration) {
+            let last = self.0.back().copied().unwrap_or(now).max(now);
+            self.0.push_back(last + every);
+        }
+
+        /// `None` when one of `size` can go at `now`, else the wait for the first one.
+        fn wait(&mut self, now: Duration, size: usize) -> Option<Duration> {
+            while self.0.front().is_some_and(|back| *back <= now) {
+                self.0.pop_front();
+            }
+            (self.0.len() >= size).then(|| self.0[0] - now)
+        }
+
+        /// The role read `n` that were taken at `now`.
+        fn told(&mut self, now: Duration, every: Duration, n: usize) {
+            self.0.clear();
+            (0..n).for_each(|_| self.take(now, every));
+        }
     }
 
     /// The ceiling of a host from the spec text: 18, halved at each refusal down to 1, then +1 each 10 min.
@@ -657,14 +702,13 @@ mod addr {
         fn caps_hold(ops in proptest::collection::vec(op(), 1..600)) {
             let clock = FakeClock::new();
             let (table, metrics) = table(&clock);
+            let mut changes = table.new_connections();
             let mut opens: HashMap<u8, VecDeque<Duration>> = HashMap::new();
             let mut held: Vec<(u8, Kind, SocketSlot)> = Vec::new();
             let mut requests: HashMap<usize, VecDeque<Duration>> = HashMap::new();
             let mut ceilings = [Ceiling { rate: 18, since: Duration::ZERO }; HOSTS];
-            let mut by_relay: HashMap<usize, VecDeque<Duration>> = HashMap::new();
-            let mut by_host: HashMap<usize, VecDeque<Duration>> = HashMap::new();
-            let mut told_relay: HashMap<usize, (u64, usize)> = HashMap::new();
-            let mut told_host: HashMap<usize, (u64, usize)> = HashMap::new();
+            let mut by_relay: HashMap<usize, Returns> = HashMap::new();
+            let mut by_host: HashMap<usize, Returns> = HashMap::new();
             let (mut sent, mut connected) = (0u64, 0u64);
             for op in ops {
                 let now = clock.now();
@@ -707,17 +751,16 @@ mod addr {
                         let place = held.iter().filter(|(x, k, _)| *x == a && *k == kind).count() < cap;
                         let ours = by_relay.entry(r).or_default();
                         let host = by_host.entry(h).or_default();
-                        let room = in_hour(ours, told_relay.get(&r), now) < 12
-                            && in_hour(host, told_host.get(&h), now) < 60;
                         // The step of a dial, in one answer: a live dial with no place gets none and counts
-                        // nothing; else the counts decide, and a full hour waits until it ends; then a dial that is
-                        // not live and has no place waits for a returned place. Ok(places given), or Err(the wait).
-                        let rest = HOUR - Duration::from_millis(u64::try_from(now.as_millis() % HOUR.as_millis()).unwrap());
-                        let want = match (live, place, room) {
+                        // nothing; else the budgets decide, that of the relay first, and a spent one waits until a
+                        // connection is back; then a dial that is not live and has no place waits for a returned
+                        // place. Ok(places given), or Err(the wait).
+                        let wait = ours.wait(now, 12).or(host.wait(now, 60));
+                        let want = match (live, place, wait) {
                             (true, false, _) => Ok(0),
-                            (_, _, false) => Err(Some(rest)),
-                            (false, false, true) => Err(None),
-                            (_, true, true) => Ok(1),
+                            (_, _, Some(wait)) => Err(Some(wait)),
+                            (false, false, None) => Err(None),
+                            (_, true, None) => Ok(1),
                         };
                         let got = table.try_admit(&relay(r, h), &at(a), kind);
                         prop_assert_eq!(
@@ -726,8 +769,9 @@ mod addr {
                         );
                         if let Some((_, slot)) = got.ok().and_then(|mut places| places.pop()) {
                             held.push((a, kind, slot));
-                            ours.push_back(now);
-                            host.push_back(now);
+                            ours.take(now, 5 * MINUTE);
+                            host.take(now, MINUTE);
+                            table.written(&changes.try_recv().unwrap());
                             connected += 1;
                         }
                     }
@@ -737,14 +781,10 @@ mod addr {
                         ceilings[h] = Ceiling { rate: (ceilings[h].at(now) / 2).max(1), since: now };
                     }
                     Op::AdvanceMs(ms) => clock.advance(Duration::from_millis(ms)),
-                    Op::Tell(r, n, on_host, past) => {
-                        let at_hour = i64::try_from(hour(now)).unwrap() - i64::from(past);
-                        table.others(&relay(r, r % HOSTS), UNIX0_MS + at_hour * 3_600_000, n, on_host);
-                        // Only a reading of the hour of the clock counts.
-                        if !past {
-                            told_relay.insert(r, (hour(now), n));
-                            told_host.insert(r % HOSTS, (hour(now), on_host));
-                        }
+                    Op::Tell(r, n, on_host) => {
+                        told(&table, &clock, &relay(r, r % HOSTS), n, on_host);
+                        by_relay.entry(r).or_default().told(now, 5 * MINUTE, n);
+                        by_host.entry(r % HOSTS).or_default().told(now, MINUTE, on_host);
                     }
                 }
             }
@@ -1052,8 +1092,8 @@ mod addr {
 
     #[tokio::test]
     async fn relay_at_its_ceiling_keeps_no_host_place() {
-        // Relay r1 has its 12 of the hour and the host 59 of 60. The live dial of r1 waits on its own relay, not on
-        // the host count, so the last place of the host goes to another relay of the host.
+        // Relay r1 took its 12 and the host 59 of 60. The live dial of r1 waits on its own relay, not on the host, so
+        // the last connection of the host goes to another relay of the host.
         let clock = FakeClock::new();
         let (table, metrics) = table(&clock);
         for _ in 0..CONNECTIONS_PER_RELAY {
@@ -1086,15 +1126,15 @@ mod addr {
         );
         assert_eq!(metrics.connections_opened.get(), 60);
         assert!(!waiting.is_finished());
-        // At the end of the hour the relay and the host have room again: the live dial gets its place.
-        clock.advance(HOUR);
+        // After 5 min the relay and the host have room again: the live dial gets its place.
+        clock.advance(5 * MINUTE);
         assert_eq!(waiting.await.unwrap(), 1);
         assert_eq!(metrics.connections_opened.get(), 61);
     }
 
     #[tokio::test]
     async fn host_at_its_ceiling_leaves_the_address() {
-        // Host a.test has its 60 connections of the hour, and 12 history and 32 live dials of it wait. They hold no
+        // Host a.test took its 60 connections, and 12 history and 32 live dials of it wait. They hold no
         // place on 127.0.0.1, so host b.test on the same address gets a live and a history socket at once.
         let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
             corpus: Vec::new(),
@@ -1180,49 +1220,30 @@ mod addr {
         }
     }
 
-    /// The connection budget is shared through PostgreSQL (docs/spec/collect.md#limits): at 30 min into a UTC hour the
-    /// role read that the other roles opened 10 connections to relay R and 55 to its host in that hour. The table
-    /// admits 2 more dials to R and 5 to the host, then each next dial waits for the next hour, to the millisecond,
-    /// where the counts start again at 0: R gets its 12 and the host its 60, and the reading of the past hour counts no
-    /// more. Source of truth: the per-relay and per-host start values of the spec, by hand (12 - 10 = 2, 60 - 55 = 5),
-    /// and the hour at which the test's clock starts, 2026-12-01T00:00:00Z. The tokio clock, paused, moves only the
-    /// hang guard.
+    /// The budgets refill (docs/spec/collect.md#limits): the role read that the other roles took 10 connections of relay R
+    /// and 55 of its host just now. The table admits 2 more dials to R and 5 to the host; then the next dial to R waits
+    /// 5 min, to the millisecond, and the next to the host 1 min, and an hour later R has its 12 again and the host its
+    /// 60. Source of truth: the start values of the spec, by hand (12 - 10 = 2, 60 - 55 = 5). The tokio clock, paused,
+    /// moves only the hang guard.
     #[tokio::test(start_paused = true)]
-    async fn shared_hour_budget() {
+    async fn shared_budget_refills() {
         const MS: Duration = Duration::from_millis(1);
         let clock = FakeClock::new();
         let (table, metrics) = table(&clock);
         let r = relay(0, 0);
-        clock.advance(30 * MINUTE);
-        table.others(&r, UNIX0_MS, 10, 55);
-        let rest = Some(30 * MINUTE);
+        let (of_relay, of_host) = (Some(5 * MINUTE), Some(MINUTE));
+        told(&table, &clock, &r, 10, 55);
+        let dial = |url: &RelayUrl, kind| table.try_admit(url, &at(0), kind).map(|s| s.len());
         for _ in 0..2 {
-            assert_eq!(table.try_admit(&r, &at(0), Kind::Other).unwrap().len(), 1);
+            assert_eq!(dial(&r, Kind::Other), Ok(1));
         }
-        assert_eq!(table.try_admit(&r, &at(0), Kind::Live).unwrap_err(), rest);
+        assert_eq!(dial(&r, Kind::Live), Err(of_relay));
         for n in 1..=3 {
-            assert_eq!(
-                table
-                    .try_admit(&relay(n, 0), &at(0), Kind::Live)
-                    .unwrap()
-                    .len(),
-                1
-            );
+            assert_eq!(dial(&relay(n, 0), Kind::Live), Ok(1));
         }
-        assert_eq!(
-            table
-                .try_admit(&relay(4, 0), &at(0), Kind::Live)
-                .unwrap_err(),
-            rest
-        );
-        // Only the host of R is full.
-        assert_eq!(
-            table
-                .try_admit(&relay(0, 1), &at(0), Kind::Other)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(dial(&relay(4, 0), Kind::Live), Err(of_host));
+        // Only the host of R is spent.
+        assert_eq!(dial(&relay(0, 1), Kind::Other), Ok(1));
         assert_eq!(metrics.connections_opened.get(), 6);
 
         let waiting = {
@@ -1233,114 +1254,86 @@ mod addr {
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }
-        clock.advance(30 * MINUTE - MS);
+        clock.advance(5 * MINUTE - MS);
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }
-        assert!(!waiting.is_finished(), "a dial before the end of the hour");
+        assert!(!waiting.is_finished(), "a dial before one is back");
         clock.advance(MS);
         let woke = tokio::time::timeout(HOUR, waiting).await;
-        assert_eq!(
-            woke.unwrap().unwrap(),
-            1,
-            "the end of the hour woke no dial"
-        );
+        assert_eq!(woke.unwrap().unwrap(), 1, "one that is back woke no dial");
 
-        table.others(&r, UNIX0_MS, 10, 55);
-        for _ in 1..CONNECTIONS_PER_RELAY {
-            assert_eq!(table.try_admit(&r, &at(0), Kind::Other).unwrap().len(), 1);
+        clock.advance(HOUR);
+        for _ in 0..CONNECTIONS_PER_RELAY {
+            assert_eq!(dial(&r, Kind::Other), Ok(1));
         }
-        assert_eq!(
-            table.try_admit(&r, &at(0), Kind::Other).unwrap_err(),
-            Some(HOUR)
-        );
+        assert_eq!(dial(&r, Kind::Other), Err(of_relay));
         for n in 1..=CONNECTIONS_PER_HOST - CONNECTIONS_PER_RELAY {
-            assert_eq!(
-                table
-                    .try_admit(&relay(n, 0), &at(0), Kind::Live)
-                    .unwrap()
-                    .len(),
-                1
-            );
+            assert_eq!(dial(&relay(n, 0), Kind::Live), Ok(1));
         }
-        assert_eq!(
-            table
-                .try_admit(&relay(100, 0), &at(0), Kind::Live)
-                .unwrap_err(),
-            Some(HOUR)
-        );
-        assert_eq!(metrics.connections_opened.get(), 6 + 60);
+        assert_eq!(dial(&relay(100, 0), Kind::Live), Err(of_host));
+        assert_eq!(metrics.connections_opened.get(), 7 + 60);
     }
 
-    /// Hostile readings of the counts of the other roles: counts far over the budget (`usize::MAX`, a row written
-    /// wrong) hold the relay and its host to the end of the hour, with no overflow; a reading of a later hour (a clock
-    /// ahead of the table's), of an earlier one, or at an instant that starts no hour changes nothing. Race: a lower
-    /// reading of the hour wakes a dial that waits for the hour, with the clock held. Source of truth: the start
-    /// values of the spec and the hour of the test's clock, by hand. The tokio clock, paused, moves only the hang
-    /// guard.
+    /// Hostile readings of the budgets: a time far away (a row of a clock that stepped back, or written wrong) lets one
+    /// connection go and then holds the relay for 5 min, never longer, with no overflow; a time long past is a whole
+    /// budget. Race: a sooner reading wakes a dial that waits, with the clock held; and what the role has not written yet
+    /// counts beside what it read, until it is `written`. Source of truth: the start values of the spec, by hand. The
+    /// tokio clock, paused, moves only the hang guard.
     #[tokio::test(start_paused = true)]
-    async fn others_read_for_one_hour() {
+    async fn told_of_any_time() {
         let clock = FakeClock::new();
-        let (table, metrics) = table(&clock);
-        let (r, other) = (relay(0, 0), relay(1, 0));
-        clock.advance(10 * MINUTE);
-        table.others(&r, UNIX0_MS, usize::MAX, usize::MAX);
-        let rest = Some(50 * MINUTE);
-        assert_eq!(table.try_admit(&r, &at(0), Kind::Live).unwrap_err(), rest);
-        assert_eq!(
-            table.try_admit(&other, &at(0), Kind::Other).unwrap_err(),
-            rest
-        );
+        let (table, _) = table(&clock);
+        let mut changes = table.new_connections();
+        let r = relay(0, 0);
+        let dial = || table.try_admit(&r, &at(0), Kind::Other).map(|s| s.len());
+        let wait = Err(Some(5 * MINUTE));
+        table.told(&r, i64::MAX, i64::MAX);
+        assert_eq!((dial(), dial()), (Ok(1), wait));
 
         let waiting = {
             let (table, r) = (table.clone(), r.clone());
-            tokio::spawn(async move { table.admit(&r, &at(0), Kind::Other).await.unwrap().len() })
+            tokio::spawn(async move {
+                let slots = table.admit(&r, &at(0), Kind::Other).await.unwrap();
+                slots.iter().for_each(|(_, slot)| slot.reached());
+                slots.len()
+            })
         };
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }
         assert!(!waiting.is_finished());
-        table.others(&r, UNIX0_MS, CONNECTIONS_PER_RELAY - 1, 0);
+        table.written(&changes.try_recv().unwrap());
+        told(&table, &clock, &r, CONNECTIONS_PER_RELAY - 1, 0);
         let woke = tokio::time::timeout(HOUR, waiting).await;
-        assert_eq!(woke.unwrap().unwrap(), 1, "the lower reading woke no dial");
-        assert_eq!(clock.now(), 10 * MINUTE);
-        assert_eq!(table.try_admit(&r, &at(0), Kind::Other).unwrap_err(), rest);
+        assert_eq!(woke.unwrap().unwrap(), 1, "the sooner reading woke no dial");
+        assert_eq!(clock.now(), Duration::ZERO);
+        assert_eq!(dial(), wait);
 
-        for hour_ms in [
-            UNIX0_MS + 3_600_000,
-            UNIX0_MS - 3_600_000,
-            UNIX0_MS + 1,
-            i64::MIN,
-            i64::MAX,
-        ] {
-            table.others(&other, hour_ms, usize::MAX, usize::MAX);
+        // The connection of the woken dial is not written: a reading without it holds one less.
+        told(&table, &clock, &r, CONNECTIONS_PER_RELAY - 2, 0);
+        assert_eq!((dial(), dial()), (Ok(1), wait));
+        while let Ok(new) = changes.try_recv() {
+            table.written(&new);
         }
-        assert_eq!(
-            table.try_admit(&other, &at(0), Kind::Other).unwrap().len(),
-            1
-        );
-        // The hour that the reading named comes: it starts at 0 there too.
-        clock.advance(50 * MINUTE);
+        table.told(&r, i64::MIN, i64::MIN);
         for _ in 0..CONNECTIONS_PER_RELAY {
-            assert_eq!(
-                table.try_admit(&other, &at(0), Kind::Other).unwrap().len(),
-                1
-            );
+            assert_eq!(dial(), Ok(1));
         }
-        assert_eq!(metrics.connections_opened.get(), 2 + 12);
+        assert_eq!(dial(), wait);
     }
 
-    /// Race: threads that dial one relay at the same instant, with 10 of its 12 connections of the hour read for the
-    /// other roles, get 2 dials through; threads on 16 relays of a host with 55 of its 60 read get 5: each check and
-    /// its count are one step. Source of truth: the count of the answers `Ok`, and the budget by hand.
+    /// Race: threads that dial one relay at the same instant, with 10 of its 12 connections read for the other roles, get
+    /// 2 dials through; threads on 16 relays of a host with 55 of its 60 read get 5: each check and its count are one
+    /// step. Source of truth: the count of the answers `Ok`, and the budget by hand.
     #[test]
-    fn shared_hour_one_count_across_threads() {
+    fn shared_budget_one_count_across_threads() {
         const THREADS: usize = 16;
         for round in 0..50 {
             let clock = FakeClock::new();
             let (table, _) = table(&clock);
-            table.others(&relay(0, 0), UNIX0_MS, 10, 0);
-            table.others(&relay(0, 1), UNIX0_MS, 0, 55);
+            told(&table, &clock, &relay(0, 0), 10, 0);
+            told(&table, &clock, &relay(0, 1), 0, 55);
             let start = Barrier::new(2 * THREADS);
             let (one, host) = (AtomicUsize::new(0), AtomicUsize::new(0));
             std::thread::scope(|s| {
@@ -1365,47 +1358,34 @@ mod addr {
         }
     }
 
-    /// Restricted clock: the wall clock steps back over the start of the hour after the relay counted 11 of that hour.
-    /// The count holds in the later hour, as the count statement of `relay_status` keeps the later hour: the 12th dial,
-    /// at the earlier wall time, counts there too and goes to the role with that hour, and the relay waits until the
-    /// later hour ends. Source of truth: the hour of the test's clock and the step, by hand.
+    /// Restricted clock: the wall clock steps back after the relay took its 12. By 2 s, the next one is 5 min away as
+    /// before; by 2 h, one goes at once and the next is 5 min away: the relay does not wait until the clock is where it
+    /// was. Source of truth: the steps, by hand.
     #[test]
-    fn step_back_resets_no_count() {
+    fn step_back_holds_no_relay() {
         let clock = FakeClock::new();
         let (table, _) = table(&clock);
-        let mut counted = table.new_connections();
         let r = relay(0, 0);
-        let later = UNIX0_MS + 3_600_000;
-        clock.advance(HOUR + SECOND);
-        for _ in 1..CONNECTIONS_PER_RELAY {
-            table.try_admit(&r, &at(0), Kind::Other).unwrap();
+        let dial = || table.try_admit(&r, &at(0), Kind::Other).map(|s| s.len());
+        let wait = Err(Some(5 * MINUTE));
+        for _ in 0..CONNECTIONS_PER_RELAY {
+            assert_eq!(dial(), Ok(1));
         }
         clock.step(-2_000);
-        table.try_admit(&r, &at(0), Kind::Other).unwrap();
-        assert_eq!(
-            table.try_admit(&r, &at(0), Kind::Other).unwrap_err(),
-            Some(HOUR + SECOND)
-        );
-        for _ in 0..CONNECTIONS_PER_RELAY {
-            let new = counted.try_recv().unwrap();
-            assert_eq!((new.relay, new.hour_ms), (r.clone(), later));
-        }
-        clock.advance(HOUR);
-        assert_eq!(
-            table.try_admit(&r, &at(0), Kind::Other).unwrap_err(),
-            Some(SECOND)
-        );
-        clock.advance(SECOND);
-        table.try_admit(&r, &at(0), Kind::Other).unwrap();
-        assert_eq!(counted.try_recv().unwrap().hour_ms, later + 3_600_000);
+        assert_eq!(dial(), wait);
+        clock.step(-7_200_000);
+        assert_eq!((dial(), dial()), (Ok(1), wait));
+        clock.advance(5 * MINUTE);
+        assert_eq!((dial(), dial()), (Ok(1), wait));
     }
 
-    /// Each dial that the table lets through goes once to `new_connections`, with its relay, host and hour: a live and
-    /// a history dial that open their socket, one whose socket then fails (nothing listens on its port), and one that
-    /// waited for the next hour, with that hour. A dial that ends before the table counts it gives none: the dial guard
-    /// refused its address, its lookup failed, the pause of its host runs, its address has no live place. Restricted: a
-    /// dropped receiver takes nothing more, the table still counts, and a new receiver gets the next. Source of truth:
-    /// the upgrades that the replay relay counts, the hour of the test's clock, and the dials of the test.
+    /// Each dial that the table lets through goes once to `new_connections`, with its relay and time: a live and a history
+    /// dial that open their socket, and one that waited for a connection, with the time it went. One that finds no TCP
+    /// (nothing listens on its port) goes there and comes back, so a relay that is down costs nothing of the budget: 20
+    /// dials in 20 s go. A dial that ends before the table counts it gives none: the dial guard refused its address, its
+    /// lookup failed, the pause of its host runs, its address has no live place. Restricted: a dropped receiver takes
+    /// nothing more, the table still counts, and a new receiver gets the next. Source of truth: the upgrades that the
+    /// replay relay counts, the test's clock, and the dials of the test.
     #[tokio::test]
     async fn new_connections_reported() {
         let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
@@ -1434,7 +1414,8 @@ mod addr {
                 counted.try_recv().unwrap(),
                 NewConnection {
                     relay: open.clone(),
-                    hour_ms: UNIX0_MS
+                    at_ms: UNIX0_MS,
+                    back: false
                 }
             );
         }
@@ -1445,18 +1426,23 @@ mod addr {
             .unwrap()
             .port();
         let refused = url("closed.test", closed);
-        assert_eq!(
-            dial_with(&refused, &tests, &At(LOOPBACK), &table, Kind::Other).await,
-            Some(DialError::PortClosed)
-        );
-        let new = counted.try_recv().unwrap();
-        assert_eq!(
-            (&new.relay, new.host(), new.hour_ms),
-            (&refused, "closed.test", UNIX0_MS)
-        );
+        for n in 0..20 {
+            assert_eq!(
+                dial_with(&refused, &tests, &At(LOOPBACK), &table, Kind::Other).await,
+                Some(DialError::PortClosed),
+                "dial {n}"
+            );
+            for back in [false, true] {
+                let new = counted.try_recv().unwrap();
+                assert_eq!((&new.relay, new.back), (&refused, back));
+            }
+            // An address opens 4 in any second.
+            clock.advance(SECOND);
+        }
+        let now_ms = UNIX0_MS + 20_000;
 
         let pause = Pause {
-            until_ms: UNIX0_MS + 60_000,
+            until_ms: now_ms + 60_000,
             wait_s: 60,
         };
         table.pause(&url("paused.test", port), pause);
@@ -1515,11 +1501,11 @@ mod addr {
             counted.try_recv().is_err(),
             "a dial that the table did not count"
         );
-        assert_eq!(metrics.connections_opened.get(), 3);
+        assert_eq!(metrics.connections_opened.get(), 22);
         assert_eq!(net.counters(0).upgrades.len(), 2);
 
         let late = url("late.test", port);
-        table.others(&late, UNIX0_MS, CONNECTIONS_PER_RELAY, 0);
+        told(&table, &clock, &late, CONNECTIONS_PER_RELAY, 0);
         let waiting = {
             let (table, late) = (table.clone(), late.clone());
             tokio::spawn(async move {
@@ -1530,13 +1516,14 @@ mod addr {
             tokio::task::yield_now().await;
         }
         assert!(counted.try_recv().is_err());
-        clock.advance(HOUR);
+        clock.advance(5 * MINUTE);
         assert_eq!(waiting.await.unwrap(), None);
         assert_eq!(
             counted.try_recv().unwrap(),
             NewConnection {
                 relay: late,
-                hour_ms: UNIX0_MS + 3_600_000
+                at_ms: now_ms + 300_000,
+                back: false
             }
         );
 
@@ -1552,7 +1539,7 @@ mod addr {
         );
         assert_eq!(again.try_recv().unwrap().relay, open);
         assert!(again.try_recv().is_err());
-        assert_eq!(metrics.connections_opened.get(), 6);
+        assert_eq!(metrics.connections_opened.get(), 25);
         assert_eq!(net.counters(0).upgrades.len(), 5);
     }
 
@@ -1810,9 +1797,9 @@ mod addr {
         assert!(table.request(&r).await.is_err());
     }
 
-    /// A connection that is not live and waits for a place of its address, or for the new connections of the hour of
+    /// A connection that is not live and waits for a place of its address, or for a new connection of
     /// its relay, ends with the pause of its host when the pause begins, with the clock where it was: not at the end
-    /// of the pause, and not when a place or the hour comes back. So does a request that waits for the ceiling of its
+    /// of the pause, and not when a place or a connection comes back. So does a request that waits for the ceiling of its
     /// host. One that meets a pause that runs ends at once, with no place and no count. A live connection waits for
     /// the end (`paused_host_holds_no_place`). Source of truth: docs/spec/collect.md#backoff, rule 3 (a request
     /// cannot go out in the pause), and the counters of the table. The tokio clock, paused, moves only the hang guard.

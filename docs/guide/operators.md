@@ -45,7 +45,7 @@ For one installation, all of these together:
 
 | Limit | One relay | All relays of one host |
 |---|---|---|
-| New connections in an hour | 12 | 60 |
+| New connections | 12, and one more each 5 minutes | 60, and one more each minute |
 | Requests in a minute | 20 | 20 |
 | Open sockets | 1 for live, 1 for history, and a check now and then | the same for each relay |
 

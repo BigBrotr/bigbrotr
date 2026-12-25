@@ -29,7 +29,7 @@ async fn addresses(
     url: &RelayUrl,
 ) -> Result<(String, String), LookupError> {
     door.finds(url)?;
-    let r = registry::one(door.store, url.as_str())
+    let r = registry::found(door.store, url.as_str())
         .await?
         .ok_or(LookupError::NoRelay)?;
     let rows: Vec<(String, u32, u32)> = reads

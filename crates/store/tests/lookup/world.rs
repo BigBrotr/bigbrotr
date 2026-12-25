@@ -75,6 +75,8 @@ pub(crate) struct R {
     pub(crate) host: u32,
     pub(crate) state: &'static str,
     pub(crate) health: &'static str,
+    /// Until when the evidence of the relay keeps the word (`health_until`).
+    pub(crate) until: Option<i64>,
     pub(crate) alias_of: Option<u32>,
 }
 
@@ -86,8 +88,14 @@ impl R {
             host,
             state: "active",
             health,
+            until: Some(NOW + DAY),
             alias_of: None,
         }
+    }
+
+    pub(crate) fn until(mut self, until: Option<i64>) -> R {
+        self.until = until;
+        self
     }
 
     pub(crate) fn state(mut self, state: &'static str) -> R {
@@ -154,15 +162,16 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R]) {
     ordered.extend(relays.iter().filter(|r| r.alias_of.is_some()));
     for r in ordered {
         sql.push_str(&format!(
-            "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, alias_of, \
+            "INSERT INTO relay (id, url, norm_version, host, network, state, health, health_until, state_at, alias_of, \
                discovered_at, discovered_source, secret_path) OVERRIDING SYSTEM VALUE \
-             VALUES ({}, {}, 1, {}, '{}', '{}', '{}', {}, {}, {}, 'seed', {});",
+             VALUES ({}, {}, 1, {}, '{}', '{}', '{}', {}, {}, {}, {}, 'seed', {});",
             r.id,
             pq(&r.url),
             r.host,
             r.network(),
             r.state,
             r.health,
+            r.until.map_or("NULL".to_owned(), ts),
             ts(NOW - 30 * DAY),
             opt(r.alias_of),
             ts(NOW - 40 * DAY - i64::from(r.id)),

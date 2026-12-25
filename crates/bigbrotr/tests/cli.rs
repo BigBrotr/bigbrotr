@@ -2201,8 +2201,9 @@ async fn doctor_and_scrub_in_a_pipe() {
     };
     let doc: Value = serde_json::from_str(&run(&["doctor", "--json"])).unwrap();
     let text = run(&["doctor"]);
+    // No role has written a row, so nothing says that there is nothing to do.
     let answer = format!(
-        "answer\tThe record is whole: {} checks passed. Nothing to do.\n",
+        "answer\tThe record is whole: {} checks passed.\n",
         doc["summary"]["ok"]
     );
     let rows = text
@@ -3264,7 +3265,7 @@ async fn a_start_that_fails_grows_old() {
                 .execute(
                     "INSERT INTO role_status (role, at, state, since, fields) VALUES \
                      ($1, now() - interval '2 hours', 'stopped', now() - interval '3 hours', \
-                      '{\"last\": 7, \"answered_ms\": 1, \"evaluated_ms\": 1}') \
+                      '{\"last\": 7, \"evaluated_ms\": 1}') \
                      ON CONFLICT (role) DO UPDATE SET at = excluded.at, state = 'stopped', since = excluded.since, \
                        fields = excluded.fields",
                     &[&role],
@@ -3541,7 +3542,7 @@ async fn sql_through_the_binary() {
     );
 }
 
-/// The commands that dial a relay inside the hourly budget that collect, the census and the CLI share
+/// The commands that dial a relay inside the budget that collect, the census and the CLI share
 /// (docs/spec/collect.md#limits).
 mod host {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -3642,17 +3643,12 @@ mod host {
         assert_eq!(agents, [Some(want.as_str())]);
     }
 
-    /// The UTC hour of `t`, in hours since 1970.
-    fn hour(t: SystemTime) -> u64 {
-        t.duration_since(UNIX_EPOCH).unwrap().as_secs() / 3_600
-    }
-
-    // Property: `relay check` against a replay relay counts its new connection in the `conns_hour` of the relay, not
-    // of another relay of its host with a lower id; with the host's 60 connections of the hour already counted, or
-    // the host paused, it exits 1 with the wait named and opens no socket; with PostgreSQL unreachable it opens none
-    // either: no dial without its count. It writes no `checks` row. Its upgrade carries the `User-Agent` of net. Source
-    // of truth: the upgrades that the replay server read, `relay_status` read by SQL, the limits of
-    // docs/spec/collect.md#limits (12 a relay and 60 a host per UTC clock hour; the pause wins), and
+    // Property: `relay check` against a replay relay counts its new connection in the `conns_day` of the relay, not
+    // of another relay of its host with a lower id; with the host's 60 connections taken, or the host paused, it exits
+    // 1 with the end of the wait named, a minute later for the connections, and opens no socket; with PostgreSQL
+    // unreachable it opens none either: no dial without its count. It writes no `checks` row. Its upgrade carries the
+    // `User-Agent` of net. Source of truth: the upgrades that the replay server read, `relay_status` read by SQL, the
+    // limits of docs/spec/collect.md#limits (60 to a host, one back each minute; the pause wins), and
     // docs/spec/cli.md#exit-codes (1: a retry later can pass).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cli_in_budget() {
@@ -3674,10 +3670,10 @@ mod host {
         assert!(other.0 < relay.0);
         let key = i32::try_from(relay.0).unwrap();
         let upgrades = || net.counters(0).upgrades.len();
-        let conns = async || -> i16 {
+        let conns = async || -> i32 {
             db.postgres()
                 .query_one(
-                    "SELECT conns_hour FROM relay_status WHERE relay = $1",
+                    "SELECT conns_day FROM relay_status WHERE relay = $1",
                     &[&key],
                 )
                 .await
@@ -3685,7 +3681,7 @@ mod host {
                 .get(0)
         };
 
-        // The first connection of the relay's row: counted, whatever the hour.
+        // The first connection of the relay's row.
         let (code, doc) = probe(&db, &pg, &url).await;
         assert_eq!(code, Some(0), "{doc}");
         assert_eq!(doc["class"], "paged");
@@ -3709,19 +3705,23 @@ mod host {
         );
         assert_eq!(upgrades(), 1);
 
-        // The host at its 60 of this hour, all of the other relay. A case in which the UTC hour turned runs again: its
-        // 60 were of the hour before.
+        // The host with its 60 taken, all by the other relay. A case in which one can be back runs again.
         let c = Coordination::connect(&pg).await.unwrap();
-        let (code, doc, before, at) = loop {
-            let at = SystemTime::now();
+        let (code, doc, before, next) = loop {
+            let at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
             for _ in 0..60 {
+                let at = UNIX_EPOCH + Duration::from_secs(at);
                 c.count_connection(other, at).await.unwrap();
             }
             let (before, counted) = (upgrades(), conns().await);
             let (code, doc) = probe(&db, &pg, &url).await;
-            if hour(SystemTime::now()) == hour(at) {
+            let next = at + 60;
+            if SystemTime::now() < UNIX_EPOCH + Duration::from_secs(next) {
                 assert_eq!(conns().await, counted, "{doc}");
-                break (code, doc, before, at);
+                break (code, doc, before, next);
             }
         };
         assert_eq!(
@@ -3730,13 +3730,14 @@ mod host {
             "{doc}"
         );
         assert_eq!(upgrades(), before);
-        let next = format!("{:02}:00:00 UTC", (hour(at) + 1) % 24);
+        let (h, m, s) = (next / 3_600 % 24, next / 60 % 60, next % 60);
+        let next = format!("{h:02}:{m:02}:{s:02} UTC");
         assert!(
             doc["detail"].as_str().unwrap().contains(&next),
             "{doc} {next}"
         );
 
-        // A pause of the host: no dial until its end, the pause named before the count of the hour.
+        // A pause of the host: no dial until its end, the pause named before the spent budget.
         let until = SystemTime::now() + Duration::from_secs(7_200);
         c.pause_host(relay, SystemTime::now(), until, 7_200)
             .await

@@ -21,7 +21,7 @@ use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{self, PRUNE_PAUSE, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::Lane;
+use bigbrotr_store::writer::{Lane, Lanes};
 use serde_json::json;
 
 fn t(ms: u64) -> SystemTime {
@@ -164,7 +164,7 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
             marked_days: marked_day::list(pg).await.unwrap(),
             roles: role_status::list(pg).await.unwrap(),
             sessions: Sessions::new(),
-            open_epoch: None,
+            open_epoch: Lanes::default(),
             seen: seen::read(pg).await.unwrap(),
             path: None,
         }
@@ -542,7 +542,7 @@ async fn snapshot_is_one_state() {
                 marked_days: marked_day::list(&plain).await.unwrap(),
                 roles: role_status::list(&plain).await.unwrap(),
                 sessions: Sessions::new(),
-                open_epoch: None,
+                open_epoch: Lanes::default(),
                 seen: seen::read(&plain).await.unwrap(),
                 path: None,
             }
@@ -1209,8 +1209,8 @@ async fn role_statuses_with_the_chain_held() {
 // coordination::sessions_of_the_roles. Property: a role is alive from the take of its schema lock to the end of its
 // connection, by its name and with the start of its session, beside a row of any age: none before, two roles, one after
 // the other let go; so is a role that waits for a prune, by its own lock, beside the prune that holds the pause. A
-// session that holds another lock, or that waits with no lock, is no role. The oldest open epoch
-// is that of collect, never one of an import. Source of truth: the locks taken here, `pg_stat_activity`, and the rows
+// session that holds another lock, or that waits with no lock, is no role. The open epoch of
+// each lane of collect is its own, never one of an import. Source of truth: the locks taken here, `pg_stat_activity`, and the rows
 // of `open_epoch` written here with SQL.
 #[tokio::test]
 async fn sessions_of_the_roles() {
@@ -1223,7 +1223,10 @@ async fn sessions_of_the_roles() {
         .await
         .unwrap();
     let s = c.snapshot(1).await.unwrap();
-    assert_eq!((s.sessions, s.open_epoch), (Sessions::new(), None));
+    assert_eq!(
+        (s.sessions, s.open_epoch),
+        (Sessions::new(), Lanes::default())
+    );
 
     let collect = SchemaLock::shared(db.store(), "collect").await.unwrap();
     let census = SchemaLock::shared(db.store(), "census").await.unwrap();
@@ -1246,8 +1249,12 @@ async fn sessions_of_the_roles() {
     .await
     .unwrap();
     let s = c.snapshot(1).await.unwrap();
-    assert_eq!(s.sessions, started.iter().cloned().collect());
-    assert_eq!(s.open_epoch, Some(9));
+    assert_eq!(s.sessions.live, started.iter().cloned().collect());
+    let open = Lanes {
+        live: Some(12),
+        bulk: Some(9),
+    };
+    assert_eq!(s.open_epoch, open);
     assert_eq!(
         db.store().roles_alive().await.unwrap(),
         (vec![], s.sessions)
@@ -1255,7 +1262,7 @@ async fn sessions_of_the_roles() {
 
     census.unwrap().release().await.unwrap();
     let (_, alive) = db.store().roles_alive().await.unwrap();
-    assert_eq!(alive.keys().collect::<Vec<_>>(), ["collect"]);
+    assert_eq!(alive.live.keys().collect::<Vec<_>>(), ["collect"]);
 
     // A collect that waits for a prune holds no schema lock, and its session is the sign of its life.
     collect.unwrap().release().await.unwrap();
@@ -1263,9 +1270,12 @@ async fn sessions_of_the_roles() {
         .await
         .unwrap();
     let (_, alive) = db.store().roles_alive().await.unwrap();
-    assert_eq!(alive.keys().collect::<Vec<_>>(), [PRUNE_PAUSE]);
+    assert_eq!(alive.live.keys().collect::<Vec<_>>(), [PRUNE_PAUSE]);
     let waits = Waiting::open(db.store(), "collect").await.unwrap();
     let (_, alive) = db.store().roles_alive().await.unwrap();
-    assert_eq!(alive.keys().collect::<Vec<_>>(), ["collect", PRUNE_PAUSE]);
+    assert_eq!(
+        alive.live.keys().collect::<Vec<_>>(),
+        ["collect", PRUNE_PAUSE]
+    );
     drop(waits);
 }

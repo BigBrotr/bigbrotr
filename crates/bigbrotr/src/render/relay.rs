@@ -10,6 +10,7 @@ use bigbrotr_core::doc::{
     RelayCountsDoc, RelayDoc, RelayItem, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::{Failing, Standing, Words, sentence};
+use bigbrotr_core::service::Service;
 use bigbrotr_core::shell_word;
 use bigbrotr_query::missing;
 use bigbrotr_store::lookup::Candidates;
@@ -22,8 +23,8 @@ use super::form::{
 use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words, wrap};
-use super::status::relays::beyond;
-use super::status::{duration, reads_nothing, runs, start};
+use super::status::relays::{SPENT, beyond};
+use super::status::{Next, duration, reads_nothing, runs};
 use crate::cli::Style;
 use crate::relay::RelayShown;
 use crate::site::here;
@@ -575,14 +576,18 @@ fn standing(r: &RelayItem) -> Standing<'_> {
 fn held(collect: Option<&CollectNow>) -> Option<(String, Vec<String>)> {
     let Some(c) = collect else {
         let why = "Collect has not started yet: it reads no relay.";
-        return Some((why.to_owned(), start("collect").to_vec()));
+        return Some((why.to_owned(), vec![Service::Collect.start()]));
     };
     if !runs(c.state) {
         let why = "Collect does not run: it reads no relay.";
-        return Some((why.to_owned(), start("collect").to_vec()));
+        return Some((why.to_owned(), vec![Service::Collect.start()]));
     }
-    let (why, fix) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref())?;
-    Some((why, fix.map(str::to_owned).into_iter().collect()))
+    let (why, next) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref())?;
+    let fix = match next {
+        Next::Run(fix) => fix,
+        Next::Nothing | Next::Said => Vec::new(),
+    };
+    Some((why, fix))
 }
 
 /// How the relay is, what collect does with it, and the way forward.
@@ -592,7 +597,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
     let asks_login = doc.refused.login_ms.is_some() && doc.health != Some(Health::Down);
     let is = match doc.state {
         RelayState::Alias => {
-            let is = "This URL is another address of a relay. Nothing to do.";
+            let is = "This URL is another address of a relay.";
             return (is.to_owned(), Vec::new());
         }
         RelayState::Blocked => {
@@ -612,6 +617,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
             Some(Health::Up) if doc.failing.is_some() => "is up, but not always",
             Some(Health::Up) => "is up",
             Some(Health::Down) => "is down",
+            Some(Health::Unknown) if doc.latest.open.is_some() => "has no check of the last hours",
             Some(Health::Unknown) => "was not checked yet",
             None => "is not checked by this installation",
         },
@@ -636,9 +642,10 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         Some("revisit") => ", and is read once a day",
         Some("refused") => ": it is asked again when its pause ends",
         Some("backoff") => ": it is asked again by itself",
+        Some("spent") => ", and collect waits for its next new connection",
         Some(_) => ", and collect connects to it now",
     };
-    (format!("This relay {is}{read}. Nothing to do."), Vec::new())
+    (format!("This relay {is}{read}."), Vec::new())
 }
 
 /// The URL, `204 · clearnet · class nip77`, then the line `state` with its mark and the sentence of the relay
@@ -729,7 +736,14 @@ fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
             .map(|f| format!("asks {}", asks(f)))
             .collect(),
     );
-    if now.attempts > 0 {
+    if l.socket == "spent" {
+        // `attempts` counts the one that waits.
+        let next = now.next_attempt_ms;
+        lines.push(vec![next.map_or_else(
+            || SPENT.to_owned(),
+            |t| format!("{SPENT}: the next at {} UTC", second(t)),
+        )]);
+    } else if now.attempts > 0 {
         let mut wait = vec![counted(
             style,
             unsigned(now.attempts),
@@ -771,10 +785,12 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
         "host",
         &[
             vec![
-                format!(
-                    "requests today {} (at most {} a minute)",
-                    n(h.requests_today),
-                    h.requests_per_minute_max
+                h.requests_per_minute_max.map_or_else(
+                    || format!("requests today {}", n(h.requests_today)),
+                    |max| {
+                        let today = n(h.requests_today);
+                        format!("requests today {today} (at most {max} a minute)")
+                    },
                 ),
                 format!("refusals today {}", n(h.refusals_today)),
                 h.paused_until_ms.map_or_else(
@@ -782,13 +798,22 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
                     |until| format!("paused until {} UTC", second(until)),
                 ),
             ],
-            vec![format!(
-                "new connections this hour {} of {} (host {} of {})",
-                n(h.relay_connections_hour),
-                h.relay_connections_hour_max,
-                n(h.host_connections_hour),
-                h.host_connections_hour_max
-            )],
+            [
+                Some(format!(
+                    "new connections left {} of {} ({})",
+                    h.relay_connections_left,
+                    h.relay_connections_max,
+                    match (h.host_connections_left, h.host_connections_max) {
+                        (Some(left), Some(max)) => format!("host {left} of {max}"),
+                        _ => "your own host: no limit".to_owned(),
+                    }
+                )),
+                h.next_connection_ms
+                    .map(|t| format!("the next at {} UTC", second(t))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         ],
     );
     let of = |result: &str| {

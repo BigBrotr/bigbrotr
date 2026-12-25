@@ -369,7 +369,7 @@ async fn locator_equals_events() {
         .collect();
     assert_eq!(meta.len(), 1, "{meta:?}");
     assert!(meta[0].starts_with("d/k/"), "{meta:?}");
-    for tbl in [Locator::Tags, Locator::ByAuthor] {
+    for tbl in [Locator::IdIndex, Locator::Tags, Locator::ByAuthor] {
         let sql = format!(
             "SELECT DISTINCT concat(_partition_id, ' ', toString(kind IN (4, 78, 1059, 30078))) AS p FROM {} ORDER BY p",
             tbl.as_str()

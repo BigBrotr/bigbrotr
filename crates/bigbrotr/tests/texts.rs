@@ -319,9 +319,10 @@ fn operators_page_has_the_limits_of_the_code() {
     let day = 86_400_000;
     for words in [
         format!(
-            "| New connections in an hour | {} | {} |",
-            addr::CONNECTIONS_PER_RELAY,
-            addr::CONNECTIONS_PER_HOST
+            "| New connections | {}, and one more each {} minutes | {}, and one more each minute |",
+            pace::RELAY_CONNS.size,
+            pace::RELAY_CONNS.every_ms / 60_000,
+            pace::HOST_CONNS.size
         ),
         format!("| Requests in a minute | {requests} | {requests} |"),
         format!(

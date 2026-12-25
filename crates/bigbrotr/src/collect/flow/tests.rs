@@ -24,6 +24,7 @@ use bigbrotr_store::chain as store_chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::disk;
+use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor::{self, Live};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{
@@ -1451,6 +1452,7 @@ fn from_snapshot(s: &net_status::Status) -> Vec<String> {
         net_status::Socket::Connected => "connected",
         net_status::Socket::Backoff => "backoff",
         net_status::Socket::Refused => "refused",
+        net_status::Socket::Spent => "spent",
         net_status::Socket::Revisit => "revisit",
     };
     // Each replay relay of the test answers: the words of a failure and a refusal are a case of `rows::tests`.
@@ -2072,7 +2074,8 @@ async fn paused_role_waits_without_the_lock() {
         .unwrap();
     let (ticks, rx) = mpsc::channel(1);
     ticks.send(at(0)).await.unwrap();
-    tokio::time::timeout(DEADLINE, super::super::gone(stores, rx, None))
+    let engines = LastLook::default();
+    tokio::time::timeout(DEADLINE, super::super::gone(stores, rx, None, &engines))
         .await
         .expect("a row left by a killed migrate ends the wait at the first tick");
 
@@ -2098,7 +2101,8 @@ async fn paused_role_waits_without_the_lock() {
         () = announced(&clock) => {}
     }
     let (ticks, rx) = mpsc::channel(1);
-    let mut wait = std::pin::pin!(super::super::gone(stores, rx, None));
+    let engines = LastLook::default();
+    let mut wait = std::pin::pin!(super::super::gone(stores, rx, None, &engines));
     // One tick waits in the channel: the third goes in only once the read of the first has ended.
     for n in 0..3 {
         tokio::time::timeout(DEADLINE, async {
@@ -2110,6 +2114,7 @@ async fn paused_role_waits_without_the_lock() {
         .await
         .expect("a tick of the wait asked for the schema lock and waits behind the exclusive hold");
     }
+    assert_eq!(engines.answer(), Ok(()), "a paused role is ready");
     assert_eq!(shared_requests(&db).await, 0);
 
     clock.set(300_000);

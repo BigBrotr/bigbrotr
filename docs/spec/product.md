@@ -176,7 +176,7 @@ Release: v0.3, v0.4, v0.5, v0.6, v0.9
 Enter at every question gives the default installation, which is exactly the key defaults: the whole network (`"discovered"`; at v0.3 and v0.4 it means the relays of the seed list plus the relays the user adds, and discovery from events arrives at v0.5), every kind `full` except the encrypted kinds (`lean`) and the ephemeral kinds (`skip`), all history, provenance on, clearnet, and memory equal to the computed need. Why:
 
 - It is the product's sentence and the v0.3 target.
-- The 20 best hosts give only 64.8% of the distinct events (measured, test corpus by host), so a small default is a biased sample with no relay statistics worth reading.
+- The best 20 relays give only 31.7% of the distinct events (measured on the 6 h of the first seed list; 64.8% on the test corpus, by host), so a small default is a biased sample with no relay statistics worth reading.
 - With sockets computed from the relays and the bandwidth, the whole network needs about 7 GB of memory (estimate, [config.md#shares](config.md#shares)).
 - `encrypted = "lean"` keeps every byte an analysis can read and drops the ciphertext, 43.5% of the raw content bytes (measured, test corpus).
 

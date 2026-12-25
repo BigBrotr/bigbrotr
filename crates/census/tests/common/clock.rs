@@ -48,7 +48,7 @@ impl chain::Clock for Going<'_> {
 
 /// The time of the census clock plus each wait of the table and of the checks, which ends at once. So the waits of a
 /// round (the opens of an address in a second, the gap between two starts on a host, the minute of the requests) pass
-/// with no sleep, and the hourly counts and the pauses follow the census clock.
+/// with no sleep, and the budgets and the pauses follow the census clock.
 #[derive(Clone)]
 pub(crate) struct Virtual {
     census: Manual,
@@ -71,9 +71,10 @@ impl Virtual {
     }
 
     /// The same time for a dialer that waits for no more than the minute of the requests: a longer wait is a
-    /// `LongWait`. The next longer limit is the hour, and no dial of the census waits for it (docs/spec/census.md#pace).
+    /// `LongWait`. The next longer one is the 5 min until a relay has a new connection, and no dial of the census waits for
+    /// it (docs/spec/census.md#pace).
     #[allow(dead_code, reason = "not every binary has a run of rounds")]
-    pub(crate) fn no_hour(&self) -> Virtual {
+    pub(crate) fn a_minute_at_most(&self) -> Virtual {
         Virtual {
             longest: Duration::from_secs(60),
             ..self.clone()
@@ -122,7 +123,7 @@ pub(crate) struct LongWait {
 impl Future for LongWait {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        assert!(!self.polled, "a dial waits for the next hour");
+        assert!(!self.polled, "a dial waits for a new connection");
         self.polled = true;
         cx.waker().wake_by_ref();
         Poll::Pending

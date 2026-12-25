@@ -97,15 +97,27 @@ pub(crate) async fn clear_marks(db: &TempDb) {
         .unwrap();
 }
 
-// Property: a start of the engine or of the host gives `collect_span` the rows that it lost, from those of `sessions` and
-// `checks`, and adds nothing to the rows that are there; a check with no start since the last one does not. Source of
-// truth: docs/spec/data.md#collect-span, and the times of the rows written here.
+// Property: a start of the engine or of the host gives the small tables of the views, `collect_span` and `session_span`,
+// the rows that they lost, from those of `sessions` and `checks`, and adds nothing to the rows that are there; a check
+// with no start since the last one does not. Each statement that fills them has the limits of a job
+// (docs/spec/flow.md#jobs-limits) and reads the sessions of one month alone, so its memory does not grow with the record.
+// Source of truth: docs/spec/data.md#collect-span and #session-span, and the rows written here.
 #[tokio::test]
-async fn collect_span_is_whole_after_a_restart() {
+async fn the_tables_of_the_views_are_whole_after_a_restart() {
     let db = TempDb::new().await;
     let (ch, now) = (db.clickhouse(), at(noon(D)));
     let run = async |sql: &str| ch.query(sql).execute().await.unwrap();
-    run("INSERT INTO sessions (id, relay, method, started, ended) VALUES (1, 7, 'live', 1000, 0), (2, 7, 'req', 2000, 3000)").await;
+    run(
+        "INSERT INTO sessions (id, relay, method, started, ended, t_from, t_to, status) VALUES \
+         (1, 7, 'live', 1000, 0, 0, 0, 'open'), (2, 7, 'req', 2000, 3000, 50, 60, 'ok')",
+    )
+    .await;
+    // of the two months after it
+    run(
+        "INSERT INTO sessions (id, relay, method, started, ended, t_from, t_to, status) VALUES \
+         (3, 7, 'req', 3000000, 3000001, 60, 70, 'ok'), (4, 7, 'neg', 6000000, 6000001, 70, 80, 'ok')",
+    )
+    .await;
     run("INSERT INTO checks (type, relay, at, method) VALUES ('open', 8, 5000, 128), ('live', 9, 6000, 128), \
          ('open', 7, 9000, 1)")
     .await;
@@ -118,8 +130,18 @@ async fn collect_span_is_whole_after_a_restart() {
         .await
         .unwrap()
     };
-    let whole = vec![(7, 1000, 3000), (8, 5000, 5000)];
+    let spans = async || -> Vec<(u32, u64, u64)> {
+        ch.query(
+            "SELECT DISTINCT relay, s.1, s.2 FROM session_span ARRAY JOIN spans AS s ORDER BY ALL",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+    };
+    let whole = vec![(7, 1000, 6_000_001), (8, 5000, 5000)];
     assert_eq!(rows().await, whole);
+    let covered = [(7, 50, 60), (7, 60, 70), (7, 70, 80)];
+    assert_eq!(spans().await, covered);
     for (boot, lost, found) in [
         ("boot-a", true, whole.clone()),
         ("boot-a", true, Vec::new()),
@@ -128,10 +150,22 @@ async fn collect_span_is_whole_after_a_restart() {
     ] {
         if lost {
             run("TRUNCATE TABLE collect_span").await;
+            run("TRUNCATE TABLE session_span").await;
         }
         repair::run(db.store(), boot, now).await.unwrap();
         assert_eq!(rows().await, found, "{boot}");
+        let covered = if found.is_empty() { &[][..] } else { &covered };
+        assert_eq!(spans().await, covered, "{boot}");
     }
+    let fills: Vec<(String, u64)> = db
+        .query_log(
+            "SELECT Settings['workload'], written_rows FROM system.query_log WHERE type = 'QueryFinish' \
+             AND current_database = ? AND startsWith(query, 'INSERT INTO session_span')",
+            9,
+        )
+        .await;
+    // three repairs, each of three months with one window
+    assert_eq!(fills, vec![("jobs".to_owned(), 1); 9]);
 }
 
 // Property: with no stored check, a ClickHouse start older in the checkpoint than the engine's (3 s: two reads of one

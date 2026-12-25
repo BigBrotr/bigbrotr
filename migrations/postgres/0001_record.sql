@@ -11,7 +11,8 @@
 CREATE TABLE host (                      -- one row per host name; relay.host references it
   id      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   name    text NOT NULL UNIQUE,          -- lower case, IDN in punycode
-  network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki'))
+  network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki')),
+  conns_full timestamptz               -- when all 60 new connections of the budget of the host are back, one each minute (collect.md#limits); NULL = none taken yet
 );
 
 CREATE TABLE relay (
@@ -21,7 +22,9 @@ CREATE TABLE relay (
   host              integer REFERENCES host(id),   -- NULL for import pseudo relays
   network           text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki', 'import')),
   state             text NOT NULL CHECK (state IN ('active', 'dormant', 'alias', 'blocked')),
-  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),
+  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),  -- the word of the last judged round; a reader shows it until health_until
+  evidence_at       timestamptz,               -- newest evidence that the census judged of the relay (census.md#health-word); NULL before the first
+  health_until      timestamptz,               -- until when that evidence keeps the word of health; NULL: no word holds
   state_at          timestamptz NOT NULL,
   alias_of          integer REFERENCES relay(id),  -- set only when state = 'alias'
   alias_method      text CHECK (alias_method IN ('live-v1', 'import', 'operator')),  -- import: an alias state an import brought; operator: bigbrotr relay alias
@@ -138,8 +141,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   outcome_reason text,                   -- check reason of census.md#check-result, or the refused answer
   outcome_at     timestamptz,
   failed_run     smallint NOT NULL DEFAULT 0,  -- failed new connections in a row; a counter for status only (the census reads the checks rows)
-  hour_start     timestamptz,            -- start of the current hour of the connection budget
-  conns_hour     smallint NOT NULL DEFAULT 0,  -- new connections and NIP-11 GETs of all roles and the CLI in that hour; per host: the sum over its relays
+  conns_full     timestamptz,            -- when all 12 new connections of the budget of the relay are back, one each 5 min; NIP-11 GETs, all roles and the CLI count (collect.md#limits)
   day            date,                   -- the UTC day of the counters below
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
@@ -379,7 +381,6 @@ INSERT INTO collect_stop (id) VALUES (1) ON CONFLICT DO NOTHING;
 CREATE TABLE seen (                      -- v0.3: one row for each lane, made by its first epoch transaction and added to by each one (migrate writes none): what collect has written since its first start; an import is not in it
   lane          text PRIMARY KEY CHECK (lane IN ('live', 'bulk')),
   events        bigint NOT NULL,         -- new bodies: an id that the record held before the epoch is not one
-  sightings     bigint NOT NULL,         -- sighting rows
   relays        integer[] NOT NULL,      -- the relays that gave a sighting, each once
   since         timestamptz NOT NULL,    -- the seal of the first epoch
   ins           integer NOT NULL,        -- the insert day of the newest epoch, a day number as ins of the record
@@ -393,6 +394,11 @@ CREATE TABLE role_status (               -- v0.3: one row per role but collect, 
   state  text NOT NULL CHECK (state IN ('running', 'idle', 'stopped')),  -- never 'stale': a reader judges that from at
   since  timestamptz NOT NULL,           -- the start of this run of the role: since_ms of api.md#res-status
   fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them; and config_loaded, the hash of what the role runs (config.md#reload)
+);
+
+CREATE TABLE role_start (                -- one row per role that ever started after a run with no clean stop (flow.md#alerts, RoleDown)
+  role    text PRIMARY KEY CHECK (role IN ('collect', 'census', 'serve', 'maintain')),
+  unclean timestamptz[] NOT NULL         -- those starts, the oldest first: the newest one and those of the 10 min before it
 );
 
 -- Only the rows that the census has not copied to ClickHouse yet, so the read of each round stays small

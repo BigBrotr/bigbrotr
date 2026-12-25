@@ -285,8 +285,7 @@ async fn writes_without_collect() {
     }
     let counters = [
         "probed_at",
-        "hour_start",
-        "conns_hour",
+        "conns_full",
         "day",
         "conns_day",
         "requests_day",

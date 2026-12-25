@@ -1,11 +1,13 @@
 //! `governor`: the one row of the governor, upserted by collect every 10 s. maintain and the import read it before
 //! each heavy step; `status` reads it with ClickHouse down (docs/spec/flow.md#governor, docs/spec/flow.md#status).
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
+use super::role_status::UNCLEAN;
 use super::{Json, get, json_text, text_enum};
+use crate::coordination::COLLECT;
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -119,12 +121,22 @@ pub async fn stop_collect(c: &impl GenericClient) -> Result<(), Error> {
 }
 
 /// A start of collect at `at_ms`: a part that says `stopped` says when collect started in its place, so the part of a
-/// start that fails grows old and `RoleDown` judges it. Any other part stays as it is, as in `role_status::start`.
-pub async fn start_collect(c: &impl GenericClient, at_ms: i64) -> Result<(), Error> {
+/// start that fails grows old and `RoleDown` judges it. Any other part stays as it is, and the start is one after a run
+/// with no clean stop, as in `role_status::start`.
+pub async fn start_collect(c: &impl GenericClient, at_ms: i64, counts: bool) -> Result<(), Error> {
+    let at = SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(at_ms).unwrap_or(0));
     c.execute(
-        "UPDATE governor SET stages = jsonb_set(stages #- '{collect,stopped}', '{collect,started_ms}', to_jsonb($1::bigint)) \
-         WHERE stages #> '{collect,stopped}' = 'true'",
-        &[&at_ms],
+        &format!(
+            "WITH ended AS (SELECT coalesce(stages #> '{{collect,stopped}}' = 'true', false) \
+                              OR coalesce(stages #> '{{collect,started_ms}}' = to_jsonb($3::bigint), false) \
+                              OR NOT $4 AS clean \
+                            FROM governor WHERE stages ? 'collect'), \
+               started AS (UPDATE governor SET stages = \
+                             jsonb_set(stages #- '{{collect,stopped}}', '{{collect,started_ms}}', to_jsonb($3::bigint)) \
+                           WHERE stages #> '{{collect,stopped}}' = 'true') \
+             {UNCLEAN}"
+        ),
+        &[&COLLECT, &at, &at_ms, &counts],
     )
     .await
     .map_err(pg_error("write the start of collect into the governor row"))?;

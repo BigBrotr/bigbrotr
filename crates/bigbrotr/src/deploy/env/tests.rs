@@ -1,16 +1,17 @@
 use super::*;
 use crate::date::Date;
 
-/// The generated files of an install folder with `keys` in `[resources]`, on a machine of `machine` cores.
-fn planned(keys: &str, machine: u64) -> Result<Vec<Planned>, Refusal> {
-    let text = format!("[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\n{keys}\n");
+/// What `config env` makes of an install folder with `keys` at the end of its `bigbrotr.toml` and `env` at the end of
+/// its `.env`, on a machine of `machine` cores.
+fn plan_of(keys: &str, env: &str, machine: u64) -> Result<Plan, Refusal> {
+    let text = format!("[collect]\nrelays = [\"wss://relay.example.com\"]\n{keys}\n");
     let list = "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.example.com  # 0.178 1\n";
     let seeds = crate::config::seeds::parse(list).unwrap();
     let checked = crate::config::check_text(text, Date::new(2026, 12, 23).unwrap(), &seeds);
-    let env = "BIGBROTR_DATA=./data\nBIGBROTR_UID=1000\nBIGBROTR_GID=1000\n";
+    let env = format!("BIGBROTR_DATA=./data\nBIGBROTR_UID=1000\nBIGBROTR_GID=1000\n{env}");
     plan(Input {
         read: Vec::new(),
-        env: DotEnv::parse(env.to_owned()).ok().unwrap(),
+        env: DotEnv::parse(env).ok().unwrap(),
         toml: Toml::of(&checked).unwrap(),
         made: Vec::new(),
         admin: String::new(),
@@ -21,7 +22,53 @@ fn planned(keys: &str, machine: u64) -> Result<Vec<Planned>, Refusal> {
         own_compose: false,
         cores: machine,
     })
-    .map(|plan| plan.files)
+}
+
+/// The generated files with `keys` in `[resources]`.
+fn planned(keys: &str, machine: u64) -> Result<Vec<Planned>, Refusal> {
+    plan_of(&format!("[resources]\n{keys}"), "", machine).map(|plan| plan.files)
+}
+
+/// Property: a change that gives an engine another start changes the hash of that engine, so `status` names it as not
+/// applied before `docker compose up -d` stops it; a change that Compose does not make it again for changes neither.
+/// Source of truth: the lines of each engine in the release `compose.yaml` (docs/spec/deploy.md#compose-yaml), and that
+/// ClickHouse reads `users.d` again while it runs (docs/spec/deploy.md#engine-settings).
+#[test]
+fn an_engine_is_applied_by_what_it_starts_with() {
+    let (small, large) = (
+        "[resources]\nmemory = \"11GB\"",
+        "[resources]\nmemory = \"24GB\"",
+    );
+    let hashes = |keys: &str, env: &str| {
+        let plan = plan_of(keys, env, 4).unwrap_or_else(|_| panic!("{keys} {env}"));
+        [Service::Clickhouse, Service::Postgres].map(|engine| {
+            let hash = plan.hashes.iter().find(|(s, _)| *s == engine);
+            hash.unwrap().1.clone()
+        })
+    };
+    let is = hashes(small, "");
+    for (keys, env, changed) in [
+        (small, "", [false, false]),
+        // PostgreSQL has the same part at each memory (docs/spec/config.md#shares).
+        (large, "", [true, false]),
+        (
+            "[resources]\nmemory = \"11GB\"\n[resources.memory_parts]\npostgres = \"512MB\"",
+            "",
+            [true, true],
+        ),
+        (small, "BIGBROTR_SQL_PORT=8124\n", [true, false]),
+        (small, "BIGBROTR_MTU=1400\n", [true, true]),
+        (small, "BIGBROTR_HTTP_PORT=7071\n", [false, false]),
+        (
+            "networks = [\"clearnet\"]\n[resources]\nmemory = \"11GB\"",
+            "",
+            [false, false],
+        ),
+    ] {
+        let now = hashes(keys, env);
+        let differs = [now[0] != is[0], now[1] != is[1]];
+        assert_eq!(differs, changed, "{keys} {env}");
+    }
 }
 
 /// Property: the settings of the engines follow `memory` and the cores of the machine, by the table of
@@ -34,7 +81,7 @@ fn engine_settings_follow_the_machine() {
     // 256 MiB: an eighth, a 16th and a 256th.
     const POSTGRES: &str = "  postgres:\n    command: [postgres, -c, shared_buffers=32MB, -c, maintenance_work_mem=16384kB, \
                             -c, work_mem=1024kB, -c, hash_mem_multiplier=1, -c, max_connections=50, \
-                            -c, backend_flush_after=256kB, -c, autovacuum_max_workers=2, -c, max_parallel_workers_per_gather=0, -c, jit=off]\n";
+                            -c, backend_flush_after=256kB, -c, autovacuum_max_workers=2, -c, max_parallel_workers_per_gather=0, -c, jit=off, -c, bigbrotr.applied=";
     let of = |files: &[Planned], path: &str| -> String {
         let file = files.iter().find(|f| f.path == path);
         file.unwrap_or_else(|| panic!("{path}")).text.clone()

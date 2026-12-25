@@ -17,6 +17,7 @@ use tokio::time::Instant;
 
 use crate::cli::Failure;
 use crate::config::Config;
+use crate::login::User;
 
 /// The SOCKS5 proxy of Tor relays (docs/spec/census.md#networks), and its value with none set: the `tor` service.
 const TOR_PROXY: &str = "BIGBROTR_TOR_PROXY";
@@ -48,20 +49,37 @@ impl Stopped {
 /// failure.
 pub(crate) fn starts(role: Role) -> SystemTime {
     let since = SystemTime::now();
-    // What the last run answered, evaluated and loaded says nothing of this one.
-    const PAST: [&str; 3] = [
-        crate::maintain::health::ANSWERED,
-        crate::status::EVALUATED,
-        bigbrotr_store::applied::LOADED,
-    ];
-    noted(async |c: Coordination| c.start_role(role, since, &PAST).await);
+    // What the last run evaluated and loaded says nothing of this one.
+    const PAST: [&str; 2] = [crate::status::EVALUATED, bigbrotr_store::applied::LOADED];
+    let user = match role {
+        Role::Census => User::Census,
+        Role::Serve => User::Reader,
+        Role::Maintain => User::Admin,
+    };
+    noted(async |c: Coordination| {
+        let counts = engine_answers(user).await;
+        c.start_role(role, since, &PAST, counts).await
+    });
     since
 }
 
 /// The start of collect, before it reads its file: `starts` for its part of the `governor` row.
 pub(crate) fn collect_starts() {
     let now_ms = crate::date::now_ms();
-    noted(async |c: Coordination| c.start_collect(now_ms).await);
+    noted(async |c: Coordination| {
+        let counts = engine_answers(User::Collect).await;
+        c.start_collect(now_ms, counts).await
+    });
+}
+
+/// Whether ClickHouse answers `user`. While it does not, a role ends at its first connect, and starts again until the
+/// engine is up: that is one fault of the engine, and no start of it is a restart that counts
+/// (docs/spec/flow.md#restarts).
+async fn engine_answers(user: User) -> bool {
+    match crate::login::clickhouse(user, &crate::env) {
+        Ok(Some(url)) => bigbrotr_store::clickhouse_answers(&url).await,
+        _ => false,
+    }
 }
 
 /// The clean stop of collect, after its last epoch: its operator stopped it, so `RoleDown` does not judge it
@@ -79,7 +97,7 @@ fn noted(write: impl AsyncFnOnce(Coordination) -> Result<(), Error>) {
         let written =
             runtime.block_on(async { write(Coordination::connect_once(&pg).await?).await });
         if let Err(e) = written {
-            tracing::debug!(error = %cause(&e), "the status row does not say this start or stop");
+            tracing::debug!(error = %e.cause(), "the status row does not say this start or stop");
         }
     }
 }
@@ -240,21 +258,6 @@ pub(crate) fn no_address(host: &str, who: &str) -> Failure {
         format!("{who} dials no relay before it knows every address of the engines"),
         vec!["check the hosts of BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL".into()],
     )
-}
-
-/// The error and each cause under it whose last part its text does not hold yet, on one line: "error connecting to
-/// server" alone does not say that the port is closed.
-pub(crate) fn cause(e: &Error) -> String {
-    let mut text = e.to_string();
-    let mut next = std::error::Error::source(e);
-    while let Some(source) = next {
-        let more = source.to_string();
-        if !text.contains(more.rsplit(": ").next().unwrap_or(&more)) {
-            text = format!("{text}: {more}");
-        }
-        next = source.source();
-    }
-    text.replace('\n', " ")
 }
 
 #[cfg(test)]

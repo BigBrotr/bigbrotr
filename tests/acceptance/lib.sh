@@ -412,6 +412,10 @@ no_insert_rejected() {
   [ "$a" = 0 ] || acc_fail "InsertRejected fired since RUN_START (alert_state)"
 }
 
+# The tables of the record: every one but the working tables of the jobs (docs/spec/statistics.md#working-new) with their
+# _slice, _next and _part, which hold the rows of the last run. A condition on system.parts for the bytes per event.
+RECORD_TABLES="NOT match(table, '^(day_bodies|day_known|day_pairs|day_events|day_new|day_tags|day_faults|list_versions|month_bodies|month_events|author_month_work|holder_groups|absence_pairs|rank_seeds|rank_targets|rank_follows|rank_nodes|rank_scores)\$|_(slice|next|part)\$')"
+
 # conn_budget DIR FILTER_RELAY FILTER_HOST: the connection budget that refills (docs/spec/collect.md#limits), from the
 # rows of checks that made a connection. In any stretch of m minutes at most 12 + m/5 of them reached one relay and
 # 60 + m one host. One line for a relay and one for a host, the fullest of each: "who id over most at": `over` is the

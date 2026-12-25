@@ -902,7 +902,7 @@ mod actor {
             let mut want = ladder.fail(dropped, live);
             if k == 5 {
                 // The relay stays away past 24 h: its name has no address, so each dial fails at its lookup,
-                // before the hourly connection count of the relay (docs/spec/collect.md#limits), and the dials
+                // before the connection budget of the relay (docs/spec/collect.md#limits), and the dials
                 // climb the ladder from this drop.
                 away_from = Some(dropped);
                 let address = run.address.lock().unwrap().take();
@@ -2823,14 +2823,14 @@ mod actor {
         host_wait_is(&run, false).await;
     }
 
-    /// The 12 new connections of the hour of the relay of `run`, taken now, at `at` (docs/spec/collect.md#limits).
+    /// The 12 new connections of the relay of `run`, taken now, at `at` (docs/spec/collect.md#limits).
     fn spend_relay(run: &Run, at: SocketAddr) {
         for _ in 0..CONNECTIONS_PER_RELAY {
             drop(run.table.try_admit(&run.url, &[at], Socket::Other).unwrap());
         }
     }
 
-    /// The 60 new connections of the hour of the host of `run`, taken now by 5 other relays of the host, 12 each, at
+    /// The 60 new connections of the host of `run`, taken now by 5 other relays of the host, 12 each, at
     /// `at`: the relay of `run` has all of its own.
     fn spend_host(run: &Run, at: SocketAddr) {
         for port in 1..=CONNECTIONS_PER_HOST / CONNECTIONS_PER_RELAY {
@@ -2842,51 +2842,52 @@ mod actor {
         }
     }
 
-    /// The start of the UTC clock hour of `BASE_MS`, in Unix milliseconds: the new connections of a relay and of a
-    /// host count in the UTC clock hour (docs/spec/collect.md#limits). `BASE_MS` is 860 s into it: 1,700,000,060 s =
-    /// 472,222 h + 860 s.
-    const HOUR_MS: i64 = (1_700_000_060 - 860) * 1_000;
-    /// The time from `BASE_MS` to the end of its hour.
-    const REST_OF_HOUR: Duration = Duration::from_secs(3_600 - 860);
+    /// The first connection of a relay that took its 12 now is back after this long (docs/spec/collect.md#limits).
+    const NEXT_OF_RELAY: Duration = Duration::from_secs(300);
+    /// The first one of a host that took its 60.
+    const NEXT_OF_HOST: Duration = Duration::from_secs(60);
 
-    /// The dial of the history socket waits for the new connections of the UTC hour that `spend` took: the due request
-    /// waits for its host, and the status says so until the next hour lets the dial through, then no more. Each new
-    /// connection of the table goes to the role once, with its hour: those that `spend` took in the hour of the start,
-    /// and the dial of the actor in the next hour (box 2 of #2048). Source of truth: the upgrade times that the replay
-    /// relay counts, the hour of the test's start by hand, and the connections that the table counted.
-    async fn dial_waits_for_host(spend: fn(&Run, SocketAddr)) {
+    /// The dial of the history socket waits for a new connection, as `spend` took them all: the due request waits for
+    /// its host, and the status says so until the `next` one is back and lets the dial through, then no more. Each new
+    /// connection of the table goes to the role once, with its time: those that `spend` took at the start, and the dial
+    /// of the actor. Source of truth: the upgrade times that the replay relay counts, `next` by hand, and the
+    /// connections that the table counted.
+    async fn dial_waits_for_host(spend: fn(&Run, SocketAddr), next: Duration) {
         let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
         let mut run = spawn_probe(net.addr(0));
         let mut counted = run.table.new_connections();
         let spent = Instant::now();
-        assert_eq!(run.clock.unix_ms(), HOUR_MS + 860_000);
+        let start_ms = run.clock.unix_ms();
+        assert_eq!(start_ms, BASE_MS);
         spend(&run, net.addr(0));
         run.actor
             .history(twenty(), Class::Paged, SessionId(101), None);
         assert_eq!(run.open().await.session, SessionId(101));
         host_wait_is(&run, true).await;
-        advance_to(spent, REST_OF_HOUR - Duration::from_secs(1)).await;
+        advance_to(spent, next - Duration::from_secs(1)).await;
         assert!(run.actor.status().host_wait);
         assert!(net.counters(0).upgrades.is_empty());
 
         let (_, end) = to_end(&mut run, SessionId(101), &[]).await;
         assert_eq!((end.status, end.found), (Status::Ok, 20));
-        assert!(net.counters(0).upgrades[0] >= spent + REST_OF_HOUR);
+        assert!(net.counters(0).upgrades[0] >= spent + next);
         host_wait_is(&run, false).await;
-        let mut hours = Vec::new();
+        let mut times = Vec::new();
         while let Ok(new) = counted.try_recv() {
-            hours.push(new.hour_ms);
+            assert!(!new.back, "{new:?}");
+            times.push(new.at_ms);
         }
         let opened = usize::try_from(run.metrics.connections_opened.get()).unwrap();
-        assert_eq!(hours.len(), opened);
-        assert_eq!(hours.pop(), Some(HOUR_MS + 3_600_000));
-        assert!(hours.iter().all(|h| *h == HOUR_MS), "{hours:?}");
+        assert_eq!(times.len(), opened);
+        let next_ms = start_ms + i64::try_from(next.as_millis()).unwrap();
+        assert!(times.pop().unwrap() >= next_ms);
+        assert!(times.iter().all(|t| *t == start_ms), "{times:?}");
     }
 
-    /// Box 2 of #2048, the live part: the live dial of an actor goes to the role once, with its relay and the UTC hour
+    /// Box 2 of #2048, the live part: the live dial of an actor goes to the role once, with its relay and the time
     /// of the start. The dials of an actor whose name has no address end at the lookup, before the table: they give
     /// none. Source of truth: the upgrades that the replay relay counts, the lookups that the resolver saw, and the
-    /// hour of the test's start by hand.
+    /// test's start.
     #[tokio::test(start_paused = true)]
     async fn live_dial_counted_once() {
         let net = replay(config(fixtures::synthetic(2), 1, Vec::new())).await;
@@ -2894,7 +2895,7 @@ mod actor {
         let mut counted = run.table.new_connections();
         assert_eq!(run.open().await.method, Method::Live);
         let new = counted.try_recv().unwrap();
-        assert_eq!((new.relay, new.hour_ms), (run.url.clone(), HOUR_MS));
+        assert_eq!((new.relay, new.at_ms), (run.url.clone(), BASE_MS));
         assert!(counted.try_recv().is_err());
         assert_eq!(net.counters(0).upgrades.len(), 1);
 
@@ -2907,21 +2908,21 @@ mod actor {
         assert_eq!(nowhere.metrics.connections_opened.get(), 0);
     }
 
-    /// The history dial waits for the 12 new connections of the hour of its relay (`dial_waits_for_host`).
+    /// The history dial waits for the 12 new connections of its relay (`dial_waits_for_host`).
     #[tokio::test(start_paused = true)]
     async fn history_dial_waits_for_host() {
-        dial_waits_for_host(spend_relay).await;
+        dial_waits_for_host(spend_relay, NEXT_OF_RELAY).await;
     }
 
-    /// The history dial waits for the 60 new connections of the hour of its host, which the other relays of the host
+    /// The history dial waits for the 60 new connections of its host, which the other relays of the host
     /// took (`dial_waits_for_host`).
     #[tokio::test(start_paused = true)]
     async fn history_dial_waits_for_its_host_count() {
-        dial_waits_for_host(spend_host).await;
+        dial_waits_for_host(spend_host, NEXT_OF_HOST).await;
     }
 
     /// Holds the clock until the table counts the relay of `run`, which collect holds, as waiting for its host: the
-    /// dial of the history socket waits for its hour and not for the hold. The status says no wait for the host then.
+    /// dial of the history socket waits for the budget and not for the hold. The status says no wait for the host then.
     async fn held_dial_is_no_wait_for_host(run: &Run) {
         for _ in 0..10 * TURNS {
             if run.table.holding(&run.url) {
@@ -2933,17 +2934,16 @@ mod actor {
         panic!("the dial never waited for its host");
     }
 
-    /// Race: collect holds the relay while the history dial waits for the 12 new connections of the hour of the
+    /// Race: collect holds the relay while the history dial waits for the 12 new connections of the
     /// relay; the hold comes before the window, then again during the wait. The request waits for collect too, so
-    /// the status says no wait for the host while the hold lasts, and says it again when the hold ends. After the
-    /// UTC hour the walk ends `ok`, and the status says no wait. Source of truth: the hold that the test sets, the hour
-    /// of the test's connections, and the upgrade times that the replay relay counts.
+    /// the status says no wait for the host while the hold lasts, and says it again when the hold ends. Once a
+    /// connection is back the walk ends `ok`, and the status says no wait. Source of truth: the hold that the test sets,
+    /// the 5 min by hand, and the upgrade times that the replay relay counts.
     #[tokio::test(start_paused = true)]
     async fn hold_ends_the_dial_wait_for_host() {
         let net = replay(config(fixtures::synthetic(20), 1, Vec::new())).await;
         let mut run = spawn_probe(net.addr(0));
         let spent = Instant::now();
-        assert_eq!(run.clock.unix_ms(), HOUR_MS + 860_000);
         spend_relay(&run, net.addr(0));
         run.actor.hold_history(true);
         run.actor
@@ -2957,10 +2957,10 @@ mod actor {
         host_wait_is(&run, true).await;
         assert!(net.counters(0).upgrades.is_empty());
 
-        advance_to(spent, REST_OF_HOUR - Duration::from_secs(1)).await;
+        advance_to(spent, NEXT_OF_RELAY - Duration::from_secs(1)).await;
         let (_, end) = to_end(&mut run, SessionId(101), &[]).await;
         assert_eq!((end.status, end.found), (Status::Ok, 20));
-        assert!(net.counters(0).upgrades[0] >= spent + REST_OF_HOUR);
+        assert!(net.counters(0).upgrades[0] >= spent + NEXT_OF_RELAY);
         host_wait_is(&run, false).await;
     }
 

@@ -8,7 +8,7 @@ use askama::Template;
 use axum::extract::State;
 use bigbrotr_core::doc::{
     AuthorsDoc, CollectionRole, CoverageDoc, CoverageItems, Health, MonthRelays, Period,
-    RelayCountsDoc, RelaysBy, RoleState, Seen, StatusDoc,
+    RelayCountsDoc, RelaysBy, RoleState, Seen, Sightings, StatusDoc,
 };
 use bigbrotr_core::time::{Axis, End, Time, created_day, parse};
 use bigbrotr_core::unix_ms;
@@ -72,7 +72,8 @@ pub(super) async fn home(
     }
     if known.of_month().is_none() {
         // Before the first complete month: what is here so far. A status that cannot be read takes no page away.
-        known.status = app.installation.status().await.ok();
+        let (status, sightings) = tokio::join!(app.installation.status(), q.sightings());
+        (known.status, known.sightings) = (status.ok(), Some(sightings));
         known.kinds = match q.largest_kinds(KINDS, budget).await {
             Ok(kinds) => Some(kinds),
             Err(ReadError::QueryTooBroad { .. }) => None,
@@ -149,8 +150,9 @@ struct Known {
     coverage: Option<CoverageDoc>,
     keys_month: Option<AuthorsDoc>,
     keys_day: Option<AuthorsDoc>,
-    /// Both only while there is no complete month.
+    /// All three only while there is no complete month.
     status: Option<StatusDoc>,
+    sightings: Option<Sightings>,
     kinds: Option<KindsSoFar>,
 }
 
@@ -235,7 +237,9 @@ impl HomePage {
         let context = &base.context;
         let first = match (of_month, known.status.as_ref(), known.seen()) {
             (Some(month), ..) => Some(events_tile(context, month)),
-            (None, Some(status), Some(seen)) => Some(stored_tile(context, status, seen)),
+            (None, Some(status), Some(seen)) => {
+                Some(stored_tile(context, status, seen, known.sightings.as_ref()))
+            }
             _ => None,
         };
         let tiles = [
@@ -317,8 +321,8 @@ fn since(seen: &Seen, as_of_ms: i64) -> Html {
     Html::of(&Since { at })
 }
 
-/// The events that collect has written, with how fast they come.
-fn stored_tile(context: &Context, status: &StatusDoc, seen: &Seen) -> Tile {
+/// The events that collect has written, with the one count of their sightings and how fast they come.
+fn stored_tile(context: &Context, status: &StatusDoc, seen: &Seen, of: Option<&Sightings>) -> Tile {
     let collect = status.roles.collect.as_ref();
     let rate = collect
         .filter(|collect| collect.state == RoleState::Running)
@@ -326,12 +330,19 @@ fn stored_tile(context: &Context, status: &StatusDoc, seen: &Seen) -> Tile {
             let rate = collect.ingest.events_per_s;
             fmt::said(&format!("{rate:.1} new events a second now"))
         });
+    let on_relays = of.and_then(|of| {
+        let until = of.as_of.as_deref().map(|day| format!(" up to {day}"));
+        let until = until.unwrap_or_default();
+        let count = fmt::count(of.count?);
+        Some(fmt::said(&format!("on relays: {count} sightings{until}")))
+    });
     Tile {
         label: Html::text("Events stored"),
         href: context.to("/events", ""),
         value: fmt::number(seen.events),
         lines: [since(seen, status.as_of_ms)]
             .into_iter()
+            .chain(on_relays)
             .chain(rate)
             .collect(),
     }
@@ -399,8 +410,7 @@ fn up_tile(context: &Context, doc: &RelayCountsDoc, collects: bool) -> Option<Ti
             .find(|item| item.value.as_deref() == Some(word));
         item.map_or(0, |item| item.relays)
     };
-    let (up, down) = (of(Health::Up), of(Health::Down));
-    let unknown = doc.total.saturating_sub(up + down);
+    let (up, down, unknown) = (of(Health::Up), of(Health::Down), of(Health::Unknown));
     if up + down == 0 {
         return None;
     }

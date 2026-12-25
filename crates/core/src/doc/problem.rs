@@ -180,7 +180,7 @@ problem_types! {
         "Read the logs of the role that writes it.";
     ServeUnavailable = "serve-unavailable", 503,
         "serve does not answer where the login link would lead, or another program has its port.",
-        "Start it: `docker compose up -d serve`.";
+        "Start it: `docker compose up -d --no-recreate serve`.";
     RelayUnreachable = "relay-unreachable", 503,
         "The relay gave no answer to measure.",
         "Try again later.";
@@ -194,8 +194,8 @@ problem_types! {
         "The host of the relay is paused after a refusal.",
         "Wait for the end of the pause.";
     ProbeLimit = "probe-limit", 429,
-        "The connections that all checks of this hour share are used.",
-        "Wait for the next hour.";
+        "The new connections that all roles share are used.",
+        "Wait until the next one is there.";
     Interrupted = "interrupted", 499,
         "The command was stopped from the keyboard.",
         "Run it again.";

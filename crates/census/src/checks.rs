@@ -4,11 +4,11 @@
 //! itself on a fresh connection. A round holds its rows until it ends; `cycle` stores them with the round.
 //!
 //! Budget, before each dial, in the turn of the host (`Net::turn`), so the facts are those of the dial, not those of a
-//! wait before it: the counts and the pause of the host from `Coordination::host`, read anew, so the connections of
-//! collect count; the count of the relay from its `relay_status` row; then `Coordination::count_connection`, the
-//! instant of the check (`at`). A host or relay at its hourly ceiling waits: the check is late, the relay is due again
-//! in the next round, and no row is written. So is a check whose dial the table of the process would hold to the next
-//! hour (`Turn::open`). A paused host gets `skip` `monitor` rows. A refused answer pauses the host in the table of the
+//! wait before it: the budget and the pause of the host from `Coordination::host`, read anew, so the connections of
+//! collect count; the budget of the relay from its `relay_status` row; then `Coordination::count_connection`, the
+//! instant of the check (`at`). A host or relay whose budget is spent waits: the check is late, the relay is due again
+//! in the next round, and no row is written. So is a check whose dial the table of the process would hold
+//! (`Turn::open`). A paused host gets `skip` `monitor` rows. A refused answer pauses the host in the table of the
 //! process and in PostgreSQL, for both roles.
 //!
 //! The `nip11` check of a relay is a connection of its own, in a turn `HOST_GAP` after the open of the relay's check,
@@ -20,7 +20,7 @@
 //! of the host, and the relay with the oldest check stands first in its line (docs/spec/census.md#host-part).
 //!
 //! A check runs in the round of its `at`: one that would start at or after the end of its round does not start in it.
-//! It is late, as at the ceiling, so the evidence of a round never holds a time of the next one. A `GET` goes with the
+//! It is late, as with a spent budget, so the evidence of a round never holds a time of the next one. A `GET` goes with the
 //! check that it follows, also past that end: it is no evidence. Its redirects and a handshake have until `REDIRECT_MS`
 //! after it.
 //!
@@ -42,16 +42,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
-use bigbrotr_core::pace::{self, HostPlan, LIVE_OPEN_READ_MS, OPEN_READ_MS, OPEN_READ_S, OwnHosts};
+use bigbrotr_core::pace::{
+    self, HOST_CONNS, HostPlan, LIVE_OPEN_READ_MS, OPEN_READ_MS, OPEN_READ_S, OwnHosts, RELAY_CONNS,
+};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::retry;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{RelayId, unix_ms};
-use bigbrotr_net::addr::{
-    CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, LIVE_PER_HOST, LIVE_PER_RELAY, Part,
-    RequestSlot, Table,
-};
+use bigbrotr_net::addr::{Clock, Kind, LIVE_PER_HOST, LIVE_PER_RELAY, Part, RequestSlot, Table};
 use bigbrotr_net::dial::{self, Guard, Kept, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step};
 use bigbrotr_net::msg::{ClientMsg, Filter};
@@ -111,7 +110,6 @@ const REDIRECT_MS: i64 = 120_000;
 pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The send of the `REQ` waits this long at most.
 pub(crate) const SEND_WAIT: Duration = Duration::from_secs(10);
-const HOUR_MS: i64 = 3_600_000;
 /// The last checks of the runs before that a run reads: twice the longest interval of a host of 1,000 relays.
 const PAST_MS: i64 = 16 * 86_400_000;
 
@@ -133,6 +131,8 @@ pub struct Net<R> {
     pub(crate) parts: Parts,
     /// collect runs beside the census: a dial leaves the live sockets of the relays their part.
     pub(crate) beside_live: bool,
+    /// The URL of each connection that the budget counted and that reached nothing, for `Net::write_asks`.
+    back: Arc<Mutex<Vec<RelayUrl>>>,
     /// What the role asked since the last write (`Net::write_asks`).
     pub(crate) asks: Asks,
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Duration>>>>>,
@@ -158,18 +158,28 @@ pub(crate) struct Turn {
     clock: Arc<dyn Clock>,
     table: Table,
     urls: Vec<RelayUrl>,
+    back: Arc<Mutex<Vec<RelayUrl>>>,
     opened: bool,
 }
 
 impl Turn {
+    /// The budget counted a connection to `url`, and the turn dials nothing: it is given back.
+    pub(crate) fn undialled(&self, url: &RelayUrl) {
+        let mut back = self.back.lock().unwrap_or_else(PoisonError::into_inner);
+        back.push(url.clone());
+    }
+
     /// Runs `open`, the one open of the turn, whose dials are to the URLs of the turn, and ends the turn with it. `None`:
-    /// the dial came to wait for the next hour (`Table::holding`). The table of the process has no new connection left
-    /// for the URL or for its host in this hour, which the budget rows do not always say: no row counts a dial to a
-    /// host with no relay. The open ends there, with no connection, and the turn leaves no gap: a dial that waited in
-    /// the turn would hold every other open of the census to the host, and so each round, until the hour ends. The
-    /// count of the dial stays in the budget rows, which were behind the table.
+    /// the dial came to wait for a new connection (`Table::holding`). The table of the process has none left for the URL
+    /// or for its host, which the budget rows do not always say: no row counts a dial to a host with no relay. The open
+    /// ends there, with no connection, and the turn leaves no gap: a dial that waited in the turn would hold every other
+    /// open of the census to the host, and so each round, until one comes back. The count of the dial stays in the
+    /// budget rows, which were behind the table. An open that ended gives back the count of each URL that it did not
+    /// reach, also one that failed before the table counted it: a name with no address, an address that the guard refuses.
     pub(crate) async fn open<T>(mut self, open: impl Future<Output = T>) -> Option<T> {
         self.opened = true;
+        let reached = |url: &RelayUrl| self.table.reached(url);
+        let before: Vec<i64> = self.urls.iter().map(reached).collect();
         let mut open = pin!(open);
         // The table marks the wait in the poll in which the dial comes to it.
         let done = poll_fn(|cx| match open.as_mut().poll(cx) {
@@ -178,6 +188,12 @@ impl Turn {
             Poll::Pending => Poll::Pending,
         })
         .await;
+        if done.is_some() {
+            let urls = self.urls.iter().zip(before);
+            let lost = urls.filter(|(url, before)| reached(url) == *before);
+            let mut back = self.back.lock().unwrap_or_else(PoisonError::into_inner);
+            back.extend(lost.map(|(url, _)| url.clone()));
+        }
         self.opened = done.is_some();
         done
     }
@@ -213,6 +229,7 @@ impl<R> Net<R> {
         table.pace(gap);
         table.part(Part::CENSUS);
         Net {
+            back: Arc::default(),
             guard,
             resolver,
             table,
@@ -222,7 +239,7 @@ impl<R> Net<R> {
             monitor: None,
             ranks: None,
             gap: CLI_GAP,
-            parts: Parts::new(pace::HOST_PER_HOUR),
+            parts: Parts::new(pace::HOST_CONNS.size.try_into().unwrap_or(u32::MAX)),
             beside_live: false,
             asks: Asks::default(),
             turns: std::sync::Mutex::default(),
@@ -309,8 +326,15 @@ impl<R> Net<R> {
     }
 
     /// Writes what the role asked since the last write, and how the relays refused, into the day counters of their
-    /// rows. The run calls it at each tick and at its clean stop. Not written: the next call writes it.
+    /// rows, and gives back the connections whose dial never reached a relay. The run calls it at each tick and at its
+    /// clean stop. Asks not written: the next call writes them. A connection not given back comes back by itself.
     pub async fn write_asks(&self) {
+        let back = std::mem::take(&mut *self.back.lock().unwrap_or_else(PoisonError::into_inner));
+        for url in back {
+            if let Err(e) = self.coordination.give_back(&url).await {
+                tracing::warn!(error = %e, "a connection that reached no relay is not given back");
+            }
+        }
         let asked = self.asks.take();
         let at = system_time(self.clock.unix_ms());
         if let Err(e) = self.coordination.add_asked(at, &asked).await {
@@ -391,6 +415,7 @@ impl<R> Net<R> {
             clock: Arc::clone(&self.clock),
             table: self.table.clone(),
             urls: vec![url.clone()],
+            back: Arc::clone(&self.back),
             opened: false,
         }
     }
@@ -512,7 +537,7 @@ enum Done {
     Rows(Box<Made>),
     /// The checks of its host alone.
     Host(Box<OfHost>),
-    /// The host or the relay is at its hourly ceiling, in the budget rows or in the table of the process, the count
+    /// The host or the relay has no new connection left, in the budget rows or in the table of the process, the count
     /// failed, or the round ended before the check started: no connection, no row.
     Late,
     /// The relay became an alias or was blocked after the round began: no connection, no row.
@@ -1167,7 +1192,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         };
         match &found {
             Some((row, _)) if near && (*url == r.url || !own(row)) => {
-                let kept = self.kept(r.url.as_str(), at_ms);
+                let kept = self.kept(r.url.as_str());
                 let budget = self.net.budget(r, at_ms, kept, Share::Unit).await;
                 return Ok(budget.map(|_| unit));
             }
@@ -1186,16 +1211,14 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let Some((row, host)) = found else {
             return Ok(Ok(unit));
         };
-        let kept = self.kept(&row.url, at_ms);
+        let kept = self.kept(&row.url);
         let (of_relay, of_host) = match near {
             true => (kept, 0),
             false => (kept.max(LIVE_PER_RELAY), LIVE_PER_HOST),
         };
-        let conns = |n: Result<usize, _>| n.unwrap_or(usize::MAX);
-        let host_full =
-            conns(host.conns_hour.try_into()).saturating_add(of_host) >= CONNECTIONS_PER_HOST;
-        if conns(row.conns_hour.try_into()).saturating_add(of_relay) >= CONNECTIONS_PER_RELAY
-            || (host_full && !self.net.table.is_own_host(url))
+        let host_spent = HOST_CONNS.room_at(host.conns_full, at, of_host).is_err();
+        if RELAY_CONNS.room_at(row.conns_full, at, of_relay).is_err()
+            || (host_spent && !self.net.table.is_own_host(url))
         {
             return Ok(Err(Held::Late));
         }
@@ -1205,10 +1228,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }))
     }
 
-    /// The connections of its hour that a `GET` at `at_ms` leaves the relay `url` for the probes of the canary.
-    fn kept(&self, url: &str, at_ms: i64) -> usize {
+    /// The new connections that a `GET` leaves the relay `url` for the probes of the canary.
+    fn kept(&self, url: &str) -> usize {
         match self.pool.iter().any(|p| p.as_str() == url) {
-            true => canary::kept(self.pool.len(), at_ms),
+            true => canary::kept(self.pool.len()),
             false => 0,
         }
     }
@@ -1304,7 +1327,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             let budget = match redirect {
                 None => self
                     .net
-                    .budget(r, now, self.kept(r.url.as_str(), now), share(r))
+                    .budget(r, now, self.kept(r.url.as_str()), share(r))
                     .await
                     .map(|_| None),
                 Some(_) if now >= finished.saturating_add(REDIRECT_MS) => {
@@ -1337,7 +1360,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     break (s, Ok(got));
                 }
                 Some(Err(e)) => break (s, Err(e)),
-                None => return none("its connection would wait for the next hour"),
+                None => return none("its connection would wait for the budget"),
             }
         };
         Some(match document(fetched) {
@@ -1385,7 +1408,7 @@ impl<R: Resolve + Sync> Net<R> {
     }
 
     /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count, there and in
-    /// the part of the census with `share`; it leaves the relay `kept` connections of its hour. Its rows of PostgreSQL
+    /// the part of the census with `share`; it leaves the relay `kept` connections. Its rows of PostgreSQL
     /// are those of this time: the round began up to a slice before.
     pub(crate) async fn budget(
         &self,
@@ -1412,9 +1435,10 @@ impl<R: Resolve + Sync> Net<R> {
         if host.refused_until.is_some_and(|u| u > at) || self.table.paused(&r.url).is_some() {
             return Err(Held::Paused);
         }
-        let host_hour = usize::try_from(host.conns_hour).unwrap_or(usize::MAX);
-        if (host_hour >= CONNECTIONS_PER_HOST && !self.table.is_own_host(&r.url))
-            || full(status.as_deref(), at_ms, kept)
+        let conns_full = status.as_deref().and_then(|s| s.conns_full);
+        let host_spent = HOST_CONNS.room_at(host.conns_full, at, 0).is_err();
+        if (host_spent && !self.table.is_own_host(&r.url))
+            || RELAY_CONNS.room_at(conns_full, at, kept).is_err()
             || !self.parts.count(r.url.host(), share, at_ms)
         {
             return Err(Held::Late);
@@ -1446,7 +1470,7 @@ impl<R: Resolve + Sync> Net<R> {
     /// The `open` on a fresh connection to `url`, in the `turn` of its host, and, when it opened, the `read` on its
     /// socket: the check of a relay, and the random path of step 1 of the alias test (`alias`); and whether the
     /// `REQ` of the read went out. The turn ends with the open: the read holds no other open back. `host_sockets` goes
-    /// into the `open` row only. `None`: no connection, as the dial would wait for the next hour (`Turn::open`).
+    /// into the `open` row only. `None`: no connection, as the dial would wait for one (`Turn::open`).
     pub(crate) async fn open_read(
         &self,
         turn: Turn,
@@ -1621,20 +1645,11 @@ pub(crate) async fn ask(
     }
 }
 
-/// Whether the relay of `status`, its row in the shared budget, has all its new connections of the UTC hour of `at_ms`
-/// but the last `kept`, those of every role together (docs/spec/collect.md#limits).
-pub(crate) fn full(status: Option<&RelayStatus>, at_ms: i64, kept: usize) -> bool {
-    let hour = at_ms - at_ms.rem_euclid(HOUR_MS);
-    let conns = status
-        .filter(|s| s.hour_start.map(unix_ms) == Some(hour))
-        .map_or(0, |s| usize::try_from(s.conns_hour).unwrap_or(0));
-    conns.saturating_add(kept) >= CONNECTIONS_PER_RELAY
-}
-
-/// Collect reads a relay when its socket state is `connected` or `backoff`: its live socket, or its own connection
-/// attempts, are the rounds of the relay (docs/spec/census.md#cadence, `active` · down).
+/// Collect reads a relay when its socket state is `connected`, `backoff` or `spent`: its live socket, or its own
+/// connection attempts, are the rounds of the relay (docs/spec/census.md#cadence, `active` · down).
 fn collect_reads(status: Option<&RelayStatus>) -> bool {
-    status.is_some_and(|s| matches!(s.tick.socket, SocketState::Connected | SocketState::Backoff))
+    use SocketState::{Backoff, Connected, Spent};
+    status.is_some_and(|s| matches!(s.tick.socket, Connected | Backoff | Spent))
 }
 
 /// The step of the retry ladder of an `active` `down` relay that collect does not read, when the newest change of the
@@ -1725,7 +1740,7 @@ mod tests {
         let due = |id, period, from| of.point(RelayId(id), period, from, from + slice).is_some();
         let mut per_slice = [0usize; 6];
         for id in 1..=1_000u32 {
-            for period in [OPEN_READ_MS, 2 * OPEN_READ_MS, down_ms(2 * HOUR_MS)] {
+            for period in [OPEN_READ_MS, 2 * OPEN_READ_MS, down_ms(7_200_000)] {
                 let rounds: Vec<i64> = (0..(2 * period / slice))
                     .map(|k| t0 + k * slice)
                     .filter(|s| due(id, period, *s))

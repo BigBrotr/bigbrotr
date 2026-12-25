@@ -12,7 +12,7 @@ use crate::config::Cause;
 use crate::config::size;
 use crate::doc::EstimateDoc;
 use crate::render::form::{
-    DASH, DOT, about, about_bytes, disk_size, range, runway, text_index, thousands,
+    DASH, DOT, about, about_bytes, disk_size, runway, text_index, thousands,
 };
 use crate::render::screen::{WIDTH, pad, words};
 
@@ -485,13 +485,10 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
     };
     let estimate = EstimateDoc::of(&draft.config, &draft.derived, None);
     let mut facts = vec![format!(
-        "{} events: {} once, then {} a month",
+        "{} events: {} once, {} a month",
         about(disk.history_events),
         estimate.once().unwrap_or_default(),
-        range(
-            disk_size(disk.month - disk.large_month),
-            disk_size(disk.month)
-        )
+        estimate.monthly().unwrap_or_default()
     )];
     if let Some(Ok(text)) = &draft.derived.text
         && disk.index_month > 0

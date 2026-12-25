@@ -42,7 +42,7 @@ DIR_CURSOR = W.cursor([round(reach_share(_LAST_DIR["url"]), 4), _LAST_DIR["url"]
 # the census is off (web.md#states): the words of /v1/meta, and the commands that start the census again
 CENSUS_OFF = ('The census is off (<code>surfaces.census</code> is <code>"off"</code> in <code>/v1/meta</code>): the '
               "<code>census</code> role does not run, so no relay is checked from here.")
-CENSUS_WAYS = ["docker compose up -d census", "bigbrotr status census"]
+CENSUS_WAYS = ["docker compose up -d --no-recreate census", "bigbrotr status census"]
 KNOWN_QUERY = "view=collection&scope=known&network=tor&sort=relay"
 SORT_UNEXPLAINED = f"/relays?view=collection&{BASE_Q}&state=active&sort=unexplained_share"
 MATCH = S.COLLECTED - 5                     # the collected relays on clearnet and Tor: not the 4 i2p and 1 loki

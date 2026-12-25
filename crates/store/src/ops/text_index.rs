@@ -33,6 +33,31 @@ const WAIT: Duration = Duration::from_secs(1);
 const LOOK_BACK: Duration = Duration::from_secs(600);
 /// `MEMORY_LIMIT_EXCEEDED` of ClickHouse.
 const OUT_OF_MEMORY: u32 = 241;
+/// The engine counts an error when it happens, and writes the row of a log when the statement has ended: a look at the
+/// logs this long after the newest error has every row of it (start value).
+const LOGGED: i64 = 60;
+
+/// The memory errors that the engine counted since its start, of any statement or merge: it holds them in memory, so a
+/// read of them costs nothing beside one of the logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, clickhouse::Row)]
+pub struct MemoryErrors {
+    pub count: u64,
+    /// The time of the newest one, Unix seconds by the clock of the engine; 0 with none.
+    pub last_s: i64,
+    /// The time of this read, by the same clock.
+    pub read_s: i64,
+}
+
+impl MemoryErrors {
+    /// Whether the logs can have a row that the look after the read `looked` did not find.
+    fn can_have_more_than(self, looked: Option<MemoryErrors>) -> bool {
+        looked.is_none_or(|l| {
+            // After a start of the engine the count begins again, and can come to the same number.
+            (l.count, l.last_s) != (self.count, self.last_s)
+                || (l.count > 0 && l.read_s - l.last_s <= LOGGED)
+        })
+    }
+}
 
 /// What the engine says of the index.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, clickhouse::Row)]
@@ -201,26 +226,59 @@ impl<'a> TextIndex<'a> {
         self.read().await
     }
 
+    pub async fn memory_errors(&self) -> Result<MemoryErrors, Error> {
+        self.store
+            .clickhouse()
+            .query(&format!(
+                "SELECT sum(value) AS count, toInt64(toUnixTimestamp(max(last_error_time))) AS last_s, \
+                 toInt64(toUnixTimestamp(now())) AS read_s FROM system.errors WHERE code = {OUT_OF_MEMORY}"
+            ))
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the memory errors"))
+    }
+
     /// The first insert into `events`, merge of it or build of the index that failed on memory since `since`, and in the
     /// last 10 minutes: the engine writes the inserts into `query_log`, the others into `part_log`. A statistics job that
-    /// reads `events` is none: it cuts its slice when that fails on memory.
-    pub async fn failed(&self, since: SystemTime) -> Result<Option<TextIndexStop>, Error> {
+    /// reads `events` is none: it cuts its slice when that fails on memory. `looked` is the read of the errors before the
+    /// last look at the logs. With no error after it the logs are not read, which would write them to the disk first.
+    pub async fn failed(
+        &self,
+        since: SystemTime,
+        looked: &mut Option<MemoryErrors>,
+    ) -> Result<Option<TextIndexStop>, Error> {
+        // Before the logs: an error that comes after this read is of the next look.
+        let errors = self.memory_errors().await?;
+        if !errors.can_have_more_than(*looked) {
+            return Ok(None);
+        }
+        let failed = self.failed_in_the_logs(since).await?;
+        *looked = Some(errors);
+        Ok(failed)
+    }
+
+    async fn failed_in_the_logs(&self, since: SystemTime) -> Result<Option<TextIndexStop>, Error> {
         // The logs are written some seconds late, and a new server has no table of a log before its first flush.
         self.run("SYSTEM FLUSH LOGS query_log, part_log").await?;
         let from = since.max(SystemTime::now() - LOOK_BACK);
-        let from = from.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let window = format!("event_date >= toDate({from}) AND event_time >= toDateTime({from})");
+        let from = from.duration_since(UNIX_EPOCH).unwrap_or_default();
+        // To the microsecond: a failure in the second of `since`, but before it, is one of the time before a restart.
+        let window = format!(
+            "event_date >= toDate({}) AND event_time_microseconds >= fromUnixTimestamp64Micro({})",
+            from.as_secs(),
+            from.as_micros()
+        );
         let first: Option<(String, i64)> = self
             .store
             .clickhouse()
             .query(&format!(
-                "SELECT step, at * 1000 FROM (\
+                "SELECT step, toUnixTimestamp64Milli(at) FROM (\
                  SELECT if(event_type = 'MergeParts', 'merge', 'build') AS step, \
-                 toInt64(toUnixTimestamp(event_time)) AS at FROM system.part_log \
+                 event_time_microseconds AS at FROM system.part_log \
                  WHERE {window} AND database = currentDatabase() AND table = 'events' \
                  AND event_type IN ('MergeParts', 'MutatePart') AND error = {OUT_OF_MEMORY} \
                  UNION ALL \
-                 SELECT 'insert', toInt64(toUnixTimestamp(event_time)) FROM system.query_log \
+                 SELECT 'insert', event_time_microseconds FROM system.query_log \
                  WHERE {window} AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing') \
                  AND exception_code = {OUT_OF_MEMORY} AND {INSERTS}\
                  ) ORDER BY at LIMIT 1"
@@ -451,6 +509,43 @@ pub async fn content(
 mod tests {
     use super::*;
     use crate::disk::{PartitionSize, auto_value, thresholds};
+
+    // Property (docs/spec/config.md#search-guard): maintain looks at the logs at its first tick, when the count or the time
+    // of the newest memory error moved, and at each tick until the look was 60 s after that error, as the engine can count
+    // it before it logs it; else never. A failed look counts for none. Source of truth: the ticks written here.
+    #[test]
+    fn a_look_for_each_new_error() {
+        let read = |count, last_s, read_s| MemoryErrors {
+            count,
+            last_s,
+            read_s,
+        };
+        let mut looked = None;
+        let ticks = [
+            (read(0, 0, 1_000), true),
+            (read(0, 0, 1_010), false),
+            (read(0, 0, 90_000), false),
+            (read(1, 90_005, 90_010), true),
+            (read(1, 90_005, 90_020), true),
+            (read(1, 90_005, 90_065), true),
+            (read(1, 90_005, 90_066), true),
+            (read(1, 90_005, 90_076), false),
+            (read(3, 90_077, 90_086), true),
+            (read(3, 90_077, 90_150), true),
+            (read(3, 90_077, 90_160), false),
+            // The engine started again: first with no error, then with as many as before.
+            (read(0, 0, 90_170), true),
+            (read(0, 0, 90_180), false),
+            (read(3, 90_185, 90_300), true),
+            (read(3, 90_185, 90_310), false),
+        ];
+        for (errors, looks) in ticks {
+            assert_eq!(errors.can_have_more_than(looked), looks, "{errors:?}");
+            if looks {
+                looked = Some(errors);
+            }
+        }
+    }
 
     // Property: a build does not start where the engine would leave its mutation waiting, and with `disk_free_min =
     // "auto"` the go-ahead of the governor is room enough, whatever the size of the partition. Source of truth: a part of

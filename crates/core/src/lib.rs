@@ -16,6 +16,7 @@ pub mod rank;
 pub mod refusal;
 pub mod relay_state;
 pub mod retry;
+pub mod service;
 pub mod session;
 mod shell;
 pub mod sign;
