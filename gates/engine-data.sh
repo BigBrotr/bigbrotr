@@ -10,10 +10,10 @@
 #   sh gates/engine-data.sh self-test   on containers of the image of ClickHouse with no server
 # The caller defines compose (docker compose on its own project, whose service clickhouse exists) and log TEXT.
 #
-# The lock is an open file, so a run that was killed holds none. Then its engines are stopped, and nothing uses its
-# folder: only so is a folder of another run removed. The files belong to the users of the engines, so a container
-# removes them. It sees that one folder and nothing else of the host, and rmdir removes what is left, an empty folder:
-# no command here removes a tree of the host by a path.
+# The lock is an open file, so a killed run holds none once its last command has ended. Then its engines are stopped,
+# and nothing uses its folder: only so is a folder of another run removed. The files belong to the users of the engines,
+# so a container removes them. It sees that one folder and nothing else of the host, and rmdir removes what is left, an
+# empty folder: no command here removes a tree of the host by a path.
 
 data_prepare() {
   # A link would put the data on another disk than the one that is measured below.

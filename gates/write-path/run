@@ -7,8 +7,9 @@
 # warm-up of 2 minutes (default 10).
 # The engines are its own (gates/write-path/compose.yaml: cores 16-23), their data in a folder on the scratch disk
 # (gates/engine-data.sh), started empty for each run and removed at its end: no test of a gate runs on the engine that
-# is measured, and no run sees the parts of the one before. One run at a time (a lock file). A full gate pauses these engines when the run is a tools/longrun
-# job: the harness reads the freeze from the cgroup of the ClickHouse container and measures no epoch that saw it.
+# is measured, and no run sees the parts of the one before. One run at a time (a lock file). A full gate pauses these
+# engines when the run is a tools/longrun job: the harness reads the freeze from the cgroup of the ClickHouse container
+# and measures no epoch that saw it.
 # Prints "commit <sha>", "epochs N", "chain_p50_ms N", "chain_p95_ms N", "rows_passed N", "freezes N", the
 # read-back counts, the invariants, the settings it found applied, one "insert <table>" line per table and the parts
 # at the end; one line per epoch goes to DIR/epochs.csv and the printed lines to DIR/summary.txt (DIR:
