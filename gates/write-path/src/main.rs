@@ -295,12 +295,14 @@ async fn measure(
     let ch = db.clickhouse();
     drop_stale_users(db).await?;
     // A user of its own, not `collect`: users are global, and the settings of one run must not reach the tests or
-    // the other runs that share the engine. The grants are those of `collect` (migrations/clickhouse/0001_record.sql).
+    // the other runs that share the engine. The grants are those of `collect` (migrations/clickhouse/0001_record.sql)
+    // that the writer uses.
     let password = format!("wp{}", db.name().rsplit('_').next().unwrap_or("0"));
     let name = db.name();
     let mut setup = vec![
         format!("CREATE USER {user} IDENTIFIED WITH sha256_password BY '{password}'"),
         format!("GRANT SELECT, INSERT ON {name}.* TO {user}"),
+        format!("GRANT SELECT ON system.parts TO {user}"),
     ];
     let list: Vec<String> = settings
         .iter()
