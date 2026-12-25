@@ -97,6 +97,14 @@ pub(crate) fn changes(
     let machine = crate::machine::cores();
     let limits = resized(&before.split, &derived.split);
     let mut changes = levels(&now.kinds, &was.kinds, origin, count);
+    // Every kind at `skip`, or no longer: collect stops or starts, and its part moves.
+    let [keeps, kept] = [now, was].map(|config| config.kinds.kept().next().is_some());
+    if let Some(first) = changes.first_mut()
+        && keeps != kept
+        && derived.collects != before.collects
+    {
+        first.effects.extend(limits.map(made_again));
+    }
     for key in KEYS.iter().filter(|key| !of_levels(key)) {
         let [old, new] = [was, now].map(|config| value(key, config));
         if old == new {
@@ -108,9 +116,15 @@ pub(crate) fn changes(
                 Some("ClickHouse")
             }
             "resources.memory" => limits,
-            "collect.networks" if now.tor() != was.tor() => limits,
-            "rank.seeds" if now.rank.seeds.is_empty() != was.rank.seeds.is_empty() => limits,
-            "collect.relays" if now.collects() != was.collects() => limits,
+            "collect.networks" if derived.layout.tor != before.layout.tor => limits,
+            "rank.seeds" if derived.layout.rank != before.layout.rank => limits,
+            "collect.relays" if derived.collects != before.collects => limits,
+            "serve.surfaces" if derived.layout.relay != before.layout.relay => limits,
+            "census.geo_database" | "census.asn_database"
+                if derived.layout.places != before.layout.places =>
+            {
+                limits
+            }
             _ if key.table == "resources.memory_parts" => limits,
             _ => None,
         };
@@ -129,12 +143,7 @@ pub(crate) fn changes(
         if path == SURFACES && [was, now].iter().all(|c| c.serve.access == Access::Public) {
             effects.push(reads(&now.serve));
         }
-        effects.extend(engines.map(|names| {
-            let text = format!(
-                "Compose makes {names} again, with other limits; every role waits for that"
-            );
-            effect(text, None)
-        }));
+        effects.extend(engines.map(made_again));
         changes.push(Change {
             origin: origin(&path),
             effects,
@@ -152,6 +161,13 @@ pub(crate) fn changes(
 const ACCESS: &str = "serve.access";
 const CONTENT_MAX: &str = "collect.content_max";
 const SURFACES: &str = "serve.surfaces";
+/// The words for `engines`, whose limits change.
+fn made_again(engines: &str) -> Effect {
+    let text =
+        format!("Compose makes {engines} again, with other limits; every role waits for that");
+    effect(text, None)
+}
+
 /// The engines that get another part of `memory` (docs/spec/config.md#shares).
 fn resized(was: &Split, now: &Split) -> Option<&'static str> {
     match (

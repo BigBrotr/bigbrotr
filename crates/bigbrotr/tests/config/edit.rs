@@ -453,8 +453,8 @@ fn commands_whole_and_collect_stops() {
 
 /// Property: a change that moves a limit of an engine names the engine that Compose makes again, once for each key that
 /// moves it; the same value written in another way, and a change of a list that turns neither Tor nor the ranking on or
-/// off, name none. Source of truth: the rows `memory`, `[resources.memory_parts]`, `cores`, `networks` and `[rank] seeds` of
-/// docs/spec/config.md#reload.
+/// off, name none. Source of truth: the rows `memory`, `[resources.memory_parts]`, `cores`, `networks`, `default`,
+/// `[census] geo_database`, `[serve] surfaces` and `[rank] seeds` of docs/spec/config.md#reload.
 #[test]
 fn engines_made_again_are_named() {
     const SEED: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -467,6 +467,7 @@ fn engines_made_again_are_named() {
     let seeds = format!("seeds = [\"{SEED}\"]");
     let base = || of("", "memory = \"11GB\"\ncores = 2", "");
     let more = "memory = \"11GB\"\ncores = 2\nmemory_parts = { postgres = \"400MB\" }";
+    let with = |table: &str| format!("memory = \"11GB\"\ncores = 2\n{table}");
     for (new, key, engines) in [
         (
             of("", "memory = \"12GB\"\ncores = 2", ""),
@@ -494,6 +495,21 @@ fn engines_made_again_are_named() {
             Some("ClickHouse"),
         ),
         (
+            of("", &with("[serve]\nsurfaces = [\"web\", \"api\"]"), ""),
+            "serve.surfaces",
+            Some("ClickHouse"),
+        ),
+        (
+            of("", &with("[serve]\nsurfaces = [\"relay\"]"), ""),
+            "serve.surfaces",
+            None,
+        ),
+        (
+            of("", &with("[census]\ngeo_database = \"/db/city.mmdb\""), ""),
+            "census.geo_database",
+            Some("ClickHouse"),
+        ),
+        (
             of("since = \"3 days\"", "memory = \"11000MB\"\ncores = 2", ""),
             "collect.since",
             None,
@@ -518,6 +534,17 @@ fn engines_made_again_are_named() {
             want.iter().map(String::as_str).collect::<Vec<_>>(),
             "{key}"
         );
+    }
+    // A level alone moves no part; every kind at `skip` stops collect.
+    let resources = "memory = \"11GB\"\ncores = 2";
+    let some = of("default = \"skip\"", resources, "");
+    let every = "default = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"";
+    let none = of(every, resources, "");
+    for (new, times) in [(&some, 0), (&none, 1)] {
+        let changes = changes(new, &base(), unread);
+        let effects = changes.iter().flat_map(|c| &c.effects);
+        let named = effects.filter(|e| e.text.starts_with("Compose makes ClickHouse again"));
+        assert_eq!(named.count(), times, "{changes:?}");
     }
 }
 
