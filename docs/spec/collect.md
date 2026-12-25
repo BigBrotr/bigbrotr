@@ -1168,7 +1168,7 @@ relays    class   n   history
 12:01:40 history nip77 wss://nos.lol 2026-12 ok · 88,410 ids · 31,277 new · 57,133 known · checks 20 + 4 passed
 ```
 
-**Ready.** `/readyz` is true when the last epoch was acknowledged in the last 30 s. `bigbrotr health collect` is the Compose healthcheck ([deploy.md](deploy.md)).
+**Ready.** As every role ([deploy.md#ready](deploy.md#ready)). `bigbrotr health collect` is the Compose healthcheck ([deploy.md](deploy.md)).
 
 **Clean stop (SIGTERM).** Within 30 s: stop reading sockets, write the last epoch, close every session at W, exit 0. The last line names the signal. An engine that is away keeps the last epoch from its acknowledgement: 25 s after the signal (start value, under the 30 s with room for the exit) collect gives up, writes `one epoch not stored, the next start asks for it again`, and exits 1. Nothing is lost: the cursors did not move, so the next start repairs and asks again as after a crash. `status` shows it `stopped`, because its operator stopped it. Test: `stop::engine_away`. After that only the live gap needs recovery at the next start (from v0.2 also each older gap that no recovery answered, [#live](#live)). From v0.3, after the last epoch, the chain sets the clean-stop mark `collect_stop.clean`, which lets the day closure take collect as stopped; the next writer clears it when it takes the lock, before its first request ([statistics.md#clean-stop](statistics.md#clean-stop)). When that write fails, collect exits 1 and the mark stays false: the closure then waits for the next start.
 

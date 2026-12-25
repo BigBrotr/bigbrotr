@@ -8,10 +8,10 @@ use bigbrotr_store::testkit::TempDb;
 
 use super::*;
 use crate::alerts::tests::{calm, whole_but};
-use crate::alerts::{Backup, Beside, inputs, role_rows};
+use crate::alerts::{Backup, Beside, inputs};
 use crate::date::unix_ms;
 use crate::status::read;
-use crate::status::tests::{NOW, at, auto_180, derived, governor, part, stopped};
+use crate::status::tests::{NOW, at, auto_180, derived, governor, part, rows, stopped, ticked};
 
 const MIN: i64 = 60_000;
 
@@ -77,6 +77,7 @@ async fn state_rows_follow_rules() {
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
     stopped(&db, Role::Census).await;
     stopped(&db, Role::Maintain).await;
+    stopped(&db, Role::Serve).await;
     let t0 = NOW;
     let none = Beside::default();
     let mut prev = Previous::default();
@@ -167,7 +168,10 @@ async fn state_rows_follow_rules() {
             );
             assert_eq!(
                 e.verdict.fix,
-                ["docker compose ps", "docker compose logs collect"]
+                [
+                    "docker compose up -d --no-recreate collect",
+                    "docker compose logs collect --tail 50"
+                ]
             );
         }
     }
@@ -198,7 +202,6 @@ async fn state_rows_follow_rules() {
         (i.credit, i.commit_limit_ms, i.disk_free, i.parts),
         (None, None, None, None)
     );
-    assert_eq!((i.disk_alert, i.history_guard), (None, None));
     assert_eq!(firing(&evaluate(&i, &prev, late).next), ["RoleDown"]);
 
     // A backup target: no row before, `BackupLate` at 27 h, resolved at 1 h.
@@ -245,7 +248,8 @@ async fn state_rows_follow_rules() {
 #[test]
 fn time_left_disk_low() {
     let base = calm();
-    let (guard, alert) = (base.history_guard.unwrap(), base.disk_alert.unwrap());
+    let guards = base.guards.unwrap();
+    let (guard, alert) = (guards.history, guards.alert);
     assert_eq!(alert, 20_000_000_000);
     assert!(guard < alert);
     let free = 100_000_000_000_u64;
@@ -298,14 +302,16 @@ fn time_left_disk_low() {
 // `DiskLow` fires after 10 min of free space 1 B below the alert threshold of the governor (360 GB), not at it, and at
 // once when the growth reaches the history guard of the governor (300 GB) in 13 days, not in 15: the 10 GB floor of the
 // file gives neither. A prune that writes every second row (no `largest_partition`, no part of collect) does not start
-// the 10 min again. A row 31 s old gives no threshold, and a row at 0 (no guard) no `DiskLow` at any free space.
-// Source of truth: the table of docs/spec/flow.md#disk, read from the file, and docs/spec/flow.md#alerts (`DiskLow`).
+// the 10 min again. The free space of a row 31 s old is not that of now, and a row at 0 (no guard) gives no `DiskLow`
+// at any free space. Source of truth: the table of docs/spec/flow.md#disk, read from the file, and
+// docs/spec/flow.md#alerts (`DiskLow`).
 #[tokio::test]
 async fn disk_low_follows_the_governor() {
     let db = TempDb::new().await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
     stopped(&db, Role::Census).await;
     stopped(&db, Role::Maintain).await;
+    stopped(&db, Role::Serve).await;
     #[allow(clippy::as_conversions)]
     let [.., history, alert] = crate::config::tests::disk_column(1).map(|gb| (gb * 1e9) as i64);
     let at_free = |ms: i64, free: i64| {
@@ -360,10 +366,7 @@ async fn disk_low_follows_the_governor() {
 
     let mut open = at_free(NOW, 0);
     open.stages["store"]["disk_free_min_bytes"] = 0.into();
-    for (g, thresholds) in [
-        (at_free(NOW - 31_000, 0), (None, None)),
-        (open, (Some(0), Some(0))),
-    ] {
+    for g in [at_free(NOW - 31_000, 0), open] {
         row::upsert(db.postgres(), &g).await.unwrap();
         let i = inputs(
             &read(&mut c, at(NOW)).await.unwrap(),
@@ -373,43 +376,48 @@ async fn disk_low_follows_the_governor() {
             NOW,
         )
         .unwrap();
-        assert_eq!((i.disk_alert, i.history_guard), thresholds);
         assert_eq!((rule("DiskLow").unwrap().condition)(&i), None);
     }
 }
 
-/// The `role_status` row of census at `at_ms`, running since `since_ms`, or stopped.
-fn census(at_ms: i64, since_ms: i64, stopped: bool) -> RoleStatus {
-    RoleStatus {
-        role: Role::Census,
-        at: at(at_ms),
-        state: if stopped {
-            role_status::State::Stopped
-        } else {
-            role_status::State::Running
-        },
-        since: at(since_ms),
-        fields: serde_json::Map::new(),
+/// The `role_status` row of census at `at_ms`, or stopped.
+fn census(at_ms: i64, stopped: bool) -> RoleStatus {
+    let mut row = ticked(Role::Census, at_ms);
+    if stopped {
+        row.state = role_status::State::Stopped;
+    }
+    row
+}
+
+/// The inputs at `now_ms` of an installation whose other roles are well, with the row of `census` and `sessions`.
+fn with_census(census: RoleStatus, sessions: Sessions, now_ms: i64) -> Inputs {
+    let mut rows = rows(governor(now_ms, Some(part(now_ms))));
+    rows.roles.retain(|r| r.role != Role::Census);
+    rows.roles.push(census);
+    rows.sessions = sessions;
+    inputs(&rows, &[], &derived(), &Beside::default(), now_ms).unwrap()
+}
+
+/// The starts of census after a run with no clean stop, at `starts`.
+fn unclean(starts: &[i64]) -> Sessions {
+    let starts = starts.iter().map(|ms| at(*ms)).collect();
+    Sessions {
+        unclean: BTreeMap::from([("census".to_owned(), starts)]),
+        ..Sessions::default()
     }
 }
 
 // alerts::role_down_stopped_and_restarts. Property: a `role_status` row 31 s old fires `RoleDown` and the verdict
 // `fail`; a row that says `stopped` (a clean stop) does not, however old, so a role stopped on purpose is no alert; a
-// role whose `since` changes 4 times in 10 min fires it although each row is fresh, and 3 times does not; a start more
-// than 10 min ago no longer counts. Source of truth: docs/spec/flow.md#alerts (`RoleDown`: older than 3 ticks and not
-// `stopped`, or more than 3 restarts in 10 min) and docs/spec/data.md#postgresql (`stopped` at a clean stop); the
-// finding on #558.
+// role with 4 starts after a run with no clean stop in the last 10 min fires it although each row is fresh, and 3 do
+// not; a start more than 10 min ago no longer counts, and the alert ends with it, also for a maintain that started
+// meanwhile. Source of truth: docs/spec/flow.md#alerts (`RoleDown`: older than 3 ticks and not `stopped`, or more than
+// 3 restarts in 10 min) and docs/spec/data.md#postgresql (`stopped` at a clean stop, `role_start`).
 #[test]
 fn role_down_stopped_and_restarts() {
-    let with = |rows: &[RoleStatus], now_ms: i64| Inputs {
-        roles: role_rows(rows, &Sessions::new(), None, now_ms),
-        ..calm()
-    };
-    let e = evaluate(
-        &with(&[census(NOW - 31_000, NOW - MIN, false)], NOW),
-        &Previous::default(),
-        NOW,
-    );
+    let first = |i: &Inputs| evaluate(i, &Previous::default(), NOW);
+    let old = with_census(census(NOW - 31_000, false), Sessions::new(), NOW);
+    let e = first(&old);
     assert_eq!(
         (firing(&e.next), e.verdict.state),
         (vec!["RoleDown"], VerdictState::Fail)
@@ -418,34 +426,338 @@ fn role_down_stopped_and_restarts() {
         row(&e.next, "RoleDown").value.as_deref(),
         Some("census status row 31 s old")
     );
-    let e = evaluate(
-        &with(&[census(NOW - 3_600_000, NOW - 7_200_000, true)], NOW),
-        &Previous::default(),
-        NOW,
-    );
+    let old = with_census(census(NOW - 3_600_000, true), Sessions::new(), NOW);
+    let e = first(&old);
     assert_eq!(
         (firing(&e.next), e.verdict.state),
         (vec![], VerdictState::Ok)
     );
 
-    // A start each 2 min: the 4th start inside 10 min fires.
+    let starts = [8, 6, 4, 2].map(|min| NOW - min * MIN);
+    let fires = |starts: &[i64], now: i64| with_census(census(now, false), unclean(starts), now);
+    let e = first(&fires(&starts[1..], NOW));
+    assert_eq!(firing(&e.next), Vec::<&str>::new(), "3 starts");
+    let e = first(&fires(&starts, NOW));
+    assert_eq!(firing(&e.next), ["RoleDown"]);
+    let value = row(&e.next, "RoleDown").value.as_deref();
+    assert_eq!(value, Some("census restarted 4 times in 10 min"));
+    // The oldest of them leaves the 10 min.
+    let stored: Vec<Alert> = e.next.rows().into_iter().cloned().collect();
+    for prev in [e.next, Previous::restore(stored)] {
+        let (still, ends) = (NOW + 2 * MIN, NOW + 2 * MIN + 1);
+        let e = evaluate(&fires(&starts, still), &prev, still);
+        assert_eq!((firing(&e.next), e.changes.len()), (vec!["RoleDown"], 0));
+        let e = evaluate(&fires(&starts, ends), &e.next, ends);
+        assert_eq!(row(&e.next, "RoleDown").resolved_at, Some(at(ends)));
+    }
+}
+
+// alerts::clean_restarts_are_no_fault. Property: 6 starts of census and of collect inside 10 min, each after a clean
+// stop (a person's `stop` and `start`, or `restart`), fire nothing, and the verdict stays `ok`; the same starts with no
+// stop between them, as after a crash, fire `RoleDown` for that role from the fourth, with its log and no start as the
+// fix. Restricted: the very first start of an installation is no restart. Race: a start whose statement is sent twice,
+// as after a lost connection, counts once. Source of truth: docs/spec/flow.md#alerts (`RoleDown`: "restarts" are the
+// starts after a run with no clean stop), the rows that the start and the stop of each role write in PostgreSQL.
+#[tokio::test]
+async fn clean_restarts_are_no_fault() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    for role in [Role::Maintain, Role::Serve] {
+        role_status::upsert(pg, &ticked(role, NOW)).await.unwrap();
+    }
+    let mut now = NOW;
+    let mut last = Previous::default();
+    let mut said = Vec::new();
+    for (clean, name, runs) in [
+        (true, "census", 6),
+        (true, "collect", 6),
+        (false, "census", 5),
+        (false, "collect", 5),
+    ] {
+        // The starts before are out of the 10 min.
+        now += 11 * MIN;
+        // The first start of each case comes after a clean stop.
+        row::stop_collect(pg).await.unwrap();
+        role_status::upsert(pg, &census(now, true)).await.unwrap();
+        for run in 0..runs {
+            now += MIN;
+            let write = async |now: i64| {
+                let mut collect = part(now);
+                collect["since_ms"] = (now - 1_000).into();
+                row::upsert(pg, &governor(now, Some(collect)))
+                    .await
+                    .unwrap();
+                for role in [Role::Census, Role::Maintain, Role::Serve] {
+                    role_status::upsert(pg, &ticked(role, now)).await.unwrap();
+                }
+            };
+            for _ in 0..2 {
+                match name {
+                    "census" => role_status::start(pg, Role::Census, at(now), &[], true).await,
+                    _ => row::start_collect(pg, now, true).await,
+                }
+                .unwrap();
+            }
+            write(now + 10_000).await;
+            let e = tick(&mut c, &Beside::default(), &last, now + 10_000).await;
+            said.extend(
+                e.changes
+                    .iter()
+                    .map(|c| (run, c.row.value.clone().unwrap(), c.row.state)),
+            );
+            assert!(
+                e.verdict.state == VerdictState::Ok || !clean,
+                "{name} {run}"
+            );
+            last = e.next;
+            if clean {
+                match name {
+                    "census" => role_status::upsert(pg, &census(now + 11_000, true)).await,
+                    _ => row::stop_collect(pg).await,
+                }
+                .unwrap();
+            }
+        }
+    }
+    let down = |name: &str| format!("{name} restarted 4 times in 10 min");
+    let fired: Vec<&(i32, String, State)> = said
+        .iter()
+        .filter(|(_, _, s)| *s == State::Firing)
+        .collect();
+    assert_eq!(
+        fired,
+        [
+            &(4, down("census"), State::Firing),
+            &(4, down("collect"), State::Firing)
+        ]
+    );
+    let fix = row(&last, "RoleDown");
+    assert_eq!(
+        crate::alerts::fix(rule("RoleDown").unwrap(), fix),
+        ["docker compose logs collect --tail 50"]
+    );
+}
+
+// alerts::nothing_live_through_a_restart. Property: `NothingLive` fires 10 min after collect asks relays and none is
+// live, and a restart of collect neither ends it nor says that it ended while the new process asks none yet (`0 of 0`)
+// or gives no fresh part; it ends at the first tick with one live relay, or once a collect that runs for longer than 10
+// min asks none. Such a collect fires nothing. Source of truth: docs/spec/flow.md#alerts (`NothingLive`: "collect asks relays and none has
+// a live subscription for 10 min"; a value that was not read ends no alert), the parts of collect written here.
+#[test]
+fn nothing_live_through_a_restart() {
+    /// The ticks of collect, 10 s each: the live relays and those that wait; `None` for no fresh part.
+    fn at_tick(k: i64) -> Option<(u64, u64)> {
+        match k {
+            0..=70 => Some((0, 5)),
+            71..=74 => None,
+            75..=78 => Some((0, 0)),
+            79..=90 => Some((0, 5)),
+            _ => Some((1, 4)),
+        }
+    }
+    // `began`: the start of the run of collect.
+    let of = |now: i64, began: i64, relays: Option<(u64, u64)>| {
+        let mut p = part(if relays.is_some() { now } else { now - 31_000 });
+        p["since_ms"] = began.into();
+        let (live, connecting) = relays.unwrap_or((0, 0));
+        for key in [
+            "live",
+            "beyond_live_budget",
+            "connecting",
+            "backoff",
+            "paused",
+            "refusing",
+        ] {
+            p["relays"][key] = 0.into();
+        }
+        p["relays"]["live"] = live.into();
+        p["relays"]["connecting"] = connecting.into();
+        let mut rows = rows(governor(now, Some(p)));
+        // Its process lives: the start is no `RoleDown`.
+        let live = &mut rows.sessions.live;
+        live.insert("collect".to_owned(), Some(at(now - 5_000)));
+        inputs(&rows, &[], &derived(), &Beside::default(), now).unwrap()
+    };
     let mut prev = Previous::default();
-    let first = NOW;
-    for k in 0..=4 {
-        let now = first + k * 2 * MIN;
-        let e = evaluate(&with(&[census(now, now, false)], now), &prev, now);
+    let mut said = Vec::new();
+    for k in 0..=95 {
+        let now = NOW + k * 10_000;
+        let began = if k < 71 { NOW } else { NOW + 740_000 };
+        let e = evaluate(&of(now, began, at_tick(k)), &prev, now);
+        said.extend(e.changes.iter().map(|c| (k, c.rule.name, c.row.state)));
         prev = e.next;
-        assert_eq!(firing(&prev).contains(&"RoleDown"), k == 4, "start {k}");
     }
     assert_eq!(
-        row(&prev, "RoleDown").value.as_deref(),
-        Some("census restarted 4 times in 10 min")
+        said,
+        [
+            (60, "NothingLive", State::Firing),
+            (91, "NothingLive", State::Resolved)
+        ]
     );
-    // No start for 10 min after the last: the starts leave the window and the rule ends.
-    let last = first + 8 * MIN;
-    let now = last + 10 * MIN + 1;
-    let e = evaluate(&with(&[census(now, last, false)], now), &prev, now);
-    assert_eq!(firing(&e.next), Vec::<&str>::new());
+    let mut prev = Previous::default();
+    for k in 0..=70 {
+        let now = NOW + k * 10_000;
+        prev = evaluate(&of(now, NOW, Some((0, 0))), &prev, now).next;
+        assert!(firing(&prev).is_empty(), "tick {k}");
+    }
+    // The person blocks the relays that do not answer: collect asks none from its restart on.
+    let mut prev = Previous::default();
+    for k in 0..=130 {
+        let now = NOW + k * 10_000;
+        let (began, relays) = match k {
+            0..=65 => (NOW, (0, 5)),
+            _ => (NOW + 660_000, (0, 0)),
+        };
+        prev = evaluate(&of(now, began, Some(relays)), &prev, now).next;
+        let fires = (60..=126).contains(&k);
+        assert_eq!(firing(&prev) == ["NothingLive"], fires, "tick {k}");
+    }
+}
+
+// alerts::a_cause_speaks_alone. Property: while a rule holds that explains another one, that one does not start, and
+// one that fired before goes on to its own end: a disk below the collection guard gives one message,
+// `CollectionPaused`, a ClickHouse that does not answer `EngineDown` alone, and an engine that starts again and again its
+// own rule alone, although each rule that they explain holds for an hour. Each cause stands before what it explains in the list. Source of truth: docs/spec/flow.md#alerts
+// ("One fault, one message"), the inputs written here.
+#[test]
+fn a_cause_speaks_alone() {
+    for r in RULES {
+        for cause in r.because {
+            let at = |name: &str| RULES.iter().position(|r| r.name == name);
+            assert!(at(cause) < at(r.name), "{cause} after {}", r.name);
+        }
+    }
+    let all = |i: &mut Inputs| {
+        (i.live, i.live_lag_p95_s) = (Some((0, 3)), Some(9.0));
+        (i.credit, i.rejected_total) = (Some(0), Some(9));
+        (i.parts, i.chain) = (Some(400.0), Some(0.9));
+        i.commit_limit_ms = Some(15_000);
+        i.behind = whole_but(&[("tags", 90_000_000)]);
+        i.roles = vec![crate::alerts::tests::role("collect", 60_000)];
+    };
+    for (cause, alone) in [
+        ("CollectionPaused", vec!["CollectionPaused"]),
+        // The rules that no dead ClickHouse explains.
+        (
+            "EngineDown",
+            vec![
+                "EngineDown",
+                "NothingLive",
+                "InsertRejected",
+                "DiskLow",
+                "CommitSlow",
+            ],
+        ),
+        (
+            "PostgresRestarts",
+            vec![
+                "PostgresRestarts",
+                "NothingLive",
+                "InsertRejected",
+                "CommitSlow",
+            ],
+        ),
+        (
+            "ClickHouseRestarts",
+            vec![
+                "ClickHouseRestarts",
+                "NothingLive",
+                "InsertRejected",
+                "CommitSlow",
+            ],
+        ),
+    ] {
+        let mut i = calm();
+        match cause {
+            "CollectionPaused" => i.disk_free = Some(0),
+            "EngineDown" => {
+                i.engine_silent_ms = 61_000;
+                i.disk_free = Some(19_000_000_000);
+            }
+            _ => {}
+        }
+        let start = Previous::restore(vec![Alert {
+            reading: Some(1),
+            ..stored("InsertRejected", None, None, None)
+        }]);
+        let mut prev = start;
+        // The conditions hold from k = 2 for an hour, the longest hold time of the rules that a cause explains.
+        for k in 0..=362 {
+            // An engine that starts again at each tick: the second start is the one that says it.
+            let start = Some(NOW + k * 10_000);
+            match cause {
+                "PostgresRestarts" => i.postgres_started_ms = start,
+                "ClickHouseRestarts" => i.clickhouse_started_ms = start,
+                _ => {}
+            }
+            if k == 2 {
+                all(&mut i);
+            }
+            prev = evaluate(&i, &prev, NOW + k * 10_000).next;
+        }
+        assert!(
+            firing(&prev).iter().all(|name| alone.contains(name)),
+            "{cause}: {:?}",
+            firing(&prev)
+        );
+        assert_eq!(firing(&prev)[0], cause);
+    }
+
+    // The lag fires for a while before the disk is full: it goes on beside the cause, and its own value ends it.
+    let mut i = calm();
+    i.live_lag_p95_s = Some(9.0);
+    let mut prev = Previous::default();
+    let mut said = Vec::new();
+    for k in 0..=240 {
+        match k {
+            90 => i.disk_free = Some(0),
+            180 => i.live_lag_p95_s = Some(0.3),
+            _ => {}
+        }
+        prev = evaluate(&i, &prev, NOW + k * 10_000).next;
+        if matches!(k, 89 | 179 | 240) {
+            said.push(firing(&prev).join(" "));
+        }
+    }
+    let both = "CollectionPaused LiveLagHigh";
+    assert_eq!(said, ["LiveLagHigh", both, "CollectionPaused"]);
+}
+
+// alerts::refusals_of_a_cause_end_with_it. Property: the inserts that the engine refuses while the disk is full start
+// no message of their own when the disk has room again, whether each tick read their counter or none did; the first
+// refusal after that fires. Source of truth: docs/spec/flow.md#one-message, the counters written here.
+#[test]
+fn refusals_of_a_cause_end_with_it() {
+    for read in [true, false] {
+        let mut prev = Previous::default();
+        let mut said = Vec::new();
+        for k in 0_u64..=80 {
+            let mut i = calm();
+            if (1..=70).contains(&k) {
+                i.disk_free = Some(0);
+            }
+            let refused = match k {
+                0..=70 => k,
+                71..80 => 70,
+                _ => 71,
+            };
+            i.rejected_total = (read || !(1..=70).contains(&k)).then_some(refused);
+            let now = NOW + i64::try_from(k).unwrap() * 10_000;
+            let e = evaluate(&i, &prev, now);
+            said.extend(e.changes.iter().map(|c| (k, c.rule.name, c.row.state)));
+            prev = e.next;
+        }
+        assert_eq!(
+            said,
+            [
+                (1, "CollectionPaused", State::Firing),
+                (71, "CollectionPaused", State::Resolved),
+                (80, "InsertRejected", State::Firing),
+            ],
+            "read: {read}"
+        );
+    }
 }
 
 // Property: the verdict names the first firing `critical` rule even when a `warn` rule comes first in the list, with
@@ -579,10 +891,10 @@ fn restore_takes_only_rules() {
         ..calm()
     };
     for (reading, on, rejected) in [
-        (Some(5), "InsertRejected", Some("2")),
+        (Some(5), "InsertRejected", Some("2 inserts refused")),
         (Some(7), "InsertRejected", None),
         // The engine started again: its counter is below the reading.
-        (Some(9), "InsertRejected", Some("7")),
+        (Some(9), "InsertRejected", Some("7 inserts refused")),
         (Some(-1), "InsertRejected", None),
         (None, "InsertRejected", None),
         (Some(5), "DiskLow", None),
@@ -606,7 +918,7 @@ fn restore_takes_only_rules() {
         assert_eq!(
             r.value,
             rejected
-                .map(|n| format!("rejected inserts since the last tick: {n}"))
+                .map(str::to_owned)
                 .or_else(|| (on == "InsertRejected").then(|| "v".to_owned()))
         );
         assert_eq!(r.reading, Some(7), "{reading:?} on {on}");
@@ -759,9 +1071,9 @@ const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
 // fire starts at no such tick. Every rule is in the table but seven: the rows of `RefusedHigh`, `ListedRelayDown`,
 // `RelayMapCycle`, `RoleLate` and `TextIndexStopped` (maintain keeps the stop in its row while ClickHouse is silent and
 // over a restart) always hold a value, maintain counts that of `EngineDown` itself, and `RoleDown` has
-// `a_restart_of_maintain_ends_no_restarts_alert` and `a_start_ends_no_role_down`; the restarts of an engine have
-// `an_engine_that_starts_again`. Source of truth:
-// docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
+// `a_start_ends_no_role_down`. `InsertRejected` ends 10 min after the last refusal (`one_refusal_one_message`), and the
+// restarts of an engine have `an_engine_that_starts_again`. Source of truth: docs/spec/flow.md#alerts (the alert state:
+// "a value that was not read ends no alert").
 #[test]
 fn a_reading_that_fails_ends_no_alert() {
     let mut names: Vec<&str> = INPUTS.iter().map(|r| r.0).collect();
@@ -813,7 +1125,9 @@ fn a_reading_that_fails_ends_no_alert() {
             }
             let mut i = i.clone();
             fine(&mut i);
-            let end = now + 40_000;
+            // It ends 10 min after the last refusal, or after the start of a maintain that saw none.
+            let refusals = i64::from(name == "InsertRejected");
+            let end = now + 40_000 + refusals * 10 * MIN;
             let e = evaluate(&i, &prev, end);
             assert_eq!(row(&e.next, name).resolved_at, Some(at(end)), "{name}");
             assert_eq!(e.changes.len(), 1, "{name}");
@@ -827,18 +1141,13 @@ fn a_reading_that_fails_ends_no_alert() {
 // truth: docs/spec/flow.md#late-role; the rows and the sessions written here.
 #[test]
 fn a_start_ends_no_role_down() {
-    let since = NOW - 60 * MIN;
-    let of = |now: i64, tick: i64, session: Option<i64>| Inputs {
-        roles: role_rows(
-            &[census(tick, since, false)],
-            &session
-                .map(|s| ("census".to_owned(), Some(at(s))))
-                .into_iter()
-                .collect(),
-            None,
-            now,
-        ),
-        ..calm()
+    let of = |now: i64, tick: i64, session: Option<i64>| {
+        let live = session.map(|s| ("census".to_owned(), Some(at(s))));
+        let sessions = Sessions {
+            live: live.into_iter().collect(),
+            ..Sessions::default()
+        };
+        with_census(census(tick, false), sessions, now)
     };
     let mut prev = Previous::default();
     let mut posts = Vec::new();
@@ -930,73 +1239,4 @@ fn an_engine_that_starts_again() {
     assert_eq!(firing(&e.next), ["PostgresRestarts"]);
     e = tick(&e.next, first + 10 * MIN + 1, Some(second), Some(START));
     assert_eq!(firing(&e.next), none);
-}
-
-// alerts::a_restart_of_maintain_ends_no_restarts_alert. Property: a `RoleDown` that an earlier maintain fired by the
-// restarts of a role goes on while this maintain has not seen the last 10 min of a role that started in them, with its
-// `since`, its value and no change, so no `resolved` post goes out on a count that nobody made; it ends when no role
-// started in the last 10 min, or after 10 min of this maintain, also while a role is younger than that by one start.
-// The start of maintain itself does not keep it. One that a stale row fired ends at the first tick with a fresh row, so
-// a role that its operator repaired is not down for 10 min more; and a role stale now fires in any case. Source of
-// truth: docs/spec/flow.md#alerts (`RoleDown`, the alert state).
-#[test]
-fn a_restart_of_maintain_ends_no_restarts_alert() {
-    let restarts = "census restarted 4 times in 10 min";
-    let left = |value: &str| {
-        Previous::restore(vec![Alert {
-            value: Some(value.to_owned()),
-            ..stored("RoleDown", Some(NOW - MIN), None, None)
-        }])
-    };
-    let run = |prev: &Previous, now: i64, age: i64, since: i64| {
-        let own = RoleStatus {
-            role: Role::Maintain,
-            ..census(now, NOW, false)
-        };
-        let i = Inputs {
-            roles: role_rows(
-                &[census(now - age, since, false), own],
-                &Sessions::new(),
-                None,
-                now,
-            ),
-            ..calm()
-        };
-        evaluate(&i, prev, now)
-    };
-
-    let mut e = run(&left(restarts), NOW, 0, NOW - 2 * MIN);
-    for k in 1..=48 {
-        assert_eq!((firing(&e.next), e.changes.len()), (vec!["RoleDown"], 0));
-        let kept = row(&e.next, "RoleDown");
-        assert_eq!(kept.since, Some(at(NOW - MIN)));
-        assert_eq!(kept.value.as_deref(), Some(restarts));
-        e = run(&e.next, NOW + k * 10_000, 0, NOW - 2 * MIN);
-    }
-    assert_eq!(
-        firing(&e.next),
-        ["RoleDown"],
-        "the run is 10 min old, not more"
-    );
-    e = run(&e.next, NOW + 490_000, 0, NOW - 2 * MIN);
-    assert_eq!(
-        row(&e.next, "RoleDown").resolved_at,
-        Some(at(NOW + 490_000))
-    );
-
-    // One more start at +9 min: after 10 min this maintain has seen every start that counts, one.
-    let e = run(&left(restarts), NOW, 0, NOW - 2 * MIN);
-    let e = run(&e.next, NOW + 9 * MIN, 0, NOW + 9 * MIN);
-    let e = run(&e.next, NOW + 10 * MIN, 0, NOW + 9 * MIN);
-    assert_eq!(firing(&e.next), ["RoleDown"]);
-    let e = run(&e.next, NOW + 10 * MIN + 1, 0, NOW + 9 * MIN);
-    assert_eq!(firing(&e.next), Vec::<&str>::new());
-
-    let e = run(&left("census status row 900 s old"), NOW, 0, NOW - MIN);
-    assert_eq!(firing(&e.next), Vec::<&str>::new());
-    let e = run(&left(restarts), NOW, 31_000, NOW - 2 * MIN);
-    assert_eq!(
-        row(&e.next, "RoleDown").value.as_deref(),
-        Some("census status row 31 s old")
-    );
 }

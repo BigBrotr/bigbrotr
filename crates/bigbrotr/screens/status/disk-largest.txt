@@ -1,16 +1,16 @@
 $ bigbrotr status disk
+verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
 The disk is almost full. Nothing was deleted, and nothing stored was lost. Make
 room: the ways are below. Collect does not run: nothing new is stored.
-fix: docker compose up -d collect
+fix: docker compose up -d --no-recreate collect
 disk      41 GB free of 466 GB ✗
-          read 20950 d 8 h ago
 collect   ○ stale     last tick 115740740 d 17 h ago
 used by   clickhouse 412 GB (88 %) · other files 13 GB (3 %)
 growth    clickhouse +1.4 GB/day over 7 days · about 11,758,980 years left
 guard     disk_free_min = auto: 1.2 × the largest record partition
           (events/202705, 26 GB), 10 GB at least = 31 GB
 
-  when free space is   what stops                           then
+  when free space is   what stops                           now
     below 62 GB        alert DiskLow                        firing
     below 52 GB        history, audit, rebuild, compaction  stopped
     below 41 GB        every live subscription              stopped

@@ -49,7 +49,7 @@ ORDER BY (kind, pubkey, created_at, id)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,  -- the forced merge keeps the 150 GiB limit
-         min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
+         min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
          exclude_materialize_skip_indexes_on_merge = 'search_text',  -- until maintain turns search on (docs/spec/config.md#search)
          text_index_max_memory_usage_before_flush = 268435456,  -- 256 MiB
          storage_policy = 'record';
@@ -74,7 +74,7 @@ PRIMARY KEY (created_at, id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,
-         min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
+         min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
          storage_policy = 'record';
 
 -- A session has a row at its open and one at its end, which replaces it: only when both have the same `started`, as the
@@ -1563,6 +1563,11 @@ GRANT SELECT(query_id) ON system.processes TO collect;
 -- user may read, and holds no query and no error text.
 
 GRANT SELECT ON system.detached_parts TO collect;
+
+-- What the server started with, which maintain compares with the files of the installation (docs/spec/config.md#reload):
+-- one macro of the release. system.macros holds no other value of it, and no row of any database.
+
+GRANT SELECT ON system.macros TO collect;
 
 -- The error counts of the governor tick: an insert that ClickHouse refuses for free disk (code 243,
 -- NOT_ENOUGH_SPACE) leaves RejectedInserts as it was, and only system.errors counts it by its code

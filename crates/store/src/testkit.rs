@@ -711,6 +711,17 @@ impl TempDb {
             .expect("GRANT INSERT");
     }
 
+    /// A census that gave its heartbeat at `at`, and whose words of the `active` relays hold for a day from it.
+    pub async fn census_measures(&self, at: SystemTime) {
+        let role = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('census', $1, 'running', $1, '{}') \
+                    ON CONFLICT (role) DO UPDATE SET at = $1, state = 'running'";
+        let beat = self.postgres().execute(role, &[&at]).await;
+        beat.expect("the heartbeat of the census");
+        let hold = "UPDATE relay SET evidence_at = $1, health_until = $1::timestamptz + interval '1 day' WHERE state = 'active'";
+        let held = self.postgres().execute(hold, &[&at]).await;
+        held.expect("the words of the relays");
+    }
+
     /// Makes PostgreSQL refuse every INSERT into `table` of this database, by a trigger: PostgreSQL has one role, a
     /// superuser, so no right can be revoked from the writer (docs/spec/code.md#isolation).
     pub async fn refuse_insert_postgres(&self, table: &str) {

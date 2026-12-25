@@ -30,18 +30,20 @@ fn moved(url: &str, at: &str) -> String {
     format!("{head}@{at}/{database}")
 }
 
-/// `line` without its number of seconds, which has to be at least the 6 of the two waits: a slow host adds to it.
-fn at_least_6_s(line: &str) -> String {
+/// `line` without its number of seconds, which has to be at least the `waits` between the tries: a slow host adds to
+/// it.
+fn at_least(waits: u64, line: &str) -> String {
     let (tries, s) = line.rsplit_once(" in ").unwrap();
     let s: u64 = s.strip_suffix(" s.").unwrap().parse().unwrap();
-    assert!(s >= 6, "{line}");
+    assert!(s >= waits, "{line}");
     tries.to_owned()
 }
 
-// Property: a command whose engine takes no connection says where it looked, why, that it tried 3 times in 6 s, and
-// three ways forward, each a whole command with what it shows; with ClickHouse down it says that PostgreSQL answers.
-// The document has the same facts as fields, and no text of either holds the password. Source of truth:
-// docs/spec/cli.md#errors, its text for people line by line; a port of this host where nothing listens.
+// Property: a command whose engine takes no connection says where it looked, why, that it tried 3 times in 6 s, or in 2
+// s where the answer is that an engine is down, and three ways forward, each a whole command with what it shows, the
+// start of that engine first; with ClickHouse down it says that PostgreSQL answers. The document has the same facts as
+// fields, and no text of either holds the password. Source of truth: docs/spec/cli.md#errors, its text for people line
+// by line; a port of this host where nothing listens.
 #[tokio::test]
 async fn engine_down_names_address_and_cause() {
     let db = TempDb::new().await;
@@ -53,11 +55,11 @@ async fn engine_down_names_address_and_cause() {
     let status = ["status", "-c", file.as_str()];
     let event = ["event", EVENT, "-c", file.as_str()];
     std::thread::scope(|s| {
-        for (args, ch, pg, engine) in [
-            (&event[..], &no_ch, &pg, "clickhouse"),
-            (&["doctor"], &no_ch, &pg, "clickhouse"),
-            // Status needs PostgreSQL alone.
-            (&status, &ch, &no_pg, "postgres"),
+        for (args, ch, pg, engine, waits) in [
+            (&event[..], &no_ch, &pg, "clickhouse", 6),
+            (&["doctor"], &no_ch, &pg, "clickhouse", 2),
+            // Status answers without ClickHouse.
+            (&status, &ch, &no_pg, "postgres", 2),
         ] {
             let at = &at;
             s.spawn(move || {
@@ -73,7 +75,7 @@ async fn engine_down_names_address_and_cause() {
                     lines.next().unwrap(),
                     format!("error: cannot reach {name} at {address}")
                 );
-                let tries = at_least_6_s(lines.next().unwrap());
+                let tries = at_least(waits, lines.next().unwrap());
                 assert_eq!(tries, "connection refused, 3 tries");
                 if engine == "clickhouse" {
                     assert_eq!(
@@ -83,11 +85,12 @@ async fn engine_down_names_address_and_cause() {
                 }
                 let ways = format!(
                     "ways forward:
-    docker compose ps {engine}
+    docker compose up -d --no-recreate {engine}
+                      starts it when it does not run
+    docker compose ps -a {engine}
                       running? restarting?
     docker compose logs {engine} --tail 50
-                      the last error
-    bigbrotr doctor   engines and users"
+                      the last error"
                 );
                 assert_eq!(lines.collect::<Vec<_>>().join("\n"), ways);
             });
@@ -108,9 +111,9 @@ async fn engine_down_names_address_and_cause() {
                 assert_eq!(
                     doc["fix"],
                     serde_json::json!([
-                        format!("docker compose ps {engine}"),
-                        format!("docker compose logs {engine} --tail 50"),
-                        "bigbrotr doctor"
+                        format!("docker compose up -d --no-recreate {engine}"),
+                        format!("docker compose ps -a {engine}"),
+                        format!("docker compose logs {engine} --tail 50")
                     ])
                 );
             });

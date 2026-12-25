@@ -180,7 +180,7 @@ problem_types! {
         "Read the logs of the role that writes it.";
     ServeUnavailable = "serve-unavailable", 503,
         "serve does not answer where the login link would lead, or another program has its port.",
-        "Start it: `docker compose up -d serve`.";
+        "Start it: `docker compose up -d --no-recreate serve`.";
     RelayUnreachable = "relay-unreachable", 503,
         "The relay gave no answer to measure.",
         "Try again later.";

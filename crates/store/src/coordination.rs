@@ -25,9 +25,11 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::census_reads::{Word, get};
+use crate::lookup::Relays;
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
+use crate::pg::rows::health::{self, Words};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events;
@@ -37,8 +39,11 @@ use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::reach::{self, Tries};
-use crate::writer::Lane;
+use crate::writer::{Lane, Lanes};
 use crate::{Error, pg, pg_error};
+
+/// The role name of collect in `role_start`.
+pub(crate) const COLLECT: &str = "collect";
 
 /// One PostgreSQL connection of the coordination database.
 pub struct Coordination {
@@ -58,8 +63,8 @@ pub struct Snapshot {
     pub roles: Vec<RoleStatus>,
     /// The roles whose process lives.
     pub sessions: Sessions,
-    /// The oldest epoch of collect that is not acknowledged, by its number.
-    pub open_epoch: Option<i64>,
+    /// The oldest epoch of each lane of collect that is not acknowledged, by its number.
+    pub open_epoch: Lanes<Option<i64>>,
     /// What collect has written since its first epoch, or `None` before it.
     pub seen: Option<Seen>,
 }
@@ -116,6 +121,13 @@ impl Coordination {
         Coordination::reach(postgres_url, Tries::patient()).await
     }
 
+    /// `connect` within 3 s, for a command whose answer says that the engine is down.
+    pub async fn connect_now(postgres_url: &str) -> Result<Coordination, Error> {
+        let config = crate::postgres_config(postgres_url)?;
+        let opened = reach::postgres_now(&config).await?;
+        Ok(Coordination::on(config, opened))
+    }
+
     /// `connect` with one try, as `Store::connect_once`.
     pub async fn connect_once(postgres_url: &str) -> Result<Coordination, Error> {
         Coordination::reach(postgres_url, Tries::one()).await
@@ -124,9 +136,16 @@ impl Coordination {
     async fn reach(postgres_url: &str, tries: Tries) -> Result<Coordination, Error> {
         let config = crate::postgres_config(postgres_url)?;
         let opened = reach::postgres(&config, tries).await?;
-        Ok(Coordination {
+        Ok(Coordination::on(config, opened))
+    }
+
+    fn on(
+        config: tokio_postgres::Config,
+        opened: (tokio_postgres::Client, pg::Ended),
+    ) -> Coordination {
+        Coordination {
             pg: Slot::new(Connection::opened(config, opened)),
-        })
+        }
     }
 
     /// The governor row, the newest `n` epochs of the live lane, the marked days, the role rows and what collect has
@@ -145,6 +164,19 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let rows = relay_status::list(&c).await;
             (c, rows)
+        })
+        .await
+    }
+
+    /// The relays that the census measures, by their word at `at` (`health::words`); `None` when no census runs.
+    pub async fn relay_words(
+        &self,
+        relays: &Relays,
+        at: SystemTime,
+    ) -> Result<Option<Words>, Error> {
+        self.run(Again::Always, |c| async move {
+            let words = health::words(&c, relays.urls().as_deref(), at).await;
+            (c, words)
         })
         .await
     }
@@ -379,9 +411,15 @@ impl Coordination {
 
     /// The start of `role` at `at`, in a row that says `stopped` (`role_status::start`). The same call again finds the
     /// row `running` and changes nothing.
-    pub async fn start_role(&self, role: Role, at: SystemTime, past: &[&str]) -> Result<(), Error> {
+    pub async fn start_role(
+        &self,
+        role: Role,
+        at: SystemTime,
+        past: &[&str],
+        counts: bool,
+    ) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
-            let written = role_status::start(&c, role, at, past).await;
+            let written = role_status::start(&c, role, at, past, counts).await;
             (c, written)
         })
         .await
@@ -407,20 +445,10 @@ impl Coordination {
 
     /// The start of collect at `at_ms`, in a part that says `stopped` (`governor::start_collect`). The same call again
     /// finds no such part and changes nothing.
-    pub async fn start_collect(&self, at_ms: i64) -> Result<(), Error> {
+    pub async fn start_collect(&self, at_ms: i64, counts: bool) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
-            let written = governor::start_collect(&c, at_ms).await;
+            let written = governor::start_collect(&c, at_ms, counts).await;
             (c, written)
-        })
-        .await
-    }
-
-    /// Takes `field` out of the row of `role`: what a run before this one wrote there says nothing of this one. The
-    /// heartbeat stays as it was, so a role that ends at each start is not taken for one that runs.
-    pub async fn forget_role_field(&self, role: Role, field: &str) -> Result<(), Error> {
-        self.run(Again::Always, |c| async move {
-            let forgotten = role_status::forget(&c, role, field).await;
-            (c, forgotten)
         })
         .await
     }

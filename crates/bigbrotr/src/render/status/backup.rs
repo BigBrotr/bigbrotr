@@ -5,7 +5,7 @@ use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_line};
 use super::super::ops::{room, wrong};
 use super::super::screen::Screen;
-use super::{LABEL, inert_all, proven};
+use super::{LABEL, Next, inert_all, proven};
 use bigbrotr_store::pg::rows::job::BACKUP_RUN;
 
 use crate::cli::Style;
@@ -13,7 +13,13 @@ use crate::status::backup::{BackupDoc, NO_TARGET, RunRow, RunState, late};
 
 pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
-    s.answer(&answer(doc, style), &inert_all(&doc.fix));
+    let next = if doc.fix.is_empty() && doc.running.is_none() {
+        Next::Nothing
+    } else {
+        Next::Run(inert_all(&doc.fix))
+    };
+    let own = "bigbrotr status backup";
+    super::answer(&mut s, Some(&doc.verdict), own, &answer(doc, style), next);
     let ago = |at: i64| format!("{} ago", age_between(at, doc.as_of_ms));
     let target = match doc.target.as_deref() {
         None => "maintain has not given a first tick yet".to_owned(),
@@ -160,7 +166,7 @@ fn answer(doc: &BackupDoc, style: &Style) -> String {
             "{text} A run that started {} ago has not ended yet.",
             old(r.started_ms)
         ),
-        None => format!("{text} Nothing to do."),
+        None => text,
     }
 }
 

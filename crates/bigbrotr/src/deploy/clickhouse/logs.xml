@@ -1,5 +1,9 @@
 <clickhouse>
-  <logger><level>information</level><size>100M</size><count>3</count></logger>
+  <logger>
+    <level>information</level><size>100M</size><count>3</count>
+    <!-- `docker compose logs clickhouse` has the warnings and errors, also those of a start that fails. -->
+    <console>1</console><console_log_level>warning</console_log_level>
+  </logger>
   <query_log><ttl>event_time + INTERVAL 14 DAY DELETE</ttl></query_log>
   <part_log><ttl>event_time + INTERVAL 14 DAY DELETE</ttl></part_log>
   <aggregated_zookeeper_log remove="1"/>

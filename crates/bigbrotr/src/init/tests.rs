@@ -1507,7 +1507,11 @@ fn data_folder_in_env() {
     };
     let shown = yes(&["--data", "./big data $HOME #1"], &named);
     let doc = shown.doc.unwrap();
-    assert_eq!(doc.folders.len(), 2, "{doc:?}");
+    let folders = ["clickhouse", "postgres", "disk"];
+    assert_eq!(
+        doc.folders,
+        folders.map(|name| format!("./big data $HOME #1/{name}"))
+    );
     assert!(folder.join("big data $HOME #1/clickhouse").is_dir());
     let env = own_env();
     assert!(
