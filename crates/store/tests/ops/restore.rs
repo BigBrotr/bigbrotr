@@ -268,12 +268,12 @@ pub(crate) async fn read_times(db: &TempDb, from: &str) -> Vec<(u32, i64, i64)> 
 
 /// The windows that the history sessions covered, by the day of their end, by the rows of the record and by
 /// `session_span` (docs/spec/data.md#session-span).
-const SPANS_OF_ROWS: &str = "SELECT DISTINCT toUInt16(toDate(ended, 'UTC')) AS day, relay, t_from, t_to, found FROM sessions \
+pub(crate) const SPANS_OF_ROWS: &str = "SELECT DISTINCT toUInt16(toDate(ended, 'UTC')) AS day, relay, t_from, t_to, found > 0 AS has_found FROM sessions \
      WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)";
-const SPANS_KEPT: &str = "SELECT DISTINCT day, relay, s.1 AS t_from, s.2 AS t_to, s.4 AS found FROM session_span ARRAY JOIN spans AS s";
+pub(crate) const SPANS_KEPT: &str = "SELECT DISTINCT day, relay, s.1 AS t_from, s.2 AS t_to, s.4 AS has_found FROM session_span ARRAY JOIN spans AS s";
 
 /// The rows of `from`, `SPANS_OF_ROWS` or `SPANS_KEPT`.
-async fn spans(db: &TempDb, from: &str) -> Vec<(u16, u32, u64, u64, u64)> {
+pub(crate) async fn spans(db: &TempDb, from: &str) -> Vec<(u16, u32, u64, u64, u8)> {
     let sql = format!("SELECT * FROM ({from}) ORDER BY ALL");
     db.clickhouse().query(&sql).fetch_all().await.unwrap()
 }

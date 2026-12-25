@@ -561,7 +561,7 @@ mod chain {
     }
 
     // Property: `session_span` has the window of each closed `req` and `neg` session on the UTC day of its end, with the
-    // kinds that it did not ask for, said as such or as the kinds that it kept, and with what it found; one that covered
+    // kinds that it did not ask for, said as such or as the kinds that it kept, and whether it found an event; one that covered
     // nothing and found nothing says nothing, nor does an open or a live one. A row that comes twice changes nothing.
     // Source of truth: docs/spec/data.md#session-span, and the sessions written here.
     #[tokio::test]
@@ -612,10 +612,10 @@ mod chain {
                 DAY,
                 r[0].0,
                 "req",
-                "[(10,20,[(1,4),(7,7)],7),(20,30,[(6,6),(8,8)],0)]",
+                "[(10,20,[(1,4),(7,7)],1),(20,30,[(6,6),(8,8)],0)]",
             ),
             (DAY, r[0].0, "neg", "[(20,30,[],0)]"),
-            (DAY, r[1].0, "req", "[(30,30,[],3)]"),
+            (DAY, r[1].0, "req", "[(30,30,[],1)]"),
         ];
         let want = want
             .map(|(day, relay, method, spans)| (day, relay, method.to_owned(), spans.to_owned()));

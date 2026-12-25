@@ -1116,14 +1116,29 @@ CREATE TABLE bigbrotr.session_span (
   relay  UInt32                                         CODEC(LZ4), -- the address asked, as sessions.relay
   access Enum8('anon' = 1, 'auth' = 2)                  CODEC(LZ4),
   method Enum8('live' = 1, 'req' = 2, 'neg' = 3)        CODEC(LZ4),
-  -- one of each session, as its row has them; skipped: the runs of the kinds that it did not ask for
+  -- one of each session, as its row has them; skipped: the runs of the kinds that it did not ask for; found: 1 when it
+  -- found an event, and no number, as a visitor counts with this table
   spans  SimpleAggregateFunction(groupUniqArrayArray,
-           Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt64))) CODEC(ZSTD(3))
+           Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt8))) CODEC(ZSTD(3))
 ) ENGINE = AggregatingMergeTree ORDER BY (day, relay, access, method)
 SETTINGS storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW bigbrotr.session_span_of_sessions TO bigbrotr.session_span SQL SECURITY NONE AS
+WITH if(JSONHas(filter, 'kept'),
+        arrayFilter(k -> k.1 <= k.2, arrayZip(arrayPushFront(arrayMap(k -> k.2 + 1,
+                                                JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept), 0),
+                                              arrayPushBack(arrayMap(k -> k.1 - 1, kept), 65535))),
+        JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')) AS skipped
+SELECT toUInt16(toDate(ended, 'UTC')) AS day, relay, access, method,
+       groupUniqArray((t_from, t_to, skipped, found > 0)) AS spans
+FROM bigbrotr.sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
+GROUP BY day, relay, access, method;
 ```
 
-Its view `session_span_of_sessions` writes it at each insert into `sessions`: a session that covered nothing and found nothing has no window here. A window that comes twice is there once, so a row that is sent again, or unmerged rows, change no answer. All that [#collect-span](#collect-span) says of its writers, of a view that fails, of the start of ClickHouse and of a restore holds here too: `maintain` fills both tables at the same tick, this one in 1.6 s for the 2.4 million sessions.
+- **Kept at insert.** Its view `session_span_of_sessions` writes it at each insert into `sessions`: a session that covered nothing and found nothing has no window here. A window that comes twice is there once, so a row that is sent again, or unmerged rows, change no answer. What [#collect-span](#collect-span) says of the writers and of a view that fails holds here too.
+- **Computed again** by `maintain` at the start of ClickHouse or of the host ([#unclean-stop](#unclean-stop)), in 1.6 s for the 2.4 million sessions, and by `restore` before it ends: a backup does not hold the table. A restore that lost a month first takes the month out of the windows of `sessions` ([#lost-month](#lost-month)), so none is here.
+- **What a removal changes: nothing.** `prune`, `keep` and an alias leave `sessions` as it is, and a horizon that a removal at the relay made is in `retention`, which the count reads beside this table.
+- **What a reader learns.** When a session of a relay ended, the time and the kinds that it asked, and whether it found an event: no number, no id and no kind of an event. A relay that gave only events of the restricted kinds has the same rows as any other.
 
 Release: v0.6
 

@@ -20,7 +20,9 @@ use bigbrotr_store::testkit::TempDb;
 use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
 use super::prune::{audited, canon_loader, presence_as};
 use super::rebuild::commit;
-use super::restore::{KEPT, OF_ROWS, onto, read_times, rebuilt, seeded};
+use super::restore::{
+    KEPT, OF_ROWS, SPANS_KEPT, SPANS_OF_ROWS, onto, read_times, rebuilt, seeded, spans,
+};
 
 /// The insert day of the second batch of `two_backups`: the one after that of `seeded`.
 const NEXT_DAY: i32 = 20_798;
@@ -278,6 +280,15 @@ async fn one_bad_partition() {
             read_times(&b, KEPT).await,
             read_times(&a, OF_ROWS).await,
             "{what}"
+        );
+        // The windows that a count takes are those of the rows after the loss.
+        let kept = spans(&b, SPANS_KEPT).await;
+        assert!(!kept.is_empty());
+        assert_eq!(kept, spans(&b, SPANS_OF_ROWS).await, "{what}");
+        assert!(
+            kept.iter()
+                .all(|&(_, _, t_from, t_to, _)| t_to <= NOV || t_from >= DEC),
+            "{what}: {kept:?}"
         );
 
         let proof: (String, bool) = {

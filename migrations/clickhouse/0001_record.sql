@@ -471,9 +471,10 @@ CREATE TABLE IF NOT EXISTS session_span (
   relay  UInt32                                         CODEC(LZ4), -- the address asked, as sessions.relay
   access Enum8('anon' = 1, 'auth' = 2)                  CODEC(LZ4),
   method Enum8('live' = 1, 'req' = 2, 'neg' = 3)        CODEC(LZ4),
-  -- one of each session, as its row has them; skipped: the runs of the kinds that it did not ask for
+  -- one of each session, as its row has them; skipped: the runs of the kinds that it did not ask for; found: 1 when it
+  -- found an event, and no number, as a visitor counts with this table
   spans  SimpleAggregateFunction(groupUniqArrayArray,
-           Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt64))) CODEC(ZSTD(3))
+           Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt8))) CODEC(ZSTD(3))
 ) ENGINE = AggregatingMergeTree ORDER BY (day, relay, access, method)
 SETTINGS storage_policy = 'derived';
 
@@ -484,7 +485,7 @@ WITH if(JSONHas(filter, 'kept'),
                                               arrayPushBack(arrayMap(k -> k.1 - 1, kept), 65535))),
         JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')) AS skipped
 SELECT toUInt16(toDate(ended, 'UTC')) AS day, relay, access, method,
-       groupUniqArray((t_from, t_to, skipped, found)) AS spans
+       groupUniqArray((t_from, t_to, skipped, found > 0)) AS spans
 FROM sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
 GROUP BY day, relay, access, method;
 

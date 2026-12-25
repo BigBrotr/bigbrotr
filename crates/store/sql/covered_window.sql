@@ -1,5 +1,6 @@
 -- What says how complete the history of the created_at window [{from}, {to}) is now; the rule is in coverage/window.rs.
 -- It stands beside each count, so it is plain rows of small tables: to plan the rule here costs more than to read them.
+-- It is one statement, so that no epoch and no closed day comes between two of the tables.
 -- Rows by `part`, each of a canonical relay:
 --   span: the windows of one access and method that meet the asked one: up to the last day that `coverage_span` has
 --         closed from there, the days since then from `session_span`. n: 1 when a session of those days found an event
@@ -17,7 +18,7 @@ FROM (
   UNION ALL
   SELECT 'span', relay, toUInt8(access), toUInt8(method),
          arrayMap(s -> (s.1, s.2, s.3), arrayFilter(s -> s.1 < {to:UInt64} AND s.2 > {from:UInt64}, spans)),
-         arrayExists(s -> s.1 < {to:UInt64} AND s.4 > 0, spans)
+         arrayExists(s -> s.1 < {to:UInt64} AND s.4 = 1, spans)
   FROM session_span WHERE day > closed
   UNION ALL
   SELECT 'read', relay, 0, 0, [], 0 FROM collect_span GROUP BY relay
