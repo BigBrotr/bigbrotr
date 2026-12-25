@@ -4,7 +4,7 @@
 
 use std::net::SocketAddr;
 
-use bigbrotr_net::addr::{OTHER_SOCKETS, Reach};
+use bigbrotr_net::addr::OTHER_SOCKETS;
 use bigbrotr_replay::fixtures;
 
 use super::neg::verdicts;
@@ -286,8 +286,8 @@ async fn one_history_socket_serves_all() {
 // Property: a relay that is down, with no class and the lowest id, does not hold the only history socket: its failed
 // probe leaves the socket, and no probe goes while its live part is in backoff, so a relay that turns `active` later gets
 // its probe and its history. Source of truth:
-// docs/spec/collect.md#class (when a probe waits) and #backoff; the connections that the table of the process counts,
-// the windows by SQL. Hostile: the relay refuses every connection. Restricted: a pool of one socket.
+// docs/spec/collect.md#class (when a probe waits) and #backoff; the failed probes that the runner logged, the windows by
+// SQL. Hostile: the relay refuses every connection. Restricted: a pool of one socket.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn down_relay_leaves_the_history_pool() {
     let db = TempDb::new().await;
@@ -304,17 +304,15 @@ async fn down_relay_leaves_the_history_pool() {
         ..discovered(2)
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
-    // More steps than the relay has new connections: a probe at each step would use them all.
     let steps = Arc::clone(&role.steps);
     role.until("20 steps with the relay down", || async {
         steps.load(Ordering::SeqCst) >= 20
     })
     .await;
-    let reach = role.table.reach(&relays[0].1);
-    assert!(
-        matches!(reach, Reach::Dial(_)),
-        "its connections are used up"
-    );
+    // At most those of the failure ladder: `sweep::a_relay_that_is_down_is_dialled_by_its_ladder` has the sum.
+    let failed = super::sweep::unreached(&role);
+    let dials = failed.iter().filter(|(step, _)| *step <= 20).count();
+    assert!(dials <= 9, "{failed:?}");
     set_state(&db, up, "active").await;
     role.until("the history of the relay that is up", || async {
         written(&db).await.contains_key(&up.0)
