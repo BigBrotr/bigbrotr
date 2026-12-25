@@ -106,7 +106,7 @@ mod addr {
         [SocketAddr::new(ip(n), 443)]
     }
 
-    /// The rows of the section `<a id="limits">` of docs/spec/collect.md.
+    /// The section `<a id="limits">` of docs/spec/collect.md.
     fn limits_section() -> String {
         let spec = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/collect.md"),
@@ -114,7 +114,7 @@ mod addr {
         .unwrap();
         let start = spec.find("<a id=\"limits\"></a>").unwrap();
         let rest = &spec[start..];
-        let end = rest[1..].find("<a id=").map_or(rest.len(), |e| e + 1);
+        let end = rest[1..].find("\n## ").map_or(rest.len(), |e| e + 1);
         rest[..end].to_owned()
     }
 
@@ -208,13 +208,14 @@ mod addr {
             }
         };
         let grows = [20, 22, 24, 27, 30, 33, 37, 41, 46, 51, 57, 60];
-        let mut pace = 18;
+        let (mut before, mut pace) = (18, 18);
         for next in grows {
-            full(pace - 1);
+            // The requests go out at once: first those that the last step added, then a full minute of them.
+            full(pace - before + pace - 1);
             assert_eq!(table.pace_of(&refuser), pace, "one answer before {next}");
             full(1);
             assert_eq!(table.pace_of(&refuser), next);
-            pace = next;
+            (before, pace) = (pace, next);
         }
         full(200);
         assert_eq!(table.pace_of(&refuser), 60);
@@ -229,7 +230,7 @@ mod addr {
         full(30);
         assert_eq!(table.pace_of(&refuser), 1);
         clock.advance(Duration::from_secs(86_400));
-        full(3);
+        full(4);
         assert_eq!(table.pace_of(&refuser), 3);
         assert_eq!(table.pace_of(&elsewhere), 18);
     }
@@ -639,19 +640,6 @@ mod addr {
         }
     }
 
-    /// The ceiling of a host from the spec text: 18, halved at each refusal down to 1, then +1 each 10 min.
-    #[derive(Clone, Copy)]
-    struct Ceiling {
-        rate: u64,
-        since: Duration,
-    }
-
-    impl Ceiling {
-        fn at(self, now: Duration) -> u64 {
-            (self.rate + (now - self.since).as_secs() / 600).min(18)
-        }
-    }
-
     proptest! {
         #[test]
         fn caps_hold(ops in proptest::collection::vec(op(), 1..600)) {
@@ -661,7 +649,9 @@ mod addr {
             let mut opens: HashMap<u8, VecDeque<Duration>> = HashMap::new();
             let mut held: Vec<(u8, Kind, SocketSlot)> = Vec::new();
             let mut requests: HashMap<usize, VecDeque<Duration>> = HashMap::new();
-            let mut ceilings = [Ceiling { rate: 18, since: Duration::ZERO }; HOSTS];
+            // The pace of each host from the spec text: 18, halved at each refusal down to 1; no answer here makes it grow
+            // (`pace_follows_the_answers`).
+            let mut paces = [18; HOSTS];
             let mut by_relay: HashMap<usize, Returns> = HashMap::new();
             let mut by_host: HashMap<usize, Returns> = HashMap::new();
             let (mut sent, mut connected) = (0u64, 0u64);
@@ -692,8 +682,7 @@ mod addr {
                     }
                     Op::Request(h) => {
                         let stamps = requests.entry(h).or_default();
-                        let ceiling = ceilings[h].at(now);
-                        let room = u64::try_from(in_span(stamps, now, MINUTE)).unwrap() < ceiling;
+                        let room = in_span(stamps, now, MINUTE) < paces[h];
                         prop_assert_eq!(table.try_request(&relay(0, h)).is_ok(), room, "request {} at {:?}", h, now);
                         if room {
                             stamps.push_back(now);
@@ -731,9 +720,9 @@ mod addr {
                         }
                     }
                     Op::Refuse(h) => {
-                        // Another relay of the host than the one of the requests: the ceiling is of the host.
+                        // Another relay of the host than the one of the requests: the pace is of the host.
                         table.on_refused(&relay(1, h));
-                        ceilings[h] = Ceiling { rate: (ceilings[h].at(now) / 2).max(1), since: now };
+                        paces[h] = (paces[h] / 2).max(1);
                     }
                     Op::AdvanceMs(ms) => clock.advance(Duration::from_millis(ms)),
                     Op::Tell(r, n, on_host) => {

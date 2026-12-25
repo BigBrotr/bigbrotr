@@ -774,33 +774,42 @@ impl Run {
     /// A second actor beside this one, as in one collect process: the relay `relay` at `at`, under the same host
     /// name (`replay.test`), on the same per-address table and clock; its own resolver, session ids, pool and reports.
     pub(crate) fn beside(&self, at: SocketAddr, relay: bigbrotr_core::RelayId) -> Run {
-        self.beside_parts(at, relay, Parts::Both(None), (roomy().0, limits()))
+        let parts = (roomy().0, limits());
+        self.beside_parts(("replay.test", at), relay, Parts::Both(None), parts)
     }
 
-    /// The history part alone of an actor of the relay `relay` at `at`, on the pool of this one.
+    /// The history part alone of an actor of the relay `relay` at `at`, of another host, on the pool of this one.
     pub(crate) fn beside_in(
         &self,
         at: SocketAddr,
         relay: bigbrotr_core::RelayId,
         limits: Limits,
     ) -> Run {
-        self.beside_parts(at, relay, Parts::Probe, (self.pool.clone(), limits))
+        let host = format!("r{}.replay.test", relay.0);
+        self.beside_parts(
+            (&host, at),
+            relay,
+            Parts::Probe,
+            (self.pool.clone(), limits),
+        )
     }
 
     /// The history part alone of an actor of the relay at `at` beside this one, as `bigbrotr relay check` beside a
     /// running actor of the same relay: same table and clock.
     pub(crate) fn beside_probe(&self, at: SocketAddr) -> Run {
         let relay = bigbrotr_core::RelayId(8);
-        self.beside_parts(at, relay, Parts::Probe, (roomy().0, limits()))
+        let parts = (roomy().0, limits());
+        self.beside_parts(("replay.test", at), relay, Parts::Probe, parts)
     }
 
     fn beside_parts(
         &self,
-        at: SocketAddr,
+        (host, at): (&str, SocketAddr),
         relay: bigbrotr_core::RelayId,
         parts: Parts,
         (pool, limits): (Pool, Limits),
     ) -> Run {
+        let url = canonical(&format!("ws://{host}:{}", at.port())).unwrap();
         let ids = Arc::new(Counter::default());
         let (policy, fingerprints) = full();
         let (tx, lookups) = mpsc::unbounded_channel();
@@ -826,7 +835,6 @@ impl Run {
             asks: Default::default(),
             auth: self.asks.auth.clone(),
         };
-        let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();
         let (sink, reports) = mpsc::channel(64);
         let actor = parts.spawn(url.clone(), relay, shared, pool.clone(), sink);
         Run {

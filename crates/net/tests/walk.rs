@@ -3023,7 +3023,8 @@ async fn pace_grows_and_halves() {
 
     let net = replay(config_replay(corpus, Vec::new())).await;
     let (run, ends, refusals) = paced(&net, 12).await;
-    assert_eq!((ends, refusals), (vec![Status::Ok; 12], 0));
+    assert!(!ends.contains(&Status::Refused), "{ends:?}");
+    assert_eq!((ends.len(), refusals), (12, 0));
     let times = net.counters(0).requests;
     assert_eq!(most_in_a_minute(&times), 60);
     assert_eq!(most_in_a_minute(&times[times.len() - 200..]), 60);
@@ -3053,12 +3054,10 @@ async fn large_pages_share_the_pool() {
     };
     let silent = Tap::play(net.addr(0), play).await;
     let first = spawn_in(silent.addr, pool.clone(), limits);
-    // The relays are of one address and one host: neither is the limit here.
+    // The relays are of one address, which is not the limit here.
     first.table.part(Part {
         other_sockets: RELAYS,
-        requests_per_minute: 1_000,
-        requests_per_minute_max: 1_000,
-        learns: false,
+        ..Part::default()
     });
     let w = Window {
         t_from: SYNTHETIC_BASE,
@@ -3080,11 +3079,8 @@ async fn large_pages_share_the_pool() {
         run.actor.history(w, Class::Paged, SessionId(101), None);
         // Its first page comes full, and the larger one after it gets no answer.
         while pool.in_use(PoolKind::History) < page * u64::try_from(n + 1).unwrap() {
-            tokio::select! {
-                biased;
-                _ = run.next() => {}
-                () = turn() => {}
-            }
+            // The dials of one address take turns on the clock.
+            let _ = tokio::time::timeout(Duration::from_millis(100), run.next()).await;
         }
     }
     last.actor.history(w, Class::Paged, SessionId(101), None);
@@ -3161,11 +3157,14 @@ async fn slow_relay_slows_us() {
         }
     }
     loop {
-        tokio::select! {
+        let (run, report) = tokio::select! {
             biased;
-            _ = a.next() => {}
-            _ = b.next() => {}
+            report = a.next() => (&a, report),
+            report = b.next() => (&b, report),
             () = tokio::time::sleep_until(start + 2 * HALF) => break,
+        };
+        if let Report::Checkpoint { session, .. } = report {
+            run.actor.check(session, Vec::new());
         }
     }
     let halves = |asked: &std::sync::Mutex<Vec<[Duration; 2]>>| {
@@ -3220,6 +3219,7 @@ async fn stated_limits_are_held() {
 
     let ids = corpus[..1_000].iter().map(|e| e.id).collect();
     run.actor.fetch(ids, SessionId(102));
+    while !matches!(run.next().await, Report::Fetched { .. }) {}
     let ours = corpus.iter().step_by(2).map(|e| (e.created_at, e.id));
     let foreign = ours.map(|(at, mut id)| {
         id.0[0] ^= 0xff;

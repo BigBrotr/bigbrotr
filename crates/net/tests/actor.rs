@@ -40,7 +40,8 @@ mod actor {
     };
     use bigbrotr_net::actor::{Fingerprints, Limits, Report, SessionEnd, Stop};
     use bigbrotr_net::addr::{
-        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind as Socket, REQUESTS_PER_MINUTE,
+        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind as Socket, Part,
+        REQUESTS_PER_MINUTE,
     };
     use bigbrotr_replay::{Filter, Hostile, ServedLog, fixtures};
 
@@ -2638,6 +2639,11 @@ mod actor {
         let net = replay(config(fixtures::synthetic(2_000), 1, Vec::new())).await;
         let tap = Tap::spawn(net.addr(0), Some(50)).await;
         let mut run = spawn_at(Some(tap.addr), Some(BASE_MS));
+        // The pace stays at its start.
+        run.table.part(Part {
+            requests_per_minute_max: REQUESTS_PER_MINUTE,
+            ..Part::default()
+        });
         let w = Window {
             t_from: fixtures::SYNTHETIC_BASE,
             t_to: fixtures::SYNTHETIC_BASE + 2_000,

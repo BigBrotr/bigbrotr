@@ -219,6 +219,9 @@ async fn relay_shows_page() {
     registry(&db, &relays).await;
     let declared = br#"{"name":"h","limitation":{"max_limit":5000}}"#;
     fetched(&db, 1, declared, &[NOW - HOUR]).await;
+    let facts = r#"INSERT INTO docs (sha256, body, first_at, rule_version, facts)
+                   SELECT sha256, body, first_at, 1, '{"limitation":{"max_limit":5000}}' FROM docs"#;
+    db.clickhouse().query(facts).execute().await.unwrap();
     for relay in [1, 2] {
         let row = Status {
             socket: "connected",
