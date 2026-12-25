@@ -1658,7 +1658,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `schema-mismatch` | 409 | 2; 3 when the schema is behind | the engines and the migrations of this binary differ ([deploy.md#upgrade](deploy.md#upgrade)) |
 | `schema-locked`, `schema-lost` | 503 | 1 | a migration holds the schema lock; collect lost it |
 | `census-lock-lost` | 503 | 1 | the census lost its lock |
-| `no-status` | 503 | 1 | no status row of collect (of maintain where no collect is to run), and none on its way: it does not run, or has run for 2 min without one |
+| `no-status` | 503 | 1 | no status row of collect (of maintain where no collect is to run), and none on its way ([flow.md#who-watches](flow.md#who-watches)): it does not run, or has run for 2 min without one |
 | `status-row` | 500 | 1 | a status row that cannot be read |
 | `serve-unavailable` | 503 | 1 | `bigbrotr open`: serve does not answer, or another program has its port |
 | `relay-unreachable` | 503 | 1 | a probe with no class ([collect.md#class](collect.md#class)): the relay gave no answer to measure |

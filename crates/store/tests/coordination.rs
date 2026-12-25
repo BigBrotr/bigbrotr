@@ -580,12 +580,12 @@ async fn snapshot_is_one_state() {
     );
 }
 
-// Property: `postgres_schema` is the highest `version` of the PostgreSQL ledger. After `migrate` it is the number of
+// Property: the version of the PostgreSQL ledger is its highest `version`. After `migrate` it is the number of
 // the last file of `migrations/postgres/`, read from that folder; rows written out of order give their highest
 // number; with no ledger row it is `None`. Restricted: a read-only session. Source of truth: the file names of the
 // folder and the ledger rows written here.
 #[tokio::test]
-async fn postgres_schema_is_the_last_file() {
+async fn postgres_ledger_is_the_last_file() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
     let last = std::fs::read_dir(&dir)
         .unwrap()
@@ -603,12 +603,12 @@ async fn postgres_schema_is_the_last_file() {
     let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let c = Coordination::connect(&read_only_url(&db)).await.unwrap();
-    assert_eq!(c.postgres_schema().await.unwrap(), Some(last));
+    assert_eq!(c.postgres_ledger().await.unwrap().version, Some(last));
 
     pg.batch_execute("DELETE FROM schema_migrations")
         .await
         .unwrap();
-    assert_eq!(c.postgres_schema().await.unwrap(), None);
+    assert_eq!(c.postgres_ledger().await.unwrap().version, None);
     pg.batch_execute(
         "INSERT INTO schema_migrations (version, name, sha256, applied) VALUES \
            (9, 'nine', repeat('0', 64), now()), (2, 'two', repeat('0', 64), now()), \
@@ -616,11 +616,11 @@ async fn postgres_schema_is_the_last_file() {
     )
     .await
     .unwrap();
-    assert_eq!(c.postgres_schema().await.unwrap(), Some(i32::MAX));
+    assert_eq!(c.postgres_ledger().await.unwrap().version, Some(i32::MAX));
     pg.batch_execute("DELETE FROM schema_migrations WHERE version = 2147483647")
         .await
         .unwrap();
-    assert_eq!(c.postgres_schema().await.unwrap(), Some(9));
+    assert_eq!(c.postgres_ledger().await.unwrap().version, Some(9));
 }
 
 // Property: the newest epochs of collect come by epoch, the highest first, not by `w`: after a restart whose first

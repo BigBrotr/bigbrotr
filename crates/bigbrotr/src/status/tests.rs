@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::Query;
+use bigbrotr_store::coordination::Ledger;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
@@ -190,7 +191,10 @@ pub(crate) fn rows(g: Governor) -> Rows {
         governor: Some(g),
         epochs: Vec::new(),
         marked_days: 0,
-        postgres_schema: Some(5),
+        ledger: Ledger {
+            version: Some(5),
+            made: None,
+        },
         roles: well(at_ms),
         sessions: Sessions::new(),
         open_epoch: Lanes::default(),
@@ -2986,11 +2990,12 @@ fn never_ok_without_an_evaluation() {
 }
 
 // status::the_first_row_comes. Property: with no `governor` row the verdict is `starting` for the first 2 min of the
-// process that writes the first one: collect, or maintain where the file runs no collect. It is never `ok` or `warn`,
-// whatever maintain evaluated, and a critical rule that fires stays `fail`. After the 2 min, with no process of it, with
-// one whose start is not known, and with a collect that waits for a prune, there is no status. What the row holds is not
-// known, never 0, and no command starts a role that starts. Source of truth: docs/spec/flow.md#who-watches; the times
-// written here.
+// process that writes the first one: collect, or maintain where the file runs no collect; also for the first 2 min of the
+// tables of the installation, whose roles have no session yet. It is never `ok` or `warn`, whatever maintain evaluated,
+// and a critical rule that fires stays `fail`. After the 2 min, with no process of it on older tables, with one whose
+// start is not known, and with a collect that waits for a prune, there is no status. What the row holds is not known,
+// never 0, and no command starts a role that starts. Source of truth: docs/spec/flow.md#who-watches; the times written
+// here.
 #[test]
 fn the_first_row_comes() {
     let of = |role: &str, started_ms: Option<i64>| {
@@ -3028,6 +3033,19 @@ fn the_first_row_comes() {
             let rows = of(role, started_ms);
             assert_eq!(verdict(&rows), Err(Unread::NoRow), "{role} {started_ms:?}");
         }
+        // A new installation: its roles start when its tables are there, and have no session in their first moments.
+        for (age_ms, comes) in [(0, true), (120_000, true), (120_001, false)] {
+            let mut rows = of(other, None);
+            rows.sessions.live.clear();
+            rows.roles.clear();
+            rows.ledger.made = Some(at(NOW - age_ms));
+            let found = verdict(&rows);
+            match comes {
+                true => assert_eq!(found, starting, "{writer} {age_ms}"),
+                false => assert_eq!(found, Err(Unread::NoRow), "{writer} {age_ms}"),
+            }
+        }
+
         let mut rows = of(writer, Some(NOW - 10_000));
         rows.alerts = vec![alert("EngineDown", Some(NOW - 60_000), None, None)];
         assert_eq!(verdict(&rows).unwrap().0, VerdictState::Fail, "{writer}");

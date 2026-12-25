@@ -505,6 +505,7 @@ async fn spent_budget_is_named() {
 #[tokio::test]
 async fn an_installation_with_no_collect() {
     let db = TempDb::postgres_only().await;
+    a_day_old(&db).await;
     let now = SystemTime::now();
     let (pg, url) = (db.postgres(), db.postgres_url());
     let env = [("BIGBROTR_POSTGRES_URL", url.as_str())];
@@ -822,6 +823,12 @@ async fn works_without_clickhouse() {
     );
 }
 
+/// The tables of `db` are a day old: a role that has written nothing does not start for the first time.
+async fn a_day_old(db: &TempDb) {
+    let sql = "UPDATE schema_migrations SET applied = now() - interval '1 day'";
+    db.postgres().batch_execute(sql).await.unwrap();
+}
+
 /// The exit code, the problem type and the document of `args` with `--json`.
 fn problem(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, Value) {
     let mut all = args.to_vec();
@@ -843,6 +850,7 @@ fn problem(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, Value) 
 #[tokio::test]
 async fn problems_when_rows_cannot_answer() {
     let db = TempDb::postgres_only().await;
+    a_day_old(&db).await;
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
     let (code, kind, _) = problem(&["status"], &env);
@@ -1059,6 +1067,7 @@ async fn a_collect_that_does_not_come_back() {
 #[tokio::test]
 async fn watch_goes_on() {
     let db = TempDb::postgres_only().await;
+    a_day_old(&db).await;
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
     let (code, kind, _) = problem(&["status", "--watch"], &env);

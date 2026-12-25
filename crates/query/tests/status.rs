@@ -81,6 +81,8 @@ async fn role(c: &Coordination, role: Role, ago_s: u64) {
 async fn status_without_clickhouse() {
     let db = TempDb::new().await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let old = "UPDATE schema_migrations SET applied = now() - interval '1 day'";
+    db.postgres().batch_execute(old).await.unwrap();
     let none = Query::status(&mut c, &LIMITS, now()).await;
     let why = match none {
         Err(ReadError::Status { why, writer }) => (why, writer),

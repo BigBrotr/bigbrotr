@@ -2273,7 +2273,7 @@ async fn reopens_after_terminate() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(c.postgres_schema().await.unwrap(), ledger);
+    assert_eq!(c.postgres_ledger().await.unwrap().version, ledger);
     end_backends(&db).await;
     assert_eq!(c.pause_host(a, at, t(DAY_START + 60), 60).await.unwrap(), 1);
     end_backends(&db).await;

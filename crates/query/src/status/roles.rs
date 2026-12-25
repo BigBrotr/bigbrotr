@@ -211,14 +211,16 @@ fn starts(sessions: &Sessions, role: &str, at_ms: Option<i64>, now_ms: i64) -> b
     session.is_some_and(recent) && !at_ms.is_some_and(recent)
 }
 
-/// The first `governor` row is on its way: the process of its `writer` lives, and started in the last `FIRST_TICK_MS`. A
-/// collect that waits for a prune has a new session at each look, so its session is no start.
-pub(super) fn first_row_comes(sessions: &Sessions, writer: Service, now_ms: i64) -> bool {
-    let started = sessions.live.get(writer.name()).copied().flatten();
-    let waits = writer == Service::Collect && sessions.live.contains_key(PRUNE_PAUSE);
+/// The first `governor` row is on its way: the process of its `writer` lives, and started in the last `FIRST_TICK_MS`; or
+/// the tables of the installation are that new, whose roles have no session in their first moments. A collect that waits
+/// for a prune has a new session at each look, so its session is no start.
+pub(super) fn first_row_comes(rows: &Rows, writer: Service, now_ms: i64) -> bool {
+    let live = &rows.sessions.live;
+    let started = live.get(writer.name()).copied().flatten();
+    let waits = writer == Service::Collect && live.contains_key(PRUNE_PAUSE);
     // A start further ahead is of a clock that was set back since.
-    let first = -STALE_MS..=FIRST_TICK_MS;
-    !waits && started.is_some_and(|at| first.contains(&now_ms.saturating_sub(unix_ms(at))))
+    let first = |at| (-STALE_MS..=FIRST_TICK_MS).contains(&now_ms.saturating_sub(unix_ms(at)));
+    !waits && [started, rows.ledger.made].into_iter().flatten().any(first)
 }
 
 /// Every role as the rules and `status` judge it at `now_ms`: collect, where the file runs it (`collects`), from its

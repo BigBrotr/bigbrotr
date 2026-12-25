@@ -69,6 +69,15 @@ pub struct Snapshot {
     pub seen: Option<Seen>,
 }
 
+/// What the PostgreSQL ledger `schema_migrations` says (docs/spec/data.md#migrations); nothing with no row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ledger {
+    /// The highest `version`.
+    pub version: Option<i32>,
+    /// When the first migration was applied: the age of the installation.
+    pub made: Option<SystemTime>,
+}
+
 /// The relay row that counts the dials to a URL: that of the relay with the URL when the registry has it, else that of
 /// the lowest relay id of its host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,16 +333,20 @@ impl Coordination {
         .await
     }
 
-    /// The highest `version` of the PostgreSQL ledger `schema_migrations` (docs/spec/data.md#migrations); `None` with
-    /// no row.
-    pub async fn postgres_schema(&self) -> Result<Option<i32>, Error> {
+    /// What the PostgreSQL ledger says.
+    pub async fn postgres_ledger(&self) -> Result<Ledger, Error> {
         self.run(Again::Always, |c| async move {
-            let version = c
-                .query_one("SELECT max(version) FROM schema_migrations", &[])
-                .await
-                .and_then(|r| r.try_get(0))
-                .map_err(pg_error("read the PostgreSQL schema version"));
-            (c, version)
+            let sql = "SELECT max(version), min(applied) FROM schema_migrations";
+            let ledger = c.query_one(sql, &[]).await.and_then(|r| {
+                Ok(Ledger {
+                    version: r.try_get(0)?,
+                    made: r.try_get(1)?,
+                })
+            });
+            (
+                c,
+                ledger.map_err(pg_error("read the PostgreSQL schema version")),
+            )
         })
         .await
     }
