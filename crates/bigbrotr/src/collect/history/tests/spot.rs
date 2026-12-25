@@ -7,6 +7,8 @@ use bigbrotr_core::{Access, Kind};
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_store::lookup;
 
+use super::super::super::elsewhere::Elsewhere;
+use super::super::super::scheduler::samples::Known;
 use super::super::super::spot::{AskedKinds, Named, Stretch};
 use super::super::Checker;
 use super::asks::{steps_on, write_class};
@@ -1545,15 +1547,16 @@ async fn late_event_not_asked() {
     assert!(!asked.contains(&late.id), "the late event asked");
 }
 
-/// A checker on the record of `db`, which reads the ids held elsewhere of a window whole up to `whole` named ids.
-async fn checker(db: &TempDb, whole: usize) -> Checker {
+/// A checker on the record of `db`.
+async fn checker(db: &TempDb) -> Checker {
+    let store = Arc::new(db.store_as("collect").await);
     Checker {
-        whole,
-        store: Arc::new(db.store_as("collect").await),
+        store: Arc::clone(&store),
         hub: Hub::new().0,
         actors: Actors::default(),
         provenance: true,
         spread: std::hash::RandomState::new(),
+        pools: Elsewhere::new(store, 7),
     }
 }
 
@@ -1577,8 +1580,8 @@ fn november(relay: RelayId, named: HashMap<EventId, u64>, full: u64) -> admit::S
 }
 
 // spot::pool_read_past_unclaimed_ids. Property: the ids that a session claims the absence of are found behind more
-// than a sample of more replicated ids that it claims nothing of, whether the window is read whole or by its days: 45
-// ids of a full second, each held from two relays, and 5 of other days from one. Hostile: a relay that fills a second
+// than a sample of more replicated ids that it claims nothing of, in a month, from its pool, as in a stretch of two days,
+// from the seconds of it: 45 ids of a full second, each held from two relays, and 5 of the days after it from one. Hostile: a relay that fills a second
 // with popular ids to push the others out of the sample. Source of truth: the 5 events, by hand;
 // docs/spec/collect.md#spot-checks ("at most 20, the most replicated first", and a full second claims nothing).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1609,18 +1612,73 @@ async fn pool_read_past_unclaimed_ids() {
         .chain(others.iter().map(|e| (e, x)))
         .collect();
     sightings_by_writer_as(&db, &held, Method::Live).await;
-    let want = ids(&others.iter().collect::<Vec<_>>());
-    // With no id named, `whole` 0 reads the window whole; a named id outside the record makes it read by days.
-    for named in [HashMap::new(), HashMap::from([(EventId([1; 32]), full)])] {
-        let by_days = !named.is_empty();
-        let check = november(r, named, full);
-        let (known, elsewhere) = checker(&db, 0).await.ids(&check).await.unwrap();
+    let two_days = Window {
+        t_from: full,
+        t_to: full + 2 * 86_400,
+    };
+    for (window, want) in [(None, &others[..]), (Some(two_days), &others[..1])] {
+        let mut check = november(r, HashMap::new(), full);
+        check.stretch.window = window.unwrap_or(check.stretch.window);
+        let (known, elsewhere) = checker(&db).await.ids(&check).await.unwrap();
         assert!(known.is_empty());
-        assert_eq!(elsewhere.len(), 5, "by days: {by_days}");
-        assert_eq!(
-            elsewhere.iter().map(|k| k.id).collect::<BTreeSet<_>>(),
-            want
-        );
+        assert_eq!(elsewhere.len(), want.len(), "{window:?}");
+        let got: BTreeSet<EventId> = elsewhere.iter().map(|k| k.id).collect();
+        assert_eq!(got, ids(&want.iter().collect::<Vec<_>>()), "{window:?}");
+    }
+}
+
+// spot::ids_of_each_month_from_its_pool. Property: a stretch of two months gets 20 ids held elsewhere of each month, the most
+// replicated ones that the relay did not give, also when it gave all of the most replicated ones; the pool of a month is
+// read once for every relay, and again an hour later while it is thin. X gave 60 events of one day of 2023-11, Y the first 25
+// of them too and R the first 25 and the next 10; X gave 30 events of 2023-10. Hostile: R gave the most replicated ones.
+// Source of truth: docs/spec/collect.md#spot-checks ("Where the ids held elsewhere come from"); the events by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ids_of_each_month_from_its_pool() {
+    let db = TempDb::new().await;
+    let (nov, oct) = (
+        of_kinds(&[1; 60], NOV_1 + 86_400),
+        of_kinds(&[1; 30], OCT_1 + 86_400),
+    );
+    let r = registered(&db, "wss://r.example").await;
+    let z = registered(&db, "wss://z.example").await;
+    let x = elsewhere(&db).await;
+    let y = registered(&db, "wss://y.example").await;
+    let of_x = nov.iter().chain(&oct).map(|e| (e, x));
+    let of_y = nov[..25].iter().map(|e| (e, y));
+    let of_r = nov[..35].iter().map(|e| (e, r));
+    let held: Vec<(&Event, RelayId)> = of_x.chain(of_y).chain(of_r).collect();
+    sightings_by_writer_as(&db, &held, Method::Live).await;
+
+    let mut c = checker(&db).await;
+    let now = crate::date::now_ms();
+    let mut sample = async |relay, at: i64| {
+        let mut check = november(relay, HashMap::new(), DEC_1);
+        check.stretch.window.t_from = OCT_1;
+        let window = check.stretch.window;
+        let of = (&check.stretch, window);
+        let got = c.pools.sample(relay, of, |_| false, (3, at)).await.unwrap();
+        let (of_oct, of_nov) = got
+            .iter()
+            .partition::<Vec<Known>, _>(|k| k.created_at < NOV_1);
+        let ids = |of: Vec<Known>| of.into_iter().map(|k| k.id).collect::<BTreeSet<EventId>>();
+        (ids(of_oct), ids(of_nov))
+    };
+    let all = |events: &[Event]| ids(&events.iter().collect::<Vec<_>>());
+    // Of 2023-11 the pool has the 35 with two or three copies, and 15 of the others.
+    let (of_oct, of_nov) = sample(r, now).await;
+    assert!(of_oct.len() == 20 && of_oct.is_subset(&all(&oct)));
+    assert!(of_nov.len() == 15 && of_nov.is_subset(&all(&nov[35..])));
+    let (_, of_nov) = sample(z, now).await;
+    assert!(of_nov.len() == 20 && of_nov.is_subset(&all(&nov[..25])));
+
+    // One event of four relays, the most replicated one, given since.
+    let new = of_kinds(&[1], NOV_1 + 9 * 86_400);
+    let w = registered(&db, "wss://w.example").await;
+    let by: Vec<(&Event, RelayId)> = [r, x, y, w].map(|relay| (&new[0], relay)).to_vec();
+    sightings_by_writer_as(&db, &by, Method::Live).await;
+    for (after_ms, there) in [(3_599_999, false), (3_600_000, true)] {
+        let (_, of_nov) = sample(z, now + after_ms).await;
+        assert_eq!(of_nov.contains(&new[0].id), there, "{after_ms} ms later");
     }
 }
 
@@ -1683,7 +1741,7 @@ async fn closed_window_kinds_of_the_record() {
     let held: Vec<_> = of_r.chain(of_wraps).chain(of_late).collect();
     sightings_given(&db, &held, Method::Live).await;
     let checked = async |relay, named| {
-        let c = checker(&db, 0).await;
+        let mut c = checker(&db).await;
         c.hub.run(SessionId(7), relay, None);
         let mut check = november(relay, named, full);
         check.stretch.started = started;
