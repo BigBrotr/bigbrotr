@@ -878,7 +878,7 @@ mod live {
         // An hour before `BASE_MS`, so inside the gap.
         let base = unix_s(BASE_MS) - 3_600;
         let corpus = fixtures::synthetic_at(300, base);
-        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let net = replay(config(corpus, 1, Vec::new())).await;
         let tap = Tap::play(net.addr(0), Play::stated(100, 1_000)).await;
         let mut run = spawn_at(Some(tap.addr), Some(BASE_MS - 3_600_000));
         let gap = run.open().await;
@@ -889,13 +889,15 @@ mod live {
         assert_eq!(copies.count(), 300);
         assert_eq!(gap_limits(&net), [Some(500)]);
 
+        // Two whole answers of 200 show the cut.
+        let corpus = fixtures::synthetic_at(500, base);
         let net = replay(config(corpus, 1, Vec::new())).await;
         let tap = Tap::play(net.addr(0), Play::stated(200, 200)).await;
         let mut run = spawn_at(Some(tap.addr), None);
         assert_eq!(run.open().await.method, Method::Live);
         let w = Window {
             t_from: base,
-            t_to: base + 300,
+            t_to: base + 500,
         };
         run.actor.history(w, Class::Paged, SessionId(101), None);
         loop {
