@@ -578,7 +578,7 @@ async fn document(
             let filter = Filter::parse(filter.as_bytes(), 0)?;
             serde_json::to_value(q.events(&filter, Newest::OfAnyDate, None, b).await?)
         }
-        "relays" => serde_json::to_value(q.relays(&relays(Sort::Url), 2, after, b).await?),
+        "relays" => serde_json::to_value(q.relays(&relays(Sort::Relay), 2, after, b).await?),
         "relays-by-events" => {
             serde_json::to_value(q.relays(&relays(Sort::Events30d), 2, after, b).await?)
         }
@@ -665,7 +665,7 @@ fn settled(doc: Value) -> Value {
     match doc {
         Value::Array(items) => Value::Array(items.into_iter().map(settled).collect()),
         Value::Object(fields) => {
-            let moment = ["as_of_ms", "at_ms", "next", "plan"];
+            let moment = ["as_of_ms", "at_ms", "behind_ms", "cost", "next", "plan"];
             let kept = fields
                 .into_iter()
                 .filter(|(name, _)| !moment.contains(&name.as_str()));
@@ -1092,7 +1092,7 @@ async fn public_budget_enforced_by_engine() {
     let refused: Vec<u64> = db.query_log(sql, 1).await;
     assert!(refused.first().is_some_and(|n| *n > 0), "{refused:?}");
     let page = asked(addr, "/v1/probe/relays", OPS).await.ok();
-    assert_eq!(page["items"][0]["url"], "wss://a.example.com", "{page}");
+    assert_eq!(page["items"][0]["relay"], "wss://a.example.com", "{page}");
 }
 
 // Property: the quota of a token counts the rows that ClickHouse read for its answers: after each answer the headers

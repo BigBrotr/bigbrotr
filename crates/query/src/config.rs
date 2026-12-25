@@ -129,8 +129,6 @@ pub struct CollectPlan {
     pub socket_bytes: u64,
     /// The memory for the messages that are read, in bytes.
     pub message_pool_bytes: u64,
-    /// The events a day the dedupe map is sized for, from the seed list (estimate).
-    pub events_per_day: u64,
     /// Expected live bytes of a month (estimate).
     pub live_month_bytes: u64,
     /// The memory of the map that knows the events seen before, in bytes.
@@ -139,13 +137,13 @@ pub struct CollectPlan {
     pub working_memory_bytes: u64,
     /// The least memory for the messages, in bytes.
     pub pool_floor_bytes: u64,
-    /// The reserved byte permits of live: 1/64 of the rest, at least 16 MB.
+    /// The byte permits of live: 1/8 of the rest.
     pub live_pool_bytes: u64,
-    /// The cap of the history credit: 1/8 of the rest, at most 1 GB.
+    /// The cap of the history credit: 1/4 of the rest.
     pub history_cap_bytes: u64,
-    /// The total cold buffer quota: 1/8 of the rest, at most 512 MB.
+    /// The total cold buffer quota: 1/8 of the rest, half of it for each lane, live and history.
     pub cold_total_bytes: u64,
-    /// The cold quota of one relay: 1/8 of the total, from 2 MiB to 32 MB.
+    /// The cold quota of one relay in each lane, live and history: 1/16 of the total, from 2 MiB to 32 MB.
     pub cold_per_relay_bytes: u64,
     /// The largest event that is taken, in bytes.
     pub max_event_size_bytes: u64,

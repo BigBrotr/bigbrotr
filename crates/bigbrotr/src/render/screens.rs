@@ -510,12 +510,44 @@ fn the_command_of_a_screen_parses() {
     }
 }
 
+// Property: on a terminal the last lines of `relay show` name the statistics of the relay and its details, each command
+// whole on a line of its own, and both are commands of this binary. Source of truth: the command tree.
+#[test]
+fn relay_show_names_the_other_views() {
+    let tree = crate::cli::help::command();
+    let mut read = 0;
+    // an alias names its relay in place of them, and a URL that is longer than a line goes on in the next one
+    let shown = |s: &&Reference| {
+        s.name.starts_with("relay/show")
+            && !["relay/show-alias", "relay/show-largest"].contains(&s.name)
+    };
+    for screen in all().iter().filter(shown) {
+        let text = screen.text(&TTY);
+        let (_, more) = text
+            .split_once("\nmore: ")
+            .unwrap_or_else(|| panic!("{}: {text}", screen.name));
+        let commands: Vec<String> = more
+            .lines()
+            .map(|command| command.trim().to_owned())
+            .collect();
+        let of_relay = ["bigbrotr", "stats", "relay"];
+        assert!(commands[0].split(' ').take(3).eq(of_relay), "{more}");
+        for command in commands {
+            let line = crate::cli::help::tests::shell(&command);
+            tree.clone().try_get_matches_from(line).unwrap();
+            read += 1;
+        }
+    }
+    assert!(read > 10, "{read} commands");
+}
+
 /// What no text shows: the `format` of the document (`""` for every one), why, and the keys, each with all below it.
 const SILENT: &[(&str, &str, &str)] = &[
     (
         "",
-        "the frame of the JSON: a text has its command, the exit code and the next command in their place",
-        "/format /ok /as_of_ms /plan /links /items/*/links /missing /items/*/missing",
+        "the frame of the JSON: a text has its command, the exit code and the next command in their place; `-v` says the \
+         cost on stderr",
+        "/format /ok /as_of_ms /plan /cost /links /items/*/links /missing /items/*/missing",
     ),
     (
         "",
@@ -551,8 +583,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.events/1",
-        "a line has the start of the content: `-q` prints the id, `event` the rest and the marks",
-        "/items/*/event/id /items/*/event/pubkey /items/*/event/sig /items/*/event/tags /items/*/marks",
+        "a line has the start of the content, `event` the rest and the marks",
+        "/items/*/event/sig /items/*/event/tags /items/*/marks /marks_to",
     ),
     (
         "bigbrotr.events/1",
@@ -738,9 +770,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.event/1",
-        "the marks and the citations of v0.4, and the removals of v0.5",
-        "/marks/deletion_requested /marks/expired /marks/vanish_requested /deletion_request /vanish_request \
-         /references /presence/gone /presence/gone_by_cause",
+        "the citations of v0.4, and the removals of v0.5",
+        "/references /presence/gone /presence/gone_by_cause",
     ),
     (
         "bigbrotr.event_relays/1",
@@ -795,7 +826,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.relay/1",
         "the line `refused` has the words that the refusals give together",
-        "/refused/count /refused/last /refused/last_ms /refused/answer/server /refused/answer/via",
+        "/refused/count /refused/last_ms /refused/answer/server /refused/answer/via",
     ),
     (
         "bigbrotr.relay/1",
@@ -837,7 +868,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status/1",
         "of v0.4 and later",
-        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/text_index",
+        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/text_index /roles/maintain/waits_for_space",
     ),
     (
         "bigbrotr.status/1",

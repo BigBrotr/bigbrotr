@@ -96,19 +96,17 @@ async fn walked(role: &mut Role, db: &TempDb, relay: RelayId) {
 // history::catch_all_reference_walks. Property: with `relays = "discovered"`, after step 1 of the census found the host
 // catch-all, only the reference of the endpoint, its root, has history `sessions` rows, each path keeps its live
 // session, and `relays.history_done` counts the paths as done. The root set `dormant`: the older of the two paths walks
-// from its own cursor, the other still not. The row turned to "routes by path": the other path walks too. Sources of
-// truth: docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test ("The reference of an endpoint"); `sessions
-// FINAL` and the `endpoint` row by SQL.
+// what its own sessions do not cover, the other still not. The row turned to "routes by path": the other path walks
+// too. Sources of truth: docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test ("The reference of an
+// endpoint"); `sessions FINAL` and the `endpoint` row by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn catch_all_reference_walks() {
     let db = TempDb::new().await;
     let (_net, relays) = catch_all_host(&db, &["/a", "/b", ""]).await;
     let [a, b, root] = [relays[0].0, relays[1].0, relays[2].0];
     step_1(&db).await;
-    // Three paths share the 18 requests a minute of one host: on tokio's clock the walks would wait them out.
     let wiring = Wiring {
         discovered: true,
-        plan_net: true,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, OCT_1, wiring).await;

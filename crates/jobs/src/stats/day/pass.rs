@@ -3,6 +3,7 @@
 
 use std::ops::RangeInclusive;
 
+use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_store::ops::doctor::{Day, off_days};
 use bigbrotr_store::pg::rows::invariant_day::Invariant;
 
@@ -16,7 +17,7 @@ use crate::stats::sql;
 /// The working tables, each one after the tables that its file reads.
 pub(in crate::stats) const TABLES: [&str; 7] = [BODIES, KNOWN, PAIRS, EVENTS, NEW, TAGS, FAULTS];
 /// The copy of the body rows of the days, and the events of the days that had a body before: every fill makes both.
-const BODIES: &str = "day_bodies";
+pub(in crate::stats) const BODIES: &str = "day_bodies";
 const KNOWN: &str = "day_known";
 pub(in crate::stats) const PAIRS: &str = "day_pairs";
 pub(in crate::stats) const EVENTS: &str = "day_events";
@@ -26,6 +27,8 @@ pub(in crate::stats) const TAGS: &str = "day_tags";
 pub(super) const FAULTS: &str = "day_faults";
 /// The column `facets` of `day_new`, which is empty unless a step wants it: it takes a read of `content`.
 pub(in crate::stats) const FACETS: &str = "facets";
+/// The column `receipt` of `day_new`, which is empty unless a step wants it: it takes the parse of every zap receipt.
+pub(in crate::stats) const RECEIPTS: &str = "receipt";
 /// The tables whose rows the slices of a pass count.
 pub(in crate::stats) const COUNTED: &[&str] = &["sightings", BODIES];
 
@@ -41,19 +44,21 @@ pub async fn pass(
     days: (u16, u16),
     k: u64,
 ) -> Result<Vec<Slice>, Error> {
-    let wanted = [&TABLES[..], &[FACETS]].concat();
-    fill(job, session, &wanted, days, 0..=u64::MAX, k).await
+    let wanted = [&TABLES[..], &[FACETS, RECEIPTS]].concat();
+    fill(job, session, &wanted, &[], days, 0..=u64::MAX, k).await
 }
 
 /// Makes the working tables new and fills those of `wanted`, with the ones that they are made from, with the events
-/// whose `created_at` is in `range`. From the insert day 0 on every row is wanted, so no statement looks for the keys
-/// that the days touched, and no event was known before. With no `day_events` the arrival of an event in `day_new` is
-/// the end of its insert day. With `FACETS` wanted the copy of the bodies takes two sends: the kinds whose content
-/// gives a facet, then every other kind, whose content it does not read. Returns the slices, which hold every row.
+/// whose `created_at` is in `range`. `kinds`: only the bodies of these kinds; none: of every kind. From the insert day 0
+/// on every row is wanted, so no statement looks for the keys that the days touched, and no event was known before. With
+/// no `day_events` the arrival of an event in `day_new` is the end of its insert day. With `FACETS` wanted the copy of
+/// the bodies takes two sends: the kinds whose content gives a facet, then every other kind, whose content it does not
+/// read. Returns the slices, which hold every row.
 pub(in crate::stats) async fn fill(
     job: Job<'_>,
     session: &Session,
     wanted: &[&str],
+    kinds: &[u16],
     days: (u16, u16),
     range: RangeInclusive<u64>,
     k: u64,
@@ -83,9 +88,12 @@ pub(in crate::stats) async fn fill(
         ("removed_sg", months(FROM_SIGHTINGS).await?.into()),
         ("bodies", wants(NEW).into()),
         ("facets", facets.into()),
+        ("receipts", wants(RECEIPTS).into()),
+        ("kinds", kinds.into()),
         ("pairs", pairs.into()),
         ("off", off.into()),
         ("unseen", unseen.into()),
+        ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into()),
     ];
     let whole = Slice::new(*range.start(), *range.end());
     let copy = |content: bool| [&params[..], &[("content", content.into())]].concat();

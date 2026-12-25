@@ -16,13 +16,13 @@ use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
-use bigbrotr_store::dedupe::{Hold, Map, Seen};
+use bigbrotr_store::dedupe::{Recent, Seen};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self as go, Bulk, Disk, Live};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::compact::snapshot;
 use bigbrotr_store::ops::doctor::{self, DoctorDoc};
-use bigbrotr_store::ops::prune::{self, Month};
+use bigbrotr_store::ops::prune::{self, Month, statistics};
 use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, rebuild, repair};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -50,6 +50,15 @@ const W_MS: i64 = SEAL_MS - 300_000;
 /// 2100-01-01, after every row of a test.
 const LATER_MS: i64 = 4_102_444_800_000;
 
+/// The row of `table` in `derived`: `done_ins`, `epoch`, `canon`, `rolled` and `state` in SQL.
+async fn built(db: &TempDb, table: &str, row: &str) {
+    let sql = format!(
+        "INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) VALUES ('{table}', {row}, now()) \
+         ON CONFLICT (tbl) DO UPDATE SET done_ins = EXCLUDED.done_ins, state = EXCLUDED.state"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+}
+
 struct Rig {
     db: TempDb,
     url: String,
@@ -70,6 +79,9 @@ impl Rig {
     async fn of(n: usize) -> Rig {
         let db = TempDb::new().await;
         let url = db.postgres_url();
+        for table in statistics::TABLES {
+            built(&db, table.table, "20795, 1, 0, 0, 'ok'").await;
+        }
         // The reads of presence need the user of the dictionary.
         for sql in [
             "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'"
@@ -808,14 +820,14 @@ async fn removed_id_comes_back() {
     assert_eq!((count("events").await, count("sightings").await), (0, 0));
 
     let store = rig.db.store();
-    let mut map = Map::new();
+    let mut map = Recent::default();
     let back = copy(&e, rig.relays[1]);
-    assert_eq!(map.lookup(&e.id, e.created_at), Seen::Unsure);
+    assert_eq!(map.lookup(&e.id), Seen::Unsure);
     assert!(resolve(store, &[Key::of(&e)]).await.unwrap().is_empty());
-    let seen = map.enter(&back, 1, Hold::Arrival);
+    let seen = map.enter(&back, 1);
     assert_eq!(seen, Seen::New);
     let lock = store.collect_lock().await.unwrap();
-    let mut writer = store.collect_writer(lock).await.unwrap();
+    let mut writer = store.collect_writers(lock).await.unwrap().live;
     let mut epoch = testkit::epoch(2);
     epoch.push(back, seen);
     testkit::seal(&mut epoch, SEAL_MS + 1_000, W_MS + 1_000);
@@ -1306,13 +1318,62 @@ async fn waits_for_the_go_ahead() {
     rig.holds_all_but(&["202601"]).await;
 }
 
+// Property: a month that is due stays while a statistics table waits for its rebuild, as each one before its first and after
+// a restore, and while a day of the day job or a rebuild runs: the announcement stands, and the same round removes the month
+// once both are over. Under a disk guard, where no rebuild runs, the month goes all the same, and the round names the table
+// that never counts it. Source of truth: docs/spec/data.md#prune-stats, the
+// rows of `derived` and the lock written here.
+#[tokio::test]
+async fn waits_for_the_statistics() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    rig.quiet(&keep, JULY).await;
+    let announced = rig.announced().await;
+    let pg = rig.db.postgres();
+    let built = async |sql: &str| built(&rig.db, "relay_day", sql).await;
+    let waits = async |tables: &[&str]| {
+        let round = rig.round(&keep, JULY + DAY).await;
+        assert_eq!(round.waits.as_deref(), Some(tables));
+        assert_eq!(round.removed, None);
+        assert_eq!(rig.announced().await, announced);
+        rig.holds_all_but(&[]).await;
+    };
+    pg.batch_execute("DELETE FROM derived WHERE tbl = 'relay_day'")
+        .await
+        .unwrap();
+    waits(&["relay_day"]).await;
+    built("0, 1, 0, 0, 'rebuilding'").await;
+    waits(&["relay_day"]).await;
+    built("20795, 1, 0, 0, 'failed'").await;
+    waits(&["relay_day"]).await;
+    built("20795, 1, 0, 0, 'ok'").await;
+    pg.batch_execute("SELECT pg_advisory_lock(hashtext('day_pass')::bigint)")
+        .await
+        .unwrap();
+    waits(&[]).await;
+    pg.batch_execute("SELECT pg_advisory_unlock(hashtext('day_pass')::bigint)")
+        .await
+        .unwrap();
+    rig.removes(&keep, JULY + DAY, "2026-01").await;
+
+    built("0, 1, 0, 0, 'rebuilding'").await;
+    let free = rig.number("SELECT min(free_space) FROM system.disks").await;
+    let guarded = Job {
+        disk_free_min: DiskFreeMin::Bytes(free / 3 * 2),
+        ..rig.job()
+    };
+    let round = keep::round(guarded, &keep, at(JULY + 2 * DAY)).await;
+    let round = round.unwrap().unwrap();
+    assert_eq!(round.removed.unwrap().0, month("2026-02"));
+    assert_eq!(round.not_counted_by, ["relay_day"]);
+}
+
 /// Writes a fresh `governor` row, with no disk guard.
 async fn governor(pg: &tokio_postgres::Client, bulk: Bulk) {
     let row = row::Governor {
         at: SystemTime::now(),
         credit: 0,
         cap: 1,
-        epoch_ms: 2_000,
         live: Live::Reading,
         bulk,
         guard: Disk::None,

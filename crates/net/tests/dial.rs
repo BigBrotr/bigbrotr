@@ -839,8 +839,8 @@ mod dial {
         );
     }
 
-    #[tokio::test]
-    async fn upgrades_on_a_replay_relay() {
+    /// A replay relay with an empty corpus, and a socket that is dialled to it.
+    async fn dialled() -> (bigbrotr_replay::Handle, bigbrotr_net::dial::Socket) {
         let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
             corpus: Vec::new(),
             relays: 1,
@@ -855,7 +855,7 @@ mod dial {
         let ip = at.ip().to_string();
         let table = Table::new(&[("replay.test", &[ip.as_str()])]);
         let relay = url(&format!("ws://replay.test:{}", at.port()));
-        let mut socket = dial(
+        let socket = dial(
             &relay,
             &Guard::default(),
             &table,
@@ -866,10 +866,24 @@ mod dial {
         .await
         .unwrap()
         .socket;
-        assert_eq!(socket.peer, Some(at));
+        (net, socket)
+    }
+
+    #[tokio::test]
+    async fn upgrades_on_a_replay_relay() {
+        let (net, mut socket) = dialled().await;
+        assert_eq!(socket.peer, Some(net.addr(0)));
         // The send buffer of docs/spec/flow.md#path, step 2: 1 MiB, never the unbounded library default.
         assert_eq!(socket.ws.get_config().max_write_buffer_size, 1024 * 1024);
         socket.ws.close(None).await.unwrap();
+    }
+
+    /// Property: a dialled socket reads into the 16 KiB of its reserve. Source of truth: docs/spec/flow.md#permits, R.
+    /// That they hold a chunk of the layer below is checked where both are written.
+    #[tokio::test]
+    async fn read_buffer_holds_a_chunk() {
+        let (_net, socket) = dialled().await;
+        assert_eq!(socket.ws.get_config().read_buffer_size, 16 * 1024);
     }
 
     /// Property: a frame that the relay writes at once after its `101` answer is the first message read from the

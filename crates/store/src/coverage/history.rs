@@ -1,0 +1,311 @@
+//! What the closed sessions of each relay say of its history, in RAM (docs/spec/collect.md#history-asks). One read of
+//! `sessions` at the start of collect, then the sessions of each epoch once it is acknowledged (`chain::run`):
+//! the same `add` takes both, so it never says more than the record.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::SystemTime;
+
+use bigbrotr_core::session::Status;
+use bigbrotr_core::{RelayId, SessionId, Window, unix_ms};
+use serde::Deserialize;
+
+use super::REVISIT;
+use crate::writer::SessionMethod;
+use crate::{Error, Store, ch_error};
+
+/// The bytes served count the sessions that ended in this span (docs/spec/collect.md#scheduler, rule 3).
+const SERVED_MS: i64 = 86_400_000;
+
+/// A closed session, as the coverage of its relay reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Closed {
+    pub id: SessionId,
+    pub relay: RelayId,
+    pub method: SessionMethod,
+    pub status: Status,
+    /// A revisit of the recent window, by the note of its `filter` (docs/spec/collect.md#sessions). It is no part of the
+    /// history of its relay: it stops nothing and gives no top, and only what it covers history does not ask again. No
+    /// window and no clock tells it apart from a session of history.
+    pub revisit: bool,
+    /// `since` of its `filter`, which only the window of a recovery needs.
+    pub since: Option<u64>,
+    /// The written window: exactly what the session covers.
+    pub window: Window,
+    pub started_ms: i64,
+    pub ended_ms: i64,
+    pub bytes: u64,
+}
+
+impl Closed {
+    /// It asked up to a second after its start, as only a recovery does: its `t_to` is `until` + 1 (docs/spec/collect.md
+    /// #live, "The session of a recovery"), and a window of history ends at or below the clock of the plan.
+    fn past_its_start(&self) -> bool {
+        i128::from(self.window.t_to) * 1_000 > i128::from(self.started_ms)
+    }
+
+    /// A session of history or a revisit. One that a crash cut has no window at all, and says nothing.
+    fn history(&self) -> bool {
+        self.method != SessionMethod::Live && self.window.t_to > 0 && !self.past_its_start()
+    }
+
+    /// The relay answered: the session covers a window, or its end says something of the relay. One that lost its
+    /// connection, found no credit or met a pause of the host says nothing.
+    fn tells(&self) -> bool {
+        !self.window.is_empty()
+            || matches!(
+                self.status,
+                Status::RefusedAge
+                    | Status::RefusedAuth
+                    | Status::RefusedSize
+                    | Status::Violation
+                    | Status::Inconsistent
+            )
+    }
+
+    /// The asked window of a live recovery. A row whose `since` is missing or not below its `t_to` gives none: a parse
+    /// error never opens a window from 0.
+    fn recovery(&self) -> Option<Window> {
+        let asked = Window {
+            t_from: self.since?,
+            t_to: self.window.t_to,
+        };
+        (self.method == SessionMethod::Req && self.past_its_start() && !asked.is_empty())
+            .then_some(asked)
+    }
+}
+
+/// The history sessions of a relay that ended `refused_age`, `refused_auth` or `refused_size` at one top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub status: Status,
+    /// `t_to` of the window.
+    pub top: u64,
+    /// When the newest of them started, Unix milliseconds.
+    pub started_ms: i64,
+}
+
+/// What the closed sessions of one relay say of its history.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    /// The written windows of its history sessions and revisits, sorted, each run that overlaps or touches as one:
+    /// history does not ask them again.
+    pub covered: Vec<Window>,
+    /// By `status` and `top`.
+    pub refused: Vec<Refused>,
+    /// The asked windows of its live recoveries that `covered` does not hold yet: history asks them
+    /// (docs/spec/collect.md#recovery-windows). Sorted, each once.
+    pub recovered: Vec<Window>,
+    /// The highest top that a revisit covered.
+    pub revisited: Option<u64>,
+    /// Its first history session with an answer (`Closed::tells`): the start, the id and the top of the window.
+    first: Option<(i64, SessionId, u64)>,
+}
+
+impl History {
+    /// The top of the range of its history: that of its first history session with an answer, as live and the revisits
+    /// bring what is newer. `None`: it had none.
+    pub fn top(&self) -> Option<u64> {
+        self.first.map(|(_, _, top)| top)
+    }
+
+    /// Takes one session more. The order of the sessions changes nothing, and neither does a session that comes twice.
+    fn add(&mut self, s: &Closed) {
+        if s.history() {
+            cover(&mut self.covered, s.window);
+            if s.revisit {
+                let top = (!s.window.is_empty()).then_some(s.window.t_to);
+                self.revisited = self.revisited.max(top);
+            } else {
+                let first = s.tells().then_some((s.started_ms, s.id, s.window.t_to));
+                self.first = self.first.into_iter().chain(first).min();
+                self.refuse(s);
+            }
+        }
+        if let Some(w) = s.recovery()
+            && let Err(at) = (self.recovered).binary_search_by_key(&key(&w), key)
+        {
+            self.recovered.insert(at, w);
+        }
+        let covered = &self.covered;
+        self.recovered.retain(|w| {
+            let at = covered.partition_point(|c| c.t_to < w.t_to);
+            covered.get(at).is_none_or(|c| c.t_from > w.t_from)
+        });
+    }
+
+    fn refuse(&mut self, s: &Closed) {
+        if !matches!(
+            s.status,
+            Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
+        ) {
+            return;
+        }
+        let refused = Refused {
+            status: s.status,
+            top: s.window.t_to,
+            started_ms: s.started_ms,
+        };
+        let of = |r: &Refused| (u8::from(r.status), r.top);
+        match self.refused.binary_search_by_key(&of(&refused), of) {
+            Ok(at) => {
+                let started_ms = &mut self.refused[at].started_ms;
+                *started_ms = (*started_ms).max(s.started_ms);
+            }
+            Err(at) => self.refused.insert(at, refused),
+        }
+    }
+}
+
+fn key(w: &Window) -> (u64, u64) {
+    (w.t_from, w.t_to)
+}
+
+/// Adds `w` to `covered`, which is sorted with no two windows that touch, and keeps it so.
+fn cover(covered: &mut Vec<Window>, mut w: Window) {
+    if w.is_empty() {
+        return;
+    }
+    let touched = covered.partition_point(|c| c.t_to < w.t_from)
+        ..covered.partition_point(|c| c.t_from <= w.t_to);
+    if let (Some(first), Some(last)) = (
+        covered[touched.clone()].first(),
+        covered[touched.clone()].last(),
+    ) {
+        w.t_from = w.t_from.min(first.t_from);
+        w.t_to = w.t_to.max(last.t_to);
+    }
+    covered.splice(touched, [w]);
+}
+
+/// The coverage of every relay.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Coverage {
+    relays: HashMap<RelayId, History>,
+    /// The bytes of the sessions of every method that ended in the last 24 h, by their end (`served`).
+    ended: BTreeMap<(i64, SessionId), (RelayId, u64)>,
+}
+
+impl Coverage {
+    pub fn add(&mut self, s: &Closed) {
+        self.add_since(s, i64::MIN);
+    }
+
+    /// `add`, with the bytes of a session that ended at `oldest_ms` or later alone.
+    fn add_since(&mut self, s: &Closed, oldest_ms: i64) {
+        if s.method != SessionMethod::Live {
+            self.relays.entry(s.relay).or_default().add(s);
+        }
+        if s.ended_ms >= oldest_ms {
+            self.ended.insert((s.ended_ms, s.id), (s.relay, s.bytes));
+        }
+    }
+
+    /// What the sessions of `relay` say, with those of `more`: the ones whose epoch is not acknowledged yet.
+    pub fn of<'a>(&self, relay: RelayId, more: impl IntoIterator<Item = &'a Closed>) -> History {
+        let mut history = self.relays.get(&relay).cloned().unwrap_or_default();
+        for s in more {
+            history.add(s);
+        }
+        history
+    }
+
+    /// Per relay with one, the bytes of its sessions that ended in the 24 h up to `at`, both ends in: the order of the
+    /// history credit (docs/spec/collect.md#scheduler, rule 3).
+    pub fn served(&mut self, at: SystemTime) -> BTreeMap<RelayId, u64> {
+        let to_ms = unix_ms(at);
+        let oldest = (to_ms.saturating_sub(SERVED_MS), SessionId(0));
+        self.ended = self.ended.split_off(&oldest);
+        let mut served: BTreeMap<RelayId, u64> = BTreeMap::new();
+        for (relay, bytes) in self
+            .ended
+            .range(..=(to_ms, SessionId(u64::MAX)))
+            .map(|e| e.1)
+        {
+            let sum = served.entry(*relay).or_default();
+            *sum = sum.saturating_add(*bytes);
+        }
+        served
+    }
+}
+
+/// A row of `sessions`, as the read of the record and the acknowledged epochs give it.
+#[derive(clickhouse::Row, Deserialize)]
+pub(crate) struct Row {
+    pub(crate) id: u64,
+    pub(crate) relay: u32,
+    pub(crate) of_method: i8,
+    pub(crate) of_status: i8,
+    pub(crate) revisit: bool,
+    pub(crate) since: Option<u64>,
+    pub(crate) t_from: u64,
+    pub(crate) t_to: u64,
+    pub(crate) started_ms: i64,
+    pub(crate) ended_ms: i64,
+    pub(crate) bytes: u64,
+}
+
+/// What a `Row` has of the `filter` of its session.
+#[derive(Default, Deserialize)]
+pub(crate) struct Note {
+    pub(crate) since: Option<u64>,
+    #[serde(default)]
+    pub(crate) revisit: bool,
+}
+
+impl Row {
+    /// `None`: the session is open.
+    pub(crate) fn closed(self) -> Option<Closed> {
+        let status = Status::try_from(u8::try_from(self.of_status).ok()?).ok()?;
+        (status != Status::Open).then_some(Closed {
+            id: SessionId(self.id),
+            relay: RelayId(self.relay),
+            // The numbers of the column (migrations/clickhouse/0001_record.sql).
+            method: match self.of_method {
+                1 => SessionMethod::Live,
+                2 => SessionMethod::Req,
+                3 => SessionMethod::Neg,
+                _ => return None,
+            },
+            status,
+            revisit: self.revisit,
+            since: self.since,
+            window: Window {
+                t_from: self.t_from,
+                t_to: self.t_to,
+            },
+            started_ms: self.started_ms,
+            ended_ms: self.ended_ms,
+            bytes: self.bytes,
+        })
+    }
+}
+
+impl Store {
+    /// The coverage of every relay by the closed sessions of the record, with the bytes served up to `at`.
+    pub async fn coverage(&self, at: SystemTime) -> Result<Coverage, Error> {
+        let at_read = "read the coverage of the relays";
+        let oldest_ms = unix_ms(at).saturating_sub(SERVED_MS);
+        // JSONExtract alone reads `"123"`, `1.5` and `true` as numbers; collect writes `since` as a JSON integer.
+        let mut rows = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT id, relay, toInt8(method) AS of_method, toInt8(status) AS of_status, {REVISIT} AS revisit, \
+                   if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
+                     JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, \
+                   t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \
+                   toUnixTimestamp64Milli(ended) AS ended_ms, bytes \
+                 FROM sessions FINAL WHERE status != 'open' AND (method != 'live' OR ended_ms >= ?)"
+            ))
+            .bind(oldest_ms)
+            .fetch::<Row>()
+            .map_err(ch_error(at_read))?;
+        let mut coverage = Coverage::default();
+        while let Some(row) = rows.next().await.map_err(ch_error(at_read))? {
+            // The read passes every session of the record: it holds the bytes of a day of them alone.
+            if let Some(s) = row.closed() {
+                coverage.add_since(&s, oldest_ms);
+            }
+        }
+        Ok(coverage)
+    }
+}

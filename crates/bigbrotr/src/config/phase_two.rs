@@ -9,17 +9,17 @@ use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
 
 use crate::key::npub_text;
-use crate::render::form::{gb, gb_short, gb1, millions, thousands};
+use crate::render::form::{gb, gb_short, gb1, thousands};
 
 use super::kinds::{Left, Rule, SearchKinds};
 use super::{
-    Collect, Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR,
-    Load, MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window,
-    build, census, derived, keys, kinds, serve,
+    Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR,
+    MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, WORKING_MEMORY, Window, build,
+    census, derived, keys, kinds, serve,
 };
 
 impl File {
-    pub(super) fn phase_two(&mut self, config: &Config, derived: &Derived, seeds: &Seeds) {
+    pub(super) fn phase_two(&mut self, config: &Config, derived: &Derived) {
         let collects = config.collects();
         if !collects {
             let why = if config.names_relays() {
@@ -44,7 +44,7 @@ impl File {
                 "resources.bandwidth",
             ]);
         if sized {
-            self.collect_share(config, derived, seeds);
+            self.collect_share(config, derived);
         }
         if !self.errors.is_empty() {
             return;
@@ -137,168 +137,37 @@ impl File {
         }
     }
 
-    /// The sockets: the collect share holds the fixed parts and the history floor, and `connections` fits in it
-    /// (docs/spec/config.md#shares).
-    fn collect_share(&mut self, config: &Config, derived: &Derived, seeds: &Seeds) {
-        let load = derived.load;
-        let relays = load.relays;
-        let c = &derived.collect;
-        let share = derived.split.collect;
-        let floor_held = c.socket_room >= HISTORY_FLOOR;
-        if let (Relays::Discovered, false) = (&config.relays, floor_held) {
-            let message = self.discovered_too_small(config, derived, seeds);
-            let f = self.finding(
-                "resources.memory",
-                self.at("resources.memory"),
-                "collect-share",
-                message,
-            );
-            self.errors.push(f);
+    /// `connections` fits in the collect share beside its fixed parts (docs/spec/config.md#shares). With `"auto"` the
+    /// sockets follow the share, which holds the history floor at the smallest `memory` (`SMALLEST_MEMORY`).
+    fn collect_share(&mut self, config: &Config, derived: &Derived) {
+        let room = derived.collect.socket_room;
+        let Connections::Fixed(n) = config.connections else {
+            return;
+        };
+        if n <= room {
             return;
         }
-        let parts = format!(
-            "{} GB of message pool, {} GB of dedupe map ({} events a day, {}), {} GB of working memory \
-             and the {} GB pool floor",
+        let mut writes = format!("connections <= {room}, \"auto\"");
+        // No `memory` holds `n` sockets when their need is above `u64::MAX` bytes.
+        if let Some(gb) = derived::memory_for(n, config.helpers()) {
+            writes.push_str(&format!(", or memory >= \"{gb}GB\""));
+        }
+        let reserve = u128::from(n) * u128::from(SOCKET);
+        let message = format!(
+            "connections = {n} needs {} GB of socket reserve ({n} × {} KiB), plus {} GB of message pool, {} GB of \
+             working memory and the {} GB pool floor: {} GB; the collect share of memory {} GB is {} GB. Write {writes}",
+            gb(reserve),
+            SOCKET / 1024,
             gb(MESSAGE_POOL),
-            gb(c.map_bytes),
-            thousands(c.events_per_day),
-            Seeds::name(derived.seeds_date.as_deref()),
             gb(WORKING_MEMORY),
             gb(POOL_FLOOR),
-        );
-        // The share must hold the fixed parts and the history floor; `n` must fit in the room as well. `asked` is what
-        // a fix must hold: every listed relay live with the full history pool ("auto"), or `n`, never below the
-        // floor, so every fix that the error names passes once applied.
-        let (asked, refused) = match config.connections {
-            Connections::Auto => (
-                derived::sockets_needed(relays, config.bandwidth),
-                !floor_held,
-            ),
-            Connections::Fixed(n) => (n.max(HISTORY_FLOOR), !floor_held || n > c.socket_room),
-        };
-        if !refused {
-            return;
-        }
-        // What to write in the file; "List at most" comes first when a shorter list holds the sockets asked for.
-        let mut writes = Vec::new();
-        if let Connections::Fixed(_) = config.connections
-            && floor_held
-        {
-            writes.push(format!("connections <= {}, \"auto\"", c.socket_room));
-        }
-        // No `memory` holds `n` sockets when their need is above `u64::MAX` bytes: then only a smaller `connections`
-        // passes, and with the floor not held it needs the memory of "auto" as well.
-        match derived::memory_for(asked, load.events_per_day, config.helpers()) {
-            Some(gb) => writes.push(format!("memory >= \"{gb}GB\"")),
-            None if !floor_held => {
-                let auto = derived::sockets_needed(relays, config.bandwidth);
-                if let Some(gb) = derived::memory_for(auto, load.events_per_day, config.helpers()) {
-                    writes.push(format!("connections = \"auto\" and memory >= \"{gb}GB\""));
-                }
-            }
-            None => {}
-        }
-        let writes = writes.join(", or ");
-        // The largest list that holds the sockets asked for: the map grows with the relays, so count down.
-        let listed: Vec<&str> = match &config.relays {
-            Relays::Listed(l) => l.iter().map(RelayUrl::as_str).collect(),
-            Relays::Discovered => Vec::new(),
-        };
-        let shorter_lists = Load::prefixes(seeds, listed.iter().copied());
-        let fits = (1..listed.len()).rev().find(|&k| {
-            let shorter = &shorter_lists[k - 1];
-            let room = derived::room_for(share, shorter.events_per_day);
-            match config.connections {
-                Connections::Auto => {
-                    room >= derived::sockets_needed(shorter.relays, config.bandwidth)
-                }
-                Connections::Fixed(_) => room >= asked,
-            }
-        });
-        let fixes = match fits {
-            Some(k) => format!("List at most {k} relays, or write {writes}"),
-            None => format!("Write {writes}"),
-        };
-        let what = match config.connections {
-            Connections::Auto => format!(
-                "{relays} listed relays need {asked} sockets (one live socket each, the history pool and at \
-                 least the history floor of {HISTORY_FLOOR}):"
-            ),
-            Connections::Fixed(n) if n >= HISTORY_FLOOR => format!("connections = {n} needs"),
-            Connections::Fixed(n) => {
-                format!("connections = {n} needs the history floor of {HISTORY_FLOOR} sockets:")
-            }
-        };
-        let reserve = u128::from(asked) * u128::from(SOCKET);
-        let message = format!(
-            "{what} {} GB of socket reserve ({asked} × 576 KiB), plus {parts}: {} GB; the collect share of memory \
-             {} GB is {} GB. {fixes}",
-            gb(reserve),
-            gb(reserve + u128::from(derived::fixed_parts(c.map_bytes))),
+            gb(reserve + u128::from(derived::FIXED_PARTS)),
             gb(derived.memory),
-            gb(share),
+            gb(derived.split.collect),
         );
-        let key = match config.connections {
-            Connections::Fixed(_) if floor_held => "resources.connections",
-            _ => "resources.memory",
-        };
+        let key = "resources.connections";
         let f = self.finding(key, self.at(key), "collect-share", message);
         self.errors.push(f);
-    }
-
-    /// `relays = "discovered"` with a collect share below its fixed parts: the smallest memory that holds them, the
-    /// memory of every relay live, and the largest `seeds:N` whose computed need fits (docs/spec/config.md#errors).
-    fn discovered_too_small(&self, config: &Config, derived: &Derived, seeds: &Seeds) -> String {
-        let load = derived.load;
-        let c = &derived.collect;
-        let fixed = derived::fixed_parts(c.map_bytes) + HISTORY_FLOOR * SOCKET;
-        // The floor of 20 sockets fits far below `u64::MAX` bytes; the largest memory is the bound all the same.
-        let smallest = derived::memory_for(HISTORY_FLOOR, load.events_per_day, config.helpers())
-            .unwrap_or(u64::MAX / GB);
-        let live_then = Collect::of(
-            Split::of(smallest * GB, config.helpers()).collect,
-            load.relays,
-            load.events_per_day,
-            config.bandwidth,
-            config.connections,
-        )
-        .live;
-        let fits = derived::best_list(seeds, config.bandwidth, derived.memory, config.helpers(), 0);
-        let mut fixes = vec![
-            format!(
-                "memory >= \"{smallest}GB\" ({} of {} relays live)",
-                thousands(live_then),
-                thousands(load.relays)
-            ),
-            format!(
-                "memory >= \"{}GB\" (every relay live)",
-                derived.need.div_ceil(GB)
-            ),
-        ];
-        if let Some((n, need)) = fits {
-            fixes.push(format!(
-                "relays = the first {n} URLs of config/seeds.txt (seeds:{n}, need {} GB)",
-                gb1(need)
-            ));
-        }
-        let last = fixes.pop().unwrap_or_default();
-        format!(
-            "memory = \"{}GB\" gives collect {} GB; with relays = \"discovered\" ({} active relays, {} events a day, \
-             {}) its fixed parts need {} GB: message pool {}, dedupe map {}, work {}, pool floor {}, \
-             history floor {HISTORY_FLOOR} × 576 KiB = {}. Write {}, or {last}",
-            gb_short(derived.memory),
-            gb(derived.split.collect),
-            thousands(load.relays),
-            millions(load.events_per_day),
-            Seeds::name(derived.seeds_date.as_deref()),
-            gb(fixed),
-            gb(MESSAGE_POOL),
-            gb(c.map_bytes),
-            gb(WORKING_MEMORY),
-            gb(POOL_FLOOR),
-            gb(HISTORY_FLOOR * SOCKET),
-            fixes.join(", "),
-        )
     }
 
     /// The warnings and the note of the levels (docs/spec/config.md#filters, #errors).
@@ -344,7 +213,10 @@ impl File {
             .filter(|&k| kinds.level(k) != Level::Full)
             .collect();
         low.sort_by_key(|&k| kinds::rank(kinds.level(k)));
-        if let Some(&lowest) = low.first().filter(|_| kinds.kept().next().is_some()) {
+        if let Some(&lowest) = low
+            .first()
+            .filter(|_| kinds.policy().kept().next().is_some())
+        {
             let decides = kinds.decide(lowest);
             let why = if kinds.level(lowest) == Level::Lean {
                 "a request without its content proves nothing in another installation"
@@ -523,7 +395,6 @@ impl File {
             ("census.write_probe", json!(census.write_probe)),
             ("census.geo_database", path(&census.geo_database)),
             ("census.asn_database", path(&census.asn_database)),
-            ("census.geohash_precision", json!(census.geohash_precision)),
         ] {
             if set(key) {
                 values.push(plain(key, value));
@@ -586,6 +457,10 @@ impl File {
             plain(
                 "resources.arrivals",
                 json!(format!("{} days", config.arrivals)),
+            ),
+            plain(
+                "resources.backups",
+                json!(format!("{} days", config.backups)),
             ),
         ]);
         // The defaults of `[serve]` open nothing without a token, so a file that leaves them has no row of it.

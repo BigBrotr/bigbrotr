@@ -26,13 +26,14 @@ use bigbrotr_core::doc::{
     IndexDoc, KBand, KindItem, KindsDoc, Late, Limited, LimitedRounds, MetaDoc, MonthRelayCounts,
     MonthRelays, MonthRow, Network, Nip11VersionDoc, Nip11VersionsDoc, Nip85Surface, NoHolderLeft,
     NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence,
-    PresenceCounts, ProblemDoc, ProblemType, Proof, QUESTIONS, Question, RankDoc, RankEstimateDoc,
-    RankState, RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc,
-    RemovalCause, Removals, Replication, ReplicationDoc, ResolveDoc, SearchSurface,
-    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source,
-    SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
-    StatsIndexDoc, StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc, Theme, UnknownByReason,
-    WriteRelayCounts, WriteRelays, ZapsDoc, keys, kinds_named, kinds_of_registry, params_slot,
+    PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question, RankDoc,
+    RankEstimateDoc, RankState, RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc,
+    RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc, ResolveDoc,
+    SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
+    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
+    StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc, Theme,
+    UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys, kinds_named, kinds_of_registry,
+    params_slot, quoted,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19;
@@ -608,7 +609,7 @@ fn statistics_keys_in_order() {
         if question != "relay" {
             want.push("next");
         }
-        want.push("plan");
+        want.extend(["plan", "cost"]);
         let printed = printed(doc.name, &golden(doc.name), true).unwrap();
         assert_eq!(keys_in_order(&printed), want, "{}", doc.name);
         // The schema has the same keys and no other, each required: a null is written.
@@ -665,8 +666,9 @@ fn nullable(root: &Value, node: &Value) -> bool {
 
 /// The keys that a request asks for (`with=relays`, `by`), each with its type: absent when it does not, and `null` when
 /// it does and there is no value or it is not known.
-const ASKED: [&str; 5] = [
+const ASKED: [&str; 6] = [
     "EventItem.relays",
+    "EventsPerPeriod.disk_bytes",
     "EventsPerPeriod.name",
     "EventsPerPeriod.nip",
     "AuthorVolume.name",
@@ -740,6 +742,7 @@ fn no_value_absent_zero() {
             "events",
             vec![
                 "arrived_ms",
+                "behind_ms",
                 "matching_at_most",
                 "not_found",
                 "relays",
@@ -752,7 +755,10 @@ fn no_value_absent_zero() {
         ("kinds", vec![]),
         ("stats", vec![]),
         ("stats.summary", vec![]),
-        ("stats.events", vec!["family", "kind", "name", "nip"]),
+        (
+            "stats.events",
+            vec!["disk_bytes", "family", "kind", "name", "nip"],
+        ),
         ("stats.author_volume", vec!["family", "kind", "name", "nip"]),
         ("stats.delay", vec![]),
         ("stats.relay_reach", vec!["network"]),
@@ -798,7 +804,7 @@ fn no_value_absent_zero() {
             with_null.insert(name);
         }
     }
-    assert!(!with_null.contains("sessions") && !with_null.contains("count"));
+    assert!(!with_null.contains("sessions"));
     assert!(with_null.len() > 18, "{with_null:?}");
 
     // A key that a request asks for has three states: absent when it does not, `null` when there is no value, and the
@@ -807,6 +813,7 @@ fn no_value_absent_zero() {
         ("events", "relays"),
         ("stats.events", "name"),
         ("stats.events", "nip"),
+        ("stats.events", "disk_bytes"),
         ("stats.author_volume", "name"),
         ("stats.author_volume", "nip"),
     ] {
@@ -831,7 +838,12 @@ fn no_value_absent_zero() {
                 "{name}.{key}"
             );
         }
-        let zero = with(Some(json!(0)));
+        // a number that is not known is `null`, and 0 is another answer
+        let zero = with(Some(if key == "disk_bytes" {
+            json!("")
+        } else {
+            json!(0)
+        }));
         assert!(!schema_errors(name, &zero).is_empty(), "{name}.{key}");
         assert!(round_trip(name, &zero.to_string()).is_err(), "{name}.{key}");
     }
@@ -1335,6 +1347,78 @@ fn value_without_source_is_null() {
     assert_eq!(schema_errors("problem", &value), Vec::<String>::new());
 }
 
+// Property: the sentence of a request says of the relays what `presence.served` counts, the ones that gave the event with
+// no removal known, and nothing where the presence is of an instant before the request. Source of truth:
+// docs/spec/api.md#res-event, the definition of `served` in docs/spec/api.md#presence.
+#[test]
+fn a_request_says_what_presence_knows() {
+    let said = |served: u64, at_ms: i64| {
+        let mut doc: Value = serde_json::from_str(&golden("event")).unwrap();
+        doc["marks"]["deletion_requested"] = json!(true);
+        doc["deletion_request"] = json!({"id": "5e".repeat(32), "created_at": 1_796_799_600});
+        // the words add up to the relays, and the reasons to the unknown ones
+        let empty = |counts: &mut Value| {
+            let of = counts.as_object_mut().unwrap().values_mut();
+            of.for_each(|n| *n = json!(0));
+        };
+        let presence = &mut doc["presence"];
+        empty(&mut presence["gone_by_cause"]);
+        empty(&mut presence["unknown_by_reason"]);
+        for key in ["announced", "absent", "gone", "unknown"] {
+            presence[key] = json!(0);
+        }
+        presence["served"] = json!(served);
+        presence["relays"] = json!(served);
+        doc["presence"]["at_ms"] = json!(at_ms);
+        let doc: EventDoc = serde_json::from_value(doc).unwrap();
+        doc.asked().remove(0)
+    };
+    let request =
+        "its author asked for its deletion 2026-12-09 07:00:00 UTC, request 5e5e5e5e…5e5e";
+    let at = 1_796_799_600_000;
+    for (served, known) in [
+        (0, "no relay is known to have it"),
+        (1, "1 relay served it, and no removal is known"),
+        (2, "2 relays served it, and no removal is known"),
+    ] {
+        assert_eq!(said(served, at), format!("{request}; {known}"));
+    }
+    assert_eq!(said(2, at - 1), request);
+}
+
+// Property: an error shows a short wrong value as a JSON string before its reason, and never one that can be a secret or
+// an address with a path or a user; a value that a person did not type whole is not shown. Source of truth:
+// docs/spec/api.md#errors and docs/spec/security.md#secrets, the values written by hand.
+#[test]
+fn a_wrong_value_is_shown() {
+    let said = |value: &str, reason: &str| ProblemField::of("since", value, reason).reason;
+    assert_eq!(
+        said("yesterday", "not a day 2026-11-28"),
+        "\"yesterday\" is not a day 2026-11-28"
+    );
+    assert_eq!(said("7", "more than 5"), "\"7\": more than 5");
+    assert_eq!(said("", "not a day"), "not a day");
+    let shown = "x".repeat(40);
+    assert_eq!(quoted(&shown), Some(format!("\"{shown}\"")));
+    for hidden in [
+        &"x".repeat(41),
+        "nsec1vl029mgpspedva04g90v",
+        "my NSEC1vl029",
+        "67dea2ed018072d6",
+        "topic=67DEA2ED018072D6x",
+        "user:pw@relay.example",
+        "relay.example/secret",
+        "https://relay.example/inbox",
+        "wss%3A%2F%2Frelay.example%2Finbox",
+        "ws://localhost:7777/inbox",
+    ] {
+        assert_eq!(quoted(hidden), None, "{hidden}");
+        assert_eq!(said(hidden, "not a day"), "not a day");
+    }
+    let control = quoted("a\u{1b}[31m\u{202e}\n").unwrap();
+    assert!(!control.contains(['\u{1b}', '\u{202e}', '\n']), "{control}");
+}
+
 /// Property: the problem of `invalid-filter` lists each refused field in `errors`, each `field` cut at 256 characters,
 /// and a problem of another type has no `errors` key. Source of truth: the example and the echo rule of
 /// api.md#errors.
@@ -1817,7 +1901,7 @@ fn relay_lines_are_fields() {
     let state = screen_line("relay/show-alias", "state       ○ alias ");
     let target = between(&state, " of ", "\n");
     let doc = relay_with(|d| {
-        d["url"] = json!(head.split_whitespace().last().unwrap());
+        d["relay"] = json!(head.split_whitespace().last().unwrap());
         d["state"] = json!("alias");
         d["alias_of"] = json!(target);
         d["pace"] = Value::Null;
@@ -2128,6 +2212,9 @@ const CHECKS_BEFORE: &[(&str, &str)] = &[
     ("items[].status", "string"),
     ("items[].type", "string"),
     ("next", "null|string"),
+    ("cost", "object"),
+    ("cost.ms", "integer"),
+    ("cost.rows", "integer|null"),
     ("plan", "string"),
     ("relay", "string"),
 ];
@@ -2881,7 +2968,7 @@ fn v04_examples_of_api_md() {
         ),
         (
             "res-relays",
-            "$ curl -s 'http://localhost:7070/v1/relays/counts?",
+            "$ curl -s 'http://localhost:7070/v1/relays/count?",
             "relay_counts",
         ),
         (

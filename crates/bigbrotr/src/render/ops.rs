@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use bigbrotr_core::shell_word;
 use bigbrotr_store::ops::OpsReport;
-use bigbrotr_store::ops::backup::verify::{NoRoom, PartitionProof, VerifyDoc};
+use bigbrotr_store::ops::backup::verify::{NoRoom, PartitionProof, VerifyDoc, Way};
 use bigbrotr_store::ops::backup::{Expired, Report, RunDoc, TableDone};
 use bigbrotr_store::ops::reconcile::ReconcileDoc;
 use bigbrotr_store::ops::restore::{Damaged, PublicationOff, RestoreDoc};
@@ -129,6 +129,17 @@ pub(crate) fn backup_run(doc: &RunDoc, style: &Style) -> String {
             false => removed,
         },
     );
+    if !doc.unreadable.is_empty() {
+        let mut lines: Vec<_> = doc
+            .unreadable
+            .iter()
+            .map(|u| vec![inert(&u.id), super::backup::why(u)])
+            .collect();
+        lines.push(vec![
+            "while the target keeps them, no older piece there is removed".to_owned(),
+        ]);
+        s.row("unread", &lines);
+    }
     s.end()
 }
 
@@ -148,6 +159,7 @@ pub(super) fn room(room: &TargetRoom, style: &Style) -> Vec<String> {
         };
         facts.push(format!("about {} in 30 days{mark}", bytes(later)));
     }
+    facts.extend(room.kept_days.map(|days| format!("each kept {days} days")));
     facts
 }
 
@@ -205,9 +217,9 @@ pub(crate) fn backup_verify(doc: &VerifyDoc, style: &Style) -> String {
     s.done(
         doc.ok,
         &match (doc.ok, record) {
-            (true, _) => format!("{name}: what this step restored is as it was written"),
+            (true, _) => format!("{name}: what this step proved is as it was written"),
             (_, true) if doc.config_missing.is_empty() => {
-                format!("{name}: what this step restored is as it was written, but no other machine will know it")
+                format!("{name}: what this step proved is as it was written, but no other machine will know it")
             }
             (_, true) => format!("{name} can be restored, but its config files cannot"),
             _ => format!("{name} cannot be restored as a whole"),
@@ -311,7 +323,10 @@ fn proofs(s: &mut Screen<'_>, all: &[PartitionProof], style: &Style) {
             let mut facts = vec![
                 inert(&p.partition),
                 mark(p.ok),
-                format!("{restored} of {} rows", p.rows),
+                match p.way {
+                    Way::Restore => format!("{restored} of {} rows", p.rows),
+                    Way::Read => format!("the files of {} rows read", p.rows),
+                },
                 format!("piece {} and {} on it", inert(&p.piece), p.chain),
                 format!("{} bytes", p.bytes),
                 format!("{} events checked", p.sampled),
@@ -322,6 +337,7 @@ fn proofs(s: &mut Screen<'_>, all: &[PartitionProof], style: &Style) {
         return;
     }
     let (good, bad): (Vec<_>, Vec<_>) = all.iter().partition(|p| p.ok);
+    let (read, good): (Vec<_>, Vec<_>) = good.into_iter().partition(|p| p.way == Way::Read);
     let mut lines = Vec::new();
     if !good.is_empty() {
         let partitions: Vec<&str> = good.iter().map(|p| p.partition.as_str()).collect();
@@ -347,8 +363,19 @@ fn proofs(s: &mut Screen<'_>, all: &[PartitionProof], style: &Style) {
         }
         lines.push(from);
     }
+    if !read.is_empty() {
+        let partitions: Vec<&str> = read.iter().map(|p| p.partition.as_str()).collect();
+        lines.push(vec![
+            names(&partitions, style),
+            format!("every file as written {}", mark(true)),
+        ]);
+        lines.push(vec![
+            "read, not restored: a restore passed before".to_owned(),
+        ]);
+    }
     for p in bad {
         let rows = match p.restored {
+            None if p.way == Way::Read => "a file is not as written".to_owned(),
             None => format!("not restored: {} rows were written", thousands(p.rows)),
             Some(n) => format!("{} of {} rows", thousands(n), thousands(p.rows)),
         };
@@ -601,7 +628,7 @@ fn repaired(s: &mut Screen<'_>, doc: &ReconcileDoc, style: &Style) {
     s.row(
         "cursors",
         &[vec![format!(
-            "{} of {} moved back to what the sessions prove",
+            "{} of {} moved back to the last live moment that is stored",
             count(style, c.moved_back),
             count(style, c.checked)
         )]],

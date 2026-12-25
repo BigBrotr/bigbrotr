@@ -372,7 +372,7 @@ async fn presence_defaults_to_now_before_collect() {
         db.postgres()
             .execute(
                 "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-                 VALUES ($1, 'collect', to_timestamp($2::bigint / 1000.0), $3, 1, 1)",
+                 VALUES ($1, 'live', to_timestamp($2::bigint / 1000.0), $3, 1, 1)",
                 &[&epoch, &w_ms, &i32::from(INS + 1)],
             )
             .await
@@ -1059,7 +1059,7 @@ async fn cursor_is_bound_to_its_page() {
     db.postgres()
         .execute(
             "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-             VALUES (1, 'collect', to_timestamp($1::bigint), $2, 1, 1)",
+             VALUES (1, 'live', to_timestamp($1::bigint), $2, 1, 1)",
             &[&((S0 + DAY) / 1000), &i32::from(INS + 1)],
         )
         .await

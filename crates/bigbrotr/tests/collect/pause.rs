@@ -27,8 +27,8 @@ use super::common::role::{
     replay, urls, wait_until,
 };
 use super::{
-    assert_doctor_zero, assert_invariants_zero, env, invariants, live_only, live_only_ticking,
-    lock_free, lock_holder,
+    COLLECT, LANES, assert_doctor_zero, assert_invariants_zero, end_sessions, env, holders,
+    invariants, live_only, live_only_ticking, lock_free, lock_sessions,
 };
 
 /// The first second of 2024-11 and of 2025-01, UTC.
@@ -144,12 +144,12 @@ async fn rows_before(db: &TempDb, before: u64) -> u64 {
         .unwrap()
 }
 
-/// The `pinned` of the live cursor of `relay`: set while it has cold rows that no epoch acknowledged
+/// The `pinned` of `relay`: set while it has cold rows that no epoch acknowledged
 /// (docs/spec/flow.md#cold-wait).
 async fn pinned(db: &TempDb, relay: u32) -> Option<i64> {
     db.postgres()
         .query_opt(
-            "SELECT pinned FROM cursor WHERE relay = $1 AND stream = 'live'",
+            "SELECT pinned FROM cursor WHERE relay = $1",
             &[&i32::try_from(relay).unwrap()],
         )
         .await
@@ -272,7 +272,7 @@ async fn copy_after_prune_stores_its_body() {
     // The resume is a start: its writer takes the lock again, and it loads its map after the prune.
     logged(&c, "collect starts", 2).await;
     live_open(&db, &c, 2).await;
-    assert!(lock_holder(&db).await.is_some());
+    assert!(!holders(&db, COLLECT).await.is_empty());
     net.publish(1, e.clone());
     // E's month is cold: B's copy waits in its buffer, which the clean stop writes.
     wait_until("B's copy of E waits as a cold row", &c, || async {
@@ -295,8 +295,8 @@ async fn copy_after_prune_stores_its_body() {
 
 // collect::cold_rows_go_before_the_drop. Property: a `Known` copy of E that waits in the cold buffer of 2024-11 when the
 // prune asks is written before the drop, so the drop removes it with its month and no sighting without its body is
-// left. E's body and a `req` sighting are in the record before the start; relay A's live copy of E is `Known` by the
-// fallback read and waits as a cold row (A's live cursor holds `pinned`). The rows that the drop removed are the rows
+// left. E's body and a `req` sighting are in the record before the start; relay A's live copy of E is known by the
+// chain's read and waits as a cold row (A's cursor holds `pinned`). The rows that the drop removed are the rows
 // counted before the prune plus that one row, and `pinned` is cleared: the pause acknowledged it. Without the pause
 // the cold row waits up to 300 s and lands after the drop. Sources of truth: docs/spec/collect.md#prune-pause (step 2:
 // "writes every cold row"), docs/spec/flow.md#epoch ("Hot and cold months") and #cold-wait; the rows by SQL before
@@ -338,7 +338,7 @@ async fn cold_rows_go_before_the_drop() {
 // prune asks ends `interrupted` and covers nothing, no `neg` sighting of E by its relay is left by the drop or lands
 // after it, and after the resume E is fetched as new. Relay B (NIP-77) announces E and 20,000 ids that it never serves
 // (`Hostile::Advertise`); its window of 2023-11 is the first that history asks, as a `neg` row of the test covers B
-// from 2023-12 on. E's body and a sighting from another relay are in the record, so the window load makes E `Known`:
+// from 2023-12 on. E's body and a sighting from another relay are in the record, so the read of its need list finds E known:
 // the session holds it as a `neg` sighting of B and asks B for it once, as its need sample
 // (docs/spec/collect.md#spot-checks); B serves it, so the sighting goes to the writer with the NEG end of the session,
 // before the prune, and the drop takes it with its month. The session waits on the wanted ids of the others when the
@@ -513,7 +513,7 @@ async fn start_waits_for_the_pause() {
     // the prune waits for the pause too.
     lock_free(&db, &second).await;
     let waits = || async {
-        assert_eq!(lock_holder(&db).await, None);
+        assert!(holders(&db, COLLECT).await.is_empty());
         assert_eq!((epochs(&db).await, record(&db).await), written);
         assert_eq!(second.count("collect starts"), 0);
     };
@@ -543,16 +543,30 @@ async fn start_waits_for_the_pause() {
     assert_eq!(sightings(&db, &e, a, "live").await, 1);
 }
 
-// collect::lost_lock_session_during_a_prune (fault injection). Property: when the backend of the collect lock ends
+// collect::lost_lock_session_during_a_prune (fault injection). Property: when both backends of the collect lock end
 // while a prune holds `prune_pause`, collect either pauses at its governor tick, or its writer takes the lock again,
 // finds the new token of the collect fence and collect exits 1 with `collect-fenced`; started again, it waits for the
 // pause; either way the copy of E that relay B sends after `done` stores its body, and `doctor` exits 0. E is `Known`:
-// its body was in the record and relay A's copy of it was judged by the fallback read; then the relays are quiet. The
-// test ends the backend (`pg_terminate_backend`) as soon as `pg_locks` shows `prune_pause` held. Sources of truth:
+// its body was in the record and relay A's copy of it was judged by the record; then the relays are quiet. The
+// test ends the backends (`pg_terminate_backend`) as soon as `pg_locks` shows `prune_pause` held. Sources of truth:
 // docs/spec/collect.md#collect-fence and #prune-pause (step 4); `pg_locks`; the exit code and stderr of the process;
 // the record by SQL; `doctor --json`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_lock_session_during_a_prune() {
+    lost_during_a_prune(&LANES).await;
+}
+
+// collect::one_lock_session_lost_during_a_prune (fault injection). Property: the same when only one of the two backends
+// ends, that of either lane.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_lock_session_lost_during_a_prune() {
+    for lane in LANES {
+        lost_during_a_prune(&[lane]).await;
+    }
+}
+
+/// `lost_lock_session_during_a_prune`, where the sessions of `lanes` end.
+async fn lost_during_a_prune(lanes: &[(&str, i64)]) {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
     let list = urls(&net);
@@ -569,16 +583,14 @@ async fn lost_lock_session_during_a_prune() {
     )
     .await;
 
+    lock_sessions(&db, &c).await;
     let run = prune_before(&db, "2025-01");
     wait_until("the prune holds prune_pause", &c, || async {
         pause_held(&db).await
     })
     .await;
-    if let Some(pid) = lock_holder(&db).await {
-        db.postgres()
-            .execute("SELECT pg_terminate_backend($1)", &[&pid])
-            .await
-            .unwrap();
+    for &(_, key) in lanes {
+        end_sessions(&db, &holders(&db, key).await).await;
     }
     wait_until("collect paused, or ended fenced", &c, || async {
         c.ended() || c.count("collect paused for a prune") > 0

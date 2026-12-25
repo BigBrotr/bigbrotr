@@ -1,7 +1,7 @@
 //! The start path of `bigbrotr collect` as a process (docs/spec/collect.md#start-stop-crash, steps 2 to 4): the schema
 //! lock and the start table of docs/spec/deploy.md#upgrade, the pause for a migration announcement and the resume as
 //! after a start, the completion of a cut epoch from its `epoch_journal` row, the cursor check and the close of the
-//! sessions after an unclean stop, and the dedupe map loaded before the first dial.
+//! sessions after an unclean stop, and the events that an earlier run stored.
 //! The state before a start is written and the record is read with the SQL of this file, from the DDL of
 //! docs/spec/data.md, never with product code.
 
@@ -26,10 +26,11 @@ use super::common::role::{
     CLEAN_STOP, Collect, DEADLINE, clickhouse_admin_url, count, epochs, live_open, postgres_url,
     replay, urls, wait_until,
 };
+use super::served::{ADMITTED_KNOWN, listening, scrape};
 use super::{
-    UNANSWERED_GAP, assert_doctor_zero, assert_invariants_zero, copies, doctor, env, gap_since,
-    invariants, live_only, live_only_ticking, live_pos, lock_free, lock_holder, pairs,
-    recovery_since, relay_ids, w_ms,
+    COLLECT, UNANSWERED_GAP, assert_doctor_zero, assert_invariants_zero, copies, doctor, env,
+    exited, gap_since, holders, invariants, live_only, live_only_ticking, live_pos, lock_free,
+    pairs, recovery_since, relay_ids, w_ms,
 };
 
 pub(super) fn now_ms() -> i64 {
@@ -44,31 +45,24 @@ pub(super) fn now_ms() -> i64 {
 
 /// The relays of the seeded state, by their role in the tests, with their registry ids.
 struct Seeded {
-    /// History cursor 1000, held by its own `ok` window `[500, 2000)`.
+    /// Its cursor stands 5 min before W, and its one session is an `open` row over `[0, 5000)`.
     held: i32,
-    /// History cursor 1000; the window that proved it was lost, and `[1500, 2000)` is left.
-    lost: i32,
-    /// History cursor 1000, and only rows that claim more than they prove: an `open` row over `[0, 5000)`, a `live`
-    /// row with the same `created_at` window, an `interrupted` `neg` row that covers nothing; its one proof is
-    /// `[3000, 4000)`. The `ok` window of `held` also covers 1000, for another relay.
-    hostile: i32,
-    /// History cursor 1000 and no session.
-    none: i32,
-    /// Live cursor 60 s past W.
+    /// Its cursor stands 60 s after W.
     ahead: i32,
+    /// Its cursor has no position.
+    none: i32,
     /// W of the seeded `batch` row, Unix milliseconds.
     w_ms: i64,
-    /// The id of the `open` row of `hostile`: the sign of an unclean stop.
+    /// The id of the `open` row of `held`: the sign of an unclean stop.
     open_id: u64,
 }
 
-/// The state that an epoch transaction leaves when the disk lied: PostgreSQL holds the `batch` row with W and the
-/// cursors, ClickHouse lost some session rows. Five relays that collect does not list, so no epoch of the test moves
-/// their cursors.
+/// The state that an epoch transaction leaves when the disk lied: PostgreSQL holds the `batch` row with W and a cursor
+/// after it. Three relays that collect does not list, so no epoch of the test moves their cursors.
 async fn seed(db: &TempDb) -> Seeded {
     let pg = db.postgres();
     let mut ids = Vec::new();
-    for name in ["held", "lost", "hostile", "none", "ahead"] {
+    for name in ["held", "ahead", "none"] {
         let host = format!("{name}.seeded.test");
         pg.execute(
             "INSERT INTO host (name, network) VALUES ($1, 'clearnet')",
@@ -88,73 +82,43 @@ async fn seed(db: &TempDb) -> Seeded {
             .get(0);
         ids.push(id);
     }
-    let (held, lost, hostile, none, ahead) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+    let (held, ahead, none) = (ids[0], ids[1], ids[2]);
     let w_ms = now_ms() - 600_000;
     pg.execute(
         "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-         VALUES (1, 'collect', timestamptz 'epoch' + $1::bigint * interval '1 millisecond', $2, 0, 0)",
+         VALUES (1, 'live', timestamptz 'epoch' + $1::bigint * interval '1 millisecond', $2, 0, 0)",
         &[&w_ms, &i32::try_from(w_ms / 86_400_000).unwrap()],
     )
     .await
     .unwrap();
-    for (relay, stream, pos) in [
-        (held, "history", 1000),
-        (lost, "history", 1000),
-        (hostile, "history", 1000),
-        (none, "history", 1000),
-        (ahead, "live", w_ms + 60_000),
+    for (relay, pos) in [
+        (held, Some(w_ms - 300_000)),
+        (ahead, Some(w_ms + 60_000)),
+        (none, None),
     ] {
         pg.execute(
-            "INSERT INTO cursor (relay, stream, pos) VALUES ($1, $2, $3)",
-            &[&relay, &stream, &pos],
+            "INSERT INTO cursor (relay, pos) VALUES ($1, $2)",
+            &[&relay, &pos],
         )
         .await
         .unwrap();
     }
-    let (ended, started) = (w_ms - 300_000, w_ms - 400_000);
     let open_id = 900_003;
-    // id, relay, method, t_from, t_to, started, ended, status
-    let rows = [
-        (900_001_u64, held, "req", 500, 2000, started, ended, "ok"),
-        (900_002, lost, "req", 1500, 2000, started, ended, "ok"),
-        (open_id, hostile, "req", 0, 5000, w_ms - 200_000, 0, "open"),
-        (900_004, hostile, "live", 0, 5000, started, ended, "ok"),
-        (
-            900_005,
-            hostile,
-            "neg",
-            5000,
-            5000,
-            started,
-            ended,
-            "interrupted",
-        ),
-        (900_006, hostile, "req", 3000, 4000, started, ended, "ok"),
-    ];
-    for (id, relay, method, t_from, t_to, started, ended, status) in rows {
-        db.clickhouse()
-            .query(
-                "INSERT INTO sessions (id, relay, method, t_from, t_to, started, ended, status) \
-                 VALUES (?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?), fromUnixTimestamp64Milli(?), ?)",
-            )
-            .bind(id)
-            .bind(u32::try_from(relay).unwrap())
-            .bind(method)
-            .bind(t_from)
-            .bind(t_to)
-            .bind(started)
-            .bind(ended)
-            .bind(status)
-            .execute()
-            .await
-            .unwrap();
-    }
+    db.clickhouse()
+        .query(
+            "INSERT INTO sessions (id, relay, method, t_from, t_to, started, ended, status) \
+             VALUES (?, ?, 'req', 0, 5000, fromUnixTimestamp64Milli(?), 0, 'open')",
+        )
+        .bind(open_id)
+        .bind(u32::try_from(held).unwrap())
+        .bind(w_ms - 200_000)
+        .execute()
+        .await
+        .unwrap();
     Seeded {
         held,
-        lost,
-        hostile,
-        none,
         ahead,
+        none,
         w_ms,
         open_id,
     }
@@ -174,22 +138,12 @@ async fn positions(db: &TempDb, relays: &[i32]) -> BTreeMap<i32, Option<i64>> {
         .collect()
 }
 
-/// The moves that the log names, by relay: `(from, to)` with `to` as the log writes it.
-fn moves(log: &str) -> BTreeMap<i64, (i64, String)> {
+/// How many cursors the log says that the start moved back.
+fn moved_back(log: &str) -> Option<u64> {
     log.lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|l| {
-            l["msg"]
-                .as_str()
-                .is_some_and(|m| m.contains("cursor moved back"))
-        })
-        .map(|l| {
-            (
-                l["relay_id"].as_i64().unwrap(),
-                (l["from"].as_i64().unwrap(), l["to"].to_string()),
-            )
-        })
-        .collect()
+        .find(|l| (l["msg"].as_str()).is_some_and(|m| m == "start repair: cursors moved back to W"))
+        .and_then(|l| l["cursors"].as_u64())
 }
 
 /// The status, `t_from` and `t_to` of a session, by its id.
@@ -209,21 +163,6 @@ async fn seeded_ids(db: &TempDb) -> Vec<u64> {
         .fetch_all()
         .await
         .unwrap()
-}
-
-/// Waits until the process has ended by itself, then reads its exit: a SIGTERM to a process that has exited and is
-/// not yet reaped is delivered to nothing, and `term` reaps it.
-async fn exited(c: Collect) -> (std::process::ExitStatus, String) {
-    let first = Instant::now();
-    while !c.ended() {
-        assert!(
-            first.elapsed() < DEADLINE,
-            "collect did not end; log:\n{}",
-            c.log()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    c.term().await
 }
 
 // start::killed_run_is_named_once. Property: a run that ends with no line of a clean stop is named by the next start, once,
@@ -272,7 +211,7 @@ async fn killed_run_is_named_once() {
 }
 
 /// `status --json` on `db`: the state of collect, and the state and the reason of the verdict.
-fn judged(db: &TempDb, urls: &[String]) -> (String, String, Option<String>) {
+pub(super) fn judged(db: &TempDb, urls: &[String]) -> (String, String, Option<String>) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["status", "--json"])
         .envs(super::common::role::env(db, urls))
@@ -345,19 +284,17 @@ async fn clean_stop_is_no_fault() {
     assert_eq!([state, verdict, reason.unwrap()], stale);
 }
 
-// Property: after an unclean stop, a cursor that its sessions do not prove moves back to what they prove: a history
-// cursor up to the nearest `t_from` of a closed `req` or `neg` window of its relay above it, or to no position; a live
-// cursor down to W. A row that claims more than it proves moves nothing: an `open` row, a `live` row with a
-// `created_at` window, a `neg` row that covers nothing, the window of another relay. The log names each move with its
-// relay, from and to; no session, cursor or relay row is deleted; the `open` row is closed `interrupted` and covers
-// nothing.
-// Source of truth: docs/spec/collect.md#start-stop-crash (step 3) and #sessions (the written window of a closed
-// session is what it covers; `open` covers nothing yet; the two axes never mix); the seeded rows of this test.
+// Property: after an unclean stop, a cursor after W moves back to W, one with no position gets W, where the stop ended
+// live, and one before W, an older gap, does not move. The log says how many moved back; no session, cursor or relay
+// row is deleted; the `open` row is closed `interrupted` and covers nothing. After the clean stop of that start
+// `collect_span` has the times of every session: of the one that the start closed, and of those that the stop ended.
+// Source of truth: docs/spec/collect.md#start-stop-crash (step 3) and #sessions (the written window of a closed session
+// is what it covers; `open` covers nothing yet), docs/spec/data.md#collect-span; the seeded rows of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repair_after_unclean_stop() {
     let db = TempDb::new().await;
     let s = seed(&db).await;
-    let relays = [s.held, s.lost, s.hostile, s.none, s.ahead];
+    let relays = [s.held, s.ahead, s.none];
     let before = seeded_ids(&db).await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let c = live_only(&db, &urls(&net));
@@ -365,29 +302,14 @@ async fn repair_after_unclean_stop() {
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 
-    assert_eq!(
-        positions(&db, &relays).await,
-        BTreeMap::from([
-            (s.held, Some(1000)),
-            (s.lost, Some(1500)),
-            (s.hostile, Some(3000)),
-            (s.none, None),
-            (s.ahead, Some(s.w_ms)),
-        ])
-    );
-    assert_eq!(
-        moves(&log),
-        BTreeMap::from([
-            (i64::from(s.lost), (1000, "\"Some(1500)\"".to_owned())),
-            (i64::from(s.hostile), (1000, "\"Some(3000)\"".to_owned())),
-            (i64::from(s.none), (1000, "\"None\"".to_owned())),
-            (
-                i64::from(s.ahead),
-                (s.w_ms + 60_000, format!("\"Some({})\"", s.w_ms))
-            ),
-        ]),
-        "log:\n{log}"
-    );
+    let positions = positions(&db, &relays).await;
+    let want = [
+        (s.held, Some(s.w_ms - 300_000)),
+        (s.ahead, Some(s.w_ms)),
+        (s.none, Some(s.w_ms)),
+    ];
+    assert_eq!(positions, BTreeMap::from(want));
+    assert_eq!(moved_back(&log), Some(1), "log:\n{log}");
     assert_eq!(seeded_ids(&db).await, before);
     assert_eq!(
         session(&db, s.open_id).await,
@@ -402,14 +324,69 @@ async fn repair_after_unclean_stop() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(relay_rows, 5);
+    assert_eq!(relay_rows, 3);
+
+    let read = async |from: &str| -> Vec<(u32, i64, i64)> {
+        let sql = format!(
+            "SELECT relay, toUnixTimestamp64Milli(min(a)), toUnixTimestamp64Milli(max(b)) FROM ({from}) \
+             GROUP BY relay ORDER BY relay"
+        );
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    };
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count() FROM sessions FINAL WHERE status = 'open'"
+        )
+        .await,
+        0
+    );
+    let rows = read(
+        "SELECT relay, started AS a, greatest(started, ended) AS b FROM sessions UNION ALL SELECT relay, at, at \
+         FROM checks WHERE type IN ('open', 'read') AND method = 128 AND relay != 0",
+    )
+    .await;
+    assert!(rows.iter().any(|r| r.2 > s.w_ms), "{rows:?}");
+    assert_eq!(
+        read("SELECT relay, first_at AS a, last_at AS b FROM collect_span").await,
+        rows
+    );
+}
+
+// Property: with history off the lane of history has nothing to write, and the time up to which an answer is whole goes on
+// all the same: the lane seals its epochs with no row, and each brings its W. Source of truth: the clock of the test,
+// the `batch` rows of the lane read by SQL, and docs/spec/flow.md#lanes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn as_of_goes_on_with_history_off() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 1).await;
+    for _ in 0..2 {
+        let now = now_ms();
+        wait_until("a W of the lane of history after now", &c, || async {
+            let sql = "SELECT count(*) FROM batch WHERE writer = 'bulk' AND w > to_timestamp($1::bigint / 1000.0)";
+            let after = db.postgres().query_one(sql, &[&now]).await.unwrap();
+            after.get::<_, i64>(0) > 0
+        })
+        .await;
+        // the last epoch of live can be older than this one: its next brings the rest
+        wait_until("an answer whole up to after now", &c, || async {
+            db.store().as_of_ms().await.unwrap() > Some(now)
+        })
+        .await;
+    }
+    let of_history = "SELECT count() FROM sessions WHERE method = 'neg' OR method = 'req' AND NOT JSONHas(filter, 'limit')";
+    assert_eq!(count(&db, of_history).await, 0);
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
 }
 
 // Property: a stop between the writes of the repair loses no part of it. A stop inside the completion of a cut epoch
 // (PostgreSQL refuses the delete of its journal row after its sightings are written): the start exits 1 before the
 // cursor check, the journal row stays whole, and the `open` row, the sign of the unclean stop, stays. A stop after the
 // completion (ClickHouse refuses the close of the `open` sessions to the user `collect`): the next start writes the
-// same sightings again, deletes the row and logs the epoch, moves the cursors, and exits 2, as for every missing grant,
+// same sightings again, deletes the row and logs the epoch, moves the cursor, and exits 2, as for every missing grant,
 // with the `open` row still there. The last start completes nothing, moves no cursor a second time, and closes the
 // `open` row.
 // Source of truth: docs/spec/collect.md#start-stop-crash (step 3: an `open` row is the sign; each step is idempotent;
@@ -424,7 +401,16 @@ async fn repair_stopped_midway_runs_again() {
     // ClickHouse: the completion writes it first.
     let relay = u32::try_from(s.held).unwrap();
     let mut entries = planted_bodies(&db, 1_000, 10, relay, 2).await;
-    let absent = (1, entries[0].1, 1_700_000_500, [7; 32], relay, 2, now_ms());
+    let absent = (
+        1,
+        entries[0].1,
+        1_700_000_500,
+        [7; 32],
+        relay,
+        2,
+        now_ms(),
+        10,
+    );
     entries.push(absent);
     let ins = today();
     put_journal(&db, 2, ins, &entries).await;
@@ -438,8 +424,9 @@ async fn repair_stopped_midway_runs_again() {
     assert!(completed(&log).is_empty(), "log:\n{log}");
     assert_eq!(journal(&db).await, cut);
     assert_eq!(sightings_final(&db).await, want);
-    assert!(moves(&log).is_empty(), "log:\n{log}");
-    assert_eq!(positions(&db, &[s.lost]).await[&s.lost], Some(1000));
+    assert_eq!(moved_back(&log), None, "log:\n{log}");
+    let at = async || positions(&db, &[s.ahead]).await[&s.ahead];
+    assert_eq!(at().await, Some(s.w_ms + 60_000));
     assert_eq!(session(&db, s.open_id).await.0, "open");
 
     refuse_journal_delete(&db, false).await;
@@ -449,12 +436,8 @@ async fn repair_stopped_midway_runs_again() {
     assert_eq!(completed(&log), [(2, 10, 1)], "log:\n{log}");
     assert!(journal(&db).await.is_empty());
     assert_eq!(sightings_final(&db).await, want);
-    assert_eq!(moves(&log).len(), 4, "log:\n{log}");
-    assert_eq!(
-        positions(&db, &[s.lost]).await[&s.lost],
-        Some(1500),
-        "log:\n{log}"
-    );
+    assert_eq!(moved_back(&log), Some(1), "log:\n{log}");
+    assert_eq!(at().await, Some(s.w_ms), "log:\n{log}");
     assert_eq!(session(&db, s.open_id).await.0, "open");
 
     db.grant_insert("sessions").await;
@@ -463,11 +446,8 @@ async fn repair_stopped_midway_runs_again() {
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert!(completed(&log).is_empty(), "log:\n{log}");
-    assert!(moves(&log).is_empty(), "log:\n{log}");
-    assert_eq!(
-        positions(&db, &[s.lost, s.hostile]).await,
-        BTreeMap::from([(s.lost, Some(1500)), (s.hostile, Some(3000))])
-    );
+    assert_eq!(moved_back(&log), None, "log:\n{log}");
+    assert_eq!(at().await, Some(s.w_ms));
     assert_eq!(
         session(&db, s.open_id).await,
         ("interrupted".into(), 5000, 5000)
@@ -476,8 +456,8 @@ async fn repair_stopped_midway_runs_again() {
 }
 
 /// One journal entry as docs/spec/data.md#postgresql lays out `epoch_journal.rows`: kind, pubkey, created_at, id,
-/// relay, method, first_seen (ms).
-type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64);
+/// relay, method, first_seen (ms), the level at which the body arrives (0: it does not).
+type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i64, i8);
 
 /// The rows of `epoch_journal`, read with SQL: epoch, ins, and the entries cut from the bytes here; `n` is checked.
 async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
@@ -493,9 +473,9 @@ async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
         .map(|r| {
             let bytes: Vec<u8> = r.get(3);
             let n: i32 = r.get(2);
-            assert_eq!(bytes.len(), usize::try_from(n).unwrap() * 87);
+            assert_eq!(bytes.len(), usize::try_from(n).unwrap() * 88);
             let entries = bytes
-                .chunks(87)
+                .chunks(88)
                 .map(|b| {
                     (
                         u16::from_le_bytes(b[0..2].try_into().unwrap()),
@@ -505,6 +485,7 @@ async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
                         u32::from_le_bytes(b[74..78].try_into().unwrap()),
                         i8::from_le_bytes(b[78..79].try_into().unwrap()),
                         i64::from_le_bytes(b[79..87].try_into().unwrap()),
+                        i8::from_le_bytes(b[87..88].try_into().unwrap()),
                     )
                 })
                 .collect();
@@ -513,11 +494,11 @@ async fn journal(db: &TempDb) -> Vec<(i64, i32, Vec<Journaled>)> {
         .collect()
 }
 
-/// A journal row of `epoch` with `entries`, written with SQL in the layout of docs/spec/data.md#postgresql, as a
-/// crash leaves it.
+/// A journal row of `epoch` with `entries` and the open number of that epoch, taken by the live lane, written with SQL
+/// in the layout of docs/spec/data.md#postgresql, as a crash leaves them.
 async fn put_journal(db: &TempDb, epoch: i64, ins: i32, entries: &[Journaled]) {
     let mut bytes = Vec::new();
-    for (kind, pubkey, created_at, id, relay, method, first_seen) in entries {
+    for (kind, pubkey, created_at, id, relay, method, first_seen, level) in entries {
         bytes.extend_from_slice(&kind.to_le_bytes());
         bytes.extend_from_slice(pubkey);
         bytes.extend_from_slice(&created_at.to_le_bytes());
@@ -525,12 +506,20 @@ async fn put_journal(db: &TempDb, epoch: i64, ins: i32, entries: &[Journaled]) {
         bytes.extend_from_slice(&relay.to_le_bytes());
         bytes.extend_from_slice(&method.to_le_bytes());
         bytes.extend_from_slice(&first_seen.to_le_bytes());
+        bytes.extend_from_slice(&level.to_le_bytes());
     }
     let n = i32::try_from(entries.len()).unwrap();
     db.postgres()
         .execute(
             "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES ($1, $2, $3, $4)",
             &[&epoch, &ins, &n, &bytes],
+        )
+        .await
+        .unwrap();
+    db.postgres()
+        .execute(
+            "INSERT INTO open_epoch (epoch, writer) VALUES ($1, 'live')",
+            &[&epoch],
         )
         .await
         .unwrap();
@@ -572,7 +561,7 @@ async fn body_entries(db: &TempDb, from: u64, n: u64, relay: u32, method: i8) ->
         .map(|((pubkey, id, created_at), i)| {
             let pubkey: [u8; 32] = hex::decode(pubkey).unwrap().try_into().unwrap();
             let id: [u8; 32] = hex::decode(id).unwrap().try_into().unwrap();
-            (1, pubkey, *created_at, id, relay, method, seen + i)
+            (1, pubkey, *created_at, id, relay, method, seen + i, 10)
         })
         .collect()
 }
@@ -613,7 +602,7 @@ fn sighting_rows(entries: &[Journaled], ins: i32) -> Vec<SightingOf> {
     }
     let mut out: Vec<SightingOf> = first
         .values()
-        .map(|(kind, _, created_at, id, relay, method, seen)| {
+        .map(|(kind, _, created_at, id, relay, method, seen, _)| {
             let id = hex::encode_upper(id);
             (*created_at, id, *relay, *method, 0, *seen, ins, *kind)
         })
@@ -693,9 +682,9 @@ async fn token(db: &TempDb) -> String {
         .get(0)
 }
 
-/// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
+/// The chain id of the live lane for `table`, in the form of docs/spec/data.md#writer-stopped, built here.
 fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
-    format!("chain:{}:{table}:{token}", db.name())
+    format!("chain:{}:{table}:live:{token}", db.name())
 }
 
 /// The queries with the id `id` whose text holds `text`, as the admin user reads `system.processes`.
@@ -846,6 +835,7 @@ async fn cut_epoch_completed_at_start() {
     assert!(journal(&db).await.is_empty());
     assert_eq!(sightings_final(&db).await, want);
     assert_doctor_zero(&db);
+    db.known_by_the_rule().await;
     planted_body_counts(&db).await;
 
     // (2) Killed while an `events` INSERT with its chain id runs on the server.
@@ -933,6 +923,7 @@ async fn cut_epoch_completed_at_start() {
     assert!(journal(&db).await.is_empty());
     assert_eq!(sightings_final(&db).await, want);
     assert_doctor_zero(&db);
+    db.known_by_the_rule().await;
     planted_body_counts(&db).await;
 }
 
@@ -947,7 +938,6 @@ async fn replace_refused_stops_the_start() {
     let db = TempDb::new().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     cut_epoch(&db, &net, 20).await.kill();
-    db.grant_insert("sightings").await;
     let cut = journal(&db).await;
     let token = token(&db).await;
     let id = chain_id(&db, "events", &token);
@@ -961,6 +951,8 @@ async fn replace_refused_stops_the_start() {
                 "SELECT count() FROM numbers(1000000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100",
             )
             .with_setting("query_id", id)
+            // A test that ends before its KILL leaves no sleeping query: that one holds the CPU slots of every reader.
+            .with_setting("cancel_http_readonly_queries_on_client_close", "1")
             .execute()
             .await
         }
@@ -979,6 +971,8 @@ async fn replace_refused_stops_the_start() {
     assert_eq!(count(&db, "SELECT count() FROM sightings").await, 0);
     assert_eq!(live(&db, "open").await, 1);
 
+    // Only now: the engine can still get an insert that the killed process had sent.
+    db.grant_insert("sightings").await;
     kill_query(&db, &id).await;
     assert!(held.await.unwrap().is_err());
     drop(net);
@@ -1001,38 +995,6 @@ async fn replace_refused_stops_the_start() {
     assert_eq!(sightings_final(&db).await, want);
 }
 
-/// Now on the clock of ClickHouse, in Unix microseconds: the clock of `query_log`.
-async fn server_now_us(db: &TempDb) -> i64 {
-    db.clickhouse()
-        .query("SELECT toUnixTimestamp64Micro(now64(6))")
-        .fetch_one()
-        .await
-        .unwrap()
-}
-
-/// The fallback reads that ClickHouse ran in this database and that started at `since_us` (`server_now_us`) or later:
-/// the read of the `events` key (docs/spec/collect.md#dedupe-map). A read of a process that ended before `since_us`
-/// started before it, also when the server ends it and logs it later (#2164: a count taken once before the second
-/// start counted such a read in the difference).
-async fn fallback_reads(db: &TempDb, since_us: i64) -> u64 {
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
-    db.clickhouse()
-        .query(
-            "SELECT count() FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query_kind = 'Select' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)') \
-             AND toUnixTimestamp64Micro(query_start_time_microseconds) >= ?",
-        )
-        .bind(db.name())
-        .bind(since_us)
-        .fetch_one()
-        .await
-        .unwrap()
-}
-
 /// A configuration file of the relays `urls` with `provenance`, beside the one of `common::role::config`.
 fn config_with(db: &TempDb, urls: &[String], provenance: &str) -> String {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("collect");
@@ -1050,26 +1012,24 @@ fn config_with(db: &TempDb, urls: &[String], provenance: &str) -> String {
     path.display().to_string()
 }
 
-// Property: the start loads the ids of the last 48 h into the dedupe map before it dials, also with provenance `off`
-// (the load reads `events`, as no sighting gives the ids then). Copies of those ids that arrive again after a restart
-// are known in RAM: no fallback read, no second body row. A copy of an id from before the 48 h is not loaded: it takes
-// one fallback read, which finds its body, so it writes no body either.
-// Source of truth: docs/spec/collect.md#start-stop-crash (step 4) and #dedupe-map (fill rule 1, the window load with
-// provenance `off`, the fallback read); ClickHouse's own `system.query_log`; `count()` of `events` with merges
-// stopped, which shows a repeated body row.
+// start::known_after_restart. Property: a copy of an event that an earlier run stored is known after a restart, also with
+// provenance `off`: it writes no second body row, and with `all` it writes its sighting. 20 events of 2 hours ago and
+// one of 49 hours ago come from the other relay, live, so no read answers them on their way. Source of truth:
+// docs/spec/collect.md#dedupe-map; `count()` of `events` with merges stopped, which shows a repeated body row; the count
+// of known copies on `/metrics`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn map_loaded_before_dial() {
+async fn known_after_restart() {
     for provenance in ["all", "off"] {
         let db = TempDb::new().await;
         let net = replay(2, Vec::new(), Rate::off()).await;
         let now_s = u64::try_from(now_ms() / 1000).unwrap();
-        // Two hours old: outside the gap that a restart asks (from W − 120 s), inside the 48 h of the load.
-        let recent: Vec<Event> = synthetic_at(20, now_s - 7_200);
-        let old: Event = synthetic_at(1, now_s - 49 * 3_600).remove(0);
+        // Outside the gap that a restart asks (from W - 120 s): each comes once more, by the publish below.
+        let mut events: Vec<Event> = synthetic_at(20, now_s - 7_200);
+        events.extend(synthetic_at(1, now_s - 49 * 3_600));
 
         let first = live_only(&db, &urls(&net));
         live_open(&db, &first, 2).await;
-        for e in recent.iter().chain([&old]) {
+        for e in &events {
             net.publish(0, e.clone());
         }
         wait_until("relay 0's copies are in the record", &first, || async {
@@ -1084,8 +1044,6 @@ async fn map_loaded_before_dial() {
             .execute()
             .await
             .unwrap();
-        // After the first process ended: every read of it started before this instant.
-        let second_from = server_now_us(&db).await;
 
         let mut env = env(&db, &urls(&net));
         for (k, v) in &mut env {
@@ -1094,41 +1052,23 @@ async fn map_loaded_before_dial() {
             }
         }
         let second = Collect::spawn(&env, &[], Stdio::null());
+        let addr = listening(&second).await;
         // The live sessions of the first process are closed: only the second's are open.
         live_open(&db, &second, 2).await;
-        // On one socket in this order: when the read of `old` has run, every copy before it has passed the map.
-        for e in recent.iter().chain([&old]) {
+        for e in &events {
             net.publish(1, e.clone());
         }
-        wait_until(
-            "the fallback read of the old copy has run",
-            &second,
-            || async { fallback_reads(&db, second_from).await > 0 },
-        )
+        wait_until("21 known copies", &second, || async {
+            scrape(addr).await.unwrap()[ADMITTED_KNOWN] >= 21.0
+        })
         .await;
         let (status, log) = second.term().await;
         assert_eq!(status.code(), Some(0), "{provenance}; log:\n{log}");
-        assert_eq!(
-            fallback_reads(&db, second_from).await,
-            1,
-            "{provenance}: one read, for the copy from before the 48 h"
-        );
-        assert_eq!(
-            count(&db, "SELECT count() FROM events").await,
-            21,
-            "{provenance}: a second body row"
-        );
-        if provenance == "all" {
-            assert_eq!(
-                count(
-                    &db,
-                    "SELECT count() FROM (SELECT DISTINCT id, relay FROM sightings)"
-                )
-                .await,
-                42,
-                "every copy of the second process is a sighting"
-            );
-        }
+        let bodies = count(&db, "SELECT count() FROM events").await;
+        assert_eq!(bodies, 21, "{provenance}: a second body row");
+        let copies = "SELECT count() FROM (SELECT DISTINCT id, relay FROM sightings)";
+        let want = if provenance == "all" { 42 } else { 21 };
+        assert_eq!(count(&db, copies).await, want, "{provenance}");
     }
 }
 
@@ -1426,7 +1366,7 @@ async fn sigterm_closes_history_at_w() {
     let w: i64 = db
         .postgres()
         .query_one(
-            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'collect'",
+            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'live'",
             &[],
         )
         .await
@@ -1593,7 +1533,7 @@ fn publish(net: &bigbrotr_replay::Handle, events: &[Event]) {
 }
 
 /// `n` events at the seconds from `ago` seconds before now on.
-fn ago(n: usize, ago: u64) -> Vec<Event> {
+pub(super) fn ago(n: usize, ago: u64) -> Vec<Event> {
     synthetic_at(n, u64::try_from(now_ms() / 1000).unwrap() - ago)
 }
 
@@ -1809,7 +1749,11 @@ async fn unmigrated_waits_then_starts() {
     for c in &waiting {
         logged(c, older, 1).await;
     }
-    assert_eq!(lock_holder(&db).await, None, "empty: no lock");
+    assert_eq!(
+        holders(&db, COLLECT).await,
+        BTreeSet::new(),
+        "empty: no lock"
+    );
     assert_eq!(postgres_tables(&db).await, 0, "empty: nothing written");
 
     let half = Options {
@@ -1823,7 +1767,11 @@ async fn unmigrated_waits_then_starts() {
     waiting.push(live_only(&db, &urls(&net)));
     logged(&waiting[2], older, 1).await;
     assert!(waiting.iter().all(|c| !c.ended()));
-    assert_eq!(lock_holder(&db).await, None, "half: no lock");
+    assert_eq!(
+        holders(&db, COLLECT).await,
+        BTreeSet::new(),
+        "half: no lock"
+    );
     assert_eq!(postgres_tables(&db).await, 0, "half: nothing written");
 
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
@@ -1881,7 +1829,7 @@ async fn start_waits_for_an_apply() {
             == 1
     })
     .await;
-    assert_eq!(lock_holder(&db).await, None);
+    assert_eq!(holders(&db, COLLECT).await, BTreeSet::new());
     sql(format!(
         "INSERT INTO schema_migrations (version, name, sha256, applied) \
          VALUES (9999, 'from_a_later_release', '{sha}', now64(3))"
@@ -1968,7 +1916,7 @@ async fn announcement_races() {
 // collect, which leaves each `pos` at W1, not at the W of the pause; after `migrate` gives up, each relay asks again
 // from W1 − 120 s, and the events published during the pause have their `req` sightings. Hostile: a recovery in
 // flight at the pause. Sources of truth: docs/spec/collect.md#live ("the kept start of a gap") and #start-stop-crash
-// ("An upgrade": the `pos` statement, then step 6); the live cursors by SQL; the `REQ` log of the replay relays.
+// ("An upgrade": the `pos` statement, then step 6); the cursors by SQL; the `REQ` log of the replay relays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announcement_during_gap_keeps_its_start() {
     let db = TempDb::new().await;
@@ -2090,7 +2038,7 @@ async fn exclusive_after_lost_hold(db: &TempDb) {
 /// The highest epoch of the `batch` rows of collect.
 async fn last_batch(db: &TempDb) -> Option<i64> {
     db.postgres()
-        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'collect'", &[])
+        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'live'", &[])
         .await
         .unwrap()
         .get(0)

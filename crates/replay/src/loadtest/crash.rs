@@ -30,7 +30,7 @@
 //! relay), when no later epoch was acknowledged before the drop; they are at most one epoch of rows.
 //!
 //! The rows judged are those of each relay received before its `pinned` time, every row of a relay with none. The
-//! drill reads `pinned` of each live cursor in PostgreSQL (not on LazyFS) right after the kill and the read of
+//! drill reads `pinned` of each cursor in PostgreSQL (not on LazyFS) right after the kill and the read of
 //! `batch`, so no epoch moves it after the read, and each epoch read has its moves in it. With the test corpus every
 //! copy of the drill is a cold row (its first files are older than the hot months, docs/spec/flow.md#epoch), and the
 //! epoch transaction keeps a relay's `pinned` at its oldest unwritten cold row: a row at or after it can wait in RAM,
@@ -141,7 +141,7 @@ pub fn acked(logged: &BTreeMap<u64, u64>, batch: &[(u64, i64)]) -> Vec<Acked> {
 /// The live rows of a window: their count and the xor of the hash of each key.
 pub type Print = (u64, u64);
 
-/// The `pinned` time in Unix ms of each relay whose live cursor has one.
+/// The `pinned` time in Unix ms of each relay whose cursor has one.
 pub type Pinned = BTreeMap<u32, i64>;
 
 /// The print of each window `(W before, W]` of `windows` (W in ms) over the live sightings of this installation of
@@ -241,7 +241,7 @@ pub async fn around_the_drop<T>(
     Ok((judged, lost))
 }
 
-/// Stops each insert of the chain of collect into `db`, which carries a chain id `chain:<db>:<table>:<token>`
+/// Stops each insert of the chain of collect into `db`, which carries a chain id `chain:<db>:<table>:<lane>:<token>`
 /// (docs/spec/data.md#writer-stopped), and returns after each has ended. The answer would name the ids, which end in
 /// the token of `chain_token`: `FORMAT Null` keeps it on the server.
 fn stop_inserts(ch: &Ch, db: &str) -> io::Result<()> {
@@ -318,9 +318,8 @@ pub fn outside(gaps: &BTreeMap<u32, u64>, marked: &BTreeSet<u32>) -> u64 {
         .sum()
 }
 
-/// The `pinned` time of each live cursor that has one, in PostgreSQL.
-pub const PINNED_SQL: &str =
-    "SELECT relay, pinned FROM cursor WHERE stream = 'live' AND pinned IS NOT NULL";
+/// The `pinned` time of each cursor that has one, in PostgreSQL.
+pub const PINNED_SQL: &str = "SELECT relay, pinned FROM cursor WHERE pinned IS NOT NULL";
 /// The marked insert days of every locator, in PostgreSQL.
 pub const MARKED_SQL: &str = "SELECT tbl, ins FROM marked_day";
 
@@ -428,7 +427,7 @@ pub struct Cycle {
     pub lost_unsynced_bytes: u64,
     /// The largest `bb_store_cold_bytes` of collect during the load; `None`: no read gave one.
     pub cold_bytes_max: Option<u64>,
-    /// The relays whose live cursor had a `pinned` time at the kill.
+    /// The relays whose cursor had a `pinned` time at the kill.
     pub pinned_relays: u64,
     pub locator_gaps: u64,
     pub locator_gaps_outside_marked: u64,
@@ -734,11 +733,11 @@ fn psql(stack: &Stack, sql: &str) -> io::Result<String> {
     ])
 }
 
-/// `(epoch, W in ms)` of every `batch` row of collect.
+/// `(epoch, W in ms)` of every `batch` row of the live lane of collect.
 fn batch(stack: &Stack) -> io::Result<Vec<(u64, i64)>> {
     psql(
         stack,
-        "SELECT epoch, (extract(epoch FROM w) * 1000)::bigint FROM batch WHERE writer = 'collect' ORDER BY epoch",
+        "SELECT epoch, (extract(epoch FROM w) * 1000)::bigint FROM batch WHERE writer = 'live' ORDER BY epoch",
     )?
     .lines()
     .map(|l| match l.split_once('\t') {

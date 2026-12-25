@@ -70,7 +70,7 @@ async fn endpoints() {
     db.refuse_insert_postgres("batch").await;
     db.postgres()
         .execute(
-            "UPDATE batch SET w = now() - interval '31 s' WHERE writer = 'collect'",
+            "UPDATE batch SET w = now() - interval '31 s' WHERE writer = 'live'",
             &[],
         )
         .await
@@ -152,7 +152,7 @@ fn schema_metrics() {
         [
             "admitted_total",
             "dedupe_hit_ratio",
-            "fallback_queue",
+            "known_queue",
             "live_lag_seconds",
             "relays_without_live",
             "spot_checks_total",

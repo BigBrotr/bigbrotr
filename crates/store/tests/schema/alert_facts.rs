@@ -72,11 +72,11 @@ async fn backup_facts_read_the_runs() {
            ('backup', '{\"by\": \"backup verify\"}', 'done', now(), now(), '{\"cycle\": {\"oldest_ms\": 1}}'), \
            ('backup', '{\"by\": \"backup verify\"}', 'done', now(), now(), '{\"cycle\": {\"cycle\": 3, \"done\": 41, \"total\": 112, \"unproven\": 1, \"oldest_ms\": 1796774400000, \"late\": 1}}'), \
            ('backup', '{\"by\": \"backup run\"}', 'failed', now(), now(), '{\"cycle\": null}'); \
-         INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, proven_at, result, chain_bad) VALUES \
-           ('events', '202611', 'b', 'p', 1, now(), 'fail', true), \
-           ('pg:batch', '', 'b', 'p', 1, now(), 'fail', true), \
-           ('events', '202612', 'b', 'p', 1, now(), 'fail', false), \
-           ('sightings', '202612', 'b', 'p', 1, now(), 'ok', false)",
+         INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, proven_at, result, chain_bad, record_bad) VALUES \
+           ('events', '202611', 'b', 'p', 1, now(), 'fail', true, false), \
+           ('pg:batch', '', 'b', 'p', 1, now(), 'fail', true, false), \
+           ('events', '202612', 'b', 'p', 1, now(), 'fail', false, true), \
+           ('sightings', '202612', 'b', 'p', 1, now(), 'ok', false, false)",
     )
     .await
     .unwrap();
@@ -90,6 +90,7 @@ async fn backup_facts_read_the_runs() {
             done_at: done.map(|s| t(DAY_START + s)),
             target_at: Some(t(DAY_START)),
             bad_chains: 2,
+            record_bad: 1,
             cycle: Some(Cycle {
                 cycle: 3,
                 done: 41,

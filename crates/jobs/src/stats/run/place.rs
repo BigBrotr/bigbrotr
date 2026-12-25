@@ -109,14 +109,19 @@ pub async fn exchange(store: &Store, next: Next) -> Result<(), Error> {
     run(store, &drop, table, "drop_old").await
 }
 
-/// Makes `<table>_part` new: `form` gives its columns and an engine that folds no rows, so two rows of one key stay apart
-/// until `<table>_sum.sql` reads them (docs/spec/statistics.md#parts).
+/// Makes `<table>_part` new: `form` gives its columns and an engine that loses no part of a key: the rows of one key stay
+/// apart, or the engine adds them up, until the last statement of the step reads them (docs/spec/statistics.md#parts).
 pub(crate) async fn part(store: &Store, table: &str, form: &str) -> Result<(), Error> {
     drop_part(store, table).await?;
-    let create = format!("CREATE TABLE {table}_part {form} SETTINGS storage_policy = 'derived'");
+    // The parts that a merge replaced go at once: nobody restores a working table after a power loss.
+    let create = format!(
+        "CREATE TABLE {table}_part {form} SETTINGS storage_policy = 'derived', old_parts_lifetime = 0"
+    );
     run(store, &create, table, "create_part").await
 }
 
+/// Drops the `<table>_part` of a step that ended, or of a run that stopped. No migration and no person makes a table of
+/// this name.
 pub(crate) async fn drop_part(store: &Store, table: &str) -> Result<(), Error> {
     let drop = format!("DROP TABLE IF EXISTS {table}_part {NO_DROP_LIMIT}");
     run(store, &drop, table, "drop_part").await

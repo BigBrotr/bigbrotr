@@ -11,17 +11,18 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
-    HeavyMigration, NextJob, RankOver, RankRun, RankStatus, RankSurface, SearchSurface, TextIndex,
+    HeavyMigration, NextJob, RankOver, RankRun, RankStatus, RankSurface, SearchSurface, SpaceWait,
+    TextIndex,
 };
 use bigbrotr_core::sign::may_sign;
-use bigbrotr_jobs::Error;
-use bigbrotr_jobs::graph::{self, Outcome, Standing, View};
+use bigbrotr_jobs::graph::{self, Due, Outcome, Standing, View};
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::io::refetch::{self, Step};
 use bigbrotr_jobs::nip85;
 use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::run::{self as block, Session};
 use bigbrotr_jobs::stats::{day, health, rebuild as tables};
+use bigbrotr_jobs::{Error, NoRoom};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::governor::{self, Bulk, Turns};
@@ -109,7 +110,7 @@ enum Every {
     /// Every so many days at `[resources] quiet_hour`; a run that maintain missed is due at once.
     Days(i64),
     /// From 00:15 UTC, then every 5 min. The two jobs of the statistics tables, the ranking and its publication start
-    /// then only when they have work (`Jobs::wanted`).
+    /// then only when they have work (`Jobs::wanted`), and the ranking of a day not before the quiet hour.
     Checks,
     /// At once, while there is work for it (`Jobs::exists`).
     Needed,
@@ -143,8 +144,9 @@ impl Job {
 }
 
 /// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
-/// behind at most, one pass at a time, with the job that is due after them between two; then the ranking, minutes at
-/// most, which reads the last of these days, and the seconds in which its assertions are signed; then the backup,
+/// behind at most, one pass at a time, with the job that is due after them between two; then the ranking at the quiet
+/// hour, minutes at most, which reads the last of these days, and the seconds in which its assertions are signed; then
+/// the backup,
 /// before the jobs that can run for hours, and its verify after it. A backup that is due while a job with `turns` runs
 /// goes between two steps of it. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole
 /// locator wait for no more than the run of `locators` that goes on. `keep` waits for the go-ahead itself, but not
@@ -233,6 +235,8 @@ struct Last {
     again_at_ms: Option<i64>,
     /// The wrong rows that a scrub found.
     bad: Option<u64>,
+    /// What did not start for want of space.
+    no_room: Option<NoRoom>,
 }
 
 impl Last {
@@ -242,6 +246,7 @@ impl Last {
             started_ms: row["started_ms"].as_i64()?,
             again_at_ms: None,
             bad: row["bad"].as_u64(),
+            no_room: None,
         })
     }
 }
@@ -285,6 +290,8 @@ enum End {
     Scrubbed(u64),
     /// Work is left: the job is due again after this many ms.
     Again(i64),
+    /// The disk has no room for a run of the job: it is due again in an hour.
+    NoRoom(NoRoom),
 }
 
 impl Ran {
@@ -292,11 +299,11 @@ impl Ran {
     fn row(self) -> Value {
         let bad = match self.end {
             End::Scrubbed(bad) => Some(bad),
-            End::Done | End::Again(_) => None,
+            End::Done | End::Again(_) | End::NoRoom(_) => None,
         };
         json!({
             "started_ms": self.started_ms,
-            "done": !matches!(self.end, End::Again(_)),
+            "done": !matches!(self.end, End::Again(_) | End::NoRoom(_)),
             "bad": bad,
         })
     }
@@ -420,7 +427,7 @@ impl Jobs {
         settings: Settings,
     ) -> Jobs {
         let facts = Facts {
-            config: Some(config.clone()),
+            config: Some(Box::new(config.clone())),
             daily: true,
             ..facts
         };
@@ -485,6 +492,7 @@ impl Jobs {
                     started_ms,
                     again_at_ms: None,
                     bad: None,
+                    no_room: None,
                 };
                 self.last.insert(job.name, done);
             }
@@ -494,6 +502,17 @@ impl Jobs {
     /// `maintain.migration` of `bigbrotr.status/1` as `start` last read it; `None` before the first read.
     pub(crate) fn migration(&self) -> Option<Option<&HeavyMigration>> {
         self.rewrites.as_ref().map(|r| r.first.as_ref())
+    }
+
+    /// `maintain.waits_for_space` of `bigbrotr.status/1`. A restart forgets it, and tries the run again at once.
+    pub(crate) fn waits_for_space(&self) -> Option<SpaceWait> {
+        let runs = |name: &str| self.running.iter().any(|r| r.job.name == name);
+        let no_room = |(name, last): (&&str, &Last)| last.no_room.filter(|_| !runs(name));
+        self.last.iter().find_map(no_room).map(|n| SpaceWait {
+            table: n.table.to_owned(),
+            need_bytes: n.need,
+            missing_free_bytes: n.missing,
+        })
     }
 
     /// Whether the file has `[rank] seeds`.
@@ -625,11 +644,16 @@ impl Jobs {
             started_ms: ran.started_ms,
             again_at_ms: match ran.end {
                 End::Again(wait) => Some(now_ms.saturating_add(wait)),
+                End::NoRoom(_) => Some(now_ms.saturating_add(AGAIN_MS)),
                 End::Done | End::Scrubbed(_) => None,
             },
             bad: match ran.end {
                 End::Scrubbed(bad) => Some(bad),
-                End::Done | End::Again(_) => None,
+                End::Done | End::Again(_) | End::NoRoom(_) => None,
+            },
+            no_room: match ran.end {
+                End::NoRoom(no_room) => Some(no_room),
+                End::Done | End::Again(_) | End::Scrubbed(_) => None,
             },
         };
         self.backed_up |= r.job.work == Work::Backup && ran.end == End::Done;
@@ -716,8 +740,8 @@ impl Jobs {
     }
 
     /// Whether a job that is due has work: a job of the statistics tables runs only while a day, or a rebuild, waits for
-    /// it, the ranking only while the last day has no run, and its publication only while a run is not signed and the
-    /// clock is right. With none, and after a read that failed, it is asked again at its next check. The reads are on
+    /// it, the ranking only from the quiet hour on while the last day has no run, and its publication only while a run is
+    /// not signed and the clock is right. With none, and after a read that failed, it is asked again at its next check. The reads are on
     /// `store`, the one of the tick.
     async fn wanted(&mut self, job: &Job, store: &Store, now: SystemTime) -> bool {
         let of = self.with.job(store);
@@ -727,7 +751,7 @@ impl Jobs {
                 due => due,
             },
             Work::Rebuilds => tables::due(of, now).await,
-            Work::Rank => ranking_due(of, self.with.rank.as_ref()).await,
+            Work::Rank => ranking_due(of, &self.with, now).await,
             Work::Nip85 => signing_due(of, self.with.rank.as_ref(), self.clock_offset_s).await,
             _ => return true,
         };
@@ -740,6 +764,7 @@ impl Jobs {
                 started_ms: unix_ms(now),
                 again_at_ms: None,
                 bad: None,
+                no_room: None,
             };
             self.last.insert(job.name, checked);
         }
@@ -1120,8 +1145,22 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
     let Some(round) = keep::round(with.job(&with.store), &with.keep, at).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
+    if let Some(tables) = round.waits {
+        tracing::info!(
+            ?tables,
+            "the removal of a month waits: the statistics do not hold all of it yet"
+        );
+        return Ok(End::Again(TAKEN_MS));
+    }
     if let Some((month, _)) = round.removed {
         tracing::info!(%month, keep = with.keep.written, "the oldest month is removed");
+        if !round.not_counted_by.is_empty() {
+            tracing::warn!(
+                %month,
+                tables = ?round.not_counted_by,
+                "the disk is too full to wait for the statistics: these tables were not built, and never count the month"
+            );
+        }
     }
     if let Some(next) = round.plan.next.filter(|_| round.plan.asked) {
         tracing::info!(month = %next.month, at_ms = next.at_ms, "the removal of a month is announced");
@@ -1163,12 +1202,17 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     })
 }
 
-async fn ranking_due(job: block::Job<'_>, view: Option<&View>) -> Result<bool, Error> {
-    let Some(view) = view else {
+/// Whether the ranking has a run to make at `now`: that of a day from the first quiet hour after the day, and at once
+/// that of a view that has none yet.
+async fn ranking_due(job: block::Job<'_>, with: &With, now: SystemTime) -> Result<bool, Error> {
+    let Some(view) = &with.rank else {
         return Ok(false);
     };
     let session = Session::open(job).await?;
-    Ok(graph::due(job, &session, view).await?.is_some())
+    let due = graph::due(job, &session, view).await?;
+    Ok(due.is_some_and(|due| {
+        due.new_view || unix_ms(now) >= (i64::from(due.cut) + 1) * DAY_MS + with.quiet_ms
+    }))
 }
 
 /// The ranking of the last insert day that its tables hold (docs/spec/statistics.md#rank, "The job").
@@ -1177,7 +1221,7 @@ async fn rank(with: &With) -> Result<End, Error> {
         return Ok(End::Done);
     };
     let (job, session) = (with.in_turns(), with.session().await?);
-    let Some(cut) = graph::due(job, &session, view).await? else {
+    let Some(Due { cut, .. }) = graph::due(job, &session, view).await? else {
         return Ok(End::Done);
     };
     let day = Date::from_days(cut.into());
@@ -1272,7 +1316,11 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
     let Some(report) = Box::pin(run).await? else {
         return Ok(End::Again(TAKEN_MS));
     };
+    let mut no_room = None;
     for f in &report.failed {
+        if let Error::NoRoom(n) = f.error {
+            no_room = Some(n);
+        }
         tracing::warn!(table = f.table, error = %f.error, "the rebuild of a statistics table failed");
     }
     for t in &report.ended {
@@ -1282,10 +1330,10 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
             "a statistics table is rebuilt"
         );
     }
-    Ok(if report.failed.is_empty() {
-        End::Done
-    } else {
-        End::Again(AGAIN_MS)
+    Ok(match no_room {
+        Some(no_room) => End::NoRoom(no_room),
+        None if report.failed.is_empty() => End::Done,
+        None => End::Again(AGAIN_MS),
     })
 }
 
@@ -1295,7 +1343,7 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
 async fn months(with: &With) -> Result<End, Error> {
     let (job, k) = (with.in_turns(), with.k());
     let session = with.session().await?;
-    let (mut more, mut busy, mut failed) = (false, false, None);
+    let (mut more, mut busy, mut no_room, mut failed) = (false, false, None, None);
     let mut fail = |table: &str, e: Error| {
         tracing::warn!(table, error = %e, "a monthly run of a statistics table failed");
         failed.get_or_insert(e);
@@ -1333,14 +1381,21 @@ async fn months(with: &With) -> Result<End, Error> {
                 );
             }
             Ok(None) => busy = true,
+            Err(Error::NoRoom(n)) => {
+                tracing::warn!("{}", Error::NoRoom(n));
+                no_room = Some(n);
+            }
             Err(e) => fail(table.name, e),
         }
     }
-    match failed {
-        Some(e) => Err(e),
-        None if more => Ok(End::Again(AFTER_THIS_TICK_MS)),
-        None if busy => Ok(End::Again(TAKEN_MS)),
-        None => Ok(End::Done),
+    match (failed, no_room) {
+        // Both come again in an hour, and `status` names the wait.
+        (Some(_), Some(no_room)) => Ok(End::NoRoom(no_room)),
+        (Some(e), None) => Err(e),
+        _ if more => Ok(End::Again(AFTER_THIS_TICK_MS)),
+        (None, Some(no_room)) => Ok(End::NoRoom(no_room)),
+        (None, None) if busy => Ok(End::Again(TAKEN_MS)),
+        (None, None) => Ok(End::Done),
     }
 }
 

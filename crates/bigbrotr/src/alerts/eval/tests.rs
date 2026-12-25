@@ -7,7 +7,7 @@ use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use bigbrotr_store::testkit::TempDb;
 
 use super::*;
-use crate::alerts::tests::calm;
+use crate::alerts::tests::{calm, whole_but};
 use crate::alerts::{Backup, Beside, inputs, role_rows};
 use crate::date::unix_ms;
 use crate::status::read;
@@ -217,6 +217,7 @@ async fn state_rows_follow_rules() {
                 age_ms: Some(age_h * 3_600_000),
                 none_done: false,
                 chain_bad: None,
+                record_bad: 0,
                 late_proof: None,
             }),
             ..Beside::default()
@@ -460,6 +461,7 @@ fn verdict_and_a_rule_that_goes() {
         age_ms: Some(30 * 3_600_000),
         none_done: false,
         chain_bad: None,
+        record_bad: 0,
         late_proof: None,
     });
     let mut prev = Previous::default();
@@ -561,7 +563,7 @@ fn restore_takes_only_rules() {
         .iter()
         .map(|name| stored(name, Some(NOW - MIN), None, None))
         .collect();
-    rows.push(stored("RepeatedBodies", Some(NOW - MIN), None, None));
+    rows.push(stored("ClockOffset", Some(NOW - MIN), None, None));
     rows.push(stored("SeenOnNoOtherHigh", Some(NOW - MIN), None, None));
     let with = |reading: Option<i64>, on: &str| {
         let mut rows = rows.clone();
@@ -573,7 +575,7 @@ fn restore_takes_only_rules() {
     };
     let i = Inputs {
         rejected_total: Some(7),
-        repeated_bodies: Some(0.02),
+        clock_offset_s: Some(120),
         ..calm()
     };
     for (reading, on, rejected) in [
@@ -586,14 +588,14 @@ fn restore_takes_only_rules() {
         (Some(5), "DiskLow", None),
     ] {
         let prev = with(reading, on);
-        assert_eq!(firing(&prev), ["RepeatedBodies", "SeenOnNoOtherHigh"]);
+        assert_eq!(firing(&prev), ["ClockOffset", "SeenOnNoOtherHigh"]);
         let e = evaluate(&i, &prev, NOW);
-        let mut want = vec!["RepeatedBodies"];
+        let mut want = vec!["ClockOffset"];
         if rejected.is_some() {
             want.insert(0, "InsertRejected");
         }
         assert_eq!(firing(&e.next), want, "{reading:?} on {on}");
-        let kept = row(&e.next, "RepeatedBodies");
+        let kept = row(&e.next, "ClockOffset");
         assert_eq!(kept.since, Some(at(NOW - MIN)));
         assert_eq!(
             row(&e.next, "SeenOnNoOtherHigh").resolved_at,
@@ -630,6 +632,7 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
         age_ms,
         none_done: false,
         chain_bad,
+        record_bad: 0,
         late_proof: None,
     })
 }
@@ -661,12 +664,6 @@ const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
         |i| i.rejected_total = Some(2),
         |i| i.rejected_total = None,
         |i| i.rejected_total = Some(2),
-    ),
-    (
-        "RepeatedBodies",
-        |i| i.repeated_bodies = Some(0.02),
-        |i| i.repeated_bodies = None,
-        |i| i.repeated_bodies = Some(0.0),
     ),
     (
         "CollectionPaused",
@@ -722,6 +719,12 @@ const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
         |i| i.record_parts_broken = Some(2),
         |i| i.record_parts_broken = None,
         |i| i.record_parts_broken = Some(0),
+    ),
+    (
+        "DerivedLag",
+        |i| i.behind = whole_but(&[("tags", 90_000_000)]),
+        |i| i.behind = None,
+        |i| i.behind = whole_but(&[]),
     ),
     (
         "ScrubFailed",

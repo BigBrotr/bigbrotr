@@ -486,6 +486,7 @@ So **`up` means: the relay answered this installation, and no 3 rounds in a row 
 | `alias` | "it is a copy of wss://relay.example.com" |
 | `blocked` | "you blocked it" |
 | in a run of refusals ([refusals](#refusals)) | "it refuses this installation since 2026-11-02 14:05 UTC (HTTP 403)", from the first refused round, with the last answer |
+| `active`, `up` or `unknown` or with the census off, that asked for a login the last time that a session or a check read it | "it asks for a login (NIP-42): nothing can be read without it"; `relay show` adds that this version answers no such request, until collect applies `[collect] auth` ([collect.md#auth](collect.md#auth)) |
 | `active`, `up` | "it answers", or "it answers, but 2 of 3 checks failed since 2026-12-09 14:05 UTC" ([a failure](#failing)) |
 | `active`, `down`, and `dormant` | "it does not answer since 2026-12-09 14:05 UTC", from the first failed round after its last answer; without the time when no round tells it |
 | `active`, `unknown` | "not known yet" |
@@ -675,7 +676,7 @@ wss://relay.example.com · clearnet · relay 4127 · active (up)
   net     skip    no-database (asn_database empty)
   geo     skip    no-database (geo_database empty)
   canary  ok      3 of 3 canary relays and DNS reachable
-one-off check: printed, not stored. Add --store to write it as a round.
+one-off check: printed, not stored.
 ```
 
 Release: v0.3 (`open`, `read`), v0.5 (the other checks).
@@ -976,20 +977,19 @@ Release: v0.5 (Tor), later row (I2P, Lokinet).
 <a id="geo"></a>
 ## Geolocation and ASN
 
-BigBrotr does not ship or download geolocation databases. The `geo` and `net` checks run only when the user gives files in MaxMind DB format (`.mmdb`, used by several providers).
+BigBrotr does not ship or download geolocation databases. The `geo` and `net` checks run only when the user gives files in MaxMind DB format (`.mmdb`, used by several providers). `geo_database` is a **city** file: a country file has no place, so no relay gets a point on the map and no event a `g` tag. `config check` reads the first addresses of the file and warns (`geo-places`, exit 0) when none has a latitude and a longitude; a file that it cannot read is the census's to say. Test: `outward::geo_file_with_no_place`.
 
-Put the files into a folder of their own, for example `geo/` of the install folder with `geo_database = "geo/country.mmdb"`: a path that does not start with `/` is one of the install folder. `config env` mounts that folder, not the file, read-only at the same path into the census, so the census reads a file that you replace, and no container is made again. It refuses (exit 2) a folder that holds other files of a service: the install folder itself, `secrets/`, `deploy/`, the data of the engines, a folder that the image or Compose uses, and a path with `..`. Test: `deploy::config_env_refuses_before_it_writes`.
+Put the files into a folder of their own, for example `geo/` of the install folder with `geo_database = "geo/city.mmdb"`: a path that does not start with `/` is one of the install folder. `config env` mounts that folder, not the file, read-only at the same path into the census, so the census reads a file that you replace, and no container is made again. It refuses (exit 2) a folder that holds other files of a service: the install folder itself, `secrets/`, `deploy/`, the data of the engines, a folder that the image or Compose uses, and a path with `..`. Test: `deploy::config_env_refuses_before_it_writes`.
 
 ```toml
 [census]
-geo_database = "/var/lib/bigbrotr/geo/country.mmdb"   # geo check; empty = skipped
+geo_database = "/var/lib/bigbrotr/geo/city.mmdb"      # geo check, a city file; empty = skipped
 asn_database = "/var/lib/bigbrotr/geo/asn.mmdb"       # net check; empty = skipped
-geohash_precision = 4                                 # most precise g tag; 0 = no g tag
 ```
 
 - The edition is read from the file's metadata (`database_type` and `build_epoch`) and stored with each `ip_info` row, as `<database_type> <day of build_epoch>`: `DBIP-Country-Lite 2026-12-01`. The file is read again when its modification time changes; a file that cannot be read is said once in the log, and the edition read before stays in use. One that the census may not open is tried again in each round, as a change of its permissions does not change its time. **Old database.** When `build_epoch` of a file is more than 60 days old (start value), `bigbrotr doctor` and `config check` warn `geo database <file> is <N> days old` (a warning, exit 0), and `status` repeats it on its `census` line; the checks go on with the old file. This is the one place of the rule ([cli.md#doctor](cli.md#doctor) reads it).
 - Stored: country, latitude and longitude as the database gives them, accuracy radius, ASN, AS organisation, prefix. Not stored: city, region, postal code, time zone, continent (false precision or derived from country).
-- Published: only a geohash whose cell, measured by its diagonal at the equator, is not smaller than the accuracy radius (20 km → precision 4, 200 km → 3, 1,000 km → 2), at most `geohash_precision`. IP accuracy is 20 km for most relays and 200-1,000 km for 3,289 relays (measured). Precision 9 (5 m) is false precision. Without an accuracy radius in the file, the precision is `geohash_precision`. See [nip66.md#layer-1](nip66.md#layer-1).
+- Published: only a geohash whose cell, measured by its diagonal at the equator, is not smaller than the accuracy radius (20 km → precision 4, 200 km → 3, 1,000 km → 2), at most 4: a region, never a house. IP accuracy is 20 km for most relays and 200-1,000 km for 3,289 relays (measured). Precision 9 (5 m) is false precision. Without an accuracy radius in the file nobody measured how far the place is off, so the precision is 2. See [nip66.md#layer-1](nip66.md#layer-1).
 - **CDN addresses.** For an address in the shipped CDN ranges (`config/cdn-ranges.txt`, [pace](#pace)) the geo database gives the anycast or registered place of the edge, not the place of the relay. The `geo` and `net` rows keep what the databases say (storage first), and `ip_info.cdn` names the provider. Every surface and every publication then reads: country "behind CDN <provider>" (`country: null`, `cdn: "<provider>"` in the API), no `g` tag and no country label, and the ASN with the label "edge network". The map shows these relays in one group outside the map ([web.md#map](web.md#map)). The test corpus has 3,993 URLs on Cloudflare addresses (measured). The same holds for the edge of a tunnel (Cloudflare Tunnel, ngrok), whose addresses are in the same file. A dual-stack relay whose two addresses give two places shows the place of the address that `open` used, with the family.
 
 | Geohash precision | Cell (about) |
@@ -1166,7 +1166,7 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
 
 ```json
 {
-  "url": "wss://relay.example.com", "network": "clearnet",
+  "relay": "wss://relay.example.com", "network": "clearnet",
   "state": "active", "health": "up", "collected": true,
   "aliases": ["wss://relay.example.com/inbox", "wss://relay.example.com/nostr"],
   "discovered": { "at_ms": 1710144171000, "source": "event" },

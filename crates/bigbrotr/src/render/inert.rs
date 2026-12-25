@@ -118,6 +118,10 @@ fn sign(c: char) -> Option<&'static str> {
 /// The columns of `c` on a terminal. A mark or a sign has those of its ASCII form, the widest that a terminal shows for
 /// it; a character of a wide script and a wide picture have two, any other one.
 pub(crate) fn columns(c: char) -> usize {
+    // Every character of nearly every text, and no mark or sign of two columns.
+    if c.is_ascii() {
+        return 1;
+    }
     sign(c).map_or(1 + usize::from(wide(c)), str::len)
 }
 
@@ -296,6 +300,7 @@ mod tests {
             ..style
         };
         let mut tried = 0;
+        let listed = listed();
         for screen in all().iter().filter(|s| s.reads()) {
             // A long value goes on in its own column, 9 or more, so on a terminal the lines that start before it
             // count; the detail under a row of a list, and a sentence behind its mark, go on in column 2, where no row
@@ -355,8 +360,7 @@ mod tests {
                         "{}{path} tty={} quiet={}",
                         screen.name, style.tty, style.quiet
                     );
-                    let bad =
-                        |c: char| control(c) && c != '\n' && c != '\t' || listed().contains(&c);
+                    let bad = |c: char| control(c) && c != '\n' && c != '\t' || listed.contains(&c);
                     assert!(!text.chars().any(bad), "{name}: {text:?}");
                     assert_eq!(shape(&text), shape(&plain), "{name}: {text}\n{plain}");
                     if style.tty {

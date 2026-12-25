@@ -14,7 +14,7 @@ use super::*;
 
 const LONG: u16 = 30_023;
 /// History asks nothing of its own: it goes back to a second after the plan's clock.
-const NO_HISTORY: u64 = START_S + 200 * 86_400;
+pub(super) const NO_HISTORY: u64 = START_S + 200 * 86_400;
 const DAY_MS: i64 = 86_400_000;
 
 /// Writes the bodies of `copies` at `level` with a `req` sighting each, five days ago: one acknowledged epoch.
@@ -269,17 +269,18 @@ async fn cancel_stops() {
     let doc = command(&db, "30000-30100", true).await;
     assert_eq!((doc.action, doc.kinds.len()), (Action::Cancelled, 1));
     assert_eq!(wanted_rows(&db, relay).await, 0);
-    let asked: usize = own.asked(0).iter().map(BTreeSet::len).sum();
+    let asked = || own.asked(0).iter().map(BTreeSet::len).sum::<usize>();
+    let at_cancel = asked();
     for _ in 0..4 {
         role.step_and_epoch().await;
         assert_eq!(step(&db).await, Step::Idle);
     }
-    assert_eq!(own.asked(0).iter().map(BTreeSet::len).sum::<usize>(), asked);
-    assert_eq!(
-        full().await,
-        asked,
-        "a body on its way at the cancel is written too"
-    );
+    role.until("a body on its way at the cancel is written too", || async {
+        full().await == at_cancel
+    })
+    .await;
+    let asked = asked();
+    assert_eq!(asked, at_cancel);
     assert!((500..1_200).contains(&asked), "{asked} asked");
     assert_eq!(
         (
@@ -503,23 +504,26 @@ async fn a_relay_that_left_ends_the_wait() {
     while role.steps() < 6 {
         role.step_and_epoch().await;
     }
-    assert_eq!(
-        (wanted_rows(&db, left).await, wanted_rows(&db, up).await),
-        (1, 0)
-    );
+    role.until("the body from the second relay", || async {
+        (wanted_rows(&db, left).await, wanted_rows(&db, up).await) == (1, 0)
+    })
+    .await;
     assert_eq!(step(&db).await, Step::Runs(Kind(LONG)));
     while role.steps() < 9 {
         role.step_and_epoch().await;
     }
-    assert_eq!(wanted_rows(&db, left).await, 0);
+    role.until("the rows of the other id go", || async {
+        wanted_rows(&db, left).await == 0
+    })
+    .await;
     assert_eq!(to_its_end(&mut role, &db).await, (1, 1, 0));
     role.stop().await;
 }
 
 // Property: the time at credit 0 is no part of the hour that an id waits for a relay, and it does not start that hour
 // again: with every third step at credit 0 the row stays for 3,000 s with credit, 4,200 s of the plan's clock, and goes
-// at 3,600 s with credit, so the job ends. The one relay of the event is dormant. Source of truth: `wanted` at the steps
-// of the plan, 600 s each.
+// at 3,600 s with credit, so the job ends. The one relay of the event is dormant. Source of truth: the step of the
+// runner's line that drops the row, by the steps of the plan, 600 s each, and `wanted` after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn credit_0_stops_the_hour_of_an_id() {
     let db = TempDb::new().await;
@@ -538,23 +542,22 @@ async fn credit_0_stops_the_hour_of_an_id() {
     set_state(&db, left, "dormant").await;
     let wiring = Wiring {
         every: Duration::from_secs(86_400),
+        credit_at: Some(|step| if step % 3 == 0 { 0 } else { CREDIT }),
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
-    let mut rows = Vec::new();
+    // At the read of step 11 step 10 has ended.
     while role.steps() < 11 {
-        let credit = if (role.steps() + 1) % 3 == 0 {
-            0
-        } else {
-            CREDIT
-        };
-        role.credit.set(credit);
-        role.step_and_epoch().await;
-        rows.push((role.steps(), wanted_rows(&db, left).await));
+        role.step().await;
     }
-    let gone = rows.iter().find(|(_, n)| *n == 0).map(|(step, _)| *step);
-    assert_eq!(gone, Some(10), "{rows:?}");
-    role.credit.set(CREDIT);
+    let dropped: Vec<u64> = {
+        let tapped = role.tapped.lock().unwrap();
+        let line = "no relay to ask for these ids of a refetch";
+        let of_it = tapped.log.iter().filter(|(_, message, _)| message == line);
+        of_it.map(|(step, ..)| *step).collect()
+    };
+    assert_eq!(dropped, [10]);
+    assert_eq!(wanted_rows(&db, left).await, 0);
     assert_eq!(to_its_end(&mut role, &db).await, (0, 1, 0));
     role.stop().await;
 }

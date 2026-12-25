@@ -84,10 +84,15 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
 
 /// The keys that a person rarely sets: comments at the end of the file, below the name of their table.
 pub(super) const ADVANCED: &[(&str, &[&str])] = &[
-    ("census", &["canary", "directories", "geohash_precision"]),
+    ("census", &["canary", "directories"]),
     (
         "resources",
-        &["connections", "new_connections_per_second", "arrivals"],
+        &[
+            "connections",
+            "new_connections_per_second",
+            "arrivals",
+            "backups",
+        ],
     ),
 ];
 
@@ -355,9 +360,8 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             of_default("test writes with the probe key; first: bigbrotr key new probe")
         }
         "census.directories" => of_default("external relay lists as a discovery source"),
-        "census.geo_database" => of_default("your own MaxMind country file; empty: no geo check"),
+        "census.geo_database" => of_default("your own MaxMind city file; empty: no geo check"),
         "census.asn_database" => of_default("your own MaxMind ASN file; empty: no net check"),
-        "census.geohash_precision" => of_default("a cell of about 39 × 20 km"),
         "census.publish.enabled" => {
             of_default("publish NIP-66 with the identity key; pushed to relays below")
         }
@@ -425,16 +429,19 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "resources.arrivals" => {
             of_default("how far back sort=arrived_ms goes; the events themselves stay")
         }
+        "resources.backups" => of_default(
+            "how long a daily backup stays at the target; the newest, and one with a tag, longer",
+        ),
         "resources.new_connections_per_second" => format!(
             "the whole host: collect opens one every {} ms, the census every {} ms",
             derived.collect_gap.as_millis(),
             derived.census_gap.as_millis()
         ),
-        "resources.quiet_hour" if host.quiet_hour == QuietHour::default() => {
-            of_default("the daily backup and checks start here; UTC, or \"03:00+09:00\"")
-        }
+        "resources.quiet_hour" if host.quiet_hour == QuietHour::default() => of_default(
+            "start of the heavy daily jobs; UTC, or \"03:00+09:00\"; the statistics at 00:15 UTC",
+        ),
         "resources.quiet_hour" => of_default(
-            "the daily backup and checks start here; + the offset of this machine from UTC",
+            "start of the heavy daily jobs; + the offset of this machine from UTC; the statistics at 00:15 UTC",
         ),
         "serve.access" => of_default(
             "every request needs a token (bigbrotr open); \"public\": anyone reads the pages, /v1 and the relay",

@@ -42,6 +42,7 @@ use bigbrotr_net::dial::Guard;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::status::Limits;
 use bigbrotr_serve::settings::Settings;
+use bigbrotr_store::ops::backup::manifest::KEEP_DAYS;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -137,6 +138,8 @@ pub(crate) struct Config {
     pub(crate) quiet_hour: QuietHour,
     /// The days that the walk by arrival goes back (docs/spec/data.md#arrival-window).
     pub(crate) arrivals: u32,
+    /// `backups`: the days that a backup is kept at the target.
+    pub(crate) backups: u32,
 }
 
 impl Default for Config {
@@ -165,6 +168,7 @@ impl Default for Config {
             search: Search::default(),
             quiet_hour: QuietHour::default(),
             arrivals: ARRIVALS,
+            backups: KEEP_DAYS,
         }
     }
 }
@@ -204,7 +208,7 @@ impl Config {
     /// (docs/spec/config.md#questions); with `relays = []` no role asks a relay, and the installation holds what it
     /// imports (docs/spec/config.md#which-relays).
     pub(crate) fn collects(&self) -> bool {
-        self.names_relays() && self.kinds.kept().next().is_some()
+        self.names_relays() && self.kinds.policy().kept().next().is_some()
     }
 
     fn names_relays(&self) -> bool {
@@ -403,17 +407,10 @@ impl Derived {
         Derived {
             keys,
             load,
-            collect: Collect::of(
-                split.collect,
-                reads,
-                load.events_per_day,
-                config.bandwidth,
-                config.connections,
-            ),
+            collect: Collect::of(split.collect, reads, config.bandwidth, config.connections),
             need: if collects {
                 derived::need(
                     derived::sockets_of_need(load.relays, config.bandwidth),
-                    load.events_per_day,
                     config.helpers(),
                 )
             } else {
@@ -461,13 +458,13 @@ pub(crate) struct Finding {
     pub(crate) column: Option<u32>,
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
     /// `url-rules`, `credentials`, `required`, `alert-target`, `time-window`, `since-future`,
-    /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`,
-    /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
-    /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
-    /// `bind-folder`, `generated-files`, `relay-state`, `machine-memory`,
-    /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
-    /// `publish-relays`, `key-file`, `key-separation`, `vantage`, `rank-seeds`, `service-key`, `not-own-relay`, `access`,
-    /// `origin`, `proxy-address`, `surface`, `relay-url`.
+    /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `seeds`, `collect-share`,
+    /// `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
+    /// `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`, `bind-folder`, `generated-files`,
+    /// `relay-state`, `machine-memory`, `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`,
+    /// `directory`, `geohash`, `geo-places`, `network`, `publish-relays`, `key-file`, `key-separation`, `vantage`,
+    /// `rank-seeds`, `service-key`, `not-own-relay`, `access`, `origin`, `proxy-address`, `surface`,
+    /// `relay-url`.
     pub(crate) rule: String,
     /// What is wrong and how to repair it.
     pub(crate) message: String,
@@ -816,7 +813,7 @@ impl File {
         match seeds {
             Ok(seeds) => {
                 let derived = Derived::of(config, config.memory?, self.today, &seeds);
-                self.phase_two(config, &derived, &seeds);
+                self.phase_two(config, &derived);
                 Some(derived)
             }
             Err(why) => {
@@ -946,7 +943,7 @@ impl File {
             DeValue::Table(_) => return "{…}".to_owned(),
             _ => return self.written(item),
         };
-        let hidden: &[char] = match url::typed(text) {
+        let hidden: &[char] = match url::reference(text) {
             Ok(url) if url.secret_path() => return format!("\"{}\"", url.shown()),
             Ok(_) => &['?', '#'],
             Err(_) => &['/', '?', '#'],
@@ -1164,7 +1161,7 @@ impl File {
                 failed = true;
                 continue;
             };
-            match url::typed(text) {
+            match url::reference(text) {
                 Ok(u) if !matches!(u.network(), Network::Clearnet | Network::Tor) => {
                     let message = format!(
                         "{short}[{i}] = {written}: network {} comes with a later release; the networks are \
@@ -1679,19 +1676,20 @@ impl File {
         None
     }
 
-    /// `arrivals`: whole days, from a week, which is a partition, to ten years.
-    fn arrivals(&mut self, item: &Item<'_>) -> Option<u32> {
+    /// The whole days of `name` in `[resources]`, from `least` to ten years; `what`: what they count.
+    fn days(&mut self, item: &Item<'_>, name: &str, least: u32, what: &str) -> Option<u32> {
         if let DeValue::String(text) = item.get_ref()
             && let Some(Since::Back(days, Unit::Days)) = duration(text)
-            && (7..=3_650).contains(&days)
+            && (least..=3_650).contains(&days)
         {
             return Some(days);
         }
         let message = format!(
-            "arrivals = {}: write how many days sort=arrived_ms goes back, from \"7 days\" to \"3650 days\"",
+            "{name} = {}: write how many days {what}, from \"{least} days\" to \"3650 days\"",
             self.written(item)
         );
-        self.error_at("resources.arrivals", item.span().start, "type", message);
+        let key = format!("resources.{name}");
+        self.error_at(&key, item.span().start, "type", message);
         None
     }
 
@@ -2050,39 +2048,49 @@ pub(crate) mod tests {
         assert_eq!(Since::Day(day).to_string(), "2025-01-01");
     }
 
-    /// Property (#1828): the cold quota of one relay is 1/8 of the cold total, so at a small memory one relay with old
-    /// months stops below the total, never fills it alone; it is at most 32 MB on a large machine and at least 2 MiB,
-    /// four events of the largest size, with a rest of nothing. Source of truth: the row "cold per relay" of
-    /// docs/spec/flow.md#permits and the per-relay quota of docs/spec/flow.md#cold-quota.
+    /// Property (#1828): the cold quota of one relay in a lane is 1/8 of the half of the cold total that the lane has,
+    /// so at a small memory one relay with old months stops below it, never fills it alone; it is at most 32 MB on a
+    /// large machine and at least 2 MiB, four events of the largest size, with a rest of nothing. Source of truth: the
+    /// row "cold per relay" of docs/spec/flow.md#permits and the per-relay quota of docs/spec/flow.md#cold-quota.
     #[test]
     fn cold_per_relay_is_a_part_of_the_total() {
-        let of = |memory: u64, relays: u64, events: u64| {
-            Collect::of(
-                Split::of(memory, Helpers::default()).collect,
-                relays,
-                events,
-                Some(BANDWIDTH),
-                Connections::Auto,
-            )
-        };
+        let of = |share: u64| Collect::of(share, 20, Some(BANDWIDTH), Connections::Auto);
+        let at = |memory: u64| of(Split::of(memory, Helpers::default()).collect);
         for memory in [6, 8, 11] {
-            let c = of(memory * GB, 20, 1_940_000);
-            assert_eq!(c.cold_per_relay, c.cold_total / 8, "{memory} GB");
-            assert!(c.cold_per_relay < c.cold_total / 4, "{memory} GB");
+            let c = at(memory * GB);
+            let of_lane = c.cold_total / 2;
+            assert_eq!(
+                c.cold_per_relay,
+                (of_lane / 8).max(4 * 512 * KIB),
+                "{memory} GB"
+            );
+            assert!(c.cold_per_relay < of_lane / 4, "{memory} GB");
         }
-        let large = of(64 * GB, 20, 1_940_000);
-        assert_eq!(large.cold_total, 512_000_000);
+        let large = at(64 * GB);
+        assert_eq!(large.cold_total, large.rest / 8);
         assert_eq!(large.cold_per_relay, 32_000_000);
         assert_eq!(large.cold_per_relay, COLD_PER_RELAY);
-        let nothing = Collect::of(0, 20, 1_940_000, Some(BANDWIDTH), Connections::Auto);
+        let nothing = of(0);
         assert_eq!(nothing.cold_total, 0);
         assert_eq!(nothing.cold_per_relay, 4 * 512 * KIB);
     }
 
+    /// Property: `connections = "auto"` never fails for the memory: at the smallest `memory`, beside each helper that
+    /// takes a part of it, the collect share holds its fixed parts and the history floor. Source of truth:
+    /// docs/spec/config.md#shares.
+    #[test]
+    fn smallest_memory_holds_the_floor() {
+        for (tor, rank) in [(false, false), (true, false), (false, true), (true, true)] {
+            let split = Split::of(SMALLEST_MEMORY, Helpers { tor, rank });
+            let c = Collect::of(split.collect, 100_000, Some(BANDWIDTH), Connections::Auto);
+            assert!(c.socket_room > HISTORY_FLOOR, "{tor} {rank}: {c:?}");
+            assert_eq!(c.history_pool, HISTORY_FLOOR, "{tor} {rank}");
+        }
+    }
+
     /// Property: the derived sockets and pools equal the columns of the collector share table, the load test machine
-    /// included (10 M events a day, which no file can name before the seed list), and the live + history split of
-    /// the worked cases. Source of truth: the tables of docs/spec/flow.md#permits and docs/spec/config.md#shares,
-    /// read from the spec text.
+    /// included, and the live + history split of the worked cases. Source of truth: the tables of
+    /// docs/spec/flow.md#permits and docs/spec/config.md#shares, read from the spec text.
     #[test]
     fn derived_matches_spec() {
         let flow = rows(&spec("flow.md"), "permits");
@@ -2098,15 +2106,8 @@ pub(crate) mod tests {
             let memory = (first(inputs[0]) * 1e9) as u64;
             let relays = first(inputs[1]) as u64;
             let bandwidth = (first(inputs[2]) * 1e6) as u64;
-            let events = (first(inputs[3]) * 1e6) as u64;
             let split = Split::of(memory, Helpers::default());
-            let c = Collect::of(
-                split.collect,
-                relays,
-                events,
-                Some(bandwidth),
-                Connections::Auto,
-            );
+            let c = Collect::of(split.collect, relays, Some(bandwidth), Connections::Auto);
             let what = |w: &str| format!("{} {w}", row("")[col]);
             let sockets = &row("sockets: live + history pool")[col];
             assert_eq!(
@@ -2127,32 +2128,25 @@ pub(crate) mod tests {
                 1e9,
                 &what("reserve"),
             );
-            near(c.map_bytes, &row("dedupe map")[col], 1e9, &what("map"));
-            near(c.rest, &row("rest: pools")[col], 1e9, &what("rest"));
-            near(
-                c.live_bytes,
-                &row("live pool")[col],
-                1e6,
-                &what("live pool"),
-            );
-            near(
-                c.history_cap,
-                &row("history cap")[col],
-                1e6,
-                &what("history cap"),
-            );
-            near(c.cold_total, &row("cold buffers")[col], 1e6, &what("cold"));
-            near(
-                c.cold_per_relay,
-                &row("cold per relay")[col],
-                1e6,
-                &what("cold per relay"),
-            );
-            let left = c.rest - c.live_bytes - c.history_cap - c.cold_total;
-            near(left, &row("left for open windows")[col], 1e9, &what("left"));
+            near(c.rest, &row("**rest, in eighths")[col], 1e9, &what("rest"));
+            let parts = [
+                ("dedupe map", c.map_bytes),
+                ("live pool", c.live_bytes),
+                ("history cap", c.history_cap),
+                ("cold buffers", c.cold_total),
+                ("cold per relay", c.cold_per_relay),
+                ("lists of the history sessions", c.lists),
+            ];
+            for (label, bytes) in parts {
+                near(bytes, &row(label)[col], 1e6, &what(label));
+            }
+            let lists = &row("lists of the running reconciliations")[col];
+            near(c.rest / 8, lists, 1e6, &what("lists"));
+            let of_parts = c.map_bytes + c.live_bytes + c.history_cap + c.cold_total + c.lists;
+            assert!(of_parts + c.rest / 8 <= c.rest, "{}", what("parts"));
         }
 
-        // The worked cases: memory, relays and events a day give the socket room and live + history.
+        // The worked cases: memory and relays give the socket room and live + history.
         let cases = rows(&spec("config.md"), "shares");
         let mut checked = 0;
         for case in cases
@@ -2161,45 +2155,20 @@ pub(crate) mod tests {
         {
             let memory = (first(&case[1]) * 1e9) as u64;
             let relays = first(&case[2]) as u64;
-            let rate = case[2].split('·').nth(1).unwrap();
-            // A seed-list case gives its coverage share of the network rate of 3 M a day.
-            let events = match rate
-                .split_once('(')
-                .map(|(_, p)| p)
-                .filter(|p| p.contains('%'))
-            {
-                Some(share) => (first(share) * 30_000.0).round() as u64,
-                None => (first(rate) * 1e6) as u64,
-            };
             let split = Split::of(memory, Helpers::default());
-            let c = Collect::of(
-                split.collect,
-                relays,
-                events,
-                Some(BANDWIDTH),
-                Connections::Auto,
+            let c = Collect::of(split.collect, relays, Some(BANDWIDTH), Connections::Auto);
+            assert_eq!(c.socket_room, first(&case[3]) as u64, "{}", case[0]);
+            let split_cell = case[4].replace(',', "");
+            let want = split_cell.split(';').next().unwrap();
+            assert_eq!(
+                want,
+                format!("{} + {} = {}", c.live, c.history_pool, c.sockets()),
+                "{}",
+                case[0]
             );
-            if case[3].starts_with("none") {
-                assert!(
-                    c.socket_room < HISTORY_FLOOR,
-                    "{}: room {}",
-                    case[0],
-                    c.socket_room
-                );
-            } else {
-                assert_eq!(c.socket_room, first(&case[3]) as u64, "{}", case[0]);
-                let split_cell = case[4].replace(',', "");
-                let want = split_cell.split(';').next().unwrap();
-                assert_eq!(
-                    want,
-                    format!("{} + {} = {}", c.live, c.history_pool, c.sockets()),
-                    "{}",
-                    case[0]
-                );
-            }
             checked += 1;
         }
-        assert_eq!(checked, 8, "the worked cases of config.md#shares");
+        assert_eq!(checked, 6, "the worked cases of config.md#shares");
 
         // A cap takes from the history pool first, down to the floor, then from live.
         let split = Split::of(24 * GB, Helpers::default());
@@ -2207,7 +2176,6 @@ pub(crate) mod tests {
             let c = Collect::of(
                 split.collect,
                 2000,
-                10_000_000,
                 Some(20 * 1_000_000),
                 Connections::Fixed(n),
             );

@@ -384,9 +384,15 @@ const OPEN: [(&str, &str); 16] = [
         "no gone row is written for a restricted kind (docs/spec/collect.md#audit)",
     ),
     ("write_relay_span", "kind 10002"),
-    ("zap_invoice", "kind 9735"),
-    ("zap_month", "kind 9735"),
-    ("zap_signer_month", "kind 9735"),
+    ("zap_invoice", "the invoices of public kind 9735"),
+    (
+        "zap_month",
+        "the keys and the events that a public kind 9735 names",
+    ),
+    (
+        "zap_signer_month",
+        "the keys that signed a public kind 9735",
+    ),
 ];
 
 // Property: the index of `tags` and `by_author` has the time: a slice of 2% of the time of a person with 100,000 of the
@@ -464,7 +470,9 @@ async fn policy_on_each_table() {
     for (table, name, kind) in columns {
         let has = tables.entry(table).or_default();
         has.0 |= name == "kind" && kind.contains("UInt16");
-        has.1 |= kind.contains("FixedString(") && !NO_NAME.contains(&name.as_str());
+        // The column `row` of `prune_stats` is the text of a row of another table, with the keys in it.
+        has.1 |= kind.contains("FixedString(") && !NO_NAME.contains(&name.as_str())
+            || name == "row" && kind.contains("String");
         has.2 |= name == "restricted";
     }
     let (reader, public) = (db.reader().await, db.reader_public().await);

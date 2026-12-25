@@ -1,6 +1,6 @@
 CREATE OR REPLACE VIEW folder.event_row AS
 SELECT e.id, e.pubkey, e.kind, e.created_at, e.tags, e.content, e.sig, 'full' AS level,
-       CAST(strlen(e.content) AS UINTEGER) AS content_bytes, CAST(NULL AS DATE) AS insert_day,
+       CAST(strlen(e.content) AS UINTEGER) AS received_bytes, CAST(NULL AS DATE) AS insert_day,
        CAST(NULL AS BOOLEAN) AS deletion_requested, CAST(NULL AS BOOLEAN) AS expired,
        CAST(NULL AS BOOLEAN) AS vanish_requested
 FROM read_json(folder.files('events/**/*.jsonl.zst'), format = 'newline_delimited', hive_partitioning = false,

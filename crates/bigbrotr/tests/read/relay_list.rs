@@ -55,7 +55,7 @@ async fn holding(db: &TempDb, condition: &str) -> Vec<String> {
 }
 
 fn listed(args: &[&str], env: &pages::Env) -> Vec<String> {
-    let args = [&["relay", "list", "--sort", "url", "-q"], args].concat();
+    let args = [&["relay", "list", "--sort", "relay", "-q"], args].concat();
     let shown = pages::printed(&args, env);
     shown.lines().map(str::to_owned).collect()
 }
@@ -104,7 +104,7 @@ async fn socket_filter() {
             "relay",
             "list",
             "--sort",
-            "url",
+            "relay",
             "--socket",
             "backoff,refused",
         ],
@@ -128,7 +128,7 @@ async fn socket_filter() {
         let shown = on_terminal(args, &env);
         let lines: Vec<&str> = shown.lines().collect();
         assert_eq!(
-            lines[0], "URL                 STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC",
+            lines[0], "RELAY               STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC",
             "{shown}"
         );
         assert!(lines[1].starts_with("wss://r002.example  "), "{shown}");
@@ -144,19 +144,56 @@ async fn socket_filter() {
     assert_eq!(out.status.code(), Some(2));
 }
 
-// Property: `--requires auth` lists the relays that collect saw refuse an anonymous read, and `--requires payment` none
-// before the census reads NIP-11. Source of truth: `relay_status.auth_required` as the SQL of this test reads it, and
-// docs/spec/cli.md#relay.
+// Property: `--requires auth` lists the relays that collect saw refuse an anonymous read. A filter on what a relay states
+// in its NIP-11 document, which the list does not read, is refused with the reason, by the list and by its counts, and
+// gives no empty list. Source of truth: `relay_status.auth_required` as the SQL of this test reads it, and
+// docs/spec/api.md#res-relays.
 #[tokio::test]
 async fn requires_filter() {
     let (db, env) = installed(record::now_ms()).await;
     let want = holding(&db, "s.auth_required").await;
     assert_eq!(want, ["wss://r001.example"]);
     assert_eq!(listed(&["--requires", "auth"], &env), want);
+    for (more, field) in [
+        (["--requires", "payment"], "requires"),
+        (["--software", "strfry"], "software"),
+        (["--nip", "50"], "nip"),
+    ] {
+        for list in [
+            &["relay", "list"][..],
+            &["relay", "list", "--count-by", "state"],
+        ] {
+            let out = bigbrotr(&[list, &more, &["--json"]].concat(), &env, "");
+            assert_eq!(out.status.code(), Some(2), "{list:?} {more:?}");
+            let refused: Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+            assert_eq!(refused["type"], "/docs/problems#invalid-filter");
+            assert_eq!(refused["errors"][0]["field"], field, "{refused}");
+            let reason = refused["errors"][0]["reason"].as_str().unwrap();
+            assert!(reason.contains("NIP-11 documents"), "{reason}");
+        }
+    }
     assert_eq!(
-        listed(&["--requires", "payment"], &env),
-        Vec::<String>::new()
+        listed(&["--nip", "77"], &env),
+        holding(&db, "s.class = 'nip77'").await
     );
+}
+
+// Property: one list of filters finds each relay: `--q` by a part of its host, in any case, and the aliases by their
+// state; the old flag `--aliases` is no flag. Source of truth: the rows written here, and docs/spec/cli.md#relay.
+#[tokio::test]
+async fn list_has_one_filter_list() {
+    let (db, env) = installed(record::now_ms()).await;
+    record::pg(
+        &db,
+        "UPDATE relay SET state = 'alias', alias_of = 1 WHERE id = 4",
+    )
+    .await;
+    assert_eq!(listed(&["--q", "R002"], &env), ["wss://r002.example"]);
+    assert_eq!(listed(&["--q", "no such"], &env), [""; 0]);
+    let aliases = listed(&["--scope", "known", "--state", "alias"], &env);
+    assert_eq!(aliases, ["wss://r004.example"]);
+    let out = bigbrotr(&["relay", "list", "--aliases"], &env, "");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
 }
 
 // Property: `--candidates` lists every row of the queue once over its pages, in the order of the URL, with its source
@@ -229,7 +266,7 @@ async fn candidates() {
 
     for more in [
         &["--state", "active"][..],
-        &["--aliases"],
+        &["--q", "example"],
         &["--scope", "known"],
         &["--health", "down"],
         &["--socket", "backoff"],
@@ -237,7 +274,7 @@ async fn candidates() {
         &["--nip", "77"],
         &["--software", "strfry"],
         &["--requires", "auth"],
-        &["--sort", "url"],
+        &["--sort", "relay"],
     ] {
         let out = bigbrotr(&[&list[..], more].concat(), &env, "");
         assert_eq!(out.status.code(), Some(2), "{more:?}");

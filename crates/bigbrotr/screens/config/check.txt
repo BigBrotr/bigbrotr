@@ -1,6 +1,6 @@
 $ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 77f05485 · 2 keys set, every other one a default
+file        hash 882394e4 · 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -12,11 +12,11 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
-            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
-collect     needs 2.46 of its 2.48 GB
+memory      9GB → clickhouse 4.25 GB · collect 1.92 · serve 0.48
+            postgres 0.21 · fixed first: census 1.07 · maintain 1.07
+collect     needs 1.82 of its 1.92 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,250 sockets)
+            history pool 400 (room for 2,423 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
@@ -34,7 +34,7 @@ large       contents above 16 KiB of kinds that people do not read:
             about 63 GB of history, then 4.1 GB a month (estimate)
             to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
-            memory 0.65 GB of the clickhouse share 5.49 GB,
+            memory 0.65 GB of the clickhouse share 4.25 GB,
             for 13 GB of text in a month
             (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 publication
@@ -49,4 +49,4 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:54
+  memory        9GB                                       bigbrotr.toml:54

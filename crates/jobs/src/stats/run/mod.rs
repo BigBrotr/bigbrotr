@@ -53,9 +53,7 @@ pub struct Limits {
     /// The most rows of a slice.
     pub k: u64,
     // docs/spec/statistics.md#day-tags.
-    /// A facet keeps a value of free text that at least this many keys used, and of those the `most_values` with the
-    /// most keys; the uses of the others count together.
-    pub least_keys: u64,
+    /// A facet keeps this many values of free text, those with the most keys; the uses of the others count together.
     pub most_values: u64,
     /// `cited_day` keeps so many events of an insert day for each kind of reference: ten times what a reader sees, so an
     /// author more or less moves no event over the edge that is shown (docs/spec/statistics.md#cited-day).
@@ -69,7 +67,6 @@ impl From<u64> for Limits {
     fn from(k: u64) -> Limits {
         Limits {
             k,
-            least_keys: 3,
             most_values: 1_000,
             most_cited: 1_000,
             pass: k.saturating_mul(32),

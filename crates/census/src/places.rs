@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv6Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::CheckStatus;
@@ -22,7 +22,7 @@ use bigbrotr_net::addr::Table;
 use bigbrotr_store::Store;
 use bigbrotr_store::calendar;
 use bigbrotr_store::writer::{CheckKind, CheckRow, IpInfoRow};
-use maxminddb::{LookupResult, MaxMindDbError, PathElement, Reader};
+use maxminddb::{LookupResult, MaxMindDbError, PathElement, Reader, WithinOptions};
 use serde::Deserialize;
 
 use crate::Error;
@@ -342,6 +342,23 @@ fn value<'a, T: Deserialize<'a>>(found: &Found<'a>, path: &[&str]) -> Option<T> 
 
 fn asn_of(found: &Found<'_>) -> Option<u32> {
     value(found, &["autonomous_system_number"])
+}
+
+/// The addresses of a database that `gives_places` reads: a city file has a place for almost each one.
+const ADDRESSES_READ: usize = 1_000;
+
+/// Whether the database at `path` has a place for one of its first addresses, as a city file has and a country file
+/// does not; `None` when it cannot be read or is empty.
+pub fn gives_places(path: &Path) -> Option<bool> {
+    let reader = Reader::open_readfile(path).ok()?;
+    let networks = reader.networks(WithinOptions::default()).ok()?;
+    let mut places = networks
+        .take(ADDRESSES_READ)
+        .filter_map(Result::ok)
+        .map(|found| place(&found).is_some())
+        .peekable();
+    places.peek()?;
+    Some(places.any(|is_place| is_place))
 }
 
 /// The latitude and the longitude, when both are places on the globe.

@@ -46,6 +46,9 @@ const NOTICE_WAIT: Duration = Duration::from_secs(5);
 /// The recovery `REQ` starts this long before the end of the live coverage: the usual clock error of relays and
 /// authors (start value).
 const RECOVERY_MARGIN_S: u64 = 120;
+/// The recovery `REQ` asks this far past its time: a relay takes an event dated ahead of its clock, strfry by default up
+/// to 900 s, and the live `REQ`, which asks no stored event, never gives one that came during the gap.
+const RECOVERY_AHEAD_S: u64 = 900;
 /// The live sessions that messages above the message limit may end in `LIVE_DROPS_SPAN`: past them the running live
 /// session holds the gap and reads on, so a relay cannot make session rows faster than this
 /// (docs/spec/config.md#event-size). The count and the span of the no-thrash rule (docs/spec/collect.md#live, rule 3),
@@ -795,7 +798,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.bucket_brakes = self.bucket.wait(now).is_some();
         c.pending.is_some()
             || c.wants_pool.is_some()
-            || self.control.borrow().hold
+            || self.control.borrow().hold_reads
             || c.bucket_brakes
     }
 

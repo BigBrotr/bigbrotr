@@ -268,6 +268,76 @@ async fn marks_author_counts() {
     );
 }
 
+// Property: a raise of kinds 7 and 9735 from `meta` marks `author_counts` for the one and the three tables of the zap
+// receipts for the other, and a raise from `lean` marks none of them. Before it a receipt is `unknown`, in no amount. One
+// day after the raise each table is built again and its mark is `done`: it has what the richer rows say, and is the table
+// that a day job makes of the same record. Source of truth: docs/spec/statistics.md#level-raise, the events written here,
+// and a second record that had their tags from the start.
+#[tokio::test]
+async fn rebuild_v010_tables() {
+    const TABLES: [&str; 4] = [
+        "author_counts",
+        "zap_invoice",
+        "zap_month",
+        "zap_signer_month",
+    ];
+    let [reaction, receipt] = [Ev::new(7, &hex32(1, 1), T, &hex32(1, 1), D), {
+        let request = r#"{"kind":9734,"pubkey":"","tags":[["p","{p}"]]}"#;
+        let p = hex32(2, 2);
+        Ev::new(9735, &hex32(3, 3), T, &hex32(1, 2), D)
+            .tag(&["p", &p])
+            .tag(&["bolt11", "lnbc10n1pvjluez"])
+            .tag(&["description", &request.replace("{p}", &p)])
+    }];
+    let events = [reaction.tag(&["p", &hex32(2, 2)]), receipt];
+    let rows = async |rig: &Rig| {
+        let mut rows = Vec::new();
+        for table in TABLES {
+            rows.push(crate::rebuild::rows(rig, table).await);
+        }
+        rows
+    };
+    let direct = Rig::new().await;
+    direct.write(&events).await;
+    direct.run(D).await;
+    let want = rows(&direct).await;
+
+    let rig = Rig::new().await;
+    monthly_rows(&rig).await;
+    rig.pg("UPDATE derived SET canon = 0").await;
+    let low = events.clone().map(|ev| Ev {
+        tags: Vec::new(),
+        level: "meta",
+        ..ev
+    });
+    rig.write(&low).await;
+    levels(&rig, T, r#"{"7":"meta","9735":"meta","default":"full"}"#).await;
+    rig.run(D).await;
+    let known = "SELECT receipts, invalid, unknown FROM zap_signer_month FINAL";
+    assert_eq!(rig.read(known).await, ["0 0 1"]);
+    assert_eq!(rig.read("SELECT count() FROM zap_month").await, ["0"]);
+    levels(&rig, T + 1, r#"{"default":"lean"}"#).await;
+    levels(&rig, T + 2, r#"{"default":"full"}"#).await;
+    rig.run(D).await;
+    for table in TABLES {
+        let kind = if table == "author_counts" { 7 } else { 9735 };
+        let mark = format!("{table} {kind} waiting 0 {} false", T + 1);
+        assert_eq!(marks(&rig, table).await, [mark]);
+    }
+    rig.write(&events).await;
+    assert_ne!(rows(&rig).await, want);
+    let report = rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
+    assert!(report.unwrap().failed.is_empty());
+    assert_eq!(rows(&rig).await, want);
+    for table in TABLES {
+        let mark = marks(&rig, table).await;
+        assert!(
+            mark[0].contains(" done ") && mark[0].ends_with(" true"),
+            "{mark:?}"
+        );
+    }
+}
+
 // Property: richer rows that came after the rebuild of a mark queue nothing while that rebuild is six days old. At seven
 // days, to the second, `deletion` is built again: it holds the targets of the richer request, as a rebuild of the same
 // record from nothing gives them, `late` is 0 and nothing runs again. The mark of another kind stays as it is. Source of truth: docs/spec/statistics.md#level-raise, rule 4, the request written here, and a

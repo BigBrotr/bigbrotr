@@ -275,7 +275,7 @@ async fn readyz_follows_the_engine() {
     let (addr, _stop, _task) = server(ready).await;
     db.postgres()
         .execute(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now() + interval '1 h', 0, 0, 0)",
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'live', now() + interval '1 h', 0, 0, 0)",
             &[],
         )
         .await
@@ -368,7 +368,8 @@ fn handles_reach_the_role() {
     use bigbrotr_core::doc::{Health, RelayState, VerdictState};
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_net::metrics::{AnswerLabel, MethodLabel, NetMetrics, StateLabel};
-    use bigbrotr_store::metrics::{StepLabel, StoreMetrics, TableLabel};
+    use bigbrotr_store::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
+    use bigbrotr_store::writer::Lane;
 
     use crate::alerts::metrics::AlertMetrics;
     use crate::collect::metrics::AdmitMetrics;
@@ -421,7 +422,6 @@ fn handles_reach_the_role() {
             chain_seconds,
             epoch_rows_total,
             governor_credit_ratio,
-            epoch_seconds,
             parts_max,
             merge_pool_ratio,
             inserts_delayed_total,
@@ -439,12 +439,12 @@ fn handles_reach_the_role() {
         };
         chain_seconds
             .get_or_create(&StepLabel {
+                lane: "live".into(),
                 step: "events".into(),
             })
             .observe(0.25);
         epoch_rows_total.get_or_create(&events).inc_by(21);
         governor_credit_ratio.set(0.5);
-        epoch_seconds.set(2.5);
         parts_max.get_or_create(&events).set(23);
         merge_pool_ratio.set(0.125);
         inserts_delayed_total.inc_by(24);
@@ -454,7 +454,9 @@ fn handles_reach_the_role() {
         cold_bytes.set(28);
         disk_free_ratio.set(0.75);
         disk_free_min_bytes.set(29);
-        epoch_commit_limit_seconds.set(7.5);
+        epoch_commit_limit_seconds
+            .get_or_create(&LaneLabel::of(Lane::Bulk))
+            .set(7.5);
         dedupe_entries.set(30);
         let CollectMetrics {
             live_lag_seconds,
@@ -473,11 +475,11 @@ fn handles_reach_the_role() {
         dedupe_hit_ratio.set(0.375);
         let AdmitMetrics {
             admitted: _, // `count` below is its one writer
-            fallback_queue,
+            known_queue,
             unserved_ids,
         } = admission.clone();
         admission.count("bad_sig", 35);
-        fallback_queue.set(36);
+        known_queue.set(36);
         unserved_ids.inc_by(37);
         let CensusMetrics {
             relays,
@@ -520,13 +522,18 @@ fn handles_reach_the_role() {
             ("bb_net_live_pause_ends_total", 15.0),
             ("bb_net_received_bytes_total{method=\"neg\"}", 16.0),
             ("bb_net_sockets{state=\"connected\"}", 17.0),
-            ("bb_store_epoch_commit_limit_seconds", 7.5),
+            ("bb_store_epoch_commit_limit_seconds{lane=\"bulk\"}", 7.5),
             ("bb_store_dedupe_entries", 30.0),
-            ("bb_store_chain_seconds_count{step=\"events\"}", 1.0),
-            ("bb_store_chain_seconds_sum{step=\"events\"}", 0.25),
+            (
+                "bb_store_chain_seconds_count{lane=\"live\",step=\"events\"}",
+                1.0,
+            ),
+            (
+                "bb_store_chain_seconds_sum{lane=\"live\",step=\"events\"}",
+                0.25,
+            ),
             ("bb_store_epoch_rows_total{table=\"events\"}", 21.0),
             ("bb_store_governor_credit_ratio", 0.5),
-            ("bb_store_epoch_seconds", 2.5),
             ("bb_store_parts_max{table=\"events\"}", 23.0),
             ("bb_store_merge_pool_ratio", 0.125),
             ("bb_store_inserts_delayed_total", 24.0),
@@ -544,7 +551,7 @@ fn handles_reach_the_role() {
             ("bb_collect_relays_without_live", 32.0),
             ("bb_collect_dedupe_hit_ratio", 0.375),
             ("bb_collect_admitted_total{result=\"bad_sig\"}", 35.0),
-            ("bb_collect_fallback_queue", 36.0),
+            ("bb_collect_known_queue", 36.0),
             ("bb_collect_unserved_ids_total", 37.0),
             ("bb_census_relays{state=\"active\",health=\"down\"}", 33.0),
             ("bb_census_last_round_timestamp_seconds", 34.0),

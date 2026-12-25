@@ -220,6 +220,8 @@ pub(super) async fn settle(
             proven_at: SystemTime::now(),
             result: Outcome::Fail,
             detail: Some(d.detail.clone()),
+            record_bad: false,
+            restored: None,
         };
         backup_proof::put(pg, &proof).await?;
     }
@@ -324,8 +326,8 @@ async fn name_unsighted(store: &Store, month: u32) -> Result<(), Error> {
 
 /// Takes the seconds of `month` out of each written window of a history session, and writes one session for each relay
 /// that was collected in it or since: a live recovery that asked the month and got nothing, with the note `lost` in its
-/// filter (docs/spec/data.md#sessions). History asks each second that no written window holds, below its cursor by
-/// itself, and above it only what a recovery asked (docs/spec/collect.md#recovery-windows), so both are needed. A window
+/// filter (docs/spec/data.md#sessions). History asks each second that no written window holds, below the top of its
+/// range by itself, and above it only what a recovery asked (docs/spec/collect.md#recovery-windows), so both are needed. A window
 /// that goes over both ends of the month keeps its part below it: no writer makes one, and less is asked again, never
 /// claimed. The ids are above every id that is there, and `reconcile` moves the sequence above them.
 async fn ask_again(store: &Store, month: u32) -> Result<(), Error> {

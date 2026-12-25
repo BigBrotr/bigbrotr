@@ -1,6 +1,6 @@
-//! The governor (docs/spec/flow.md#governor): every 10 s it reads the engine, applies the credit law, the epoch rule
-//! and the give-up order (docs/spec/flow.md#give-up-order), sets the history credit, sends the epoch length to the
-//! writer and upserts the `governor` row. So history uses only what live leaves idle. Bulk work (import, rebuilds,
+//! The governor (docs/spec/flow.md#governor): every 10 s it reads the engine, applies the credit law and the give-up
+//! order (docs/spec/flow.md#give-up-order), sets the history credit and upserts the `governor` row. So history uses
+//! only what live leaves idle. Bulk work (import, rebuilds,
 //! compaction) asks `go_ahead` before each block: the row while collect holds its lock, else one tick of its own.
 //!
 //! `decide` and `step` are pure; `Governor::tick` and `go_ahead` are the only parts that read the engines.
@@ -15,20 +15,17 @@ use serde::Serialize;
 use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
-use crate::metrics::{StoreMetrics, TableLabel};
+use crate::metrics::{LaneLabel, StoreMetrics, TableLabel};
 use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
 use crate::pg::rows::{governor as row, marked_day, wanted};
 use crate::transfer::{MonthCount, Received};
+use crate::writer::Lane;
 use crate::{Error, Store, calendar, ch_error};
 
 /// The tick of the loop. The thresholds below are constants: start values until the v0.2 load test, changed only by
 /// a release that passes it again, so every installation behaves the same way.
 pub const TICK: Duration = Duration::from_secs(10);
-/// The epoch length of the writer when nothing presses (docs/spec/flow.md#epoch).
-pub use crate::chain::EPOCH_MIN;
-/// The longest epoch the doubling gives.
-pub const EPOCH_MAX: Duration = Duration::from_secs(10);
 /// Above it history and bulk work stop at once.
 const PARTS_STOP: u64 = 600;
 const PARTS_HOT: u64 = 300;
@@ -43,16 +40,9 @@ const CHAIN_CALM: f64 = 0.25;
 pub const WANTED_MAX: u64 = 5_000_000;
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);
-/// The chain floor reads the chain times of this many acknowledged epochs: 1 min at the 2 s epoch.
-const CHAIN_WINDOW: usize = 30;
-/// Below this many chain times there is no floor: their p95 would be their slowest, and one slow chain at a start (a
-/// cold cache) would hold a long epoch until 20 more came.
-const CHAIN_MIN: usize = 20;
-/// L reads the median of the chain times of this many epochs, the last ones: 12 s at the 2 s epoch, 1 min at the 10 s
-/// one. Fewer have no median: a slow chain alone, or two or three of them, is no signal.
+/// L reads the median of the chain times of this many epochs of the bulk lane, the last ones: 1 min. Fewer have no
+/// median: a slow chain alone, or two or three of them, is no signal.
 const CHAIN_RECENT: usize = 6;
-/// The epoch is at least this many times the p95 chain time: a chain at 1/5 of its epoch has L 0.2, under the calm 0.25.
-const CHAIN_FLOOR_FACTOR: u32 = 5;
 
 /// The engine signals of one tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,8 +51,9 @@ pub struct Signals {
     pub parts: u64,
     /// M: the use of the merge pool, 0 to 1.
     pub merge_pool: f64,
-    /// L: the longer of the median chain time of the last 6 epochs and half the age of the chain in flight at the tick,
-    /// as a part of the epoch length; 0 when no epoch ended since the last tick and no chain is in flight.
+    /// L: the longer of the median chain time of the last 6 epochs of the bulk lane and half the age of its chain in
+    /// flight at the tick, as a part of the length of its epoch; 0 when no epoch ended since the last tick and no chain
+    /// is in flight. The live lane is no part of it: a slow disk alone must not stop history for good.
     pub chain_ratio: f64,
     /// `DelayedInserts` since the last tick.
     pub delayed_inserts: u64,
@@ -75,9 +66,6 @@ pub struct Signals {
     pub disk_free: u64,
     /// The rows of `wanted`.
     pub wanted: u64,
-    /// The shortest epoch that the measured chain allows (`chain_floor`): 5 × the p95 chain time of the last 30
-    /// acknowledged epochs, between `EPOCH_MIN` and `EPOCH_MAX`; `EPOCH_MIN` before the 20th.
-    pub chain_floor: Duration,
 }
 
 /// Whether new NIP-77 sessions may start (docs/spec/flow.md#governor): `Hold` while `wanted` is above its bound. The
@@ -102,7 +90,6 @@ impl Neg {
 pub struct State {
     /// The history credit, bytes, between 0 and the cap.
     pub credit: u64,
-    pub epoch: Duration,
     pub live: Live,
     pub bulk: Bulk,
     pub disk: Disk,
@@ -110,11 +97,10 @@ pub struct State {
 }
 
 impl State {
-    /// After every start: credit 0, the normal epoch, every live subscription read, bulk work waits for a calm tick,
-    /// new NIP-77 sessions wait for the first read of `wanted`.
+    /// After every start: credit 0, every live subscription read, bulk work waits for a calm tick, new NIP-77 sessions
+    /// wait for the first read of `wanted`.
     pub const START: State = State {
         credit: 0,
-        epoch: EPOCH_MIN,
         live: Live::Reading,
         bulk: Bulk::Pause,
         disk: Disk::None,
@@ -127,10 +113,6 @@ impl State {
 
     fn with_bulk(self, bulk: Bulk) -> State {
         State { bulk, ..self }
-    }
-
-    fn with_epoch(self, epoch: Duration) -> State {
-        State { epoch, ..self }
     }
 
     /// The credit halves; below 1% of `max` it is 0 and bulk work pauses.
@@ -151,7 +133,6 @@ enum Rule {
     HistoryGuard,
     PartsStop,
     Halve,
-    EpochBack,
     CreditUp,
     DeadBand,
 }
@@ -178,9 +159,7 @@ fn calm(s: &Signals) -> bool {
     s.parts < PARTS_CALM && s.merge_pool < MERGE_CALM && s.chain_ratio < CHAIN_CALM
 }
 
-/// The rule of docs/spec/flow.md#governor, in its order of evaluation, and the branch it took. The epoch is never
-/// below the chain floor, in every branch: a chain that takes a fixed time on a slow disk takes a smaller part of a
-/// longer epoch.
+/// The rule of docs/spec/flow.md#governor, in its order of evaluation, and the branch it took.
 fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (State, Rule) {
     // `wanted` holds new NIP-77 work and never the credit: the body fetch that lowers `wanted` takes history credit,
     // so a credit of 0 for a high `wanted` would stop history for good.
@@ -189,10 +168,7 @@ fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (Sta
     } else {
         Neg::MayStart
     };
-    let now = &State {
-        neg,
-        ..now.with_epoch(now.epoch.max(s.chain_floor))
-    };
+    let now = &State { neg, ..*now };
     let disk = g.disk(s.disk_free, now.disk);
     if disk == Disk::Collection {
         let next = State {
@@ -234,13 +210,6 @@ fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (Sta
         return (now.halved(max), Rule::Halve);
     }
     if calm(s) {
-        // Live latency is given back before history, down to the chain floor.
-        if now.epoch > s.chain_floor {
-            return (
-                now.with_epoch((now.epoch / 2).max(s.chain_floor)),
-                Rule::EpochBack,
-            );
-        }
         let credit = now.credit.saturating_add(max / 20).min(max);
         return (
             now.with_credit(credit).with_bulk(Bulk::MayStart),
@@ -258,23 +227,19 @@ pub fn decide(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -
 
 const DAY_SPENT: &str = "day quota of transfer_per_month used, credit 0 until 00:00 UTC";
 
-/// One tick with the memory of the caller.
+/// The outcome of one tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     pub state: State,
-    /// This tick ended with credit 0 and P > 300.
-    pub pressed: bool,
     /// The reason of the change; `None` when the state did not change.
     pub reason: Option<String>,
 }
 
-/// `decide`, then the two rules of its caller. The monthly transfer: `day_spent`, history used the day's quota, sets the
-/// credit to 0 (docs/spec/flow.md#transfer). The epoch: when the credit is 0 and P > 300 for two ticks in a row, the
-/// epoch doubles, up to 10 s. `pressed`: the last tick ended with credit 0 and P > 300.
+/// `decide`, then the rule of the monthly transfer: `day_spent`, history used the day's quota, sets the credit to 0
+/// (docs/spec/flow.md#transfer).
 pub fn step(
     s: &Signals,
     now: &State,
-    pressed: bool,
     max: u64,
     wanted_max: u64,
     g: &Guards,
@@ -285,19 +250,7 @@ pub fn step(
     if cut {
         next.credit = 0;
     }
-    let pressed_now = next.credit == 0 && s.parts > PARTS_HOT;
-    let doubled = pressed && pressed_now && next.epoch < EPOCH_MAX;
-    if doubled {
-        next.epoch = (next.epoch * 2).min(EPOCH_MAX);
-    }
     let mut why = Vec::new();
-    if now.epoch < s.chain_floor {
-        why.push(format!(
-            "epoch {:.1} s up to the chain floor {:.1} s (5 x chain p95)",
-            now.epoch.as_secs_f64(),
-            s.chain_floor.as_secs_f64()
-        ));
-    }
     if next.disk != now.disk {
         why.push(match next.disk {
             Disk::Collection => format!(
@@ -329,7 +282,6 @@ pub fn step(
             why.push(format!("halve below 1% of max: {}", hot(s).join(", ")))
         }
         Rule::Halve => why.push(format!("halve: {}", hot(s).join(", "))),
-        Rule::EpochBack => why.push(format!("calm: {}", signals())),
         Rule::CreditUp => why.push(format!("+5% (calm: {})", signals())),
     }
     if next.neg != now.neg {
@@ -344,22 +296,14 @@ pub fn step(
     if cut {
         why.push(DAY_SPENT.to_owned());
     }
-    if doubled {
-        why.push(format!(
-            "credit 0 and parts {} > {PARTS_HOT} for 2 ticks",
-            s.parts
-        ));
-    }
     Step {
         state: next,
-        pressed: pressed_now,
         reason: (next != *now).then(|| why.join("; ")),
     }
 }
 
 /// Whether the line of `next` is at `info`: a decision differs from that of the last such line, or the credit is 10
-/// points of `max` away from it. Each step of the credit and of the epoch in between is `debug`
-/// (docs/spec/code.md#logs).
+/// points of `max` away from it. Each step of the credit in between is `debug` (docs/spec/code.md#logs).
 fn decides(said: Option<&State>, next: &State, max: u64) -> bool {
     let Some(said) = said else {
         return true;
@@ -627,7 +571,7 @@ pub struct Limits {
 /// reads what one in time would have read, and a time needs nobody to pass it on.
 #[derive(Clone, Debug, Default)]
 pub struct ChainTimes {
-    /// Those of the last `CHAIN_WINDOW` acknowledged epochs, oldest first.
+    /// Those of the last `CHAIN_RECENT` acknowledged epochs, oldest first.
     last: VecDeque<Duration>,
     /// The acknowledged epochs of this writer: a tick that finds more than the one before knows that a chain ended.
     ended: u64,
@@ -636,7 +580,7 @@ pub struct ChainTimes {
 impl ChainTimes {
     /// An epoch was acknowledged after a chain of `time`.
     pub fn push(&mut self, time: Duration) {
-        if self.last.len() == CHAIN_WINDOW {
+        if self.last.len() == CHAIN_RECENT {
             self.last.pop_front();
         }
         self.last.push_back(time);
@@ -657,17 +601,14 @@ pub struct Governor {
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
     month: Option<MonthCount>,
-    /// The chain times of the writer: L and the chain floor.
+    /// The chain times of the writer of the bulk lane: L.
     chain_times: watch::Receiver<ChainTimes>,
     /// The writer publishes the time at which the chain took the epoch in flight, and `None` at its acknowledgement.
     chain_running: watch::Receiver<Option<SystemTime>>,
     /// `ChainTimes::ended` at the last tick.
     chains_ended: u64,
-    /// The epoch length the writer uses.
-    epoch_tx: watch::Sender<Duration>,
     metrics: StoreMetrics,
     state: State,
-    pressed: bool,
     reason: String,
     /// The state of the last line at `info`; that of the row in the tick of a job, which starts with no state.
     said: Option<State>,
@@ -684,9 +625,10 @@ pub struct Governor {
 }
 
 impl Governor {
-    /// A governor that no writer feeds (the tick of a job while collect is stopped) gets the two chain receivers of
-    /// senders it dropped: no chain is in flight, so L is 0. `collect` gives the `collect` part of the row; a governor
-    /// that no collect feeds gets the receiver of a dropped sender of `null`, and its row keeps the part as it was.
+    /// `chain_times` and `chain_running`: those of the writer of the bulk lane. A governor that no writer feeds (the
+    /// tick of a job while collect is stopped) gets the two chain receivers of senders it dropped: no chain is in
+    /// flight, so L is 0. `collect` gives the `collect` part of the row; a governor that no collect feeds gets the
+    /// receiver of a dropped sender of `null`, and its row keeps the part as it was.
     #[allow(
         clippy::too_many_arguments,
         reason = "one handle per input of the governor, each from another owner"
@@ -697,12 +639,10 @@ impl Governor {
         received: Received,
         chain_times: watch::Receiver<ChainTimes>,
         chain_running: watch::Receiver<Option<SystemTime>>,
-        epoch_tx: watch::Sender<Duration>,
         collect: watch::Receiver<serde_json::Value>,
         metrics: StoreMetrics,
     ) -> Governor {
         credit.set(State::START.credit);
-        epoch_tx.send_replace(State::START.epoch);
         Governor {
             credit,
             limits,
@@ -713,10 +653,8 @@ impl Governor {
             chain_times,
             chain_running,
             chains_ended: 0,
-            epoch_tx,
             metrics,
             state: State::START,
-            pressed: false,
             reason: "start".to_owned(),
             said: None,
             zero_since: None,
@@ -742,7 +680,6 @@ impl Governor {
             Received::default(),
             watch::channel(ChainTimes::default()).1,
             watch::channel(None).1,
-            watch::channel(EPOCH_MIN).0,
             watch::channel(serde_json::Value::Null).1,
             StoreMetrics::default(),
         );
@@ -761,7 +698,7 @@ impl Governor {
         }
     }
 
-    /// One tick at `at`: read, decide, set the credit and the epoch, write the row and the metrics. An engine that
+    /// One tick at `at`: read, decide, set the credit, write the row and the metrics. An engine that
     /// cannot be read halves the credit and holds new NIP-77 sessions: no signal is no proof of calm. Before the first
     /// read no row is written: an old or absent row is no go-ahead. The count of the month comes from the row at the
     /// first tick, so a restart keeps the bytes used; until that read succeeds no tick decides. The error is the one of
@@ -806,37 +743,26 @@ impl Governor {
         // The chain in flight first: the writer publishes the time of a chain before it ends the flight, so a chain
         // that ends between the two reads is in one of them.
         let running = *self.chain_running.borrow();
-        let (floor, chain) = {
+        let chain = {
             let ChainTimes { last, ended } = &*self.chain_times.borrow();
             let since = std::mem::replace(&mut self.chains_ended, *ended) != *ended;
-            (
-                chain_floor(last),
-                chain_ratio(last, since, running, at, self.state.epoch),
-            )
+            chain_ratio(last, since, running, at)
         };
         // The first read of the counters is only the base of the next difference.
         let based = self.counters.is_some();
         // The first read of collect's governor counts the rows of `wanted`: a restore leaves other counts beside them
         // (`wanted::recount`).
         let recount = !self.job && !based;
-        let (next, pressed, reason, read) = match read(store, recount).await {
+        let (next, reason, read) = match read(store, recount).await {
             Ok(r) => {
-                let s = self.signals(&r, chain, floor);
+                let s = self.signals(&r, chain);
                 let mut sizes = Sizes::of(self.limits.disk_free_min, r.volume, &r.partitions, at);
                 let guards = self.guards(r.volume, sizes.disk_free_min_bytes);
                 if sizes.disk_free_min_bytes == 0 {
                     sizes.disk_free_min_bytes = kept_free_min.unwrap_or(0);
                 }
-                let step = step(
-                    &s,
-                    &self.state,
-                    self.pressed,
-                    max,
-                    self.wanted_max,
-                    &guards,
-                    spent,
-                );
-                (step.state, step.pressed, step.reason, Some((s, sizes)))
+                let step = step(&s, &self.state, max, self.wanted_max, &guards, spent);
+                (step.state, step.reason, Some((s, sizes)))
             }
             Err(e) => {
                 tracing::warn!(error = %e, "governor: the engines cannot be read");
@@ -850,7 +776,7 @@ impl Governor {
                 }
                 let reason =
                     (next != self.state).then(|| format!("halve: engine read failed: {e}"));
-                (next, self.pressed, reason, None)
+                (next, reason, None)
             }
         };
         if let Some(reason) = reason {
@@ -858,7 +784,6 @@ impl Governor {
                 ($level:ident) => {
                     tracing::$level!(
                         credit = next.credit,
-                        epoch_ms = next.epoch.as_millis(),
                         live = next.live.as_str(),
                         bulk = next.bulk.as_str(),
                         disk = next.disk.as_str(),
@@ -883,11 +808,7 @@ impl Governor {
         }
         self.credit.set(next.credit);
         self.zero_since = (max > 0 && next.credit == 0).then(|| self.zero_since.unwrap_or(at));
-        if next.epoch != self.state.epoch {
-            self.epoch_tx.send_replace(next.epoch);
-        }
         self.state = next;
-        self.pressed = pressed;
         let known = read.is_some();
         // The delayed and rejected inserts of this tick: none known when the counters were not read now or had no base.
         let tick_counts = read
@@ -900,7 +821,6 @@ impl Governor {
         self.metrics
             .governor_credit_ratio
             .set(ratio(next.credit, max));
-        self.metrics.epoch_seconds.set(next.epoch.as_secs_f64());
         let Some((s, sizes)) = &self.last else {
             return Ok(next);
         };
@@ -920,11 +840,15 @@ impl Governor {
         if let Some(since) = self.zero_since {
             stages["store"]["credit_zero_since_ms"] = unix_ms(since).into();
         }
-        // The limit of the epoch transaction, which the writer sets on the metrics that collect gives both: the row
-        // carries it for `CommitSlow` (docs/spec/flow.md#commit-limit). 0: no writer, or no transaction yet.
-        let commit_limit =
-            Duration::try_from_secs_f64(self.metrics.epoch_commit_limit_seconds.get())
-                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        // The longer limit of the epoch transactions of the two lanes, which the writers set on the metrics that
+        // collect gives them too: the row carries it for `CommitSlow` (docs/spec/flow.md#commit-limit). 0: no writer,
+        // or no transaction yet.
+        let limits = Lane::ALL.map(|lane| {
+            let limit = &self.metrics.epoch_commit_limit_seconds;
+            limit.get(&LaneLabel::of(lane)).map_or(0.0, |g| g.get())
+        });
+        let commit_limit = Duration::try_from_secs_f64(limits[0].max(limits[1]))
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         if commit_limit > 0 {
             stages["store"]["commit_limit_ms"] = commit_limit.into();
         }
@@ -935,7 +859,6 @@ impl Governor {
             at,
             credit: int(next.credit),
             cap: int(max),
-            epoch_ms: i32::try_from(next.epoch.as_millis()).unwrap_or(i32::MAX),
             live: next.live,
             bulk: next.bulk,
             guard: next.disk,
@@ -972,7 +895,7 @@ impl Governor {
     }
 
     /// The signals of a reading; updates the counter memory and the engine metrics.
-    fn signals(&mut self, r: &Reading, chain_ratio: f64, chain_floor: Duration) -> Signals {
+    fn signals(&mut self, r: &Reading, chain_ratio: f64) -> Signals {
         let now = Counters {
             uptime: r.uptime,
             delayed: r.delayed,
@@ -998,7 +921,6 @@ impl Governor {
             rejected_inserts: rejected,
             disk_free: r.volume.free,
             wanted,
-            chain_floor,
         };
         let m = &self.metrics;
         m.parts_max.clear();
@@ -1020,45 +942,33 @@ impl Governor {
 }
 
 /// L at the tick `at` (docs/spec/flow.md#governor): the longer of the median (the nearest rank) of the last
-/// `CHAIN_RECENT` of `chains` and half the age of the chain that took its epoch at `running`, / the epoch length. So L
-/// is above 0.5 with 4 slow chains of 6, or with one that is older than its epoch, never with one slow chain that
-/// ended. A chain stuck in a disk stall writes no part and delays no insert, so only its age shows it. With no chain in
-/// flight and none `ended` since the last tick nothing waits on the disk (a paused or closed writer keeps its old
-/// times), and L is 0. A wall clock set back gives an age of 0.
+/// `CHAIN_RECENT` epochs of the bulk lane, with the times `chains`, and half the age of its chain that took its epoch
+/// at `running`, / the length of its epoch. So L is above 0.5 with 4 slow chains of 6, or with one that is older than
+/// its epoch, never with one slow chain that ended. A chain stuck in a disk stall writes no part and delays no insert,
+/// so only its age shows it. With no chain in flight and none `ended` since the last tick nothing waits on the disk (a
+/// paused or closed writer keeps its old times), and L is 0. A wall clock set back gives an age of 0.
 fn chain_ratio(
     chains: &VecDeque<Duration>,
     ended: bool,
     running: Option<SystemTime>,
     at: SystemTime,
-    epoch: Duration,
 ) -> f64 {
     if !ended && running.is_none() {
         return 0.0;
     }
-    let recent: VecDeque<Duration> = chains.iter().rev().take(CHAIN_RECENT).copied().collect();
-    let median = if recent.len() == CHAIN_RECENT {
-        nearest_rank(&recent, 50)
+    let median = if chains.len() == CHAIN_RECENT {
+        nearest_rank(chains, 50)
     } else {
         Duration::ZERO
     };
     let age = running
         .and_then(|taken| at.duration_since(taken).ok())
         .unwrap_or_default();
-    median.max(age / 2).as_secs_f64() / epoch.as_secs_f64()
-}
-
-/// The chain floor of the chain times `chains` (docs/spec/flow.md#chain-floor): 5 × their p95 (the nearest rank),
-/// between `EPOCH_MIN` and `EPOCH_MAX`; `EPOCH_MIN` with fewer than `CHAIN_MIN` times. Why the p95 and not the median
-/// of L: the floor must hold for nearly every chain, or L passes 0.25 again at the next slow one.
-fn chain_floor(chains: &VecDeque<Duration>) -> Duration {
-    if chains.len() < CHAIN_MIN {
-        return EPOCH_MIN;
-    }
-    (nearest_rank(chains, 95) * CHAIN_FLOOR_FACTOR).clamp(EPOCH_MIN, EPOCH_MAX)
+    median.max(age / 2).as_secs_f64() / Lane::Bulk.epoch().as_secs_f64()
 }
 
 /// The nearest-rank `percent` percentile of `times`: the smallest time with at least `percent`% of the times at or
-/// below it; 0 with no time. The chain floor, L and the limit of the epoch transaction (`writer::commit_limit`) use it.
+/// below it; 0 with no time. L and the limit of the epoch transaction (`writer::commit_limit`) use it.
 pub(crate) fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Duration {
     let mut sorted: Vec<Duration> = times.iter().copied().collect();
     sorted.sort_unstable();
@@ -1073,7 +983,7 @@ pub(crate) fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Durati
 /// The sizes of the `store` part of the row, under its keys (docs/spec/flow.md#status).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Sizes {
-    /// The active parts of every table, record and derived: both fill the disk that the guards watch.
+    /// `disk::table_bytes`: the active parts of the record and of what is derived from it.
     tables_bytes: u64,
     /// The disk of the storage policies with the lowest free space.
     volume_bytes: u64,
@@ -1165,7 +1075,7 @@ impl Sizes {
     /// The sizes of one reading at `at`, so `"auto"` follows a partition that grows.
     fn of(min: DiskFreeMin, volume: Volume, partitions: &[PartitionSize], at: SystemTime) -> Sizes {
         Sizes {
-            tables_bytes: partitions.iter().map(|p| p.bytes).sum(),
+            tables_bytes: disk::table_bytes(partitions),
             volume_bytes: volume.total,
             disk_free_min_bytes: min.value(volume, partitions),
             largest_partition: min.follows(partitions).map(|p| Largest {
@@ -1229,7 +1139,6 @@ mod logs {
             bulk: Bulk::MayStart,
             disk: Disk::None,
             neg: Neg::MayStart,
-            ..State::START
         };
         let mut said = None;
         let mut lines = Vec::new();
@@ -1264,10 +1173,9 @@ mod logs {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use super::{Counters, DiskFreeMin, PartitionSize, Sizes, Volume, chain_floor, chain_ratio};
+    use super::{ChainTimes, Counters, DiskFreeMin, PartitionSize, Sizes, Volume, chain_ratio};
 
     // Property: the `store` part of a reading holds the bytes of every table, the volume, `disk_free_min` with the
     // partition that `"auto"` follows (the largest one of a record table, also when the 10 GB floor is above it), the
@@ -1377,84 +1285,46 @@ mod tests {
     }
 
     // Property: L is the longer of the median of the last 6 chain times and half the age of the chain in flight, over
-    // the epoch length: one slow chain, or three of 6, are not hot, four are; a chain is hot once it is older than its
-    // epoch, and still calm at a third of it; fewer than 6 times have no median; older times than the last 6 do not
-    // count; 0 with no chain in flight and none ended (a paused writer, or no writer at all), whatever the old times
-    // are. Source of truth: the L row and the hot (0.5) and calm (0.25) thresholds of docs/spec/flow.md#governor, by
-    // hand per case.
+    // the 10 s epoch of the bulk lane: one slow chain, or three of 6, are not hot, four are; a chain is hot once it is
+    // older than its epoch, and still calm at a third of it; fewer than 6 times have no median; older times than the
+    // last 6 do not count; 0 with no chain in flight and none ended (a paused writer, or no writer at all), whatever
+    // the old times are. Source of truth: the L row and the hot (0.5) and calm (0.25) thresholds of
+    // docs/spec/flow.md#governor, by hand per case.
     #[test]
     fn chain_ratio_cases() {
         let at = UNIX_EPOCH + Duration::from_secs(1_000);
         let ago = |ms| Some(at - Duration::from_millis(ms));
-        // The chain times in ms, one ended in the tick, the chain in flight taken this long ago, epoch s, L.
-        type Case<'a> = (&'a [u64], bool, Option<SystemTime>, u64, f64);
-        let cases: [Case<'_>; 15] = [
-            (&[], false, None, 2, 0.0),
-            (&[], false, None, 10, 0.0),
-            (&[9_000; 6], false, None, 2, 0.0),
-            (&[9_000], true, None, 2, 0.0),
-            (&[9_000; 5], true, None, 2, 0.0),
-            (&[200; 6], true, None, 2, 0.1),
-            (&[200, 200, 200, 200, 200, 9_000], true, None, 2, 0.1),
-            (&[200, 9_000, 200, 9_000, 200, 9_000], true, None, 2, 0.1),
-            (&[200, 9_000, 9_000, 9_000, 200, 9_000], true, None, 2, 4.5),
+        // The chain times in ms, one ended in the tick, the chain in flight taken this long ago, L.
+        type Case<'a> = (&'a [u64], bool, Option<SystemTime>, f64);
+        let cases: [Case<'_>; 13] = [
+            (&[], false, None, 0.0),
+            (&[9_000; 6], false, None, 0.0),
+            (&[9_000], true, None, 0.0),
+            (&[9_000; 5], true, None, 0.0),
+            (&[1_000; 6], true, None, 0.1),
+            (&[1_000, 1_000, 1_000, 1_000, 1_000, 9_000], true, None, 0.1),
+            (&[1_000, 9_000, 1_000, 9_000, 1_000, 9_000], true, None, 0.1),
+            (&[1_000, 9_000, 9_000, 9_000, 1_000, 9_000], true, None, 0.9),
             (
-                &[9_000, 9_000, 9_000, 100, 200, 300, 400, 500, 600],
+                &[9_000, 9_000, 9_000, 100, 200, 1_500, 1_600, 1_700, 1_800],
                 true,
                 None,
-                2,
                 0.15,
             ),
-            (&[1_500; 6], false, ago(100), 10, 0.15),
-            (&[], false, ago(3_300), 10, 0.165),
-            (&[200; 6], true, ago(10_000), 10, 0.5),
-            (&[200; 6], false, ago(10_200), 10, 0.51),
-            (&[200; 6], true, Some(at + Duration::from_secs(1)), 2, 0.1),
+            (&[], false, ago(3_300), 0.165),
+            (&[1_000; 6], true, ago(10_000), 0.5),
+            (&[1_000; 6], false, ago(10_200), 0.51),
+            (&[1_000; 6], true, Some(at + Duration::from_secs(1)), 0.1),
         ];
-        for (chains, ended, running, epoch, want) in cases {
-            let times = chains.iter().map(|m| Duration::from_millis(*m)).collect();
-            let got = chain_ratio(&times, ended, running, at, Duration::from_secs(epoch));
+        for (chains, ended, running, want) in cases {
+            let mut times = ChainTimes::default();
+            for ms in chains {
+                times.push(Duration::from_millis(*ms));
+            }
+            let got = chain_ratio(&times.last, ended, running, at);
             assert!(
                 (got - want).abs() < 1e-9,
-                "{chains:?} {ended} {running:?} {epoch} s: {got}, want {want}"
-            );
-        }
-    }
-
-    // Property: the chain floor is 5 x the nearest-rank p95 of the chain times, within 2 s and 10 s; 2 s with fewer
-    // than 20 times, however slow; from 20 times on, the slowest one alone is above the p95 and does not move it, two
-    // of 30 are not.
-    // Source of truth: the nearest-rank definition (the smallest value with at least 95% of the values at or below
-    // it: for 20 values the 19th, for 30 the 29th) and the bounds of docs/spec/flow.md#chain-floor, by hand per case.
-    #[test]
-    fn chain_floor_cases() {
-        let ms = |v: &[u64]| -> VecDeque<Duration> {
-            v.iter().map(|m| Duration::from_millis(*m)).collect()
-        };
-        let times = |parts: &[(usize, u64)]| -> Vec<u64> {
-            parts
-                .iter()
-                .flat_map(|&(n, ms)| std::iter::repeat_n(ms, n))
-                .collect()
-        };
-        // (chain times, floor in ms)
-        let cases: [(Vec<u64>, u64); 10] = [
-            (vec![], 2_000),
-            (vec![9_000], 2_000),
-            (times(&[(19, 900)]), 2_000),
-            (times(&[(20, 399)]), 2_000),
-            (times(&[(20, 401)]), 2_005),
-            (times(&[(19, 500), (1, 9_000)]), 2_500),
-            (times(&[(29, 500), (1, 9_000)]), 2_500),
-            (times(&[(28, 500), (2, 9_000)]), 10_000),
-            (times(&[(10, 100), (10, 600), (10, 700)]), 3_500),
-            (times(&[(30, 2_500)]), 10_000),
-        ];
-        for (times, want) in cases {
-            assert_eq!(
-                chain_floor(&ms(&times)),
-                Duration::from_millis(want),
-                "{times:?}"
+                "{chains:?} {ended} {running:?}: {got}, want {want}"
             );
         }
     }

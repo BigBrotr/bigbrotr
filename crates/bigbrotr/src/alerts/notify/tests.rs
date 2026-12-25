@@ -404,7 +404,7 @@ async fn heartbeat_stops_when_unhealthy() {
     let mut c = courier(None, Some(url));
     let ok = calm();
     let mut warn = calm();
-    warn.repeated_bodies = Some(0.5);
+    warn.clock_offset_s = Some(120);
     let mut fail = calm();
     fail.roles = vec![crate::alerts::tests::role("collect", 31_000)];
     let mut paused = calm();
@@ -540,6 +540,7 @@ async fn notify_text_for_chat() {
                 age_ms: Some(hours * 3_600_000),
                 none_done: false,
                 chain_bad: None,
+                record_bad: 0,
                 late_proof: None,
             }),
             ..asked(&relays)
@@ -628,6 +629,7 @@ async fn notify_has_no_relay_bytes() {
             age_ms: Some(27 * 3_600_000),
             none_done: false,
             chain_bad: None,
+            record_bad: 0,
             late_proof: None,
         }),
         ..asked(&relays)

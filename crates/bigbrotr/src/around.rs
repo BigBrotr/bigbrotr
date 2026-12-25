@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_census::places::gives_places;
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::sign::RANK_ALGORITHM;
@@ -75,6 +76,7 @@ pub(crate) fn compare(
     let publish = publication::publication(checked, &urls, &env);
     let rank = rank(checked, &urls, env);
     memory(checked, root);
+    places(checked);
     Around {
         relays,
         keep,
@@ -88,7 +90,8 @@ pub(crate) fn compare(
 /// What the archive in the engines at `urls` holds of the contents that `content_max = "16KiB"` leaves out.
 fn large_content(checked: &mut Checked, urls: Urls) -> Option<LargePlan> {
     let (config, _) = checked.valid.as_ref()?;
-    let is_stored = (0..=u16::MAX).any(|k| config.kinds.level(k) == Level::Full);
+    let mut levels = config.kinds.policy().runs().map(|(_, level)| level);
+    let is_stored = levels.any(|level| level == Level::Full);
     let is_limited = config.kinds.content_max.is_some_and(|most| most <= LARGE);
     // `search` says when the engines do not answer, or cannot be named.
     let (clickhouse, postgres) = urls.ok().flatten().filter(|_| is_stored && !is_limited)?;
@@ -645,6 +648,22 @@ fn memory(checked: &mut Checked, root: &Path) {
             warn(checked, "resources.memory", "machine-memory", message);
         }
         Some(_) => {}
+    }
+}
+
+/// Warns when the file of `[census] geo_database` has no places. One that cannot be read here is the census's to say.
+fn places(checked: &mut Checked) {
+    let file = checked.valid.as_ref();
+    let Some(file) = file.and_then(|(config, _)| config.census.geo_database.clone()) else {
+        return;
+    };
+    if gives_places(Path::new(&file)) == Some(false) {
+        let message = format!(
+            "geo_database = {} holds countries and no places, so no relay gets a point on the map and no 30166 a g \
+             tag; put a city file there",
+            serde_json::Value::from(file)
+        );
+        warn(checked, "census.geo_database", "geo-places", message);
     }
 }
 

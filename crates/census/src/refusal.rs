@@ -115,7 +115,7 @@ pub fn pace(p: &Pace, form: &Form) -> Option<String> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use bigbrotr_core::doc::{LimitedAnswer, LimitedRounds, PaceFields, RefusedAnswer};
+    use bigbrotr_core::doc::{LimitedAnswer, LimitedRounds, PaceFields, RefusedAnswer, RefusedBy};
     use bigbrotr_core::relay_state::CheckReason;
 
     use super::*;
@@ -154,6 +154,8 @@ mod tests {
             last_ms: Some(CLOCK),
             paused_until_ms: Some(CLOCK),
             since_ms: Some(DAY),
+            by: RefusedBy::default(),
+            login_ms: None,
             words: Some(words),
             answer: Some(RefusedAnswer {
                 http_status: Some(status),

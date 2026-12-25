@@ -11,8 +11,10 @@ and the traffic are the cost.
   the packages of [Docker itself](https://docs.docker.com/engine/install/).
 - Your user can run `docker` without `sudo`. Docker gives such a user the rights of root, so take one that you trust with
   them. BigBrotr runs as that user, and every file of it is yours.
-- Outgoing connections to relays, mostly on port 443. No port has to be open to the internet, but 80 and 443 when you
-  give the [pages](operate.md#pages) a public name.
+- Outgoing connections to relays, mostly on port 443. With fewer than nine relays, also with your own one alone, BigBrotr
+  asks three others of the list that comes with it every 5 minutes: when none answers, the fault is your network and not
+  the relay. `canary` in `[census]` of `bigbrotr.toml` names the relays to ask in their place.
+- No port has to be open to the internet, but 80 and 443 when you give the [pages](operate.md#pages) a public name.
 - A clock that is right (`chrony` or `systemd-timesyncd`): the first sighting of an event is a time of your host.
 
 A hard disk is not supported: the engine writes and joins many files, and a disk with a moving head does not keep up. `init`
@@ -27,8 +29,8 @@ on, and **history** is what it has from before.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 11 GB of memory available to BigBrotr, and an SSD for the disk row |
-| Memory for BigBrotr | 6 GB | 11 GB |
+| Machine | 4 cores, 8 GB of RAM, 250 GB of SSD: the smallest supported | 9 GB of memory available to BigBrotr, and an SSD for the disk row |
+| Memory for BigBrotr | 6 GB | 9 GB |
 | Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
 | Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
 | Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |

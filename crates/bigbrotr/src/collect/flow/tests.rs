@@ -31,14 +31,14 @@ use bigbrotr_store::migrations::{
 };
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::pg::rows::{self, relay_status};
-use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::writer::{Ack, ColdBytes, Hot};
+use bigbrotr_store::testkit::{self, Chains, Manual, TempDb};
+use bigbrotr_store::writer::{Ack, ColdBytes, Hot, Lane, Lanes};
 use prometheus_client::registry::Registry;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 use super::super::StoreIds;
-use super::super::admit::{self, Admission};
+use super::super::admit::{self, Admission, Inbox, one_sink};
 use super::super::evidence::Evidence;
 use super::super::metrics;
 use super::super::rows::{Board, Rows};
@@ -175,15 +175,17 @@ async fn guard_closes_subscriptions() {
     let relays = relays(&db, &net, 3).await;
     let flood = relays[2].0;
 
-    let writer = db.writer().await;
+    let writers = db.writers().await;
     let ids: Arc<dyn Ids> = Arc::new(StoreIds {
-        block: Mutex::new(writer.session_ids()),
+        block: Mutex::new(writers.live.session_ids()),
     });
-    let (items, items_rx) = mpsc::channel(512);
-    let (acks_tx, mut acks) = watch::channel(None);
-    let cold = writer.cold();
-    let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
-    let store = Arc::new(db.store_as("collect").await);
+    let Chains {
+        rows: items,
+        mut acks,
+        cold,
+        run: chain,
+        ..
+    } = testkit::chains(writers);
     let map = admit::SharedMap::default();
     let shares = Shares::new(
         Sample {
@@ -194,8 +196,10 @@ async fn guard_closes_subscriptions() {
     );
     let mut registry = Registry::default();
     let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
+    let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
     let admission = Admission {
-        read: admit::read_of(Arc::clone(&store)),
+        read,
+        listed,
         want,
         announcers,
         bounds: admit::Bounds::default(),
@@ -215,8 +219,7 @@ async fn guard_closes_subscriptions() {
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
     let stage = tokio::spawn(admit::stage(
-        stage_rx,
-        stage_tx.clone(),
+        Inbox::one(stage_rx, stage_tx.clone()),
         items,
         acks.clone(),
         admission,
@@ -267,7 +270,7 @@ async fn guard_closes_subscriptions() {
                     actor::Stored::default(),
                     shared.clone(),
                     pool.clone(),
-                    tap.clone(),
+                    one_sink(tap.clone()),
                 );
                 (*id, Acting::with_live(a))
             })
@@ -312,7 +315,7 @@ async fn guard_closes_subscriptions() {
             {
                 break;
             }
-            acks.changed().await.unwrap();
+            changed(&mut acks).await;
         }
     })
     .await
@@ -430,13 +433,11 @@ fn cold_hold_keeps_the_governor_credit() {
         Shares::default(),
         config::COLD_PER_RELAY,
     );
-    let mut cold = ColdBytes::default();
     wanted.set(800);
-    steer.credit(&cold, None);
+    steer.credit(false, None);
     let before = pool.try_take(PoolKind::History, 300).unwrap();
 
-    cold.hold = true;
-    steer.credit(&cold, None);
+    steer.credit(true, None);
     assert_eq!(pool.credit().get(), 0);
     assert!(pool.try_take(PoolKind::History, 1).is_none());
     assert_eq!(
@@ -446,12 +447,11 @@ fn cold_hold_keeps_the_governor_credit() {
     );
     // A tick during the hold: the governor raises its credit, the pool stays at 0.
     wanted.set(1_000);
-    steer.credit(&cold, None);
+    steer.credit(true, None);
     assert!(pool.try_take(PoolKind::History, 1).is_none());
     assert_eq!(wanted.get(), 1_000);
 
-    cold.hold = false;
-    steer.credit(&cold, None);
+    steer.credit(false, None);
     assert_eq!(
         pool.credit().get(),
         1_000,
@@ -541,11 +541,7 @@ fn history_is_woken_when_it_may_start_more() {
     for (case, changes, woken, credit) in cases {
         for &(credit, hold, neg) in changes {
             wanted.set(credit);
-            let cold = ColdBytes {
-                hold,
-                ..ColdBytes::default()
-            };
-            steer.credit(&cold, neg);
+            steer.credit(hold, neg);
         }
         assert_eq!(runner.has_changed().unwrap(), woken, "{case}");
         assert_eq!(pool.credit().get(), credit, "{case}");
@@ -559,6 +555,11 @@ fn id(n: u64) -> EventId {
     b[..8].copy_from_slice(&n.to_le_bytes());
     EventId(b)
 }
+
+const NEW: New = New {
+    created_at: 0,
+    unsure: false,
+};
 
 /// The sampled ids of `shares` whose first relay is still alone on them, by relay.
 fn alone(shares: &Shares) -> HashMap<RelayId, usize> {
@@ -582,17 +583,17 @@ fn no_other_counts_only_this_relay() {
     let now = 1_000 * 3_600_000;
     let methods = [Method::Live, Method::Req, Method::Neg];
     for n in 0..60_000 {
-        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
         let by = methods[usize::try_from(n % 3).unwrap()];
         shares.copy(RelayId(2), &id(n), by, None, now);
     }
     for n in 60_000..100_000 {
-        shares.copy(RelayId(3), &id(n), Method::Live, Some(0), now);
+        shares.copy(RelayId(3), &id(n), Method::Live, Some(NEW), now);
         shares.copy(RelayId(3), &id(n), Method::Live, None, now);
     }
     // History bodies: new, but by `req`, so in no share and not in the sample's total.
     for n in 100_000..200_000 {
-        shares.copy(RelayId(4), &id(n), Method::Req, Some(0), now);
+        shares.copy(RelayId(4), &id(n), Method::Req, Some(NEW), now);
     }
     let sampled = shares.day.lock().unwrap().ids.len();
     // 100,000 / 64 = 1,562; 6 standard deviations either way.
@@ -605,6 +606,39 @@ fn no_other_counts_only_this_relay() {
     assert!(!alone(&shares).contains_key(&RelayId(1)));
 }
 
+// Property: an event that the record already has is in no share, once the chain has read its key. A body that a copy made
+// new stays, also when its id comes as unsure again after the dedupe map lost it: its first relay is only no longer
+// alone on it. Source of truth: docs/spec/flow.md#seen-on-no-other; the counts by hand, in both spans.
+#[test]
+fn a_stored_event_is_in_no_share() {
+    let every = Sample { every: 1, floor: 1 };
+    let shares = Shares::new(every, every);
+    let now = 1_000 * 3_600_000;
+    let created_at = u64::try_from(now / 1_000).unwrap();
+    let new = |unsure| Some(New { created_at, unsure });
+    let live = |relay, n, unsure| {
+        shares.copy(RelayId(relay), &id(n), Method::Live, new(unsure), now);
+    };
+    let of = |relay| {
+        [shares.of(now), shares.week(now)]
+            .map(|s| s.unwrap().get(&RelayId(relay)).copied().unwrap_or(0.0))
+    };
+    // Relay 1 sends 4 events that no map knows, relay 2 makes 4 new.
+    (0..4).for_each(|n| live(1, n, true));
+    (4..8).for_each(|n| live(2, n, false));
+    assert_eq!((of(1), of(2)), ([0.5; 2], [0.5; 2]));
+    // Three of relay 1's were stored, one of them also given by relay 3 meanwhile; the fourth is new.
+    shares.copy(RelayId(3), &id(0), Method::Req, None, now);
+    let read: Vec<_> = (0..4).map(|n| (id(n), n < 3)).collect();
+    shares.read(&read);
+    assert_eq!((of(1), of(2)), ([0.2; 2], [0.8; 2]), "1 and 4 of 5");
+    // The map lost two ids: relay 1 sends its own again, and relay 3 one of relay 2.
+    live(1, 3, true);
+    live(3, 4, true);
+    shares.read(&[(id(3), true), (id(4), true)]);
+    assert_eq!((of(1), of(2)), ([0.2; 2], [0.6; 2]), "1 and 3 of 5");
+}
+
 // Property: below the floor of sampled ids no relay has a share, even one alone on every body; at the floor it has.
 // The key of each process draws its own sample. Source of truth: docs/spec/flow.md#seen-on-no-other (fewer than 1,000
 // sampled ids: no share; a hash under a key of the process); the counts by hand.
@@ -614,7 +648,7 @@ fn no_other_floor_and_key() {
     let shares = Shares::default();
     // 30,000 / 64 = 469 sampled ids, far under 1,000.
     for n in 0..30_000 {
-        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
     }
     assert!(shares.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty());
     let few = Shares::new(
@@ -625,18 +659,18 @@ fn no_other_floor_and_key() {
         SAMPLE,
     );
     for n in 0..9 {
-        few.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
+        few.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
     }
     assert!(
         few.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty(),
         "9 ids of 10"
     );
-    few.copy(RelayId(1), &id(9), Method::Live, Some(0), now);
+    few.copy(RelayId(1), &id(9), Method::Live, Some(NEW), now);
     assert_eq!(few.above(SEEN_ON_NO_OTHER_HIGH, now), [RelayId(1)].into());
     // Two processes sample other ids: a relay cannot learn the sample of one from another.
     let other = Shares::default();
     for n in 0..30_000 {
-        other.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
+        other.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
     }
     let (a, b) = (shares.day.lock().unwrap(), other.day.lock().unwrap());
     let both = a.ids.keys().filter(|k| b.ids.contains_key(k)).count();
@@ -654,11 +688,17 @@ fn no_other_of_the_last_24_hours() {
     let hour = 3_600_000;
     let start = 1_000 * hour;
     for n in 0..6 {
-        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), start);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(NEW), start);
     }
     for n in 6..8 {
-        shares.copy(RelayId(2), &id(n), Method::Live, Some(0), start + hour);
-        shares.copy(RelayId(3), &id(n + 2), Method::Live, Some(0), start + hour);
+        shares.copy(RelayId(2), &id(n), Method::Live, Some(NEW), start + hour);
+        shares.copy(
+            RelayId(3),
+            &id(n + 2),
+            Method::Live,
+            Some(NEW),
+            start + hour,
+        );
     }
     // 6, 2, 2 of 10: only relay 1 is above 25%.
     assert_eq!(
@@ -682,7 +722,7 @@ fn no_other_of_the_last_24_hours() {
         RelayId(5),
         &id(11),
         Method::Live,
-        Some(0),
+        Some(NEW),
         start + 24 * hour,
     );
     assert_eq!(shares.day.lock().unwrap().ids.len(), 5);
@@ -691,7 +731,13 @@ fn no_other_of_the_last_24_hours() {
     // One of 4 is exactly 25%: not above.
     let even = Shares::new(Sample { every: 1, floor: 1 }, SAMPLE);
     for r in 1..=4 {
-        even.copy(RelayId(r), &id(u64::from(r)), Method::Live, Some(0), start);
+        even.copy(
+            RelayId(r),
+            &id(u64::from(r)),
+            Method::Live,
+            Some(NEW),
+            start,
+        );
     }
     assert!(even.above(SEEN_ON_NO_OTHER_HIGH, start).is_empty());
     let empty = Shares::default();
@@ -712,7 +758,12 @@ fn no_other_of_the_last_24_hours() {
 fn share_of_the_last_7_days() {
     let (hour, day) = (3_600_000, 86_400_000);
     let now = 20_000 * day;
-    let s = |ms: i64| Some(u64::try_from(ms / 1_000).unwrap());
+    let s = |ms: i64| {
+        Some(New {
+            created_at: u64::try_from(ms / 1_000).unwrap(),
+            unsure: false,
+        })
+    };
     let shares = Shares::new(SAMPLE, Sample { every: 1, floor: 1 });
     for n in 0..6 {
         shares.copy(RelayId(1), &id(n), Method::Req, s(now - 6 * day), now);
@@ -969,11 +1020,11 @@ struct Role {
     flow: tokio::task::JoinHandle<(Writing, Result<Schema, std::borrow::Cow<'static, str>>)>,
     /// What the flow asks of the role at a read of the schema lock: the pause, or the end with no clean stop.
     asked: oneshot::Receiver<Asked>,
-    /// The chain in flight, as the writer publishes it to the governor.
-    running: watch::Receiver<Option<SystemTime>>,
-    /// The cold bytes, as the writer publishes them to the rows.
-    cold: watch::Receiver<ColdBytes>,
-    acks: watch::Receiver<Option<Ack>>,
+    /// The chain of each lane in flight, as its writer publishes it.
+    running: Lanes<watch::Receiver<Option<SystemTime>>>,
+    /// The cold bytes, as each writer publishes them to the rows.
+    cold: Lanes<watch::Receiver<ColdBytes>>,
+    acks: Lanes<watch::Receiver<Option<Ack>>>,
     /// The dedupe map of the stage and the actors.
     map: admit::SharedMap,
     /// The tally of the stage summary, as the stage and the flow feed it.
@@ -990,14 +1041,41 @@ struct Role {
     chain: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
 }
 
-/// What a test sets in the chain of `Role::start_with`; the epoch length is the governor's, as in the role.
+/// What a test sets in the chains of `Role::start_with`.
+type Clocks = Lanes<Arc<dyn store_chain::Clock>>;
+
+fn wall() -> Clocks {
+    Lanes {
+        live: Arc::new(store_chain::Wall),
+        bulk: Arc::new(testkit::Short(Lane::Bulk)),
+    }
+}
+
+/// `clock` for the chain of live; history seals no epoch before the end of its input.
+fn live_on(clock: &Manual) -> Clocks {
+    Lanes {
+        live: Arc::new(clock.clone()),
+        bulk: Arc::new(Manual::new(clock.now())),
+    }
+}
+
+/// `clock` for the chain of history.
+fn history_on(clock: &Manual) -> Clocks {
+    Lanes {
+        live: Arc::new(store_chain::Wall),
+        bulk: Arc::new(clock.clone()),
+    }
+}
+
 struct Wiring {
     /// The hot months of the chain; the other months wait as cold rows.
     hot: Hot,
+    /// The cold quota of each lane.
     cold_quota: u64,
-    /// The part of it that stops the reads of one relay.
+    /// The part of it that stops the work of the lane for one relay.
     cold_per_relay: u64,
-    clock: Arc<dyn store_chain::Clock>,
+    /// The clock of the chain of each lane: a test that moves one leaves the other alone.
+    clock: Clocks,
     /// The clock of the admission stage: its ticks, the expiry of the dedupe map, the times of the tally.
     stage: Arc<dyn store_chain::Clock>,
     /// The tap answers each spot check step with no ids (`tap`).
@@ -1015,7 +1093,7 @@ impl Role {
             hot,
             cold_quota: store_chain::COLD_QUOTA_MAX,
             cold_per_relay: config::COLD_PER_RELAY,
-            clock: Arc::new(store_chain::Wall),
+            clock: wall(),
             stage: Arc::new(store_chain::Wall),
             checks: false,
             table: None,
@@ -1041,28 +1119,25 @@ impl Role {
         limits: governor::Limits,
         wiring: Wiring,
     ) -> Role {
-        // The epoch length of the governor goes to the chain, as in the role.
-        let (epoch, epoch_rx) = watch::channel(governor::EPOCH_MIN);
         let store = Arc::new(db.store_on("collect", pg).await);
-        let writer = store.writer().await.unwrap();
-        let writer = writer.with_inputs(store_chain::Inputs {
-            epoch: epoch_rx,
-            hot: watch::channel(wiring.hot).1,
+        let hot = watch::channel(wiring.hot).1;
+        let inputs = |lane| store_chain::Inputs {
+            hot: hot.clone(),
             cold_quota: wiring.cold_quota,
-            clock: wiring.clock,
-        });
-        let (items, items_rx) = mpsc::channel(512);
-        let (acks_tx, acks) = watch::channel(None);
-        let running = writer.chain_running();
-        let cold = writer.cold();
-        let out = ChainOut {
-            cold: writer.cold(),
-            acks: acks.clone(),
-            times: writer.chain_times(),
-            running: writer.chain_running(),
-            cold_per_relay: wiring.cold_per_relay,
+            clock: Arc::clone(wiring.clock.of(lane)),
         };
-        let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
+        let mut writers = db.writers_on(&store).await;
+        writers.live = writers.live.with_inputs(inputs(Lane::Live));
+        writers.bulk = writers.bulk.with_inputs(inputs(Lane::Bulk));
+        let out = ChainOut::of(&writers, wiring.cold_per_relay);
+        let Chains {
+            rows: items,
+            acks,
+            cold,
+            run: chain,
+            ..
+        } = testkit::chains(writers);
+        let running = out.running.clone();
         let map = admit::SharedMap::default();
         let shares = Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
@@ -1075,8 +1150,10 @@ impl Role {
             (shared.table, shared.clock) = (table, clock);
         }
         let (want, announcers) = admit::wanted_of(db.store_on("collect", pg).await);
+        let (read, listed) = admit::reads_at_start(db.store_on("collect", pg).await);
         let admission = Admission {
-            read: admit::read_of(Arc::clone(&store)),
+            read,
+            listed,
             want,
             announcers,
             bounds: admit::Bounds::default(),
@@ -1099,8 +1176,7 @@ impl Role {
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
-            stage_rx,
-            stage_tx.clone(),
+            Inbox::one(stage_rx, stage_tx.clone()),
             items,
             acks.clone(),
             admission,
@@ -1133,7 +1209,7 @@ impl Role {
             (limits, governor::WANTED_MAX),
             Arc::clone(&actors),
             shares,
-            (out, epoch, neg_tx),
+            (out, neg_tx),
             (rows, refused_rx),
             &store_metrics,
             Summary {
@@ -1200,7 +1276,7 @@ impl Role {
             actor::Stored::default(),
             self.shared.clone(),
             self.pool.clone(),
-            self.tap.clone(),
+            one_sink(self.tap.clone()),
         );
         self.actors
             .write()
@@ -1743,7 +1819,10 @@ async fn exclusive_after_end(db: &TempDb, other: &TempDb) {
 /// The highest epoch of the `batch` rows of collect.
 async fn last_batch(db: &TempDb) -> Option<i64> {
     db.postgres()
-        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'collect'", &[])
+        .query_one(
+            "SELECT max(epoch) FROM batch WHERE writer IN ('live', 'bulk')",
+            &[],
+        )
         .await
         .unwrap()
         .get(0)
@@ -1782,7 +1861,7 @@ async fn lost_schema_lock_seen_at_once() {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: Arc::new(clock.clone()),
+        clock: live_on(&clock),
         stage: Arc::new(store_chain::Wall),
         checks: false,
         table: None,
@@ -1804,7 +1883,7 @@ async fn lost_schema_lock_seen_at_once() {
 
     // One epoch acknowledged before the hold.
     due(&clock).await;
-    let first = tokio::time::timeout(DEADLINE, role.acks.wait_for(Option::is_some))
+    let first = tokio::time::timeout(DEADLINE, role.acks.live.wait_for(Option::is_some))
         .await
         .expect("no epoch acknowledged")
         .unwrap()
@@ -1815,12 +1894,12 @@ async fn lost_schema_lock_seen_at_once() {
     assert!(held >= Some(i64::try_from(first).unwrap()), "{held:?}");
     let sealed = due(&clock).await;
     reached("the epoch sealed after the hold is in flight", || async {
-        *role.running.borrow() == Some(at_ms(sealed))
+        *role.running.live.borrow() == Some(at_ms(sealed))
     })
     .await;
     let asked = tokio::select! {
         asked = tokio::time::timeout(DEADLINE, &mut role.asked) => asked.expect("no ask in time").unwrap(),
-        _ = role.acks.wait_for(|a| a.is_some_and(|a| Some(i64::try_from(a.epoch).unwrap()) > held)) => {
+        _ = role.acks.live.wait_for(|a| a.is_some_and(|a| Some(i64::try_from(a.epoch).unwrap()) > held)) => {
             panic!("an epoch acknowledged after the exclusive hold")
         }
     };
@@ -1832,7 +1911,7 @@ async fn lost_schema_lock_seen_at_once() {
         )
     );
     assert_eq!(
-        *role.running.borrow(),
+        *role.running.live.borrow(),
         Some(at_ms(sealed)),
         "the epoch waits"
     );
@@ -2113,6 +2192,7 @@ async fn status_rows_tick() {
     );
     reached("the cold rows of the first relay", || async {
         role.cold
+            .bulk
             .borrow()
             .relays
             .get(&first)
@@ -2126,13 +2206,13 @@ async fn status_rows_tick() {
     // change falls into it.
     let mut s = wall_s();
     let (at, quiet, cold, rows) = loop {
-        let before = (role.snapshots(), role.cold.borrow().clone());
+        let before = (role.snapshots(), role.cold.bulk.borrow().clone());
         let at = UNIX_EPOCH + Duration::from_secs(s + 10);
         s += 20;
         role.tick(at).await;
         let rows = status_rows(&db).await;
         role.tick(UNIX_EPOCH + Duration::from_secs(s)).await;
-        if (role.snapshots(), role.cold.borrow().clone()) == before {
+        if (role.snapshots(), role.cold.bulk.borrow().clone()) == before {
             break (at, before.0, before.1, rows);
         }
         assert!(
@@ -2310,11 +2390,11 @@ async fn status_row_of_a_removed_relay() {
     role.stop().await;
 }
 
-/// The `pinned` of the live cursor of `relay`, by SQL; `None` also with no cursor row.
+/// The `pinned` of the cursor of `relay`, by SQL; `None` also with no cursor row.
 async fn live_pinned(db: &TempDb, relay: RelayId) -> Option<i64> {
     db.postgres()
         .query_opt(
-            "SELECT pinned FROM cursor WHERE relay = $1 AND stream = 'live'",
+            "SELECT pinned FROM cursor WHERE relay = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
@@ -2322,16 +2402,16 @@ async fn live_pinned(db: &TempDb, relay: RelayId) -> Option<i64> {
         .and_then(|r| r.get(0))
 }
 
-// Property: the `relay_status` row of a relay that holds cold rows and had copies rejected holds the `pinned` of its
-// live cursor and the counts of the day by reject reason, as the session ends gave them; a relay with neither holds
-// NULL in both. A collect started again on the same day keeps those counts in the row, also when PostgreSQL refuses its
-// first write: the counts of the earlier process are taken once. Source of truth: the live cursor by SQL;
-// docs/spec/data.md#postgresql (`pinned`, `invalid`: counts by reject reason today); docs/spec/collect.md#verification
-// (the reject reasons, `too_large:<kind>`; `skipped` and `out_of_filter` are no reject) applied by hand to the
-// `rejected` map of the session end that the tap took before the stage; the mode text of `Hostile::Malformed` (one
-// message per reject reason) for the reasons by hand. Hostile: a relay answers each history `REQ` with every reject
-// reason first. Restricted: PostgreSQL refuses the first write of the rows after the restart. Race: the counts of the
-// day come before the first write of the restarted collect.
+// Property: the `relay_status` row of a relay that holds cold rows of live and had copies rejected holds the `pinned`
+// of its live cursor, which cold rows of history do not set, and the counts of the day by reject reason, as the session
+// ends gave them; a relay with neither holds NULL in both. A collect started again on the same day keeps those counts
+// in the row, also when PostgreSQL refuses its first write: the counts of the earlier process are taken once. Source of
+// truth: the cursor by SQL; docs/spec/data.md#postgresql (`pinned`, `invalid`: counts by reject reason today);
+// docs/spec/collect.md#verification (the reject reasons, `too_large:<kind>`; `skipped` and `out_of_filter` are no
+// reject) applied by hand to the `rejected` map of the session end that the tap took before the stage; the mode text of
+// `Hostile::Malformed` (one message per reject reason) for the reasons by hand. Hostile: a relay answers each history
+// `REQ` with every reject reason first. Restricted: PostgreSQL refuses the first write of the rows after the restart.
+// Race: the counts of the day come before the first write of the restarted collect.
 #[tokio::test]
 async fn status_rows_pinned_and_invalid() {
     let db = TempDb::new().await;
@@ -2351,7 +2431,7 @@ async fn status_rows_pinned_and_invalid() {
         hot: Hot::History(BTreeSet::new()),
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: Arc::new(store_chain::Wall),
+        clock: wall(),
         stage: Arc::new(store_chain::Wall),
         checks: true,
         table: None,
@@ -2431,8 +2511,15 @@ async fn status_rows_pinned_and_invalid() {
     let want = Some(serde_json::Value::Object(want));
     let ended_ms = ended.ended_ms.unwrap();
     let day = |k: i64| tick_at(ended_ms, climb + k);
-    reached("the cold rows of the hostile relay pinned", || async {
-        role.cold.borrow().pinned.contains_key(&bad)
+    // Its cold rows of history leave the live cursor alone: that of history has not passed them.
+    reached("the cold rows of its history", || async {
+        role.cold.bulk.borrow().relays.contains_key(&bad)
+    })
+    .await;
+    assert_eq!(live_pinned(&db, bad).await, None);
+    net.publish(1, synthetic_at(1, SYNTHETIC_BASE + 200).remove(0));
+    reached("the live cursor of the hostile relay pinned", || async {
+        live_pinned(&db, bad).await.is_some()
     })
     .await;
     reached("the stage counted the rejects", || async {
@@ -2704,7 +2791,7 @@ async fn live_permits_wait_for_their_epoch() {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: Arc::new(clock.clone()),
+        clock: live_on(&clock),
         stage: Arc::new(store_chain::Wall),
         checks: false,
         table: None,
@@ -2734,7 +2821,7 @@ async fn live_permits_wait_for_their_epoch() {
     let contents = sum(&|e| e.content.len());
     let frames = sum(&|e| head + e.to_json().len());
     let waiting = role.pool.in_use(PoolKind::Live);
-    assert!(role.acks.borrow().is_none(), "an epoch ended");
+    assert!(role.acks.live.borrow().is_none(), "an epoch ended");
     assert!(
         contents < waiting && waiting <= frames,
         "{waiting} B, of contents of {contents} B in frames of {frames} B"
@@ -2742,7 +2829,7 @@ async fn live_permits_wait_for_their_epoch() {
 
     // Every epoch is due at once from here on: a copy that the chain took after a seal goes out with the next one. The
     // chain gives the permits of an epoch back just before it tells its acknowledgement.
-    while role.pool.in_use(PoolKind::Live) > 0 || role.acks.borrow().is_none() {
+    while role.pool.in_use(PoolKind::Live) > 0 || role.acks.live.borrow().is_none() {
         let due = *clock.deadline().borrow();
         clock.set(due.map_or(clock.now(), |due| due.max(clock.now())));
         tokio::time::sleep(POLL).await;
@@ -2752,10 +2839,11 @@ async fn live_permits_wait_for_their_epoch() {
 
 // Property: a chain that a lock holds shows in the governor by its age alone: with no epoch in flight a tick is calm; a
 // tick just before the epoch in flight is an epoch old keeps the credit (the dead band), and the next one has L
-// above 0.5 in the `governor` row and the credit halved; after the lock the credit climbs again. Source of truth:
+// above 0.5 in the `governor` row and the credit halved; after the lock the credit climbs again. It is the chain of
+// history, as only its chain gives L. Source of truth:
 // docs/spec/flow.md#governor (L: the longer of the median chain time of the last 6 epochs acknowledged and half the age
 // of the chain in flight at the tick, / the epoch length; above 0.5 is hot, and a hot tick halves the credit; below
-// 0.25 is calm, and a calm tick adds 5% of the cap), the epoch of 2 s, the credit counted by hand from 1
+// 0.25 is calm, and a calm tick adds 5% of the cap), the epoch of history of 10 s, the credit counted by hand from 1
 // MiB; the lock waiter in `pg_locks`, which says that the epoch in flight is held; the take of that epoch, which is the
 // instant of the chain clock that sealed it. Hostile: a second session holds `LOCK TABLE batch` while collect writes.
 // The chain clock is a `Manual` that the test moves, so no epoch ends before the lock: the chain time of an epoch is
@@ -2781,7 +2869,7 @@ async fn governor_sees_a_stalled_chain() {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: Arc::new(clock.clone()),
+        clock: history_on(&clock),
         stage: Arc::new(store_chain::Wall),
         checks: false,
         table: None,
@@ -2805,14 +2893,13 @@ async fn governor_sees_a_stalled_chain() {
     lock.batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    let mut deadline = clock.deadline();
-    let due = tokio::time::timeout(DEADLINE, deadline.wait_for(Option::is_some))
-        .await
-        .expect("the chain waits for no epoch end")
-        .unwrap()
-        .unwrap();
+    let due = clock.now() + i64::try_from(Lane::Bulk.epoch().as_millis()).unwrap();
     clock.set(due);
-    reached("the chain waits on the lock", || async {
+    reached("the chain of history is in flight", || async {
+        role.running.bulk.borrow().is_some()
+    })
+    .await;
+    reached("a chain waits on the lock", || async {
         let n: i64 = db
             .postgres()
             .query_one(
@@ -2825,7 +2912,7 @@ async fn governor_sees_a_stalled_chain() {
         n > 0
     })
     .await;
-    let taken = role.running.borrow().expect("an epoch in flight");
+    let taken = role.running.bulk.borrow().expect("an epoch in flight");
     assert_eq!(taken, at_ms(due));
     // The dead-band tick and the hot tick are judged as a pair, each on a try that saw no other test, from a credit of
     // at least 10% of the cap: its halving is above 1% of the cap, so it is not 0. A try that saw another test may have
@@ -2847,12 +2934,12 @@ async fn governor_sees_a_stalled_chain() {
             credit = raised.credit;
         }
         // Just before the chain is an epoch old: the dead band, the credit stays.
-        let dead_band = taken + governor::EPOCH_MIN - Duration::from_millis(1);
+        let dead_band = taken + Lane::Bulk.epoch() - Duration::from_millis(1);
         let Some((before, dead)) = role.try_alone(&db, dead_band).await else {
             continue;
         };
         assert_eq!(dead.credit, before, "{dead:?}");
-        let Some((before, hot)) = role.try_alone(&db, taken + 2 * governor::EPOCH_MIN).await else {
+        let Some((before, hot)) = role.try_alone(&db, taken + 2 * Lane::Bulk.epoch()).await else {
             continue;
         };
         assert!(hot.l.is_some_and(|l| l > 0.5), "{hot:?}");
@@ -2863,17 +2950,18 @@ async fn governor_sees_a_stalled_chain() {
     // After the lock the epoch commits. Its chain time reaches one of the next two ticks, as the governor loop takes
     // the acknowledgement before or after the first; the chain clock seals no other epoch, so the tick after them has
     // no chain in flight and none ended, and is calm.
-    let acked = *role.acks.borrow();
+    let acked = *role.acks.bulk.borrow();
     lock.batch_execute("ROLLBACK").await.unwrap();
     tokio::time::timeout(
         DEADLINE,
         role.acks
+            .bulk
             .wait_for(|a| a.map(|a| a.epoch) != acked.map(|a| a.epoch)),
     )
     .await
     .expect("the epoch was not acknowledged after the lock")
     .unwrap();
-    let after = taken + 3 * governor::EPOCH_MIN;
+    let after = taken + 3 * Lane::Bulk.epoch();
     role.tick(after).await;
     role.tick(after).await;
     let (before, climbed) = role.tick_alone(&db, after).await;
@@ -2955,7 +3043,7 @@ async fn bandwidth_caps_history() {
             actor::Stored::default(),
             shared.clone(),
             pool.clone(),
-            sink.clone(),
+            one_sink(sink.clone()),
         );
         a.history(
             window,
@@ -3151,6 +3239,5 @@ mod dedupe;
 mod evidence;
 mod hold;
 mod pace;
-mod proven;
 mod stages;
 mod transfer;

@@ -1,11 +1,13 @@
 //! `init` in process, in an empty folder of its own, with the facts of the machine, the clock and the seed list fixed.
-//! nextest gives each test its process, so a test can make its folder the working folder.
+//! A test makes its folder the working folder of its process, which nextest gives to each test and `empty` to one at a
+//! time.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use clap::Parser;
 
@@ -13,14 +15,22 @@ use super::*;
 use crate::cli::{Cli, Command};
 use crate::config::check_tests::{block, fixture, large_machine, spec};
 use crate::config::{GB, QuietHour};
-use crate::render::form::thousands;
 use crate::render::screens::{Reference, TTY};
 
 /// The bytes of a release `compose.yaml` that is no other file.
 const COMPOSE_YAML: &[u8] = b"# compose.yaml of the release\nservices: {}\n";
 
-/// An empty working folder of the name `name`.
+static WORKING_FOLDER: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// The turn of this test at the working folder, which its process has once: held until the thread of the test ends.
+    static TURN: MutexGuard<'static, ()> =
+        WORKING_FOLDER.lock().unwrap_or_else(PoisonError::into_inner);
+}
+
+/// An empty working folder of the name `name`. Where the tests of a process are threads, the others wait for it.
 fn empty(name: &str) -> PathBuf {
+    TURN.with(|_| ());
     let dir = std::env::temp_dir().join(format!("bigbrotr-init-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -728,7 +738,7 @@ fn names_a_slow_disk() {
     };
     let (fast, written) = run(&on(Measured::fast));
     assert_eq!(fast["warnings"], serde_json::json!([]));
-    let whole = serde_json::json!({ "relays": 1812, "memory_bytes": 11 * GB });
+    let whole = serde_json::json!({ "relays": 1812, "memory_bytes": 9 * GB });
     assert_eq!(fast["machine"]["carries"], whole);
     assert_eq!(fast["machine"]["probe"]["processor"]["needed_per_s"], 2035);
     let cases = [
@@ -1423,7 +1433,7 @@ fn need_of_the_text_index() {
         "the text index can stop by itself; collection goes on. Narrower: --search off needs";
     assert!(text.contains(says), "{text}");
     assert!(text.contains(", or --relays seeds:300 needs"), "{text}");
-    let (_, text) = of(&[], 9 * GB, wide);
+    let (_, text) = of(&[], 8 * GB, wide);
     let (_, narrower) = text
         .split_once("Narrower: --relays seeds:300 needs")
         .unwrap();
@@ -1629,9 +1639,9 @@ fn own_relays_need_no_list() {
     assert_eq!(checked.errors[0].rule, "seeds");
 }
 
-/// Property: question 4 accepts the need that it prints, for one relay, for many and for the whole registry, and says
-/// of a smaller size in one line what the relays need, which it accepts as well. Source of truth: the questions
-/// themselves: each printed size is typed.
+/// Property: question 4 accepts the need that it prints, for one relay, for many and for the whole registry, and the
+/// smallest size too, with fewer live sockets where the relays need more. Source of truth: the questions themselves:
+/// each size is typed; docs/spec/config.md#shares (635 live sockets at 6GB).
 #[test]
 fn the_printed_need_is_accepted() {
     let seeds = fixture(3_000_000);
@@ -1657,18 +1667,14 @@ fn the_printed_need_is_accepted() {
         empty(name);
         let shown = session(&[], &host, &[&to_four[..], &[need.as_str()]].concat());
         assert_eq!(shown.doc.unwrap().answers.memory_bytes, whole * GB);
-        if whole == 6 {
-            continue;
-        }
         empty(name);
-        let shown = session(&[], &host, &[&to_four[..], &["6GB", &need]].concat());
-        let said = shown.text.lines().find(|l| l.starts_with("  ! ")).unwrap();
-        let relays = shown.doc.unwrap().estimate.relays;
-        assert!(
-            said.starts_with(&format!("  ! {} relays need {need}", thousands(relays))),
-            "{said}"
+        let shown = session(&[], &host, &[&to_four[..], &["6GB"]].concat());
+        assert_eq!(
+            shown.text.contains("live first: 635 of 1,812 live sockets"),
+            whole > 6,
+            "{name}"
         );
-        assert!(!shown.text.contains("dedupe map"), "{}", shown.text);
+        assert_eq!(shown.doc.unwrap().answers.memory_bytes, 6 * GB);
     }
 }
 

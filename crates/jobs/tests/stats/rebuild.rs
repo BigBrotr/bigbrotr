@@ -176,9 +176,19 @@ async fn rebuilt(rig: &Rig) -> Vec<String> {
     row.get(0)
 }
 
+/// A zap receipt for `to`, one of several of one invoice.
+fn zap(to: &str, at: u64, n: u64, ins: i32) -> Ev {
+    let request = format!(r#"{{"kind":9734,"pubkey":"","tags":[["p","{to}"]]}}"#);
+    Ev::new(9735, &hex32(0xa4, 4), at, &hex32(0xb0, n), ins)
+        .tag(&["p", to])
+        .tag(&["bolt11", "lnbc10n1pvjluez"])
+        .tag(&["description", &request])
+}
+
 /// Three insert days with a row for every table: the events of `three_days`, three sessions, a sample of two of them, the
-/// lists and the requests of two authors, a sighting of an event of October on a new relay two days later, a pair whose
-/// local row came a day after its imported one, and a late event whose second a session of another relay had covered.
+/// lists and the requests of two authors, two zap receipts of one invoice in two months, the later one first, a sighting
+/// of an event of October on a new relay two days later, a pair whose local row came a day after its imported one, and a
+/// late event whose second a session of another relay had covered.
 pub(crate) async fn every_table(rig: &Rig) {
     let october = T - 60 * DAY;
     let [one, two] = [hex32(0xa1, 1), hex32(0xa2, 2)];
@@ -198,6 +208,8 @@ pub(crate) async fn every_table(rig: &Rig) {
         Ev::new(1, &two, T - 78 * DAY, &hex32(0xb0, 9), D + 2)
             .unseen()
             .seen(2, "live", T + 2 * DAY + 60, D + 2),
+        zap(&two, T, 0xa, D),
+        zap(&two, october, 0xb, D + 1),
     ]);
     rig.write(&events).await;
     let (from, to) = (T - 80 * DAY, T - 75 * DAY);
@@ -429,8 +441,9 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
 // alone. The tables with no month in their key count what is in the record now and keep nothing, and the month after it
 // is computed again; `author_cohort` counts the kept days of `author_day`. The next rebuild keeps the oldest version. With
 // `Removed::Drop` the rows of the month go, but for what came again, and `canon_removed` is NULL; `author_cohort` alone
-// leaves the month out while `author_day` still has it. Source of truth: the rows of the jobs before the removal, and the events
-// written here.
+// leaves the month out while `author_day` still has it. A table that lost all its rows gets those of the month back, until
+// `Removed::Drop` takes their copy too. Source of truth: the rows of the jobs before the removal, and the events written
+// here.
 #[tokio::test]
 async fn removed_months() {
     let rig = rig().await;
@@ -482,9 +495,15 @@ async fn removed_months() {
     kept.sort();
     let mut dropped = again.to_vec();
     dropped.sort();
-    // The second rebuild finds rows that the first one copied, in tables with the loaded map version, 0.
-    for nth in ["first", "second"] {
-        run(&rig, &all(), Removed::Keep, D + 1, ONE).await;
+    // The rows come from their copy in the record, so a table that lost its own gets them back.
+    for table in ["kind_day", "seen_day", "overlap"] {
+        rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+    }
+    // The second rebuild finds rows that the first one copied, in tables with the loaded map version, 0. It takes one table
+    // of each way of a rebuild: by the months of the record, through `_part`, of `samples`, and of the month end.
+    let ways = vec!["kind_day", "delay_first", "id_checks", "overlap"];
+    for (nth, tables) in [("first", all()), ("second", ways)] {
+        run(&rig, &tables, Removed::Keep, D + 1, ONE).await;
         let mut rows = of_month(&rig, 202_610).await;
         rows.sort();
         assert_eq!(rows, kept, "the {nth} rebuild");
@@ -517,8 +536,7 @@ async fn removed_months() {
     )
     .await;
     assert_eq!(rig.read(cohorts).await, [of_new]);
-    rig.pg("UPDATE derived SET epoch = 5 WHERE tbl = 'author_cohort'")
-        .await;
+    rig.pg("UPDATE derived SET epoch = 5").await;
 
     run(&rig, &all(), Removed::Drop(&[202_610]), D + 1, ONE).await;
     let mut rows = of_month(&rig, 202_610).await;
@@ -536,6 +554,8 @@ async fn removed_months() {
     }
     assert_eq!(rig.read(november).await, ["1 202611 1"]);
     assert_eq!(rig.read(cohorts).await, [of_new]);
+    let copies = "SELECT DISTINCT tbl FROM prune_stats WHERE month = 202610";
+    assert_eq!(rig.read(copies).await, Vec::<String>::new());
 }
 
 // Property: a request that came into a month that `prune --before` removed is in `deletion`, after its day and after a
@@ -941,7 +961,7 @@ async fn seen_day_keeps_removed_months() {
     let tables = ["seen_day", "facet_month"];
     let every = async || [rows(&rig, tables[0]).await, rows(&rig, tables[1]).await];
     let totals =
-        "SELECT sum(events), sum(content_bytes), sum(events_on_relays) FROM seen_day FINAL";
+        "SELECT sum(events), sum(received_bytes), sum(events_on_relays) FROM seen_day FINAL";
     let before = every().await;
     assert_eq!((before[0].len(), before[1].len()), (2, 10), "{before:?}");
     assert_eq!(rig.read(totals).await, ["3 701 4"]);

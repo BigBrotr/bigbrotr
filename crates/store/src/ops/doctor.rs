@@ -41,6 +41,7 @@ use crate::pg::rows::governor::{self, Bulk};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::role_status;
+use crate::writer::{Lane, Lanes};
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
 /// What `doctor` found. A section that was not checked is absent, never null.
@@ -213,8 +214,7 @@ pub struct Invariants {
     /// coverage that no acknowledged epoch holds.
     pub sessions_beyond_data: u64,
     // docs/spec/collect.md#start-stop-crash.
-    /// Cursors that claim progress the record does not hold, which `reconcile` moves back: a live cursor after W, or a
-    /// history cursor that the written window of no closed `req` or `neg` session of its relay holds.
+    /// Cursors after W, which `reconcile` moves back to it.
     pub cursors_beyond_acknowledged: u64,
     /// Relays that a `sightings` or `sessions` row cites with no copy in the ClickHouse table `relays`.
     pub relays_missing_in_clickhouse: u64,
@@ -891,7 +891,7 @@ fn invariant_finding(invariant: Invariant, n: u64, days: &[Day]) -> Finding {
         ),
         Invariant::CursorsBeyondAcknowledged => (
             format!(
-                "{n} cursors claim history the record does not hold: the record lost rows after they were acknowledged, or a restore was partial"
+                "{n} cursors claim live events that the record does not hold: the record lost rows after they were acknowledged, or a restore was partial"
             ),
             &[RECONCILE, RECONCILE_AGAIN][..],
         ),
@@ -1152,18 +1152,26 @@ async fn invariants(
     // sequences come from one snapshot: an epoch that commits between two reads is never a fault. A session of an
     // epoch whose transaction is still open when W is read counts: that window is one epoch transaction.
     let pg = store.postgres();
-    // W only grows: a session after the W of the snapshot below is after this one too.
-    let w_before: i64 = pg
-        .query_one(&format!("SELECT {W_MS}"), &[])
-        .await
-        .map_err(pg_error("read W"))?
-        .get(0);
-    let ended: Vec<i64> = ch
-        .query(
-            "SELECT toUnixTimestamp64Milli(ended) FROM sessions FINAL \
-             WHERE status != 'open' AND ended > fromUnixTimestamp64Milli(?)",
+    // Each W only grows: a session after that of the snapshot below is after this one too.
+    let w_before = pg
+        .query_one(
+            &format!("SELECT {}, {}", w_ms(Lane::Live), w_ms(Lane::Bulk)),
+            &[],
         )
-        .bind(w_before)
+        .await
+        .map_err(pg_error("read W"))?;
+    let w_before = Lanes {
+        live: w_before.get(0),
+        bulk: w_before.get(1),
+    };
+    let ended: Vec<(String, i64)> = ch
+        .query(
+            "SELECT toString(method) AS m, toUnixTimestamp64Milli(ended) FROM sessions FINAL WHERE status != 'open' \
+             AND ended > fromUnixTimestamp64Milli(multiIf(m = 'live', ?, m = 'neg', ?, ?))",
+        )
+        .bind(written(&w_before, "live"))
+        .bind(written(&w_before, "neg"))
+        .bind(written(&w_before, "req"))
         .fetch_all()
         .await
         .map_err(ch_error("read the sessions after W"))?;
@@ -1181,7 +1189,10 @@ async fn invariants(
     };
 
     let progress = Progress::read(store).await?;
-    let sessions_beyond_data = ended.iter().filter(|e| **e > progress.w).count();
+    let sessions_beyond_data = ended
+        .iter()
+        .filter(|(method, ended)| *ended > written(&progress.w, method))
+        .count();
     // The value n of `session_id` gives the ids 1000 n to 1000 n + 999 (crate::pg::SessionIds).
     let behind = [
         i128::from(progress.relay_next) <= i128::from(relay_max),
@@ -1194,11 +1205,7 @@ async fn invariants(
         sightings_without_event,
         events_without_sighting,
         sessions_beyond_data: crate::count(sessions_beyond_data),
-        cursors_beyond_acknowledged: crate::count(
-            reconcile::beyond(store, &progress.cursors, Some(progress.w))
-                .await?
-                .len(),
-        ),
+        cursors_beyond_acknowledged: progress.cursors_beyond,
         relays_missing_in_clickhouse,
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     };
@@ -1419,7 +1426,7 @@ fn sightings(row: &Journal, of: impl Fn(&epoch_journal::Entry) -> bool) -> usize
     let of: HashSet<([u8; 32], u32, i8)> = row
         .entries
         .iter()
-        .filter(|e| of(e))
+        .filter(|e| e.sighted() && of(e))
         .map(|e| (e.id, e.relay, e.method))
         .collect();
     of.len()
@@ -1501,16 +1508,20 @@ fn read_at(check: DayCheck, memory: u64) -> String {
     )
 }
 
-/// Waits until the epoch of collect that was in flight at the call is over: a `batch` row of collect newer than the
-/// newest at the call, or the writer of collect has stopped: no session holds the collect lock and no insert with a
-/// chain id runs (docs/spec/data.md#writer-stopped). Collect writes one epoch at a time and seals one at each epoch
-/// length, also an empty one, so the next `batch` row after the call is that epoch's or a later one.
+/// Waits until every epoch of collect that was in flight at the call is over: it is acknowledged, or the writer of
+/// collect has stopped: no session holds the collect lock and no insert with a chain id runs
+/// (docs/spec/data.md#writer-stopped). An epoch takes its number before its first row and gives it back with its
+/// acknowledgement, so the open numbers of the two lanes are the epochs in flight (docs/spec/flow.md#epoch-number).
 /// `Error::EpochInFlight` when `wait` ends first: a count taken then would hold the bodies of that epoch, and a 0 in
 /// its place would hide a real fault. The read of the chain inserts needs the column `query_id` of
 /// `system.processes`; its error is the error of the call, never a stopped writer.
 async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
     let pg = store.postgres();
-    let (acked, live) = epoch_state(pg).await?;
+    let State {
+        acked,
+        mut open,
+        live,
+    } = epoch_state(pg).await?;
     let called = tokio::time::Instant::now();
     let in_flight = |waited: Duration| Error::EpochInFlight {
         after: acked,
@@ -1527,20 +1538,24 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
     {
         return Ok(Ended::Stopped);
     }
+    if live && open.is_empty() {
+        return Ok(Ended::Acknowledged);
+    }
     tracing::info!(
         after = acked,
-        "waiting for collect to acknowledge the epoch in flight"
+        "waiting for collect to acknowledge the epochs in flight"
     );
     let over = async {
         loop {
             tokio::time::sleep(ACK_POLL).await;
-            let (now, live) = epoch_state(pg).await?;
-            if now > acked {
+            let now = epoch_state(pg).await?;
+            open.retain(|number| now.open.contains(number));
+            if now.live && open.is_empty() {
                 return Ok(Ended::Acknowledged);
             }
             // The lock first: an insert that a start sends after the free lock was read belongs to a live writer,
             // which writes the journal row of its epoch before its bodies.
-            if !live && store.chain_inserts_running().await? == 0 {
+            if !now.live && store.chain_inserts_running().await? == 0 {
                 return Ok(Ended::Stopped);
             }
         }
@@ -1550,69 +1565,96 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
         .unwrap_or(Err(in_flight(wait)))
 }
 
-/// The newest epoch of collect, 0 before the first, and whether a session holds the collect lock of this database.
-async fn epoch_state(pg: &tokio_postgres::Client) -> Result<(i64, bool), Error> {
+/// What PostgreSQL says of the epochs of collect.
+struct State {
+    /// The newest acknowledged epoch of both lanes, 0 before the first.
+    acked: i64,
+    /// The open numbers of both lanes.
+    open: Vec<i64>,
+    /// A session holds the collect lock of this database.
+    live: bool,
+}
+
+async fn epoch_state(pg: &tokio_postgres::Client) -> Result<State, Error> {
     let row = pg
         .query_one(
             &format!(
-                "SELECT (SELECT coalesce(max(epoch), 0) FROM batch WHERE writer = 'collect'), {}",
+                "SELECT (SELECT coalesce(max(epoch), 0) FROM batch WHERE writer IN ('live', 'bulk')), \
+                 ARRAY(SELECT epoch FROM open_epoch WHERE writer IN ('live', 'bulk')), {}",
                 lock::Key::COLLECT.held_sql()
             ),
             &[],
         )
         .await
-        .map_err(pg_error("read the newest epoch and the collect lock"))?;
-    Ok((row.get(0), row.get(1)))
+        .map_err(pg_error("read the epochs in flight and the collect lock"))?;
+    Ok(State {
+        acked: row.get(0),
+        open: row.get(1),
+        live: row.get(2),
+    })
 }
 
-/// W of collect in milliseconds, 0 before the first epoch.
-const W_MS: &str =
-    "coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'collect'";
+/// W of `lane` in milliseconds as a `bigint` value, 0 before its first acknowledged epoch.
+fn w_ms(lane: Lane) -> String {
+    format!(
+        "(SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = '{}')",
+        lane.as_str()
+    )
+}
 
-/// W, the cursors and the next value of each id sequence, from one PostgreSQL statement and so one snapshot.
+/// The time up to which the rows of a session with `method` are written: the W of the lane that writes it. A `req`
+/// session is a recovery of the live lane or a walk of history, and its row does not say which: the later of the two.
+fn written(w: &Lanes<i64>, method: &str) -> i64 {
+    match method {
+        "live" => w.live,
+        "neg" => w.bulk,
+        _ => w.live.max(w.bulk),
+    }
+}
+
+/// W, the cursors above it and the next value of each id sequence, from one PostgreSQL statement and so one snapshot.
 struct Progress {
-    w: i64,
+    /// The W of each lane.
+    w: Lanes<i64>,
     relay_next: i64,
     session_next: i64,
     import_next: i64,
     rank_next: i64,
-    /// A cursor with no position claims nothing and is left out.
-    cursors: Vec<reconcile::Cursor>,
+    /// The cursors above W.
+    cursors_beyond: u64,
 }
 
 impl Progress {
     async fn read(store: &Store) -> Result<Progress, Error> {
-        // One row with null cursor columns when there is no cursor.
-        let rows = store
+        let row = store
             .postgres()
-            .query(
+            .query_one(
                 &format!(
-                    "SELECT (SELECT {W_MS}), \
+                    "SELECT {}, {}, \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM rank_run), \
-                     c.relay, c.stream, c.pos FROM (SELECT) one LEFT JOIN cursor c ON true"
+                     (SELECT count(*) FROM cursor WHERE pos > {})",
+                    w_ms(Lane::Live),
+                    w_ms(Lane::Bulk),
+                    w_ms(Lane::Live)
                 ),
                 &[],
             )
             .await
             .map_err(pg_error("read W, the cursors and the sequences"))?;
-        let first = rows.first();
-        let at = |i: usize| first.map_or(0, |r| r.get::<_, i64>(i));
+        let at = |i: usize| row.get::<_, i64>(i);
         Ok(Progress {
-            w: at(0),
-            relay_next: at(1),
-            session_next: at(2),
-            import_next: at(3),
-            rank_next: at(4),
-            cursors: rows
-                .iter()
-                .filter_map(|r| {
-                    let pos: i64 = r.get::<_, Option<i64>>(7)?;
-                    reconcile::Cursor::of(r.get(5), r.get(6), pos)
-                })
-                .collect(),
+            w: Lanes {
+                live: at(0),
+                bulk: at(1),
+            },
+            relay_next: at(2),
+            session_next: at(3),
+            import_next: at(4),
+            rank_next: at(5),
+            cursors_beyond: u64::try_from(at(6)).unwrap_or(0),
         })
     }
 }

@@ -72,7 +72,7 @@ fn problem() -> Value {
             "ok": false,
             "findings": [
                 { "key": "invariants.cursors_beyond_acknowledged", "severity": "problem",
-                  "detail": "41 cursors claim history that the record does not hold: the record lost rows after they \
+                  "detail": "41 cursors claim live events that the record does not hold: the record lost rows after they \
                              were acknowledged, or a restore was partial",
                   "fix": [ bigbrotr_store::ops::doctor::RECONCILE,
                            "bigbrotr doctor --report > report.json: if it comes back after reconcile, open an issue and attach the file" ] },
@@ -247,9 +247,9 @@ fn run() -> Value {
             { "table": "samples", "partitions": 2, "bases": ["202705"], "increments": ["202704"] }
         ],
         "config": ["bigbrotr.toml", ".env"], "pieces": 31, "pieces_shared": 4,
-        "bytes_written": 612_004_118, "elapsed_s": 22,
+        "bytes_written": 612_004_118, "elapsed_s": 22, "unreadable": [],
         "room": { "used_bytes": 96_612_004_118_u64, "free_bytes": 903_387_995_882_u64,
-                  "in_30_days_bytes": 114_900_000_000_u64 }
+                  "in_30_days_bytes": 114_900_000_000_u64, "kept_days": 35 }
     })
 }
 
@@ -261,7 +261,8 @@ fn first_run() -> Value {
             "expiry_before": expired(0, 0, 0), "expiry_after": expired(0, 0, 0), "tag": "pre-0.5.0",
             "tables": [ { "table": "events", "partitions": 12, "bases": months, "increments": [] } ],
             "config": [], "pieces": 12, "pieces_shared": 0, "bytes_written": 96_004_000_000_u64, "elapsed_s": 5_161,
-            "room": { "used_bytes": 96_004_000_000_u64, "free_bytes": null, "in_30_days_bytes": null }
+            "room": { "used_bytes": 96_004_000_000_u64, "free_bytes": null, "in_30_days_bytes": null,
+                      "kept_days": null }
         }),
     )
 }
@@ -278,7 +279,10 @@ fn largest_run() -> Value {
             "tables": [ { "table": TABLE, "partitions": MOST, "bases": months, "increments": months } ],
             "config": ["c".repeat(100), "bigbrotr.toml", ".env", "more"], "pieces": MOST, "pieces_shared": MOST,
             "bytes_written": MOST, "elapsed_s": 999_999,
-            "room": { "used_bytes": MOST, "free_bytes": 1, "in_30_days_bytes": u64::MAX }
+            "unreadable": [ { "id": "2027-05-15T0911Z", "bigbrotr": null },
+                            { "id": "2027-05-14T0911Z", "bigbrotr": "9".repeat(100) } ],
+            "room": { "used_bytes": MOST, "free_bytes": 1, "in_30_days_bytes": u64::MAX,
+                      "kept_days": 3_650 }
         }),
     )
 }
@@ -287,15 +291,24 @@ fn largest_run() -> Value {
 fn verified() -> Value {
     json!({
         "format": "bigbrotr.backup.verify/1", "ok": true, "backup": "2027-05-16T0911Z",
-        "partitions": [ proof("events", "202611", 74_118_904, 10_000) ], "no_room": [],
+        "partitions": [ proof("events", "202611", 74_118_904, 10_000), read_alone("events", "202403", 61_004_117),
+                        read_alone("events", "202404", 60_971_230) ], "no_room": [],
         "postgres": [ { "table": "relay", "rows": 21_604, "loaded": 21_604, "ok": true, "detail": null },
                       { "table": "cursor", "rows": 3_604, "loaded": 3_604, "ok": true, "detail": null } ],
         "config_missing": [], "unwritten": null, "cycle": 3, "cycle_done": 42, "cycle_total": 112
     })
 }
 
+fn read_alone(table: &str, partition: &str, rows: u64) -> Value {
+    with(
+        proof(table, partition, rows, 0),
+        json!({ "way": "read", "restored": null, "bytes": 0 }),
+    )
+}
+
 fn proof(table: &str, partition: &str, rows: u64, sampled: u64) -> Value {
-    json!({ "table": table, "partition": partition, "piece": "2027-04-01T0910Z", "chain": 15, "rows": rows,
+    json!({ "table": table, "partition": partition, "piece": "2027-04-01T0910Z", "chain": 15, "way": "restore",
+            "rows": rows,
             "restored": rows, "bytes": 26_400_000_000_u64, "sampled": sampled, "ok": true, "detail": null })
 }
 
@@ -545,8 +558,10 @@ fn before() -> Value {
     json!({
         "format": "bigbrotr.prune/1", "ok": true, "what": "months", "before": "2025-01", "since": "2025-01-01", "kinds": [], "to": null,
         "import": null, "author": null, "event": null, "dry_run": false, "months": months, "samples_months": [],
-        "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112, "unproven": 0,
+        "held": { "id": "2027-05-16T0911Z", "kept_days": 35, "until_ms": 1_813_655_460_000_i64,
+                  "partitions": 112, "unproven": 0,
                   "damaged": 0 },
+        "not_counted_by": [],
         "events": null, "rows": 3_120_904_771_u64, "bytes": 412_000_000_000_u64, "id": 8, "finished": [],
         "rebuilds": ["rebuild:id_index"], "free_bytes": 598_000_000_000_u64
     })
@@ -564,7 +579,8 @@ fn of_an_author() -> Value {
     let npub = "npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m";
     with(
         before(),
-        json!({ "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112,
+        json!({ "held": { "id": "2027-05-16T0911Z", "kept_days": 35, "until_ms": 1_813_655_460_000_i64,
+                  "partitions": 112,
                             "unproven": 70, "damaged": 0 },
                 "what": "author", "before": null, "since": null, "author": npub, "months": [202_611, 202_612, 202_704],
                 "events": 1_204, "rows": 41_118, "bytes": 2_100_000 }),
@@ -596,6 +612,10 @@ fn prunes() -> Vec<Reference> {
         json!({ "months": [], "samples_months": [202_412], "bytes": 41_000_000, "rows": 9_412 });
     let mut bad = dry.clone();
     bad["held"]["damaged"] = json!(1);
+    let not_built = with(
+        dry.clone(),
+        json!({ "not_counted_by": ["kind_day", "relay_day", "author_day"] }),
+    );
     vec![
         of(
             "prune/before",
@@ -604,6 +624,11 @@ fn prunes() -> Vec<Reference> {
         ),
         of("prune/before-dry-run", &format!("{month} --dry-run"), dry),
         of("prune/before-damaged", &format!("{month} --dry-run"), bad),
+        of(
+            "prune/before-not-counted",
+            &format!("{month} --dry-run"),
+            not_built,
+        ),
         of(
             "prune/before-none",
             &format!("{month} --confirm=2025-01"),
@@ -683,7 +708,7 @@ fn probe_warns() {
         [
             "host\tdisk\t59\t200",
             "ok\thost\tprocessor\t53250\t2035",
-            "ok\thost\tmemory\t64000000000\t10900000000",
+            "ok\thost\tmemory\t64000000000\t8600000000",
             "host\tnot_measured\tthe network: see bigbrotr status while collect runs",
         ]
     );
@@ -733,7 +758,7 @@ fn doctor_in_a_pipe() {
     let text = doctor(&read(problem()), &PIPE);
     let want = "\
 answer\t1 of 13 checks found a problem, with 1 warning.
-error:\tinvariants.cursors_beyond_acknowledged\t41 cursors claim history that the record does not hold: the record \
+error:\tinvariants.cursors_beyond_acknowledged\t41 cursors claim live events that the record does not hold: the record \
 lost rows after they were acknowledged, or a restore was partial
 fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr reconcile: repairs this from the record and deletes nothing; \
 then bigbrotr doctor shows 0

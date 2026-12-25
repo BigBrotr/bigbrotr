@@ -42,7 +42,7 @@ The test corpus was collected by an earlier crawler. Its limits came from design
 | Relay URLs | 19,286 on 1,969 host names (measured) | a registry with URL rules v1 and aliases ([census.md](census.md)) |
 | Collection speed | 21 events/s on average: 167,425,709 events in 92 days (7,948,800 s); 224 events/s in the busiest 48 h: 38,668,488 events first seen from 2026-03-15 14:18 UTC (measured on the archive, first `seen_at` of each event); 40 relays in parallel (configured: `max_tasks` 30 clearnet + 10 Tor) | one actor per relay with a persistent socket, thousands in parallel |
 | Events downloaded per event kept | 3.4 (measured) | NIP-77 first, then each missing body once ([deploy.md#sizing](deploy.md#sizing)) |
-| Index inserts per row, one writer | 9 (measured) | one write chain every 2 s; the locators in the same chain ([flow.md#epoch](flow.md#epoch)) |
+| Index inserts per row, one writer | 9 (measured) | one write chain for each epoch, of live every 2 s and of history every 10 s; the locators in the same chain ([flow.md#epoch](flow.md#epoch)) |
 | Archive delay | 24 h (measured) | live p95 target 5 s |
 
 Release: —
@@ -146,7 +146,7 @@ Constraints are not users. Little disk, a shared machine, a monthly traffic cap 
 | Little disk | the time window, not the kinds: `--since`, then `keep` by size (v0.4) | [config.md#example-small-disk](config.md#example-small-disk) |
 | A machine shared with other services | `--memory`: it defaults to the need, never to a share of the RAM; with less memory, fewer relays live or `--relays seeds:N` | [config.md#example-shared](config.md#example-shared) |
 | A monthly traffic cap | `transfer_per_month`; `init` and `config check` print the expected live traffic next to it | [config.md#resources](config.md#resources) |
-| Small memory | the smallest supported memory is `"6GB"`, which holds the best 20 relays of the seed list (`--relays seeds:20`); below it `config check` refuses, and on a machine with less available memory `init` writes nothing and exits 2 | [config.md#defaults](config.md#defaults) |
+| Small memory | the smallest supported memory is `"6GB"`, which holds the best 327 relays of the seed list with the full history pool (`--relays seeds:327`), and 635 live sockets for the whole network; below it `config check` refuses, and on a machine with less available memory `init` writes nothing and exits 2 | [config.md#defaults](config.md#defaults) |
 
 The first answer of each, with the command that gives it:
 
@@ -177,10 +177,10 @@ Enter at every question gives the default installation, which is exactly the key
 
 - It is the product's sentence and the v0.3 target.
 - The 20 best hosts give only 64.8% of the distinct events (measured, test corpus by host), so a small default is a biased sample with no relay statistics worth reading.
-- With sockets computed from the relays and the bandwidth, the whole network needs about 11 GB of memory at 3 M events a day (estimate, [config.md#shares](config.md#shares)).
+- With sockets computed from the relays and the bandwidth, the whole network needs about 9 GB of memory (estimate, [config.md#shares](config.md#shares)).
 - `encrypted = "lean"` keeps every byte an analysis can read and drops the ciphertext, 43.5% of the raw content bytes (measured, test corpus).
 
-On a machine that cannot hold it, `init` says so before it writes and names a narrower answer that fits (with 8 GB of RAM, the best 20 relays of the seed list at `"6GB"`); the user then narrows a choice they understand. On a machine with less available memory than `"6GB"`, `init` writes nothing and exits 2 ([config.md#detection](config.md#detection)). The word "profile" means only a Compose profile.
+On a machine that cannot hold it, `init` says so before it writes and names a narrower answer that fits (with 8 GB of RAM, the best 327 relays of the seed list at `"6GB"`); the user then narrows a choice they understand. On a machine with less available memory than `"6GB"`, `init` writes nothing and exits 2 ([config.md#detection](config.md#detection)). The word "profile" means only a Compose profile.
 
 Release: v0.3
 

@@ -2,13 +2,14 @@
 //! record, of each author is computed in chunks of the authors, on the first closed day after a month ends, and one
 //! exchange puts it in place. A run that stops starts again from its first chunk.
 
+use bigbrotr_store::disk;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
 
 use super::ended;
-use crate::Error;
 use crate::stats::run::{self, Job, Session, place};
 use crate::stats::sql;
+use crate::{Error, NoRoom};
 
 /// One whole table.
 #[derive(Clone, Copy, Debug)]
@@ -26,7 +27,7 @@ pub struct Table {
 enum Chunks {
     /// One file, by a hash of the author: `{c}` of `{chunks}`.
     Hash(&'static str),
-    /// Several files, each cut by the tables that it reads.
+    /// Several files, each by the tables that it reads.
     Files(&'static Files),
 }
 
@@ -34,11 +35,26 @@ enum Chunks {
 struct Files {
     /// By the first byte `{c}` of the key, the order of the tables that they read. A byte with no key has no chunk.
     by_byte: &'static [&'static str],
-    /// By a hash, `{c}` of `{chunks}`: they read the lists of `{kind}`, which are not in the order of their groups.
-    by_list: &'static [(&'static str, u16)],
     /// In one statement: they hold no group per key.
     once: &'static [&'static str],
+    groups: Groups,
 }
+
+/// Metrics of rows that are not in the order of their groups. One statement reads the rows once and writes their groups
+/// into `<table>_part`, which has them in order; another one reads that table once, with one group in memory at a time.
+#[derive(Debug)]
+struct Groups {
+    /// The kinds of the lists whose rows are read.
+    kinds: &'static [u16],
+    /// The columns and the engine of `<table>_part`.
+    form: &'static str,
+    fill: &'static str,
+    count: &'static str,
+}
+
+/// The most bytes on disk that `<table>_part` takes for a row of the lists: three groups of 18 B that no other row shares,
+/// twice while a merge writes them again (start value, docs/spec/statistics.md#lists-once).
+const ROW_BYTES: u64 = 110;
 
 pub const TABLES: [Table; 2] = [
     Table {
@@ -59,12 +75,14 @@ pub const TABLES: [Table; 2] = [
         relays: true,
         chunks: Chunks::Files(&Files {
             by_byte: &["author_dist", "author_dist_relays"],
-            by_list: &[
-                ("author_dist_lists", 3),
-                ("author_dist_lists", 10_000),
-                ("author_dist_mutual", 3),
-            ],
             once: &["author_dist_list_age", "author_dist_reports"],
+            groups: Groups {
+                kinds: &[3, 10_000],
+                form: "(kind UInt16, key FixedString(16), named UInt32, names UInt32) \
+                       ENGINE = SummingMergeTree ORDER BY (kind, key)",
+                fill: "author_dist_groups",
+                count: "author_dist_lists",
+            },
         }),
     },
 ];
@@ -114,10 +132,62 @@ async fn served(session: &Session, table: Table) -> Result<Option<u32>, Error> {
         .map_err(Error::Json)
 }
 
+impl Groups {
+    /// Whether the disk has room for the `<table>_part` of the lists as they are now.
+    async fn fit(&self, job: Job<'_>, table: &'static str) -> Result<(), Error> {
+        const ROWS: &str = "list_rows";
+        // What a killed run left takes the room of this one. The engine gives it back some minutes after the drop, so at
+        // worst this run waits an hour for it.
+        place::drop_part(job.store, table).await?;
+        let mut need: u64 = 0;
+        for &kind in self.kinds {
+            let kind = [("kind", kind.into())];
+            let rows: Vec<u64> = run::rows(job, sql::load(ROWS)?, &kind, ROWS).await?;
+            need = rows.iter().fold(need, |need, n| {
+                need.saturating_add(n.saturating_mul(ROW_BYTES))
+            });
+        }
+        match disk::missing(job.store, job.disk_free_min, need).await? {
+            Some(missing) => Err(Error::NoRoom(NoRoom {
+                table,
+                need,
+                missing,
+            })),
+            None => Ok(()),
+        }
+    }
+
+    /// Fills `<table>_next` with the metrics of the lists up to the insert day `d`.
+    async fn run(
+        &self,
+        job: Job<'_>,
+        session: &Session,
+        table: &'static str,
+        d: u16,
+    ) -> Result<(), Error> {
+        // Without the locks `<table>_part` can be that of the run that has them now.
+        session.prove().await?;
+        place::part(job.store, table, self.form).await?;
+        let ran = async {
+            run::statement(job, session, sql::load(self.fill)?, &[], self.fill).await?;
+            let day = [("d", d.into())];
+            run::statement(job, session, sql::load(self.count)?, &day, self.count).await
+        }
+        .await;
+        // After an error too: the table is large, and the next run can be far.
+        let dropped = match session.prove().await {
+            Ok(()) => place::drop_part(job.store, table).await,
+            lost => lost,
+        };
+        ran.and(dropped)
+    }
+}
+
 /// Computes `table` whole, as of the last insert day that the tables it reads hold, and puts it in place. `without`: the
 /// months of `created_at`, as partition values, that a rebuild leaves out of a table with months. `k`: the rows that the
 /// memory of a job holds (docs/spec/statistics.md#slices). `None`: a rebuild, another run or the day job holds one of the
-/// tables, or one that it reads is not whole or was rebuilt during the run, and nothing changed.
+/// tables, or one that it reads is not whole or was rebuilt during the run, and nothing changed. Nothing changed with
+/// `Error::NoRoom` too.
 pub async fn run(
     job: Job<'_>,
     session: &Session,
@@ -141,7 +211,7 @@ pub async fn run(
     } else {
         Ok(None)
     };
-    if ran.is_err() {
+    if ran.as_ref().is_err_and(|e| !matches!(e, Error::NoRoom(_))) {
         // With an engine or the session gone this write fails too, and the first error says what happened.
         let _ = session
             .change(job, table.name, |row| row.state = State::Failed)
@@ -165,6 +235,9 @@ async fn locked(
         return Ok(None);
     };
     let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
+    if let Chunks::Files(files) = table.chunks {
+        files.groups.fit(job, table.name).await?;
+    }
     let next = place::next(job.store, table.name).await?;
     match table.chunks {
         Chunks::Hash(file) => {
@@ -190,24 +263,10 @@ async fn locked(
                     run::statement(job, session, sql::load(file)?, &params, file).await?;
                 }
             }
-            for &(file, kind) in files.by_list {
-                const ROWS: &str = "list_rows";
-                let of_kind = [("kind", kind.into())];
-                let rows: Vec<u64> = run::rows(job, sql::load(ROWS)?, &of_kind, ROWS).await?;
-                let chunks = chunks(rows.iter().sum(), k);
-                for c in 0..chunks {
-                    let params = [
-                        ("kind", kind.into()),
-                        ("chunks", chunks.into()),
-                        ("c", c.into()),
-                        ("d", d.into()),
-                    ];
-                    run::statement(job, session, sql::load(file)?, &params, file).await?;
-                }
-            }
             for file in files.once {
                 run::statement(job, session, sql::load(file)?, &[("d", d.into())], file).await?;
             }
+            files.groups.run(job, session, table.name, d).await?;
         }
     }
     // A rebuild takes `day_pass` and not `day:<table>`, so it can put another table in place between two chunks.
@@ -232,9 +291,8 @@ async fn locked(
     Ok(Some(day))
 }
 
-/// The chunks of a table with `rows` rows. A chunk groups its rows by author and month, by key, or by a pair of keys, and
-/// one such group takes about a quarter of the memory of a key of a slice (docs/spec/statistics.md#author-cohort,
-/// #author-dist).
+/// The chunks of a table with `rows` rows. A chunk groups its rows by author and month, and one such group takes about a
+/// quarter of the memory of a key of a slice (docs/spec/statistics.md#author-cohort).
 fn chunks(rows: u64, k: u64) -> u64 {
     rows.div_ceil(k.saturating_mul(4)).max(1)
 }

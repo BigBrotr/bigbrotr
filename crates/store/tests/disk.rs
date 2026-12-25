@@ -158,7 +158,6 @@ fn no_flip_at_the_edge() {
                 rejected_inserts: 0,
                 disk_free: free * GB,
                 wanted: 0,
-                chain_floor: gov::EPOCH_MIN,
             };
             let next = gov::decide(&s, &now, GB, WANTED_MAX, &g);
             if (next.disk, next.live) != (now.disk, now.live) {
@@ -180,7 +179,6 @@ async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from:
     let mut registry = Registry::default();
     let (_ended, ended_rx) = watch::channel(ChainTimes::default());
     let (_running, running_rx) = watch::channel(None);
-    let (epoch_tx, _epoch) = watch::channel(Duration::ZERO);
     let mut g = Governor::new(
         pool.credit(),
         Limits {
@@ -191,7 +189,6 @@ async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from:
         Received::default(),
         ended_rx,
         running_rx,
-        epoch_tx,
         watch::channel(serde_json::Value::Null).1,
         metrics::register(&mut registry),
     );
@@ -288,6 +285,19 @@ fn partition(table: &str, bytes: u64, record: bool) -> PartitionSize {
     }
 }
 
+// Property: the size of the tables counts each table of the record and each derived one, and none that a step of a run
+// fills and then drops: a run of 20 GB at the reading of a day is no growth. Source of truth: docs/spec/flow.md#growth, the
+// names of docs/spec/statistics.md (#in-place, #parts, #slice-cut).
+#[test]
+fn tables_of_a_step_are_no_growth() {
+    let of = |table: &str| partition(table, 20 * GB, false);
+    let stay = ["sightings", "author_dist", "partners"].map(of);
+    assert_eq!(disk::table_bytes(&stay), 60 * GB);
+    let step = ["author_dist_next", "author_dist_part", "day_pairs_slice"].map(of);
+    assert_eq!(disk::table_bytes(&step), 0);
+    assert_eq!(disk::table_bytes(&[&stay[..], &step].concat()), 60 * GB);
+}
+
 // Property: `"auto"` is max(10 GB, 1.2 × the largest partition of a record table); a derived table's partition does
 // not count; a partition that grows between two ticks moves the guards at the second.
 // Source of truth: docs/spec/flow.md#disk (the 150 GB column of its table: 180, 240, 300 GB), docs/spec/config.md
@@ -345,7 +355,6 @@ fn auto_value() {
         rejected_inserts: 0,
         disk_free: v.free,
         wanted: 0,
-        chain_floor: gov::EPOCH_MIN,
     };
     let mut now = State::START;
     for (month, want) in [(100, Disk::None), (160, Disk::Collection)] {

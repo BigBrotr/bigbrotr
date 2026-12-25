@@ -11,11 +11,11 @@ use bigbrotr_core::policy::Selector;
 use bigbrotr_core::{Event, Kind, KindPolicy, Level};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
-use bigbrotr_store::chain::{Item, run};
+use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::scrub::{self, ScrubDoc};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::json;
 
 use super::{json, received, relays};
@@ -34,7 +34,7 @@ async fn scrub_as(store: &Store, sample: Option<u64>) -> (OpsReport, ScrubDoc) {
     (report, doc)
 }
 
-/// `events` written by `chain::run`, served by one relay, every kind `full`.
+/// `events` written by the chain of the live lane, served by one relay, every kind `full`.
 async fn through_chain(db: &TempDb, events: &[Event]) {
     through_chain_at(db, events, None).await;
 }
@@ -52,12 +52,13 @@ fn mixed() -> KindPolicy {
     .unwrap()
 }
 
-/// `events` written by `chain::run`, served by one relay, at the levels of `policy` (`None`: every kind `full`).
+/// `events` written by the chain of the live lane, served by one relay, at the levels of `policy` (`None`: every kind
+/// `full`).
 async fn through_chain_at(db: &TempDb, events: &[Event], policy: Option<&KindPolicy>) {
     let relay = relays(db, 1).await[0];
     let (tx, rx) = tokio::sync::mpsc::channel(1024);
     let (acks, _ack) = tokio::sync::watch::channel(None);
-    let chain = tokio::spawn(run(rx, db.writer().await, acks));
+    let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
     for e in events {
         let (admitted, permit) = received(
             e,

@@ -8,7 +8,7 @@
 //! session, and the refused class: a refusal pauses the whole host, halves its request rate and never moves the
 //! failure ladder. Every request of both parts goes out through `request`, with its slot of the host ceiling. The
 //! live filter from the kind policy (`core::policy::Kinds`). The brakes of the live reads (the token bucket, the live permit,
-//! the message pool before a large message, `Handle::hold_reads`, which stops the history requests too, a full channel
+//! the message pool before a large message, `Handle::hold_reads`, a full channel
 //! to collect) with the pause limit, the 60 s restart and the no-thrash hour, `Handle::live`, and the 24 h renewal.
 //! The bandwidth budget of the history reads (`crate::bandwidth`), and the count of the bytes read per method. The
 //! status snapshot of the relay for collect's status row (`status`, `Handle::status`), with the wait of a history
@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::policy::{KindClass, KindList, Kinds, LiveLists};
+use bigbrotr_core::policy::{EPHEMERAL, KindClass, KindList, Kinds, LiveLists};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
@@ -39,8 +39,8 @@ use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{
-    Access, Class, Event, EventId, Kind as EventKind, KindPolicy, Level, Method, Received, RelayId,
-    SessionId, Window, parse,
+    Access, Class, Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId, Window,
+    parse,
 };
 use futures_util::SinkExt;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -347,10 +347,26 @@ pub enum Report {
         session: SessionId,
     },
     SessionEnd(SessionEnd),
+    /// Sent by the reader of the channel and by no actor. The channel gives its places in the order in which the
+    /// senders asked for them, so when this comes back each report that an actor sent, or waited to send, before
+    /// `at_ms` has been read.
+    Mark {
+        at_ms: i64,
+    },
 }
 
-/// Bounded: a full channel stops the reads of the actor.
+/// Bounded: a full channel stops the reads of the part of the actor that sends on it.
 pub type Sink = mpsc::Sender<Report>;
+
+/// Where the reports of an actor go: a channel for each of its two sockets, so that a full channel of history stops no
+/// live socket (docs/spec/flow.md#principles, "Live first").
+#[derive(Clone, Debug)]
+pub struct Sinks {
+    /// The live socket: its `live` sessions and the recovery after a reconnection.
+    pub live: Sink,
+    /// The history socket: walks, NIP-77 sessions, body fetches, spot checks and probes.
+    pub history: Sink,
+}
 
 /// A copy of a kind at `skip` (`Report::Skipped`), with the permit of the bytes it was read in.
 #[derive(Debug)]
@@ -696,8 +712,10 @@ pub enum LiveSub {
 /// The wishes of collect that the live part reads before each read, and the history part before each request.
 #[derive(Clone, Copy, Debug, Default)]
 struct Control {
-    /// The cold quota of the relay is full: its live socket is not read, and its history queue sends no request.
-    hold: bool,
+    /// `Handle::hold_reads`.
+    hold_reads: bool,
+    /// `Handle::hold_history`.
+    hold_history: bool,
     /// `LiveSub::Close`.
     closed: bool,
 }
@@ -816,11 +834,17 @@ impl Handle {
         self.stop.send_replace(Some(why));
     }
 
-    /// The cold quota of the relay is full (`true`) or has room again: while it is full the live socket is not read,
-    /// and the pause limit counts that time like any other brake (docs/spec/flow.md#epoch); its history queue sends
-    /// no new request, and a request that waits for its slot goes out after the hold (docs/spec/flow.md#path, step 6).
+    /// The cold quota of the relay in the live lane is full (`true`) or has room again: while it is full the live
+    /// socket is not read, and the pause limit counts that time like any other brake (docs/spec/flow.md#epoch).
     pub fn hold_reads(&self, hold: bool) {
-        self.control.send_modify(|c| c.hold = hold);
+        self.control.send_modify(|c| c.hold_reads = hold);
+    }
+
+    /// The cold quota of the relay in the lane of history is full (`true`) or has room again: while it is full the
+    /// history queue sends no new request, and a request that waits for its slot goes out after the hold
+    /// (docs/spec/flow.md#path, step 6). The live socket is read all the same.
+    pub fn hold_history(&self, hold: bool) {
+        self.control.send_modify(|c| c.hold_history = hold);
     }
 
     /// The live subscription closes or opens again: the governor states `no_other_closed` and `closed`
@@ -845,12 +869,12 @@ impl Handle {
     }
 
     /// A clone of the status, its day counters at the UTC day of the clock, with the wait for the host from the table.
-    /// A request of a relay that collect holds waits for collect too, so it is no wait for the host: the dial of the
-    /// history socket does not wait for the hold, so the table can count the relay then (`Table::holding`).
+    /// A request of a relay whose history collect holds waits for collect too, so it is no wait for the host: the dial
+    /// of the history socket does not wait for the hold, so the table can count the relay then (`Table::holding`).
     fn snapshot(&self) -> status::Status {
         let mut s = self.status.borrow().clone();
         s.roll(self.clock.unix_ms());
-        s.host_wait = !self.control.borrow().hold && self.table.holding(&self.url);
+        s.host_wait = !self.control.borrow().hold_history && self.table.holding(&self.url);
         s.limit_zero_ignored = self.limit_zero_ignored.load(Ordering::Relaxed);
         s
     }
@@ -878,9 +902,10 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
     stored: Stored,
     shared: Shared<R>,
     pool: Pool,
-    sink: Sink,
+    sinks: Sinks,
 ) -> Handle {
-    start(relay, url, shared, pool, sink, Parts::Both(stored))
+    let Sinks { live, history } = sinks;
+    start(relay, url, shared, pool, history, Some((stored, live)))
 }
 
 /// Starts only the history part of the actor of `relay`: no live socket and no live subscription. For `bigbrotr relay
@@ -894,24 +919,18 @@ pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(
     pool: Pool,
     sink: Sink,
 ) -> Handle {
-    start(relay, url, shared, pool, sink, Parts::History)
+    start(relay, url, shared, pool, sink, None)
 }
 
-/// The parts of an actor that `start` runs.
-enum Parts {
-    /// The live part, from what collect stored of the relay, and the history part.
-    Both(Stored),
-    History,
-}
-
-/// The tasks of one actor.
+/// The tasks of one actor: the history part, whose reports go to `sink`, and with `live` the live part, from what
+/// collect stored of the relay, with the channel of its reports.
 fn start<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
-    parts: Parts,
+    live: Option<(Stored, Sink)>,
 ) -> Handle {
     let (stop, stopped) = watch::channel(None);
     let (control, controls) = watch::channel(Control::default());
@@ -919,17 +938,17 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (checks, answers) = mpsc::unbounded_channel();
     let kinds = Arc::new(Kinds::of(&shared.policy));
     let history_kinds = Arc::new(Kinds::history(&shared.policy));
-    let skips_stored = (0..=u16::MAX)
-        .map(EventKind)
-        .any(|k| shared.policy.level(k) == Level::Skip && k.class() != Some(KindClass::Ephemeral));
+    let skips_stored = shared
+        .policy
+        .runs()
+        .any(|(run, level)| level == Level::Skip && !EPHEMERAL.contains(run.start()));
     let mut first = status::Status::new(shared.clock.unix_ms());
-    let broad = match parts {
-        Parts::Both(stored) if stored.broad_filters_refused => {
-            first.broad_filters_refused = Some(true);
-            true
-        }
-        Parts::Both(_) | Parts::History => false,
-    };
+    let broad = live
+        .as_ref()
+        .is_some_and(|(stored, _)| stored.broad_filters_refused);
+    if broad {
+        first.broad_filters_refused = Some(true);
+    }
     let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
     let limit_zero_ignored = Arc::new(AtomicBool::new(false));
@@ -955,11 +974,11 @@ fn start<R: Resolve + Send + Sync + 'static>(
         stopped.clone(),
         control.subscribe(),
     );
-    let actor = match parts {
-        Parts::Both(_) if ctx.kinds.asked().is_some_and(|k| k.is_empty()) => None,
-        Parts::Both(stored) => Some(Actor::new(ctx, stopped, controls, stored.gap_from_ms)),
-        Parts::History => None,
-    };
+    let actor = live
+        .filter(|_| ctx.kinds.asked().is_none_or(|k| !k.is_empty()))
+        .map(|(stored, sink)| {
+            Actor::new(Ctx { sink, ..ctx }, stopped, controls, stored.gap_from_ms)
+        });
     let task = tokio::spawn(async move {
         match actor {
             Some(actor) => {
@@ -982,7 +1001,8 @@ fn start<R: Resolve + Send + Sync + 'static>(
     }
 }
 
-/// What the live part and the history part of one actor share: who the relay is, and where reports and permits go.
+/// What the live part and the history part of one actor share: who the relay is, and where permits go. The `sink` is
+/// the part's own.
 struct Ctx<R> {
     relay: RelayId,
     url: RelayUrl,

@@ -45,7 +45,7 @@ async fn stored(db: &TempDb) -> BTreeSet<(String, u32)> {
 // relays by collect alone. A record of two relays, whose history reached the end, is backed up; the piece of `events` of
 // the month before this one loses a file, and no older backup has that month. The restored record holds none of its events
 // and names none of them in any table, so no id is taken as known without its body. collect, started on it with the same
-// file, asks both relays for the month again, although its history cursors are at the end: each event of it is there
+// file, asks both relays for the month again, although their history was at its end: each event of it is there
 // once more with its sighting at each relay, the other month did not change, and every invariant of `doctor` is 0.
 // Source of truth: the events that the replay relays hold, and the SQL of this file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -69,9 +69,14 @@ async fn damaged_month_is_asked_again() {
     let net = replay(2, corpus.clone(), Rate::off()).await;
     let urls = urls(&net);
 
-    let c = Collect::spawn(&history(&a, &urls, &day), &[], std::process::Stdio::null());
+    let c = Collect::spawn(
+        &history(&a, &urls, &day),
+        &["-v"],
+        std::process::Stdio::null(),
+    );
     let whole = 2 * corpus.len();
-    // The stop writes the rows of the oldest month, which wait in a buffer until then.
+    // The end of a session is a line at `debug` (docs/spec/code.md#logs). The stop writes the rows of the oldest month,
+    // which wait in a buffer until then.
     let asked = format!("\"status\":\"ok\",\"t_from\":{since},");
     wait_until(
         "both relays were asked down to the first day",
@@ -92,6 +97,7 @@ async fn damaged_month_is_asked_again() {
             name: "bigbrotr.toml",
             bytes: b"[collect]\n".to_vec(),
         }],
+        keep_days: None,
         take_over: false,
         lock_wait: Duration::from_secs(5),
         daily: false,

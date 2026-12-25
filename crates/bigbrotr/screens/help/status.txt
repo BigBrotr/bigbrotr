@@ -18,7 +18,7 @@ Global options:
   -c, --config <FILE>  The configuration file [env: BIGBROTR_CONFIG]
       --json           Print one JSON document on stdout
   -q, --quiet          Print only the result; on stderr only errors
-  -v, --verbose...     More detail on stderr; -vv adds the engine queries
+  -v, --verbose...     More detail on stderr; -vv adds each read of ClickHouse
       --color <WHEN>   auto, always or never; NO_COLOR is respected
   -h, --help           Print help
 

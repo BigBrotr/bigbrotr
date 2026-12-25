@@ -359,6 +359,7 @@ async fn backup_status_of_the_rows() {
         used_bytes: 7,
         free_bytes: None,
         in_30_days_bytes: Some(9),
+        kept_days: Some(35),
     };
     let first = start("backup run", "a", 10).await;
     let end = BackupEnd {
@@ -385,7 +386,7 @@ async fn backup_status_of_the_rows() {
     let done = BackupEnd::default();
     job::end_backup(pg, ahead, s(500), &done).await.unwrap();
     let ways = ["one".to_owned(), "two".to_owned()];
-    job::backup_refused(pg, s(15), "no credentials", &ways)
+    job::backup_refused(pg, job::BACKUP_RUN, s(15), "no credentials", &ways)
         .await
         .unwrap();
     start("backup verify", "a", 16).await;
@@ -437,14 +438,14 @@ async fn backup_status_of_the_rows() {
     let shown: Vec<&str> = got.failed.iter().map(|f| f.partition.as_str()).collect();
     assert_eq!((shown.len(), shown[0], shown[9]), (10, "202411", "202402"));
     // The next backup ends the marks, and with them the damage.
-    backup_proof::end_marks(pg).await.unwrap();
+    backup_proof::end_marks(pg, (&[], &[])).await.unwrap();
     let ended = c.backup_status(s(30)).await.unwrap();
     assert_eq!((ended.last_failure, ended.failures), (None, 0));
     assert_eq!(ended.failed, []);
 
     // The end counts and not the start: a run refused while the daily one ran does not hide the good end of that one.
     let daily = start("backup run", "d", 31).await;
-    job::backup_refused(pg, s(32), "no credentials", &ways)
+    job::backup_refused(pg, job::BACKUP_RUN, s(32), "no credentials", &ways)
         .await
         .unwrap();
     assert_eq!(c.backup_status(s(32)).await.unwrap().refused, refused(32));

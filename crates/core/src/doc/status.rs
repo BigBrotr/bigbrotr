@@ -365,6 +365,20 @@ pub struct MaintainStatus {
     /// The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is
     /// none.
     pub migration: Option<HeavyMigration>,
+    /// The statistics table whose run waits for free space; null when there is none.
+    pub waits_for_space: Option<SpaceWait>,
+}
+
+// docs/spec/statistics.md#author-dist.
+/// A run of a statistics table that the disk has no room for: it did not start, and maintain tries it again each hour.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SpaceWait {
+    /// The statistics table.
+    pub table: String,
+    /// The most space that the run takes on the disk, and gives back at its end.
+    pub need_bytes: u64,
+    /// The free space that was missing at the last try.
+    pub missing_free_bytes: u64,
 }
 
 // docs/spec/cli.md#migrate.
@@ -562,10 +576,10 @@ pub struct Lag {
     /// The seconds from the receipt of an event to its admission.
     #[schemars(title = "Admission")]
     pub admit_s: Option<f64>,
-    /// The seconds that an epoch is open.
+    /// The seconds that an epoch of live events is open.
     #[schemars(title = "Epoch")]
     pub epoch_s: Option<f64>,
-    /// The seconds of the write of an epoch.
+    /// The seconds of the write of an epoch of live events.
     #[schemars(title = "Write")]
     pub chain_s: Option<f64>,
     /// The seconds until the lookup tables hold an epoch.

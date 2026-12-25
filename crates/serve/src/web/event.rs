@@ -122,7 +122,8 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
     let declared = declared(&seen);
     let person = Person::of(&doc.event.pubkey, profile.as_ref()).ok_or_else(Problem::internal)?;
     let (as_of_ms, unrecorded) = match &doc.presence {
-        Some(p) => (p.at_ms, None),
+        // the presence stands at the W of live, or at the instant of the reader: history can be behind it
+        Some(p) => (q.data_time().await?.min(p.at_ms), None),
         None => (q.data_time().await?, Some(unrecorded(q, &doc).await?)),
     };
     let known = Beside {
@@ -749,8 +750,7 @@ impl<'a> EventPage<'a> {
         let json = context.json(format!("/v1/events/{id}"));
         let relays_json = context.json(format!("/v1/events/{id}/relays"));
         let at = doc.presence.as_ref().map_or(as_of_ms, |p| p.at_ms);
-        let relays_sql =
-            format!("SELECT * FROM bb.sightings_of(id = '{id}') ORDER BY first_seen_ms");
+        let relays_sql = format!("SELECT * FROM bb.sightings_of(id = '{id}') ORDER BY first_seen");
         let of_relays = Source {
             json: relays_json
                 .as_ref()

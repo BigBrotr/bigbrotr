@@ -529,7 +529,7 @@ SELECT kind, count() AS events FROM bb.event WHERE kind IN (0, 1, 3) AND created
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
-| content_bytes | UInt32 | Bytes of content as received, at every level. |
+| received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
 | deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
@@ -559,9 +559,9 @@ SELECT pubkey, kind, created_at, level, content FROM bb.event_by_id(id = '9d2dc5
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
-| content_bytes | UInt32 | Bytes of content as received, at every level. |
+| received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request in the record now; NULL when none is found before the first closed day of deletion in bb.derived_state. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
 | vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
 
@@ -589,7 +589,7 @@ SELECT kind, count() AS events FROM bb.events_of(author = '74b5e5ee60b911b3e732c
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
-| content_bytes | UInt32 | Bytes of content as received, at every level. |
+| received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
 | deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
@@ -611,9 +611,9 @@ SELECT value, events, keys_min, keys_max FROM bb.facet_day WHERE facet = 'hashta
 
 | Column | Type | Comment |
 |---|---|---|
-| facet | String | What value says of an event: hashtag (kind 1), client, bridge, or note (kind 1: reply, quote or note). |
+| facet | String | What value says of an event: hashtag (kind 1), client and bridge (every kind but 4, 78, 1059, 30078 and 445), or note (kind 1: reply, quote or note). |
 | day | Date | Day of created_at, UTC. |
-| value | Nullable(String) | The value of the facet, as the publisher states it; NULL: the values left out, which fewer than 3 keys used or which are not among the 1,000 with the most keys. |
+| value | Nullable(String) | The value of the facet, as the publisher states it; NULL: the values left out, which are not among the 1,000 with the most keys. |
 | events | Nullable(UInt64) | Distinct events seen with the value; NULL in the row of the values left out. |
 | uses | UInt64 | The same number, also of the values left out, where one event counts once for each of its values. |
 | keys_min | Nullable(UInt64) | At least so many keys signed them: the most keys of one insert day; NULL in the row of the values left out. |
@@ -637,12 +637,12 @@ SELECT value, sum(events) AS events FROM bb.facet_month WHERE facet = 'client' A
 
 | Column | Type | Comment |
 |---|---|---|
-| facet | String | What value says of an event. Of every event: size, hour (of the week of created_at, UTC, 0 = Monday 00:00) and level. Of those stored at lean or full: tag (a tag name), client, bridge, media_host, report_type and note. Of those at full: reaction and nsec. |
+| facet | String | What value says of an event. Of every event: size, hour (of the week of created_at, UTC, 0 = Monday 00:00) and level. Of those stored at lean or full, but for the kinds 4, 78, 1059, 30078 and 445: tag (a tag name), client, bridge, media_host, report_type and note. Of those at full: reaction and nsec. |
 | month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
 | kind | UInt16 | Event kind. |
-| value | Nullable(String) | The value of the facet, as the publisher states it; for size the number of its bucket; NULL: the values left out, which fewer than 3 keys used or which are not among the 1,000 with the most keys. |
-| content_bytes_min | Nullable(UInt64) | Facet size: the smallest number of content bytes of the bucket; else NULL. |
-| content_bytes_max | Nullable(UInt64) | Facet size: the largest number of content bytes of the bucket; else NULL. |
+| value | Nullable(String) | The value of the facet, as the publisher states it; for size the number of its bucket; NULL: the values left out, which are not among the 1,000 with the most keys. |
+| received_bytes_min | Nullable(UInt64) | Facet size: the smallest number of content bytes of the bucket; else NULL. |
+| received_bytes_max | Nullable(UInt64) | Facet size: the largest number of content bytes of the bucket; else NULL. |
 | events | Nullable(UInt64) | Distinct events seen of the kind with the value; NULL in the row of the values left out. |
 | uses | UInt64 | The same number, also of the values left out, where one event counts once for each of its values. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
@@ -671,7 +671,7 @@ SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10
 | content | Nullable(String) | The content; NULL unless level = full. |
 | sig | Nullable(String) | Signature, lower-case hex; NULL at level meta. |
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
-| content_bytes | UInt32 | Bytes of content as received, at every level. |
+| received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
 | deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
@@ -879,7 +879,7 @@ SELECT day, sum(events) AS events FROM bb.kind_day WHERE day >= today() - 30 GRO
 | nip | Nullable(String) | The NIP that defines the kind, such as 01 or B0; NULL: none. |
 | family | String | Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine, or other, also for a kind with no name. |
 | events | UInt64 | Distinct events seen. |
-| content_bytes | UInt64 | Bytes of their content as received. |
+| received_bytes | UInt64 | Bytes of their content as received. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
 
 ## bb.kind_list
@@ -1672,7 +1672,7 @@ Answers: How many events, bytes and events on relays does this installation hold
 Cost: ms: a few rows per insert day.
 
 ```sql
-SELECT sum(events) AS events, sum(content_bytes) AS content_bytes, sum(events_on_relays) AS events_on_relays FROM bb.seen_day
+SELECT sum(events) AS events, sum(received_bytes) AS received_bytes, sum(events_on_relays) AS events_on_relays FROM bb.seen_day
 ```
 
 | Column | Type | Comment |
@@ -1680,7 +1680,7 @@ SELECT sum(events) AS events, sum(content_bytes) AS content_bytes, sum(events_on
 | insert_day | Date | The day on which this installation stored the events, UTC. |
 | month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
 | events | UInt64 | Events first stored on the insert day. |
-| content_bytes | UInt64 | Bytes of their content as received. |
+| received_bytes | UInt64 | Bytes of their content as received. |
 | events_on_relays | UInt64 | Pairs of an event and a canonical relay first known on the insert day. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
@@ -1965,7 +1965,7 @@ SELECT target, receipts, msat, p50_msat FROM bb.zap_month WHERE month = '2026-11
 | Column | Type | Comment |
 |---|---|---|
 | month | Date | Month of created_at of the receipts, UTC, as its first day. |
-| target_type | Enum8('p' = 1, 'e' = 2, 'P' = 3) | What target is: p the receiver, e the zapped event, P the stated sender. A receipt has a row under each that it names: never add two types. |
+| target_type | Enum8('p' = 1, 'e' = 2, 'P' = 3) | What target is: p the receiver, e the zapped event, P the stated sender, which an anonymous zap does not have. A receipt has a row under each that it names: never add two types. |
 | target | String | The key or the event id, lower-case hex. |
 | receipts | UInt64 | Receipts that count: a valid amount, a request that matches, an invoice not seen before, and none of the classes below. |
 | msat | UInt64 | The sum of the amounts that they state, millisatoshi. |
@@ -1983,7 +1983,7 @@ SELECT target, receipts, msat, p50_msat FROM bb.zap_month WHERE month = '2026-11
 
 Statistics view.
 
-The zap receipts that count, by the key that signed them: a few servers sign most of them, so read the share of the largest signers beside every sum of bb.zap_month.
+The zap receipts by the key that signed them, each one in one row and in one count: a few servers sign most of them, so read the share of the largest signers beside every sum of bb.zap_month.
 
 Answers: Which servers signed the zap receipts of a month?
 
@@ -1998,4 +1998,10 @@ SELECT signer, receipts FROM bb.zap_signer_month WHERE month = '2026-11-01' ORDE
 | month | Date | Month of created_at of the receipts, UTC, as its first day. |
 | signer | String | The key that signed the receipts, lower-case hex. |
 | receipts | UInt64 | Receipts of the signer that count, as in bb.zap_month. |
+| invalid | UInt64 | Receipts with no valid amount or with a request that does not match, also those that name no key. |
+| repeated | UInt64 | Receipts of an invoice that counted before. |
+| implausible | UInt64 | Receipts above 1,000,000 sats. |
+| self_count | UInt64 | Receipts whose stated sender is the receiver. |
+| receiver_signed_count | UInt64 | Receipts that the receiver signed: signer is the receiver. |
+| unknown | UInt64 | Receipts stored with no tags (level meta): what they state is not known. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |

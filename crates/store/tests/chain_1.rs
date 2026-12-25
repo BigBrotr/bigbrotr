@@ -19,8 +19,8 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
-use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Ack, Change, CursorMove, SessionMethod, SessionRow, Stream};
+use bigbrotr_store::testkit::{self, INSERT_INTO, TempDb};
+use bigbrotr_store::writer::{Ack, Change, SessionMethod, SessionRow, Stream};
 use sha2::{Digest, Sha256};
 
 use chain_common::*;
@@ -226,9 +226,10 @@ async fn ack_line_follows_the_transaction() {
 
 // Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival, then one insert
 // of events, which makes one part for each month partition, then sightings and the four locators, then sessions; each
-// starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every INSERT of
-// the user collect in this database) and its part log (the partition and rows of the parts of each INSERT, as the DDL
-// partitions them).
+// starts after the one before finished. What a view writes belongs to the insert of its table: `collect_span` is in the
+// insert of sessions and has none of its own. Source of truth: the query log of ClickHouse (start and end of every
+// INSERT of the user collect in this database) and its part log (the partition and rows of the parts of each INSERT, as
+// the DDL partitions them).
 #[tokio::test]
 async fn chain_order_events_first() {
     let db = TempDb::without_fsync().await;
@@ -254,9 +255,12 @@ async fn chain_order_events_first() {
     // hosts, relays, by_arrival, events, sightings, the four locators, sessions (`TempDb::query_log`).
     let log: Vec<(String, i64, i64, String)> = db
         .query_log(
-            "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
-             toUnixTimestamp64Micro(event_time_microseconds), query_id FROM system.query_log \
-             WHERE current_database = ? AND endsWith(user, '_collect') AND query_kind = 'Insert' AND type = 'QueryFinish'",
+            &format!(
+                "SELECT {INSERT_INTO}, toUnixTimestamp64Micro(query_start_time_microseconds), \
+                 toUnixTimestamp64Micro(event_time_microseconds), query_id FROM system.query_log \
+                 WHERE current_database = ? AND endsWith(user, '_collect') AND query_kind = 'Insert' \
+                 AND type = 'QueryFinish'"
+            ),
             10,
         )
         .await;
@@ -300,14 +304,12 @@ async fn chain_order_events_first() {
     );
     let hosts_step = span(&["hosts"]);
     let relays_step = span(&["relays"]);
-    let by_arrival_step = span(&["by_arrival"]);
-    let events_step = span(&["events"]);
+    let bodies = span(&["by_arrival", "events"]);
     let parallel = span(&["sightings", "id_index", "tags", "by_time", "by_author"]);
     let sessions_step = span(&["sessions"]);
     assert!(hosts_step.1 <= relays_step.0, "{log:?}");
-    assert!(relays_step.1 <= by_arrival_step.0, "{log:?}");
-    assert!(by_arrival_step.1 <= events_step.0, "{log:?}");
-    assert!(events_step.1 <= parallel.0, "{log:?}");
+    assert!(relays_step.1 <= bodies.0, "{log:?}");
+    assert!(bodies.1 <= parallel.0, "{log:?}");
     assert!(parallel.1 <= sessions_step.0, "{log:?}");
     assert_eq!(log.len(), 10, "one insert per table: {log:?}");
 }
@@ -366,11 +368,7 @@ async fn cursor_moves_only_after_ack() {
         refuse(&db, step).await;
         assert!(w.commit(&moved).await.is_err(), "{step}");
         for &r in &relays {
-            assert_eq!(
-                db.store().cursor(r, Stream::History).await.unwrap(),
-                Some(first),
-                "{step}"
-            );
+            assert_eq!(db.store().cursor(r).await.unwrap(), Some(first), "{step}");
         }
         assert_eq!(
             pg_count(&db, "SELECT count(*) FROM batch WHERE epoch = 2").await,
@@ -381,15 +379,13 @@ async fn cursor_moves_only_after_ack() {
     let ack = w.commit(&moved).await.unwrap();
     assert_eq!(ack.epoch, 2);
     for &r in &relays {
-        assert_eq!(
-            db.store().cursor(r, Stream::History).await.unwrap(),
-            Some(second)
-        );
+        assert_eq!(db.store().cursor(r).await.unwrap(), Some(second));
     }
 }
 
-// Property: `run` commits every item it was sent (copies, an announced id, a session row, a cursor move), and passes back the acknowledgement of the last one; it returns when the
-// sender closes. Source of truth: the rows in both engines.
+// Property: `run` commits every item it was sent (copies, an announced id, a session row with a change of its cursor),
+// and passes back the acknowledgement of the last one; it returns when the sender closes. Source of truth: the rows in
+// both engines.
 #[tokio::test]
 async fn run_commits_every_item() {
     let db = TempDb::without_fsync().await;
@@ -397,12 +393,12 @@ async fn run_commits_every_item() {
     let events = synthetic(90);
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let (acks, ack) = tokio::sync::watch::channel(None);
-    let chain = tokio::spawn(bigbrotr_store::chain::run(rx, db.writer().await, acks));
-    let mut map = bigbrotr_store::dedupe::Map::new();
+    let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
+    let mut map = bigbrotr_store::dedupe::Recent::default();
     for (i, e) in events.iter().enumerate() {
         let r = relays[i % 3];
         let a = copy(e, r, 1_796_860_000_000);
-        let seen = map.enter(&a, 0, bigbrotr_store::dedupe::Hold::Arrival);
+        let seen = map.enter(&a, 0);
         tx.send(bigbrotr_store::chain::Item::Copy(a, seen, permit()))
             .await
             .unwrap();
@@ -417,18 +413,10 @@ async fn run_commits_every_item() {
     .await
     .unwrap();
     tx.send(bigbrotr_store::chain::Item::Session(
-        session(7_000, relays[0], 1, 2, Status::Ok),
-        Change::Keep,
+        session(7_000, relays[1], 1, 2, Status::Ok),
+        Stream::Live,
+        Change::Set(42),
     ))
-    .await
-    .unwrap();
-    tx.send(bigbrotr_store::chain::Item::Cursor(CursorMove {
-        relay: relays[1],
-        stream: Stream::Live,
-        pos: Change::Set(42),
-        pinned: Change::Keep,
-        wanted: Vec::new(),
-    }))
     .await
     .unwrap();
     drop(tx);
@@ -455,10 +443,7 @@ async fn run_commits_every_item() {
         1
     );
     assert_eq!(ch_count(&db, "SELECT count() FROM sessions FINAL").await, 1);
-    assert_eq!(
-        db.store().cursor(relays[1], Stream::Live).await.unwrap(),
-        Some(42)
-    );
+    assert_eq!(db.store().cursor(relays[1]).await.unwrap(), Some(42));
     assert_eq!(sightings_without_event(&db).await, 0);
 }
 
@@ -669,7 +654,7 @@ async fn mark_days_marks_each_day_once() {
 // (W: "the receive time up to which every live row of every relay is in a confirmed epoch").
 #[tokio::test]
 async fn run_takes_w_from_the_producer() {
-    use bigbrotr_store::chain::{Item, run};
+    use bigbrotr_store::chain::Item;
     const START: i64 = 1_796_860_000_000;
     let db = TempDb::without_fsync().await;
     let relay = relays(&db, 1).await[0];
@@ -683,7 +668,7 @@ async fn run_takes_w_from_the_producer() {
         // No watermark yet: W is 0.
         (
             vec![
-                Item::Session(live, Change::Keep),
+                Item::Session(live, Stream::Live, Change::Keep),
                 Item::Copy(copy(&events[0], relay, START + 100), Seen::New, permit()),
             ],
             0,
@@ -702,7 +687,7 @@ async fn run_takes_w_from_the_producer() {
     for (items, w) in runs {
         let (tx, rx) = tokio::sync::mpsc::channel(16);
         let (acks, ack) = tokio::sync::watch::channel(None);
-        let chain = tokio::spawn(run(rx, db.writer().await, acks));
+        let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
         for item in items {
             tx.send(item).await.unwrap();
         }
@@ -736,7 +721,7 @@ async fn run_takes_w_from_the_producer() {
 // close at W").
 #[tokio::test]
 async fn w_never_ahead_of_queued_rows() {
-    use bigbrotr_store::chain::{Item, run};
+    use bigbrotr_store::chain::Item;
     const START: i64 = 1_796_860_000_000;
     let db = TempDb::without_fsync().await;
     let relay = relays(&db, 1).await[0];
@@ -756,13 +741,14 @@ async fn w_never_ahead_of_queued_rows() {
     };
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let (acks, mut ack) = tokio::sync::watch::channel(None);
-    let chain = tokio::spawn(run(rx, db.writer().await, acks));
+    let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
     tx.send(Item::Session(
         SessionRow {
             method: SessionMethod::Live,
             started_ms: START,
             ..session(1, relay, 0, 0, Status::Open)
         },
+        Stream::Live,
         Change::Keep,
     ))
     .await
@@ -865,7 +851,7 @@ impl Body {
 }
 
 // Property: a final session row in an epoch whose `sessions` step fails is not acknowledged: no `batch` row, the
-// history cursor stays where the last acknowledged epoch put it, and the open row stands. The retry of the same epoch
+// cursor stays where the last acknowledged epoch put it, and the open row stands. The retry of the same epoch
 // writes exactly one final row, also when the failure is the PostgreSQL transaction after the `sessions` step and
 // when ClickHouse merged the parts in between. doctor finds every invariant at 0 after the failed `sessions` step and
 // after each acknowledged epoch. Source of truth: the `sessions` rows and the cursor read by SQL, and the invariants
@@ -885,7 +871,7 @@ async fn session_gap_on_failed_epoch() {
             ended_ms: W_MS - 1_000,
             ..session(1, relay, t_to, t_to + 100, Status::Ok)
         });
-        first.push_cursor(history(relay, t_to));
+        first.push_cursor(gap(relay, i64::try_from(t_to).unwrap()));
         first.push_session(session(2, relay, t_from, t_to, Status::Open));
         testkit::seal(&mut first, SEAL_MS, W_MS);
         w.commit(&first).await.unwrap();
@@ -897,7 +883,7 @@ async fn session_gap_on_failed_epoch() {
             second.push(copy(e, relay, 1_796_860_000_000), Seen::New);
         }
         second.push_session(session(2, relay, t_from, t_to, Status::Ok));
-        second.push_cursor(history(relay, t_from));
+        second.push_cursor(gap(relay, i64::try_from(t_from).unwrap()));
         testkit::seal(&mut second, SEAL_MS, SEAL_MS);
         refuse(&db, step).await;
         assert!(w.commit(&second).await.is_err(), "{step}");
@@ -907,7 +893,7 @@ async fn session_gap_on_failed_epoch() {
             "{step}"
         );
         assert_eq!(
-            db.store().cursor(relay, Stream::History).await.unwrap(),
+            db.store().cursor(relay).await.unwrap(),
             Some(i64::try_from(t_to).unwrap()),
             "{step}"
         );
@@ -947,7 +933,7 @@ async fn session_gap_on_failed_epoch() {
             .unwrap();
         assert_eq!(last, ("ok".to_owned(), t_from, t_to), "{step}");
         assert_eq!(
-            db.store().cursor(relay, Stream::History).await.unwrap(),
+            db.store().cursor(relay).await.unwrap(),
             Some(i64::try_from(t_from).unwrap()),
             "{step}"
         );
@@ -1317,8 +1303,12 @@ mod writer {
             &events[0], relays[1], 8, ENDED_MS, Gone,
         )))
         .await;
-        run.send(Item::Session(session(8, r, 0, 1, Status::Ok), Change::Keep))
-            .await;
+        run.send(Item::Session(
+            session(8, r, 0, 1, Status::Ok),
+            Stream::History,
+            Change::Keep,
+        ))
+        .await;
         drop(run.tx);
         let error = run.chain.await.unwrap().unwrap_err();
         assert!(
@@ -1337,7 +1327,7 @@ mod writer {
 
     // Property: the `pos` statement of a start sets the live `pos` of each relay to the earliest of W, its `pinned`
     // time and its `pos`: a relay with no cursor row or no position gets W, an older gap keeps its start, a `pinned`
-    // time before W wins and stays. A relay outside the run with a live cursor gets the same, and is not returned.
+    // time before W wins and stays. A relay outside the run with a cursor gets the same, and is not returned.
     // With no `batch` row of collect, or with only rows of `w` 0, nothing is written. Source of truth:
     // docs/spec/collect.md#live (the `pos` statement), the `cursor` rows read by SQL against the values the test set.
     #[tokio::test]
@@ -1356,7 +1346,7 @@ mod writer {
             (r[5], None, None),
         ] {
             pg.execute(
-                "INSERT INTO cursor (relay, stream, pos, pinned) VALUES ($1, 'live', $2, $3)",
+                "INSERT INTO cursor (relay, pos, pinned) VALUES ($1, $2, $3)",
                 &[&key(relay), &pos, &pinned],
             )
             .await
@@ -1396,13 +1386,10 @@ mod writer {
         );
     }
 
-    /// The live cursors: relay, `pos`, `pinned`, by relay.
+    /// The cursors: relay, `pos`, `pinned`, by relay.
     async fn live_cursors(db: &TempDb) -> Vec<(i32, Option<i64>, Option<i64>)> {
         db.postgres()
-            .query(
-                "SELECT relay, pos, pinned FROM cursor WHERE stream = 'live' ORDER BY relay",
-                &[],
-            )
+            .query("SELECT relay, pos, pinned FROM cursor ORDER BY relay", &[])
             .await
             .unwrap()
             .iter()
@@ -1432,7 +1419,7 @@ mod writer {
             .await
             .unwrap();
         assert!(today > day);
-        // The rows enter an open epoch, which is sealed after them, as in chain::run.
+        // The rows enter an open epoch, which is sealed after them, as in the chain.
         let walked = walk(2, &synthetic(30), &relays, 1_000);
         let mut epoch = testkit::epoch(1);
         for (i, e) in synthetic(30).iter().enumerate() {
@@ -1660,6 +1647,7 @@ mod writer {
         assert_eq!(rows, want);
         assert_eq!(ch_count(&db, "SELECT count() FROM sightings").await, 8);
         assert_eq!(ch_count(&db, "SELECT count() FROM id_index").await, 3);
+        db.known_by_the_rule().await;
     }
 
     // Property: the window of a final row is what the session covers: for every method and every one of the eleven
@@ -1970,7 +1958,7 @@ mod writer {
     }
 
     // Property: `bb_store_epoch_rows_total{table}` counts the rows of acknowledged epochs once, also when the epoch
-    // was sent again after a failed transaction, and `bb_store_chain_seconds{step}` observes each step that ran,
+    // was sent again after a failed transaction, and `bb_store_chain_seconds{lane,step}` observes each step that ran,
     // the failed transaction included. The read of the `Unsure` keys is the step `unsure` (docs/spec/flow.md#epoch,
     // step 1): observed for an epoch with an `Unsure` body, never for one with none, which sends no read. Source of
     // truth: the rows counted by ClickHouse, and the attempts and the `Unsure` copies the test made.
@@ -2012,7 +2000,10 @@ mod writer {
                 "{table}"
             );
         }
-        assert_eq!(value("bb_store_chain_seconds_count{step=\"postgres\"}"), 2);
+        assert_eq!(
+            value("bb_store_chain_seconds_count{lane=\"live\",step=\"postgres\"}"),
+            2
+        );
         for step in [
             "relays",
             "by_arrival",
@@ -2023,7 +2014,9 @@ mod writer {
             "sessions",
         ] {
             assert_eq!(
-                value(&format!("bb_store_chain_seconds_count{{step=\"{step}\"}}")),
+                value(&format!(
+                    "bb_store_chain_seconds_count{{lane=\"live\",step=\"{step}\"}}"
+                )),
                 1,
                 "{step}"
             );
@@ -2038,7 +2031,9 @@ mod writer {
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
         let unsure_reads = text
             .lines()
-            .find_map(|l| l.strip_prefix("bb_store_chain_seconds_count{step=\"unsure\"} "))
+            .find_map(|l| {
+                l.strip_prefix("bb_store_chain_seconds_count{lane=\"live\",step=\"unsure\"} ")
+            })
             .and_then(|n| n.trim().parse::<u64>().ok());
         assert_eq!(unsure_reads, Some(1), "{text}");
     }
@@ -2173,20 +2168,14 @@ mod pg {
         let relays = relays(&db, 2).await;
         // Both writers open before either commits, so both number their first epoch 1.
         let (mut w1, mut w2) = (db.writer().await, db.writer().await);
-        let epoch = |stream, relay, w_ms| {
+        let epoch = |relay, w_ms| {
             let mut e = testkit::epoch(1);
-            e.push_cursor(CursorMove {
-                relay,
-                stream,
-                pos: Change::Set(42),
-                pinned: Change::Keep,
-                wanted: Vec::new(),
-            });
+            e.push_cursor(gap(relay, 42));
             testkit::seal(&mut e, SEAL_MS, w_ms);
             e
         };
-        let first = epoch(Stream::History, relays[0], 1_000_000);
-        let second = epoch(Stream::Live, relays[1], 2_000_000);
+        let first = epoch(relays[0], 1_000_000);
+        let second = epoch(relays[1], 2_000_000);
         assert_eq!(w1.commit(&first).await.unwrap().epoch, 1);
         for _ in 0..2 {
             let e = w2.commit(&second).await.unwrap_err();
@@ -2204,14 +2193,8 @@ mod pg {
             .map(|r| (r.get(0), r.get(1)))
             .collect();
         assert_eq!(batch, [(1, 1_000_000)]);
-        assert_eq!(
-            db.store().cursor(relays[1], Stream::Live).await.unwrap(),
-            None
-        );
-        assert_eq!(
-            db.store().cursor(relays[0], Stream::History).await.unwrap(),
-            Some(42)
-        );
+        assert_eq!(db.store().cursor(relays[1]).await.unwrap(), None);
+        assert_eq!(db.store().cursor(relays[0]).await.unwrap(), Some(42));
     }
 
     // Property: a transaction that committed but whose answer the writer never read is acknowledged by the retry
@@ -2343,12 +2326,12 @@ async fn provenance_off_writes_no_sightings() {
         });
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     let (acks, ack) = tokio::sync::watch::channel(None);
-    let chain = tokio::spawn(bigbrotr_store::chain::run(rx, writer, acks));
-    let mut map = bigbrotr_store::dedupe::Map::new();
+    let chain = tokio::spawn(testkit::one_lane(rx, writer, acks));
+    let mut map = bigbrotr_store::dedupe::Recent::default();
     for (i, e) in events.iter().enumerate() {
         for (k, &r) in served.iter().enumerate() {
             let a = copy(e, r, 1_796_860_000_000 + i64::try_from(i * 3 + k).unwrap());
-            let seen = map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival);
+            let seen = map.enter(&a, 1);
             tx.send(bigbrotr_store::chain::Item::Copy(a, seen, permit()))
                 .await
                 .unwrap();
@@ -2357,6 +2340,7 @@ async fn provenance_off_writes_no_sightings() {
     for (k, &r) in served.iter().enumerate() {
         tx.send(bigbrotr_store::chain::Item::Session(
             session(9_000 + u64::try_from(k).unwrap(), r, 1, 2, Status::Ok),
+            Stream::History,
             Change::Keep,
         ))
         .await
@@ -2506,9 +2490,9 @@ async fn chain_refuses_per_relay_rows_when_off() {
     let db = TempDb::without_fsync().await;
     let served = relays(&db, 2).await;
     let ev = &synthetic(1)[0];
-    let mut map = bigbrotr_store::dedupe::Map::new();
+    let mut map = bigbrotr_store::dedupe::Recent::default();
     let first = copy(ev, served[0], 1_796_860_000_000);
-    map.enter(&first, 1, bigbrotr_store::dedupe::Hold::Arrival);
+    map.enter(&first, 1);
     let announced = || bigbrotr_store::chain::Item::Announced {
         id: map.known_id(&ev.id).unwrap(),
         relay: served[1],
@@ -2547,7 +2531,7 @@ async fn chain_refuses_per_relay_rows_when_off() {
             });
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let (acks, ack) = tokio::sync::watch::channel(None);
-        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, writer, acks));
+        let chain = tokio::spawn(testkit::one_lane(rx, writer, acks));
         tx.send(bigbrotr_store::chain::Item::Copy(
             copy(ev, served[0], 1_796_860_000_000),
             Seen::New,
@@ -2588,7 +2572,7 @@ async fn chain_refuses_per_relay_rows_when_off() {
     // Provenance `all`: the body, its sighting and the `neg` sighting of the second relay.
     let (tx, rx) = tokio::sync::mpsc::channel(4);
     let (acks, _ack) = tokio::sync::watch::channel(None);
-    let chain = tokio::spawn(bigbrotr_store::chain::run(rx, db.writer().await, acks));
+    let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
     tx.send(bigbrotr_store::chain::Item::Copy(
         copy(ev, served[0], 1_796_860_000_000),
         Seen::New,
@@ -2611,9 +2595,9 @@ async fn chain_refuses_per_relay_rows_when_off() {
 #[should_panic(expected = "a sighting in an epoch with provenance off")]
 fn announced_when_off_is_a_bug() {
     let e = &synthetic(1)[0];
-    let mut map = bigbrotr_store::dedupe::Map::new();
+    let mut map = bigbrotr_store::dedupe::Recent::default();
     let a = copy(e, RelayId(1), 1_796_860_000_000);
-    map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival);
+    map.enter(&a, 1);
     let mut epoch = testkit::epoch(1);
     testkit::provenance_off(&mut epoch);
     epoch.push_announced(

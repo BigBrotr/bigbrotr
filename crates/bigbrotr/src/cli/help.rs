@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use bigbrotr_store::Engine;
 use bigbrotr_store::migrations::list;
-use clap::{Arg, ArgMatches, Command, CommandFactory};
+use clap::{Arg, ArgMatches, Command, CommandFactory, Id};
 
 use super::Cli;
 use crate::render::form::DOT;
@@ -385,7 +385,10 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         "backup run",
         &[
             ("backup run", ""),
-            ("backup run --tag before-disk-swap", "kept beyond 35 days"),
+            (
+                "backup run --tag before-disk-swap",
+                "kept longer than the daily ones",
+            ),
             (
                 "backup run --take-over",
                 "the target of a machine that is gone",
@@ -519,20 +522,22 @@ fn long_version(installed: bool) -> String {
 /// The command tree of the release `version`, whose pages the first help names.
 fn of(version: &str) -> Command {
     // clap knows the whole path and the global options of a command only in a tree that is built.
-    let mut built = Cli::command();
+    let root = Cli::command();
+    let mut built = root.clone();
     built.build();
-    with_help(Cli::command(), &mut built, "", version)
+    let global: Vec<Id> = root.get_arguments().map(|a| a.get_id().clone()).collect();
+    with_help(root, &mut built, "", (version, &global))
 }
 
 /// `command` and every command under it; `built` is the same command in the built tree and `path` its words after
-/// `bigbrotr`.
-fn with_help(command: Command, built: &mut Command, path: &str, version: &str) -> Command {
+/// `bigbrotr`. `of`: the release, and the global options of the root.
+fn with_help(command: Command, built: &mut Command, path: &str, of: (&str, &[Id])) -> Command {
     let usage = built.render_usage().to_string();
     let usage = usage.trim_start_matches("Usage: ").to_owned();
     let help = if path.is_empty() {
-        first(built, &usage, version)
+        first(built, &usage, of.0)
     } else {
-        page(built, &usage, path)
+        page(built, &usage, path, of.1)
     };
     let names: Vec<String> = built
         .get_subcommands()
@@ -543,8 +548,7 @@ fn with_help(command: Command, built: &mut Command, path: &str, version: &str) -
     for name in names.iter().filter(|name| *name != "help") {
         if let Some(under) = built.find_subcommand_mut(name) {
             let path = format!("{path} {name}");
-            command =
-                command.mut_subcommand(name, |c| with_help(c, under, path.trim_start(), version));
+            command = command.mut_subcommand(name, |c| with_help(c, under, path.trim_start(), of));
         }
     }
     command
@@ -589,7 +593,7 @@ fn listed(command: &Command) -> impl Iterator<Item = &Command> {
         .filter(|c| !c.is_hide_set() && c.get_name() != "help")
 }
 
-fn page(command: &Command, usage: &str, path: &str) -> String {
+fn page(command: &Command, usage: &str, path: &str, global: &[Id]) -> String {
     let mut s = String::new();
     for line in words(&about(command), WIDTH) {
         let _ = writeln!(s, "{line}");
@@ -606,11 +610,7 @@ fn page(command: &Command, usage: &str, path: &str) -> String {
         }
     }
 
-    let root = Cli::command();
-    let global = |arg: &Arg| {
-        let id = arg.get_id();
-        id == "help" || root.get_arguments().any(|a| a.get_id() == id)
-    };
+    let global = |arg: &Arg| arg.get_id() == "help" || global.contains(arg.get_id());
     let shown = || command.get_arguments().filter(|a| !a.is_hide_set());
     let at = column(shown().map(|a| width(&name(a))));
     options(
@@ -744,6 +744,7 @@ pub(crate) mod tests {
 
     use std::collections::BTreeSet;
     use std::path::Path;
+    use std::sync::LazyLock;
 
     use clap::{ArgMatches, Command, FromArgMatches};
 
@@ -751,13 +752,15 @@ pub(crate) mod tests {
     use crate::cli::Cli;
     use crate::render::screens::Reference;
 
+    /// The command tree of the release 0.5.0, made once: a test reads the help of each of its commands.
+    static TREE: LazyLock<Command> = LazyLock::new(|| of("0.5.0"));
+
     /// The help of `path` in the release 0.5.0.
     fn help(path: &str) -> String {
-        let mut tree = of("0.5.0");
         let command = path
             .split_whitespace()
-            .fold(&mut tree, |c, name| c.find_subcommand_mut(name).unwrap());
-        command.render_long_help().to_string()
+            .fold(&*TREE, |c, name| c.find_subcommand(name).unwrap());
+        command.clone().render_long_help().to_string()
     }
 
     /// The screens of the help: the first one, a group, a command with parts and one with many options.
@@ -788,13 +791,14 @@ pub(crate) mod tests {
 
     fn commands() -> Vec<(String, Command)> {
         let mut found = Vec::new();
-        every(&of("0.5.0"), "", &mut found);
+        every(&TREE, "", &mut found);
         assert!(found.len() > 40, "{}", found.len());
         found
     }
 
     fn parse(line: &[String]) -> Result<ArgMatches, clap::Error> {
-        super::command().try_get_matches_from(line)
+        static BINARY: LazyLock<Command> = LazyLock::new(super::command);
+        BINARY.clone().try_get_matches_from(line)
     }
 
     /// The words of a command line as a shell reads them, up to the first pipe or the file of its output.
@@ -854,8 +858,7 @@ pub(crate) mod tests {
                 None => assert!(now.insert(path.to_owned()), "{path} is in the first help"),
             }
         }
-        let tree = of("0.5.0");
-        let here = listed(&tree).map(|c| c.get_name().to_owned());
+        let here = listed(&TREE).map(|c| c.get_name().to_owned());
         assert_eq!(now, here.collect::<BTreeSet<_>>());
         assert_eq!(now, table);
     }

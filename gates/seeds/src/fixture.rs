@@ -1083,7 +1083,7 @@ case "$1 $2" in
   'relay add')
     if [ -s asked ] && [ -e breaks ]; then exit 1; fi
     cat >> asked
-    echo '{"format":"bigbrotr.relay.add/1","ok":true,"items":[],"counts":{"added":1,"known":0,"waiting":0},"listed":null}' ;;
+    echo '{"format":"bigbrotr.relay.add/1","ok":true,"items":[],"counts":{"added":1,"known":0,"waiting":0,"failed":0,"rejected":0,"repeated":0,"taken":0},"listed":null}' ;;
   *) exit 2 ;;
 esac
 "#;
@@ -1173,7 +1173,7 @@ pub async fn pass() -> Result<String, String> {
     )?;
     put(
         "relays.json",
-        &page(serde_json::json!([{"url": "wss://c.example"}])),
+        &page(serde_json::json!([{"relay": "wss://c.example"}])),
     )?;
     let of_pass = |work: &str, folder: &Path| Pass {
         folder: folder.to_owned(),
@@ -1226,6 +1226,14 @@ pub async fn pass() -> Result<String, String> {
         says(of_pass("none", &folder).run(&stage).await, why)?;
     }
     put("events.json", &events)?;
+    // A relay whose name has another key: the tool knows no document that it cannot read whole.
+    let relays = had("relays.json");
+    put("relays.json", &relays.replace("\"relay\"", "\"url\""))?;
+    says(
+        of_pass("renamed", &folder).run(&stage).await,
+        "the field relay is missing",
+    )?;
+    put("relays.json", &relays)?;
     put("calls", "")?;
     // A login that may not build the list, and a disk with no room for the copies: known before a relay is asked.
     let reader = db.clickhouse_as("reader");

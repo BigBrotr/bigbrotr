@@ -1,7 +1,7 @@
 //! A window whose session failed its check, through the role (docs/spec/collect.md#history-wait).
 
 use super::super::Revisit;
-use super::asks::{next_report, rows, runner_alone, write_class};
+use super::asks::{next_report, rows, runner_alone, whole_step, write_class};
 use super::*;
 
 const SEP_1: u64 = OCT_1 - 30 * 86_400;
@@ -19,24 +19,12 @@ async fn asked(db: &TempDb, relay: RelayId) -> Vec<(String, u64)> {
         .unwrap()
 }
 
-/// The history cursor of `relay`.
-async fn cursor(db: &TempDb, relay: RelayId) -> Option<i64> {
-    db.postgres()
-        .query_opt(
-            "SELECT pos FROM cursor WHERE relay = $1 AND stream = 'history'",
-            &[&i32::try_from(relay.0).unwrap()],
-        )
-        .await
-        .unwrap()
-        .and_then(|r| r.get(0))
-}
-
 // failed::other_windows_first (#2513). Property: a relay whose session of 2023-11 fails its check twice finishes its
-// other months first, and the failed month is asked again only after them; its cursor stays above the failed month, so
-// a role that starts again asks that month and nothing else, and then moves the cursor below it. The tap gives the
+// other months first, and the failed month is asked again only after them; a role that starts again asks that month and
+// nothing else. The tap gives the
 // first two ends of 2023-11, the one month with a need list, as `inconsistent`. Restart: a clean stop after the second
-// failure loses the wait, which is in RAM, and not the window. Oracles: `sessions FINAL` and `cursor` read with SQL of
-// this test; docs/spec/collect.md#history-wait, #recovery-windows (the cursor).
+// failure loses the wait, which is in RAM, and not the window. Oracle: `sessions FINAL` read with SQL of this
+// test; docs/spec/collect.md#history-wait, #history-asks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn other_windows_first() {
     let db = TempDb::new().await;
@@ -75,7 +63,6 @@ async fn other_windows_first() {
         row("inconsistent", NOV_1),
     ];
     assert_eq!(asked(&db, r).await, want);
-    assert_eq!(cursor(&db, r).await, i64::try_from(DEC_1).ok());
 
     let wiring = Wiring {
         step_s: 60,
@@ -84,7 +71,7 @@ async fn other_windows_first() {
     };
     let mut role = Role::start_with(&db, &relays, SEP_1, wiring).await;
     role.until("2023-11 covered", || async {
-        cursor(&db, r).await == i64::try_from(NOV_1).ok()
+        asked(&db, r).await.last() == Some(&("ok".to_owned(), NOV_1))
     })
     .await;
     role.stop().await;
@@ -181,14 +168,12 @@ fn closed(
     }
 }
 
-// failed::no_cursor_after_a_restart (#2513). Property: a relay whose first session, on its newest window, failed its
-// check has no cursor, whatever it covered below; a start then asks the newest window again, also when an older window
-// was refused. A relay with the same rows whose covered window is that of two live recoveries, which overlap, had its
-// first session refused: it gets nothing above the refused window. Both covered 2023-11 and were refused at its bottom.
-// Oracles: the rows written here; docs/spec/collect.md#history-wait, #recovery-windows (the top of a range with no
-// cursor).
+// failed::newest_window_after_a_restart (#2513). Property: a relay whose first session, on its newest window, failed its
+// check is asked that window again after a start, whatever it covered below, also when an older window was refused. A
+// relay whose first session is that of 2023-11 gets nothing above it. Both covered 2023-11 and were refused at its
+// bottom. Oracles: the rows written here; docs/spec/collect.md#history-wait, #history-asks (the top of the range).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn no_cursor_after_a_restart() {
+async fn newest_window_after_a_restart() {
     let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: Vec::new(),
@@ -201,7 +186,7 @@ async fn no_cursor_after_a_restart() {
     .await
     .unwrap();
     let (mut runner, _reports, relays) = runner_alone(&db, &net, Some(OCT_1)).await;
-    let (failed, recovered) = (relays[0], relays[1]);
+    let (failed, other) = (relays[0], relays[1]);
     let start_ms = START_S * 1_000;
     let mut epoch = testkit::epoch(1);
     let mut id = 1 << 40;
@@ -209,7 +194,7 @@ async fn no_cursor_after_a_restart() {
         id += 1;
         epoch.push_session(closed(id, relay, method, window, started_ms, status));
     };
-    for relay in [failed, recovered] {
+    for relay in [failed, other] {
         write_class(&db, relay, Class::Nip77).await;
         push(
             relay,
@@ -226,17 +211,13 @@ async fn no_cursor_after_a_restart() {
             Status::RefusedAge,
         );
     }
-    let middle = NOV_1 + 15 * 86_400;
-    for (since, t_to) in [(NOV_1, middle + 120), (middle, DEC_1)] {
-        // A live recovery starts inside the second of its `t_to`.
-        push(
-            recovered,
-            SessionMethod::Req,
-            (since, t_to, t_to),
-            t_to * 1_000 - 500,
-            Status::Interrupted,
-        );
-    }
+    push(
+        failed,
+        SessionMethod::Neg,
+        (DEC_1, SETTLED, SETTLED),
+        start_ms - 90_000,
+        Status::Violation,
+    );
     let mut writer = db.writer().await;
     let start_ms = i64::try_from(start_ms).unwrap();
     testkit::seal(&mut epoch, start_ms, start_ms);
@@ -244,8 +225,10 @@ async fn no_cursor_after_a_restart() {
 
     runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
     runner.parts.credit.set(64 << 20);
-    runner.step().await;
-    let runs: Vec<(RelayId, Window)> = runner.runs.values().map(|r| (r.relay, r.window)).collect();
+    whole_step(&mut runner).await;
+    // The recent window of the other relay is a revisit, which is no part of the range.
+    let history = runner.runs.values().filter(|r| r.revisit.is_none());
+    let runs: Vec<(RelayId, Window)> = history.map(|r| (r.relay, r.window)).collect();
     // By NIP-77 up to 10 minutes before the clock (docs/spec/collect.md#settled-top).
     let newest = Window {
         t_from: DEC_1,

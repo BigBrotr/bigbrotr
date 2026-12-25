@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
+use bigbrotr_core::Kind;
 use bigbrotr_core::policy::{self, EPHEMERAL, LiveLists};
-use bigbrotr_core::{Kind, Level};
 
 use super::kinds::Kinds;
 
@@ -25,8 +25,11 @@ pub(crate) struct Filters {
 
 impl Filters {
     pub(crate) fn of(kinds: &Kinds) -> Filters {
-        let live_only: Vec<u16> = EPHEMERAL
-            .filter(|&k| kinds.level(k) != Level::Skip)
+        let live_only: Vec<u16> = kinds
+            .policy()
+            .kept()
+            .filter(|run| EPHEMERAL.contains(run.start()))
+            .flatten()
             .collect();
         let numbers = |asked: Option<Arc<[Kind]>>| asked.map(|l| l.iter().map(|k| k.0).collect());
         Filters {

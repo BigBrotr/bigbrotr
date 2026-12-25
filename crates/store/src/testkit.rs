@@ -12,23 +12,31 @@ use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::Provenance;
-use futures_util::{StreamExt, TryStreamExt, stream};
-use tokio::sync::watch;
+use bigbrotr_core::{EventId, Kind, PubKey};
+use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
+use serde_json::Value;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 
-use crate::chain::Clock;
-
+use crate::chain::queue::{self, Items};
+use crate::chain::{self, Clock, Item, Rows};
+use crate::dedupe::fallback::Key;
+use crate::dedupe::known::stored;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
-use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer, lower, lower_to};
-use crate::{Engine, Store, clickhouse_client};
+use crate::writer::{
+    Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, Refused, StateLogRow, Writer, lower,
+    lower_to,
+};
+use crate::{Engine, Error, Store, clickhouse_client};
 
 pub mod ranking;
 mod server;
@@ -48,6 +56,11 @@ const REPAIR: &str =
 /// How many tables `TempDb::without_fsync` changes at once: each change waits for the disk, not for a core. The server
 /// takes 1,000 queries at once from all tests, so not all the tables of a pair together.
 const ALTERS_AT_ONCE: usize = 8;
+
+/// The table that an insert names, for a read of `system.query_log`. No entry of its column `tables` tells it: that is a
+/// sorted list, which also has the tables that the statement reads and those that the views of its table write, so an
+/// insert into `sessions` has `collect_span` first. The views write inside the insert, and have no row of their own.
+pub const INSERT_INTO: &str = "extract(query, '^INSERT INTO [^a-z]*([a-z0-9_]+)')";
 
 /// The roles whose ClickHouse user a migrated pair has for itself (`TempDb::user`).
 const OWN: [&str; 2] = ["collect", "census"];
@@ -563,14 +576,29 @@ impl TempDb {
         user
     }
 
-    /// The writer as the user `collect`, the user of the role that writes the record, with its own PostgreSQL
-    /// connection: with the store's connection, the 2 of a test.
+    /// The writer of the live lane as the user `collect`, the user of the role that writes the record, with its own
+    /// PostgreSQL connection: with the store's connection, the 2 of a test.
     pub async fn writer(&self) -> Writer {
-        let pg = Connection::new(self.store.pg_config.clone(), false);
+        let pg = Connection::new(self.store.pg_config.clone(), None);
         let ch = without_text_index(self.clickhouse_as("collect"));
         match Writer::open(ch, pg).await {
             Ok(w) => w,
             Err(e) => panic!("writer of {}: {e}", self.name),
+        }
+    }
+
+    /// The writers of the two lanes of collect, as `writer` gives that of the live lane: without the collect lock.
+    pub async fn writers(&self) -> Lanes<Writer> {
+        self.writers_on(&self.store).await
+    }
+
+    /// `writers`, whose PostgreSQL connections are those of `store`: one of this pair, which can go through a proxy.
+    pub async fn writers_on(&self, store: &Store) -> Lanes<Writer> {
+        let ch = without_text_index(self.clickhouse_as("collect"));
+        let pg = Lanes::each(|_| Connection::new(store.pg_config.clone(), None));
+        match Writer::lanes(ch, pg).await {
+            Ok(w) => w,
+            Err(e) => panic!("writers of {}: {e}", self.name),
         }
     }
 
@@ -579,6 +607,43 @@ impl TempDb {
         if let Err(e) = lower(&self.store, id).await {
             panic!("{e}");
         }
+    }
+
+    /// The rule that the known read rests on (docs/spec/collect.md#loose-months): the read knows each body of the record, so
+    /// no copy of one is written again, and each sighting has its body. A test of what takes rows away, brings them back
+    /// or cuts an epoch calls it at its end.
+    pub async fn known_by_the_rule(&self) {
+        #[derive(clickhouse::Row, serde::Deserialize)]
+        struct Body {
+            kind: u16,
+            pubkey: [u8; 32],
+            created_at: u64,
+            id: [u8; 32],
+        }
+        let ch = self.clickhouse();
+        let bodies = ch
+            .query("SELECT DISTINCT kind, pubkey, created_at, id FROM events")
+            .fetch_all::<Body>()
+            .await
+            .expect("read the keys of the bodies");
+        let key = |b: Body| Key {
+            kind: Kind(b.kind),
+            pubkey: PubKey(b.pubkey),
+            created_at: b.created_at,
+            id: EventId(b.id),
+        };
+        let keys: Vec<Key> = bodies.into_iter().map(key).collect();
+        let known = stored(&self.store, Provenance::All, &keys)
+            .await
+            .expect("the known read");
+        let lacks: Vec<&Key> = keys.iter().filter(|k| !known.contains(&k.id)).collect();
+        assert!(lacks.is_empty(), "the known read leaves out {lacks:?}");
+        let alone = ch
+            .query("SELECT uniqExact(id) FROM sightings WHERE id NOT IN (SELECT id FROM events)")
+            .fetch_one::<u64>()
+            .await
+            .expect("count the sightings with no body");
+        assert_eq!(alone, 0, "sightings with no body");
     }
 
     /// The stored events `ids` are lowered to `to` by the level copy of `prune --marked`, whatever their marks.
@@ -590,7 +655,7 @@ impl TempDb {
 
     /// The writer as the user `census`, the user of the census role, with its own PostgreSQL connection.
     pub async fn census_writer(&self) -> Writer {
-        let pg = Connection::new(self.store.pg_config.clone(), false);
+        let pg = Connection::new(self.store.pg_config.clone(), None);
         match Writer::open(self.clickhouse_as("census"), pg).await {
             Ok(w) => w,
             Err(e) => panic!("census writer of {}: {e}", self.name),
@@ -735,13 +800,120 @@ impl Clock for Manual {
     }
 }
 
-/// An open epoch with this number, as `chain::run` makes it.
+/// The chain of the lane of `writer` with no lane beside it, and the clean-stop mark at its end as `chain::run` sets
+/// it: a test of what one lane does. `items` is a bounded channel, so a test sees when the chain takes no row.
+pub async fn one_lane(
+    items: mpsc::Receiver<Item>,
+    writer: Writer,
+    acks: watch::Sender<Option<Ack>>,
+) -> Result<(), Error> {
+    one_lane_to(items, writer, acks, mpsc::unbounded_channel().0).await
+}
+
+/// `one_lane`, whose acknowledged epochs tell `told`.
+pub async fn one_lane_to(
+    mut items: mpsc::Receiver<Item>,
+    writer: Writer,
+    acks: watch::Sender<Option<Ack>>,
+    told: mpsc::UnboundedSender<Acked>,
+) -> Result<(), Error> {
+    let items = stream::poll_fn(move |cx| items.poll_recv(cx));
+    let writer = chain::lane(items, writer, acks, told).await?;
+    writer.mark_clean().await
+}
+
+/// The wall clock of the chain of a lane, on which its epochs end after 500 ms: a test that takes each step after the
+/// rows of the one before waits for tens of them. 500 ms is the pace of W in collect (`admit::WATERMARK_EVERY`), so
+/// there is still about one W an epoch.
+pub struct Short(pub Lane);
+
+impl Clock for Short {
+    fn now_ms(&self) -> i64 {
+        chain::Wall.now_ms()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let less = self.0.epoch() - Duration::from_millis(500);
+        chain::Wall.until(at_ms - i64::try_from(less.as_millis()).unwrap_or(0))
+    }
+}
+
+/// `writers`, each with the clock `Short` of its lane.
+pub fn short(writers: Lanes<Writer>) -> Lanes<Writer> {
+    let of = |lane, writer: Writer| {
+        writer.with_inputs(chain::Inputs {
+            clock: Arc::new(Short(lane)),
+            ..chain::Inputs::default()
+        })
+    };
+    Lanes {
+        live: of(Lane::Live, writers.live),
+        bulk: of(Lane::Bulk, writers.bulk),
+    }
+}
+
+/// Both chains of collect, running.
+pub struct Chains {
+    pub rows: Rows,
+    pub acks: Lanes<watch::Receiver<Option<Ack>>>,
+    /// The cold bytes of each writer.
+    pub cold: Lanes<watch::Receiver<ColdBytes>>,
+    /// What each acknowledged epoch of both lanes tells.
+    pub acked: mpsc::UnboundedReceiver<Acked>,
+    pub run: JoinHandle<Result<(), Error>>,
+}
+
+/// Runs the chains of `writers`.
+pub fn chains(writers: Lanes<Writer>) -> Chains {
+    let (rows, items) = chain::queues(&writers);
+    let acks = Lanes::each(|_| watch::Sender::new(None));
+    let (told, acked) = mpsc::unbounded_channel();
+    Chains {
+        rows,
+        cold: Lanes::each(|lane| writers.of(lane).cold()),
+        acks: Lanes::each(|lane| acks.of(lane).subscribe()),
+        acked,
+        run: tokio::spawn(chain::run(items, writers, acks, told)),
+    }
+}
+
+/// What a producer sends to the chains of both lanes, with no chain and no engine, in the order of its sends.
+pub struct Sent(Items);
+
+/// The producer's end of the chains, and what it sends.
+pub fn rows() -> (Rows, Sent) {
+    let (rows, items) = queue::one_queue();
+    (rows, Sent(items))
+}
+
+impl Sent {
+    /// The next item; `None` once every clone of the producer's end is gone. A W is one item: both lanes get it.
+    pub async fn recv(&mut self) -> Option<Item> {
+        let item = self.0.next().await?;
+        match item {
+            Item::Watermark(_) => self.0.next().await,
+            _ => Some(item),
+        }
+    }
+
+    /// The number of rows sent that wait here.
+    pub fn queued(&self) -> watch::Receiver<usize> {
+        self.0.queued()
+    }
+
+    /// The next item that was sent, or `None`.
+    pub fn try_recv(&mut self) -> Option<Item> {
+        self.recv().now_or_never().flatten()
+    }
+}
+
+/// An open epoch with this number, as the chain of a lane makes it.
 pub fn epoch(number: u64) -> Epoch {
     Epoch::new(number, Provenance::All)
 }
 
-/// Seals `epoch` at `at_ms` with the watermark `w_ms`, as `chain::run` does when the epoch is due: the `ins` of its
-/// rows is the UTC day of `at_ms`, and `w_ms` is the `w` of its `batch` row.
+/// Seals `epoch` at `at_ms` with the watermark `w_ms`, as the chain of a lane does when the epoch is due: the `ins` of
+/// its rows is the UTC day of `at_ms`, and `w_ms` is the `w` of its `batch` row.
 pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
     epoch.seal(at_ms, w_ms);
 }
@@ -1137,6 +1309,15 @@ fn pair<'a>(name: &'a str, suffixes: &[&str]) -> Option<&'a str> {
     };
     let mut without = suffixes.iter().filter_map(|s| name.strip_suffix(s));
     without.find(whole)
+}
+
+/// The document `doc` without `cost`, to compare it with another answer to the same question: no two of them take the
+/// same time, and a merge of the parts between the two changes the rows that they read.
+pub fn without_cost(mut doc: Value) -> Value {
+    let cost = doc.as_object_mut().and_then(|doc| doc.remove("cost"));
+    let is_whole = cost.is_some_and(|cost| cost.get("rows").is_some() && cost["ms"].is_u64());
+    assert!(is_whole, "a document with rows and ms in its cost: {doc}");
+    doc
 }
 
 /// `t_<unix seconds>_<16 hex digits>`, the name of a test database or of a container of a test's own

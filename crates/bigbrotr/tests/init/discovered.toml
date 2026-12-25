@@ -1,6 +1,6 @@
 # bigbrotr.toml · written by bigbrotr init 0.3.0 on 2027-05-12
 # this machine: 16 cores · 64.0 GB RAM (58.2 GB available) · 3.6 TB free on ./data (NVMe)
-# answers: relays discovered · store full · since all · memory 11GB
+# answers: relays discovered · store full · since all · memory 9GB
 # same file: bigbrotr init --yes
 # A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v
 # Check a change before a restart: bigbrotr config check
@@ -29,7 +29,7 @@ relays = "discovered"                # every active relay; the census adds new o
 
 [census]
 # write_probe = false                # test writes with the probe key; first: bigbrotr key new probe
-# geo_database = ""                  # your own MaxMind country file; empty: no geo check
+# geo_database = ""                  # your own MaxMind city file; empty: no geo check
 # asn_database = ""                  # your own MaxMind ASN file; empty: no net check
 
 [census.publish]
@@ -51,12 +51,12 @@ relays = "discovered"                # every active relay; the census adds new o
 # kinds = "text"                     # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
 
 [resources]
-memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
+memory = "9GB"                       # the whole installation; computed need for these answers: 8.6 GB
 # cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
-# quiet_hour = "03:00"               # the daily backup and checks start here; UTC, or "03:00+09:00"
+# quiet_hour = "03:00"               # start of the heavy daily jobs; UTC, or "03:00+09:00"; the statistics at 00:15 UTC
 
 [serve]
 # access = "private"                 # every request needs a token (bigbrotr open); "public": anyone reads the pages, /v1 and the relay
@@ -69,8 +69,8 @@ memory = "11GB"                      # the whole installation; computed need for
 # [census]
 # canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # directories = []                   # external relay lists as a discovery source
-# geohash_precision = 4              # a cell of about 39 × 20 km
 # [resources]
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
 # arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay
+# backups = "35 days"                # how long a daily backup stays at the target; the newest, and one with a tag, longer

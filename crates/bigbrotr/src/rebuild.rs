@@ -360,7 +360,7 @@ impl Run<'_> {
         let ran = self.runtime.block_on(async {
             let now = SystemTime::now();
             let work = statistics::asked(job, name, &leaving.months, now, k, &tell);
-            interrupt::until(interrupt::ctrl_c(), work).await
+            Box::pin(interrupt::until(interrupt::ctrl_c(), work)).await
         });
         let progress = progress
             .into_inner()
@@ -416,7 +416,9 @@ impl Run<'_> {
         let name = self.table.name();
         self.out.step(|style| match said {
             Said::InPlace | Said::Ended => String::new(),
-            Said::Waits => "waits: the daily job or another rebuild runs now\n".to_owned(),
+            Said::Waits => {
+                "waits: the daily job, a removal of months or another rebuild runs now\n".to_owned()
+            }
             Said::MapLoaded { version, changes } => {
                 format!("relay map{DOT}version {version} loaded{DOT}changes: {changes}\n")
             }

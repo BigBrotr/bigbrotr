@@ -62,7 +62,7 @@ fn on(clock: &Manual) -> Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: Arc::new(clock.clone()),
+        clock: live_on(clock),
         stage: Arc::new(store_chain::Wall),
         checks: false,
         table: None,
@@ -106,7 +106,13 @@ async fn lock_taken_again_after_refused_connections() {
     let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
     role.tick(at(0)).await;
     due(&clock).await;
-    let first = role.acks.wait_for(Option::is_some).await.unwrap().unwrap();
+    let first = role
+        .acks
+        .live
+        .wait_for(Option::is_some)
+        .await
+        .unwrap()
+        .unwrap();
     let before = shared_holders(&db).await;
     assert_eq!(before.len(), 1, "{before:?}");
     let written = last_batch(&db).await;
@@ -123,7 +129,7 @@ async fn lock_taken_again_after_refused_connections() {
     .await;
     let sealed = due(&clock).await;
     reached("the epoch sealed with no hold is in flight", || async {
-        *role.running.borrow() == Some(at_ms(sealed))
+        *role.running.live.borrow() == Some(at_ms(sealed))
     })
     .await;
     role.tick(at(10)).await;
@@ -136,6 +142,7 @@ async fn lock_taken_again_after_refused_connections() {
     tokio::time::timeout(
         DEADLINE,
         role.acks
+            .live
             .wait_for(|a| a.is_some_and(|a| a.epoch > first.epoch)),
     )
     .await
@@ -169,7 +176,7 @@ async fn no_hold_in_time_exits() {
     let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
     role.tick(at(0)).await;
     due(&clock).await;
-    role.acks.wait_for(Option::is_some).await.unwrap();
+    role.acks.live.wait_for(Option::is_some).await.unwrap();
     let written = last_batch(&db).await;
 
     db.allow_connections(false).await;

@@ -52,6 +52,15 @@ pub struct PartitionSize {
     pub record: bool,
 }
 
+/// The bytes of the tables that stay: every one but those that a step of a statistics job fills and then drops or puts in
+/// place (docs/spec/statistics.md#in-place, #parts). These can be the largest for some minutes, and are no growth.
+pub fn table_bytes(parts: &[PartitionSize]) -> u64 {
+    const OF_A_STEP: [&str; 3] = ["_next", "_part", "_slice"];
+    let stays = |p: &&PartitionSize| !OF_A_STEP.iter().any(|end| p.table.ends_with(end));
+    let bytes = parts.iter().filter(stays).map(|p| p.bytes);
+    bytes.fold(0, u64::saturating_add)
+}
+
 /// `disk_free_min = "auto"`: max(10 GB, 1.2 × the largest partition of a record table) (docs/spec/flow.md#disk). What
 /// needs room is a merge, bounded by the largest partition, not by the size of the disk.
 pub fn auto_value(parts: &[PartitionSize]) -> u64 {
@@ -173,6 +182,15 @@ pub async fn volume(store: &Store) -> Result<Volume, Error> {
     Ok(Volume { free, total })
 }
 
+/// The free space that a job which writes `bytes` misses now, so that the disk stays above the history guard; `None` when
+/// there is room.
+pub async fn missing(store: &Store, min: DiskFreeMin, bytes: u64) -> Result<Option<u64>, Error> {
+    let volume = volume(store).await?;
+    let guard = thresholds(min.value(volume, &partitions(store).await?)).history;
+    let missing = guard.saturating_add(bytes).saturating_sub(volume.free);
+    Ok((missing > 0).then_some(missing))
+}
+
 /// The active partitions of every table of the database, from `system.parts`, with the parts and the bytes of each.
 pub async fn partitions(store: &Store) -> Result<Vec<PartitionSize>, Error> {
     let rows: Vec<(String, String, u64, u64, bool)> = store
@@ -230,14 +248,17 @@ pub async fn apply_engine_setting(store: &Store, min: DiskFreeMin) -> Result<Vec
     let want = EngineSetting::of(min, &partitions(store).await?);
     let at = "write the engine refusal";
     // A table setting shows only in `engine_full`; an unset one is the server default 0 (system.merge_tree_settings
-    // holds the server defaults, not the table values).
+    // holds the server defaults, not the table values). The engine writes that text for each table that `name` leaves:
+    // with the policy as the only filter that is every one of the database, 75 ms in place of 15.
     let tables: Vec<(String, u64, f64)> = store
         .clickhouse()
         .query(
             "SELECT name, \
                toUInt64OrZero(extract(engine_full, 'min_free_disk_bytes_to_perform_insert = ([0-9]+)')), \
                toFloat64OrZero(extract(engine_full, 'min_free_disk_ratio_to_perform_insert = ([0-9.e+-]+)')) \
-             FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record' ORDER BY name",
+             FROM system.tables WHERE database = currentDatabase() AND name IN \
+               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record') \
+             ORDER BY name",
         )
         .fetch_all()
         .await

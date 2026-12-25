@@ -21,8 +21,10 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor::{Args, Invariants, run_with};
+use bigbrotr_store::pg::CollectLock;
+use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
-use bigbrotr_store::writer::{Ack, Change, Epoch, SessionMethod, SessionRow, Writer};
+use bigbrotr_store::writer::{Ack, Change, Epoch, Lane, SessionMethod, SessionRow, Writer};
 use bigbrotr_store::{Error, Store};
 
 /// "bbcollec", as docs/spec/collect.md#role writes it.
@@ -40,6 +42,28 @@ async fn holder(db: &TempDb) -> Option<i32> {
         .await
         .unwrap()
         .map(|r| r.get(0))
+}
+
+/// The writer of the live lane that `store` opens with `lock`, alone on the collect lock: the session of the bulk lane
+/// has ended when it returns. So one backend holds the lock, and `holder` finds it.
+async fn live_writer(db: &TempDb, store: &Store, lock: CollectLock) -> Writer {
+    let writers = store.collect_writers(lock).await.unwrap();
+    drop(writers.bulk);
+    let holders = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                   AND classid = ($1::bigint >> 32)::oid AND objid = ($1::bigint & 4294967295)::oid";
+    within("the session of the bulk lane ends", async {
+        while db
+            .postgres()
+            .query_one(holders, &[&KEY])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            > 1
+        {}
+    })
+    .await;
+    writers.live
 }
 
 /// Ends every backend of the test database but the test's own: the connections of every store and lock of it.
@@ -158,7 +182,7 @@ async fn collect_lock_is_exclusive() {
 async fn lock_taken_again_after_every_backend_ends() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut w = live_writer(&db, db.store(), lock).await;
     let mut ids = w.session_ids();
     let mut seen = HashSet::new();
     assert!(seen.insert(ids.next().await.unwrap().0));
@@ -197,7 +221,7 @@ async fn lock_taken_again_after_every_backend_ends() {
 async fn another_holder_stops_the_writer() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut w = live_writer(&db, db.store(), lock).await;
     let mut ids = w.session_ids();
     ids.next().await.unwrap();
     w.commit(&empty(1)).await.unwrap();
@@ -276,10 +300,12 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     let db = TempDb::new().await;
     let collect = db.store_as("collect").await;
     let lock = collect.collect_lock().await.unwrap();
-    let mut w = collect.collect_writer(lock).await.unwrap();
+    let mut w = live_writer(&db, &collect, lock).await;
     w.commit(&empty(1)).await.unwrap();
 
-    let epoch = bodies(&db, 2).await;
+    let live = BodyWriter::Collect(Lane::Live);
+    let number = open_epoch::take(db.postgres(), live, 2, &[]).await.unwrap();
+    let epoch = bodies(&db, number).await;
     let held = "ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0";
     db.clickhouse().query(held).execute().await.unwrap();
     assert!(matches!(
@@ -428,7 +454,7 @@ async fn token(db: &TempDb) -> String {
 async fn new_fence_stops_the_writer() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut w = live_writer(&db, db.store(), lock).await;
     let mut ids = w.session_ids();
     ids.next().await.unwrap();
     w.commit(&empty(1)).await.unwrap();
@@ -481,7 +507,7 @@ async fn fence_or_lock_is_seen() {
         .chain(std::iter::repeat_n(Order::Race, 200));
     for (round, order) in (0_u64..).zip(rounds) {
         let lock = db.store().collect_lock().await.unwrap();
-        let mut w = db.store().collect_writer(lock).await.unwrap();
+        let mut w = live_writer(&db, db.store(), lock).await;
         end_holder(&db).await;
         let epoch = empty(round + 1);
         let commit = async {
@@ -550,7 +576,7 @@ async fn fence_or_lock_is_seen() {
 async fn new_fence_beside_a_live_session_is_no_stop() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut w = live_writer(&db, db.store(), lock).await;
     w.commit(&empty(1)).await.unwrap();
     let pid = holder(&db).await.unwrap();
     db.store().fence_collect().await.unwrap();
@@ -568,13 +594,13 @@ async fn new_fence_beside_a_live_session_is_no_stop() {
 async fn chain_ends_on_a_new_fence() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let w = db.store().collect_writer(lock).await.unwrap();
+    let w = live_writer(&db, db.store(), lock).await;
     end_holder(&db).await;
     db.store().fence_collect().await.unwrap();
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let (acks, ack) = tokio::sync::watch::channel(None);
     drop(tx);
-    let ended = within("the chain ends", bigbrotr_store::chain::run(rx, w, acks)).await;
+    let ended = within("the chain ends", testkit::one_lane(rx, w, acks)).await;
     assert!(fenced(ended));
     assert!(ack.borrow().is_none());
     assert_eq!(epochs(&db).await, 0);
@@ -587,15 +613,12 @@ async fn chain_ends_on_a_new_fence() {
 async fn another_start_fences_the_writer() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut w = live_writer(&db, db.store(), lock).await;
     w.commit(&empty(1)).await.unwrap();
     let before = token(&db).await;
     end_holder(&db).await;
     let other = second(&db).await;
-    let mut b = other
-        .collect_writer(other.collect_lock().await.unwrap())
-        .await
-        .unwrap();
+    let mut b = live_writer(&db, &other, other.collect_lock().await.unwrap()).await;
     assert_ne!(token(&db).await, before);
     b.commit(&empty(2)).await.unwrap();
     drop(b);
@@ -725,7 +748,7 @@ impl Chain {
             acks,
             deadline: clock.deadline(),
             clock,
-            task: tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx)),
+            task: tokio::spawn(testkit::one_lane(rx, w, acks_tx)),
         }
     }
 
@@ -789,7 +812,7 @@ async fn clean_mark_follows_the_writer() {
         let lock = db.store().collect_lock().await.unwrap();
         assert!(!clean(&db).await, "round {round}: a new writer");
         assert!(!db.store().collect_clean().await.unwrap());
-        let mut chain = Chain::start(db.store().collect_writer(lock).await.unwrap());
+        let mut chain = Chain::start(live_writer(&db, db.store(), lock).await);
         chain.seal().await;
         chain.acked().await;
         assert!(!clean(&db).await, "round {round}: a live writer");
@@ -859,16 +882,13 @@ async fn lost_session_keeps_the_mark_false() {
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
         text.lines()
             .find_map(|l| {
-                l.strip_prefix("bb_store_chain_seconds_count{step=\"sessions\"} ")?
+                l.strip_prefix("bb_store_chain_seconds_count{lane=\"live\",step=\"sessions\"} ")?
                     .parse::<u64>()
                     .ok()
             })
             .unwrap_or_else(|| panic!("no sessions step: {text}"))
     };
-    let w = collect
-        .collect_writer(collect.collect_lock().await.unwrap())
-        .await
-        .unwrap();
+    let w = live_writer(&db, &collect, collect.collect_lock().await.unwrap()).await;
     let mut chain = Chain::start(w.with_metrics(metrics));
     assert!(!clean(&db).await);
     chain.seal().await;
@@ -914,6 +934,7 @@ async fn lost_session_keeps_the_mark_false() {
                 compared: 0,
                 missing_known: 0,
             },
+            bigbrotr_store::writer::Stream::History,
             Change::Keep,
         ))
         .await
@@ -960,7 +981,7 @@ async fn clean_mark_never_beside_a_row_of_the_next_writer() {
     let mut hits = 0_u64;
     for round in 0..rounds::rounds(50) {
         let lock = db.store().collect_lock().await.unwrap();
-        let chain = Chain::start(db.store().collect_writer(lock).await.unwrap());
+        let chain = Chain::start(live_writer(&db, db.store(), lock).await);
         chain.close().await.0.unwrap();
         lock_free(&db).await;
         let relay = db
@@ -1016,9 +1037,10 @@ async fn clean_mark_never_beside_a_row_of_the_next_writer() {
         });
         let mut w = db
             .store()
-            .collect_writer(db.store().collect_lock().await.unwrap())
+            .collect_writers(db.store().collect_lock().await.unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .live;
         let number = u64::try_from(batch_epochs(&db).await.1.unwrap()).unwrap() + 1;
         let mut epoch = testkit::epoch(number);
         for a in copies(relay) {
@@ -1042,12 +1064,8 @@ async fn clean_mark_never_beside_a_row_of_the_next_writer() {
 async fn refused_mark_is_the_error_of_the_chain() {
     let db = TempDb::new().await;
     set_clean(&db, true).await;
-    let mut chain = Chain::start(
-        db.store()
-            .collect_writer(db.store().collect_lock().await.unwrap())
-            .await
-            .unwrap(),
-    );
+    let mut chain =
+        Chain::start(live_writer(&db, db.store(), db.store().collect_lock().await.unwrap()).await);
     assert!(!clean(&db).await);
     db.postgres()
         .batch_execute(
@@ -1105,4 +1123,178 @@ async fn no_mark_row_is_no_lock() {
     assert!(e.to_string().contains("clear the clean-stop mark"), "{e}");
     assert_eq!(holder(&db).await, None);
     assert!(db.store().collect_clean().await.is_err());
+}
+
+/// How many sessions of the test database hold the advisory lock `key`; `end` ends each of them.
+async fn holders(db: &TempDb, key: i64, end: bool) -> i64 {
+    let count = if end {
+        "count(pg_terminate_backend(pid))"
+    } else {
+        "count(*)"
+    };
+    let sql = format!(
+        "SELECT {count} FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+         AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+         AND (classid::bigint << 32) | objid::bigint = {key}"
+    );
+    db.postgres().query_one(&sql, &[]).await.unwrap().get(0)
+}
+
+// Property: when the session of one lane ends, that of the other keeps the collect lock: no second collect starts, the
+// other lane goes on, and the lane takes its session again and writes. Source of truth: the lock keys of
+// docs/spec/data.md#postgresql, `pg_locks`, a second store, and the `batch` rows by SQL.
+#[tokio::test]
+async fn one_lane_loses_its_session() {
+    for (lane, key) in [(Lane::Live, b"bblalive"), (Lane::Bulk, b"bblabulk")] {
+        let db = TempDb::new().await;
+        let lock = db.store().collect_lock().await.unwrap();
+        let mut w = db.store().collect_writers(lock).await.unwrap();
+        w.live.commit(&empty(1)).await.unwrap();
+        w.bulk.commit(&empty(2)).await.unwrap();
+        assert_eq!(
+            holders(&db, i64::from_be_bytes(*key), true).await,
+            1,
+            "{lane:?}"
+        );
+        let other = second(&db).await;
+        let refused = other.collect_lock().await;
+        assert!(matches!(refused, Err(Error::CollectLocked)), "{lane:?}");
+        let (lost, beside) = match lane {
+            Lane::Live => (&mut w.live, &mut w.bulk),
+            Lane::Bulk => (&mut w.bulk, &mut w.live),
+        };
+        beside.commit(&empty(3)).await.unwrap();
+        // A try on the ended session can fail; the next one opens a new session.
+        if let Err(e) = lost.commit(&empty(4)).await {
+            assert!(matches!(e, Error::Postgres { .. }), "{lane:?}: {e}");
+            lost.commit(&empty(4)).await.unwrap();
+        }
+        assert_eq!(epochs(&db).await, 4, "{lane:?}");
+    }
+}
+
+// Property (race): a lane that lost its session and reads the fence of another collect does not stop that collect: the
+// other one opens its session of the same lane meanwhile and writes, and the first one ends as fenced. The test holds
+// the table `collect_fence`, so both wait in that read. Source of truth: docs/spec/collect.md#collect-fence; the waits
+// for the table in `pg_locks`, and the `batch` rows by SQL.
+#[tokio::test]
+async fn fenced_lane_stops_no_other_collect() {
+    let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
+    let mut first = db.store().collect_writers(lock).await.unwrap();
+    first.live.commit(&empty(1)).await.unwrap();
+    first.bulk.commit(&empty(2)).await.unwrap();
+    assert_eq!(holders(&db, KEY, true).await, 2);
+    within("the lock is free", async {
+        while holders(&db, KEY, false).await > 0 {}
+    })
+    .await;
+    let other = second(&db).await;
+    let lock = other.collect_lock().await.unwrap();
+    let pg = db.postgres();
+    pg.batch_execute("BEGIN; LOCK TABLE collect_fence IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    // Another test database can have the same `oid` of the table.
+    let waiting = async || -> i64 {
+        let sql = "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'collect_fence'::regclass \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+        pg.query_one(sql, &[]).await.unwrap().get(0)
+    };
+    let fenced = tokio::spawn(async move { first.bulk.commit(&empty(9)).await.map(drop) });
+    within("the lane reads the fence", async {
+        while waiting().await < 1 {}
+    })
+    .await;
+    let goes_on = tokio::spawn(async move {
+        let mut next = other.collect_writers(lock).await?;
+        next.bulk.commit(&empty(10)).await.map(drop)
+    });
+    within("the other collect reads the fence, or ended", async {
+        while !goes_on.is_finished() && waiting().await < 2 {}
+    })
+    .await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    goes_on.await.unwrap().unwrap();
+    let e = fenced.await.unwrap().unwrap_err();
+    assert!(matches!(e, Error::CollectFenced), "{e}");
+    assert_eq!(epochs(&db).await, 3);
+}
+
+// Property (race): a second collect that starts holds the lock of a lane for a moment, before it finds the collect lock
+// held and ends. A lane that opens its session again just then waits for that lock and goes on, so the running collect
+// does not end. Source of truth: the lane lock, which this test holds as such a start does, the waits for it in
+// `pg_locks`, and the `batch` rows by SQL.
+#[tokio::test]
+async fn a_start_beside_a_lost_session_stops_no_lane() {
+    for (lane, key) in [(Lane::Live, b"bblalive"), (Lane::Bulk, b"bblabulk")] {
+        let key = i64::from_be_bytes(*key);
+        let db = TempDb::new().await;
+        let lock = db.store().collect_lock().await.unwrap();
+        let mut w = db.store().collect_writers(lock).await.unwrap();
+        w.live.commit(&empty(1)).await.unwrap();
+        w.bulk.commit(&empty(2)).await.unwrap();
+        assert_eq!(holders(&db, key, true).await, 1);
+        let pg = db.postgres();
+        let hold = format!("SELECT pg_advisory_lock({key})");
+        within(
+            "the start holds the lock of the lane",
+            pg.execute(&hold, &[]),
+        )
+        .await
+        .unwrap();
+        let mut lost = match lane {
+            Lane::Live => w.live,
+            Lane::Bulk => w.bulk,
+        };
+        let goes_on = tokio::spawn(async move { commit_after_end(&mut lost, &empty(3)).await });
+        within("the lane waits, or ended", async {
+            let sql = format!(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                 AND (classid::bigint << 32) | objid::bigint = {key}"
+            );
+            let waits = async || -> i64 { pg.query_one(&sql, &[]).await.unwrap().get(0) };
+            while !goes_on.is_finished() && waits().await < 1 {}
+        })
+        .await;
+        pg.execute("SELECT pg_advisory_unlock_all()", &[])
+            .await
+            .unwrap();
+        goes_on.await.unwrap().unwrap();
+        assert_eq!(epochs(&db).await, 3, "{lane:?}");
+    }
+}
+
+// Property: when both sessions end and another collect takes the lock, neither lane of the first one writes again, also
+// after the second one is gone. Source of truth: the `batch` rows by SQL, docs/spec/collect.md#collect-fence.
+#[tokio::test]
+async fn both_lanes_stop_for_another_collect() {
+    let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
+    let mut w = db.store().collect_writers(lock).await.unwrap();
+    w.live.commit(&empty(1)).await.unwrap();
+    w.bulk.commit(&empty(2)).await.unwrap();
+    assert_eq!(holders(&db, KEY, true).await, 2);
+    within("the lock is free", async {
+        while holders(&db, KEY, false).await > 0 {}
+    })
+    .await;
+    let other = second(&db).await;
+    let next = other
+        .collect_writers(other.collect_lock().await.unwrap())
+        .await
+        .unwrap();
+    for writer in [&mut w.live, &mut w.bulk] {
+        assert!(writer.commit(&empty(9)).await.is_err());
+    }
+    drop(next);
+    within("the lock is free again", async {
+        while holders(&db, KEY, false).await > 0 {}
+    })
+    .await;
+    for writer in [&mut w.live, &mut w.bulk] {
+        assert!(writer.commit(&empty(9)).await.is_err());
+    }
+    assert_eq!(epochs(&db).await, 2);
 }

@@ -32,6 +32,7 @@ use bigbrotr_store::pg::rows::job::{self, BackupStatus};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
+use bigbrotr_store::writer::Lane;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -128,6 +129,8 @@ pub const SETUP: &str = "setup";
 pub const BACKUP_TARGET: &str = "backup_target";
 /// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
 pub const MIGRATION: &str = "migration";
+/// The key of `roles.maintain.waits_for_space` in the fields of the status row of maintain.
+pub const WAITS_FOR_SPACE: &str = "waits_for_space";
 /// The key of the removal that `keep` has announced, in the same `fields`.
 pub const KEEP: &str = "keep";
 /// The key of the state of the ranking, in the same `fields`: null with no seeds.
@@ -271,6 +274,7 @@ fn maintain(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> MaintainSt
         text_index: field(row, TEXT_INDEX),
         rank: field(row, RANK),
         migration: field(row, MIGRATION),
+        waits_for_space: field(row, WAITS_FOR_SPACE),
     }
 }
 
@@ -543,7 +547,6 @@ pub struct GovernorRow {
     pub at_ms: i64,
     pub credit: u64,
     pub cap: u64,
-    pub epoch_ms: u64,
     pub parts: Option<f64>,
     pub merges: Option<f64>,
     pub chain: Option<f64>,
@@ -850,7 +853,6 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         at_ms: unix_ms(g.at),
         credit: unsigned(g.credit),
         cap: unsigned(g.cap),
-        epoch_ms: unsigned(i64::from(g.epoch_ms)),
         parts: g.p.map(f64::from),
         merges: g.m.map(f64::from),
         chain: g.l.map(f64::from),
@@ -1000,7 +1002,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             .map(|cap| traffic(transfer, cap, now_ms)),
         lag: Lag {
             admit_s: collect.as_ref().map(|c| c.lag.admit_s),
-            epoch_s: Some(float(governor.epoch_ms) / 1000.0),
+            epoch_s: Some(Lane::Live.epoch().as_secs_f64()),
             chain_s: chain_p95(&rows.epochs),
             derived_s: collect.as_ref().map(|c| c.lag.derived_s),
             live_p95_s: collect.as_ref().map(|c| c.lag.live_p95_s),
@@ -1123,9 +1125,8 @@ fn inputs(
         merges: g.merges,
         delayed: g.delayed,
         chain: g.chain,
-        cold_bytes: c.stages.writer.cold_bytes,
-        cold_quota: limits.cold_quota,
-        fallback: u64::from(c.stages.dedupe.fallback),
+        cold_holds: c.stages.writer.cold_holds,
+        waiting: u64::from(c.stages.dedupe.waiting),
         verify_busy: c.stages.admission.verify_busy_share,
         wanted: g.wanted,
         wanted_max: g.wanted_max,

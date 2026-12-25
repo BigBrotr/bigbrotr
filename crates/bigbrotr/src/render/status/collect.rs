@@ -17,7 +17,7 @@ use super::{
 use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
-use crate::status::stages::{DEDUPE_FALLBACK, PARTS_HOT, PARTS_STOP, Stages, at_bandwidth};
+use crate::status::stages::{DEDUPE_WAITING, PARTS_HOT, PARTS_STOP, Stages, at_bandwidth};
 
 /// The columns of the table: the stage, what is in flight, the oldest item, the rate; the use takes the rest.
 const COLUMNS: [usize; 4] = [10, 18, 8, 18];
@@ -468,31 +468,22 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
         (
             "dedupe",
             [
-                vec![format!("fallback {}", n(st.dedupe.fallback))],
+                vec![format!("waiting {}", n(st.dedupe.waiting))],
                 vec![duration(st.dedupe.oldest_ms)],
                 none(),
                 meter(
                     style,
-                    ratio(st.dedupe.fallback.into(), DEDUPE_FALLBACK),
-                    &count(style, DEDUPE_FALLBACK),
+                    ratio(st.dedupe.waiting.into(), DEDUPE_WAITING),
+                    &count(style, DEDUPE_WAITING),
                 )
                 .into_iter()
-                .chain([
-                    format!(
-                        "map {}",
-                        or_dash(st.dedupe.entries, |ids| format!(
-                            "{} ids",
-                            count(style, ids)
-                        ))
-                    ),
-                    format!(
-                        "unproven {}",
-                        or_dash(st.dedupe.unproven_share, |s| format!(
-                            "{} of new",
-                            percent(s)
-                        ))
-                    ),
-                ])
+                .chain([format!(
+                    "map {}",
+                    or_dash(st.dedupe.entries, |ids| format!(
+                        "{} ids",
+                        count(style, ids)
+                    ))
+                )])
                 .collect(),
             ],
         ),
@@ -506,13 +497,21 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                 )],
                 vec![duration(st.writer.oldest_ms)],
                 none(),
-                std::iter::once(format!("cold {}", bytes(st.writer.cold_bytes)))
-                    .chain(meter(
-                        style,
-                        ratio(st.writer.cold_bytes, l.cold_quota_bytes),
-                        &bytes(l.cold_quota_bytes),
-                    ))
-                    .collect(),
+                std::iter::once(format!(
+                    "cold {}{}",
+                    bytes(st.writer.cold_bytes),
+                    if st.writer.cold_holds {
+                        ", history waits"
+                    } else {
+                        ""
+                    }
+                ))
+                .chain(meter(
+                    style,
+                    ratio(st.writer.cold_bytes, l.cold_quota_bytes),
+                    &bytes(l.cold_quota_bytes),
+                ))
+                .collect(),
             ],
         ),
     ]

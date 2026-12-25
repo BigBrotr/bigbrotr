@@ -1,193 +1,49 @@
 //! `bigbrotr reconcile`: the coordination in PostgreSQL computed again from the record in ClickHouse
 //! (docs/spec/cli.md#short-commands, docs/spec/collect.md#start-stop-crash, docs/spec/data.md#write-chain). Three
-//! steps, each idempotent, none deletes a row. collect's start repair calls `cursors` alone, for every relay.
+//! steps, each idempotent, none deletes a row. collect's start repair calls `cursors` alone.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::url::canonical;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::writer::Stream;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// The three steps, in the order of docs/spec/cli.md#short-commands. The sequences go last: the copied relay and host
 /// rows keep their ids, so the sequences must then move above them.
 pub async fn run(store: &Store) -> Result<ReconcileDoc, Error> {
-    let moved = cursors(store, None).await?;
+    let cursors = cursors(store).await?;
     let copied = relays(store).await?;
     let sequences = sequences(store).await?;
     Ok(ReconcileDoc {
         format: ReconcileFormat::V1,
         ok: true,
-        cursors: CursorsDone {
-            checked: moved.checked,
-            moved_back: u64::try_from(moved.back.len()).unwrap_or(u64::MAX),
-        },
+        cursors,
         relays: copied,
         sequences,
     })
 }
 
-/// A cursor that claimed more than the record proves, and where it went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CursorBack {
-    pub relay: RelayId,
-    pub stream: Stream,
-    pub from: i64,
-    /// `None`: nothing proves any progress, so the cursor is as before its first move.
-    pub to: Option<i64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Moved {
-    /// The cursors with a position, of the relays asked.
-    pub checked: u64,
-    pub back: Vec<CursorBack>,
-}
-
-/// Moves each cursor of `relays` (every relay with `None`) that claims more than the record proves (`beyond`) back to
-/// what it proves; never forward. Each move is logged.
-pub async fn cursors(store: &Store, relays: Option<&[RelayId]>) -> Result<Moved, Error> {
-    // collect's start repair calls this with no command around it.
-    let pg = super::open_postgres(store).await?;
-    let asked: Option<Vec<i32>> =
-        relays.map(|r| r.iter().filter_map(|r| i32::try_from(r.0).ok()).collect());
-    let rows = pg
-        .query(
-            "SELECT relay, stream, pos FROM cursor \
-             WHERE pos IS NOT NULL AND ($1::integer[] IS NULL OR relay = ANY($1)) ORDER BY relay, stream",
-            &[&asked],
-        )
-        .await
-        .map_err(pg_error("read the cursors"))?;
-    // After the cursors: a live cursor moves in the transaction that moves W, and W only grows.
-    let w: Option<i64> = pg
+/// Moves each cursor above W, the highest W of the live lane (docs/spec/flow.md#epoch), back to it, and
+/// never one forward: the live rows are acknowledged up to W alone. With no acknowledged epoch a cursor has no position.
+/// collect's start repair calls this with no command around it (docs/spec/collect.md#start-stop-crash, step 3.1).
+pub async fn cursors(store: &Store) -> Result<CursorsDone, Error> {
+    let row = super::open_postgres(store)
+        .await?
         .query_one(
-            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'collect'",
+            "WITH w AS (SELECT (extract(epoch FROM max(w)) * 1000)::bigint AS ms FROM batch WHERE writer = 'live'), \
+             back AS (UPDATE cursor SET pos = w.ms FROM w WHERE pos > coalesce(w.ms, 0) RETURNING relay) \
+             SELECT (SELECT count(pos) FROM cursor), (SELECT count(*) FROM back)",
             &[],
         )
         .await
-        .map_err(pg_error("read W"))?
-        .get(0);
-    let held: Vec<Cursor> = rows
-        .iter()
-        .filter_map(|r| Cursor::of(r.get(0), r.get(1), r.get(2)))
-        .collect();
-    let back = beyond(store, &held, w).await?;
-
-    let mut moved = Vec::with_capacity(back.len());
-    for b in back {
-        let relay = i32::try_from(b.relay.0).unwrap_or(i32::MAX);
-        // Only from the position read: a cursor that collect moved since then keeps its new place.
-        let n = pg
-            .execute(
-                "UPDATE cursor SET pos = $3 WHERE relay = $1 AND stream = $2 AND pos = $4",
-                &[&relay, &b.stream.as_str(), &b.to, &b.from],
-            )
-            .await
-            .map_err(pg_error("move a cursor back"))?;
-        if n == 1 {
-            tracing::info!(relay_id = b.relay.0, stream = b.stream.as_str(), from = b.from, to = ?b.to,
-                "cursor moved back: the sessions prove less");
-            moved.push(b);
-        }
-    }
-    Ok(Moved {
-        checked: u64::try_from(rows.len()).unwrap_or(u64::MAX),
-        back: moved,
+        .map_err(pg_error("move the cursors back"))?;
+    let n = |i: usize| u64::try_from(row.get::<_, i64>(i)).unwrap_or(0);
+    Ok(CursorsDone {
+        checked: n(0),
+        moved_back: n(1),
     })
-}
-
-/// A cursor with a position, as PostgreSQL holds it.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Cursor {
-    relay: RelayId,
-    stream: Stream,
-    pos: i64,
-}
-
-impl Cursor {
-    /// The columns `relay`, `stream` and `pos` of its row.
-    pub(super) fn of(relay: i32, stream: &str, pos: i64) -> Option<Cursor> {
-        Some(Cursor {
-            relay: RelayId(u32::try_from(relay).ok()?),
-            stream: match stream {
-                "history" => Stream::History,
-                _ => Stream::Live,
-            },
-            pos,
-        })
-    }
-}
-
-/// The history cursors per read of `beyond`. Their relays and positions go in the query text, which the engine takes
-/// up to 262,144 bytes (`max_query_size`); a cursor takes at most 43 bytes, so 4,096 take at most 176,128.
-const CURSORS_READ: usize = 4_096;
-
-/// The cursors of `cursors` that claim more than the record proves, each with the place that it proves: the one rule of
-/// `cursors`, which moves them, and of `doctor`, which counts them (docs/spec/collect.md#start-stop-crash, step 3.1). A
-/// history cursor is the oldest `created_at` that the walk reached, and a walk goes from newest to oldest. It holds
-/// when the written window `[t_from, t_to)` of a closed `req` or `neg` session of its relay holds it: that window is
-/// exactly what the session covers (docs/spec/data.md#sessions), and a cursor move goes out with the final row of its
-/// session, at its `t_from`. Otherwise it goes up to the nearest `t_from` above it, or to no position when no window is
-/// above it. A live cursor holds at or below `w`, the W of the newest `batch` row of collect (docs/spec/flow.md#epoch);
-/// `None`: nothing was acknowledged, and no live cursor holds. The sessions are read here, after the cursors: a history
-/// cursor moves only once its final session row is written.
-pub(super) async fn beyond(
-    store: &Store,
-    cursors: &[Cursor],
-    w: Option<i64>,
-) -> Result<Vec<CursorBack>, Error> {
-    let (history, live): (Vec<Cursor>, Vec<Cursor>) =
-        cursors.iter().partition(|c| c.stream == Stream::History);
-    let mut back = Vec::new();
-    let mut push = |c: Cursor, to: Option<i64>| {
-        back.push(CursorBack {
-            relay: c.relay,
-            stream: c.stream,
-            from: c.pos,
-            to,
-        });
-    };
-    for part in history.chunks(CURSORS_READ) {
-        let (ids, positions): (Vec<u32>, Vec<i64>) =
-            part.iter().map(|c| (c.relay.0, c.pos)).unzip();
-        // Per relay: whether a window holds the cursor, and the nearest t_from above it.
-        let proofs: HashMap<u32, (u8, u64, u64)> = store
-            .clickhouse()
-            .query(
-                "SELECT relay, max(t_from <= p AND p < t_to), countIf(t_from > p), minIf(t_from, t_from > p) \
-                 FROM (SELECT relay, t_from, t_to, \
-                         transform(relay, CAST(? AS Array(UInt32)), CAST(? AS Array(Int64)), toInt64(0)) AS p \
-                       FROM sessions FINAL \
-                       WHERE relay IN ? AND method IN ('req', 'neg') AND status != 'open' AND t_from < t_to) \
-                 GROUP BY relay",
-            )
-            .bind(&ids)
-            .bind(&positions)
-            .bind(&ids)
-            .fetch_all::<(u32, u8, u64, u64)>()
-            .await
-            .map_err(ch_error("read the windows of the history sessions"))?
-            .into_iter()
-            .map(|(relay, holds, above, nearest)| (relay, (holds, above, nearest)))
-            .collect();
-        for &c in part {
-            match proofs.get(&c.relay.0) {
-                Some((1, _, _)) => {}
-                Some(&(_, above, nearest)) if above > 0 => push(c, i64::try_from(nearest).ok()),
-                _ => push(c, None),
-            }
-        }
-    }
-    for c in live {
-        if w.is_none_or(|w| c.pos > w) {
-            push(c, w);
-        }
-    }
-    Ok(back)
 }
 
 /// The relay rows copied between the engines.
@@ -484,6 +340,6 @@ pub enum ReconcileFormat {
 pub struct CursorsDone {
     /// The cursors with a position.
     pub checked: u64,
-    /// The cursors moved back to what the sessions and W prove.
+    /// The cursors moved back to W.
     pub moved_back: u64,
 }

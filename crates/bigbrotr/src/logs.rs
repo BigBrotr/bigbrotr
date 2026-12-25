@@ -70,7 +70,8 @@ fn filter(level: LevelFilter, role: bool) -> Targets {
         .with_target("bigbrotr", level)
         .with_default(level.min(LevelFilter::WARN));
     if role {
-        targets
+        // a statement names the ids that a reader asked for
+        targets.with_target("bigbrotr_store::reading", level.min(LevelFilter::WARN))
     } else {
         targets.with_target("hickory_resolver::hosts", LevelFilter::ERROR)
     }
@@ -324,6 +325,21 @@ mod tests {
         assert_eq!(read(0, true), [hosts, "theirs, error", "ours"]);
         assert_eq!(read(0, false), ["theirs, error", "ours"]);
         assert_eq!(read(3, false), ["theirs, error", "ours"]);
+    }
+
+    // Property: a command with `-vv` writes each statement that it sends to ClickHouse, with `-v` what the answer cost;
+    // a role writes neither at any level. Source of truth: docs/spec/cli.md#output, docs/spec/security.md#logs.
+    #[test]
+    fn statements_are_for_the_person_who_asked() {
+        let read = |verbose, role| {
+            let got = lines(level(false, verbose, role), role, || {
+                tracing::debug!(target: "bigbrotr_store::reading", rows = 5, "SELECT 1");
+                tracing::info!(target: "bigbrotr_store::reading", rows = 5, "an answer is read");
+            });
+            got.len()
+        };
+        assert_eq!([0, 1, 2].map(|v| read(v, false)), [0, 1, 2]);
+        assert_eq!([0, 1, 9].map(|v| read(v, true)), [0, 0, 0]);
     }
 
     // Property: a role starts at info and a command at warn; each -v is one level more; -q is errors only.

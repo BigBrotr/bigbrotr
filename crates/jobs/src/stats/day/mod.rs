@@ -27,7 +27,7 @@ use step::{Place, STEPS, Step, census_days};
 pub use pass::pass;
 
 /// The job lock of the working tables, which a rebuild takes too.
-pub(super) const LOCK: &str = "day_pass";
+pub(crate) const LOCK: &str = "day_pass";
 
 /// The tables that the job fills by insert days: each but those that have the days of the census.
 pub fn tables_of_insert_days() -> Vec<&'static str> {
@@ -183,7 +183,16 @@ async fn days(
             slices = if steps {
                 pass(job, session, days, limits.k).await?
             } else {
-                pass::fill(job, session, &[pass::FAULTS], days, 0..=u64::MAX, limits.k).await?
+                pass::fill(
+                    job,
+                    session,
+                    &[pass::FAULTS],
+                    &[],
+                    days,
+                    0..=u64::MAX,
+                    limits.k,
+                )
+                .await?
             };
             if checks {
                 let found = pass::faults(job, days, &slices).await?;

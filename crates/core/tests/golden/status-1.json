@@ -108,7 +108,8 @@
       "keep": null,
       "text_index": null,
       "rank": null,
-      "migration": null
+      "migration": null,
+      "waits_for_space": null
     }
   },
   "seen": {
