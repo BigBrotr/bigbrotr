@@ -39,16 +39,18 @@ Release: v0.1 (engines, migrate, collect), v0.3 (the first stage that installs),
 
 Requirements: Linux on x86_64 or aarch64 ([Platforms](#platforms)) with Docker Engine 27 or newer and the Compose v2 plugin. Docker 27 is the first engine that gives the IPv6 network of the release `compose.yaml` an address range and a NAT by itself ([The network](#network)); some distributions ship an older one (Debian 13: 26.1), so an install takes Docker's own packages (`https://docs.docker.com/engine/install/`). A laptop runs the same Compose stack as a server, with real ClickHouse and PostgreSQL: there is no embedded or lighter engine mode, so there is one code path and one test path. An idle ClickHouse uses a few hundred MB (estimate). An empty folder, no file to fetch, one command that asks four questions, one to start.
 
-What it needs and what it costs, before the first command (the numbers of [cli.md#init](cli.md#init) and [Sizing](#sizing), estimates):
+What it needs and what it costs, before the first command: estimates that `config check` prints for these answers with the seed list of 2026-12-25 ([census.md#seeds](census.md#seeds)); the months are those that `init` prints on an empty disk of that size. [Sizing](#sizing) has the arithmetic, on the values of the test corpus.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 4 GB of RAM, 250 GB of SSD: the smallest supported | 7 GB of memory available to BigBrotr, and an SSD for the disk row |
-| Memory for BigBrotr | 3 GB | 7 GB |
-| Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
-| Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
-| Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
+| Machine | 4 cores, 4 GB of RAM, 1 TB of SSD: room for about 6 months | the memory of the next row available to BigBrotr, and 4 TB of SSD: room for about 9 months (2 TB: about 1 month) |
+| Memory for BigBrotr | 3 GB | 5 GB for the relays of the seed list, 7 GB for 2,000 relays |
+| Disk, the events | about 258 to 367 GB once, then about 47 to 67 GB a month | about 826 GB to 1.17 TB once, then about 152 to 215 GB a month |
+| Disk, the search in their text (`--search off`: none) | about 39 GB once, then about 7.1 GB a month | about 123 GB once, then about 23 GB a month |
+| Traffic | about 0.45 TB a month, and at most 10 to 11 TB once for the history, over 20 to 33 days | about 2.1 TB a month, and at most 56 to 60 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
+
+The smallest supported machine has 250 GB of SSD and does not hold the first column. The answers of `init` that fit it: `init --yes --relays seeds:20 --since 30d --content-max 16KiB --search off`, about 47 GB once and 47 GB a month, which it holds for about 3 months.
 
 To try it first: `init --yes --relays seeds:20 --since 7d` collects within a minute; to leave: [Remove an installation](#remove).
 
@@ -609,7 +611,7 @@ Release: v0.3
 <a id="sizing"></a>
 ## Sizing
 
-Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md#init)): which relays, what to store, how far back. The inputs come from the header of the shipped `config/seeds.txt`, measured on the staging instance at each refresh ([census.md#seeds](census.md#seeds)): the network rate (new events a day), the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. `init` and `config check` print the arithmetic below with those values, never with a constant. For `seeds:N` they scale the network rate by the event share of the first N lines and take r from the same line. For a relay URL that is not in the seed list there is no rate: the estimate says "unknown until 24 h of collection", and `status` prints it then. The numbers in this section use the test corpus values and a network rate of 3 M new events a day.
+Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md#init)): which relays, what to store, how far back. The inputs come from the header of the shipped `config/seeds.txt`, measured on the staging instance at each refresh ([census.md#seeds](census.md#seeds)): the network rate (new events a day), the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. `init` and `config check` print the arithmetic below with those values, never with a constant. For `seeds:N` they scale the network rate by the event share of the first N lines and take r from the same line. For a relay URL that is not in the seed list there is no rate: the estimate says "unknown until 24 h of collection", and `status` prints it then. The numbers in this section use the test corpus values and a network rate of 3 M new events a day; the seed list of 2026-12-25 measured 8.46 M on 6 h of staging, 835 B per event at the default answers, and 31.7% of the events at 20 lines.
 
 **Bytes per kind group.** The estimate is built per kind group, not per level, because the content bytes are not spread evenly. The coefficients are those of [data.md#kind-groups](data.md#kind-groups). The `encrypted` group is the list of [config.md#encrypted](config.md#encrypted): 9.8% of events, 43.5% of the raw content bytes and 59.5% of the compressed content (measured, test corpus buckets 00 and 01).
 

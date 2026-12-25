@@ -19,7 +19,7 @@ It shows the free space, how many days or years are left, and the four steps wit
 After you make room, everything goes on within a minute, with no restart.
 
 The steps follow the data: a step is as large as the space that the largest month needs when it is written again. At the
-rate of the whole network, history stops at about 68 GB free (estimate). `disk_free_min` in `bigbrotr.toml` sets another
+rate of the whole network, history stops at about 338 GB free (estimate, with the seed list of 2026-12-25). `disk_free_min` in `bigbrotr.toml` sets another
 size.
 
 Once a day the statistics put the events of that day into working tables, which take up to 0.4 times the space that the
