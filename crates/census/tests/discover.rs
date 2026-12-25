@@ -480,9 +480,9 @@ async fn insert_day_position() {
 // Property: a pass reads each event that arrived once. The next pass, with nothing new, reads no source and writes no
 // row. A pass takes no event of an epoch that is not acknowledged, nor of one after it, and the next pass after the
 // acknowledgement takes both: a lane of collect holds a lower number than an epoch of another writer that ended before
-// it. A relay that
-// is mentioned twice in a day is written once. Source of truth: docs/spec/census.md#sources, docs/spec/flow.md#epoch-number
-// and the events counted here.
+// it. While both lanes hold a number, a pass ends below the lower one, so the acknowledgement of one lane shows no row of
+// the other. A relay that is mentioned twice in a day is written once. Source of truth: docs/spec/census.md#sources,
+// docs/spec/flow.md#epoch-number and the events counted here.
 #[tokio::test]
 async fn each_arrival_is_read_once() {
     let db = TempDb::new().await;
@@ -511,25 +511,29 @@ async fn each_arrival_is_read_once() {
     assert_eq!(written_rows(&db).await, rows);
 
     let open = third + 1;
-    pg.execute(
-        "INSERT INTO open_epoch (epoch, writer) VALUES ($1, 'bulk')",
-        &[&open],
-    )
-    .await
-    .unwrap();
+    let take = "INSERT INTO open_epoch (epoch, writer) VALUES ($1, $2)";
+    pg.execute(take, &[&open, &"bulk"]).await.unwrap();
     body(&db, 4, 10_002, (TODAY, open), &list("d"), "", "full").await;
     let after = event(&db, 5, 10_002, TODAY, &list("e"), "").await;
     assert_eq!(after, open + 1);
+    // The number below that of the other lane has no row, so the next pass ends at a number that no epoch has.
+    let live = after + 2;
+    pg.execute(take, &[&live, &"live"]).await.unwrap();
+    body(&db, 6, 10_002, (TODAY, live), &list("f"), "", "full").await;
+    assert_eq!(event(&db, 7, 10_002, TODAY, &list("g"), "").await, live + 1);
     let report = written(&store, T0 + 20 * MIN).await;
     assert_eq!((report.days, read(&report)), (None, [0; 3]));
     assert_eq!(written_rows(&db).await, rows);
 
-    pg.batch_execute(&format!(
-        "DELETE FROM open_epoch; \
-         INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({open}, 'bulk', now(), {TODAY}, 1, 0)"
-    ))
-    .await
-    .unwrap();
+    let acknowledge = async |number: i64, lane: &str| {
+        pg.batch_execute(&format!(
+            "DELETE FROM open_epoch WHERE epoch = {number}; \
+             INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({number}, '{lane}', now(), {TODAY}, 1, 0)"
+        ))
+        .await
+        .unwrap();
+    };
+    acknowledge(open, "bulk").await;
     let mentioned = async || -> String {
         let sql = "SELECT concat(xmin, relay::text) FROM relay";
         pg.query_one(sql, &[]).await.unwrap().get(0)
@@ -540,7 +544,12 @@ async fn each_arrival_is_read_once() {
     assert_eq!(candidates(&db, "%").await, of("abcde"));
     assert_eq!(mentioned().await, relay);
 
-    event(&db, 6, 10_002, TODAY + 1, &list("f"), "").await;
+    acknowledge(live, "live").await;
+    let report = written(&store, T0 + 40 * MIN).await;
+    assert_eq!((read(&report), report.known), ([2, 0, 0], 1));
+    assert_eq!(candidates(&db, "%").await, of("abcdefg"));
+
+    event(&db, 8, 10_002, TODAY + 1, &list("h"), "").await;
     let report = written(&store, T0 + 150 * MIN).await;
     assert_eq!((read(&report), report.known), ([1, 0, 0], 1));
     assert_ne!(mentioned().await, relay);
