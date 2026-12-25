@@ -1272,8 +1272,9 @@ async fn a_limit_of_the_engine_does_not_stop_the_tail() {
             &db,
             &format!(
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-                 SELECT 1, {author}, {T0} + number, SHA256(concat('{ids}', toString(number))), unhex(repeat('00', 64)), [], \
-                 {content} AS c, length(c), 'full', {INS} FROM numbers({n})"
+                 SELECT 1, {author}, {} + number, SHA256(concat('{ids}', toString(number))), unhex(repeat('00', 64)), [], \
+                 {content} AS c, length(c), 'full', {INS} FROM numbers({n})",
+                E0 / 1_000
             ),
         )
         .await;
@@ -1405,8 +1406,8 @@ async fn the_tail_takes_the_row_that_wins() {
 
 // Property: on any mix of rows whose parts are not merged the tail gives the ids that `FINAL` gives, in the order of
 // arrival and each once: a poorer and a richer row of one id, two of one level with another insert day, a lowered row
-// before and after a `full` one, a deleted row, versions that another one has replaced; events of these seconds beside
-// some of the last 20 years, in pages that end by their rows or by their bytes. Source of truth: `events FINAL` and
+// before and after a `full` one, a deleted row, versions that another one has replaced; new events beside
+// some of the last hours and years, in pages that end by their rows or by their bytes. Source of truth: `events FINAL` and
 // `current` by SQL, over rows that a hash of their number makes.
 #[tokio::test]
 async fn the_tail_gives_what_a_merge_keeps() {
@@ -1423,12 +1424,13 @@ async fn the_tail_gives_what_a_merge_keeps() {
         let sql = format!(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
              SELECT [1, 7, 0, 30023][{kind} % 4 + 1], SHA256(toString({author} % 40)), \
-                    if({time} % 3 = 0, {T0} - {time} % 630720000, {T0} + {time} % 7), SHA256(toString(number)), \
+                    if({time} % 3 = 0, {now} - {time} % 630720000, {now} + 60 - {time} % 7200), SHA256(toString(number)), \
                     unhex(repeat('00', 64)), [['d', toString({author} % 3)]], \
                     if(l = 'full', repeat('x', {size} % 3000), ''), {size} % 3000, l, {INS} - {ins} % 3, \
                     {level} % 11 = 0 AS is_lowered \
              FROM (SELECT number, ['meta', 'lean', 'full', 'full', 'full'][{level} % 5 + 1] AS l FROM numbers({IDS})) \
              WHERE {there} % 3 = 0",
+            now = E0 / 1_000,
             kind = h("kind"),
             author = h("author"),
             time = h("time"),
@@ -1485,11 +1487,14 @@ async fn the_tail_gives_what_a_merge_keeps() {
     }
 }
 
-// Property: a page of new events reads the granules of new events, not one for each author in each older part, though
-// each of these parts has an event that is dated in the future, in the same month. Source of truth: `read_rows` of `system.query_log`: 4 old
-// parts, in which each of 40 authors fills a granule of 1,024 rows, so by the authors alone the page reads 160,000 rows.
+// Property: a page of new events and one old one reads few granules, not one for each author in each older part for the
+// new ones, and not each one that has the time of the old one. Source of truth: docs/spec/data.md#events ("The index of the
+// times"), and the rows of this table: four older parts of one month, in which each of 40 authors fills a granule of
+// 1,024 rows with the times of three hours and one event is dated in the future. By the authors alone, and by the times
+// alone, the page reads 160,000 rows.
 #[tokio::test]
 async fn new_events_open_no_older_part() {
+    let now = E0 / 1_000;
     let db = database().await;
     let q = query(&db).await;
     let mut at = q.arrivals_end(Lane::Live).await.unwrap();
@@ -1503,18 +1508,18 @@ async fn new_events_open_no_older_part() {
         run(&db, &sql).await;
     };
     for part in 0..4 {
-        let time = format!("if(number = 7, {T0} + 3600, {T0} - number)");
+        let time = format!("if(number = 7, {now} + 3600, {now} - 3600 - number % 10000)");
         write(&format!("old {part} "), &time, 40 * 1_024).await;
     }
-    write("new ", &format!("{T0} + 60 + number"), 40).await;
-    let new = "id IN (SELECT SHA256(concat('new ', toString(number))) FROM numbers(40))";
-    arrive(&db, &E0.to_string(), new).await;
+    write("new ", &format!("{now} + 60 + number"), 40).await;
+    let of_page = "id IN (SELECT SHA256(concat('new ', toString(number))) FROM numbers(40)) OR id = SHA256('old 0 5000')";
+    arrive(&db, &E0.to_string(), of_page).await;
     let reads = Reads::from_now(&db).await;
     let page = q.arrived(Lane::Live, || None, at, 1 << 20, ANSWER).await;
     let page = page.unwrap();
-    assert_eq!(page.events.len(), 40);
+    assert_eq!(page.events.len(), 41);
     let read = rows(&reads.so_far(&db).await);
-    assert!(read < 10 * 1_024, "{read} rows");
+    assert!(read < 20 * 1_024, "{read} rows");
     at = page.at;
     assert_eq!(at, q.arrivals_end(Lane::Live).await.unwrap());
 }

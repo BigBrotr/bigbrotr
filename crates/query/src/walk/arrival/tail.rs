@@ -16,11 +16,16 @@ use crate::{ReadError, TooBroad};
 /// The rows of one run in the read of the bodies by their authors (start value): neighbours in the key of the table, as
 /// those of `body_reads`.
 const RUN: usize = 50;
-/// The most rows of `events` that the read of the bodies by their times takes (start value): about where the one by their
-/// authors takes as long.
+/// An event is new while its epoch began less than this after its time (start value). A large part has the times of hours
+/// in each granule, so the time of an older event picks many.
+const NEW_S: u64 = 3_600;
+/// The most rows of `events` that a read by the times of new events takes (start value): about where one by the authors
+/// takes as long.
 const BY_TIME: u64 = 4_000_000;
+/// The rows that each old event of the page adds to that limit (start value): a granule in each of 100 parts.
+const BY_AUTHOR: u64 = 100 * 1_024;
 
-/// How the engine finds the bodies of a page.
+/// How the engine finds bodies.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum By {
     /// By the index `created_at_mm`: new events are in the newest parts, and in few granules of the others.
@@ -30,23 +35,27 @@ enum By {
     Author,
 }
 
+fn is_new(r: &Arrival) -> bool {
+    r.created_at + NEW_S > r.epoch / 1_000
+}
+
 /// The read of the bodies of `rows` that are stored `full`, in the order of `rows`, up to `room` bytes. Those that share
-/// the first 8 bytes of their ids stay together, for a position is behind such a group.
-fn full(rows: &[Arrival], by: By, room: u64) -> String {
+/// the first 8 bytes of their ids stay together, for a position is behind such a group. `new`: how the new ones are found;
+/// the others are found by their authors.
+fn full(rows: &[Arrival], new: By, room: u64) -> String {
     let ids = join(rows.iter().map(|r| format!("unhex('{}')", r.idp)));
+    let (by_time, mut by_key): (Vec<&Arrival>, Vec<&Arrival>) =
+        rows.iter().partition(|r| new == By::Time && is_new(r));
     // The authors of a run are held against each part that has one of its times, so each run has those of one time.
-    let mut by_key: Vec<&Arrival> = rows.iter().collect();
     by_key.sort_by_key(|r| (r.created_at / DAY_S, r.kind, &r.pk));
-    let len = match by {
-        By::Time => rows.len(),
-        By::Author => RUN,
-    };
+    let by_time = by_time.chunks(rows.len()).map(|rows| run(rows, By::Time));
+    let by_key = by_key.chunks(RUN).map(|rows| run(rows, By::Author));
     format!(
         "WITH indexOf([{ids}], substring(e.id, 1, 8)) AS place SELECT {} FROM {} AS e WHERE e.level = 'full' \
          WINDOW w AS (ORDER BY place) QUALIFY sum(bytes + {ITEM_BYTES}) OVER w <= {room} OR rank() OVER w = 1 \
          ORDER BY place, id",
         Body::COLUMNS,
-        standing_of(by_key.chunks(len).map(|rows| run(rows, by)))
+        standing_of(by_time.chain(by_key))
     )
 }
 
@@ -119,23 +128,25 @@ impl Reads<'_> {
         }
 
         let room = self.room();
-        let (mut n, mut by) = (rows.len(), By::Time);
+        let (mut n, mut new) = (rows.len(), By::Time);
         let budget = self.budget;
         // No estimate: it would plan the read a second time. The engine refuses a statement over its rows before it reads,
         // and ends one over its time or the memory of its user.
         let mut bodies: Vec<Body> = loop {
             self.deadline = Instant::now() + budget.max_time;
-            if by == By::Time {
-                self.budget.max_rows_to_read = budget.max_rows_to_read.min(BY_TIME);
+            if new == By::Time {
+                let old = rows[..n].iter().filter(|r| !is_new(r));
+                let max = BY_TIME + old.map(|_| BY_AUTHOR).sum::<u64>();
+                self.budget.max_rows_to_read = budget.max_rows_to_read.min(max);
             }
-            let read = self.fetch(&full(&rows[..n], by, room), f).await;
+            let read = self.fetch(&full(&rows[..n], new, room), f).await;
             self.budget = budget;
             match read {
                 Ok(bodies) => break bodies,
                 Err(ReadError::QueryTooBroad {
                     cause: TooBroad::RowLimit(_),
                     ..
-                }) if by == By::Time => by = By::Author,
+                }) if new == By::Time => new = By::Author,
                 Err(e) => n = fewer(&rows, n, &e).ok_or(e)?,
             }
         };
