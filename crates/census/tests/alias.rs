@@ -2211,8 +2211,10 @@ async fn a_pass_reads_the_separate_hosts_once() {
 }
 
 // Property: a verdict separate of this pass counts for the next alias of its host, whose document would say alias alone:
-// it gets its full test, with a comparison. `/x`, asked first by its older test, has another document and other events.
-// Source of truth: docs/spec/census.md#one-document ("no test of this host ever said separate"); the rows read with SQL.
+// it gets its full test, with a comparison. On `two.test` it is the verdict of an alias: `/x`, asked first by its older
+// test, has another document and other events. On `part.test` it is that of the endpoint test of the root: `/x` is an
+// alias by its own test, so `/a/y`, below another parent path, has only that verdict against its document. Source of
+// truth: docs/spec/census.md#one-document ("no test of this host ever said separate"); the rows read with SQL.
 #[tokio::test]
 async fn a_verdict_of_the_pass_counts_in_it() {
     let c = Census::new().await;
@@ -2234,6 +2236,20 @@ async fn a_verdict_of_the_pass_counts_in_it() {
         .await;
     asks.content.put("wss://two.test/y", same());
 
+    let root = c.put(active("wss://part.test")).await;
+    c.put(alias_of("wss://part.test/x", root)).await;
+    c.put(alias_of("wss://part.test/a/y", root)).await;
+    c.sql(
+        "INSERT INTO endpoint (host, scheme, port, parent, catch_all, catch_all_at, random_access, random_event, \
+           random_doc_norm) \
+         SELECT h.id, e.scheme, e.port, '/a', e.catch_all, e.catch_all_at, e.random_access, e.random_event, \
+           e.random_doc_norm FROM endpoint e, host h WHERE h.name = 'part.test'",
+    )
+    .await;
+    asks.content.put("wss://part.test/x", same());
+    asks.documents.put("wss://part.test/a/y", vec![one]);
+    asks.content.put("wss://part.test/a/y", same());
+
     c.retest(&tester, T0).await;
 
     let step = async |url: &str| -> Vec<(String, String)> {
@@ -2243,6 +2259,10 @@ async fn a_verdict_of_the_pass_counts_in_it() {
     let content = |verdict: &str| vec![("content".to_owned(), verdict.to_owned())];
     assert_eq!(step("wss://two.test/x").await, content("separate"));
     assert_eq!(step("wss://two.test/y").await, content("alias"));
+    let of_random = step("wss://part.test/bb-").await;
+    assert_eq!(of_random, content("separate"));
+    assert_eq!(step("wss://part.test/x").await, content("alias"));
+    assert_eq!(step("wss://part.test/a/y").await, content("alias"));
 }
 
 // Property: a verdict separate whose row is in ClickHouse and whose commit in PostgreSQL then fails counts for its host in

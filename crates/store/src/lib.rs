@@ -538,7 +538,8 @@ impl Store {
             .unplaced()
             .query(
                 "SELECT user, countIf(query_id != queryID()) AS n, \
-                   (SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_concurrent_queries') \
+                   assumeNotNull((SELECT toUInt64(value) FROM system.server_settings \
+                     WHERE name = 'max_concurrent_queries')) \
                  FROM system.processes GROUP BY user ORDER BY n DESC, user",
             )
             .fetch_all()
