@@ -4,14 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{RoleState, every_key_required};
+use bigbrotr_core::doc::{CollectRelays, RoleState, StatusDoc, Verdict, every_key_required};
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::pg::rows::relay_status::{Listed, Outcome, RelayStatus, Socket};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::CollectNow;
 use crate::date::unix_ms;
 
 /// `bigbrotr.status.relays/1`: the relays that collect does not read live now, and why.
@@ -21,6 +20,8 @@ pub(crate) struct RelaysDoc {
     pub(crate) format: RelaysFormat,
     pub(crate) ok: bool,
     pub(crate) as_of_ms: i64,
+    /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
+    pub(crate) verdict: Verdict,
     /// `collects` of `bigbrotr.status/1`; `false`: no collect has a socket, so `revisit` and `backoff` are empty.
     pub(crate) collects: bool,
     /// The state of collect: the lists are those of its last tick. Null before the first one.
@@ -29,6 +30,8 @@ pub(crate) struct RelaysDoc {
     pub(crate) heartbeat_age_s: Option<u64>,
     /// What holds a collect that is late or waits, when it is known (`held_by` of `bigbrotr.status/1`).
     pub(crate) held_by: Option<String>,
+    /// `roles.collect.relays` of `bigbrotr.status/1`, of that tick: every relay that collect asks.
+    pub(crate) relays: Option<CollectRelays>,
     /// The relays without a live socket: the daily `req` revisit reads them.
     pub(crate) revisit: Vec<Revisit>,
     /// The hosts whose pause has not ended, the first to end first. Their relays are in no other list.
@@ -95,15 +98,15 @@ pub(crate) struct Backoff {
 }
 
 /// The document of `rows` (`Coordination::out_of_live`) at `now_ms`. `only`: the URLs of an explicit `[collect] relays`
-/// list, because the row of a relay that left the list keeps its last state, as each row does where no collect runs
-/// (`collects`). `collect`: how it is now.
+/// list, because the row of a relay that left the list keeps its last state, as each row does where no collect runs.
+/// `status`: that of the same read.
 pub(crate) fn document(
     rows: &[Listed],
     only: Option<&BTreeSet<String>>,
-    collects: bool,
-    collect: Option<CollectNow>,
-    now_ms: i64,
+    status: &StatusDoc,
 ) -> RelaysDoc {
+    let (now_ms, collects) = (status.as_of_ms, status.collects);
+    let collect = status.roles.collect.as_ref();
     let pauses = pauses(rows, now_ms);
     let (paused, free): (Vec<&Listed>, Vec<&Listed>) = rows
         .iter()
@@ -127,10 +130,12 @@ pub(crate) fn document(
         format: RelaysFormat::V1,
         ok: true,
         as_of_ms: now_ms,
+        verdict: status.verdict.clone(),
         collects,
-        collect: collect.as_ref().map(|c| c.state),
-        heartbeat_age_s: collect.as_ref().map(|c| c.heartbeat_age_s),
-        held_by: collect.and_then(|c| c.held_by),
+        collect: collect.map(|c| c.state),
+        heartbeat_age_s: collect.map(|c| c.heartbeat_age_s),
+        held_by: collect.and_then(|c| c.held_by.clone()),
+        relays: collect.map(|c| c.relays),
         revisit: of(Socket::Revisit)
             .map(|l| Revisit {
                 url: l.url.clone(),

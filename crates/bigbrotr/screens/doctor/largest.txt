@@ -22,8 +22,10 @@ $ bigbrotr doctor
               postgres 0008, and this release has 0009
               hashes differ in clickhouse and postgres
 ✓ config      valid · applied to every role · generated files current
-  data        9,999,999,999,999 events · 9,999,999,999,999 sightings
-              9,999,999,999,999 relays
+  census      last round ended 2027-05-18 07:35 UTC
+  data        9,999,999,999,999 events
+              9,999,999,999,999 sightings up to 2039-12-31
+              on 9,999,999,999,999 relays
               received 2020-01-01 00:00 → 2039-12-31 23:59 UTC, in 7305 d
 ✗ invariants  checked to insert day 2027-05-17, and the open days now
               not checked insert days 2027-05-15 to 2027-05-17

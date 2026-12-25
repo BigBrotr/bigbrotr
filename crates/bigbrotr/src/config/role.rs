@@ -7,7 +7,8 @@ use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::ops::backup::target::Address;
 use sha2::{Digest, Sha256};
 
-use super::keys::{KEYS, Service};
+use super::Service;
+use super::keys::KEYS;
 use super::seeds::Seeds;
 use super::{Config, Derived, File, Finding, FromKeys, NO_FILE};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
@@ -167,9 +168,9 @@ pub(crate) struct Given<'a> {
 /// refuse is the word `refused`, whatever it says.
 pub(crate) fn role_hash(config: &Config, service: Service, given: &Given<'_>) -> String {
     let (backup, instance, secrets): (bool, bool, &[&str]) = match service {
-        Service::Collect | Service::Census | Service::Serve => (false, false, &[]),
         Service::Migrate => (true, false, &[]),
         Service::Maintain => (true, true, &["notify_url", "heartbeat_url"]),
+        _ => (false, false, &[]),
     };
     let line = |read: bool, line: Option<&str>| {
         line.filter(|l| read && !l.trim().is_empty())

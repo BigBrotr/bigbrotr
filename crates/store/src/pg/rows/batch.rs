@@ -105,6 +105,29 @@ pub(crate) async fn last_of_days(c: &impl GenericClient) -> Result<Vec<(i32, i64
     .collect()
 }
 
+/// The insert days of the acknowledged epochs from `from` to `end`, of any writer, in their order, each with its lowest
+/// number.
+pub(crate) async fn days_between(
+    c: &impl GenericClient,
+    from: u64,
+    end: u64,
+) -> Result<Vec<(i32, u64)>, Error> {
+    let at = "read the insert days of the epochs";
+    let number = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    c.query(
+        "SELECT ins, min(epoch) FROM batch WHERE epoch BETWEEN $1 AND $2 GROUP BY ins ORDER BY ins",
+        &[&number(from), &number(end)],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| {
+        let low: i64 = get(r, 1, at)?;
+        Ok((get(r, 0, at)?, u64::try_from(low).unwrap_or(0)))
+    })
+    .collect()
+}
+
 /// The rows of the acknowledged epochs of each insert day `first` to `last`, of any writer, in the order of the days:
 /// (`ins`, the rows). A day with no epoch is absent.
 pub async fn rows_of_days(

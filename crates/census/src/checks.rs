@@ -244,6 +244,11 @@ impl<R> Net<R> {
         self
     }
 
+    /// The connections of an hour that this dialer opens to a host at most.
+    pub(crate) fn host_part(&self) -> u32 {
+        self.parts.part()
+    }
+
     /// The dialer of a run whose rounds make the write probe (`probe::Probes`) with the key of `signer`; `None`: they
     /// make none.
     pub fn with_probe(mut self, signer: Option<Signer>) -> Net<R> {

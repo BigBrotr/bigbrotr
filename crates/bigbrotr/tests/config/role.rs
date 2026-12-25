@@ -850,6 +850,8 @@ fn config_document() {
         census: None,
         serve: Some("7a1d"),
         maintain: None,
+        clickhouse: None,
+        postgres: None,
     };
     let answer = ConfigDoc::of(&doc, runs, 1_796_812_937_104);
     let json = serde_json::to_string(&answer).unwrap();

@@ -9,20 +9,20 @@ setup     heartbeat off · how: https://bigbrotr.com/docs/0.6/setup
 bigbrotr 0.6.0 · up 58 d 2 h · config 5e1d07c2 applied · 2027-07-09 09:40 UTC
 collect   ○ stale     last tick 115740740 d 17 h ago, its last numbers:
                       4,294,967,295 of 25,769,803,770 relays answer
-                      4,294,967,295 connect now · 4,294,967,295 are down
-                      4,294,967,295 wait · 4,294,967,295 refuse
-                      4,294,967,295 are read once a day
+                      4,294,967,295 connect now
+                      4,294,967,295 do not connect now · 4,294,967,295 wait
+                      4,294,967,295 refuse · 4,294,967,295 are read once a day
                       10000000000000.0 events/s stored
                       live 1000000000.0 s behind for 2 min, an alert after 5 min
                       !
-          fix: docker compose up -d collect
+          fix: docker compose up -d --no-recreate collect
 census    ● running   last check 4 min ago
                       clock off by -1815125760 s: nothing is signed
 serve     ● running   127.0.0.1:7070 private · 1,204 requests
 maintain  ● idle      next: backup in 12 min · verify in 42 min
-stored    about 10,000.00 billion events · 10,000.00 billion sightings
-          on 4,294,967,295 relays · today 10,000.00 billion
-          yesterday 10,000.00 billion
+stored    about 10,000.00 billion events on 4,294,967,295 relays
+          today 10,000.00 billion · yesterday 10,000.00 billion
+          10,000.00 billion sightings up to 2027-05-17
 import    run 65535 of export:widewidewidewidewidewidewidewidewidewidewidewid…
           9,999,999,999,999 new events
           not ended, started 21008 d 9 h ago

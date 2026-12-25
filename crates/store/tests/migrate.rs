@@ -960,7 +960,7 @@ async fn waits_for_shared_holders() {
     // A reader sees both processes alive: the role that holds the lock, and the `migrate` that waits for it.
     let alive = async || -> Vec<String> {
         let (_, sessions) = db.store().roles_alive().await.unwrap();
-        sessions.into_keys().collect()
+        sessions.live.into_keys().collect()
     };
     assert_eq!(alive().await, ["collect", "migrate"]);
     // A role that starts now takes no lock and waits for migrate.

@@ -86,7 +86,7 @@ impl CensusMetrics {
                 let label = RelaysLabel::new(state, health);
                 let n = counts
                     .iter()
-                    .filter(|c| c.state == state && c.health == health)
+                    .filter(|c| c.state == state && c.health.unwrap_or(Health::Unknown) == health)
                     .map(|c| c.relays)
                     .sum::<u64>();
                 if n == 0 {
@@ -217,9 +217,11 @@ mod tests {
         let m = register(&mut registry);
         let pair = |state, health, relays| RelayCount {
             state,
-            health,
+            health: Some(health),
             network: Network::Clearnet,
             relays,
+            refusing: 0,
+            paused: 0,
         };
         let scrape = |registry: &Registry| {
             let mut text = String::new();

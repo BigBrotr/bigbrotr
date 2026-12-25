@@ -381,9 +381,10 @@ fn code_under(at: &Path) -> String {
 
 // Property: the anonymous reader has a grant on each table and view that a statement of the query core reads, and on each
 // that such a view reads, and on nothing else: a table that a public read needs is red without its grant, and a grant that
-// no public read needs is red too. The core has the name of a table in a statement or as a constant that goes into one.
-// Source of truth: the text of the core (`crates/query/src`, `store::lookup`, `store::coverage`) with its files of SQL,
-// the views of the schema file, and `OF_THE_OPERATOR`.
+// no public read needs is red too. The core has the name of a table in a statement or as a constant that goes into one,
+// or it calls a function `Store::<name>` with the client of its request, as the relay document does for `rounds`.
+// Source of truth: the text of the core (`crates/query/src`, `store::lookup`, `store::coverage`) with its files of SQL
+// and those functions, the views of the schema file, and `OF_THE_OPERATOR`.
 #[test]
 fn the_grants_are_what_an_answer_reads() {
     let statements = statements(CLICKHOUSE[0].sql);
@@ -414,7 +415,20 @@ fn the_grants_are_what_an_answer_reads() {
         "src/coverage",
         "src/coverage.rs",
     ];
-    let core = core.map(|at| code_under(&root.join(at))).concat();
+    let mut core = core.map(|at| code_under(&root.join(at))).concat();
+    let store = code_under(&root.join("src"));
+    let called = Regex::new(r"\bStore::(\w+)\(").unwrap();
+    let called: BTreeSet<_> = called
+        .captures_iter(&core)
+        .map(|c| c[1].to_owned())
+        .collect();
+    for name in called {
+        let of = store.split_once(&format!(" fn {name}(")).map(|(_, of)| of);
+        let body = of.and_then(|of| of.split_once("\n    }\n"));
+        core += body
+            .unwrap_or_else(|| panic!("no function Store::{name}"))
+            .0;
+    }
     let mut needed = named(&core, &read);
     needed.append(&mut named(&core, &constant));
     needed.append(&mut named(&core, &sent));

@@ -20,16 +20,17 @@ use crate::cli::{Cli, Failure, Out};
 const TERMINALS: &str = "BIGBROTR_TERMINALS";
 /// How the person called the wrapper: `bigbrotr`, `./bigbrotr` or a path.
 const NAME: &str = "BIGBROTR_NAME";
-/// In the service `reader`: the hash of each role, from the install folder that it does not see.
+/// In the service `reader`: the hash of each role and engine, from the install folder that it does not see.
 pub(crate) const ROLE_HASHES: &str = "BIGBROTR_ROLES";
 
 /// The commands that run in the service `reader`: they write nothing, need no file of the install folder but
 /// `bigbrotr.toml`, and log in as the readers of the two engines. Every other one has a container of its own.
-pub(crate) const READS: [&str; 15] = [
+pub(crate) const READS: [&str; 16] = [
     "author",
     "completions",
     "coverage",
     "event",
+    "health",
     "kinds",
     "meta",
     "query",
@@ -42,8 +43,6 @@ pub(crate) const READS: [&str; 15] = [
     "stats",
     "status",
 ];
-/// The one that runs there only with no word after it: `health` of a role logs in as that role.
-pub(crate) const READS_ALONE: &str = "health";
 /// The options with which one of `READS` needs a container of its own: a file of the install folder; a command that runs
 /// until Ctrl-C; and `rank --from`, which reads the whole graph into its memory, up to the share that `serve` has for it,
 /// more than the service `reader` has.
@@ -139,8 +138,8 @@ pub(crate) fn wait(out: &Out) -> Result<u8, Failure> {
     stopped.map_err(|e| Failure::internal("this program cannot wait".into(), e.to_string()))
 }
 
-/// What the service `reader` knows of the install folder: the hash of each role. The files are those of the last
-/// `config env`, else the wrapper gives the command a container of its own. `None`: not that service.
+/// What the service `reader` knows of the install folder: the hash of each role and engine. The files are those of the
+/// last `config env`, else the wrapper gives the command a container of its own. `None`: not that service.
 pub(crate) fn installed() -> Option<Installed> {
     if !is_in_reader() {
         return None;
@@ -156,6 +155,8 @@ pub(crate) fn installed() -> Option<Installed> {
         census: of("census"),
         serve: of("serve"),
         maintain: of("maintain"),
+        clickhouse: of("clickhouse"),
+        postgres: of("postgres"),
         current: true,
     })
 }
@@ -338,7 +339,6 @@ mod tests {
         all.sort();
         let mut placed: Vec<&str> = READS
             .into_iter()
-            .chain([READS_ALONE])
             .chain(OTHERS.iter().flat_map(|(_, all)| *all).copied())
             .collect();
         placed.sort_unstable();

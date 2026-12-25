@@ -2,13 +2,14 @@
 //! free space, what a prune can drop now, and the ways forward.
 
 use bigbrotr_core::doc::RoleState;
+use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
 
 use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
 use super::super::inert::{inert, inert_line};
 use super::super::screen::Screen;
 use super::{
-    LABEL, NOTHING_LOST, WAITS_FOR_PRUNE, days_words, last_tick, late, runs, start, state_mark,
+    LABEL, NOTHING_LOST, Next, WAITS_FOR_PRUNE, days_words, last_tick, late, runs, state_mark,
 };
 use crate::cli::Style;
 use crate::site::docs;
@@ -23,7 +24,8 @@ const EFFECT: usize = 22;
 
 pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
-    answer(&mut s, doc);
+    let (sentence, next) = answer(doc);
+    super::answer(&mut s, Some(&doc.verdict), super::DISK, &sentence, next);
     let mark = if doc.free_bytes < doc.collection_guard_bytes {
         format!(" {}", style.fail())
     } else if doc.free_bytes < doc.alert_bytes {
@@ -37,7 +39,7 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
         disk_size(doc.volume_bytes)
     )]];
     if old(doc) {
-        let age = age_between(doc.governor_tick_ms, doc.as_of_ms);
+        let age = age_between(doc.free_ms, doc.as_of_ms);
         free.push(vec![format!("read {age} ago")]);
     }
     s.row("disk", &free);
@@ -73,60 +75,52 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
 }
 
 /// Whether there is room, and what the disk stops now.
-fn answer(s: &mut Screen<'_>, doc: &DiskDoc) {
-    let held_by = doc.collect.as_ref().and_then(|c| c.held_by.as_deref());
-    if held_by == Some(PRUNE) {
-        s.answer::<&str>(
-            &format!(
-                "A prune runs, and the numbers below are not yet of its end. {WAITS_FOR_PRUNE}"
-            ),
-            &[],
-        );
-        return;
+fn answer(doc: &DiskDoc) -> (String, Next) {
+    let collect = doc.collect.as_ref();
+    if collect.and_then(|c| c.held_by.as_deref()) == Some(PRUNE) {
+        let why = "A prune runs, and the numbers below are not yet of its end.";
+        return (format!("{why} {WAITS_FOR_PRUNE}"), Next::Nothing);
     }
-    let ticks = |state| runs(state) && state != RoleState::Late;
-    let runs = doc.collect.as_ref().is_some_and(|c| ticks(c.state)) && !old(doc);
-    let text = if history_stops(doc) {
-        let stops = match (runs, collection_stops(doc)) {
+    let ticks = collect.is_some_and(|c| runs(c.state) && c.state != RoleState::Late);
+    let (text, next) = if history_stops(doc) {
+        let stops = match (ticks, collection_stops(doc)) {
             (false, _) => "",
             (true, true) => ": nothing new is stored",
             (true, false) => ": history waits, and new events are still stored",
         };
-        format!("The disk is almost full{stops}. {NOTHING_LOST} Make room: the ways are below.")
+        let ways = "Make room: the ways are below.";
+        let text = format!("The disk is almost full{stops}. {NOTHING_LOST} {ways}");
+        (text, Next::Said)
     } else if doc.free_bytes < doc.alert_bytes {
-        format!(
+        let text = format!(
             "The disk fills up: history stops when less than {} is free. Make room: the ways are below.",
             disk_size(doc.history_guard_bytes)
-        )
+        );
+        (text, Next::Said)
     } else {
         let left = doc
             .days_to_history_guard
             .filter(|days| *days > 0)
             .map(|days| format!(", for about {} at this growth", days_words(days)));
-        format!(
-            "The disk has room{}. Nothing to do.",
-            left.unwrap_or_default()
-        )
+        let text = format!("The disk has room{}.", left.unwrap_or_default());
+        (text, Next::Nothing)
     };
-    if runs || !doc.collects {
-        s.answer::<&str>(&text, &[]);
-        return;
+    if ticks || !doc.collects {
+        return (text, next);
     }
-    let text = text.trim_end_matches(" Nothing to do.");
-    if let Some((late, fix)) = doc
-        .collect
-        .as_ref()
-        .and_then(|c| late(c.state, c.heartbeat_age_s, c.held_by.as_deref()))
+    if let Some((late, fix)) =
+        collect.and_then(|c| late(c.state, c.heartbeat_age_s, c.held_by.as_deref()))
     {
-        s.answer(&format!("{text} {late}"), &[fix]);
-        return;
+        return (format!("{text} {late}"), Next::Run(vec![fix]));
     }
-    let collect = if doc.collect.is_some() {
-        "Collect does not run: nothing new is stored."
-    } else {
-        "Collect has not started yet: nothing is stored."
+    let collect = match collect {
+        Some(_) => "Collect does not run: nothing new is stored.",
+        None => "Collect has not started yet: nothing is stored.",
     };
-    s.answer(&format!("{text} {collect}"), &start("collect"));
+    (
+        format!("{text} {collect}"),
+        Next::Run(vec![Service::Collect.start()]),
+    )
 }
 
 /// A guard holds until the free space is above its margin (docs/spec/flow.md#disk), so the governor says it.
@@ -140,7 +134,7 @@ fn collection_stops(doc: &DiskDoc) -> bool {
 
 /// The reading is of a governor that ticks no more, so it is not the state of now.
 fn old(doc: &DiskDoc) -> bool {
-    doc.as_of_ms.saturating_sub(doc.governor_tick_ms) > STALE_MS
+    doc.as_of_ms.saturating_sub(doc.free_ms) > STALE_MS
 }
 
 fn label(style: &Style, name: &str) -> String {

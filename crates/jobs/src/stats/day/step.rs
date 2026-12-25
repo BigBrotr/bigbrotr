@@ -292,6 +292,16 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         place: Place::Attach,
         fill: Fill::File("relay_kind_month"),
     },
+    // Before `relay_span`, so that the count of `sightings` and the times of its relays are of one day.
+    Step {
+        table: "seen_day",
+        pass: &[PAIRS, NEW],
+        relays: true,
+        month: Some(OF_DATE),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("seen_day"),
+    },
     Step {
         table: "relay_span",
         pass: &[PAIRS],
@@ -473,15 +483,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Attach,
         fill: Fill::File("restricted_served"),
-    },
-    Step {
-        table: "seen_day",
-        pass: &[PAIRS, NEW],
-        relays: true,
-        month: Some(OF_DATE),
-        after: &[],
-        place: Place::Attach,
-        fill: Fill::File("seen_day"),
     },
     Step {
         table: "facet_month",
