@@ -516,7 +516,7 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
 /// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four daily jobs that a user plans around.
 /// The others end in a moment or run only when there is work for them; the document has every job
 /// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced,
-/// the share of the text index while it is built, or why it stopped, and the run that waits for space.
+/// the share of the text index while it is built, or why it stopped, the run that waits for space, and what a guard holds.
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs: Vec<String> = m
         .next
@@ -575,6 +575,22 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         .chain(keep)
         .chain(index)
         .chain(space)
+        .chain(held_by_a_guard(doc, m))
+        .collect()
+}
+
+/// The work of maintain that waits until the disk has more free space than a guard (docs/spec/flow.md#days).
+fn held_by_a_guard(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
+    let d = &doc.disk;
+    let wait = |guard: u64, work: &str| {
+        let line = format!("{work} for more than {} of free space", disk_size(guard));
+        (d.free_bytes < guard).then(|| vec![line])
+    };
+    let ranking = if m.rank.is_some() { "ranking, " } else { "" };
+    let others = format!("{ranking}monthly statistics, rebuilds and compaction wait");
+    let days = wait(d.collection_guard_bytes, "daily statistics wait");
+    days.into_iter()
+        .chain(wait(d.history_guard_bytes, &others))
         .collect()
 }
 

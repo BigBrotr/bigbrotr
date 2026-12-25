@@ -1259,6 +1259,33 @@ fn a_wait_for_space_on_the_maintain_line() {
     );
 }
 
+// Property: below a disk guard the lines of maintain name the jobs that wait and the free space that they wait for: past
+// the history guard every one but the daily statistics, past the collection guard these too; at a guard, and above it, no
+// line. The ranking is named only where there is one. Source of truth: docs/spec/flow.md#days, the guards in the document.
+#[test]
+fn a_disk_guard_names_the_jobs_that_wait() {
+    let lines = |free: u64, ranks: bool| {
+        let mut doc = cli_status();
+        doc["disk"]["free_bytes"] = json!(free);
+        doc["disk"]["history_guard_bytes"] = json!(50_000_000_000_u64);
+        doc["disk"]["collection_guard_bytes"] = json!(40_000_000_000_u64);
+        if !ranks {
+            doc["roles"]["maintain"]["rank"] = json!(null);
+        }
+        let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
+        let said = text.lines().filter(|l| l.contains(" wait for more than "));
+        said.map(|l| l.trim().to_owned()).collect::<Vec<_>>()
+    };
+    let days = "daily statistics wait for more than 40 GB of free space";
+    let others =
+        "monthly statistics, rebuilds and compaction wait for more than 50 GB of free space";
+    let ranking = format!("ranking, {others}");
+    assert_eq!(lines(50_000_000_000, true), Vec::<String>::new());
+    assert_eq!(lines(49_999_999_999, true), [ranking.as_str()]);
+    assert_eq!(lines(40_000_000_000, false), [others]);
+    assert_eq!(lines(39_999_999_999, true), [days, ranking.as_str()]);
+}
+
 // Property: the lines of the census name a clock that is off by more than 60 s, ahead or behind, with the offset, and
 // one whose offset is not known; at 60 s they say nothing of the clock. Source of truth: docs/spec/nip66.md#enable ("The
 // clock").

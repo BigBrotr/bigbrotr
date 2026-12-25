@@ -261,7 +261,7 @@ async fn only_the_days_go_on_past_the_history_guard() {
         ..alone
     };
     let session = &Session::open(alone).await.unwrap();
-    let block = |job: Job<'_>, n: u64| async move {
+    let block = async |job: Job<'_>, n: u64| {
         let sql = "INSERT INTO blocks SELECT {n:UInt64}";
         run::statement(job, session, sql, &[("n", n.into())], "block").await
     };
