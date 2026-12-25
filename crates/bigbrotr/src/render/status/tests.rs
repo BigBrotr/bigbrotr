@@ -448,7 +448,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
             }
         ],
         "spent": [
-            { "url": "wss://busy.example.net", "relay_id": 733, "next_attempt_ms": NOW + 4 * min }
+            { "relay": "wss://busy.example.net", "relay_id": 733, "next_attempt_ms": NOW + 4 * min }
         ],
         "backoff": [
             backoff("wss://down.example.org", 88, 4, 3 * min, "timeout"),
