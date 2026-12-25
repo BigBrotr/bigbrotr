@@ -37,14 +37,15 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]
 
 [resources]
 # Required: the memory of the whole stack, engines included, with a unit ("GB" = 10^9 B, "GiB" = 2^30 B).
-# At least "6GB". Every memory limit comes from it: config check prints the split.
-memory = "6GB"
+# At least "3GB". Every memory limit comes from it: config check prints the part of each service, and why.
+# The table [resources.memory_parts] sets the part of one service by hand: postgres = "512MB".
+memory = "7GB"
 # cores = "auto"                     # what ClickHouse and collect may use together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 x the largest record partition): a merge needs one partition free
 # bandwidth = "5MB/s"                # the ceiling of history and audit downloads; live has none
 # transfer_per_month = "0"           # no limit; config check prints the expected live traffic of a month
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
 # quiet_hour = "03:00"               # the heavy daily jobs start here; UTC, or "03:00+09:00"; the statistics at 00:15 UTC
-# connections = "auto"               # a live socket per relay, then the history pool, as the collect share holds
+# connections = "auto"               # a live socket per relay, then the history pool, as the part of collect holds
 # arrivals = "35 days"               # how far back the pages in the order of arrival go; the events themselves stay
 # backups = "35 days"                # how long a daily backup stays at the target; the newest, and one with a tag, longer

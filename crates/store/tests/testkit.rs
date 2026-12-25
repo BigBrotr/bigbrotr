@@ -283,10 +283,10 @@ async fn postgres_state(db: &TempDb) -> Vec<String> {
 }
 
 // Property: `TempDb::postgres_only` has the PostgreSQL database that `TempDb::new` has, no ClickHouse database and no
-// user of a pair, and it is gone when the runtime of its test has ended; a store of it, as a role or by a URL of the
+// name for a user, and it is gone when the runtime of its test has ended; a store of it, as a role or by a URL of the
 // test, writes and reads PostgreSQL. Hostile: a test that uses ClickHouse after all, by the client, as a role, by a
 // store or by a writer, gets the refusal of the server at once, with a database name that says why. Source of truth:
-// the PostgreSQL catalog of a pair that `TempDb::new` made, system.databases, system.users, and the engine's code 81
+// the PostgreSQL catalog of a pair that `TempDb::new` made, system.databases, and the engine's code 81
 // (UNKNOWN_DATABASE).
 #[tokio::test]
 async fn postgres_only_has_the_postgres_half() {
@@ -296,16 +296,14 @@ async fn postgres_only_has_the_postgres_half() {
     assert_eq!(state, postgres_state(&whole).await);
     let made: Vec<String> = whole
         .clickhouse()
-        .query(
-            "SELECT name FROM system.databases WHERE startsWith(name, ?) \
-             UNION ALL SELECT name FROM system.users WHERE startsWith(name, ?)",
-        )
-        .bind(db.name())
+        .query("SELECT name FROM system.databases WHERE startsWith(name, ?)")
         .bind(db.name())
         .fetch_all()
         .await
         .unwrap();
     assert_eq!(made, [""; 0]);
+    let own = std::panic::catch_unwind(AssertUnwindSafe(|| db.own("collect")));
+    assert!(own.is_err(), "{own:?}");
 
     let url = canonical("wss://relay.example/").unwrap();
     let id = db.store().relay_id(&url, "operator").await.unwrap();
@@ -355,14 +353,14 @@ async fn access(db: &TempDb, sql: &str, user: &str) -> Vec<String> {
         .unwrap()
 }
 
-/// How many users of the server are named `name`.
-async fn users_named(db: &TempDb, name: &str) -> u64 {
-    db.clickhouse()
-        .query("SELECT count() FROM system.users WHERE name = ?")
-        .bind(name)
-        .fetch_one()
-        .await
-        .unwrap()
+/// The ids of the users of the server whose name starts with `name`: the next test makes others of the same name.
+async fn users(db: &TempDb, name: &str) -> Vec<String> {
+    access(
+        db,
+        "SELECT toString(id) FROM system.users WHERE startsWith(name, ?) ORDER BY name",
+        name,
+    )
+    .await
 }
 
 // Property: the two readers of a test have what `reader` and `reader_public` have in the test database and nothing
@@ -386,7 +384,7 @@ async fn reader_has_what_reader_has() {
 /// Asserts that `user` has in the database of `db`, and only there, what the shared user `role` has in it, and reads
 /// the record with the password of the engine URL.
 async fn has_what(db: &TempDb, user: &str, role: &str) {
-    assert_eq!(user, format!("{}_{role}", db.name()));
+    assert_eq!(user, db.own(role));
 
     let grants = "SELECT toString(tuple(access_type, database, table, column, is_partial_revoke, grant_option)) \
                   FROM system.grants WHERE user_name = ? ORDER BY 1";
@@ -476,7 +474,7 @@ async fn users_of_a_pair_have_what_the_roles_have() {
     migrate(alone.store(), Mode::Apply).await.unwrap();
     for role in ["collect", "census"] {
         let user = db.user(role);
-        assert_eq!(user, format!("{}_{role}", db.name()));
+        assert_eq!(user, db.own(role));
         assert_eq!(alone.user(role), role);
         let mine = grants(&db, &user).await;
         let shared = grants(&db, role).await;
@@ -500,23 +498,21 @@ async fn users_of_a_pair_have_what_the_roles_have() {
     }
 }
 
-// Property: the drop of a pair leaves no database whose name starts with its name, in either engine, no user of such a
-// name and no grant on one of them, also of a shared user; and the pair beside it stays whole. The companions are those
-// that `backup verify` leaves and that a killed `backup run` leaves. Source of truth: the system tables of both
-// engines, read through the pair beside it.
+// Property: the drop of a pair leaves no database whose name starts with its name, in either engine, no user of the pair,
+// also none that the test made by hand, and no grant on one of them, also of a shared user; and the pair beside it stays
+// whole. The companions are those that `backup verify` leaves and that a killed `backup run` leaves. Source of truth:
+// the system tables of both engines, read through the pair beside it.
 #[tokio::test]
 async fn drop_leaves_nothing_of_its_name() {
-    /// The databases of both engines and the users whose name starts with `name`, and the user of each grant on them.
+    /// The databases of both engines whose name starts with `name`, and the user of each grant on them.
     async fn named(db: &TempDb, name: &str) -> Vec<String> {
         let mut names: Vec<String> = db
             .clickhouse()
             .query(
                 "SELECT concat('clickhouse ', name) FROM system.databases WHERE startsWith(name, ?) \
-                 UNION ALL SELECT concat('user ', name) FROM system.users WHERE startsWith(name, ?) \
                  UNION ALL SELECT DISTINCT concat('grant on ', assumeNotNull(database), ' to ', \
                  assumeNotNull(user_name)) FROM system.grants WHERE startsWith(database, ?)",
             )
-            .bind(name)
             .bind(name)
             .bind(name)
             .fetch_all()
@@ -542,8 +538,15 @@ async fn drop_leaves_nothing_of_its_name() {
     }
     let sql = format!("CREATE DATABASE {companion}");
     beside.postgres().batch_execute(&sql).await.unwrap();
-    let before = named(&beside, beside.name()).await;
-    let users = ["collect", "census", "reader", "reader_public"];
+    let by_hand = format!("CREATE USER {} HOST NONE", db.own("by_hand"));
+    db.clickhouse().query(&by_hand).execute().await.unwrap();
+    let (own, own_beside) = (users(&db, &db.own("")).await, beside.own(""));
+    assert_eq!(own.len(), 5);
+    let before = (
+        named(&beside, beside.name()).await,
+        users(&beside, &own_beside).await,
+    );
+    let roles = ["collect", "census", "reader", "reader_public"];
     let mut made: Vec<String> = ["", "_verify"]
         .iter()
         .flat_map(|s| {
@@ -552,8 +555,7 @@ async fn drop_leaves_nothing_of_its_name() {
                 format!("postgres {name}{s}"),
             ]
         })
-        .chain(users.map(|role| format!("user {name}_{role}")))
-        .chain(users.map(|r| format!("grant on {name} to {name}_{r}")))
+        .chain(roles.map(|r| format!("grant on {name} to {}", db.own(r))))
         .chain([
             format!("grant on {name} to reader"),
             format!("grant on {name} to reader_public"),
@@ -566,7 +568,13 @@ async fn drop_leaves_nothing_of_its_name() {
     // With no runtime around it the drop waits for the removal.
     std::thread::spawn(move || drop(db)).join().unwrap();
     assert_eq!(named(&beside, &name).await, [""; 0]);
-    assert_eq!(named(&beside, beside.name()).await, before);
+    let all = users(&beside, "").await;
+    assert!(own.iter().all(|id| !all.contains(id)), "a user is left");
+    let after = (
+        named(&beside, beside.name()).await,
+        users(&beside, &own_beside).await,
+    );
+    assert_eq!(after, before);
 }
 
 /// A query of `user` in `db` that runs until it is killed, or until its client goes: a test that fails ends it.
@@ -634,31 +642,37 @@ async fn reader_has_query_slots_of_its_own() {
 }
 
 // Property: no reader of a test outlives the test. Its user goes with the pair of a test that ends, also by a panic.
-// What a killed test leaves: `testkit::tests::left_pairs_go` of the crate. Source of truth: system.users, read through
+// What a killed test leaves: `testkit::tests::left_users_go` of the crate. Source of truth: system.users, read through
 // a pair that lives on.
 #[tokio::test]
 async fn reader_leaves_no_user() {
     let probe = TempDb::unmigrated().await;
     let user = ended(Builder::new_current_thread(), async {
         let db = TempDb::new().await;
-        let user = db.reader().await;
-        assert_eq!(users_named(&db, &user).await, 1);
-        user
+        let made = users(&db, &db.reader().await).await;
+        assert_eq!(made.len(), 1);
+        made
     })
     .await
     .unwrap();
-    assert_eq!(users_named(&probe, &user).await, 0, "after the drop");
+    assert!(
+        !users(&probe, "").await.contains(&user[0]),
+        "after the drop"
+    );
 
     let (made, user) = tokio::sync::oneshot::channel();
     let failed = ended::<()>(Builder::new_current_thread(), async {
         let db = TempDb::new().await;
-        made.send(db.reader().await).unwrap();
+        made.send(users(&db, &db.reader().await).await).unwrap();
         panic!("a test that fails with its reader made");
     })
     .await;
     assert!(failed.unwrap_err().is_panic());
     let user = user.await.unwrap();
-    assert_eq!(users_named(&probe, &user).await, 0, "after the panic");
+    assert!(
+        !users(&probe, "").await.contains(&user[0]),
+        "after the panic"
+    );
 }
 
 // Property: a reader is made only of a migrated pair. It takes the settings profiles that migrate makes for the whole
@@ -672,5 +686,5 @@ async fn reader_needs_a_migrated_pair() {
     let e = asked.unwrap_err();
     let e = e.downcast_ref::<String>().map_or("", String::as_str);
     assert!(e.contains("needs a migrated pair (TempDb::new)"), "{e}");
-    assert_eq!(users_named(&db, &format!("{}_reader", db.name())).await, 0);
+    assert_eq!(users(&db, &db.own("")).await, [""; 0]);
 }

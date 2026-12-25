@@ -738,7 +738,7 @@ async fn a_refused_step_changes_nothing() {
 #[tokio::test]
 async fn place_passes_the_drop_limits() {
     let db = TempDb::new().await;
-    let name = format!("{}_limits", db.name());
+    let name = db.own("limits");
     for sql in [
         format!("CREATE SETTINGS PROFILE {name} SETTINGS max_partition_size_to_drop = 1, max_table_size_to_drop = 1"),
         format!(

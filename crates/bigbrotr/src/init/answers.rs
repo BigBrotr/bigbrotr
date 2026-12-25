@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use bigbrotr_core::url::{RelayUrl, reference};
+use bigbrotr_core::url::{Network, RelayUrl, reference};
 use bigbrotr_core::{Level, shell_word};
 
 use crate::cli::Failure;
@@ -14,13 +14,17 @@ use crate::config::kinds::{Left, SearchKinds, content_max, level_name};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Derived, GB, Since, duration, kind_left, size};
 use crate::date::Date;
+use crate::render::form::thousands;
 
 /// Question 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Which {
     Discovered,
-    /// The first N relays of the seed list.
-    Seeds(usize),
+    /// The first `n` relays of the seed list, where a person `asked` for so many or more.
+    Seeds {
+        n: usize,
+        asked: usize,
+    },
     Own(Vec<RelayUrl>),
 }
 
@@ -82,21 +86,40 @@ pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
     best(n, seeds)
 }
 
+/// The networks that the file of `init` collects, in words.
+fn networks() -> String {
+    let networks: Vec<&str> = config::defaults()
+        .networks
+        .iter()
+        .map(|n| n.as_str())
+        .collect();
+    networks.join(" and ")
+}
+
 /// The lines of the seed list; `Err` in a build with none.
 fn listed(seeds: &Seeds) -> Result<usize, String> {
     match seeds.lines.len() {
-        0 => Err("this build has no seed list: name your own relays".to_owned()),
+        0 if seeds.elsewhere.is_empty() => {
+            Err("this build has no seed list: name your own relays".to_owned())
+        }
+        0 => Err(format!(
+            "the seed list has no relay on {}: name your own relays",
+            networks()
+        )),
         lines => Ok(lines),
     }
 }
 
-/// The best `n` relays of the seed list.
+/// The best `n` relays of the seed list; all of them where it has fewer (`short`).
 pub(super) fn best(n: &str, seeds: &Seeds) -> Result<Which, String> {
     let most = listed(seeds)?;
     match n.parse() {
-        Ok(n) if (1..=most).contains(&n) => Ok(Which::Seeds(n)),
+        Ok(asked) if asked > 0 => Ok(Which::Seeds {
+            n: most.min(asked),
+            asked,
+        }),
         _ => Err(format!(
-            "the seed list has {most} relays: write a number from 1 to {most}"
+            "the seed list has {most} relays: write how many of them, from 1 on"
         )),
     }
 }
@@ -274,11 +297,44 @@ impl Answers {
         rules
     }
 
+    /// Why the file has fewer relays than the answer asked for; `None` where it has them all.
+    pub(super) fn short(&self, seeds: &Seeds) -> Option<String> {
+        let Which::Seeds { n, asked } = self.which else {
+            return None;
+        };
+        if asked <= n {
+            return None;
+        }
+        let count = |n: usize| thousands(u64::try_from(n).unwrap_or(u64::MAX));
+        let mut text = format!(
+            "The file has {} relays, not {}: the seed list has no more",
+            count(n),
+            count(asked)
+        );
+        if !seeds.elsewhere.is_empty() {
+            let _ = write!(text, " on {}", networks());
+        }
+        text.push('.');
+        for (network, lines) in &seeds.elsewhere {
+            let _ = write!(text, " On {network} it has {}: ", count(*lines));
+            let _ = match network {
+                Network::Clearnet | Network::Tor => write!(
+                    text,
+                    "to read them, add \"{network}\" to networks in [collect] and their URLs to relays."
+                ),
+                Network::I2p | Network::Loki => {
+                    write!(text, "this release does not read that network.")
+                }
+            };
+        }
+        Some(text)
+    }
+
     /// The URLs of a listed answer, in the order of the file.
     pub(super) fn urls<'a>(&'a self, seeds: &'a Seeds) -> Vec<&'a str> {
         match &self.which {
             Which::Discovered => Vec::new(),
-            Which::Seeds(n) => seeds
+            Which::Seeds { n, .. } => seeds
                 .lines
                 .iter()
                 .take(*n)
@@ -352,7 +408,7 @@ impl Answers {
         };
         match &self.which {
             Which::Discovered => {}
-            Which::Seeds(n) => flag("--relays", &format!("seeds:{n}")),
+            Which::Seeds { n, .. } => flag("--relays", &format!("seeds:{n}")),
             Which::Own(own) => {
                 for url in own {
                     flag("--relay", &url.shown());
@@ -407,7 +463,7 @@ impl Answers {
 impl Draft {
     /// The default of question 4: the computed need in whole GB, at least the smallest supported memory.
     pub(super) fn need(&self) -> u64 {
-        super::whole_need(self.derived.memory_need())
+        super::whole_gb(self.derived.memory_need())
     }
 
     /// The numbers of the disk; `Err` says why there are none.
