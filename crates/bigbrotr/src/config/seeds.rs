@@ -2,9 +2,11 @@
 //! line the cumulative event share and the mean relays per event of the first N lines. Every rate that `config check`
 //! uses comes from here, never from a constant of the code (docs/spec/config.md#shares, "Events per day").
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::kinds::ENCRYPTED;
+use bigbrotr_core::url::Network;
 use bigbrotr_core::{Kind, url};
 
 /// The list this binary ships: `config/seeds.txt` of the build, copied by `build.rs`; empty when the build had none.
@@ -88,6 +90,8 @@ pub(crate) struct Seeds {
     pub(crate) text: Result<[u64; 2], String>,
     pub(crate) text_all: Result<[u64; 2], String>,
     pub(crate) lines: Vec<Line>,
+    /// The lines that `on` left out, by network.
+    pub(crate) elsewhere: BTreeMap<Network, usize>,
     /// The 1-based line of each URL: a list of thousands of relays is matched against the seed list at once.
     index: HashMap<String, usize>,
 }
@@ -100,6 +104,7 @@ const LARGEST_RELAY: u64 = 178_000;
 pub(crate) struct Line {
     /// The canonical form (docs/spec/census.md#url-rules), as a listed relay compares to it.
     pub(crate) url: String,
+    pub(crate) network: Network,
     /// The cumulative share of distinct events, in millionths.
     pub(crate) share: u64,
     /// The mean relays per event, in millionths.
@@ -142,8 +147,33 @@ impl Seeds {
             text: Err(why()),
             text_all: Err(why()),
             lines: Vec::new(),
+            elsewhere: BTreeMap::new(),
             index: HashMap::new(),
         }
+    }
+
+    /// The list as a file with `networks` reads it: its lines on those networks, and nothing contacts the others. Each
+    /// line keeps its numbers, which count the lines left out above it too, so an estimate is never below the events of
+    /// the relays that stay.
+    pub(crate) fn on(&self, networks: &[Network]) -> Cow<'_, Seeds> {
+        if self.lines.iter().all(|l| networks.contains(&l.network)) {
+            return Cow::Borrowed(self);
+        }
+        let (lines, others): (Vec<Line>, Vec<Line>) = self
+            .lines
+            .iter()
+            .cloned()
+            .partition(|l| networks.contains(&l.network));
+        let mut elsewhere = self.elsewhere.clone();
+        for line in others {
+            *elsewhere.entry(line.network).or_default() += 1;
+        }
+        Cow::Owned(Seeds {
+            index: index(&lines),
+            lines,
+            elsewhere,
+            ..self.clone()
+        })
     }
 
     /// `seed list 2026-12-14`, as a text names the source of a number.
@@ -178,6 +208,14 @@ impl Seeds {
     pub(crate) fn line_of(&self, url: &str) -> Option<usize> {
         self.index.get(url).copied()
     }
+}
+
+fn index(lines: &[Line]) -> HashMap<String, usize> {
+    let mut index = HashMap::new();
+    for (i, l) in lines.iter().enumerate() {
+        index.entry(l.url.clone()).or_insert(i + 1);
+    }
+    index
 }
 
 /// `value × ppm ÷ 10^6`, in u128 so no product overflows.
@@ -327,6 +365,7 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
         }
         lines.push(Line {
             url: canonical.as_str().to_owned(),
+            network: canonical.network(),
             share,
             relays_per_event: mean,
         });
@@ -335,12 +374,8 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
     if lines.is_empty() {
         return Err("no relay URL line".into());
     }
-    let mut index = HashMap::new();
-    for (i, l) in lines.iter().enumerate() {
-        index.entry(l.url.clone()).or_insert(i + 1);
-    }
     Ok(Seeds {
-        index,
+        index: index(&lines),
         date: Some(date.ok_or_else(|| missing("date"))?),
         network_rate: network_rate.ok_or_else(|| missing("network_rate"))?,
         relays_per_event: relays_per_event.ok_or_else(|| missing("relays_per_event"))?,
@@ -349,6 +384,7 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
         text: text_bytes,
         text_all,
         lines,
+        elsewhere: BTreeMap::new(),
     })
 }
 
@@ -370,6 +406,34 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Property: `on` keeps the lines of the networks in their order with their own numbers, finds each by its new place
+    /// and counts the others by network; a list with no other line stays as it is. Source of truth: the lines here.
+    #[test]
+    fn lines_on_networks() {
+        let onion = format!("ws://{}.onion", "a".repeat(56));
+        let text = format!(
+            "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://a.example.com  # 0.5 1\n\
+             {onion}  # 0.6 1.1\nwss://b.example.com  # 0.7 1.2\n"
+        );
+        let seeds = parse(&text).unwrap();
+        let on = seeds.on(&[Network::Clearnet]);
+        let urls: Vec<_> = on.lines.iter().map(|l| (l.url.as_str(), l.share)).collect();
+        assert_eq!(
+            urls,
+            [
+                ("wss://a.example.com", 500_000),
+                ("wss://b.example.com", 700_000)
+            ]
+        );
+        assert_eq!(on.line_of("wss://b.example.com"), Some(2));
+        assert_eq!(on.line_of(&onion), None);
+        assert_eq!(on.elsewhere, BTreeMap::from([(Network::Tor, 1)]));
+        let all = seeds.on(&[Network::Clearnet, Network::Tor]);
+        assert!(matches!(all, Cow::Borrowed(_)));
+        assert_eq!(all.lines.len(), 3);
+        assert_eq!(seeds.on(&[Network::I2p]).lines, []);
+    }
 
     /// Property: the header form of docs/spec/census.md#seeds reads into its numbers, and the rate of the first N
     /// lines is the network rate × the share of line N. Source of truth: the header example of census.md#seeds and

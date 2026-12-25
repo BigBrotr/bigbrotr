@@ -27,6 +27,7 @@ Terminal output in this file is plain text: it fixes the content of each command
 - One name for one thing. A flag has one spelling in every command (`--kinds`, `--since`, `--until`, `--month`, `--dry-run`, `--sort`, `--limit`, `--cursor`, `--all`), an action has one command, and no name has a second, hidden one ([README.md#no-trail](README.md#no-trail)); the suggestion of the parser covers a slip.
 - `--dry-run` prints the plan that the confirmation prints, writes nothing and exits 0. The commands of the tree that take it: `prune`, `restore`, `upgrade`, `migrate`, `relay block`, `relay sync`, and from their stage `export`, `refetch`, `relay discover`, `rebuild --drop-removed` and `sql`. No other command has the flag.
 - A path argument names a file that the `cli` service sees: the install folder, the backup target, and any folder that the operator mounts into the service ([deploy.md#compose-override](deploy.md#compose-override)). When a path is not found there, the error adds one line: `this command runs in a container that sees only the install folder: copy the file into it, or give it on standard input (-)` (the last part only where the command reads `-`); for a folder (`upgrade --from`) the line ends with `copy the folder into it`. Outside the service (a static binary, a CI runner) every path is in sight, so the line is left out. A command that reads one file takes `-` for standard input (`relay add --file -`, `key import identity -`); `config check` takes a path only, because it compares the files beside it too. `import` and `export` move whole folders, so they check the place of a path too ([import](#import)); `import` takes no `-`: a run that stopped goes on from its checkpoint, so it needs the file.
+- <a id="file-with-an-error"></a>An error in `bigbrotr.toml` stops no read. A command that only reads the databases (`query`, `stats`, `author`, `event`, `coverage`, `rank`, `meta`, `relay list`, `relay show`) needs their addresses, and of the file only what the record holds: the kinds and the relays. So it answers with the exit code that it has without the error. It goes by the keys of the file when each of them can be read, as with a `memory` below the need, else by the copy that the last `config env` wrote, on which the installation runs, else by the defaults; one warning in its log names the error and which of the three it was. A command that writes, or whose answer is the file itself (`kinds`, `config`), exits 2. Test: `file_errors::no_read_stops_at_the_file`.
 - No command writes `bigbrotr.toml`. Only `init` creates it, and `init` never overwrites a file. `restore` writes `bigbrotr.toml.restored` beside it.
 - English only, Simple Technical English.
 
@@ -236,12 +237,12 @@ Release: v0.1; the column heads from the schema titles v0.6
 
 | # | Question | Answers | Default | Flag |
 |---|---|---|---|---|
-| 1 | Which relays? | `discovered`: every relay of the registry · the best N of the seed list, written into the file as a list · your own URLs | `discovered` | `--relays discovered\|seeds:N`, `--relay <url>` (repeatable) |
+| 1 | Which relays? | `discovered`: every relay of the registry · the best N of the seed list on the networks of the file ([config.md#seeds-networks](config.md#seeds-networks)), written into the file as a list · your own URLs | `discovered` | `--relays discovered\|seeds:N`, `--relay <url>` (repeatable) |
 | 2 | What to store of each event? | the level names: `full` · `lean` · `meta`; from v0.5 also `nothing` (measure relays only) | `full` | `--store full\|lean\|meta\|nothing` |
 | 3 | How far back should history go? | `all` · a duration (`180d`) · a month (`2025-01`) or a date · `none` (live only) | `all` | `--since` |
-| 4 | How much memory may BigBrotr use? | a size | the computed need of answers 1 to 3, at least `"6GB"`, rounded up to a whole GB; never a share of the RAM | `--memory` |
+| 4 | How much memory may BigBrotr use? | a size | the computed need of answers 1 to 3, rounded up to a whole GB; never a share of the RAM | `--memory` |
 
-Every question accepts what it prints. The need of question 4 is the size to type (`need: 9GB`, never 8.6 GB), and a smaller size, from `6GB` on, works too: the line below the answer says how many live sockets it holds. A relay question takes one URL, and a list gets `one relay for each answer`. Tests: `init::the_printed_need_is_accepted`, `init::one_relay_for_each_answer`.
+Every question accepts what it prints. The need of question 4 is the size to type (`need: 7GB`, never 6.2 GB), and a smaller size, from what the services need together on (`3GB` at the default keys), works too: the line below the answer says how many live sockets it holds. A relay question takes one URL, and a list gets `one relay for each answer`. Tests: `init::the_printed_need_is_accepted`, `init::one_relay_for_each_answer`.
 
 At v0.3 and v0.4 `"discovered"` means the relays of the seed list plus the relays the user adds (`bigbrotr relay add`); discovery from events arrives at v0.5.
 
@@ -254,11 +255,11 @@ Keys that are flags only, never questions ([config.md#questions](config.md#quest
 - `--secrets` writes only the secret files that are missing and never overwrites one ([deploy.md#secrets](deploy.md#secrets)); with `--json` it prints `bigbrotr.init.secrets/1`: the files it wrote, and what a new password or key needs.
 - `--backup <url>` writes the backup target into `.env` as `BIGBROTR_BACKUP_URL` (`file:///mnt/usb/bigbrotr-backups` or `s3://bucket/prefix`, [deploy.md#backup](deploy.md#backup)), so an install command can close the first setup gap; the summary then prints `backup` with the target kind, and for an `s3://` target the line `write secrets/backup_credentials before the first start`. The summary always says what a target needs, `a backup target needs about 182 GB, then about 25 GB a month` ([deploy.md#target-room](deploy.md#target-room)), so a person can choose the disk or the bucket before the first backup.
 - <a id="init-restore"></a>`--restore <url>` makes the folder for a restore of the backups at that target on a new host ([deploy.md#restore](deploy.md#restore)). It asks nothing, because the answers are in the backup. It writes what `init --yes --backup <url>` writes, with two differences: `bigbrotr.toml` is a placeholder of six lines, whose only relay does not exist, so an installation that starts by mistake stays empty; and `secrets/` can be there with the files that come from the old host (`identity_key`, `probe_key`, `backup_credentials`), which stay. A `secrets/` with an engine password is an installation, and `init` refuses it. Its memory is all that is available in whole GB, for the restore alone, or `--memory`. It runs the probe of the host as every `init`, and warns of a slow disk; it compares nothing with a need, because the relays are in the backup. The flags of the questions do not go with it. Then `bigbrotr restore` puts the `bigbrotr.toml` of the backup in the place of the placeholder and runs `config env`. `BIGBROTR_BACKUP_URL` names the target to restore from, not one for the backups of this host: they are off until a person chooses ([deploy.md#target-owner](deploy.md#target-owner)), and `init` says so. Screen: [init/restore.txt](../../crates/bigbrotr/screens/init/restore.txt). Tests: `init::a_folder_for_a_restore`, `install::restore_on_another_host`.
-- `--relays` takes `discovered` or `seeds:N`, and `--relay` takes a URL. `--relays wss://x` exits 2 with `--relays takes discovered or seeds:N; for a URL write --relay wss://x`.
+- `--relays` takes `discovered` or `seeds:N`, and `--relay` takes a URL. `--relays wss://x` exits 2 with `--relays takes discovered or seeds:N; for a URL write --relay wss://x`. An N above the list takes the whole list, and `init` says how many relays that is.
 
 `init` never asks about provenance, search, levels per kind, the size of a content (an answer that does not fit the disk names `--content-max` with what it saves), Tor, bandwidth, monthly transfer, the disk guard, connections, NIP-66, AUTH, the backup target, the alert targets or serve access: each is a key with a default, shown in the file, or a secret file the summary names.
 
-**Machine facts are shown, never used to decide.** `init` prints the cores, the total and available memory (`MemAvailable` of the host), and the device, type and free space of the data folder's file system. Before its first question it runs the probe of the host, 2 to 10 s, and prints on the line `speed` the synced writes a second of the disk and the signature checks a second of a core, and on the line `carries` the most relays that this machine carries with the memory for them ([deploy.md#host-probe](deploy.md#host-probe)). It uses them only to check: the memory need against the available memory, the disk the answers need against the free space, and the speed of the disk and the processor against what the relays need. A disk that is an HDD or as slow as one is named as not supported, and as the usual cause of slowness, under the facts and again under the summary. When an answer does not fit, `init` says so after the answer, names a narrower answer that fits with its numbers, and changes nothing itself; at the end it asks whether to change the answers. It never chooses relays, levels, the history window or memory from the machine. When the available memory is below the smallest supported memory (`"6GB"`), no answer fits: `init` says that BigBrotr does not run on this machine, writes nothing and exits 2, also with `--yes`; `--force` writes the files for another host ([config.md#detection](config.md#detection)).
+**Machine facts are shown, never used to decide.** `init` prints the cores, the total and available memory (`MemAvailable` of the host), and the device, type and free space of the data folder's file system. Before its first question it runs the probe of the host, 2 to 10 s, and prints on the line `speed` the synced writes a second of the disk and the signature checks a second of a core, and on the line `carries` the most relays that this machine carries with the memory for them ([deploy.md#host-probe](deploy.md#host-probe)). It uses them only to check: the memory need against the available memory, the disk the answers need against the free space, and the speed of the disk and the processor against what the relays need. A disk that is an HDD or as slow as one is named as not supported, and as the usual cause of slowness, under the facts and again under the summary. When an answer does not fit, `init` says so after the answer, names a narrower answer that fits with its numbers, and changes nothing itself; at the end it asks whether to change the answers. It never chooses relays, levels, the history window or memory from the machine. When the available memory is below the smallest supported memory (`"3GB"` at the default keys), no answer fits: `init` says that BigBrotr does not run on this machine, writes nothing and exits 2, also with `--yes`; `--force` writes the files for another host ([config.md#detection](config.md#detection)).
 
 **The estimate** after each answer and in the summary reads the header of the shipped `config/seeds.txt` (measured on the staging instance, [census.md#seeds](census.md#seeds)): the network rate, the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. For `seeds:N` the rate is the network rate times the share of the first N lines. For a URL that is not in the seed list, and for a list of URLs that is not its first lines, the disk and traffic estimates say `unknown until 24 h of collection`, and `status` prints them then. A build with no seed list says so in place of the network rate, and takes relays by `--relay` or at question 1, which then has the one answer `3`; without one it exits 2 with that command (test `init::own_relays_need_no_list`). The arithmetic is that of [config.md#init-files](config.md#init-files) and [deploy.md#sizing](deploy.md#sizing).
 
@@ -294,7 +295,7 @@ Screen: [init/changed.txt](../../crates/bigbrotr/screens/init/changed.txt).
 
 The history guard of the second session follows the rule of [config.md#init-files](config.md#init-files) at the answers' rate: a month of `events` at 1.94 M a day is 16.7 GB and its text index 5.1 GB, so `disk_free_min` is 27 GB and the history guard 45 GB; (466 − 149 − 30 − 45) ÷ (25.1 + 5.1) = 8.0 months (estimate). A duration counts its days at the answers' rate: 180 days are 350 M events. In the second round each question is one line. With `--yes` the same warnings stand under the summary, each narrower answer as its flag.
 
-A machine below the smallest supported memory (4 GB of RAM), exit 2:
+A machine below the smallest supported memory (2 GB of RAM), exit 2:
 
 Screen: [init/too-small.txt](../../crates/bigbrotr/screens/init/too-small.txt).
 
@@ -311,7 +312,7 @@ The head of the file of the default installation; the header form and the key or
 ```toml
 # bigbrotr.toml · written by bigbrotr init 0.5.0 on 2027-05-12
 # this machine: 16 cores · 64.0 GB RAM (58.2 GB available) · 3.6 TB free on ./data (NVMe)
-# answers: relays discovered · store full · since all · memory 9GB
+# answers: relays discovered · store full · since all · memory 7GB
 # same file: bigbrotr init --yes
 # A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v
 # Check a change before a restart: bigbrotr config check
@@ -333,7 +334,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # "0" = "full"                       # profiles; "30000-30099" = "lean" for a range; replaceable = "full" for a class
 
 [resources]
-memory = "9GB"                       # the whole installation; computed need for these answers: 8.6 GB
+memory = "7GB"                       # the whole installation; computed need for these answers: 6.2 GB
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 ```
 
@@ -430,9 +431,9 @@ $ bigbrotr status --json
   "disk": { "used_bytes": 412004118000, "free_bytes": 3190000000000, "volume_bytes": 3604000000000,
             "refuse_bytes": 31000000000, "collection_guard_bytes": 41300000000, "history_guard_bytes": 51700000000,
             "days_to_history_guard": 2241 },
-  "memory": { "collect": { "used_bytes": 2100000000, "limit_bytes": 2478704579 },
-              "clickhouse": { "limit_bytes": 5488560138 },
-              "postgres": { "limit_bytes": 265575491 } },
+  "memory": { "collect": { "used_bytes": 2100000000, "limit_bytes": 3307502686 },
+              "clickhouse": { "limit_bytes": 6954299809 },
+              "postgres": { "limit_bytes": 268435456 } },
   "backup": { "target": "s3", "last_ok_ms": 1810615200000,
               "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null,
                           "last_proven_ms": 1809589200000, "unproven": 0 } },
