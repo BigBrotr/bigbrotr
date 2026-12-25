@@ -333,8 +333,7 @@ struct Absent {
 /// The ids of a filter that no part of it has found: another part can have one, and an event that the reader does not get
 /// is among them, as an id that no event has.
 struct Unfound {
-    /// Their first 8 bytes in lower-case hex, as `id_index` has them.
-    ids: HashSet<String>,
+    ids: HashSet<EventId>,
     /// The looks at the locators before the reads that did not find them.
     looks: Vec<Look>,
 }
@@ -1603,46 +1602,34 @@ impl<'q> Reads<'q> {
     }
 
     /// Those that the part `f` of a relay's filter can give. The others are not found, as an id that no event has: no body
-    /// is read for them, and `none_missed` judges them together with it.
+    /// is read for them, and `none_missed` judges them together with it. A party finds its events under its own key: in
+    /// `id_index` an id of others would take a granule more where the event is there.
     async fn served_locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
-        let prefixes: Vec<String> = f.ids.iter().map(|i| hex::encode(&i.0[..8])).collect();
-        let mut sql = id_index(&prefixes);
-        let authors: Vec<String> = f.authors.iter().map(|a| unhex(&a.0[..4])).collect();
-        let authors = (!authors.is_empty()).then(|| one_of("pk4", &authors));
-        for condition in of_kinds("kind", f).into_iter().chain(authors) {
-            sql.push_str(&format!(" AND {condition}"));
-        }
-        if self.unfound.is_none() {
-            self.unfound = Some(Unfound {
-                ids: prefixes.into_iter().collect(),
-                looks: vec![self.q.look(Locator::IdIndex).await?],
-            });
-        }
-        if matches!(self.share, Share::Addressed { .. }) {
-            let look = self.q.look(Locator::Tags).await?;
-            let named = Rows::of(Table::Tags('p'), f, &[]);
-            let named = format!("{}{}", named.from, between(f.since.unwrap_or(0), f.until));
-            // the estimate of a statement does not count its sets
-            let rows = format!("SELECT DISTINCT created_at {named}");
-            let rows = self.estimate(&rows, f).await?;
-            if rows > SET {
-                return Err(self.over(Some(rows), fix(f)));
+        let (locator, partition, (rows, bytes)) = match self.share {
+            Share::Open => {
+                let ids: Vec<String> = f.ids.iter().map(|id| hex::encode(&id.0[..8])).collect();
+                let authors: Vec<String> = f.authors.iter().map(|a| unhex(&a.0[..4])).collect();
+                let authors = (!authors.is_empty()).then(|| one_of("pk4", &authors));
+                let conditions = [of_kinds("kind", f), authors].into_iter().flatten();
+                let conditions: String = conditions.map(|c| format!(" AND {c}")).collect();
+                (Locator::IdIndex, 0, (id_index(&ids) + &conditions, 8))
             }
-            sql.push_str(&format!(
-                " AND (created_at, kind, pk4, toFixedString(substring(id8, 1, 4), 4)) IN \
-                 (SELECT created_at, kind, pk4, id4 {named})"
-            ));
-            self.unfound
-                .iter_mut()
-                .for_each(|u| u.looks.push(look.clone()));
-        }
+            Share::Signed => (Locator::ByAuthor, 1, own_locs(Table::ByAuthor, f)),
+            Share::Addressed { .. } => (Locator::Tags, 1, own_locs(Table::Tags('p'), f)),
+        };
+        let look = self.q.look(locator).await?;
+        // `reader` has no policy that closes the other partition
+        let sql = format!("{rows} AND restricted = {partition}");
         self.estimate(&sql, f).await?;
         let locs: Vec<Loc> = self.fetch(&sql, f).await?;
-        if let Some(unfound) = &mut self.unfound {
-            for loc in &locs {
-                unfound.ids.remove(&loc.idp);
-            }
-        }
+        let unfound = self.unfound.get_or_insert_with(|| Unfound {
+            ids: f.ids.iter().copied().collect(),
+            looks: Vec::new(),
+        });
+        let found: HashSet<&str> = locs.iter().map(|loc| loc.idp.as_str()).collect();
+        let is_found = |id: &EventId| found.contains(hex::encode(&id.0[..bytes]).as_str());
+        unfound.ids.retain(|id| !is_found(id));
+        unfound.looks.push(look);
         Ok(locs)
     }
 
@@ -2018,6 +2005,22 @@ fn id_index(prefixes: &[String]) -> String {
          FROM bigbrotr.id_index WHERE id8 IN ({})",
         join(list)
     )
+}
+
+/// The read of the rows of `table` with an id of the filter `f` of a party, and how many bytes of an id they hold.
+fn own_locs(table: Table, f: &Filter) -> (String, usize) {
+    let rows = Rows::of(table, f, &[]);
+    let heads = f.ids.iter().map(|id| unhex(&id.0[..rows.bytes]));
+    let sql = format!(
+        "SELECT DISTINCT kind, created_at, lower(hex({})) AS pk, lower(hex({})) AS idp {}{} AND {} IN ({})",
+        rows.pk.unwrap_or(rows.id),
+        rows.id,
+        rows.from,
+        between(f.since.unwrap_or(0), f.until),
+        rows.id,
+        join(heads)
+    );
+    (sql, rows.bytes)
 }
 
 /// The rows of `events AS e` that stand, of the `runs`: each the `PREWHERE` and the `WHERE` of a read of its own. Their
