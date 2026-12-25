@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::keys::{KEYS, Key};
 use super::kinds::{Kinds, Left, class_name, level_name, rank, runs};
-use super::{Checked, Config, Directory, size};
+use super::{Checked, Config, Directory, Split, size};
 use crate::render::form::{about_bytes, first_items, thousands};
 
 /// One key whose value changes.
@@ -95,7 +95,16 @@ pub(crate) fn changes(
         None => "line removed: default".to_owned(),
     };
     let machine = crate::machine::cores();
+    let limits = resized(&before.split, &derived.split);
     let mut changes = levels(&now.kinds, &was.kinds, origin, count);
+    // Every kind at `skip`, or no longer: collect stops or starts, and its part moves.
+    let [keeps, kept] = [now, was].map(|config| config.kinds.policy().kept().next().is_some());
+    if let Some(first) = changes.first_mut()
+        && keeps != kept
+        && derived.collects != before.collects
+    {
+        first.effects.extend(limits.map(made_again));
+    }
     for key in KEYS.iter().filter(|key| !of_levels(key)) {
         let [old, new] = [was, now].map(|config| value(key, config));
         if old == new {
@@ -106,9 +115,17 @@ pub(crate) fn changes(
             "resources.cores" if now.cores.of(machine) != was.cores.of(machine) => {
                 Some("ClickHouse")
             }
-            "resources.memory" if derived.memory != before.memory => Some(ENGINES),
-            "collect.networks" if now.helpers().tor != was.helpers().tor => Some(ENGINES),
-            "rank.seeds" if now.helpers().rank != was.helpers().rank => Some(ENGINES),
+            "resources.memory" => limits,
+            "collect.networks" if derived.layout.tor != before.layout.tor => limits,
+            "rank.seeds" if derived.layout.rank != before.layout.rank => limits,
+            "collect.relays" if derived.collects != before.collects => limits,
+            "serve.surfaces" if derived.layout.relay != before.layout.relay => limits,
+            "census.geo_database" | "census.asn_database"
+                if derived.layout.places != before.layout.places =>
+            {
+                limits
+            }
+            _ if key.table == "resources.memory_parts" => limits,
             _ => None,
         };
         let [before, after] = [(&old, was), (&new, now)].map(|(v, config)| items(v, config));
@@ -126,12 +143,7 @@ pub(crate) fn changes(
         if path == SURFACES && [was, now].iter().all(|c| c.serve.access == Access::Public) {
             effects.push(reads(&now.serve));
         }
-        effects.extend(engines.map(|names| {
-            let text = format!(
-                "Compose makes {names} again, with other limits; every role waits for that"
-            );
-            effect(text, None)
-        }));
+        effects.extend(engines.map(made_again));
         changes.push(Change {
             origin: origin(&path),
             effects,
@@ -149,8 +161,25 @@ pub(crate) fn changes(
 const ACCESS: &str = "serve.access";
 const CONTENT_MAX: &str = "collect.content_max";
 const SURFACES: &str = "serve.surfaces";
-/// The engines whose limits are shares of `memory` (docs/spec/config.md#shares).
-const ENGINES: &str = "ClickHouse and PostgreSQL";
+/// The words for `engines`, whose limits change.
+fn made_again(engines: &str) -> Effect {
+    let text =
+        format!("Compose makes {engines} again, with other limits; every role waits for that");
+    effect(text, None)
+}
+
+/// The engines that get another part of `memory` (docs/spec/config.md#shares).
+fn resized(was: &Split, now: &Split) -> Option<&'static str> {
+    match (
+        was.clickhouse != now.clickhouse,
+        was.postgres != now.postgres,
+    ) {
+        (true, true) => Some("ClickHouse and PostgreSQL"),
+        (true, false) => Some("ClickHouse"),
+        (false, true) => Some("PostgreSQL"),
+        (false, false) => None,
+    }
+}
 
 /// What another `content_max` does with new events and with those that are stored (docs/spec/config.md#content-max).
 fn limited(was: Option<u32>, now: Option<u32>) -> Vec<Effect> {

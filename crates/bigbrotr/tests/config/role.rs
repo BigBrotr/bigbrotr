@@ -17,7 +17,7 @@ use super::keys::{self, KEYS};
 use super::kinds::Search;
 use super::rank::RankPublish;
 use super::role::{Given, for_role, role_file, role_hash};
-use super::{Census, Config, File, Finding, Identity, Publish, Rank, Service, kinds};
+use super::{Census, Config, File, Finding, Identity, Publish, Rank, Service, Split, kinds};
 use crate::date::today;
 use crate::maintain;
 
@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 45] = [
+pub(super) const SET: [(&str, &str); 51] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -62,6 +62,12 @@ pub(super) const SET: [(&str, &str); 45] = [
     ("resources.quiet_hour", "\"04:30-03:30\""),
     ("resources.arrivals", "\"60 days\""),
     ("resources.backups", "\"90 days\""),
+    ("resources.memory_parts.clickhouse", "\"5GB\""),
+    ("resources.memory_parts.collect", "\"2GB\""),
+    ("resources.memory_parts.postgres", "\"300MB\""),
+    ("resources.memory_parts.serve", "\"200MB\""),
+    ("resources.memory_parts.census", "\"100MB\""),
+    ("resources.memory_parts.maintain", "\"90MB\""),
     ("census.canary", "[\"wss://c.example.com\"]"),
     (
         "census.directories",
@@ -143,6 +149,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
                 url,
             },
         memory,
+        memory_parts: [clickhouse, collect, postgres, of_serve, of_census, maintain],
         disk_free_min,
         bandwidth,
         transfer_per_month,
@@ -199,6 +206,12 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("surfaces", format!("{surfaces:?}")),
         ("url", format!("{url:?}")),
         ("memory", format!("{memory:?}")),
+        ("part of clickhouse", format!("{clickhouse:?}")),
+        ("part of collect", format!("{collect:?}")),
+        ("part of postgres", format!("{postgres:?}")),
+        ("part of serve", format!("{of_serve:?}")),
+        ("part of census", format!("{of_census:?}")),
+        ("part of maintain", format!("{maintain:?}")),
         ("disk_free_min", format!("{disk_free_min:?}")),
         ("bandwidth", format!("{bandwidth:?}")),
         ("transfer_per_month", format!("{transfer_per_month:?}")),
@@ -507,7 +520,7 @@ fn seed_list_stops_only_its_readers() {
             if service == Service::Serve {
                 let doc = super::loaded(&start.config, &keys, None);
                 assert!(doc.collect.is_none());
-                assert_eq!(doc.memory.serve_bytes, keys.split.serve);
+                assert_eq!(doc.memory.bytes("serve"), keys.split.serve);
             }
         }
     }
@@ -529,9 +542,9 @@ fn seed_list_stops_only_its_readers() {
     }
 }
 
-/// Property: collect and maintain derive from their keys what the whole file gives, for each key at a value that is not
-/// its default and for a file in which every kind is `skip`: collect every value, maintain those that it uses, the
-/// shares and whether collect runs. The same from its own file. Source of truth: the values of the whole file.
+/// Property: collect, maintain and `migrate` derive from their keys what the whole file gives, for each key at a value
+/// that is not its default and for a file with no relay or with every kind at `skip`: collect every value, the others
+/// those that they use, the shares and whether collect runs. The same from its own file. Source of truth: the values of the whole file.
 #[test]
 fn role_derives_what_the_file_gives() {
     let skip = [
@@ -553,6 +566,7 @@ fn role_derives_what_the_file_gives() {
         .map(|(path, value)| one(path, value))
         .collect();
     files.push(toml(&[relays, skip[0], skip[1], MEMORY]));
+    files.push(toml(&[(relays.0, "[]"), MEMORY]));
     let mut runs = BTreeSet::new();
     for text in &files {
         let config = whole("derives", text);
@@ -560,7 +574,7 @@ fn role_derives_what_the_file_gives() {
         let memory = config.memory.unwrap();
         let all = super::Derived::of(&config, memory, today(), &seeds);
         runs.insert(all.collects);
-        for service in [Service::Collect, Service::Maintain] {
+        for service in [Service::Collect, Service::Maintain, Service::Migrate] {
             let own = role_file(&config, service);
             for text in [text, &own] {
                 let start = start(service, "derives-role", text).unwrap();
@@ -576,6 +590,42 @@ fn role_derives_what_the_file_gives() {
         }
     }
     assert_eq!(runs.len(), 2, "a file with collect and one without");
+}
+
+/// Property: the records of the NIP-77 sessions have what the part of serve holds above 128 MiB and its ranking: 128 MiB
+/// more at the default, none where the file turns the archive relay off, which leaves serve its 128 MiB, and what a part
+/// by hand adds; a part below 128 MiB has none. Source of truth: the row `serve` of docs/spec/config.md#shares, and
+/// docs/spec/api.md#sync-memory.
+#[test]
+fn sessions_have_the_rest_of_serve() {
+    let mib = 1 << 20;
+    let key = "[\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]";
+    let part = "resources.memory_parts.serve";
+    // 16 sessions at the cap: the last one opens when 15 hold theirs, and has half of what is free.
+    let full = 850_000_000 - 128 * mib;
+    assert!(full >= 17_000_000 * 40);
+    // The keys set, the part of serve, and the records of the sessions in it.
+    type Case<'a> = (&'a [(&'a str, &'a str)], u64, u64);
+    let cases: [Case<'_>; 7] = [
+        (&[(part, "\"850MB\"")], 850_000_000, full),
+        (&[], 256 * mib, 128 * mib),
+        (&[("rank.seeds", key)], 256 * mib + 1_000_000_000, 128 * mib),
+        (&[("serve.surfaces", "[\"web\", \"api\"]")], 128 * mib, 0),
+        (&[(part, "\"1GiB\"")], 1_024 * mib, 896 * mib),
+        (&[(part, "\"128MiB\"")], 128 * mib, 0),
+        (&[(part, "\"64MiB\"")], 64 * mib, 0),
+    ];
+    for (keys, serve, sessions) in cases {
+        let mut set = vec![("resources.memory", "\"16GB\"")];
+        set.extend(keys);
+        let config = whole("sessions", &toml(&set));
+        let split = Split::of(config.memory.unwrap(), &config.layout());
+        assert_eq!(
+            (split.serve, split.sessions()),
+            (serve, sessions),
+            "{keys:?}"
+        );
+    }
 }
 
 /// Property: maintain names the installation in its notifications with `[identity] name`, from the whole file and from
@@ -822,18 +872,21 @@ fn config_document() {
     assert_eq!(doc.memory.memory_bytes, 12_500_000_000);
     assert_eq!(
         [
-            doc.memory.fixed_bytes,
-            doc.memory.clickhouse_bytes,
-            doc.memory.collect_bytes,
-            doc.memory.serve_bytes,
-            doc.memory.postgres_bytes,
-        ],
+            "clickhouse",
+            "collect",
+            "postgres",
+            "serve",
+            "census",
+            "maintain",
+        ]
+        .map(|service| doc.memory.bytes(service)),
         [
-            split.fixed,
             split.clickhouse,
             split.collect,
-            split.serve,
             split.postgres,
+            split.serve,
+            split.census,
+            split.maintain,
         ]
     );
     assert_eq!(

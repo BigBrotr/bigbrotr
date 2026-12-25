@@ -759,7 +759,8 @@ const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
 // fire starts at no such tick. Every rule is in the table but seven: the rows of `RefusedHigh`, `ListedRelayDown`,
 // `RelayMapCycle`, `RoleLate` and `TextIndexStopped` (maintain keeps the stop in its row while ClickHouse is silent and
 // over a restart) always hold a value, maintain counts that of `EngineDown` itself, and `RoleDown` has
-// `a_restart_of_maintain_ends_no_restarts_alert` and `a_start_ends_no_role_down`. Source of truth:
+// `a_restart_of_maintain_ends_no_restarts_alert` and `a_start_ends_no_role_down`; the restarts of an engine have
+// `an_engine_that_starts_again`. Source of truth:
 // docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
 #[test]
 fn a_reading_that_fails_ends_no_alert() {
@@ -769,6 +770,8 @@ fn a_reading_that_fails_ends_no_alert() {
         "ListedRelayDown",
         "RelayMapCycle",
         "EngineDown",
+        "PostgresRestarts",
+        "ClickHouseRestarts",
         "RoleDown",
         "RoleLate",
         "TextIndexStopped",
@@ -862,6 +865,71 @@ fn a_start_ends_no_role_down() {
     assert_eq!(go(t(700), NOW, session), (vec!["RoleLate"], late));
     let well = vec![("RoleLate", State::Resolved, t(710))];
     assert_eq!(go(t(710), t(705), session), (vec![], well));
+}
+
+// alerts::an_engine_that_starts_again. Property (#2774): one new start of an engine is no alert, two in 10 min are one,
+// which names the engine and the key of its memory; it ends when 10 min pass with fewer, not at a tick that could not
+// read the start, and not because maintain itself is new. A second of rounding in the uptime of ClickHouse is no start.
+// Source of truth: docs/spec/flow.md#alerts (`PostgresRestarts`, `ClickHouseRestarts`); the times by hand.
+#[test]
+fn an_engine_that_starts_again() {
+    const START: i64 = NOW - 60 * MIN;
+    let tick = |prev: &Previous, now: i64, postgres: Option<i64>, clickhouse: Option<i64>| {
+        let i = Inputs {
+            postgres_started_ms: postgres,
+            clickhouse_started_ms: clickhouse,
+            ..calm()
+        };
+        evaluate(&i, prev, now)
+    };
+    let none: [&str; 0] = [];
+    let mut now = NOW;
+    let mut e = tick(&Previous::default(), now, Some(START), Some(START));
+    // The kernel ends a backend: PostgreSQL starts again, one time and a second one.
+    now += MIN;
+    e = tick(&e.next, now, Some(now), Some(START + 1_000));
+    assert_eq!(firing(&e.next), none);
+    let (first, second) = (now, now + 4 * MIN);
+    e = tick(&e.next, second, Some(second), Some(START));
+    assert_eq!(firing(&e.next), ["PostgresRestarts"]);
+    assert_eq!(e.verdict.state, VerdictState::Fail);
+    let change = &e.changes[0];
+    assert_eq!(
+        change.row.value.as_deref(),
+        Some(
+            "postgres started again 2 times in 10 min, most often for lack of memory: raise postgres in \
+             [resources.memory_parts]"
+        )
+    );
+    assert!(
+        change
+            .rule
+            .fix
+            .contains("postgres in [resources.memory_parts]")
+    );
+    assert_eq!(
+        change.rule.commands(),
+        [
+            "docker compose logs postgres --tail 50",
+            "bigbrotr config env && docker compose up -d"
+        ]
+    );
+    // Not read, and then a maintain of its own start that knows no earlier one: the alert goes on.
+    e = tick(&e.next, second + MIN, None, Some(START));
+    assert_eq!(firing(&e.next), ["PostgresRestarts"]);
+    let stored = row(&e.next, "PostgresRestarts").clone();
+    let new = tick(
+        &Previous::restore(vec![stored]),
+        second + MIN,
+        Some(second),
+        Some(START),
+    );
+    assert_eq!(firing(&new.next), ["PostgresRestarts"]);
+    // The first of the two is more than 10 min old.
+    e = tick(&e.next, first + 10 * MIN, Some(second), Some(START));
+    assert_eq!(firing(&e.next), ["PostgresRestarts"]);
+    e = tick(&e.next, first + 10 * MIN + 1, Some(second), Some(START));
+    assert_eq!(firing(&e.next), none);
 }
 
 // alerts::a_restart_of_maintain_ends_no_restarts_alert. Property: a `RoleDown` that an earlier maintain fired by the

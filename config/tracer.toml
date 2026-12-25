@@ -26,6 +26,6 @@ relays = [
 ]
 
 [resources]
-# 20 listed relays need 6.34 GB (config check, with config/tracer-seeds.txt); at "6GB" config check refuses more
-# than 4 (docs/spec/config.md#shares). The collect share of "7GB" is the mem_limit of collect in compose.yaml.
-memory = "7GB"
+# "3GB" holds these 20 relays (docs/spec/config.md#shares). The part of collect at "4GB" is the mem_limit of collect in
+# compose.yaml.
+memory = "4GB"

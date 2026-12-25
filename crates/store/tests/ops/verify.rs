@@ -4,6 +4,8 @@
 //! and after a step.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use bigbrotr_replay::cases::Cases;
@@ -26,6 +28,9 @@ use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::job::{BackupFacts, Cycle, State};
 use bigbrotr_store::testkit::TempDb;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 use super::backup::{
@@ -34,6 +39,7 @@ use super::backup::{
 };
 use super::governor::{at_guard, with_go_ahead};
 use super::record;
+use super::restore::through;
 
 /// 2024-10-01 UTC.
 const OCT: u64 = 1_727_740_800;
@@ -1830,5 +1836,141 @@ async fn verify_all_goes_on() {
     assert!(order[..3].iter().all(|p| !first.contains(p)), "{order:?}");
     assert_eq!(order[3..], first);
     assert_eq!(scratch_tables(&db).await, 0);
+    clean(&target).await;
+}
+
+/// The PostgreSQL URL of `db` through a proxy that reads the messages of its clients, and the bytes of the largest
+/// message of rows (`CopyData`) that a client sent.
+async fn metered(db: &TempDb) -> (String, Arc<AtomicU32>) {
+    let url = db.postgres_url();
+    let (login, rest) = url.rsplit_once('@').unwrap();
+    let (server, database) = rest.split_once('/').unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let through = format!("{login}@{}/{database}", listener.local_addr().unwrap());
+    let largest = Arc::new(AtomicU32::new(0));
+    let (server, seen) = (server.to_owned(), Arc::clone(&largest));
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let server = TcpStream::connect(&server).await.unwrap();
+            let (mut asks, mut hears) = client.into_split();
+            let (mut answers, mut takes) = server.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut answers, &mut hears).await });
+            let seen = Arc::clone(&seen);
+            tokio::spawn(async move { requests(&mut asks, &mut takes, &seen).await });
+        }
+    });
+    (through, largest)
+}
+
+/// Hands on what a client of PostgreSQL sends, message by message: a byte for the kind, which the first has not, and the
+/// length of the rest, its own 4 bytes in it.
+async fn requests(
+    client: &mut OwnedReadHalf,
+    server: &mut OwnedWriteHalf,
+    largest: &AtomicU32,
+) -> std::io::Result<()> {
+    let mut kind = None;
+    loop {
+        let length = client.read_u32().await?;
+        if let Some(kind) = kind {
+            if kind == b'd' {
+                largest.fetch_max(length - 4, Ordering::SeqCst);
+            }
+            server.write_u8(kind).await?;
+        }
+        server.write_u32(length).await?;
+        let mut rest = (&mut *client).take(u64::from(length - 4));
+        tokio::io::copy(&mut rest, server).await?;
+        kind = Some(client.read_u8().await?);
+    }
+}
+
+// Property (#2774): the copy of a PostgreSQL table, its proof and its restore hold a part of its text in memory, not the
+// whole table: maintain, which makes the first two, has 64 MiB, and PostgreSQL takes a message of rows whole into the
+// memory of its session. Of `wanted` with 150,000 rows, about 16 MB of text, each file at the target holds at most 4 MiB
+// and one row, and so does the largest message that the proof and the restore send. Both load every row, and a changed
+// byte of the last file fails `wanted` alone, by its BLAKE3. Source of truth: the rows written here, the bytes at the
+// target, and the messages to PostgreSQL, whose form is that of its protocol, version 3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_table_is_copied_in_parts() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    seed(&db).await;
+    let rows = 150_000_i32;
+    let sql = "INSERT INTO wanted (id, relay, at) SELECT sha256(g::text::bytea), (SELECT min(id) FROM relay), now() \
+               FROM generate_series(1, $1) g";
+    db.postgres().execute(sql, &[&rows]).await.unwrap();
+
+    let backup = run(db.store(), &target, plan(start())).await.unwrap();
+    let folder = format!("backups/{}/postgres", backup.id);
+    let there = target.files(&folder).await.unwrap();
+    let mut wanted: Vec<_> = there
+        .iter()
+        .filter(|(path, _)| path.contains("/wanted.copy.zst"))
+        .collect();
+    wanted.sort_by_key(|(path, _)| path.len());
+    assert!(wanted.len() > 3, "{wanted:?}");
+    let (mut text, mut row) = (Vec::new(), 0);
+    for (path, _) in &wanted {
+        let part = target.get(path).await.unwrap().unwrap();
+        let part = zstd::decode_all(part.as_slice()).unwrap();
+        row = row.max(
+            part.split_inclusive(|b| *b == b'\n')
+                .map(<[u8]>::len)
+                .max()
+                .unwrap(),
+        );
+        text.push(part.len());
+    }
+    let most = (4 << 20) + row;
+    assert!(
+        row < 200 && text.iter().all(|bytes| *bytes <= most),
+        "{text:?}"
+    );
+
+    let (url, largest) = metered(&db).await;
+    let store = db.store_on("bigbrotr", &url).await;
+    let plan = v();
+    let proof = verify::run(&store, &target, Some(&backup.id), Scope::Next, &plan);
+    let Ended::Done(doc) = with_go_ahead(&db, &collect, proof).await.unwrap() else {
+        panic!("the proof waits");
+    };
+    let sent = usize::try_from(largest.load(Ordering::SeqCst)).unwrap();
+    assert!(
+        sent > 1 << 20 && sent <= most,
+        "{sent} bytes in a message of the proof"
+    );
+    let proof = doc.postgres.iter().find(|p| p.table == "wanted").unwrap();
+    let rows = u64::try_from(rows).unwrap();
+    assert_eq!((proof.rows, proof.loaded), (rows, Some(rows)), "{doc:?}");
+    assert!(doc.ok, "{doc:?}");
+
+    let other = TempDb::unmigrated().await;
+    let (url, largest) = metered(&other).await;
+    let store = other.store_on("bigbrotr", &url).await;
+    let doc = Box::pin(through(&other, &store, &target, &backup.id)).await;
+    assert!(doc.unwrap().ok);
+    let sent = usize::try_from(largest.load(Ordering::SeqCst)).unwrap();
+    assert!(
+        sent > 1 << 20 && sent <= most,
+        "{sent} bytes in a message of the restore"
+    );
+    let sql = "SELECT count(*) FROM wanted";
+    let there: i64 = other.postgres().query_one(sql, &[]).await.unwrap().get(0);
+    assert_eq!(u64::try_from(there).unwrap(), rows);
+
+    let (last, _) = wanted.last().unwrap();
+    damage(&target, last, |b| b.push(0)).await;
+    let doc = done(&db, &collect, &target, Some(&backup.id), Scope::Next).await;
+    let bad: Vec<_> = doc.postgres.iter().filter(|p| !p.ok).collect();
+    let [bad] = &bad[..] else {
+        panic!("{doc:?}");
+    };
+    let detail = bad.detail.as_deref().unwrap();
+    assert!(
+        bad.table == "wanted" && detail.starts_with("blake3: "),
+        "{bad:?}"
+    );
     clean(&target).await;
 }

@@ -18,10 +18,10 @@ use super::answers::{Answers, Draft, Which, kind_list};
 use crate::cli::{Class, Failure};
 use crate::config::estimate::Estimate;
 use crate::config::kinds::{self, Left, SearchKinds, level_name};
-use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since, size};
+use crate::config::{self, Config, Part, QuietHour, Relays, Since, size};
 use crate::deploy::env;
 use crate::deploy::owner::Owner;
-use crate::render::form::{DOT, about_bytes, disk_size, gb1, thousands};
+use crate::render::form::{DOT, about_bytes, disk_size, gb, gb1, thousands};
 
 /// Where a comment of `bigbrotr.toml` starts.
 const COMMENT: usize = 37;
@@ -95,6 +95,17 @@ pub(super) const ADVANCED: &[(&str, &[&str])] = &[
             "backups",
         ],
     ),
+    (
+        "resources.memory_parts",
+        &[
+            "clickhouse",
+            "collect",
+            "postgres",
+            "serve",
+            "census",
+            "maintain",
+        ],
+    ),
 ];
 
 /// The texts of the files that depend on nothing but their inputs.
@@ -144,7 +155,9 @@ fn toml(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
             s.push_str(&kind_lines(answers, draft));
         }
     }
-    s.push_str("\n# advanced: rarely set; to set one, write its line in its table above\n");
+    s.push_str(
+        "\n# advanced: rarely set; to set one, write its line under the name of its table\n",
+    );
     for (table, names) in ADVANCED {
         let _ = writeln!(s, "# [{table}]");
         for name in *names {
@@ -158,7 +171,7 @@ fn toml(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
 fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     let relays = match &answers.which {
         Which::Discovered => "discovered".to_owned(),
-        Which::Seeds(n) => format!("seeds:{n}"),
+        Which::Seeds { n, .. } => format!("seeds:{n}"),
         Which::Own(own) => own
             .iter()
             .map(RelayUrl::shown)
@@ -277,10 +290,15 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
     let derived = &draft.derived;
     let collects = draft.config.collects();
     let of_default = |own: &str| own.to_owned();
+    let of_part = |part: &Part| path.strip_prefix("resources.memory_parts.") == Some(part.name());
+    if let Some(part) = Part::ALL.into_iter().find(of_part) {
+        let why = config::why(part, &derived.layout, &derived.split);
+        return format!("now {} GB: {why}", gb(derived.split.part(part)));
+    }
     match path {
         "collect.relays" => match &answers.which {
             Which::Discovered => of_default("every active relay; the census adds new ones"),
-            Which::Seeds(n) => {
+            Which::Seeds { n, .. } => {
                 let share = host.seeds.lines.get(n - 1).map_or(0, |l| l.share);
                 format!(
                     "the best {n} of seeds.txt ({}), in coverage order: {} of events",
@@ -389,8 +407,8 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 "the whole installation; computed need for these answers: {} GB",
                 gb1(derived.memory_need())
             );
-            if derived.memory_need() < SMALLEST_MEMORY && derived.memory == SMALLEST_MEMORY {
-                format!("{need}; the smallest supported memory")
+            if derived.memory == derived.layout.smallest() {
+                format!("{need}; the smallest that this file can have")
             } else {
                 need
             }

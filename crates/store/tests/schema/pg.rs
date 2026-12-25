@@ -16,7 +16,7 @@ use bigbrotr_store::pg::rows::backup_proof::{self, Proof};
 use bigbrotr_store::pg::rows::candidate::{self, Attempt, Candidate, Status};
 use bigbrotr_store::pg::rows::derived::{self, Derived};
 use bigbrotr_store::pg::rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
-use bigbrotr_store::pg::rows::epoch_journal;
+use bigbrotr_store::pg::rows::epoch_journal::{self, Journal, Sample};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::level_raise;
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
@@ -497,28 +497,34 @@ async fn repeats_in_epoch_transaction() {
 async fn epoch_journal_second_writer() {
     let db = TempDb::postgres_only().await;
     let pg = db.postgres();
-    let other = second(&db).await;
-    let entries = [entry(3, 0)];
+    let (mut mine, mut other) = (second(&db).await, second(&db).await);
+    let journal = |samples: &[Sample]| Journal {
+        epoch: 9,
+        ins: 20_796,
+        entries: vec![entry(3, 0)],
+        samples: samples.to_vec(),
+    };
     let found = [sample(1, 7), sample(2, 7)];
     for (theirs, own) in [(&found[..1], false), (&found[..], true)] {
-        pg.batch_execute("BEGIN").await.unwrap();
-        assert!(
-            epoch_journal::write(pg, 9, 20_796, &entries, &found)
-                .await
-                .unwrap()
-        );
-        let first = dump(pg, "epoch_journal").await;
-        let mut call = pin!(epoch_journal::write(&other, 9, 20_796, &entries, theirs));
+        // What the second writer would hold, from a row under another number.
+        let mut elsewhere = journal(theirs);
+        elsewhere.epoch = 8;
+        let held = epoch_journal::write(&mut other, &elsewhere).await.unwrap();
+        let mut held = held.unwrap();
+        held.epoch = 9;
+        pg.batch_execute("DELETE FROM epoch_journal").await.unwrap();
+
+        let mut tx = mine.transaction().await.unwrap();
+        let first = epoch_journal::write(&mut tx, &journal(&found)).await;
+        assert!(first.unwrap().is_some());
+        let first = dump(tx.client(), "epoch_journal").await;
+        let theirs = journal(theirs);
+        let mut call = pin!(epoch_journal::write(&mut other, &theirs));
         until_blocked(pg, &mut call).await;
-        pg.batch_execute("COMMIT").await.unwrap();
-        assert_eq!(call.await.unwrap(), own);
+        tx.commit().await.unwrap();
+        assert_eq!(call.await.unwrap(), own.then_some(held.clone()));
         assert_eq!(dump(pg, "epoch_journal").await, first);
-        assert_eq!(
-            epoch_journal::delete(&other, 9, 20_796, &entries, theirs)
-                .await
-                .unwrap(),
-            own
-        );
+        assert_eq!(epoch_journal::delete(pg, &held).await.unwrap(), own);
         let left = if own { vec![] } else { first };
         assert_eq!(dump(pg, "epoch_journal").await, left);
         pg.batch_execute("DELETE FROM epoch_journal").await.unwrap();
