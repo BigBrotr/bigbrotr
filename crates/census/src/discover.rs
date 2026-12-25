@@ -239,13 +239,18 @@ async fn by_arrival(sorter: &mut Sorter<'_>, stream: &Stream) -> Result<(), Erro
         Some(UpTo::Epoch(epoch)) => Some(epoch),
         Some(UpTo::Ins(_)) | None => None,
     };
-    let steps = sorter
-        .store
+    let store = sorter.store;
+    let arrivals = store
         .arrived_after(sorter.queue.as_deref(), stream.events, read)
         .await
         .map_err(Error::Store)?;
-    for step in steps {
+    for step in &arrivals.steps {
         sorter.read(stream, step.arrived).await?;
+        let took_all = store.took_all(sorter.queue.as_deref(), &arrivals).await;
+        if !took_all.map_err(Error::Store)? {
+            // the next pass reads from the same position again
+            return Ok(());
+        }
         sorter.done(stream.job, UpTo::Epoch(step.epoch)).await?;
     }
     Ok(())

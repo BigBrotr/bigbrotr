@@ -59,13 +59,22 @@ impl Events {
         }
     }
 
-    /// The rows of the source. A `meta` row has no tag with a URL, and only a `full` one has content.
-    fn rows(self) -> String {
-        let level = match self {
+    /// The levels that hold the URLs of the source. A `meta` row has no tag with a URL, and only a `full` one has content.
+    fn levels(self) -> &'static str {
+        match self {
             Events::RelayLists | Events::Monitors | Events::Links => "level != 'meta'",
             Events::Contacts => "level = 'full'",
-        };
-        format!("{} AND {level}", self.kinds())
+        }
+    }
+
+    /// The rows of the source.
+    fn rows(self) -> String {
+        format!("{} AND {}", self.kinds(), self.levels())
+    }
+
+    /// The rows of `by_arrival` of the source with a number over `after`, up to `to`.
+    fn arrival_rows(self, after: u64, to: u64) -> String {
+        format!("epoch > {after} AND epoch <= {to} AND {}", self.kinds())
     }
 
     /// The URL texts of one row, in their order in the event.
@@ -95,7 +104,8 @@ pub struct Mention {
     pub from: Option<EventId>,
 }
 
-/// A URL text with its first event; `events`, `urls` and `capped` count only in the first row (`Store::mentions`).
+/// A URL text with its first event; `events`, `urls`, `capped` and `found` count only in the first row
+/// (`Store::mentions_in`).
 #[derive(clickhouse::Row, Deserialize)]
 struct MentionRow {
     text: String,
@@ -103,6 +113,7 @@ struct MentionRow {
     events: u64,
     urls: u64,
     capped: Vec<[u8; 32]>,
+    found: u64,
 }
 
 /// The answer of `Store::mentions`: its counts, and its URL texts part by part.
@@ -133,6 +144,7 @@ impl Mentions {
 }
 
 const MENTIONS: &str = "read the URLs of the stored events";
+const ARRIVALS: &str = "count the events that arrived";
 
 /// The position of a source in `job`: `discover:event`, `discover:nip66`, `discover:links`,
 /// `discover:directory:<name>`.
@@ -154,11 +166,13 @@ pub enum UpTo {
     Ins(Day),
 }
 
-/// The events that one read of `Store::mentions` takes. `days`: their insert days, the first and the last one.
+/// The events that one read of `Store::mentions` takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arrived {
+    /// The insert days, the first and the last one: the whole days, or where the events of `epochs` are looked for first.
     pub days: (Day, Day),
-    /// Only those that `by_arrival` has with a number over the first one, up to the second one; `None`: the whole days.
+    /// Every event that `by_arrival` has with a number over the first one, up to the second one, of any insert day;
+    /// `None`: the whole days.
     pub epochs: Option<(u64, u64)>,
 }
 
@@ -167,6 +181,14 @@ pub struct Arrived {
 pub struct Step {
     pub arrived: Arrived,
     pub epoch: u64,
+}
+
+/// The answer of `Store::arrived_after`.
+pub struct Arrivals {
+    /// The reads that take what arrived, in order.
+    pub steps: Vec<Step>,
+    /// `by_arrival` before the steps, when they read it.
+    look: Option<Look>,
 }
 
 /// The steps from the epoch `read` to `end`, an insert day each, so that a pass that stops goes on after the last one.
@@ -249,15 +271,19 @@ impl Store {
         Ok(first.map(Day::from))
     }
 
-    /// What arrived for `sources` after the epoch `read` and is acknowledged, in the reads that take it, in order; none
-    /// when nothing did. With no `read` it is every stored event of them. It reads `by_arrival` for it, and whole insert
-    /// days where that table does not go back so far, or lacks rows as its rebuild runs (docs/spec/data.md#locators).
+    /// What arrived for `sources` after the epoch `read` and is acknowledged, in the reads that take it; none when nothing
+    /// did. With no `read` it is every stored event of them. It reads `by_arrival` for it, and whole insert days where
+    /// that table does not go back so far, or lacks rows as its rebuild runs (docs/spec/data.md#locators).
     pub async fn arrived_after(
         &self,
         queue: Option<&Queue>,
         sources: &[Events],
         read: Option<u64>,
-    ) -> Result<Vec<Step>, Error> {
+    ) -> Result<Arrivals, Error> {
+        let none = || Arrivals {
+            steps: Vec::new(),
+            look: None,
+        };
         let after = read.unwrap_or(0);
         let (end, days, look) = self
             .discovery_read(queue, |pg| async move {
@@ -272,7 +298,7 @@ impl Store {
             })
             .await?;
         let Some(look) = look else {
-            return Ok(Vec::new());
+            return Ok(none());
         };
         let is_known = read.is_some()
             && look.complete().is_ok()
@@ -281,41 +307,101 @@ impl Store {
             Some(_) => None,
             None => match self.first_day(sources).await? {
                 Some(first) => Some(first),
-                None => return Ok(Vec::new()),
+                None => return Ok(none()),
             },
         };
-        Ok(steps(read, end, &days, first, is_known))
+        Ok(Arrivals {
+            steps: steps(read, end, &days, first, is_known),
+            look: is_known.then_some(look),
+        })
+    }
+
+    /// Whether the reads of `arrivals` until now took every event that arrived. `false`: a rebuild has emptied
+    /// `by_arrival` since `arrived_after`, or a week of it went, so a read beside it can lack rows, and no position may
+    /// pass them (`Look::proves_miss`).
+    pub async fn took_all(
+        &self,
+        queue: Option<&Queue>,
+        arrivals: &Arrivals,
+    ) -> Result<bool, Error> {
+        let Some(look) = &arrivals.look else {
+            return Ok(true);
+        };
+        let later = self
+            .discovery_read(queue, |pg| Look::take(pg, look.locator))
+            .await?;
+        Ok(look.proves_miss(&later).is_ok())
     }
 
     /// The URLs that the events of `source` in `arrived` name, by arrival and never by `created_at`, so an old event that
     /// arrived today is read today. Each text comes once, the ones that the most events name first.
+    ///
+    /// The insert days of what arrived bound the read. They are those of the epochs, and some bodies have an older one: a
+    /// richer body keeps the first insert day of its id (docs/spec/data.md#events), and a cut epoch that collect completes
+    /// later has no `batch` row. So a read that found fewer events than arrived runs again over every day.
     pub async fn mentions(&self, source: Events, arrived: Arrived) -> Result<Mentions, Error> {
-        let (rows, urls) = (source.rows(), source.urls());
-        let (from, to) = arrived.days;
-        // `created_at` and the start of the id come before the tags and the content, which only the rows that arrived
-        // give. With none, the engine reads no row of `events`: `created_at` is in its key.
-        let new = arrived.epochs.map_or(String::new(), |(after, to)| {
-            format!(
-                " AND (created_at, substring(id, 1, 8)) IN (SELECT created_at, id8 FROM by_arrival \
-                 WHERE epoch > {after} AND epoch <= {to} AND {})",
-                source.kinds()
-            )
-        });
-        // The copies of an event that are not merged yet hold the same tags: one of them counts. Each event has one item
-        // beside its URLs, so the group of that item, the first row, counts the events, those with no URL too.
+        let (mentions, found) = self
+            .mentions_in(source, Some(arrived.days), arrived.epochs)
+            .await?;
+        let Some((after, to)) = arrived.epochs else {
+            return Ok(mentions);
+        };
+        let there: u64 = self
+            .pass_query(&format!(
+                "SELECT uniqExact(created_at, id8) FROM by_arrival WHERE {}",
+                source.arrival_rows(after, to)
+            ))
+            .await?
+            .fetch_one()
+            .await
+            .map_err(ch_error(ARRIVALS))?;
+        if found >= there {
+            return Ok(mentions);
+        }
+        let (mentions, _) = self.mentions_in(source, None, arrived.epochs).await?;
+        Ok(mentions)
+    }
+
+    /// `mentions` of the insert days `days`, all of them with `None`, and of `epochs`, as in `Arrived`; with how many of
+    /// the events that arrived it found, at any level.
+    async fn mentions_in(
+        &self,
+        source: Events,
+        days: Option<(Day, Day)>,
+        epochs: Option<(u64, u64)>,
+    ) -> Result<(Mentions, u64), Error> {
+        let (levels, urls) = (source.levels(), source.urls());
+        let mut wanted = vec![source.kinds().to_owned()];
+        if let Some((from, to)) = days {
+            wanted.push(format!("ins BETWEEN {from} AND {to}"));
+        }
+        match epochs {
+            // `created_at` and the start of the id come before the tags and the content, which only the rows that
+            // arrived give. With none, the engine reads no row of `events`: `created_at` is in its key.
+            Some((after, to)) => wanted.push(format!(
+                "(created_at, substring(id, 1, 8)) IN (SELECT created_at, id8 FROM by_arrival WHERE {})",
+                source.arrival_rows(after, to)
+            )),
+            None => wanted.push(levels.to_owned()),
+        }
+        let wanted = wanted.join(" AND ");
+        // The copies of an event that are not merged yet hold the same tags, but a poorer one can lack them: one of the
+        // levels that hold the URLs counts. Each event has one item beside its URLs, so the group of that item, the
+        // first row, counts the events, those with no URL too.
         let most = READ_URLS + 1;
         let mut rows = self
             .pass_query(
                 &format!(
-                    "SELECT toValidUTF8(item.2) AS text, argMin(id, (created_at, id)) AS from, count() AS events, \
+                    "SELECT toValidUTF8(item.2) AS text, argMin(id, (created_at, id)) AS from, countIf(holds) AS events, \
                        sum(least(n, {EVENT_URLS})) AS urls, \
-                       groupArrayIf({CAPPED})(id, item.1 AND n > {EVENT_URLS}) AS capped \
-                     FROM (SELECT id, created_at, length(named) AS n, \
+                       groupArrayIf({CAPPED})(id, item.1 AND n > {EVENT_URLS}) AS capped, \
+                       uniqExactIf((created_at, substring(id, 1, 8)), item.1) AS found \
+                     FROM (SELECT id, created_at, holds, length(named) AS n, \
                              arrayJoin(arrayConcat([(true, '')], \
                                arrayMap(v -> (false, substringUTF8(v, 1, {TEXT_CHARS})), arraySlice(named, 1, {EVENT_URLS})) \
                              )) AS item \
-                           FROM (SELECT id, created_at, {urls} AS named FROM events \
-                                 WHERE ins BETWEEN {from} AND {to} AND {rows}{new} LIMIT 1 BY id)) \
+                           FROM (SELECT id, created_at, {levels} AS holds, if(holds, {urls}, []) AS named \
+                                 FROM events WHERE {wanted} LIMIT 1 BY id, holds)) \
                      GROUP BY item ORDER BY item.1 DESC, events DESC, item.2 LIMIT {most}"
                 ),
             )
@@ -323,14 +409,16 @@ impl Store {
             .fetch::<MentionRow>()
             .map_err(ch_error(MENTIONS))?;
         let counts = rows.next().await.map_err(ch_error(MENTIONS))?;
-        let (events, urls, capped) =
-            counts.map_or((0, 0, Vec::new()), |c| (c.events, c.urls, c.capped));
-        Ok(Mentions {
+        let (events, urls, capped, found) = counts.map_or((0, 0, Vec::new(), 0), |c| {
+            (c.events, c.urls, c.capped, c.found)
+        });
+        let mentions = Mentions {
             events,
             urls,
             capped: capped.into_iter().map(EventId).collect(),
             rows,
-        })
+        };
+        Ok((mentions, found))
     }
 
     /// The read `sql` of a pass of the record, with a bulk id. The census reads under the limits of a job

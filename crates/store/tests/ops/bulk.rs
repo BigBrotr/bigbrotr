@@ -743,14 +743,15 @@ async fn discovery_limits_of_its_login() {
             .fetch_one()
             .await
             .unwrap();
-        want.extend(vec![(workload.to_owned(), memory); 2]);
+        // the first day, the mentions and the count of what arrived
+        want.extend(vec![(workload.to_owned(), memory); 3]);
     }
     let logged: Vec<(String, String)> = db
         .query_log(
             "SELECT Settings['workload'], Settings['max_memory_usage'] FROM system.query_log \
              WHERE type = 'QueryFinish' AND current_database = ? \
                AND startsWith(query_id, concat('bulk:', current_database, ':discover.')) ORDER BY ALL",
-            4,
+            6,
         )
         .await;
     assert_eq!(logged, want);

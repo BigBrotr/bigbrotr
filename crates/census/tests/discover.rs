@@ -27,7 +27,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Handle, Rate, Server, fixtures};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::discover::{Entered, Events, candidate};
+use bigbrotr_store::discover::{Arrived, Entered, Events, candidate};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use clock::{STILL, Virtual};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -168,11 +168,11 @@ async fn event(db: &TempDb, byte: u8, kind: u16, ins: i64, tags: &str, content: 
         .await
         .unwrap()
         .get(0);
-    body(db, byte, kind, (ins, number), tags, content).await;
+    body(db, byte, kind, (ins, number), tags, content, "full").await;
     number
 }
 
-/// The rows of `event` in the record, under the number `epoch`, which may still be open.
+/// The rows of `event` in the record, at `level`, under the number `epoch`, which may still be open.
 async fn body(
     db: &TempDb,
     byte: u8,
@@ -180,6 +180,7 @@ async fn body(
     (ins, epoch): (i64, i64),
     tags: &str,
     content: &str,
+    level: &str,
 ) {
     let run = async |sql: String, values: &[&str]| {
         let query = values
@@ -199,7 +200,7 @@ async fn body(
         format!(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              SELECT {kind}, unhex(repeat('ee', 32)), 1600000000, unhex(repeat('{byte:02x}', 32)), \
-               unhex(repeat('00', 64)), {tags}, ?, length(?), 'full', {ins}"
+               unhex(repeat('00', 64)), {tags}, ?, length(?), '{level}', {ins}"
         ),
         &[content, content],
     )
@@ -514,7 +515,7 @@ async fn each_arrival_is_read_once() {
     )
     .await
     .unwrap();
-    body(&db, 4, 10_002, (TODAY, open), &list("d"), "").await;
+    body(&db, 4, 10_002, (TODAY, open), &list("d"), "", "full").await;
     let after = event(&db, 5, 10_002, TODAY, &list("e"), "").await;
     assert_eq!(after, open + 1);
     let report = written(&store, T0 + 20 * MIN).await;
@@ -617,6 +618,100 @@ async fn a_pass_goes_on_from_its_position() {
     let report = written(&store, T0 + 3 * DAY).await;
     assert_eq!(read(&report), [1, 0, 0]);
     assert_eq!(candidates(&db, "%").await, of("abcdefgh"));
+}
+
+// Property: a pass reads each event that arrived, whatever its insert day: a richer body, which keeps the first insert day
+// of its id, and the body of a cut epoch that collect completed days later, with no `batch` row. Each counts once. Source
+// of truth: docs/spec/data.md#events (`ins`), docs/spec/flow.md#epoch-number, the events written here.
+#[tokio::test]
+async fn a_body_of_an_older_day_is_read() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let list = |name: &str| format!("[['r', 'wss://{name}.example.com']]");
+    let of = |names: &str| urls(names.chars().map(|c| format!("wss://{c}.example.com")));
+    event(&db, 1, 10_002, TODAY - 5, &list("a"), "").await;
+    written(&store, T0 - 5 * DAY).await;
+
+    let number = TODAY * DAY;
+    let cut = (TODAY - 6, number - 2);
+    body(&db, 2, 10_002, cut, &list("b"), "", "full").await;
+    let richer = (TODAY - 9, number - 1);
+    body(&db, 3, 10_002, richer, &list("c"), "", "full").await;
+    assert_eq!(event(&db, 4, 10_002, TODAY, &list("d"), "").await, number);
+    let report = written(&store, T0).await;
+    assert_eq!((read(&report), report.known), ([3, 0, 0], 0));
+    assert_eq!(candidates(&db, "%").await, of("abcd"));
+}
+
+// Property: the read of every insert day comes only when an event that arrived is missing. A body whose level holds no URL
+// is there, so it asks for none; its richer copy beside it gives its URLs. Source of truth: the levels of
+// docs/spec/data.md#levels; the statements in `system.query_log`: a read and a count, and one read more for an older day.
+#[tokio::test]
+async fn a_body_with_no_url_is_not_missing() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let map = r#"{"wss://contact.example.com":{}}"#;
+    let day = i32::try_from(TODAY).unwrap();
+    let bodies = [
+        (1, TODAY, "", "lean", (0, 0)),
+        (1, TODAY, map, "full", (1, 1)),
+        (2, TODAY - 9, map, "full", (1, 1)),
+    ];
+    for ((byte, ins, content, level, want), epoch) in bodies.into_iter().zip(1..) {
+        let number = (ins, i64::try_from(epoch).unwrap());
+        body(&db, byte, 3, number, "[]", content, level).await;
+        let arrived = Arrived {
+            days: (day, day),
+            epochs: Some((epoch - 1, epoch)),
+        };
+        let found = store.mentions(Events::Contacts, arrived).await.unwrap();
+        assert_eq!((found.events, found.urls), want, "{epoch}");
+    }
+    let statements: Vec<String> = db
+        .query_log(
+            "SELECT query_id FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+               AND startsWith(query_id, concat('bulk:', current_database, ':discover.'))",
+            7,
+        )
+        .await;
+    assert_eq!(statements.len(), 7, "{statements:?}");
+}
+
+// Property: a rebuild of `by_arrival` that begins while a pass reads moves no position, since the read can lack the rows
+// that it removed: the next pass reads the same events again. Source of truth: docs/spec/data.md#locators (two looks); the
+// position and the candidates by SQL; a trigger that starts the rebuild at the first write of the pass.
+#[tokio::test]
+async fn a_rebuild_beside_a_pass_moves_no_position() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let pg = db.postgres();
+    let list = |name: &str| format!("[['r', 'wss://{name}.example.com']]");
+    let of = |names: &str| urls(names.chars().map(|c| format!("wss://{c}.example.com")));
+    event(&db, 1, 10_002, TODAY, &list("a"), "").await;
+    written(&store, T0 - MIN).await;
+    let before = position(&db, "discover:event").await.unwrap();
+
+    let second = event(&db, 2, 10_002, TODAY, &list("b"), "").await;
+    pg.batch_execute(
+        "CREATE FUNCTION rebuild() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN \
+           INSERT INTO derived (tbl, done_ins, state, updated) VALUES (''by_arrival'', 0, ''rebuilding'', now()); \
+           RETURN NEW; END'; \
+         CREATE TRIGGER rebuild BEFORE INSERT ON candidate FOR EACH ROW EXECUTE FUNCTION rebuild()",
+    )
+    .await
+    .unwrap();
+    written(&store, T0).await;
+    assert_eq!(candidates(&db, "%").await, of("ab"));
+    assert_eq!(position(&db, "discover:event").await.unwrap(), before);
+
+    pg.batch_execute("DROP TRIGGER rebuild ON candidate; UPDATE derived SET state = 'ok'")
+        .await
+        .unwrap();
+    let report = written(&store, T0 + MIN).await;
+    assert_eq!((read(&report), report.known), ([1, 0, 0], 1));
+    let (read_to, _) = position(&db, "discover:event").await.unwrap();
+    let read_to: serde_json::Value = serde_json::from_str(&read_to).unwrap();
+    assert_eq!(read_to["epoch"].as_i64().unwrap(), second);
 }
 
 // Property: each source is read from its own place in an event: the `r` tags of kind 10002, the keys of the relay map of
