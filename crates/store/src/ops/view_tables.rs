@@ -10,7 +10,7 @@ pub(super) const TABLES: [&str; 2] = ["collect_span", "session_span"];
 /// Sends the `SELECT` of each of their views over every row of its source. Rows that are there already change nothing: a
 /// value is the least or the greatest one, or a set. Under the limits of a job, and `sessions` one month of its key at a
 /// time: the windows of all sessions together grow with the record, and their sum fails at that limit, also with its spill.
-pub(super) async fn fill(ch: &clickhouse::Client) -> Result<(), Error> {
+pub(super) async fn fill(ch: &crate::client::Client) -> Result<(), Error> {
     let ch = &bulk::limited(ch);
     let months: Vec<u32> = ch
         .query("SELECT DISTINCT toYYYYMM(started, 'UTC') AS month FROM sessions ORDER BY month")

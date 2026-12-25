@@ -418,6 +418,7 @@ fn handles_reach_the_role() {
             disk_free_min_bytes,
             epoch_commit_limit_seconds,
             dedupe_entries,
+            refusals: _, // the client of the store is its one writer
             engines,
         } = store;
         let events = TableLabel {
@@ -513,6 +514,7 @@ fn handles_reach_the_role() {
             ("bb_net_sockets{state=\"connected\"}", 17.0),
             ("bb_store_epoch_commit_limit_seconds{lane=\"bulk\"}", 7.5),
             ("bb_store_dedupe_entries", 30.0),
+            ("bb_store_statements_refused_total", 0.0),
             (
                 "bb_store_chain_seconds_count{lane=\"live\",step=\"events\"}",
                 1.0,

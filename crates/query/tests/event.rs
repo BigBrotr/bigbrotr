@@ -690,7 +690,7 @@ async fn deletion_of_today() {
     ];
     events(&db, &rows).await;
     let (q, visitor) = (query(&db).await, anonymous(&db).await);
-    let target = Target::of(db.clickhouse()).await.unwrap();
+    let target = Target::of(db.store().clickhouse()).await.unwrap();
     assert_eq!(get(&q, 1).await.marks_as_of_ms, None);
     // each lane has rows that the other has passed, so the document is whole up to the lane that is behind
     let w = T0 * 1_000 + 7;

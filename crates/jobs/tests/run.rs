@@ -278,10 +278,15 @@ async fn asks_go_ahead_before_each_block() {
         run::may_start(job).await;
         let sql = "SELECT n FROM blocks ORDER BY n DESC";
         let file = job.store.job_query(sql, "file").unwrap();
-        file.fetch_bytes("CSV").unwrap().collect().await.unwrap()
+        file.fetch_bytes("CSV")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap()
     };
     let file = held_then_started(&db, &pg, Bulk::Pause, "SELECT 'held 5'", file).await;
-    assert_eq!(file, "3\n2\n1\n");
+    assert_eq!(file, b"3\n2\n1\n");
 
     let logged: Vec<(String, String)> = db
         .query_log(

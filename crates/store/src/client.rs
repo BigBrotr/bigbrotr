@@ -494,7 +494,7 @@ impl Bytes {
     }
 
     /// The whole answer.
-    pub(crate) async fn collect(mut self) -> Result<Vec<u8>> {
+    pub async fn collect(mut self) -> Result<Vec<u8>> {
         let mut all = Vec::new();
         while let Some(part) = self.next().await? {
             all.extend_from_slice(&part);

@@ -82,7 +82,8 @@ impl Limits {
     /// the machine: per query share / 4, at least 256 MiB, cores / 2 threads, at least 4, and a result of the same bytes,
     /// at least 1 GB; all queries share / 2, at least one query; the concurrency all queries / 256 MiB, from 4 to 16; the
     /// threads of all cores / 2, at least 1. Per anonymous query min(1 GB, share / 8), at least 256 MiB; all of
-    /// them share / 8, at least one query; their number all of them / 128 MiB, from 2 to 8. Per statement of a job share / 3, at least 256 MiB.
+    /// them share / 8, at least one query; their number all of them / 128 MiB, from 2 to 8. Per statement of
+    /// a job share / 3, at least 256 MiB.
     pub(super) fn of(m: Machine) -> Limits {
         let query_bytes = (m.clickhouse_share / 4).max(SMALL_READ);
         let threads = (m.cores / 2).max(1);
@@ -219,21 +220,21 @@ mod tests {
                 (SMALLEST, 4),
                 (358_574_952, 717_149_904, 4),
                 (4, 1_000_000_000, 2),
-                (268_435_456, 268_435_456),
+                (268_435_456, 268_435_456, 2),
                 478_099_936,
             ),
             (
                 (SMALLEST, 28),
                 (358_574_952, 717_149_904, 4),
                 (14, 1_000_000_000, 14),
-                (268_435_456, 268_435_456),
+                (268_435_456, 268_435_456, 2),
                 478_099_936,
             ),
             (
                 (LARGE, 4),
                 (3_981_074_952, 7_962_149_904, 16),
                 (4, 3_981_074_952, 2),
-                (1_000_000_000, 1_990_537_476),
+                (1_000_000_000, 1_990_537_476, 8),
                 5_308_099_936,
             ),
             // The owner of a large machine gets a large query; a visitor gets the same as everywhere.
@@ -241,7 +242,7 @@ mod tests {
                 (44_000_000_000, 28),
                 (11_000_000_000, 22_000_000_000, 16),
                 (14, 11_000_000_000, 14),
-                (1_000_000_000, 5_500_000_000),
+                (1_000_000_000, 5_500_000_000, 8),
                 14_666_666_666,
             ),
             // 2,744,280,069 / 268,435,456 = 10.2 queries.
@@ -249,35 +250,35 @@ mod tests {
                 (5_488_560_138, 3),
                 (1_372_140_034, 2_744_280_069, 10),
                 (4, 1_372_140_034, 1),
-                (686_070_017, 686_070_017),
+                (686_070_017, 686_070_017, 5),
                 1_829_520_046,
             ),
             (
                 (START_SHARE, 2),
                 (4_000_000_000, 8_000_000_000, 16),
                 (4, 4_000_000_000, 1),
-                (1_000_000_000, 2_000_000_000),
+                (1_000_000_000, 2_000_000_000, 8),
                 5_333_333_333,
             ),
             (
                 (600_000_000, 1),
                 (268_435_456, 300_000_000, 4),
                 (4, 1_000_000_000, 1),
-                (268_435_456, 268_435_456),
+                (268_435_456, 268_435_456, 2),
                 268_435_456,
             ),
             (
                 (0, 0),
                 (268_435_456, 268_435_456, 4),
                 (4, 1_000_000_000, 1),
-                (268_435_456, 268_435_456),
+                (268_435_456, 268_435_456, 2),
                 268_435_456,
             ),
             (
                 (u64::MAX, u64::MAX),
                 (u64::MAX / 4, u64::MAX / 2, 16),
                 (u64::MAX / 2, u64::MAX / 4, u64::MAX / 2),
-                (1_000_000_000, u64::MAX / 8),
+                (1_000_000_000, u64::MAX / 8, 8),
                 u64::MAX / 3,
             ),
         ];
@@ -285,7 +286,7 @@ mod tests {
             (clickhouse_share, cores),
             (query_bytes, user_bytes, queries),
             (query_threads, result_bytes, threads),
-            (public_query_bytes, public_bytes),
+            (public_query_bytes, public_bytes, public_queries),
             job_bytes,
         ) in cases
         {
@@ -303,6 +304,7 @@ mod tests {
                     threads,
                     public_query_bytes,
                     public_bytes,
+                    public_queries,
                     job_bytes
                 },
                 "share {clickhouse_share}, cores {cores}"

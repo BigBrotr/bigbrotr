@@ -757,7 +757,7 @@ pub(crate) async fn limits_follow_the_machine(url: &str, db: &TempDb, dir: &Path
     // No share: the profile of the file, with no memory of all queries, and the workload of the file, with half the
     // cores of the server (docs/spec/data.md#global-objects).
     start(None).await;
-    let file = Target::of(&admin(url)).await.unwrap().reads_threads;
+    let file = Target::of(store.clickhouse()).await.unwrap().reads_threads;
     let (mut profile, _, workload) = want(
         (4_000_000_000, 0, 16),
         (1_000_000_000, 0),
