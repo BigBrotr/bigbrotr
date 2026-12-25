@@ -1340,7 +1340,10 @@ mod nip11 {
             governor::Every::new(),
             stop,
         );
-        tokio::time::timeout(DEADLINE, run).await.unwrap().unwrap();
+        tokio::time::timeout(DEADLINE, Box::pin(run))
+            .await
+            .unwrap()
+            .unwrap();
 
         assert_eq!(count(&db, "SELECT count() FROM docs").await, 2);
         let read =
