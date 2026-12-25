@@ -43,11 +43,7 @@ async fn one_count_everywhere() {
     record::rounds(&db, now - DAY, now - HOUR).await;
 
     let (folder, env) = installed(&db, "").await;
-    let urls: Vec<String> = RELAYS.iter().map(|(url, _)| format!("{url:?}")).collect();
-    let toml = std::fs::read_to_string(folder.0.join("bigbrotr.toml")).unwrap();
-    let listed = toml.replace("\"wss://relay.example.com\"", &urls.join(", "));
-    assert_ne!(listed, toml);
-    folder.write("bigbrotr.toml", &listed);
+    folder.list(&RELAYS.map(|(url, _)| url));
     let (role, addr, _) = serving(&env).await;
     wait_until("serve has its row", &role, || async {
         super::status_row(&db).await.is_some()

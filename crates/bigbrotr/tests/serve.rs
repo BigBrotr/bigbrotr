@@ -46,6 +46,15 @@ impl Folder {
         fs::set_permissions(self.0.join(name), Permissions::from_mode(0o600)).unwrap();
     }
 
+    /// Names `relays` in the file of `installed`: this installation measures no relay outside that list.
+    fn list(&self, relays: &[&str]) {
+        let urls: Vec<String> = relays.iter().map(|url| format!("{url:?}")).collect();
+        let toml = fs::read_to_string(self.0.join("bigbrotr.toml")).unwrap();
+        let listed = toml.replace("\"wss://relay.example.com\"", &urls.join(", "));
+        assert_ne!(listed, toml);
+        self.write("bigbrotr.toml", &listed);
+    }
+
     /// The binary with `args` in the folder, with the variables `env` only of those that it reads.
     fn command(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
