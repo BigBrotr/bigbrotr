@@ -339,7 +339,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: with_collect,
         read: |i, _| i.live.is_some(),
         says: "no relay has a live subscription: what the relays send now is not read",
-        fix: "check the network and the DNS of this host first; `bigbrotr status relays` gives the reason of each relay",
+        fix: "`bigbrotr status relays` gives the reason of each relay; if connections fail, check the network and the DNS of this host first",
     },
     Rule {
         name: "LiveLagHigh",
