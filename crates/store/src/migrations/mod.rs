@@ -24,6 +24,7 @@ pub mod rewrite;
 pub mod schema;
 pub mod secret;
 pub mod users;
+mod views;
 
 use std::time::Duration;
 
@@ -38,11 +39,14 @@ pub use self::cmd::{
 pub use self::limits::Machine;
 pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
+pub use self::views::view;
 use crate::chain::{Clock, Wall};
+use crate::coordination::Coordination;
 use crate::ops::backup::target::Target as BackupTarget;
 use crate::pg::Again;
 use crate::pg::rows::collect_stop;
-use crate::{Engine, Error, Store, ch_error, pg_error};
+use crate::reach::NOW;
+use crate::{Engine, Error, Store, ch_error, clickhouse_at, pg_error};
 
 /// One file `migrations/<engine>/NNNN_<name>.sql`.
 #[derive(Clone, Copy, Debug)]
@@ -357,13 +361,16 @@ async fn pending<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pend
     // The mark before the ledgers: a reader holds no lock of `migrate`, and a `migrate` that ends between the two reads
     // wrote its ledger row before it took its mark away. So a read that finds no mark is followed by a ledger that has
     // the row, and a new database is never taken for one of another build.
-    let (open, tables) = clickhouse_open(store).await?;
+    let (open, tables) = clickhouse_open(store.clickhouse()).await?;
     let postgres = match on {
         On::Lock(pg) => postgres_ledger(pg).await?,
         On::Any => store.postgres_run(Again::Always, postgres_ledger).await?,
     };
     let ledgers = [
-        (Engine::ClickHouse, clickhouse_ledger(store).await?),
+        (
+            Engine::ClickHouse,
+            clickhouse_ledger(store.clickhouse()).await?,
+        ),
         (Engine::Postgres, postgres),
     ];
     for (engine, rows) in &ledgers {
@@ -371,14 +378,7 @@ async fn pending<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pend
     }
     check_half_built(files, &ledgers[0].1, &open, tables)?;
     for (engine, rows) in &ledgers {
-        let known = files.last(*engine);
-        if let Some(r) = rows.iter().find(|r| r.version > known) {
-            return Err(Error::Newer {
-                engine: *engine,
-                ledger: r.version,
-                known,
-            });
-        }
+        check_known(files, *engine, rows)?;
     }
     let mut todo = Vec::new();
     for (engine, rows) in &ledgers {
@@ -396,6 +396,48 @@ async fn pending<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pend
         last: [last(&ledgers[0].1), last(&ledgers[1].1)],
         clickhouse: ledgers[0].1.iter().map(|r| r.version).collect(),
     })
+}
+
+/// No ledger row is above the last migration that this binary knows.
+fn check_known(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<(), Error> {
+    let known = files.last(engine);
+    match rows.iter().find(|r| r.version > known) {
+        Some(r) => Err(Error::Newer {
+            engine,
+            ledger: r.version,
+            known,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Why this binary cannot use the record of the engines, as `migrate` and each role refuse it. For a command that says
+/// how an installation is or that changes its files, so a ClickHouse that does not answer in `NOW` and a ledger that
+/// cannot be read refuse nothing here. `clickhouse`: the URL of a user that reads its ledger.
+pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error> {
+    let files = Files::BINARY;
+    let checked = |engine, rows: &[Row]| {
+        check_fingerprints(files, engine, rows).and_then(|()| check_known(files, engine, rows))
+    };
+    let postgres = async {
+        let rows = c
+            .run(Again::Always, |pg| async move {
+                let rows = postgres_ledger(&pg).await;
+                (pg, rows)
+            })
+            .await;
+        checked(Engine::Postgres, &rows.ok()?).err()
+    };
+    let clickhouse = async {
+        let ch = clickhouse_at(clickhouse?)?;
+        let read = async { tokio::try_join!(clickhouse_open(&ch), clickhouse_ledger(&ch)) };
+        let ((open, tables), rows) = tokio::time::timeout(NOW, read).await.ok()?.ok()?;
+        checked(Engine::ClickHouse, &rows)
+            .and_then(|()| check_half_built(files, &rows, &open, tables))
+            .err()
+    };
+    let (clickhouse, postgres) = tokio::join!(clickhouse, postgres);
+    clickhouse.or(postgres)
 }
 
 /// The mark of the ClickHouse file that `migrate` applies now: the comment of the ledger table. ClickHouse has no
@@ -418,16 +460,14 @@ async fn set_mark(ch: &clickhouse::Client, mark: &str) -> Result<(), Error> {
 }
 
 /// The mark of the ClickHouse ledger, empty with none, and the number of the other tables of the database.
-async fn clickhouse_open(store: &Store) -> Result<(String, u64), Error> {
-    store
-        .clickhouse()
-        .query(
-            "SELECT anyIf(comment, name = 'schema_migrations'), countIf(name != 'schema_migrations') \
+async fn clickhouse_open(ch: &clickhouse::Client) -> Result<(String, u64), Error> {
+    ch.query(
+        "SELECT anyIf(comment, name = 'schema_migrations'), countIf(name != 'schema_migrations') \
              FROM system.tables WHERE database = currentDatabase()",
-        )
-        .fetch_one()
-        .await
-        .map_err(ch_error("read the mark of the ledger"))
+    )
+    .fetch_one()
+    .await
+    .map_err(ch_error("read the mark of the ledger"))
 }
 
 /// Refuses a ClickHouse database that another content of a file left half built: a mark with a fingerprint that no
@@ -697,8 +737,7 @@ async fn apply_postgres(store: &Store, m: &Migration) -> Result<(), Error> {
     done.map_err(pg_error(at))
 }
 
-async fn clickhouse_ledger(store: &Store) -> Result<Vec<Row>, Error> {
-    let ch = store.clickhouse();
+async fn clickhouse_ledger(ch: &clickhouse::Client) -> Result<Vec<Row>, Error> {
     let exists: u64 = ch
         .query("SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'schema_migrations'")
         .fetch_one()

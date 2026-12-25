@@ -1258,6 +1258,61 @@ fn network_limits() {
     }
 }
 
+/// Property: a relay of the seed list counts at the share that it serves alone, wherever its line stands, so a limit that
+/// its live traffic passes is a warning; the sizes of another choice than one relay or the first lines say "at most"; a
+/// relay outside the list counts as the largest on it, and each text with that number says so. Source of truth: the
+/// curve of the fixture by hand: (0.648 × 1.56 − 0.178) ÷ 19 = 0.0438 of 3.0 M events a day is what line 2 serves alone,
+/// 9.99 GB of 2,500 B a copy in 30.4 days, and 0.178 is 40.58 GB.
+#[test]
+fn a_relay_of_the_list_counts_alone() {
+    let url = seed_list::seed_url;
+    let outside = "a relay that is not on the seed list counts as one of the largest";
+    let (one, first) = ([url(2)], [url(1), url(2)]);
+    let (choice, other) = ([url(2), url(7)], ["wss://outside.example.org".to_owned()]);
+    for (relays, limit, live, size) in [
+        (&one[..], 9, "9.99", "about "),
+        (&first[..], 50, "50.58", "about "),
+        (&choice[..], 19, "19.99", "at most "),
+        (&other[..], 40, "40.58", ""),
+    ] {
+        let of = |limit: u64| {
+            let text = format!(
+                "[collect]\nrelays = {relays:?}\nsince = \"none\"\n[resources]\nmemory = \"6GB\"\n\
+                 transfer_per_month = \"{limit}GB\"\n"
+            );
+            on_terminal(&named("alone", &text), &[])
+        };
+        let (doc, tty) = of(limit);
+        let warned = |doc: &ConfigCheckDoc| -> Vec<String> {
+            let transfer = doc.warnings.iter().filter(|w| w.rule == "transfer");
+            transfer.map(|w| w.message.clone()).collect()
+        };
+        let [message] = &warned(&doc)[..] else {
+            panic!("{relays:?} at {limit} GB: {tty}");
+        };
+        assert!(
+            message.contains(&format!("about {live} GB a month")),
+            "{message}"
+        );
+        assert_eq!(message.contains(outside), size.is_empty(), "{message}");
+        let words = tty.split_whitespace().collect::<Vec<_>>().join(" ");
+        let traffic = words.split(" traffic live ").nth(1).unwrap();
+        let traffic = traffic.split(" history ").next().unwrap();
+        assert_eq!(traffic.contains(outside), size.is_empty(), "{tty}");
+        let estimate = words.split(" estimate about ").nth(1).unwrap();
+        assert_eq!(
+            estimate.contains(&format!(" B per event {size}")) && !size.is_empty(),
+            !estimate.contains("size unknown until 24 h of collection"),
+            "{tty}"
+        );
+        if !size.is_empty() {
+            let large = "of kinds that people do not read: ";
+            assert!(words.contains(&format!("{large}{size}")), "{tty}");
+        }
+        assert_eq!(warned(&of(limit + 1).0), [""; 0], "{relays:?}");
+    }
+}
+
 /// Property: on the load test file `config check` prints 3,600 sockets as 2,000 live and a history pool of 1,600, and
 /// exits 0. Source of truth: docs/EXIT.md#v0.2 row 1 and the setup of docs/spec/flow.md#load-test (`memory = "24GB"`,
 /// 2,000 relays, `bandwidth = "20MB/s"`, `connections = "auto"`).
@@ -1707,7 +1762,7 @@ fn default_example() {
     };
     let (text, short) = keys(style);
     assert!(
-        text.starts_with("0 errors, 0 warnings in bigbrotr.toml. Nothing to do.\n"),
+        text.starts_with("0 errors, 0 warnings in bigbrotr.toml. The file needs no change.\n"),
         "{text}"
     );
     assert_eq!(short, ["relays", "memory"], "{text}");

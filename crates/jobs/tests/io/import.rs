@@ -351,6 +351,7 @@ async fn round_trip() {
         "samples",
         "checks",
         "collect_span",
+        "session_span",
         "relay_state_log",
         "config_log",
     ] {

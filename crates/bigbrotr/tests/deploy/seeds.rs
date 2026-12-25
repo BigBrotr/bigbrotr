@@ -130,6 +130,17 @@ fn seeds_file_parses() {
             "1.001 1.56",
             "relay 3, ws://c.example:8080: the share",
         ),
+        // An address that does not last: a name that somebody else can have tomorrow, and a path that a bot made up.
+        (
+            "wss://a.example ",
+            "wss://some-quick-name.trycloudflare.com ",
+            "relay 1, wss://some-quick-name.trycloudflare.com: a name that does not last",
+        ),
+        (
+            "/nostr",
+            "/alpha-prism",
+            "relay 2, wss://b.example/alpha-prism: a name that does not last, or a path that a bot made up",
+        ),
         // The relays that asked to leave: each URL of the host, also when the request names one of them.
         (
             third,

@@ -1,8 +1,8 @@
 $ bigbrotr status relays
 Collect has not started yet: it reads no relay.
-fix: docker compose up -d collect
+fix: docker compose up -d --no-recreate collect
 daily     none
 waiting   none
 spent     none
-down      none
+backoff   none
 more      bigbrotr relay show <relay>

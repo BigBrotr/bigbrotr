@@ -109,6 +109,10 @@ impl Parts {
         }
     }
 
+    pub(crate) fn part(&self) -> u32 {
+        self.part
+    }
+
     /// The plan of a host with `active` relays.
     pub(crate) fn plan(&self, active: u64) -> HostPlan {
         HostPlan::of(active, self.part)

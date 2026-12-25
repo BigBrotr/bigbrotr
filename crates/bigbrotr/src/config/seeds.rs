@@ -96,7 +96,8 @@ pub(crate) struct Seeds {
     index: HashMap<String, usize>,
 }
 
-/// The share of the distinct events that the largest relay serves, where no list says it (test corpus, bucket 00).
+/// The share of the distinct events that a relay outside the list serves at least, however short the list is: that of the
+/// largest relay of the test corpus (bucket 00).
 const LARGEST_RELAY: u64 = 178_000;
 
 /// One URL line: the numbers are those of the first N lines, N being its line number.
@@ -109,6 +110,11 @@ pub(crate) struct Line {
     pub(crate) share: u64,
     /// The mean relays per event, in millionths.
     pub(crate) relays_per_event: u64,
+    /// The share of the distinct events that this relay serves alone, in millionths: the copies of the first N lines
+    /// less those of the lines above. The numbers of a line are rounded, so it is held to what is always true: at least
+    /// the events that no line above has, at most those of the first N lines. Never 0: each relay of a list served an
+    /// event, and a millionth is the least that a line can say.
+    pub(crate) own: u64,
 }
 
 impl Seeds {
@@ -191,12 +197,11 @@ impl Seeds {
         }
     }
 
-    /// The rate of the relay with the most events, the first line: the upper bound of one relay outside the list.
-    pub(crate) fn first_rate(&self) -> u64 {
-        match self.lines.is_empty() {
-            true => mul_ppm(self.network_rate, LARGEST_RELAY),
-            false => self.rate(1),
-        }
+    /// The rate that a relay outside the list counts with: that of the relay with the most events on it.
+    pub(crate) fn outside_rate(&self) -> u64 {
+        let largest = self.lines.iter().map(|l| l.own).max();
+        let largest = largest.unwrap_or(0).max(LARGEST_RELAY);
+        mul_ppm(self.network_rate, largest)
     }
 
     /// The 1-based number of the line of each URL, by its canonical form.
@@ -363,11 +368,19 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
                 "line {n}: the share is cumulative: at most 1 and never below the line above"
             ));
         }
+        let (above, copies_above) = lines
+            .last()
+            .map_or((0, 0), |l| (l.share, mul_ppm(l.share, l.relays_per_event)));
+        let copies = mul_ppm(share, mean);
         lines.push(Line {
             url: canonical.as_str().to_owned(),
             network: canonical.network(),
             share,
             relays_per_event: mean,
+            own: copies
+                .saturating_sub(copies_above)
+                .clamp(share - above, share)
+                .max(1),
         });
     }
     let missing = |key: &str| format!("the header has no \"# {key}: …\" line");
@@ -436,8 +449,8 @@ mod tests {
     }
 
     /// Property: the header form of docs/spec/census.md#seeds reads into its numbers, and the rate of the first N
-    /// lines is the network rate × the share of line N. Source of truth: the header example of census.md#seeds and
-    /// the shares of config.md#shares (0.648 of 3.0 M = 1.944 M; the first line 0.178 = 534,000).
+    /// lines is the network rate × the share of line N. Source of truth: the header example of census.md#seeds, and by
+    /// hand 0.648 of 3.0 M = 1.944 M.
     #[test]
     fn header_and_lines() {
         let text = "# date: 2027-01-20\n# staging: /data/staging · bigbrotr 0.3.0\n# network_rate: 3000000\n\
@@ -447,7 +460,6 @@ mod tests {
         assert_eq!(seeds.date.as_deref(), Some("2027-01-20"));
         assert_eq!(seeds.network_rate, 3_000_000);
         assert_eq!(seeds.relays_per_event, 9_690_000);
-        assert_eq!(seeds.first_rate(), 534_000);
         assert_eq!(seeds.rate(2), 1_944_000);
         assert_eq!(seeds.rate(3), 0);
         assert_eq!(seeds.line_of("wss://b.example.com"), Some(2));
@@ -486,6 +498,20 @@ mod tests {
         ] {
             let e = with(total).unwrap_err();
             assert!(e.contains(why), "{total}: {e}");
+        }
+
+        // The share of a relay alone from numbers with too few decimals: the difference is below 0, below the events that
+        // are new with its line, or above those of the first lines.
+        for (above, line, own) in [
+            ("0.9 2.00", "0.9 1.99", 1),
+            ("0.5 1.01", "0.51 1", 10_000),
+            ("0.001 1", "0.002 2", 2_000),
+        ] {
+            let text = format!(
+                "# date: d\n# network_rate: 1\n# relays_per_event: 1\nwss://a.example.com # {above}\n\
+                 wss://b.example.com # {line}\n"
+            );
+            assert_eq!(parse(&text).unwrap().lines[1].own, own, "{above}, {line}");
         }
 
         // A share that falls, a line without its numbers, a header without the rate.

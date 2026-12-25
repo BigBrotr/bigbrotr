@@ -36,6 +36,7 @@ pub mod status;
 pub mod validate;
 
 use bigbrotr_core::doc::{Document, ProblemDoc, ProblemType, schema_of};
+use bigbrotr_core::service::Service;
 
 /// `bigbrotr census`, the role (docs/spec/cli.md#short-commands): no argument besides the global options.
 #[derive(clap::Subcommand, Debug)]
@@ -80,12 +81,12 @@ impl Error {
             Error::LockLost => (
                 ProblemType::CensusLockLost,
                 "the census lost its lock",
-                vec!["docker compose ps census".into()],
+                vec![Service::Census.start(), Service::Census.log()],
             ),
             Error::SchemaLost => (
                 ProblemType::SchemaLost,
                 "the census lost its schema lock and ended with no clean stop",
-                vec!["docker compose ps census migrate".into()],
+                vec![Service::Census.start(), Service::Migrate.log()],
             ),
             Error::ChainEnded => (ProblemType::Internal, "the census chain ended", Vec::new()),
         };
@@ -146,32 +147,38 @@ mod errors {
                 Error::LockLost,
                 ("census-lock-lost", 503, 1),
                 "the census lost its lock",
-                Some("docker compose ps census"),
+                &[
+                    "docker compose up -d --no-recreate census",
+                    "docker compose logs census --tail 50",
+                ][..],
             ),
             (
                 Error::SchemaLost,
                 ("schema-lost", 503, 1),
                 "the census lost its schema lock and ended with no clean stop",
-                Some("docker compose ps census migrate"),
+                &[
+                    "docker compose up -d --no-recreate census",
+                    "docker compose logs migrate --tail 50",
+                ],
             ),
             (
                 Error::ChainEnded,
                 ("internal", 500, 1),
                 "the census chain ended",
-                None,
+                &[],
             ),
             (
                 Error::Store(behind),
                 ("schema-mismatch", 409, 3),
                 "the schema is older than this binary",
-                Some("bigbrotr migrate"),
+                &["bigbrotr migrate"],
             ),
         ] {
             let p = e.problem();
             assert_eq!(p.kind, format!("/docs/problems#{kind}"));
             assert_eq!((p.status, e.exit_code()), (status, exit), "{kind}");
             assert_eq!((p.title.as_str(), p.detail), (title, e.to_string()));
-            assert_eq!(p.fix, Vec::from_iter(fix), "{kind}");
+            assert_eq!(p.fix, fix, "{kind}");
         }
     }
 }

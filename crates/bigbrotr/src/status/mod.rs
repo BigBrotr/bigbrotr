@@ -1,7 +1,8 @@
 //! `bigbrotr status` and its parts (docs/spec/cli.md#status, docs/spec/flow.md#status): what the roles do now, read
-//! from the status rows in PostgreSQL alone, so it works with ClickHouse down and shows the last state after collect
-//! stops; only the part of the census reads ClickHouse. The builder is `bigbrotr_query::status`: its `View` holds the
-//! document of the first screen and gives that of each part (`parts`), which `render::status` prints.
+//! from the status rows in PostgreSQL, so it works with ClickHouse down and shows the last state after collect stops.
+//! ClickHouse gives the count of sightings, whether this release can use the record, and the part of the census. The
+//! builder is `bigbrotr_query::status`: its `View` holds the document of the first screen and gives that of each part
+//! (`parts`), which `render::status` prints.
 
 /// The value of `format` of the document of a part.
 macro_rules! format_word {
@@ -23,22 +24,26 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
-use bigbrotr_census::status::Outward;
-use bigbrotr_core::doc::{StatusDoc, VerdictState, every_key_required};
+use bigbrotr_core::doc::{
+    MissingWord, Sightings, StatusDoc, Verdict, VerdictState, every_key_required,
+};
 use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
+use bigbrotr_core::service::Service;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::addr::Part as Budget;
 use bigbrotr_query::ReadError;
 pub(crate) use bigbrotr_query::status::*;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::ops::doctor::CensusRounds;
 use bigbrotr_store::pg::rows::relay_status::{HostStatus, RelayStatus};
-use bigbrotr_store::{Error, interrupt};
+use bigbrotr_store::pg::rows::role_status::Role;
+use bigbrotr_store::{Error, interrupt, migrations};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{Failure, Global, Out, StatusArgs, StatusPart, Style};
-use crate::config::{Config, Derived, FromKeys, Relays};
+use crate::config::{Checked, Config, Derived, FromKeys, Relays};
 use crate::date::unix_ms;
 use crate::login::User;
 use crate::render::status as text;
@@ -195,21 +200,78 @@ fn instant(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-/// The view of the database of `postgres_url` at `now_ms`, with the comparison of the file at `path` with the roles.
+/// The engines of a command that says how the installation is: the URL of each, that of ClickHouse for a user that
+/// reads.
+#[derive(Clone)]
+pub(crate) struct Engines {
+    pub(crate) postgres: String,
+    /// `None`: this command has no login for it.
+    pub(crate) clickhouse: Option<String>,
+}
+
+impl Engines {
+    /// PostgreSQL alone, whose rows give the status.
+    pub(crate) fn of_postgres(url: impl Into<String>) -> Engines {
+        Engines {
+            postgres: url.into(),
+            clickhouse: None,
+        }
+    }
+
+    fn of_env() -> Result<Engines, Failure> {
+        Ok(Engines {
+            postgres: crate::postgres_url()?,
+            clickhouse: crate::login::clickhouse(User::Reader, &crate::env)
+                .ok()
+                .flatten(),
+        })
+    }
+}
+
+/// The view of the installation of `engines` at `now_ms`, with the comparison of the file at `path` with the roles. A
+/// record that this binary cannot use is the verdict before all else: the start of a role does not mend it. Where that
+/// record does not even hold the rows, it is the failure.
 pub(crate) async fn view(
-    postgres_url: &str,
+    engines: &Engines,
     limits: &Limits,
     path: &Path,
     now_ms: i64,
 ) -> Result<View, Failed> {
-    let mut c = Coordination::connect(postgres_url)
+    let mut c = Coordination::connect_now(&engines.postgres)
         .await
         .map_err(Failed::Store)?;
-    let (view, rows) = bigbrotr_query::status::view(&mut c, limits, now_ms)
-        .await
-        .map_err(Failed::Read)?;
+    // Both ask ClickHouse, and a dead one holds the screen once.
+    let (refused, sightings) = tokio::join!(
+        migrations::refused(&c, engines.clickhouse.as_deref()),
+        sightings(engines.clickhouse.as_deref())
+    );
+    let (mut view, rows) = match bigbrotr_query::status::view(&mut c, limits, now_ms).await {
+        Ok(read) => read,
+        Err(e) => return Err(refused.map_or(Failed::Read(e), Failed::Store)),
+    };
+    if let Some(why) = refused {
+        let problem = why.problem();
+        view.doc.verdict = Verdict {
+            state: VerdictState::Fail,
+            reason: Some(SCHEMA_REFUSED.to_owned()),
+            value: Some(problem.detail),
+            fix: problem.fix,
+        };
+    }
+    view.doc.sightings = sightings;
     Ok(view.compare(crate::deploy::file(path), &rows))
 }
+
+/// The one count of sightings, from the ClickHouse of the URL `clickhouse`.
+pub(crate) async fn sightings(clickhouse: Option<&str>) -> Sightings {
+    match clickhouse.and_then(bigbrotr_store::clickhouse_at) {
+        Some(ch) => bigbrotr_query::sightings(&ch).await,
+        None => Sightings::none(MissingWord::NotRead),
+    }
+}
+
+/// The reason of the verdict on a record that this binary cannot use.
+const SCHEMA_REFUSED: &str = "SchemaRefused";
 
 /// The state of collect, `None` with no tick that this build reads, and what it does now with the relay of `url`, `None`
 /// while it has written no row for it.
@@ -223,7 +285,7 @@ pub(crate) async fn relay_now(
     let rows = read(&mut c, instant(now_ms)).await?;
     let collect = rows.governor.as_ref().and_then(|g| {
         let part = collect_part(g).ok()??;
-        let roles = roles::roles(&rows, true, Some(&part), now_ms);
+        let roles = roles::roles(&rows, (true, true), Some(&part), now_ms);
         let role = roles.iter().find(|r| r.role == "collect");
         Some(collect_now(&part, role, g.live, now_ms))
     });
@@ -245,7 +307,7 @@ async fn out_of_live(
     v: &View,
     only: Option<&BTreeSet<String>>,
 ) -> Result<relays::RelaysDoc, Failed> {
-    let c = Coordination::connect(postgres_url)
+    let c = Coordination::connect_now(postgres_url)
         .await
         .map_err(Failed::Store)?;
     let now_ms = v.doc.as_of_ms;
@@ -253,30 +315,27 @@ async fn out_of_live(
         .out_of_live(instant(now_ms))
         .await
         .map_err(Failed::Store)?;
-    let collect = v.doc.roles.collect.as_ref().map(|c| CollectNow {
-        state: c.state,
-        heartbeat_age_s: c.heartbeat_age_s,
-        held_by: c.held_by.clone(),
-    });
-    let collects = v.doc.collects;
-    Ok(relays::document(&rows, only, collects, collect, now_ms))
+    Ok(relays::document(&rows, only, &v.doc))
 }
 
 /// `bigbrotr health` with no role (docs/spec/cli.md#short-commands): exit 0 when the installation is ready; 1 with one
 /// line on stderr when it is not, or when its rows cannot be read.
 pub(crate) fn health(global: &Global, out: &Out) -> u8 {
-    let ready = crate::postgres_url()
+    let ready = Engines::of_env()
         .map_err(|failure| failure.print(out))
-        .and_then(|pg| {
-            let (_, keys) = crate::checked_file(global, out, "the installation has no verdict")?;
-            Ok((pg, keys, crate::runtime(out)?))
+        .and_then(|engines| {
+            let keys = match crate::deploy::applied_file(&global.config).and_then(Checked::sound) {
+                Some((_, keys)) => keys,
+                None => crate::checked_file(global, out, "the installation has no verdict")?.1,
+            };
+            Ok((engines, keys, crate::runtime(out)?))
         });
-    let (pg, keys, runtime) = match ready {
+    let (engines, keys, runtime) = match ready {
         Ok(ready) => ready,
         Err(code) => return code,
     };
     match runtime.block_on(installation(
-        &pg,
+        &engines,
         &keys,
         &global.config,
         crate::date::now_ms(),
@@ -289,15 +348,45 @@ pub(crate) fn health(global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// Why the installation of `postgres_url` is not ready at `now_ms`, by the rule of the heartbeat: its verdict is neither
+/// What `doctor` says of the installation of `postgres` beside its record: the verdict of `status`, `None` when no rows
+/// give one, how far a census that runs is, and the roles that do not run. `doctor` has compared the schema itself.
+pub(crate) async fn judged(
+    global: &Global,
+    postgres: String,
+) -> (Option<Verdict>, Option<CensusRounds>, Vec<Service>) {
+    let Some((_, keys)) = crate::deploy::applied_file(&global.config).and_then(Checked::sound)
+    else {
+        return (None, None, Vec::new());
+    };
+    let engines = Engines::of_postgres(postgres);
+    let (limits, now_ms) = (keys.limits(), crate::date::now_ms());
+    let verdict = view(&engines, &limits, &global.config, now_ms).await;
+    let rows = async {
+        let mut c = Coordination::connect_now(&engines.postgres).await.ok()?;
+        read(&mut c, instant(now_ms)).await.ok()
+    };
+    let rows = rows.await;
+    let stopped = rows.as_ref().map(|r| not_running(r, limits.collects));
+    let stopped = stopped.unwrap_or_default();
+    let census = rows.filter(|_| !stopped.contains(&Service::Census));
+    let census = census.and_then(|rows| {
+        let row = rows.roles.iter().find(|r| r.role == Role::Census)?;
+        Some(CensusRounds {
+            last_round_ms: field(row, roles::LAST_ROUND),
+        })
+    });
+    (verdict.ok().map(|view| view.doc.verdict), census, stopped)
+}
+
+/// Why the installation of `engines` is not ready at `now_ms`, by the rule of the heartbeat: its verdict is neither
 /// `ok` nor `warn` (docs/spec/flow.md#alerts).
 async fn installation(
-    postgres_url: &str,
+    engines: &Engines,
     keys: &FromKeys,
     path: &Path,
     now_ms: i64,
 ) -> Result<(), String> {
-    let view = view(postgres_url, &keys.limits(), path, now_ms)
+    let view = view(engines, &keys.limits(), path, now_ms)
         .await
         .map_err(|why| {
             let problem = why.failure().problem;
@@ -319,31 +408,15 @@ const WATCH: Duration = Duration::from_secs(2);
 const FIRST_ROW: Duration = Duration::from_secs(10);
 
 /// What a run of `status` reads again at each screen of `--watch`.
-enum Source {
-    /// The first screen and the parts that PostgreSQL alone gives, with the limits of the file.
-    Rows {
-        part: Part,
-        limits: Box<(Config, Derived)>,
-        /// The path of `-c`.
-        file: PathBuf,
-    },
-    /// The census counts, from both engines, with the canary pool of the file and what it turns on.
-    Census {
-        clickhouse: String,
-        pools: Pools,
-        outward: Outward,
-    },
-}
-
-/// A part of the governor row, or the first screen.
-#[derive(Clone, Copy)]
-enum Part {
-    First,
-    Collect,
-    History,
-    Relays,
-    Disk,
-    Backup,
+struct Source {
+    part: Option<StatusPart>,
+    engines: Engines,
+    /// The file as the roles have it: the limits, and what a part compares with.
+    file: (Config, Derived),
+    /// The path of `-c`: the edited file, for what is not applied.
+    path: PathBuf,
+    /// The canary pools of the file, for the census.
+    pools: Pools,
 }
 
 /// The document of one reading.
@@ -360,71 +433,64 @@ enum Reading {
 impl Source {
     /// The arguments, the file and the environment, before any engine. `Err` is the exit code after the problem.
     fn of(part: Option<StatusPart>, global: &Global, out: &Out) -> Result<Source, u8> {
-        let rows = |part| {
-            let limits =
-                crate::estimated_file(global, out, "status has no limits to compare with")?;
-            Ok(Source::Rows {
-                part,
-                limits: Box::new(limits),
-                file: global.config.clone(),
-            })
+        let engines = Engines::of_env().map_err(|failure| failure.print(out))?;
+        let applied = crate::deploy::applied_file(&global.config).and_then(|file| file.valid);
+        let file = match applied {
+            Some(file) => file,
+            None => crate::estimated_file(global, out, "status has no limits to compare with")?,
         };
-        match part {
-            None => rows(Part::First),
-            Some(StatusPart::Collect) => rows(Part::Collect),
-            Some(StatusPart::History) => rows(Part::History),
-            Some(StatusPart::Relays) => rows(Part::Relays),
-            Some(StatusPart::Disk) => rows(Part::Disk),
-            Some(StatusPart::Backup) => rows(Part::Backup),
-            Some(StatusPart::Census) => {
-                let (config, _) =
-                    crate::estimated_file(global, out, "status census has no canary pool to show")?;
-                let (clickhouse, _) = crate::engines(User::Reader, out)?;
-                Ok(Source::Census {
-                    clickhouse,
-                    pools: crate::census::pools(&config),
-                    outward: crate::census::outward(&config),
-                })
-            }
+        if part == Some(StatusPart::Census) && engines.clickhouse.is_none() {
+            crate::engines(User::Reader, out)?;
         }
+        Ok(Source {
+            part,
+            engines,
+            pools: crate::census::pools(&file.0),
+            file,
+            path: global.config.clone(),
+        })
     }
 
-    async fn read(&mut self, postgres_url: &str) -> Result<Reading, Failed> {
-        match self {
-            Source::Rows { part, limits, file } => {
-                let (config, derived) = &**limits;
-                let v = view(postgres_url, &derived.limits(), file, crate::date::now_ms()).await?;
-                Ok(match part {
-                    Part::First => Reading::First(Box::new(v.doc)),
-                    Part::Collect => Reading::Collect(Box::new(v.collect_part())),
-                    Part::History => Reading::History(Box::new(v.history_part())),
-                    Part::Relays => {
-                        let only = match &config.relays {
-                            Relays::Discovered => None,
-                            Relays::Listed(urls) => {
-                                Some(urls.iter().map(|u| u.as_str().to_owned()).collect())
-                            }
-                        };
-                        out_of_live(postgres_url, &v, only.as_ref())
-                            .await
-                            .map(|doc| Reading::Relays(Box::new(doc)))?
-                    }
-                    Part::Disk => Reading::Disk(Box::new(v.disk_part(config.disk_free_min))),
-                    Part::Backup => Reading::Backup(Box::new(v.backup_part())),
-                })
-            }
-            Source::Census {
-                clickhouse,
-                pools,
-                outward,
-            } => crate::census::document(clickhouse, postgres_url, pools, *outward)
-                .await
-                .map(|doc| Reading::Census(Box::new(doc)))
-                .map_err(|e| match e {
-                    LookupError::Store(e) => Failed::Store(e),
-                    e => Failed::Counts(e),
-                }),
+    async fn read(&mut self) -> Result<Reading, Failed> {
+        let (config, derived) = &self.file;
+        let limits = derived.limits();
+        let view = view(&self.engines, &limits, &self.path, crate::date::now_ms());
+        if self.part == Some(StatusPart::Census) {
+            let clickhouse = self.engines.clickhouse.as_deref().unwrap_or_default();
+            let outward = crate::census::outward(config);
+            let pools = &mut self.pools;
+            let postgres = &self.engines.postgres;
+            // Both at once: each waits for a dead engine.
+            let (view, doc) = tokio::join!(
+                view,
+                crate::census::document(clickhouse, postgres, pools, outward, &limits.relays)
+            );
+            // A census answers also where no collect has run.
+            let verdict = view.ok().map(|view| view.doc.verdict);
+            let doc = doc.map_err(|e| match e {
+                LookupError::Store(e) => Failed::Store(e),
+                e => Failed::Counts(e),
+            })?;
+            return Ok(Reading::Census(Box::new(doc(verdict))));
         }
+        let v = view.await?;
+        Ok(match self.part {
+            None | Some(StatusPart::Census) => Reading::First(Box::new(v.doc)),
+            Some(StatusPart::Collect) => Reading::Collect(Box::new(v.collect_part())),
+            Some(StatusPart::History) => Reading::History(Box::new(v.history_part())),
+            Some(StatusPart::Relays) => {
+                let only = match &config.relays {
+                    Relays::Discovered => None,
+                    Relays::Listed(urls) => {
+                        Some(urls.iter().map(|u| u.as_str().to_owned()).collect())
+                    }
+                };
+                let doc = out_of_live(&self.engines.postgres, &v, only.as_ref()).await?;
+                Reading::Relays(Box::new(doc))
+            }
+            Some(StatusPart::Disk) => Reading::Disk(Box::new(v.disk_part(config.disk_free_min))),
+            Some(StatusPart::Backup) => Reading::Backup(Box::new(v.backup_part())),
+        })
     }
 }
 
@@ -461,15 +527,14 @@ impl Reading {
     }
 }
 
-/// `bigbrotr status` and its parts: the configuration for the limits, `BIGBROTR_POSTGRES_URL` for the rows; only the
-/// part of the census asks ClickHouse. `--watch` reads and prints again every 2 s until Ctrl-C: a reading that fails
-/// after one that did not prints its problem, and the next one is tried.
+/// `bigbrotr status` and its parts: the configuration for the limits, `BIGBROTR_POSTGRES_URL` for the rows. Of
+/// ClickHouse it reads the ledger, when that answers in 3 s, and for the part of the census the counts. `--watch` reads
+/// and prints again every 2 s until Ctrl-C: a reading that fails after one that did not prints its problem, and the
+/// next one is tried.
 pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
-    let ready = crate::postgres_url()
-        .map_err(|failure| failure.print(out))
-        .and_then(|pg| Source::of(args.part, global, out).map(|source| (pg, source)))
-        .and_then(|(pg, source)| crate::runtime(out).map(|runtime| (pg, source, runtime)));
-    let (pg, mut source, runtime) = match ready {
+    let ready = Source::of(args.part, global, out)
+        .and_then(|source| crate::runtime(out).map(|runtime| (source, runtime)));
+    let (mut source, runtime) = match ready {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -477,7 +542,7 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
         let mut printed = false;
         let start = tokio::time::Instant::now();
         loop {
-            match source.read(&pg).await {
+            match source.read().await {
                 Err(Failed::Read(ReadError::Status {
                     why: Unread::NoRow, ..
                 })) if start.elapsed() < FIRST_ROW => {

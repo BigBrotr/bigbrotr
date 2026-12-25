@@ -29,6 +29,7 @@ writer    hot 4,294,967,295 1.2 s   —                 cold 10.00 TB
           months                                      ██████████ 1953125 %
                                                       of 512 MB
 chain     epoch 17:46:39Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
+          history           —       —                 ██▁▁▁▁▁▁▁▁ 16 % of 10 s
 engine    parts 87          —       —                 slow above 300 parts,
                                                       history stops above 600
                                                       merges 31 %
@@ -40,7 +41,7 @@ derived   id_index, tags,   1.4 s   —                 marked days
           by_author
 
 governor  credit 100 % · parts 87 · merges 31 % · wanted 9,999,999,999,999
-chain     0.31 s of the 2 s epoch (16 %)
+chain     live 0.31 s of its 2 s epoch (16 %)
 lag       admission 0.03 s (p95) · locators 0.9 s (p95) · live 1.9 s behind
 dedupe    answered by the dedupe map 99.6 %
           repeated bodies 0.02 %

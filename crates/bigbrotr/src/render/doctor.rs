@@ -3,14 +3,15 @@
 //! own: the word of its mark, the group, the check and its value.
 
 use bigbrotr_store::ops::doctor::{
-    ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, NotChecked, Severity,
+    CensusRounds, ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, NotChecked,
+    ROLES_STOPPED, Severity,
 };
 
-use super::form::{count, counted, disk_size, gb1, minute, span, thousands};
+use super::form::{count, counted, disk_size, gb1, minute, second, span, thousands};
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
-use super::status::{not_proven, setup_facts};
+use super::status::{Next, answer as answered, not_proven, setup_facts, sightings};
 use crate::cli::Style;
 
 /// The column of the values, after the mark and the name of the group.
@@ -24,8 +25,12 @@ const WRITE_CHAIN: [&str; 2] = ["sightings_without_event", "events_without_sight
 /// `-q`: the answer and the findings.
 pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
     let mut s = Screen::new(style, AT);
-    let none: [&str; 0] = [];
-    s.answer(&answer(doc), &none);
+    let next = match doc.findings.is_empty() {
+        true => Next::Nothing,
+        false => Next::Said,
+    };
+    let own = "bigbrotr doctor";
+    answered(&mut s, doc.verdict.as_ref(), own, &answer(doc), next);
     for finding in &doc.findings {
         found(&mut s, finding, style);
     }
@@ -48,11 +53,15 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
 fn answer(doc: &DoctorDoc) -> String {
     let of = &doc.summary;
     let checks = of.ok + of.fail;
-    let warnings = match of.warn {
+    // The record can be whole while no role runs.
+    let stopped = doc.findings.iter().find(|f| f.key == ROLES_STOPPED);
+    let stopped = stopped.map(|f| format!(" These do not run: {}.", inert(&f.detail)));
+    let warn = of.warn - u32::from(stopped.is_some());
+    let warnings = match warn {
         1 => "1 warning".to_owned(),
         n => format!("{n} warnings"),
     };
-    match (of.fail, of.warn) {
+    let record = match (of.fail, warn) {
         // A sample proves nothing of the events that it does not read, and no check has read a day that waits for its own.
         (0, 0) if doc.invariants_part.is_some() || doc.invariants_not_checked.is_some() => {
             let sample = match doc.invariants_part {
@@ -65,14 +74,15 @@ fn answer(doc: &DoctorDoc) -> String {
                 .map_or_else(String::new, |days| {
                     format!(" Not checked yet: {}.", insert_days(days))
                 });
-            format!("No check found a problem: {checks} passed{sample}.{waits} Nothing to do.")
+            format!("No check found a problem: {checks} passed{sample}.{waits}")
         }
-        (0, 0) => format!("The record is whole: {checks} checks passed. Nothing to do."),
+        (0, 0) => format!("The record is whole: {checks} checks passed."),
         (0, _) => format!("No check found a problem: {checks} passed, with {warnings}."),
         (1, 0) => format!("1 of {checks} checks found a problem."),
         (n, 0) => format!("{n} of {checks} checks found a problem."),
         (n, _) => format!("{n} of {checks} checks found a problem, with {warnings}."),
-    }
+    };
+    record + stopped.as_deref().unwrap_or_default()
 }
 
 /// `insert day 2027-05-17`, or `insert days 2027-05-15 to 2027-05-17`.
@@ -206,6 +216,7 @@ fn draw(s: &mut Screen<'_>, group: &Group, doc: &DoctorDoc, style: &Style) {
 fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
     let mut groups = vec![engines(doc), schema(doc)];
     groups.extend(doc.config.as_ref().map(|c| config(doc, c)));
+    groups.extend(doc.census.map(census));
     groups.extend(doc.data.as_ref().map(data));
     groups.extend(invariants(doc));
     groups.extend(doc.invariants_part.map(|part| open_day(part, style)));
@@ -352,38 +363,66 @@ fn config(doc: &DoctorDoc, c: &ConfigState) -> Group {
     }
 }
 
-fn data(d: &Data) -> Group {
-    let exact =
-        |key, n: u64, noun| Item::fact(key, format!("{} {noun}", thousands(n)), n.to_string());
-    // Over the bound of a look (docs/spec/cli.md#doctor-bound), the rows of the parts.
-    let rows = |key, n: u64, noun| {
-        if d.exact {
-            return exact(key, n, noun);
-        }
-        Item::fact(
-            key,
-            format!("about {} {noun}", thousands(n)),
-            format!("{n}\tthe rows of the parts, not an exact count"),
-        )
+fn census(c: CensusRounds) -> Group {
+    let (text, bare) = match c.last_round_ms {
+        Some(ms) => (
+            format!("last round ended {} UTC", minute(ms)),
+            ms.to_string(),
+        ),
+        None => ("no round has ended yet".to_owned(), String::new()),
     };
-    let mut counts = vec![
-        rows("events", d.events, "events"),
-        rows("sightings", d.sightings, "sightings"),
-    ];
-    counts.extend(
-        d.relays_with_sightings
-            .map(|n| exact("relays_with_sightings", n, "relays")),
+    Group {
+        name: "census",
+        keys: &["census"],
+        lines: vec![vec![Item::fact("last_round", text, bare)]],
+    }
+}
+
+fn data(d: &Data) -> Group {
+    // Over the bound of a look (docs/spec/cli.md#doctor-bound), the rows of the parts.
+    let (about, parts) = match d.exact {
+        true => ("", ""),
+        false => ("about ", "\tthe rows of the parts, not an exact count"),
+    };
+    let events = Item::fact(
+        "events",
+        format!("{about}{} events", thousands(d.events)),
+        format!("{}{parts}", d.events),
     );
-    let mut lines = vec![counts];
-    if let (Some(min), Some(max), Some(span_s)) = (&d.first_seen_min, &d.first_seen_max, d.span_s) {
-        // `2027-05-12T09:11:41Z` to the minute.
-        let at = |text: &str| inert(text.get(..16).unwrap_or(text)).replace('T', " ");
+    let bare = sightings(&d.sightings, |n| n.to_string());
+    let sightings = Item::fact("sightings", sightings(&d.sightings, thousands), bare);
+    let mut lines = vec![vec![events, sightings]];
+    let of = &d.sightings;
+    let mut arrivals: Vec<Item> = Vec::new();
+    // With no count the line of the sightings has said why.
+    let why = of.count.and_then(|_| of.no_relays());
+    arrivals.extend(why.map(|word| {
+        let why = format!("their relays and times {}", word.label());
+        Item::fact("relays_with_sightings", why.clone(), why)
+    }));
+    arrivals.extend(of.relays.map(|n| {
+        let noun = if n == 1 { "relay" } else { "relays" };
+        Item::fact(
+            "relays_with_sightings",
+            format!("on {} {noun}", thousands(n)),
+            n.to_string(),
+        )
+    }));
+    if let (Some(first), Some(last), Some(span_s)) = (of.first_seen_ms, of.last_seen_ms, of.span_s)
+    {
         let long = span(span_s.saturating_mul(1000));
-        lines.push(vec![Item::fact(
+        arrivals.push(Item::fact(
             "first_seen",
-            format!("received {} → {} UTC, in {long}", at(min), at(max)),
-            format!("{}\t{}\t{span_s}", inert(min), inert(max)),
-        )]);
+            format!(
+                "received {} → {} UTC, in {long}",
+                minute(first),
+                minute(last)
+            ),
+            format!("{} UTC\t{} UTC\t{span_s}", second(first), second(last)),
+        ));
+    }
+    if !arrivals.is_empty() {
+        lines.push(arrivals);
     }
     Group {
         name: "data",

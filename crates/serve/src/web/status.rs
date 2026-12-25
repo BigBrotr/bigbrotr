@@ -36,7 +36,7 @@ pub(super) async fn status(
         _ => Err("the one value is off".to_owned()),
     });
     p.done()?;
-    let doc = app.installation.status().await?;
+    let doc = app.status().await?;
     let lines = app.installation.screen(&doc);
     Ok(page(context, &doc, &lines, refresh.is_none()))
 }
@@ -411,12 +411,14 @@ impl StatusPage<'_> {
         ]
     }
 
-    fn health(&self, c: &CensusStatus) -> [(Lens, &'static str, Option<u32>); 3] {
+    /// Each word of the health, its text and its count.
+    fn health(&self, c: &CensusStatus) -> [(Lens, &'static str, &'static str, Option<u32>); 3] {
         let r = &c.relays;
+        let unknown = "not checked yet, or not sure";
         [
-            (Lens::Ok, "up", r.up),
-            (Lens::Down, "down", r.down),
-            (Lens::Unknown, "unknown", r.unknown),
+            (Lens::Ok, "up", "up", r.up),
+            (Lens::Down, "down", "down", r.down),
+            (Lens::Unknown, "unknown", unknown, r.unknown),
         ]
     }
 

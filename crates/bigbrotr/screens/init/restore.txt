@@ -13,7 +13,7 @@ backup         the target in BIGBROTR_BACKUP_URL of .env, to restore from
 keys           that of the old host: secrets/identity_key was here
 bigbrotr.toml  a placeholder until the restore puts that of the backup here
 memory         6GB for the restore; after it the size in the file of the backup
-wrote          32 files, as init does
+wrote          33 files, as init does
 next:
   ./bigbrotr backup list
   ./bigbrotr restore <id>

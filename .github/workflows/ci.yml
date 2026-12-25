@@ -142,7 +142,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.tests != 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 47
+    timeout-minutes: 57
     strategy:
       fail-fast: false
       matrix:
@@ -180,6 +180,16 @@ jobs:
         run: |
           git config --global user.name ci && git config --global user.email ci@example.com
           tools/gate tests --part ${{ matrix.part }}/${{ strategy.job-total }}
+      # The self-tests of the seed list tool, on the engines that the share left up: the tool is a workspace of its own, so
+      # no other job runs it, and a new key of docs/spec/census.md#seeds or a new column of the record would break it
+      # with no red run.
+      - name: The self-tests of the seed list tool
+        if: matrix.part == 1
+        timeout-minutes: 10
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/seeds
+          BB_SCRATCH: ${{ runner.temp }}
+        run: for c in candidates cdn build pass; do "gates/seeds/$c" --self-test || exit 1; done
       # On hosted CI the gate prints its whole log as it is written: a share that hangs or is cancelled shows its last
       # tests (nextest names a test at each 30 s that it runs, and stops it at 240 s), and each share the seconds of
       # each test, the input of tools/gate weights and tools/gate budget.

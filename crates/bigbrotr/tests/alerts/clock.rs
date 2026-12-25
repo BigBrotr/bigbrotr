@@ -17,6 +17,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Rate, Server};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use serde_json::{Map, Value, json};
 
@@ -131,7 +132,13 @@ async fn offset_from_dates() {
             from = to;
         }
         let offset = net.clock_offset_s();
-        role_fields(&store, Some(from), offset, from).await.unwrap()
+        let fields = role_fields(
+            &store,
+            &Relays::Discovered,
+            (Some(from), Some(from)),
+            offset,
+        );
+        fields.await.unwrap()
     };
 
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))

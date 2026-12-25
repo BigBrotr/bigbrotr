@@ -16,7 +16,7 @@ use super::epoch_journal::{self, Held, Journal};
 use super::get;
 use super::marked_day::{LOCATORS, Locator};
 use crate::pg::lock::Key;
-use crate::writer::Lane;
+use crate::writer::{Lane, Lanes};
 use crate::{Error, pg_error};
 
 /// A writer of body rows, as `open_epoch.writer` and `batch.writer` name it: `live` or `bulk`, the lanes of collect
@@ -249,12 +249,16 @@ pub(crate) async fn writers(c: &Client) -> Result<Vec<BodyWriter>, Error> {
     .collect()
 }
 
-/// The oldest open number of either lane of collect, the ms of its seal or later; `None` with none.
-pub(crate) async fn of_collect(c: &impl GenericClient) -> Result<Option<i64>, Error> {
-    let at = "read the open epoch of collect";
-    let sql = "SELECT min(epoch) FROM open_epoch WHERE writer IN ('live', 'bulk')";
+/// The oldest open number of each lane of collect, the ms of its seal or later; `None` with none.
+pub(crate) async fn of_collect(c: &impl GenericClient) -> Result<Lanes<Option<i64>>, Error> {
+    let at = "read the open epochs of collect";
+    let sql = "SELECT min(epoch) FILTER (WHERE writer = 'live'), min(epoch) FILTER (WHERE writer = 'bulk') \
+               FROM open_epoch";
     let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;
-    get(&row, 0, at)
+    Ok(Lanes {
+        live: get(&row, 0, at)?,
+        bulk: get(&row, 1, at)?,
+    })
 }
 
 /// The open numbers, each with its writer.
