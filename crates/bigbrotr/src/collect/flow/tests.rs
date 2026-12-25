@@ -1270,11 +1270,16 @@ impl Role {
 
     /// The actor of `relay` on the registry host `host`, as the role starts one.
     fn spawn_on(&self, relay: RelayId, url: &RelayUrl, host: u32) {
+        self.spawn_from(relay, url, host, actor::Stored::default());
+    }
+
+    /// `spawn_on` with what the rows hold of the relay.
+    fn spawn_from(&self, relay: RelayId, url: &RelayUrl, host: u32, stored: actor::Stored) {
         self.board.add(relay, url.clone(), host);
         let a = actor::spawn(
             relay,
             url.clone(),
-            actor::Stored::default(),
+            stored,
             self.shared.clone(),
             self.pool.clone(),
             one_sink(self.tap.clone()),

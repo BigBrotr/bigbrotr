@@ -15,6 +15,7 @@ use bigbrotr_store::ops::prune::Action;
 use bigbrotr_store::ops::restore::{self, RestoreDoc};
 use bigbrotr_store::ops::{OpsReport, doctor};
 use bigbrotr_store::pg::rows::marked_day::Locator;
+use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::TempDb;
 
 use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
@@ -239,6 +240,9 @@ async fn one_bad_partition() {
             (bodies, sighted),
             "{what}"
         );
+        // A count with no condition is this number: the events of the lost month are not in it.
+        let stored = seen::stored(b.postgres()).await.unwrap();
+        assert_eq!(stored, Some(20 + bodies), "{what}");
         // The removal of an event whose body is back is there, and of no other.
         let removed = rows(&b, "transitions", "202411").await;
         assert_eq!(removed, u64::from(bodies > 0), "{what}");

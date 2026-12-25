@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
-use super::get;
+use super::{get, job};
 use crate::writer::Lane;
 use crate::{Error, pg_error};
 
@@ -118,8 +118,9 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
     .transpose()
 }
 
-/// The events that the record has got: those of `seen`, and what each import brought new. `None` before the first of
-/// either. A removal does not lower it, but for an import that is undone, whose job row goes with it.
+/// The events that the record has got: those of `seen`, what each import brought new, and what each restore found more or
+/// less than these say (`job::RECOUNT`). `None` before the first event of collect or an import. A removal does not lower
+/// it, but for an import that is undone, whose job row goes with it.
 pub async fn stored(c: &impl GenericClient) -> Result<Option<u64>, Error> {
     let at = "read how many events the record has got";
     let row = c
@@ -127,16 +128,15 @@ pub async fn stored(c: &impl GenericClient) -> Result<Option<u64>, Error> {
             "SELECT (SELECT sum(events) FROM seen)::bigint, \
                (SELECT sum(coalesce((checkpoint -> 'events' ->> 'new')::bigint, 0) \
                          + coalesce((checkpoint ->> 'new_before')::bigint, 0)) \
-                FROM job WHERE name ~ '^import:[0-9]+$' AND checkpoint ? 'started_ms')::bigint",
-            &[],
+                FROM job WHERE name ~ '^import:[0-9]+$' AND checkpoint ? 'started_ms')::bigint, \
+               (SELECT sum((args ->> 'events')::bigint) FROM job WHERE name = $1)::bigint",
+            &[&job::RECOUNT],
         )
         .await
         .map_err(pg_error(at))?;
     let of: [Option<i64>; 2] = [get(&row, 0, at)?, get(&row, 1, at)?];
-    let number = |n: i64| u64::try_from(n).unwrap_or(0);
-    Ok(of
-        .into_iter()
-        .flatten()
-        .map(number)
-        .reduce(u64::saturating_add))
+    let recounted: Option<i64> = get(&row, 2, at)?;
+    let counted = of.into_iter().flatten().reduce(i64::saturating_add);
+    let all = counted.map(|n| n.saturating_add(recounted.unwrap_or(0)));
+    Ok(all.map(|n| u64::try_from(n).unwrap_or(0)))
 }

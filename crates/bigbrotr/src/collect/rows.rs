@@ -686,7 +686,13 @@ impl Rows {
             no_other: Some(self.shares.sample(at_ms)),
             ..Seen::default()
         };
-        let undialled = |s: &Status| s.socket == Socket::Probe && s.outcome.is_none();
+        // One flagged `broad filters refused` gets no live connection until a probe clears the flag, a week later at most:
+        // it waits for no turn (docs/spec/collect.md#class).
+        let undialled = |s: &Status| {
+            s.socket == Socket::Probe
+                && s.outcome.is_none()
+                && s.broad_filters_refused != Some(true)
+        };
         let undialled = snapshots.iter().filter(|(_, s)| undialled(s)).count();
         seen.states.first_dial = u32::try_from(undialled).unwrap_or(u32::MAX);
         let since = (self.refused_since.lock()).unwrap_or_else(PoisonError::into_inner);
