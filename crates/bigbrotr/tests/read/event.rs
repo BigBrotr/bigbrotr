@@ -192,12 +192,13 @@ mod event_relays {
     }
 }
 
-// Property: `event` reads the file, because it says which counts and marks this installation can know; with none it
-// exits 2, names the file and prints no document. The signed event (`--raw`) and the relays (`--relays`) hold nothing of
-// the file, so they are printed without one. The document has the counts of the core. Source of truth:
-// docs/spec/api.md#res-event (`references`, `marks`), docs/spec/cli.md#exit-codes, and the rows written here.
+// Property: `event` reads the file, because it says which counts and marks this installation can know; with none it goes
+// by the defaults, and one warning names the file. The signed event (`--raw`) and the relays (`--relays`) hold nothing of
+// the file, so they are printed without one and with no warning. The document has the counts of the core. Source of
+// truth: docs/spec/api.md#res-event (`references`, `marks`), docs/spec/cli.md#file-with-an-error, and the rows written
+// here.
 #[tokio::test]
-async fn the_document_needs_the_file() {
+async fn the_document_goes_on_without_the_file() {
     let (db, env) = pages::installed(1, record::now_ms()).await;
     let now = u64::try_from(record::now_ms() / 1000).unwrap();
     let ev = |n: u64, kind: u16, tags: Vec<Vec<String>>| Ev {
@@ -230,20 +231,29 @@ async fn the_document_needs_the_file() {
             _ => (*name, value.clone()),
         })
         .collect();
-    let out = bigbrotr(&["event", &cited.id], &without, "");
+    let out = bigbrotr(&["event", &cited.id, "--json"], &without, "");
     let said = text(&out.stderr);
-    assert_eq!(
-        (out.status.code(), text(&out.stdout)),
-        (Some(2), String::new())
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    let by_default: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(by_default["marks"], doc["marks"]);
+    assert_eq!(by_default["references"], doc["references"]);
+    assert!(
+        said.lines().count() == 1 && said.contains(missing) && said.contains("the defaults"),
+        "{said}"
     );
-    assert!(said.contains(missing), "{said}");
     // no epoch of collect is here, whose end is the default instant
     let at = now.to_string();
     for (args, holds) in [
         (&["--raw"][..], cited.pubkey.as_str()),
         (&["--relays", "--at", &at], "wss://r001.example"),
     ] {
-        let shown = pages::printed(&[&["event", &cited.id], args].concat(), &without);
+        let out = bigbrotr(&[&["event", &cited.id], args].concat(), &without, "");
+        let (shown, said) = (text(&out.stdout), text(&out.stderr));
+        assert_eq!(
+            (out.status.code(), said.as_str()),
+            (Some(0), ""),
+            "{args:?}"
+        );
         assert!(shown.contains(holds), "{args:?}: {shown}");
     }
 }

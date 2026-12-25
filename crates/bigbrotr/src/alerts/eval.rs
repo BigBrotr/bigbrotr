@@ -2,18 +2,20 @@
 //! ticks before left (`Previous`) and the clock, so a test drives it over any span of injected time. It gives the
 //! `alert_state` row of each rule (kept in `Previous`), the rules that started or ended at this tick and the verdict.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{Pending, Verdict};
 use bigbrotr_query::status::roles::COLLECTION_PAUSED;
 use bigbrotr_query::status::verdict;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
+use bigbrotr_store::pg::rows::role_status::RESTARTS_MS;
 
 use super::{INSERT_REJECTED, Inputs, NOTHING_LIVE, REFUSED_MS, RULES, Rule, Severity, rule, said};
 
 /// What the evaluation keeps from one tick to the next: per rule the onset of its condition and its row, the last
-/// reading of the engine counter of rejected inserts, and the refusals that have not ended their alert.
+/// reading of the engine counter of rejected inserts, the refusals that have not ended their alert, and the starts of the
+/// engines.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Previous {
     rules: BTreeMap<&'static str, Held>,
@@ -21,6 +23,33 @@ pub(crate) struct Previous {
     rejected: Option<u64>,
     /// The refusals with less than `REFUSED_MS` between one and the next, and the time of the last.
     refused: Option<(u64, i64)>,
+    starts: Starts,
+}
+
+/// The starts of the two engines as the ticks of this process saw them. Those of a role stand in PostgreSQL.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Starts {
+    /// The first evaluation, Unix ms: no start before it is here.
+    first_ms: Option<i64>,
+    /// Per engine: its start at the last reading, and when each start of the last 10 min was seen.
+    seen: BTreeMap<&'static str, (i64, VecDeque<i64>)>,
+}
+
+impl Starts {
+    /// The starts of `name` in the last 10 min, with the one at `since_ms` when it is more than `same_ms` from the last
+    /// that was read. The first reading is no start: nothing tells whether it is one.
+    fn of(&mut self, name: &'static str, since_ms: i64, same_ms: i64, now_ms: i64) -> usize {
+        let none = || (since_ms, VecDeque::new());
+        let (since, seen) = self.seen.entry(name).or_insert_with(none);
+        if (since_ms - *since).abs() > same_ms {
+            *since = since_ms;
+            seen.push_back(now_ms);
+        }
+        while seen.front().is_some_and(|t| now_ms - t > RESTARTS_MS) {
+            seen.pop_front();
+        }
+        seen.len()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -174,8 +203,9 @@ impl Previous {
     }
 
     /// The inputs with what only the ticks before tell, and the memory of this tick: the rejected inserts since the
-    /// last reading (a value below it is a server restart: the new value), with those of the 10 min before it. A
-    /// process that finds the alert firing saw no refusal: the 10 min count from its first tick.
+    /// last reading (a value below it is a server restart: the new value), with those of the 10 min before it, and the
+    /// starts of each engine in the last 10 min. A process that finds the alert firing saw no refusal: the 10 min count
+    /// from its first tick.
     fn count(&self, i: &Inputs, now_ms: i64) -> (Inputs, Previous) {
         let mut next = self.clone();
         let mut counted = i.clone();
@@ -197,6 +227,16 @@ impl Previous {
         };
         counted.refused = next.refused.map(|(inserts, _)| inserts);
         next.rejected = i.rejected_total.or(self.rejected);
+        // Until this process has seen the last 10 min, a count that fires nothing ends no alert of the one before it.
+        let first_ms = *next.starts.first_ms.get_or_insert(now_ms);
+        let is_new = now_ms - first_ms <= RESTARTS_MS;
+        let mut engine = |name, started: Option<i64>, same_ms| {
+            let n = next.starts.of(name, started?, same_ms, now_ms);
+            (n > 1 || !is_new).then_some(n)
+        };
+        // ClickHouse gives its start to the second.
+        counted.postgres_restarts = engine("postgres", i.postgres_started_ms, 0);
+        counted.clickhouse_restarts = engine("clickhouse", i.clickhouse_started_ms, 2_000);
         (counted, next)
     }
 }

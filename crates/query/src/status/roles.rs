@@ -46,6 +46,17 @@ pub fn held(stage: Option<&str>) -> &'static str {
 pub const COLLECTION_PAUSED: &str = "CollectionPaused";
 /// The rule of a ClickHouse that does not answer.
 pub const ENGINE_DOWN: &str = "EngineDown";
+/// The rules of an engine that starts again and again: each start ends the connections of every role.
+pub const POSTGRES_RESTARTS: &str = "PostgresRestarts";
+pub const CLICKHOUSE_RESTARTS: &str = "ClickHouseRestarts";
+/// The rules that explain a role that is down or late and a chain that stands still (docs/spec/flow.md#one-message): the
+/// verdict names one of them first.
+pub const CAUSES: [&str; 4] = [
+    COLLECTION_PAUSED,
+    ENGINE_DOWN,
+    POSTGRES_RESTARTS,
+    CLICKHOUSE_RESTARTS,
+];
 /// The word of a `RoleDown` value that restarts fired: its fix follows from it.
 const RESTARTED: &str = " restarted ";
 /// The names of collect and of maintain in the rows of the roles.

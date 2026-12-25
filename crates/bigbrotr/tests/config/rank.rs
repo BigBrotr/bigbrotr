@@ -3,8 +3,8 @@
 
 use super::outward::{findings, key_beside, value};
 use super::*;
-use crate::config::Service;
 use crate::config::role::for_role;
+use crate::config::{Layout, Service, Split};
 
 /// The first row of the vectors of docs/spec/nip85.md#service-key: the secret, its seed, the hash, the secret of the
 /// service key and its npub.
@@ -383,75 +383,95 @@ fn rank_publish_check_block() {
     );
 }
 
-/// Property: with a seed the bound of the ranking, 1/16 of `memory`, is a part of maintain and once more of serve, comes
-/// off before the shares and is in the memory that a fix names; with none each part is as before. The memory limits of
-/// the two roles have it, and all parts together are `memory`. Source of truth: docs/spec/config.md#shares by hand:
-/// 6 GB / 16 = 375 MB; 62/28/7/3% of 6 GB - 2 GiB - 2 x 375 MB.
+/// Property: with a seed the bound of the ranking, 1/16 of `memory`, is a part of maintain and once more of serve, beside
+/// what the two need, and is in the memory that a fix names; with none each part is as before. All parts together are
+/// `memory`, and every service that takes a number from the split takes the same. Source of truth:
+/// docs/spec/config.md#shares by hand: 6 GB / 16 = 375 MB; of the 2,383,510,912 B that the needs and twice the bound
+/// leave, 69% to ClickHouse and 31% to collect.
 #[test]
 fn shares_with_rank_bound() {
     let seeded = format!("[rank]\nseeds = [\"{SEED}\"]\n");
     let (path, folder) = installation("bound", &seeded, &[]);
     let (doc, text) = checked(&path, &folder, None);
     let m = doc.memory.as_ref().unwrap();
-    let rest = 6_000_000_000_u64 - 2_147_483_648 - 2 * 375_000_000;
-    assert_eq!((m.rank_bytes, m.fixed_bytes), (375_000_000, 2_522_483_648));
-    let shares = [
-        m.clickhouse_bytes,
-        m.collect_bytes,
-        m.serve_bytes,
-        m.postgres_bytes,
-    ];
-    let mut expected = [62, 28, 7, 3].map(|part| rest * part / 100);
-    expected[2] += 375_000_000;
-    assert_eq!(shares, expected);
-    let lost = 6_000_000_000 - m.fixed_bytes - shares.iter().sum::<u64>();
+    assert_eq!(m.rank_bytes, 375_000_000);
+    let parts: Vec<(&str, u64)> = m
+        .parts
+        .iter()
+        .map(|p| (p.service.as_str(), p.bytes))
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            ("clickhouse", 1_342_177_280 + 1_644_622_529),
+            ("collect", 786_114_304 + 738_888_382),
+            ("postgres", 268_435_456),
+            ("serve", 268_435_456 + 375_000_000),
+            ("census", 134_217_728),
+            ("maintain", 67_108_864 + 375_000_000),
+        ]
+    );
+    let lost = 6_000_000_000 - parts.iter().map(|(_, bytes)| bytes).sum::<u64>();
     assert!(lost < 4, "{lost}");
     assert_eq!(doc.rank.as_ref().unwrap().bound_bytes, 375_000_000);
     assert!(
-        text.contains(
-            "maintain 1.45\n            (maintain and serve with 0.38 each for the ranking, 1/16 of memory)"
-        ),
+        text.contains("0.44 GB  its jobs, and 0.38 GB for the ranking"),
         "{text}"
     );
     let split = |service| {
         let start = for_role(&path, service, today(), Some(Ok(fixture(3_000_000)))).unwrap();
-        crate::config::Split::of(6_000_000_000, start.config.helpers())
+        start.keys.unwrap().split
     };
-    assert_eq!(split(Service::Maintain).maintain, 1_448_741_824);
-    assert_eq!(split(Service::Serve).serve, m.serve_bytes);
+    assert_eq!(split(Service::Maintain).maintain, m.bytes("maintain"));
+    assert_eq!(split(Service::Serve).serve, m.bytes("serve"));
     assert_eq!(split(Service::Maintain), split(Service::Collect));
     assert_eq!(split(Service::Maintain), split(Service::Migrate));
 
     let (path, folder) = installation("no-bound", "", &[]);
     let (plain, _) = checked(&path, &folder, None);
-    let p = plain.memory.unwrap();
-    assert_eq!((p.rank_bytes, p.fixed_bytes), (0, 2_147_483_648));
-    assert!(p.collect_bytes > m.collect_bytes);
-    // What a fix names holds the sockets with the bound inside it, to the last byte.
-    let need = doc.collect.unwrap().need_bytes;
-    let helpers = crate::config::Helpers {
-        rank: true,
-        ..Default::default()
-    };
-    let of = |memory| crate::config::Split::of(memory, helpers).collect;
-    let plain_need = plain.collect.unwrap().need_bytes;
-    let share = (plain_need - 2_147_483_648) * 28 / 100;
-    assert!(
-        of(need) >= share && of(need - 100) <= share,
-        "{need} {share}"
-    );
+    let p = plain.memory.as_ref().unwrap();
+    assert_eq!((p.rank_bytes, p.bytes("maintain")), (0, 67_108_864));
+    assert!(p.bytes("collect") > m.bytes("collect"));
+    // What a fix names holds the bound beside the need of each service, to the last bytes: 8/7 of the need without it.
+    let need = |doc: ConfigCheckDoc| doc.collect.unwrap().need_bytes;
+    let (with, without) = (need(doc), need(plain));
+    assert_eq!(without, 2_866_489_088);
+    assert!(with.abs_diff(without * 8 / 7) < 20, "{with} {without}");
+}
+
+/// Property (#2774): with a place database the census has room for two editions of a city file beside its checks, in the
+/// file of each role that takes a number from the split too, and the smallest memory holds it. Source of truth: the size
+/// of the city file DB-IP City Lite of December 2026, 125,263,009 B, and docs/spec/config.md#shares.
+#[test]
+fn place_databases_have_their_memory() {
+    let need = |doc: &ConfigCheckDoc| doc.collect.as_ref().unwrap().need_bytes;
+    let (path, folder) = installation("no-places", "", &[]);
+    let (plain, _) = checked(&path, &folder, None);
+    for key in ["geo_database", "asn_database"] {
+        let table = format!("[census]\n{key} = \"geo/file.mmdb\"\n");
+        let (path, folder) = installation(key, &table, &[]);
+        let (doc, _) = checked(&path, &folder, None);
+        let census = doc.memory.as_ref().unwrap().bytes("census");
+        assert!(census >= 2 * 125_263_009 + (64 << 20), "{key}: {census}");
+        assert_eq!(need(&doc) - need(&plain), census - (128 << 20), "{key}");
+        for service in [Service::Collect, Service::Maintain, Service::Migrate] {
+            let start = for_role(&path, service, today(), Some(Ok(fixture(3_000_000)))).unwrap();
+            assert_eq!(start.keys.unwrap().split.census, census, "{key}");
+        }
+    }
 }
 
 /// Property: at the largest `memory` and need nothing overflows, and a need that no memory holds is none.
 #[test]
 fn bound_at_the_largest_values() {
-    let helpers = crate::config::Helpers {
+    let layout = Layout {
         rank: true,
         tor: true,
+        ..Layout::default()
     };
-    let split = crate::config::Split::of(u64::MAX, helpers);
-    assert!(split.fixed > u64::MAX / 16 && split.clickhouse > split.collect);
-    assert_eq!(crate::config::Split::of(0, helpers).collect, 0);
+    let split = Split::of(u64::MAX, &layout);
+    assert!(split.maintain > u64::MAX / 16 && split.clickhouse > split.collect);
+    assert_eq!(layout.holding(0, u64::MAX), None);
 }
 
 mod nip85 {

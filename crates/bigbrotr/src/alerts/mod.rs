@@ -30,7 +30,10 @@ use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, PARTS_HOT};
 use crate::status::{self, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
-use bigbrotr_query::status::roles::{COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN, role_name};
+use bigbrotr_query::status::roles::{
+    CAUSES, CLICKHOUSE_RESTARTS, COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN, POSTGRES_RESTARTS,
+    role_name,
+};
 pub(crate) use bigbrotr_query::status::roles::{
     LATE_MS, ROLE_DOWN, ROLE_LATE, RoleRow, held, roles, roles_down, roles_late,
 };
@@ -155,6 +158,13 @@ pub(crate) struct Inputs {
     /// The history credit of collect, bytes; `None` without a fresh part of collect: the tick of a job writes credit 0
     /// into a fresh row (docs/spec/flow.md#governor).
     pub(crate) credit: Option<u64>,
+    /// When each engine last started, as maintain read it at this tick; `None` while it was not read.
+    pub(crate) postgres_started_ms: Option<i64>,
+    pub(crate) clickhouse_started_ms: Option<i64>,
+    /// The starts of each engine in the last 10 min that the evaluation saw (`Previous::count`); `None` as above, and for
+    /// a count that fires nothing while the process is younger than that.
+    pub(crate) postgres_restarts: Option<usize>,
+    pub(crate) clickhouse_restarts: Option<usize>,
     /// The column `rejected` of the `governor` row: `RejectedInserts` of the engine since its start.
     pub(crate) rejected_total: Option<u64>,
     /// The inserts that the engine rejected with less than `REFUSED_MS` between them, from the evaluations before
@@ -223,6 +233,8 @@ impl Inputs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Beside {
     pub(crate) engine_silent_ms: i64,
+    pub(crate) postgres_started_ms: Option<i64>,
+    pub(crate) clickhouse_started_ms: Option<i64>,
     /// `None`: no backup target.
     pub(crate) backup: Option<Backup>,
     /// With an explicit `[collect] relays` list: its relays with no answer since a failed round.
@@ -269,12 +281,22 @@ fn with_target(i: &Inputs) -> bool {
     i.backup.is_some()
 }
 
+/// The value of an engine that started again more than once in 10 min (start value). One restart is that of an upgrade or
+/// of a new limit. The value names the key, because `status` shows of a fix only its commands.
+fn restarted(service: &str, restarts: Option<usize>) -> Option<String> {
+    let n = restarts.filter(|n| *n > 1)?;
+    Some(format!(
+        "{service} started again {n} times in 10 min, most often for lack of memory: raise {service} in \
+         [resources.memory_parts]"
+    ))
+}
+
 /// How many addresses `RelayMapCycle` names.
 const NAMED: usize = 20;
 /// How many tables `DerivedLag` names: after a restore each of them waits.
 const TABLES_NAMED: usize = 3;
 
-/// The rules, those of a full disk, of a dead engine and of no live relay first: they are the cause of others. The
+/// The rules, those of a full disk, of an engine and of no live relay first: they are the cause of others. The
 /// conditions are start values.
 pub(crate) const RULES: &[Rule] = &[
     Rule {
@@ -317,6 +339,36 @@ pub(crate) const RULES: &[Rule] = &[
               `docker compose logs clickhouse --tail 50`",
     },
     Rule {
+        name: POSTGRES_RESTARTS,
+        severity: Severity::Critical,
+        when: "PostgreSQL started again more than once in 10 min",
+        condition: |i| restarted("postgres", i.postgres_restarts),
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        because: &[COLLECTION_PAUSED],
+        read: |i, _| i.postgres_restarts.is_some(),
+        says: "PostgreSQL ended the connections of every role and started again, more than once; the usual cause is its \
+               part of the memory",
+        fix: "`docker compose logs postgres --tail 50` (signal 9: the kernel ended a process for its memory); a larger postgres in [resources.memory_parts] of \
+              bigbrotr.toml, then `bigbrotr config env && docker compose up -d`",
+    },
+    Rule {
+        name: CLICKHOUSE_RESTARTS,
+        severity: Severity::Critical,
+        when: "ClickHouse started again more than once in 10 min",
+        condition: |i| restarted("clickhouse", i.clickhouse_restarts),
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        because: &[COLLECTION_PAUSED],
+        read: |i, _| i.clickhouse_restarts.is_some(),
+        says: "ClickHouse ended the connections of every role and started again, more than once; the usual cause is its \
+               part of the memory",
+        fix: "`docker compose logs clickhouse --tail 50`; a larger clickhouse in [resources.memory_parts] of \
+              bigbrotr.toml, then `bigbrotr config env && docker compose up -d`",
+    },
+    Rule {
         name: NOTHING_LIVE,
         severity: Severity::Critical,
         when: "collect asks relays and none has a live subscription for 10 min",
@@ -343,7 +395,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 5 * 60,
         at_once: None,
         exists: with_collect,
-        because: &[COLLECTION_PAUSED, ENGINE_DOWN],
+        because: &CAUSES,
         read: |i, _| i.live_lag_p95_s.is_some(),
         says: "the chain of live or the engine cannot keep up",
         fix: "`bigbrotr status collect` names the slow stage; with parts high, `bigbrotr status history`",
@@ -356,7 +408,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 30 * 60,
         at_once: None,
         exists: with_collect,
-        because: &[COLLECTION_PAUSED, ENGINE_DOWN],
+        because: &CAUSES,
         read: |i, _| i.credit.is_some(),
         says: "history has had no credit for half an hour: the engine is saturated (parts, merges or disk) or cannot be \
                read, or the day's share of the monthly transfer limit is spent",
@@ -411,7 +463,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 60 * 60,
         at_once: None,
         exists: always,
-        because: &[COLLECTION_PAUSED, ENGINE_DOWN],
+        because: &CAUSES,
         read: |i, _| i.behind.is_some(),
         says: "searches by id or tag, or statistics, are incomplete",
         fix: "`bigbrotr doctor` names what is not whole; `docker compose logs maintain --tail 50` has the error of a job \
@@ -542,7 +594,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        because: &[COLLECTION_PAUSED, ENGINE_DOWN],
+        because: &CAUSES,
         // A role that ends at each start is down through all of them, with one post.
         read: |i, w| !i.roles.iter().any(|r| r.starts && says(w, r.role)),
         says: "the role is down or restarts again and again",
@@ -556,7 +608,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 60,
         at_once: None,
         exists: always,
-        because: &[COLLECTION_PAUSED, ENGINE_DOWN],
+        because: &CAUSES,
         read: in_rows,
         says: "the role runs, and its ticks wait: an engine or the disk is slow",
         fix: "`bigbrotr status collect` names the slow stage; `docker compose logs <role> --tail 50`",
@@ -709,7 +761,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 10 * 60,
         at_once: None,
         exists: always,
-        because: &[COLLECTION_PAUSED, ENGINE_DOWN],
+        because: &CAUSES,
         read: |i, _| i.parts.is_some(),
         says: "merges fall behind the inserts: the parts of one partition pile up",
         fix: "`bigbrotr status collect -v` (engine line); `bigbrotr status history`",
@@ -725,7 +777,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 10 * 60,
         at_once: None,
         exists: always,
-        because: &[COLLECTION_PAUSED, ENGINE_DOWN],
+        because: &CAUSES,
         read: |i, _| i.chain.is_some(),
         says: "the chain of history uses more than half of each epoch: the engine or the disk slows the writer",
         fix: "`bigbrotr status history` (writes and parts lines)",
@@ -886,6 +938,10 @@ pub(crate) fn inputs(
         collects: keys.collects,
         fresh: g.is_some(),
         engine_silent_ms: beside.engine_silent_ms,
+        postgres_started_ms: beside.postgres_started_ms,
+        clickhouse_started_ms: beside.clickhouse_started_ms,
+        postgres_restarts: None,
+        clickhouse_restarts: None,
         live,
         paused,
         // With a live relay 0 says that no copy waits; with none it says nothing.

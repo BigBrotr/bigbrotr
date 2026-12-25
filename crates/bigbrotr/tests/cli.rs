@@ -2312,11 +2312,13 @@ async fn store_commands_take_disk_free_min_of_the_file() {
     let (ch, pg) = urls(&db);
     let file =
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.toml", db.name()));
-    let text = std::fs::read_to_string(example()).unwrap().replacen(
-        "memory = \"6GB\"",
-        "memory = \"6GB\"\ndisk_free_min = \"200GB\"",
+    let example = std::fs::read_to_string(example()).unwrap();
+    let text = example.replacen(
+        "memory = \"7GB\"",
+        "memory = \"7GB\"\ndisk_free_min = \"200GB\"",
         1,
     );
+    assert_ne!(text, example, "the example has no memory = \"7GB\" line");
     std::fs::write(&file, text).unwrap();
     let with_file = [
         ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),

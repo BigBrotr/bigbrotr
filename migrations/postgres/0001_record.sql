@@ -340,13 +340,16 @@ CREATE TABLE installation (              -- one row, written by migrate: the id 
 
 INSERT INTO installation (one) VALUES (true) ON CONFLICT DO NOTHING;
 
-CREATE TABLE epoch_journal (             -- v0.2: one row per epoch of collect whose bodies are written and that is not acknowledged (flow.md#epoch); collect only: an import (v0.4) writes none
-  epoch    bigint PRIMARY KEY,           -- the number of the epoch; a retry writes the row again; a writer numbers its next epoch above every batch and journal row
+CREATE TABLE epoch_journal (             -- v0.2: the epochs of collect whose bodies are written and that are not acknowledged (flow.md#epoch), in rows of at most 5,000 entries and 5,000 samples; one transaction writes all rows of an epoch and one deletes them; collect only: an import (v0.4) writes none
+  epoch    bigint NOT NULL,              -- the number of the epoch; a retry writes the rows again; a writer numbers its next epoch above every batch and journal row
+  part     integer NOT NULL DEFAULT 0,   -- the place of the row among those of its epoch, from 0
+  parts    integer NOT NULL DEFAULT 1,   -- how many rows the epoch has: a reader takes no part of it for the whole
   ins      integer NOT NULL,             -- insert day of the epoch's sightings
   n        integer NOT NULL,             -- entries in rows
   rows     bytea NOT NULL,                -- n entries of 88 B, one for each sighting of a body of the epoch: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, first_seen 8 (ms), level 1 (the stored number at which the body arrives, 0 when the store held it before the epoch: api.md#arrival); little-endian; relay, method and first_seen 0 for a body with no sighting (provenance off)
   m        integer NOT NULL DEFAULT 0,   -- v0.3: samples rows in samples
-  samples  bytea NOT NULL DEFAULT ''     -- v0.3: m `samples` rows of the epoch's final session rows, 64 B each in the column order of data.md#samples: relay 4, session 8, id 32, created_at 8, kind 2, claim 1, outcome 1 (the stored numbers), asked_at 8 (ms); little-endian; their ins is the row's ins
+  samples  bytea NOT NULL DEFAULT '',    -- v0.3: m `samples` rows of the epoch's final session rows, 64 B each in the column order of data.md#samples: relay 4, session 8, id 32, created_at 8, kind 2, claim 1, outcome 1 (the stored numbers), asked_at 8 (ms); little-endian; their ins is the row's ins
+  PRIMARY KEY (epoch, part)
 );
 
 CREATE TABLE collect_fence (             -- v0.3: one row, written by migrate (id 1, ON CONFLICT DO NOTHING); the first take of the collect lock by each writer, and a prune that removes events before it reads the collect lock, replace the token (collect.md#collect-fence)

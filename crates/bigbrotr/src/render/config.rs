@@ -4,7 +4,9 @@
 
 use std::fmt::Write;
 
-use bigbrotr_query::config::{CollectPlan, FilterPlan, MemorySplit, Threshold, TrafficPlan};
+use bigbrotr_query::config::{
+    CollectPlan, FilterPlan, MemoryPart, MemorySplit, Threshold, TrafficPlan,
+};
 use bigbrotr_store::applied::engines;
 use serde_json::Value;
 
@@ -17,7 +19,7 @@ use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
 use crate::config::exposed::{ExposedDoc, MARKED, restricted_events};
-use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
+use crate::config::{Cause, Finding, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{
@@ -683,37 +685,19 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     ) else {
         return;
     };
-    let tor = if m.tor_bytes > 0 {
-        format!("{DOT}tor {}", gb(m.tor_bytes))
-    } else {
-        String::new()
-    };
     let written = |key: &str| {
         let value = doc.values.iter().find(|v| v.key == key);
         value.map_or("", |v| v.written.as_str())
     };
-    let memory = [
-        format!(
-            "{} → clickhouse {} GB{DOT}collect {}{DOT}serve {}",
-            written("resources.memory"),
-            gb(m.clickhouse_bytes),
-            gb(m.collect_bytes),
-            gb(m.serve_bytes),
-        ),
-        format!(
-            "postgres {}{DOT}fixed first: census {}{DOT}maintain {}{tor}",
-            gb(m.postgres_bytes),
-            gb(GIB),
-            gb(m.fixed_bytes - m.tor_bytes - GIB),
-        ),
-    ];
-    let memory = memory.into_iter().chain((m.rank_bytes > 0).then(|| {
-        format!(
-            "(maintain and serve with {} each for the ranking, 1/16 of memory)",
-            gb(m.rank_bytes)
-        )
-    }));
-    let memory: Vec<String> = memory.collect();
+    let part = |p: &MemoryPart| format!("{:<11}{:>6} GB  {}", p.service, gb(p.bytes), p.why);
+    let whole = format!(
+        "{} for the whole installation:",
+        written("resources.memory")
+    );
+    let memory: Vec<String> = [whole]
+        .into_iter()
+        .chain(m.parts.iter().map(part))
+        .collect();
     summary(s, style, "memory", &memory);
 
     if e.collects {
@@ -776,7 +760,7 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     if let Some(search) = &e.search {
         let lines = search_lines(
             search,
-            m.clickhouse_bytes,
+            m.bytes("clickhouse"),
             e.seeds_date.as_deref().unwrap_or_default(),
         );
         summary(s, style, "search", &lines);
@@ -807,7 +791,7 @@ fn collect_lines(m: &MemorySplit, c: &CollectPlan, style: &Style) -> Vec<String>
     let mut collect = vec![format!(
         "needs {} of its {} GB",
         gb(needs),
-        gb(m.collect_bytes)
+        gb(m.bytes("collect"))
     )];
     let of_needs = [
         format!(
@@ -1176,7 +1160,7 @@ fn search_lines(p: &SearchPlan, share: u64, seeds_date: &str) -> Vec<String> {
     vec![
         text_index(disk, p.month_bytes, p.at_most),
         format!(
-            "memory {least}{} GB of the clickhouse share {} GB,",
+            "memory {least}{} GB of the clickhouse part {} GB,",
             gb(index),
             gb(share)
         ),
@@ -1228,14 +1212,11 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
     let (Some(m), Some(c), Some(d)) = (&doc.memory, &doc.collect, &doc.disk) else {
         return;
     };
+    for part in &m.parts {
+        let _ = writeln!(s, "memory.parts.{}\t{}\tcomputed", part.service, part.bytes);
+    }
     for (k, v) in [
-        ("memory.fixed_bytes", m.fixed_bytes),
-        ("memory.tor_bytes", m.tor_bytes),
         ("memory.rank_bytes", m.rank_bytes),
-        ("memory.clickhouse_bytes", m.clickhouse_bytes),
-        ("memory.collect_bytes", m.collect_bytes),
-        ("memory.serve_bytes", m.serve_bytes),
-        ("memory.postgres_bytes", m.postgres_bytes),
         ("collect.dedupe_map_bytes", c.dedupe_map_bytes),
         ("collect.socket_room", c.socket_room),
         ("collect.live", c.live),

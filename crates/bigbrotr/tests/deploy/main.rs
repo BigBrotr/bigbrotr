@@ -7,9 +7,10 @@
 //! `cli` service of an install folder: cli.rs, `./bigbrotr` and the service `reader`: reader.rs, and the paths that `import` and `export` take in it: io.rs; the files
 //! that `config env` generates: config_env.rs, and on real containers: generated.rs; the completion scripts:
 //! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the release compose.yaml, and its stack on
-//! real containers: stack.rs, its first start: ready.rs, the repairs that its screens print: fixes.rs, how an edit
-//! reaches its roles: apply.rs, its backup on a full disk: backup.rs, its network: network.rs, and what each role of it
-//! sends and logs: security_run.rs; the scripts of the builds of hosted CI: builds.rs; the rules of the shipped seed
+//! real containers: stack.rs, its first start: ready.rs, the memory that `init` proposes for it: memory.rs, the repairs that
+//! its screens print: fixes.rs, how an edit reaches its roles: apply.rs, its backup on a full disk: backup.rs, its
+//! network: network.rs, and what each role of it sends and logs: security_run.rs; the scripts of the builds of hosted CI:
+//! builds.rs; the rules of the shipped seed
 //! list: seeds.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -37,6 +38,7 @@ mod init;
 mod install;
 mod io;
 mod logs;
+mod memory;
 mod moves;
 mod network;
 mod postgres;
@@ -145,7 +147,7 @@ fn tracer_files_agree() {
 
 // Property: config check accepts config/tracer.toml with the seed list that the stack gives it, and the mem_limit of
 // collect in compose.yaml is the collect share of its memory. Source of truth: docs/spec/config.md#shares, the
-// formula computed here (shares).
+// formula computed here (collect_part).
 #[test]
 fn collect_limit_is_its_share() {
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
@@ -158,7 +160,7 @@ fn collect_limit_is_its_share() {
     assert!(out.status.success(), "config check: {doc}");
 
     let table: toml::Table = read("config/tracer.toml").parse().unwrap();
-    let (_, share, _) = shares(table["resources"]["memory"].as_str().unwrap());
+    let share = collect_part(table["resources"]["memory"].as_str().unwrap());
 
     let compose = read("compose.yaml");
     let collect = compose
@@ -303,12 +305,12 @@ fn image_toolchain_is_pinned() {
     );
 }
 
-/// The shares of docs/spec/config.md#shares for `memory = "<N>GB"` (GB = 10^9 bytes, the parser of config check), in
-/// bytes: (ClickHouse, collect, PostgreSQL). fixed = census 1 GiB + maintain 1 GiB; each share rounds down.
-fn shares(memory: &str) -> (u64, u64, u64) {
+/// The part of collect of docs/spec/config.md#shares for `memory = "<N>GB"` (GB = 10^9 bytes, the parser of config
+/// check), in bytes: its need and 31% of what the needs of all services leave, by the table of a file with no seeds, no
+/// Tor and the relay on.
+fn collect_part(memory: &str) -> u64 {
     let gb: u64 = memory.strip_suffix("GB").unwrap().parse().unwrap();
-    let rest = gb * 1_000_000_000 - 2 * (1 << 30);
-    (rest * 62 / 100, rest * 28 / 100, rest * 3 / 100)
+    786_114_304 + (gb * 1_000_000_000 - 2_866_489_088) * 31 / 100
 }
 
 /// The cores of this process, as the `cpuset` of a service: the containers of a test stay on them too, because the others

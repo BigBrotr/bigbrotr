@@ -41,7 +41,7 @@ use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::status::Limits;
-use bigbrotr_serve::settings::Settings;
+use bigbrotr_serve::settings::{Settings, Surface};
 use bigbrotr_store::lookup;
 use bigbrotr_store::ops::backup::manifest::KEEP_DAYS;
 use schemars::JsonSchema;
@@ -64,8 +64,9 @@ pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    CENSUS, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Helpers, MESSAGE_POOL,
-    POOL_FLOOR, QuietHour, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
+    Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Layout, MESSAGE_POOL,
+    POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list, census_gap, need,
+    sockets_of_need, whole_gb,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
@@ -73,17 +74,16 @@ use filters::Filters;
 pub(crate) use identity::{IDENTITY_NPUB, Identity, alone, needs, source};
 pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
-pub(crate) use loaded::loaded;
+pub(crate) use loaded::{loaded, why};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{
     BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, start,
 };
 use seeds::Seeds;
-pub(crate) use size::{GB, GIB};
+pub(crate) use size::GB;
 use size::{KIB, SizeError};
 
-pub(crate) const SMALLEST_MEMORY: u64 = 6 * GB;
 const MIN_EVENT_SIZE: u64 = KIB;
 const MAX_EVENT_SIZE: u64 = 512 * KIB;
 /// The days that the walk by arrival goes back by default: as long as the backups stay (start value).
@@ -126,6 +126,7 @@ pub(crate) struct Config {
     pub(crate) serve: Settings,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
     pub(crate) memory: Option<u64>,
+    pub(crate) memory_parts: Parts,
     pub(crate) cores: Cores,
     pub(crate) disk_free_min: DiskFreeMin,
     /// Bytes a second; `None`: no limit (`"0"`).
@@ -161,6 +162,7 @@ impl Default for Config {
             rank: Rank::default(),
             serve: Settings::default(),
             memory: None,
+            memory_parts: Parts::default(),
             cores: Cores::Auto,
             disk_free_min: DiskFreeMin::Auto,
             bandwidth: Some(BANDWIDTH),
@@ -198,11 +200,15 @@ impl Config {
         self.networks.contains(&Network::Tor)
     }
 
-    /// What takes memory before the shares.
-    pub(crate) fn helpers(&self) -> Helpers {
-        Helpers {
+    /// What the split of `memory` follows.
+    pub(crate) fn layout(&self) -> Layout {
+        Layout {
             tor: self.tor(),
             rank: !self.rank.seeds.is_empty(),
+            relay: self.serve.surfaces.contains(&Surface::Relay),
+            places: self.census.geo_database.is_some() || self.census.asn_database.is_some(),
+            collects: self.collects(),
+            parts: self.memory_parts,
         }
     }
 
@@ -310,6 +316,7 @@ impl Since {
 #[derive(Debug)]
 pub(crate) struct FromKeys {
     pub(crate) memory: u64,
+    pub(crate) layout: Layout,
     pub(crate) split: Split,
     pub(crate) message_limit: u64,
     /// `Config::collects`.
@@ -357,9 +364,11 @@ impl Deref for Derived {
 
 impl FromKeys {
     fn of(config: &Config, memory: u64, today: Date) -> FromKeys {
+        let layout = config.layout();
         FromKeys {
             memory,
-            split: Split::of(memory, config.helpers()),
+            layout,
+            split: Split::of(memory, &layout),
             message_limit: config.max_event_size + MESSAGE_MARGIN,
             collects: config.collects(),
             relays: config.measured(),
@@ -409,9 +418,10 @@ impl Derived {
     pub(crate) fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
         let keys = FromKeys::of(config, memory, today);
         let (split, collects) = (keys.split, keys.collects);
+        let on_networks = seeds.on(&config.networks);
         let load = match &config.relays {
-            Relays::Discovered => Load::discovered(seeds),
-            Relays::Listed(list) => Load::listed(seeds, list.iter().map(RelayUrl::as_str)),
+            Relays::Discovered => Load::discovered(&on_networks),
+            Relays::Listed(list) => Load::listed(&on_networks, list.iter().map(RelayUrl::as_str)),
         };
         let load = if collects { load } else { load.unread() };
         // The relays that collect reads: none where it does not run.
@@ -419,18 +429,13 @@ impl Derived {
         let text = (config.search.enabled && collects)
             .then(|| estimate::text(config, &load, today, seeds));
         let of_text = text.as_ref().and_then(|text| text.as_ref().ok());
+        let layout = keys.layout;
         Derived {
             keys,
             load,
             collect: Collect::of(split.collect, reads, config.bandwidth, config.connections),
-            need: if collects {
-                derived::need(
-                    derived::sockets_of_need(load.relays, config.bandwidth),
-                    config.helpers(),
-                )
-            } else {
-                split.fixed + split.rank
-            },
+            need: derived::need(derived::sockets_of_need(reads, config.bandwidth), &layout)
+                .unwrap_or_else(|| layout.least()),
             estimate: estimate::estimate(config, &load, today, seeds, of_text),
             history_download: estimate::history_download(config, &load, today, seeds),
             text,
@@ -457,7 +462,11 @@ impl Derived {
 
     /// The memory that holds the relays of the computed need and the text index (docs/spec/config.md#search-cost).
     pub(crate) fn memory_need(&self) -> u64 {
-        let of_index = estimate::index_need(self.load.events_per_day, self.text_per_event());
+        let of_index = estimate::index_need(
+            self.load.events_per_day,
+            self.text_per_event(),
+            &self.layout,
+        );
         self.need.max(of_index)
     }
 }
@@ -474,7 +483,7 @@ pub(crate) struct Finding {
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
     /// `url-rules`, `credentials`, `required`, `alert-target`, `time-window`, `since-future`,
     /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `seeds`, `collect-share`,
-    /// `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
+    /// `duplicate-relay`, `out-of-live`, `history-pool`, `registry-relays`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
     /// `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`, `bind-folder`, `generated-files`,
     /// `relay-state`, `machine-memory`, `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`,
     /// `directory`, `geohash`, `geo-places`, `network`, `publish-relays`, `key-file`, `key-separation`, `vantage`,
@@ -521,6 +530,8 @@ pub(crate) struct Checked {
     pub(crate) valid: Option<(Config, Derived)>,
     /// The file when its one error is a seed list that cannot be read (`sound`).
     no_seeds: Option<(Config, FromKeys)>,
+    /// The keys of a file with an error when each of them could be read: what is wrong is what they give together.
+    refused: Option<Config>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
     /// The file as it was read; empty when it was not.
@@ -538,6 +549,19 @@ impl Checked {
     pub(crate) fn sound(self) -> Option<(Config, FromKeys)> {
         let valid = self.valid.map(|(config, derived)| (config, derived.keys));
         valid.or(self.no_seeds)
+    }
+
+    /// The keys for a command that only reads the databases, with the error that stops the roles and does not stop it: a
+    /// build that ships no seed list is none. `None`: a key could not be read.
+    pub(crate) fn readable(&mut self) -> Option<Config> {
+        let valid = self.valid.take().map(|(config, _)| config);
+        let no_seeds = self.no_seeds.take().map(|(config, _)| config);
+        valid.or(no_seeds).or_else(|| self.refused.take())
+    }
+
+    /// The first error that is not a seed list that cannot be read.
+    pub(crate) fn error(&self) -> Option<&Finding> {
+        self.errors.iter().find(|e| e.rule != NO_SEEDS)
     }
 
     /// Reads the key files of this installation as its roles do: a value whose key cannot be used and two files with
@@ -606,13 +630,18 @@ fn checked(mut file: File, seeds: Option<Result<Seeds, String>>) -> Checked {
         return file.finish(Some((config, derived)));
     }
     let but_seeds = file.errors.iter().all(|e| e.rule == NO_SEEDS);
-    let no_seeds = config.memory.filter(|_| but_seeds).map(|memory| {
-        let keys = FromKeys::of(&config, memory, file.today);
-        (config, keys)
-    });
-    Checked {
-        no_seeds,
-        ..file.finish(None)
+    match config.memory.filter(|_| but_seeds) {
+        Some(memory) => {
+            let keys = FromKeys::of(&config, memory, file.today);
+            Checked {
+                no_seeds: Some((config, keys)),
+                ..file.finish(None)
+            }
+        }
+        None => Checked {
+            refused: Some(config),
+            ..file.finish(None)
+        },
     }
 }
 
@@ -815,6 +844,7 @@ impl File {
     ) -> Option<Derived> {
         self.outward(config);
         self.ranking(config);
+        self.memory_parts(config);
         if let Some(Service::Migrate | Service::Maintain) = self.service {
             return None;
         }
@@ -874,6 +904,7 @@ impl File {
             publish_key: None,
             valid,
             no_seeds: None,
+            refused: None,
         }
     }
 
@@ -998,9 +1029,11 @@ impl File {
                 keys::REQUIRED,
                 None,
                 "required",
-                "memory in [resources] is the one required key; write memory = \"6GB\" or more (bigbrotr init \
-                 writes the computed need)"
-                    .into(),
+                format!(
+                    "memory in [resources] is the one required key; write memory = \"{}\" or more (bigbrotr init \
+                     writes the computed need)",
+                    size::text(config.layout().smallest())
+                ),
             );
             self.errors.push(f);
         }
@@ -1588,21 +1621,24 @@ impl File {
         None
     }
 
-    fn memory(&mut self, item: &Item<'_>) -> Option<u64> {
-        let bytes = self.size("resources.memory", item, "11GB")?;
-        if bytes >= SMALLEST_MEMORY {
-            return Some(bytes);
+    /// A key of `[resources.memory_parts]`: `Some(None)` for `"auto"`.
+    fn memory_part(&mut self, part: Part, item: &Item<'_>) -> Option<Option<u64>> {
+        if matches!(item.get_ref(), DeValue::String(s) if s == "auto") {
+            return Some(None);
+        }
+        let key = format!("resources.memory_parts.{}", part.name());
+        let bytes = self.size(&key, item, "1GB")?;
+        if bytes >= part.least() {
+            return Some(Some(bytes));
         }
         let message = format!(
-            "memory = {} is below the smallest supported memory, \"6GB\"; write memory = \"6GB\" or more",
-            self.written(item)
+            "{} = {} is below what the service needs to work, {}; write \"auto\" or a size from \"{}\"",
+            part.name(),
+            self.written(item),
+            size::text(part.least()),
+            size::text(part.least()),
         );
-        self.error_at(
-            "resources.memory",
-            item.span().start,
-            "smallest-memory",
-            message,
-        );
+        self.error_at(&key, item.span().start, "memory-part", message);
         None
     }
 
@@ -2070,8 +2106,8 @@ pub(crate) mod tests {
     #[test]
     fn cold_per_relay_is_a_part_of_the_total() {
         let of = |share: u64| Collect::of(share, 20, Some(BANDWIDTH), Connections::Auto);
-        let at = |memory: u64| of(Split::of(memory, Helpers::default()).collect);
-        for memory in [6, 8, 11] {
+        let at = |memory: u64| of(Split::of(memory, &Layout::default()).collect);
+        for memory in [3, 5, 7] {
             let c = at(memory * GB);
             let of_lane = c.cold_total / 2;
             assert_eq!(
@@ -2096,7 +2132,12 @@ pub(crate) mod tests {
     #[test]
     fn smallest_memory_holds_the_floor() {
         for (tor, rank) in [(false, false), (true, false), (false, true), (true, true)] {
-            let split = Split::of(SMALLEST_MEMORY, Helpers { tor, rank });
+            let layout = Layout {
+                tor,
+                rank,
+                ..Layout::default()
+            };
+            let split = Split::of(layout.least(), &layout);
             let c = Collect::of(split.collect, 100_000, Some(BANDWIDTH), Connections::Auto);
             assert!(c.socket_room > HISTORY_FLOOR, "{tor} {rank}: {c:?}");
             assert_eq!(c.history_pool, HISTORY_FLOOR, "{tor} {rank}");
@@ -2121,7 +2162,7 @@ pub(crate) mod tests {
             let memory = (first(inputs[0]) * 1e9) as u64;
             let relays = first(inputs[1]) as u64;
             let bandwidth = (first(inputs[2]) * 1e6) as u64;
-            let split = Split::of(memory, Helpers::default());
+            let split = Split::of(memory, &Layout::default());
             let c = Collect::of(split.collect, relays, Some(bandwidth), Connections::Auto);
             let what = |w: &str| format!("{} {w}", row("")[col]);
             let sockets = &row("sockets: live + history pool")[col];
@@ -2170,7 +2211,7 @@ pub(crate) mod tests {
         {
             let memory = (first(&case[1]) * 1e9) as u64;
             let relays = first(&case[2]) as u64;
-            let split = Split::of(memory, Helpers::default());
+            let split = Split::of(memory, &Layout::default());
             let c = Collect::of(split.collect, relays, Some(BANDWIDTH), Connections::Auto);
             assert_eq!(c.socket_room, first(&case[3]) as u64, "{}", case[0]);
             let split_cell = case[4].replace(',', "");
@@ -2186,7 +2227,7 @@ pub(crate) mod tests {
         assert_eq!(checked, 6, "the worked cases of config.md#shares");
 
         // A cap takes from the history pool first, down to the floor, then from live.
-        let split = Split::of(24 * GB, Helpers::default());
+        let split = Split::of(24 * GB, &Layout::default());
         let cap = |n| {
             let c = Collect::of(
                 split.collect,

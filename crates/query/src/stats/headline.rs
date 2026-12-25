@@ -4,14 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    AvailableDays, Change, Compared, Complete, Cost, Denominator, Grain, Headline, Missing, Moved,
-    Number, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc, StatsSummaryFormat,
-    SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, questions_of_the_build,
+    AvailableDays, Change, Compare, Compared, Complete, Cost, Denominator, Grain, Headline,
+    Missing, Moved, Number, Period, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc,
+    StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams,
+    questions_of_the_build,
 };
 use clickhouse::Row;
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, Range, When, first_day};
+use super::ask::{Filter, Paging, Range, When};
+use super::compare::other;
 use super::cursor::Cursor;
 use super::frame::{Reads, cite, cut, states};
 use crate::cost::costed;
@@ -399,16 +401,17 @@ impl Log {
 
 /// The first day of the period before the one that begins on `start`.
 fn before(grain: Grain, start: u16) -> Option<u16> {
-    match grain {
-        Grain::Whole => None,
-        Grain::Day => start.checked_sub(1),
-        Grain::Week => start.checked_sub(7),
-        Grain::Month => Some(first_day(month_of(start.checked_sub(1)?))),
-    }
+    let period = match grain {
+        Grain::Whole => return None,
+        Grain::Day => Period::Day,
+        Grain::Week => Period::Week,
+        Grain::Month => Period::Month,
+    };
+    other(Compare::Previous, period, start)
 }
 
 /// The relative change from `before` to `now`; `None` from 0.
-fn relative(before: f64, now: f64) -> Option<f64> {
+pub(super) fn relative(before: f64, now: f64) -> Option<f64> {
     (before != 0.0).then(|| (now - before) / before)
 }
 
@@ -427,7 +430,7 @@ fn is_below(a: &ShownCoverage, b: &ShownCoverage) -> bool {
 }
 
 /// Whether a change between two periods can be that of the collector.
-fn coverage_changed(a: &ShownCoverage, b: &ShownCoverage) -> bool {
+pub(super) fn coverage_changed(a: &ShownCoverage, b: &ShownCoverage) -> bool {
     a.low_coverage || b.low_coverage || is_below(a, b) || is_below(b, a)
 }
 

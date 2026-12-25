@@ -43,8 +43,8 @@ use crate::search::TEXT_INDEX;
 use crate::{Query, ReadError};
 pub use roles::PRUNE;
 use roles::{
-    COLLECT, COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow,
-    down_fix, of_part,
+    CAUSES, COLLECT, COLLECTION_PAUSED, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix,
+    of_part,
 };
 use stages::{Collect, Inputs, LIVE_LAG_S};
 
@@ -391,10 +391,10 @@ pub fn paused_value(free: u64, guards: Guards) -> String {
 }
 
 /// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a disk below the collection
-/// guard (`full`) and a dead engine, which are the cause of the rest; a role that is down; a critical rule that
-/// maintain left firing; a role that is late; `unknown` when no rule was evaluated in the last 3 ticks, because no rule
-/// that fires then means nothing, and `starting` when the roles have just started; the other rules. `migrates`: a
-/// `migrate` lives.
+/// guard (`full`), then a rule of an engine that maintain left firing, which are the cause of the rest (`CAUSES`); a
+/// role that is down; another critical rule that maintain left firing; a role that is late; `unknown` when no rule was
+/// evaluated in the last 3 ticks, because no rule that fires then means nothing, and `starting` when the roles have
+/// just started; the other rules. `migrates`: a `migrate` lives.
 fn judged(
     rules: &[Rule],
     full: Option<String>,
@@ -413,10 +413,9 @@ fn judged(
         };
     }
     let fired = verdict(rules, &rows.iter().collect::<Vec<_>>());
-    let causes = [COLLECTION_PAUSED, ENGINE_DOWN];
     let maintain = maintain.filter(|r| r.state != State::Stopped);
     if maintain.is_some_and(|r| judged_now(r, now_ms))
-        && fired.reason.as_deref().is_some_and(|r| causes.contains(&r))
+        && fired.reason.as_deref().is_some_and(|r| CAUSES.contains(&r))
     {
         return fired;
     }

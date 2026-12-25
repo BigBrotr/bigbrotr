@@ -30,7 +30,7 @@ use crate::alerts::rules_file::rules_file;
 use crate::caller::{NOT_WITH, READS, READS_ALONE, ROLE_HASHES};
 use crate::cli::{Class, Failure};
 use crate::config::{
-    BACKUP_URL, CENSUS, Checked, Config, Cpus, GB, Given, IDENTITY_NPUB, INSTANCE, Service, Split,
+    BACKUP_URL, Checked, Config, Cpus, GB, Given, IDENTITY_NPUB, INSTANCE, Service, Split,
     role_file, role_hash,
 };
 use crate::key::{KeyFile, MOUNTED};
@@ -106,8 +106,10 @@ const WITHOUT_COMPOSE: &str = concat!(
     " -c bigbrotr.toml config env"
 );
 
-/// The memory below which ClickHouse gets the overlay of docs/spec/deploy.md#sizing.
-const SMALL: u64 = 16 * GB;
+/// The part of `memory` below which ClickHouse gets the overlay of docs/spec/deploy.md#sizing.
+const SMALL: u64 = 10 * GB;
+/// The most of its cache of marks there.
+const MARKS: u64 = 256 << 20;
 /// The mode of a data folder (docs/spec/deploy.md#data-folder).
 const DATA_MODE: u32 = 0o700;
 /// The hash of a password, a relay URL with a secret path, your lines of `.env`: for the owner alone, as which every
@@ -148,7 +150,6 @@ const SEARCH_OFF: &str = "<exclude_materialize_skip_indexes_on_insert>search_tex
 pub(crate) struct Toml {
     text: String,
     pub(crate) config: Config,
-    memory: u64,
     split: Split,
     /// The key files that its values need, each with the role that signs with it.
     keys: Vec<(&'static str, KeyFile)>,
@@ -161,7 +162,6 @@ impl Toml {
         Some(Toml {
             text: checked.text.clone(),
             config: config.clone(),
-            memory: derived.memory,
             split: derived.split,
             keys: checked.needs.all.iter().map(|n| (n.role, n.file)).collect(),
         })
@@ -895,7 +895,7 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         ),
         ("listen", include_str!("clickhouse/listen.xml").to_owned()),
         ("logs", include_str!("clickhouse/logs.xml").to_owned()),
-        ("machine", machine_xml(input.toml.memory, cores)),
+        ("machine", machine_xml(input.toml.split.clickhouse, cores)),
         ("storage", storage_xml(machine.backups().is_some())),
     ]
     .into_iter()
@@ -1016,7 +1016,7 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
         ),
         limit("POSTGRES", split.postgres),
         limit("COLLECT", split.collect),
-        limit("CENSUS", CENSUS),
+        limit("CENSUS", split.census),
         limit("MAINTAIN", split.maintain),
         limit("SERVE", split.serve),
     ];
@@ -1089,17 +1089,19 @@ fn storage_xml(backups: bool) -> String {
 }
 
 /// The settings of ClickHouse that follow the machine (docs/spec/deploy.md#sizing): no more merge threads than cores,
-/// and below 16 GB four at most, small caches and fewer queries. The merge tree counts free slots of the pool, two for
+/// and with a part of `memory` below 10 GB four at most, small caches and fewer queries. The merge tree counts free slots of the pool, two for
 /// each thread: its defaults, 20, 8 and 25, are those of 32 slots, and ClickHouse does not start with one that is over
 /// the slots, so each keeps its part.
-fn machine_xml(memory: u64, cores: u64) -> String {
-    let small = memory < SMALL;
+fn machine_xml(part: u64, cores: u64) -> String {
+    let small = part < SMALL;
     let threads = cores.clamp(2, if small { 4 } else { 16 });
     let slots = |of_32: u64| threads * 2 * of_32 / 32;
     let mut text = "<clickhouse>\n".to_owned();
     if small {
-        text.push_str(
-            "  <mark_cache_size>268435456</mark_cache_size>\n  \
+        let marks = (part / 8).min(MARKS);
+        let _ = write!(
+            text,
+            "  <mark_cache_size>{marks}</mark_cache_size>\n  \
              <uncompressed_cache_size>0</uncompressed_cache_size>\n  \
              <max_concurrent_queries>20</max_concurrent_queries>\n",
         );

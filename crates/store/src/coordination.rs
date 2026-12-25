@@ -398,6 +398,20 @@ impl Coordination {
         .await
     }
 
+    /// When PostgreSQL last started to take sessions, Unix ms. The kernel that kills one backend for its memory makes the
+    /// server end them all and start again inside the same process, so the start of the server says nothing: the
+    /// checkpointer is made anew each time.
+    pub async fn postgres_started_ms(&self) -> Result<Option<i64>, Error> {
+        self.run(Again::Always, |c| async move {
+            const START: &str = "SELECT (extract(epoch FROM max(backend_start)) * 1000)::bigint FROM pg_stat_activity \
+                                 WHERE backend_type = 'checkpointer'";
+            let started = c.query_one(START, &[]).await;
+            let started = started.map(|row| row.get(0)).map_err(pg_error("read the start of PostgreSQL"));
+            (c, started)
+        })
+        .await
+    }
+
     /// The start of `role` at `at`, in a row that says `stopped` (`role_status::start`). The same call again finds the
     /// row `running` and changes nothing.
     pub async fn start_role(

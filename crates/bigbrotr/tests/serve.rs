@@ -563,7 +563,7 @@ async fn open_and_serve_without_seeds() {
         let (status, _, text) = page(addr, "/config", &[&bearer]);
         assert_eq!(status, 200, "{text}");
         assert_eq!(text.contains("has no seed list"), !seeds, "{text}");
-        assert_eq!(text.contains("collect share"), seeds, "{text}");
+        assert_eq!(text.contains("collect part"), seeds, "{text}");
         if !serve.contains("surfaces") {
             let (_, _, doc) = page(addr, "/v1/config", &[&bearer]);
             let doc: Value = serde_json::from_str(&doc).unwrap();

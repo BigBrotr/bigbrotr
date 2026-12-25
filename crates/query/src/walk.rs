@@ -54,6 +54,9 @@ const BATCH: usize = 500;
 /// The rows of one statement of a search, which costs the rows with the words in its months whatever its `LIMIT`
 /// (docs/spec/api.md#search). A row takes about 60 bytes.
 const FOUND: usize = 8_192;
+/// The most rows of one statement of a list of ids, which wants up to a million: a row takes about 200 bytes with its
+/// place in the walk, and serve holds those of a statement together.
+const LISTED: usize = 20_000;
 /// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. They
 /// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
 pub(crate) const TERMS: u16 = 502;
@@ -1248,7 +1251,7 @@ impl<'q> Reads<'q> {
         let mut slicer = slicer(f.since, now(), self.budget.max_rows_to_read);
         let mut start = Start::first(page, f.until);
         // The rows of the next statement that none before it gave.
-        let mut n = want.unwrap_or(BATCH);
+        let mut n = want.unwrap_or(BATCH).min(LISTED);
         let mut have = 0;
         let mut index = None;
         'slices: while slicer.reaches(start.at) {
@@ -1317,7 +1320,7 @@ impl<'q> Reads<'q> {
                 // For a rare match the next statement is longer. A sorted one costs its range whatever its rows; one in
                 // key order costs its rows, so it grows by steps.
                 n = if way.source.is_lazy() { n * 2 } else { BATCH }.min(BATCH);
-                n = want.map_or(n, |want| n.max(want.saturating_sub(have)));
+                n = want.map_or(n, |want| n.max(want.saturating_sub(have)).min(LISTED));
                 if let (true, Some(last)) = (more, last) {
                     start = Start::after(last);
                     // A sorted read reads its whole range with each statement, so each is a slice of its own.

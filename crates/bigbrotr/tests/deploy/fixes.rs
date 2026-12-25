@@ -1,6 +1,7 @@
 //! Each repair that a screen prints repairs (docs/spec/cli.md#repairs), typed as printed on a real stack.
 
 use std::collections::BTreeMap;
+use std::fs;
 
 use serde_json::Value;
 
@@ -106,13 +107,17 @@ fn each_printed_repair_repairs_an_engine() {
     }
 }
 
-/// Property: the same for ClickHouse and the roles with a change of the memory that waits, which a plain `up -d` of one
-/// role would bring to both engines; `status` names them among those that do not run the file. The repair of that
+/// Property: the same for ClickHouse and the roles with a change of the memory and of the part of PostgreSQL that waits,
+/// which a plain `up -d` of one role would bring to both engines; `status` names them among those that do not run the file. The repair of that
 /// change is the one that makes containers again, and after it nothing waits. Source of truth: as above.
 #[test]
 fn each_printed_repair_repairs_beside_a_change_that_waits() {
     let release = installed();
     set(&release, "memory", "\"9GB\"");
+    let path = release.dir.join("bigbrotr.toml");
+    let toml = fs::read_to_string(&path).unwrap();
+    let part = "[resources.memory_parts]\npostgres = \"512MB\"\n";
+    fs::write(&path, format!("{toml}\n{part}")).unwrap();
     release.bigbrotr(&["config", "env"]);
     let mut doc = Value::Null;
     until("status names both engines", || {

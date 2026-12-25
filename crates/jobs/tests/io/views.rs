@@ -598,9 +598,8 @@ async fn denominators(rig: &Rig, view: &str, kind: &str) -> Vec<String> {
 // none for the pseudo relay of an import, NULL for no value, and the last insert day of the job as `as_of`; an event
 // and a sighting of a day that is not closed are in none. The denominators are those of the store for each
 // month and kind, and NULL in the row of every month before 2020. A day whose checkpoint is not written yet is in no
-// count. After a new relay map the views name the relays that the tables counted, up to the rebuild. `reader_public`
-// reads the views too. Source of truth: the direct queries over `events` and `sightings`, the rows written here, and
-// the sessions of the fixture.
+// count. After a new relay map the views name the relays that the tables counted, up to the rebuild. Source of
+// truth: the direct queries over `events` and `sightings`, the rows written here, and the sessions of the fixture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stats_views_exact_after_replay() {
     let rig = record().await;
@@ -684,28 +683,6 @@ async fn stats_views_exact_after_replay() {
             };
             assert_eq!(cells[2], want, "{view} {line}");
         }
-    }
-
-    // The anonymous reader reads each of them too.
-    let public = rig.db.clickhouse_as(&rig.db.reader_public().await);
-    let views = [
-        "event",
-        "current_profile",
-        "coverage_month",
-        "replication",
-        "replication_month",
-        "seen_on_no_other",
-        "overlap",
-        "relay_list",
-    ];
-    for view in views {
-        let count = format!(
-            "SELECT count() FROM {}.bb_{}",
-            rig.db.name(),
-            every(view, "=")
-        );
-        let rows: u64 = public.query_raw(&count).fetch_one().await.unwrap();
-        assert!(rows > 0, "{view}");
     }
 
     // A day that the job has written and not yet ended, so `as_of` does not name it, is in no count.

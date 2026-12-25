@@ -23,6 +23,7 @@ mod arrival_spread;
 mod author_volume;
 mod authors;
 mod cited;
+mod compare;
 mod delay;
 mod deletion_compliance;
 mod deletions;
@@ -44,10 +45,12 @@ pub use arrival_spread::{
     KBand, SpreadBounds, SpreadBucket, SpreadEvents,
 };
 pub use author_volume::{
-    AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, ByParams, VolumeBucket, top_shares,
+    AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeNumbers, AuthorVolumeThen,
+    ByParams, VolumeBucket, top_shares,
 };
-pub use authors::{AuthorsDoc, AuthorsFormat, AuthorsPerPeriod};
+pub use authors::{AuthorsDoc, AuthorsFormat, AuthorsPerPeriod, AuthorsThen};
 pub use cited::{CitedDoc, CitedEvent, CitedFormat, CitedParams, Reference};
+pub use compare::{Against, Compare, CompareParams};
 pub use delay::{
     Delay, DelayBounds, DelayBoundsFields, DelayBucket, Late, StatsDelayDoc, StatsDelayFormat,
 };
@@ -55,8 +58,10 @@ pub use deletion_compliance::{
     DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
     DeletionComplianceItem,
 };
-pub use deletions::{Deletions, DeletionsDoc, DeletionsFormat, Marked, Targets};
-pub use events::{EventsParams, EventsPerPeriod, StatsEventsDoc, StatsEventsFormat};
+pub use deletions::{Deletions, DeletionsDoc, DeletionsFormat, DeletionsThen, Marked, Targets};
+pub use events::{
+    EventsNumbers, EventsParams, EventsPerPeriod, EventsThen, StatsEventsDoc, StatsEventsFormat,
+};
 pub use headline::{
     Change, Compared, Grain, Headline, Moved, Number, Shown, ShownCoverage, StatsSummaryDoc,
     StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, Unit,
@@ -84,7 +89,10 @@ pub use relay::{ArrivalDelay, KindMonth, RelayOverlap, StatsRelayDoc, StatsRelay
 pub use relay_reach::{
     RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachParams,
 };
-pub use replication::{RelaysBucket, Replication, ReplicationDoc, ReplicationFormat};
+pub use replication::{
+    RelaysBucket, Replication, ReplicationDoc, ReplicationFormat, ReplicationNumbers,
+    ReplicationThen,
+};
 pub use selective_absence::{
     AuthorCell, AuthorCellFields, Explanation, Explanations, SelectiveAbsence, SelectiveAbsenceDoc,
     SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceParams,
@@ -212,10 +220,14 @@ impl KindGroup {
     }
 }
 
-/// `params` of a question whose one read parameter is `period`: an item has only its `start`.
+/// `params` of a question with the read parameter `period`: an item has only its `start`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PeriodParams {
     pub period: Period,
+    /// Absent when no comparison was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Compare")]
+    pub compare: Option<Compare>,
 }
 
 /// `params` of a question without read parameters: `{}`.
