@@ -226,6 +226,28 @@ impl NetClock for PlanNet {
     }
 }
 
+/// The clock of the host table of a test that spends the new connections of an hour (`Wiring::one_hour`): that of the
+/// others, but its Unix time stands at `START_S`, the start of an hour, so no next hour gives them back while the test
+/// runs.
+struct OneHour(PlanNet);
+
+impl NetClock for OneHour {
+    fn now(&self) -> Duration {
+        self.0.now()
+    }
+
+    fn unix_ms(&self) -> i64 {
+        i64::try_from(START_S * 1_000).unwrap()
+    }
+
+    fn sleep(
+        &self,
+        wait: Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        self.0.sleep(wait)
+    }
+}
+
 /// What a test changes in the wiring of `Role::start`.
 struct Wiring {
     /// Each step moves the plan's clock on by this.
@@ -245,6 +267,8 @@ struct Wiring {
     /// A refusal pause ends on the plan's clock, and the rows of the actors have its times; else both are on the wall
     /// clock, as in the role (`PlanNet::wall`).
     plan_net: bool,
+    /// The host table runs on `OneHour`.
+    one_hour: bool,
     /// The steps of the plan before this role: a role that starts after another goes on from its clock.
     first_step: u64,
     /// `Tapped::fail_first` from before the runner starts.
@@ -342,6 +366,7 @@ impl Default for Wiring {
             hold_fetched: None,
             hold_from: Vec::new(),
             plan_net: false,
+            one_hour: false,
             first_step: 0,
             fail_first: Vec::new(),
             fail_walk: Vec::new(),
@@ -885,17 +910,20 @@ impl Role {
             ),
             (Arc::new(TokioClock::default()), &NetMetrics::default()),
         );
-        let clock = |table| -> Arc<dyn NetClock> {
-            Arc::new(PlanNet {
-                tokio: Arc::default(),
-                steps: Arc::clone(&steps),
-                step_s: wiring.step_s,
-                table,
-                wall: !wiring.plan_net,
-            })
+        let clock = |table| PlanNet {
+            tokio: Arc::default(),
+            steps: Arc::clone(&steps),
+            step_s: wiring.step_s,
+            table,
+            wall: !wiring.plan_net,
         };
-        shared.table = Table::new(clock(true), &NetMetrics::default());
-        shared.clock = clock(false);
+        let of_table: Arc<dyn NetClock> = if wiring.one_hour {
+            Arc::new(OneHour(clock(true)))
+        } else {
+            Arc::new(clock(true))
+        };
+        shared.table = Table::new(of_table, &NetMetrics::default());
+        shared.clock = Arc::new(clock(false));
         for url in &wiring.paused {
             let pause = Pause {
                 until_ms: crate::date::now_ms() + 10 * 365 * 86_400_000,
@@ -957,9 +985,9 @@ impl Role {
                 UNIX_EPOCH + Duration::from_secs(START_S + n * step_s)
             })
         };
-        // The final rows of the runner pass here on their way to the stage. The runner reads the plan's clock only at a
-        // step of its own task, and a row gets here microseconds after its send, far less than one step (`every`): the
-        // step read at a row is the step whose clock the runner gave the ladder for that end.
+        // The final rows of the runner pass here on their way to the stage, on a loaded host several steps after their
+        // send. The runner logs each end in its own task before it sends the row, and reads the plan's clock only at a
+        // step of that task: the step of that line is the step whose clock it gave the ladder for that end.
         let (finals, mut finals_rx) = mpsc::channel::<Report>(512);
         let (hold_finals, mut finals_held) = watch::channel(false);
         let (to_waits, mut waits) = mpsc::unbounded_channel();
@@ -975,8 +1003,12 @@ impl Role {
                         continue;
                     }
                     if let Report::SessionEnd(e) = &r {
-                        let step = steps.load(Ordering::SeqCst);
-                        tapped.lock().unwrap().ended.push((e.relay, e.status, step));
+                        let mut tapped = tapped.lock().unwrap();
+                        let of_it = |f: &BTreeMap<_, u64>| f.get("session") == Some(&e.session.0);
+                        let mut lines = tapped.log.iter().rev();
+                        let line = lines.find(|(_, m, f)| m == "history session ends" && of_it(f));
+                        let step = line.map_or_else(|| steps.load(Ordering::SeqCst), |l| l.0);
+                        tapped.ended.push((e.relay, e.status, step));
                     }
                     if to_waits.send(r).is_err() {
                         return;
@@ -2408,8 +2440,8 @@ async fn other_id_not_served() {
 // as `READ_EVERY` in the role, for 2 h. Expected, from the failure ladder and the violation wait of
 // docs/spec/collect.md#backoff with the spread of ±20% and the 30 s of a step: D gets 2 to 16 sessions (241 at a
 // session per step); V's second session starts 12 to 19 min after its first end, its third 24 to 37 min after its
-// second. Oracles: the opens that the tap saw and the final rows that the runner sent, each at its plan step; the
-// table of the spec.
+// second. Oracles: the starts that the runner logged and the final rows that it sent, each at the plan step that it
+// read; the table of the spec.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn down_relay_waits() {
     const STEP: u64 = 30;
@@ -2454,10 +2486,8 @@ async fn down_relay_waits() {
         steps.load(Ordering::SeqCst) > LAST
     })
     .await;
-    let (opened, ended) = {
-        let t = role.tapped.lock().unwrap();
-        (t.opened.clone(), t.ended.clone())
-    };
+    let started = room::lines(&role, "history session starts");
+    let ended = role.tapped.lock().unwrap().ended.clone();
     let plan_s = |step: u64| role.plan_s(step);
     let down_ends: Vec<(Status, u64)> = ended
         .iter()
@@ -2474,10 +2504,10 @@ async fn down_relay_waits() {
         down_ends.iter().all(|(s, _)| *s == Status::Interrupted),
         "{down_ends:?}"
     );
-    let starts: Vec<u64> = opened
+    let starts: Vec<u64> = started
         .iter()
-        .filter(|(r, _)| *r == violating)
-        .map(|(_, step)| plan_s(*step))
+        .filter(|(_, f)| f["relay_id"] == u64::from(violating.0))
+        .map(|(step, _)| plan_s(*step))
         .collect();
     let ends: Vec<(Status, u64)> = ended
         .iter()

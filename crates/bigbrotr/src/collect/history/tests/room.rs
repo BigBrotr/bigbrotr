@@ -41,7 +41,7 @@ async fn two_relays(
 }
 
 /// The log lines `what` of the runner so far, in order: the plan step and the number fields.
-fn lines(role: &Role, what: &str) -> Vec<(u64, BTreeMap<&'static str, u64>)> {
+pub(super) fn lines(role: &Role, what: &str) -> Vec<(u64, BTreeMap<&'static str, u64>)> {
     told(&role.tapped, what)
 }
 
