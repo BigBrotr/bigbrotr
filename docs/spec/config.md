@@ -1325,6 +1325,7 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | `COMPOSE_PROFILES` in `.env` holds `proxy` and `BIGBROTR_DOMAIN` is empty or no host name (v0.6): the message names the line to set in `.env` ([deploy.md#public](deploy.md#public)) | |
 | `BIGBROTR_BACKUP_URL` in `.env` that the rules of the target refuse (a user or a password, a query key other than `endpoint` and `region`): the message names the rule and never prints the value ([deploy.md#backup](deploy.md#backup)) | |
 | in an install folder, a `.env` that `config env` refuses ([deploy.md#env-file](deploy.md#env-file)); no `secrets/ch_admin`, or an `s3://` target and no `secrets/backup_credentials` | |
+| an entry of `[resources] own_hosts` that is no host name | a host of `own_hosts` on which the registry has no relay |
 | a network or a key of a later release | |
 
 The check runs in two phases. Phase one: syntax, keys, types, units. Phase two, only if phase one is clean: checks across keys. All errors of a phase come out together. Each message says where (file, line, column), which key and value, which rule, and one fix. No message shows a credential, because a role logs the same messages: of a value with an `@` it leaves out all from the first `//` to the last `@`.
