@@ -150,7 +150,16 @@ drop() {
   unmark "$1"
   (cd "$dir" && docker compose down -v --remove-orphans) || restore "docker compose down -v in $dir failed"
   again=""
-  rm -rf "$data"
+  if [ -d "$data" ]; then mv "$data" "$STAGING/gone-$(date +%s)"; fi
+}
+# sweep: the data that drop set aside goes in steps of 500 files with a pause, after the new stack runs: tens of GB
+# removed at once stop every other writer of the disk for seconds. What a killed install left goes too.
+sweep() {
+  for g in "$STAGING"/gone-*; do
+    [ -d "$g" ] || continue
+    find "$g" ! -type d -print0 | xargs -0 -r -n 500 sh -c 'rm -f -- "$@"; sleep 1' sh
+    rm -rf "$g"
+  done
 }
 start() {
   mkdir -p "$data/clickhouse" "$data/postgres"
@@ -189,3 +198,4 @@ if [ -n "$old" ] && [ "$old" != "$sha" ]; then
   rm -rf "${STAGING:?}/$old"
 fi
 echo "deploy/staging/install: $sha runs in $dir ($STAGING/current)"
+sweep
