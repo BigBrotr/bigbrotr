@@ -1,5 +1,5 @@
 $ bigbrotr relay show wss://relay.example.com
-This relay is up, but not always, and is read once a day. Nothing to do.
+This relay is up, but not always, and is read once a day.
 relay       wss://relay.example.com
             204 · clearnet · class nip77
 state       ◐ active    it answers, but 2 of 3 checks failed since 2026-12-09

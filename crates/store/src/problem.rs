@@ -2,11 +2,16 @@
 //! answer for every command, role and check that meets it.
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
+use bigbrotr_core::service::Service;
 
 use crate::ops::APPLY;
 use crate::ops::backup::list::NOT_ITS_CURSOR;
 use crate::reach::{self, Unreachable};
 use crate::{Engine, Error};
+
+/// The way back from a release that refuses the record: nothing of the record was changed.
+const OLD_RELEASE: &str = "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
+                           bigbrotr config env && docker compose up -d";
 
 impl Error {
     /// The exit code of docs/spec/cli.md#exit-codes: 2 for configuration, schema, a refused login and a missing grant,
@@ -88,18 +93,18 @@ impl Error {
             Error::CollectLocked => (
                 ProblemType::CollectLocked,
                 "another collect holds this database",
-                "docker compose ps collect",
+                "docker compose ps -a collect",
             ),
             // Compose starts collect again, and that start loads a new dedupe map (docs/spec/collect.md#collect-fence).
             Error::CollectFenced => (
                 ProblemType::CollectFenced,
                 "collect lost its lock session while a prune or another collect changed the database",
-                "docker compose ps collect",
+                "docker compose ps -a collect",
             ),
             Error::CensusLocked => (
                 ProblemType::CensusLocked,
                 "another census holds this database",
-                "docker compose ps census",
+                "docker compose ps -a census",
             ),
             // The same `import` again goes on from the checkpoint of its job row (docs/spec/collect.md#prune-pause,
             // step 3).
@@ -135,8 +140,8 @@ impl Error {
             ),
             Error::Changed { .. } | Error::Newer { .. } => (
                 ProblemType::SchemaMismatch,
-                "the schema does not match this binary",
-                "bigbrotr doctor",
+                "this release cannot use the record of this installation",
+                OLD_RELEASE,
             ),
             Error::BackupRefused { reason, .. } if reason == NOT_ITS_CURSOR => {
                 return ProblemDoc::cursor_of_another_list();
@@ -318,18 +323,17 @@ fn unreachable(u: &Unreachable) -> ProblemDoc {
 
 /// `engine` gave no answer.
 fn silent(engine: Engine, detail: String) -> ProblemDoc {
-    let service = engine.name();
+    let service = match engine {
+        Engine::ClickHouse => Service::Clickhouse,
+        Engine::Postgres => Service::Postgres,
+    };
     ProblemDoc {
-        engine: Some(service.to_owned()),
+        engine: Some(service.name().to_owned()),
         ..ProblemDoc::new(
             ProblemType::StoreUnavailable,
             format!("{} does not answer", engine.title()),
             detail,
-            vec![
-                format!("docker compose ps {service}"),
-                format!("docker compose logs {service} --tail 50"),
-                "bigbrotr doctor".into(),
-            ],
+            service.back(),
         )
     }
 }
@@ -476,14 +480,14 @@ mod errors {
     #[test]
     fn every_store_problem() {
         const CLICKHOUSE: [&str; 3] = [
-            "docker compose ps clickhouse",
+            "docker compose up -d --no-recreate clickhouse",
+            "docker compose ps -a clickhouse",
             "docker compose logs clickhouse --tail 50",
-            "bigbrotr doctor",
         ];
         const POSTGRES: [&str; 3] = [
-            "docker compose ps postgres",
+            "docker compose up -d --no-recreate postgres",
+            "docker compose ps -a postgres",
             "docker compose logs postgres --tail 50",
-            "bigbrotr doctor",
         ];
         const SHARED: [&str; 2] = [
             "run the same command again: other reads share the limit",
@@ -666,21 +670,21 @@ mod errors {
                 ("collect-locked", 503, 1),
                 "another collect holds this database",
                 own,
-                &["docker compose ps collect"],
+                &["docker compose ps -a collect"],
             ),
             (
                 Error::CollectFenced,
                 ("collect-fenced", 503, 1),
                 "collect lost its lock session while a prune or another collect changed the database",
                 own,
-                &["docker compose ps collect"],
+                &["docker compose ps -a collect"],
             ),
             (
                 Error::CensusLocked,
                 ("census-locked", 503, 1),
                 "another census holds this database",
                 own,
-                &["docker compose ps census"],
+                &["docker compose ps -a census"],
             ),
             (
                 Error::Import { run, reason: "why" },
@@ -691,7 +695,7 @@ mod errors {
             ),
             (
                 Error::EpochInFlight {
-                    after: 7,
+                    epoch: Some(7),
                     waited_s: 30,
                 },
                 ("epoch-in-flight", 503, 1),
@@ -744,9 +748,12 @@ mod errors {
                     file: "0001_record.sql".into(),
                 },
                 ("schema-mismatch", 409, 2),
-                "the schema does not match this binary",
+                "this release cannot use the record of this installation",
                 own,
-                &["bigbrotr doctor"],
+                &[
+                    "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
+                    bigbrotr config env && docker compose up -d",
+                ],
             ),
             (
                 Error::Newer {
@@ -755,9 +762,12 @@ mod errors {
                     known: 1,
                 },
                 ("schema-mismatch", 409, 2),
-                "the schema does not match this binary",
+                "this release cannot use the record of this installation",
                 own,
-                &["bigbrotr doctor"],
+                &[
+                    "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
+                    bigbrotr config env && docker compose up -d",
+                ],
             ),
             (
                 Error::NoBackupTarget,

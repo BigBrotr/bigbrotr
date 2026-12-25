@@ -1,5 +1,6 @@
-//! The HTTPS client of the connections that a person names or that the binary fixes: the alert targets and the
-//! releases at GitHub (docs/spec/security.md#outbound). No relay is ever reached through it: `net::dial` does that.
+//! The HTTP client of the connections that a person names or that the binary fixes: the alert targets, the releases at
+//! GitHub, and the port of a role that `health` asks (docs/spec/security.md#outbound). No relay is ever reached through
+//! it: `net::dial` does that.
 
 use std::sync::Arc;
 

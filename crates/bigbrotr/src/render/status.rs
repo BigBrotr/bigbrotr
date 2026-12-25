@@ -10,7 +10,6 @@ mod history;
 pub(super) mod relays;
 
 pub(crate) use backup::backup as backup_part;
-pub(crate) use bigbrotr_query::status::start;
 pub(crate) use collect::{collect, duration};
 pub(crate) use disk::disk;
 pub(crate) use history::history;
@@ -18,8 +17,10 @@ pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, RoleState, SearchSurface, SetupGap, StatusDoc, VerdictState,
+    MemoryUse, MissingWord, RoleState, SearchSurface, SetupGap, Sightings, StatusDoc, Verdict,
+    VerdictState,
 };
+use bigbrotr_core::service::Service;
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
@@ -35,17 +36,18 @@ use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
-use crate::status::{MIGRATE_LOG, PRUNE, index_stopped};
+use crate::status::stages::LIVE_LAG_S;
+use crate::status::{PRUNE, index_stopped};
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
 /// The first hour of an installation has its own form.
 const FIRST_MS: i64 = 3_600_000;
+/// The screen that says what the disk stops and how to make room.
+const DISK: &str = "bigbrotr status disk";
 const DAY_MS: i64 = 86_400_000;
 /// The rule of an installation that asks relays and reads none.
 const NOTHING_LIVE: &str = "NothingLive";
-/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
-const LIVE_LAG_S: f64 = 5.0;
 /// What a stop at a disk guard and a pause leave as it was.
 pub(super) const NOTHING_LOST: &str = "Nothing was deleted, and nothing stored was lost.";
 
@@ -120,20 +122,61 @@ const TRY: [&str; 3] = [
 /// The parts of this build.
 const MORE: &str = "bigbrotr status collect|history|relays|census|disk|backup";
 
-/// `ok · nothing to do`, `warn · BackupLate: last backup 31 h ago`, `unknown · maintain does not run`: the state, and
-/// the reason with its value; the fix is on the lines under it.
-fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
-    let v = &doc.verdict;
-    let mut facts = vec![word(&v.state)];
+/// What a person does after what a screen of details says of its part.
+pub(crate) enum Next {
+    /// Nothing, as far as this part shows.
+    Nothing,
+    /// The sentence or the lines under it say it.
+    Said,
+    Run(Vec<String>),
+}
+
+/// The first lines of a screen of details (docs/spec/cli.md#first-screen, rule 5): the verdict of the installation with
+/// its fix while it is not `ok`, then what holds of the part. `Nothing to do.` is said here alone, and only beside an
+/// `ok`: a part does not see the faults of the others. `verdict`: `None` where no row gives one. `own`: the command of
+/// the screen, which is no way forward from it.
+pub(crate) fn answer(
+    s: &mut Screen<'_>,
+    verdict: Option<&Verdict>,
+    own: &str,
+    sentence: &str,
+    next: Next,
+) {
+    let mut fixes: Vec<String> = Vec::new();
+    let ok = verdict.is_some_and(|v| v.state == VerdictState::Ok);
+    if let Some(verdict) = verdict.filter(|_| !ok) {
+        fixes = inert_all(&verdict.fix);
+        fixes.retain(|fix| fix != own);
+        s.row("verdict", &[state_and_reason(verdict)]);
+        s.fix(LABEL, &fixes);
+    }
+    let run = match next {
+        Next::Nothing if ok => {
+            return s.answer::<&str>(&format!("{sentence} Nothing to do."), &[]);
+        }
+        Next::Run(run) => run.into_iter().filter(|c| !fixes.contains(c)).collect(),
+        Next::Nothing | Next::Said => Vec::new(),
+    };
+    s.answer(sentence, &run);
+}
+
+/// `warn`, `BackupLate: last backup 31 h ago`: the state, and the reason with its value.
+fn state_and_reason(v: &Verdict) -> Vec<String> {
     let why: Vec<String> = [&v.reason, &v.value]
         .into_iter()
         .flatten()
         .filter(|t| !t.is_empty())
         .map(|t| inert_line(t))
         .collect();
-    if !why.is_empty() {
-        facts.push(why.join(": "));
-    }
+    let why = (!why.is_empty()).then(|| why.join(": "));
+    [word(&v.state)].into_iter().chain(why).collect()
+}
+
+/// `ok · nothing to do`, `warn · BackupLate: last backup 31 h ago`, `unknown · maintain does not run`; the fix is on
+/// the lines under it.
+fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
+    let v = &doc.verdict;
+    let mut facts = state_and_reason(v);
     if v.state == VerdictState::Ok {
         facts.push(match &doc.seen {
             Some(n) if first => format!(
@@ -205,22 +248,17 @@ fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
 /// What the files of the installation still wait for: the roles that do not run them, then the generated files, each on
 /// a line of its own, and the one way under them; no line with nothing to do (docs/spec/config.md#reload).
 fn config(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
-    let r = &doc.roles;
-    let roles = [
-        ("collect", r.collect.as_ref().and_then(|c| c.config_applied)),
-        ("census", r.census.as_ref().and_then(|c| c.config_applied)),
-        ("serve", r.serve.as_ref().and_then(|c| c.config_applied)),
-        (
-            "maintain",
-            r.maintain.as_ref().and_then(|m| m.config_applied),
-        ),
-    ];
-    let roles: Vec<&str> = roles
-        .into_iter()
-        .filter(|(_, applied)| *applied == Some(false))
-        .map(|(role, _)| role)
-        .collect();
-    let left = left(&roles, doc.generated_current);
+    // The roles run on with the file applied last, whatever stands in the edited one.
+    let wrong = doc.config_error.iter().map(|why| {
+        format!(
+            "bigbrotr.toml has an error, and the roles run on without the edit: {}",
+            inert_line(why)
+        )
+    });
+    let services = inert_all(doc.not_applied.as_deref().unwrap_or_default());
+    let services: Vec<&str> = services.iter().map(String::as_str).collect();
+    let left = left(&services, doc.generated_current);
+    let left: Vec<String> = wrong.chain(left).collect();
     if !left.is_empty() {
         let lines: Vec<Vec<String>> = left
             .iter()
@@ -248,14 +286,14 @@ pub(super) fn runs(state: RoleState) -> bool {
 
 /// The answer of a part that is about collect, where the file runs none.
 pub(super) const NO_COLLECT: &str =
-    "Collect does not run: the file names no relay, or stores no kind. Nothing to do.";
+    "Collect does not run: the file names no relay, or stores no kind.";
 
 /// The line of a role that never gave a tick, and the command that starts it, when a start mends it (`starts`).
-fn no_state(s: &mut Screen<'_>, role: &str, starts: bool) {
-    let why = format!("{role} has not given a first tick yet");
-    s.state(role, Mark::Dotted, "no state", &[vec![why]]);
+fn no_state(s: &mut Screen<'_>, role: Service, starts: bool) {
+    let why = format!("{} has not given a first tick yet", role.name());
+    s.state(role.name(), Mark::Dotted, "no state", &[vec![why]]);
     if starts {
-        s.fix(LABEL, &start(role));
+        s.fix(LABEL, &[role.start()]);
     }
 }
 
@@ -276,13 +314,13 @@ pub(super) fn late(
     state: RoleState,
     tick_age_s: u64,
     held_by: Option<&str>,
-) -> Option<(String, &'static str)> {
+) -> Option<(String, String)> {
     (state == RoleState::Late).then(|| {
         let why = why_late(tick_age_s, held_by).map_or(String::new(), |why| format!(": {why}"));
         let fix = if may_hang(tick_age_s) {
-            "bigbrotr status"
+            "bigbrotr status".to_owned()
         } else {
-            "docker compose logs collect --tail 50"
+            Service::Collect.log()
         };
         let age = age(tick_age_s.saturating_mul(1000));
         let says = format!("Collect runs, and its last tick was {age} ago{why}.");
@@ -292,23 +330,23 @@ pub(super) fn late(
 
 /// A collect that a prune has wait (docs/spec/collect.md#prune-pause).
 pub(super) const WAITS_FOR_PRUNE: &str = "Collect waits for a prune: no relay is read until it ends, and then collect \
-                                          goes on by itself. Nothing to do.";
+                                          goes on by itself.";
 
-/// Why a collect whose process lives reads no relay now, and the command to go on with: it is late, a prune has it wait,
-/// or the disk is almost full.
+/// Why a collect whose process lives reads no relay now, and what to go on with: it is late, a prune has it wait, or
+/// the disk is almost full.
 pub(super) fn reads_nothing(
     state: RoleState,
     tick_age_s: u64,
     held_by: Option<&str>,
-) -> Option<(String, Option<&'static str>)> {
+) -> Option<(String, Next)> {
     if state != RoleState::Paused {
-        return late(state, tick_age_s, held_by).map(|(why, fix)| (why, Some(fix)));
+        return late(state, tick_age_s, held_by).map(|(why, fix)| (why, Next::Run(vec![fix])));
     }
     Some(match held_by {
-        Some(PRUNE) => (WAITS_FOR_PRUNE.to_owned(), None),
+        Some(PRUNE) => (WAITS_FOR_PRUNE.to_owned(), Next::Nothing),
         _ => (
             format!("Collect waits: the disk is almost full. {NOTHING_LOST}"),
-            Some("bigbrotr status disk"),
+            Next::Run(vec![DISK.to_owned()]),
         ),
     })
 }
@@ -321,9 +359,9 @@ pub(super) fn last_tick(age_s: u64) -> String {
 fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
     // A role that waits for `migrate` waits again after a start.
-    let starts = !doc.verdict.fix.iter().any(|f| f == MIGRATE_LOG);
+    let starts = !doc.verdict.fix.iter().any(|f| *f == Service::Migrate.log());
     match &r.collect {
-        None if doc.collects => no_state(s, "collect", starts),
+        None if doc.collects => no_state(s, Service::Collect, starts),
         None => {}
         Some(c) => {
             let mut facts = collect_facts(style, doc, c);
@@ -331,14 +369,26 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
             if let Some(why) = why.filter(|_| c.state == RoleState::Late) {
                 facts.insert(0, vec![why.to_owned()]);
             }
-            role(s, "collect", (c.state, starts), c.heartbeat_age_s, &facts);
+            role(
+                s,
+                Service::Collect,
+                (c.state, starts),
+                c.heartbeat_age_s,
+                &facts,
+            );
         }
     }
     match &r.census {
-        None => no_state(s, "census", starts),
+        None => no_state(s, Service::Census, starts),
         Some(c) => {
             let facts = census_facts(style, doc, c);
-            role(s, "census", (c.state, starts), c.heartbeat_age_s, &facts);
+            role(
+                s,
+                Service::Census,
+                (c.state, starts),
+                c.heartbeat_age_s,
+                &facts,
+            );
         }
     }
     if let Some(v) = &r.serve {
@@ -346,13 +396,25 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
             format!("{} {}", inert_line(&v.listen), word(&v.access_mode)),
             counted(style, v.requests, "request", "requests"),
         ]];
-        role(s, "serve", (v.state, starts), v.heartbeat_age_s, &facts);
+        role(
+            s,
+            Service::Serve,
+            (v.state, starts),
+            v.heartbeat_age_s,
+            &facts,
+        );
     }
     match &r.maintain {
-        None => no_state(s, "maintain", starts),
+        None => no_state(s, Service::Maintain, starts),
         Some(m) => {
             let facts = maintain_facts(doc, m);
-            role(s, "maintain", (m.state, starts), m.heartbeat_age_s, &facts);
+            role(
+                s,
+                Service::Maintain,
+                (m.state, starts),
+                m.heartbeat_age_s,
+                &facts,
+            );
         }
     }
 }
@@ -361,7 +423,7 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 /// not run has the command that starts it under them, when a start mends it (`starts`).
 fn role(
     s: &mut Screen<'_>,
-    label: &str,
+    role: Service,
     (state, starts): (RoleState, bool),
     tick_age_s: u64,
     numbers: &[Vec<String>],
@@ -371,9 +433,9 @@ fn role(
         let last = format!("{}, its last numbers:", last_tick(tick_age_s));
         groups.insert(0, vec![last]);
     }
-    s.state(label, state_mark(state), &word(&state), &groups);
+    s.state(role.name(), state_mark(state), &word(&state), &groups);
     if starts && !runs(state) {
-        s.fix(LABEL, &start(label));
+        s.fix(LABEL, &[role.start()]);
     }
 }
 
@@ -409,8 +471,8 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
     ]
 }
 
-/// `1,642 of 1,812 relays answer · 158 are down · 9 wait`. Every other count is a part of the one total; one of 0 is
-/// left out.
+/// `1,642 of 1,812 relays answer · 158 do not connect now · 9 wait`. Whether a relay is down is the word of the census.
+/// Every other count is a part of the one total; one of 0 is left out.
 pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
     let mut facts = vec![format!(
         "{} of {} answer",
@@ -425,7 +487,7 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
                 "has no new connection left",
                 "have no new connection left",
             ),
-            (r.backoff, "is down", "are down"),
+            (r.backoff, "does not connect now", "do not connect now"),
             (r.paused, "waits", "wait"),
             (r.refusing, "refuses", "refuse"),
             (
@@ -490,10 +552,8 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     let Some(last) = c.last_check_ms else {
         return vec![vec!["no round has ended yet".to_owned()]];
     };
-    let last = vec![format!(
-        "last check {} ago",
-        age_between(last, doc.as_of_ms)
-    )];
+    let ago = |ms: i64| format!("{} ago", age_between(ms, doc.as_of_ms));
+    let mut last = vec![format!("last check {}", ago(last))];
     let clock = match c.clock_offset_s {
         Some(s) if !may_sign(Some(s)) => Some(format!("clock off by {s} s: nothing is signed")),
         Some(_) => None,
@@ -505,17 +565,18 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     if !style.detail {
         return vec![last, clock];
     }
+    let round = c
+        .last_round_ms
+        .map(|ms| format!("last round ended {}", ago(ms)));
+    last.extend(round);
     let r = &c.relays;
-    let some = |name: &str, v: Option<u32>| v.map(|n| format!("{name} {}", count(style, n.into())));
-    let health = [
-        some("up", r.up),
-        some("down", r.down),
-        some("unknown", r.unknown.filter(|n| *n > 0)),
-        some("refuse", r.refusing),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let health = match (r.up, r.down, r.unknown) {
+        (Some(up), Some(down), Some(unknown)) => {
+            let refusing = r.refusing.unwrap_or(0).into();
+            super::census::words(style, [up, down, unknown].map(u64::from), refusing)
+        }
+        _ => Vec::new(),
+    };
     vec![last, health, clock]
 }
 
@@ -653,42 +714,53 @@ fn ranking(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 
 /// What collect has written: rounded with `about`; exact, with the time of the start, in the first hours.
 fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
+    let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
+    let sightings = vec![sightings(&doc.sightings, short)];
     let Some(n) = &doc.seen else {
-        if doc.collects {
-            let of = doc.imported.as_ref().map_or("", |_| " from relays");
-            s.row("stored", &[vec![format!("nothing{of} yet")]]);
+        // Without collect, or before it has written, an import can have brought all there is.
+        // An installation that never collected has no such line.
+        let why = doc.sightings.no_count();
+        let some =
+            doc.sightings.count.is_some_and(|n| n > 0) || why == Some(MissingWord::NotRecorded);
+        let of = doc.imported.as_ref().map_or("", |_| " from relays");
+        let nothing = doc.collects.then(|| vec![format!("nothing{of} yet")]);
+        let counted = (doc.collects || some).then_some(sightings);
+        let lines: Vec<_> = nothing.into_iter().chain(counted).collect();
+        if !lines.is_empty() {
+            s.row("stored", &lines);
         }
         return;
     };
-    let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
-    let about =
-        |v: u64| rounded(style, v).map_or_else(|| count(style, v), |v| format!("about {v}"));
-    // One `about` says it for the line.
-    let sightings = if rounded(style, n.events).is_some() {
-        short(n.sightings)
-    } else {
-        about(n.sightings)
+    let events =
+        rounded(style, n.events).map_or_else(|| count(style, n.events), |v| format!("about {v}"));
+    let noun = if n.events == 1 { "event" } else { "events" };
+    let mut facts = vec![format!(
+        "{events} {noun} on {}",
+        relays(style, n.relays.into())
+    )];
+    facts.extend(match first {
+        true => vec![format!("since {} UTC", minute(n.since_ms))],
+        false => vec![
+            format!("today {}", short(n.events_today)),
+            format!("yesterday {}", short(n.events_yesterday)),
+        ],
+    });
+    s.row("stored", &[facts, sightings]);
+}
+
+/// `8.30 billion sightings up to 2027-05-17`, on the first day `31,880 sightings so far, at 10:14 UTC`, or why there is
+/// no number: the one text of the count.
+pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String {
+    let Some(count) = n.count else {
+        let why = n.no_count().unwrap_or(MissingWord::NotRead).label();
+        return format!("sightings {why}");
     };
-    let noun = |n: u64, one, many| if n == 1 { one } else { many };
-    let events = format!("{} {}", about(n.events), noun(n.events, "event", "events"));
-    let sightings = format!("{sightings} {}", noun(n.sightings, "sighting", "sightings"));
-    let relays = format!("on {}", relays(style, n.relays.into()));
-    let groups = if first {
-        [
-            vec![events, sightings, relays],
-            vec![format!("since {} UTC", minute(n.since_ms))],
-        ]
-    } else {
-        [
-            vec![events, sightings],
-            vec![
-                relays,
-                format!("today {}", short(n.events_today)),
-                format!("yesterday {}", short(n.events_yesterday)),
-            ],
-        ]
+    let noun = if count == 1 { "sighting" } else { "sightings" };
+    let until = match (&n.as_of, n.so_far_ms) {
+        (Some(day), _) => format!("up to {}", inert(day)),
+        (None, at) => format!("so far, at {} UTC", hour_minute(at.unwrap_or_default())),
     };
-    s.row("stored", &groups);
+    format!("{} {noun} {until}", number(count))
 }
 
 /// The longest name of a source that stands whole beside the number of its run in one line of 80 columns, also in ASCII.

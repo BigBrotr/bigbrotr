@@ -7,6 +7,7 @@ use std::fmt::Write;
 use bigbrotr_query::config::{
     CollectPlan, FilterPlan, MemoryPart, MemorySplit, Threshold, TrafficPlan,
 };
+use bigbrotr_store::applied::engines;
 use serde_json::Value;
 
 use super::form::{
@@ -81,7 +82,7 @@ fn answer(doc: &ConfigCheckDoc, style: &Style) -> String {
     let next = match (doc.errors.is_empty(), doc.warnings.is_empty()) {
         (true, _) if !doc.not_applied.is_empty() => " It is not applied yet.",
         (true, _) if !doc.apply.is_empty() => " The files that config env made of it are old.",
-        (true, true) => " Nothing to do.",
+        (true, true) => " The file needs no change.",
         (true, false) => " The roles can run with it.",
         (false, _) => {
             // The checks across keys give `collect-share`; `secret-file` and the rules of the install folder are no
@@ -545,7 +546,8 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         return;
     }
     let mut lines = vec![doc.apply.join(" && ")];
-    let mut roles: Vec<&str> = doc.not_applied.iter().map(String::as_str).collect();
+    let services: Vec<&str> = doc.not_applied.iter().map(String::as_str).collect();
+    let mut roles = services.clone();
     let collect = roles.contains(&"collect");
     let stops = collect && doc.estimate.as_ref().is_some_and(|e| !e.collects);
     if stops {
@@ -558,8 +560,10 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         } else {
             format!("{} and {last}", others.join(", "))
         };
-        // Only collect holds live sockets.
-        let gap = if collect && !stops {
+        // Only collect holds live sockets, and it waits for each engine.
+        let gap = if !engines(&services).is_empty() {
+            ": no relay is read until the engines answer again, and the gap is fetched again as req"
+        } else if collect && !stops {
             ": live sockets close for a few seconds, and the gap is fetched again as req"
         } else {
             ""
@@ -750,7 +754,7 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         let free = doc.files.as_ref().and_then(|f| f.free_bytes);
         summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
         if let Some(large) = &e.large_content {
-            summary(s, style, "large", &large_lines(large));
+            summary(s, style, "large", &large_lines(large, e.events_at_most));
         }
     }
     if let Some(search) = &e.search {
@@ -838,7 +842,14 @@ fn traffic_lines<'a>(
         let _ = write!(history, ", in what live leaves of {cap} a month");
     }
     let live = format!("live about {} a month (estimate)", about_bytes(live_month));
-    let mut traffic = vec![live, history];
+    let outside = e
+        .live_month_bytes
+        .is_none()
+        .then(|| crate::config::AS_THE_LARGEST.to_owned());
+    let mut traffic: Vec<String> = [Some(live), outside, Some(history)]
+        .into_iter()
+        .flatten()
+        .collect();
     if let Some(download) = &e.history_download {
         let end = match download.cause {
             Cause::LargestHosts => "set by the largest hosts",
@@ -1110,8 +1121,9 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
         .collect()
 }
 
-/// What `content_max` saves (docs/spec/config.md#content-max).
-fn large_lines(p: &LargePlan) -> Vec<String> {
+/// What `content_max` saves (docs/spec/config.md#content-max); `at_most`: the events of the estimate are an upper bound.
+fn large_lines(p: &LargePlan, at_most: bool) -> Vec<String> {
+    let word = if at_most { "at most" } else { "about" };
     let much = match (p.events, p.month_bytes) {
         (Some(events), _) => format!(
             "about {} in {} events of this archive",
@@ -1124,9 +1136,9 @@ fn large_lines(p: &LargePlan) -> Vec<String> {
                 disk_size(month.unwrap_or_default())
             );
             if p.bytes > 0 {
-                format!("about {} of history, then {month}", disk_size(p.bytes))
+                format!("{word} {} of history, then {month}", disk_size(p.bytes))
             } else {
-                format!("about {month}")
+                format!("{word} {month}")
             }
         }
     };

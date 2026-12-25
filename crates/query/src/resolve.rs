@@ -8,6 +8,7 @@ use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::url::{RelayUrl, UrlError, escape, names_relay, reference, relay_path};
 use bigbrotr_core::{EventId, PubKey, kinds};
 use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::migrations::view;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use crate::doors::{Rest, USE_SQL, refused};
@@ -327,8 +328,11 @@ impl Record<'_> {
 impl Known for Record<'_> {
     async fn event(&self, id: &EventId) -> Result<bool, ReadError> {
         let sql = format!(
-            "SELECT kind FROM bigbrotr.event_found(id = '{}') LIMIT 1",
-            hex::encode(id.0)
+            "SELECT kind FROM {} LIMIT 1",
+            view(
+                "event_found",
+                &[("id", &format!("'{}'", hex::encode(id.0)))]
+            )
         );
         let before = self.q.look(Locator::IdIndex).await?;
         let found = self.q.read::<u16>(&sql, "event of the input", self.rest);

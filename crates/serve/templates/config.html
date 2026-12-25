@@ -26,7 +26,7 @@
   <dt>socket reserve</dt><dd class="w">room for {{ fmt::number(collect.socket_room) }} sockets<span class="note">{{ fmt::number(collect.sockets) }} used: {{ fmt::number(collect.live) }} live, {{ fmt::number(collect.history_pool) }} history</span></dd>
   <dt>byte pools</dt><dd class="w">live {{ fmt::bytes(collect.live_pool_bytes) }}&nbsp;· history cap {{ fmt::bytes(collect.history_cap_bytes) }}&nbsp;· cold buffers {{ fmt::bytes(collect.cold_total_bytes) }}<span class="note">one relay has at most {{ fmt::bytes(collect.cold_per_relay_bytes) }} of the cold buffers</span></dd>
   <dt>one event</dt><dd class="w">at most {{ fmt::bytes(collect.max_event_size_bytes) }}<span class="note">a message at most {{ fmt::bytes(collect.message_limit_bytes) }}</span></dd>
-  <dt>live traffic</dt><dd class="w">about {{ fmt::bytes(collect.live_month_bytes) }} a month<span class="note">an estimate from the seed list</span></dd>
+  <dt>live traffic</dt><dd class="w">about {{ fmt::bytes(collect.live_month_bytes) }} a month<span class="note">an estimate from the seed list, where a relay that is not on it counts as one of the largest</span></dd>
   {%- else %}
   <dt>collect</dt><dd class="w">not known<span class="note"><code>serve</code> has no seed list, whose rates size the connections and the buffers of collect: this build ships none, and <code class="nowrap">BIGBROTR_SEEDS</code> of <code>serve</code> names none that it can read</span></dd>
   {%- endif %}

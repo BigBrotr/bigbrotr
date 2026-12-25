@@ -58,6 +58,7 @@ collect     needs 0.77 of its 3.31 GB
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
 traffic     live about 41 GB a month (estimate)
+            a relay that is not on the seed list counts as one of the largest
             history at most 5MB/s
 estimate    at most 421 B per event
             size unknown until 24 h of collection

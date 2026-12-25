@@ -585,6 +585,10 @@ impl WantedRows {
     }
 }
 
+/// What a text says beside a number that counts a relay outside the seed list.
+pub(crate) const AS_THE_LARGEST: &str =
+    "a relay that is not on the seed list counts as one of the largest";
+
 /// The events and copies a day that the relays bring, from the seed list (docs/spec/config.md#shares, "Events per
 /// day"; docs/spec/census.md#seeds, "What reads it").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,9 +598,12 @@ pub(crate) struct Load {
     pub(crate) events_per_day: u64,
     /// Copies a day over all relays: live traffic.
     pub(crate) copies_per_day: u64,
-    /// The seed list gives the rate of these relays. `false`: a URL counts at an upper bound, which is right for the
-    /// memory and says nothing about the disk.
+    /// The seed list has every one of these relays. `false`: one that it does not have counts as one of the largest,
+    /// which says nothing about the disk.
     pub(crate) known: bool,
+    /// The relays are a choice from the list, which does not say how many of their events are the same: `events_per_day`
+    /// is an upper bound.
+    pub(crate) at_most: bool,
 }
 
 impl Load {
@@ -607,62 +614,37 @@ impl Load {
             events_per_day: seeds.network_rate,
             copies_per_day: seeds::mul_ppm(seeds.network_rate, seeds.relays_per_event),
             known: true,
+            at_most: false,
         }
     }
 
-    /// The first `n` lines (`seeds:N`): the network rate × the share of line `n`, × its mean relays per event.
-    pub(crate) fn first_lines(seeds: &Seeds, n: usize) -> Load {
-        let rate = seeds.rate(n);
-        let mean = n
-            .checked_sub(1)
-            .and_then(|i| seeds.lines.get(i))
-            .map_or(0, |l| l.relays_per_event);
-        Load {
-            relays: len(n),
-            events_per_day: rate,
-            copies_per_day: seeds::mul_ppm(rate, mean),
-            known: true,
-        }
-    }
-
-    /// A list of canonical URLs: when the ones on the seed list are its first lines, they count as `seeds:N`; every
-    /// other URL counts at the rate of the first line, an upper bound for one relay; in all at most the network.
+    /// Distinct canonical URLs. The copies are what each relay serves alone, together; the events are no more than the
+    /// copies, and no more than those of the first lines down to the last of these relays. For the first lines
+    /// themselves (`seeds:N`) that is their share. A relay outside the list counts at `Seeds::outside_rate`, and all of
+    /// them together at most as the network.
     pub(crate) fn listed<'a>(seeds: &Seeds, urls: impl IntoIterator<Item = &'a str>) -> Load {
-        let (mut relays, mut count, mut last) = (0, 0, 0);
+        let (mut on_list, mut outside, mut own, mut last) = (0, 0, 0, 0);
         for url in urls {
-            relays += 1;
-            if let Some(n) = seeds.line_of(url) {
-                count += 1;
-                last = last.max(n);
+            match seeds.line_of(url) {
+                Some(n) => {
+                    on_list += 1;
+                    own += seeds.lines.get(n - 1).map_or(0, |l| l.own);
+                    last = last.max(n);
+                }
+                None => outside += 1,
             }
         }
-        Load::counted(seeds, relays, count, last)
-    }
-
-    /// `relays` URLs, `count` of them on the seed list, the last of those at line `last`.
-    fn counted(seeds: &Seeds, relays: usize, count: usize, last: usize) -> Load {
-        // The URLs are distinct, so the ones on the list are its first lines when the last of them is line `count`.
-        let on_list = if last == count { count } else { 0 };
-        let first = Load::first_lines(seeds, on_list);
-        let others = Load::outside(seeds, relays - on_list);
+        let copies = seeds::mul_ppm(seeds.network_rate, own);
+        let others = seeds.outside_rate().saturating_mul(len(outside));
+        let events = copies.min(seeds.rate(last)).saturating_add(others);
         Load {
-            relays: len(relays),
-            events_per_day: (first.events_per_day + others.events_per_day).min(seeds.network_rate),
-            copies_per_day: (first.copies_per_day + others.copies_per_day)
+            relays: len(on_list + outside),
+            events_per_day: events.min(seeds.network_rate),
+            copies_per_day: copies
+                .saturating_add(others)
                 .min(Load::discovered(seeds).copies_per_day),
-            known: on_list == relays,
-        }
-    }
-
-    /// `n` URLs outside the seed list.
-    pub(crate) fn outside(seeds: &Seeds, n: usize) -> Load {
-        let each = seeds.first_rate();
-        let all = each.saturating_mul(len(n));
-        Load {
-            relays: len(n),
-            events_per_day: all.min(seeds.network_rate),
-            copies_per_day: all,
-            known: false,
+            known: outside == 0,
+            at_most: on_list > 1 && last > on_list,
         }
     }
 
@@ -672,8 +654,14 @@ impl Load {
             events_per_day: 0,
             copies_per_day: 0,
             known: true,
+            at_most: false,
             ..self
         }
+    }
+
+    /// The word before a number of these events.
+    pub(crate) fn about(&self) -> &'static str {
+        if self.at_most { "at most" } else { "about" }
     }
 
     /// The live bytes of a month (estimate: 2,500 B a copy, 30.4 days).
@@ -734,9 +722,8 @@ pub(crate) fn best_list(
     text_per_event: u64,
 ) -> Option<(usize, u64)> {
     (1..=seeds.lines.len()).rev().find_map(|n| {
-        let load = Load::first_lines(seeds, n);
-        let sockets = sockets_of_need(load.relays, bandwidth);
-        let of_index = index_need(load.events_per_day, text_per_event, layout);
+        let sockets = sockets_of_need(len(n), bandwidth);
+        let of_index = index_need(seeds.rate(n), text_per_event, layout);
         let need = need(sockets, layout)?.max(of_index);
         (need <= memory).then_some((n, need))
     })
@@ -916,6 +903,76 @@ mod tests {
             assert_eq!(rows, WantedRows { total, per_relay }, "{bytes}");
             assert!(total == 0 || 4 * rows.per_relay < rows.total, "{bytes}");
         }
+    }
+
+    // Property: each choice from the list has the copies of its relays and at least their events, exactly these for one
+    // relay and for the first lines, and `at_most` for every other choice; a relay outside the list adds the events of the
+    // largest relay on it, wherever that stands. Source of truth: ten events on five relays, written here and counted as
+    // sets; the two numbers of a line are counted from the sets as the specification of the list says.
+    #[test]
+    fn a_choice_from_the_list_counts_what_its_relays_serve() {
+        use std::collections::BTreeSet;
+        // The first relay is small, the second is the largest, the fourth adds nothing, and no relay has event 10.
+        let served: [&[u8]; 5] = [&[1], &[1, 2, 3, 4, 5, 6], &[4, 5, 6, 7], &[7], &[2, 8, 9]];
+        let url = |i: usize| format!("wss://r{i}.example.com");
+        // In tenths of the network, whose rate is a million: so a count here is 100,000 events a day.
+        let count = |relays: &[usize]| -> (u64, u64) {
+            let events: BTreeSet<u8> = relays.iter().flat_map(|i| served[*i]).copied().collect();
+            let copies = relays.iter().map(|i| len(served[*i].len())).sum();
+            (len(events.len()) * 100_000, copies)
+        };
+        let mut text = "# date: d\n# network_rate: 1000000\n# relays_per_event: 9.69\n".to_owned();
+        for i in 0..served.len() {
+            let (events, copies) = count(&(0..=i).collect::<Vec<_>>());
+            let mean = copies * 100_000 * 1_000_000 / events;
+            let (whole, part) = (mean / 1_000_000, mean % 1_000_000);
+            text.push_str(&format!("{}  # 0.{events:06} {whole}.{part:06}\n", url(i)));
+        }
+        let seeds = seeds::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        // The mean has six decimals, cut: each line can miss a millionth or two.
+        let is_near = |a: u64, b: u64| a.abs_diff(b) <= 2 * len(served.len());
+        for choice in 0..1_usize << served.len() {
+            let relays: Vec<usize> = (0..served.len()).filter(|i| choice >> i & 1 == 1).collect();
+            let urls: Vec<String> = relays.iter().map(|i| url(*i)).collect();
+            let (events, copies) = count(&relays);
+            let load = Load::listed(&seeds, urls.iter().map(String::as_str));
+            assert_eq!(load.relays, len(relays.len()));
+            assert!(load.known, "{relays:?}");
+            assert!(
+                is_near(load.copies_per_day, copies * 100_000),
+                "{relays:?}: {load:?}"
+            );
+            let is_exact = relays.len() < 2 || relays.last() == Some(&(relays.len() - 1));
+            assert_eq!(load.at_most, !is_exact, "{relays:?}");
+            assert!(load.events_per_day + 10 >= events, "{relays:?}: {load:?}");
+            if is_exact {
+                assert!(is_near(load.events_per_day, events), "{relays:?}: {load:?}");
+            }
+
+            let with_other = urls
+                .iter()
+                .map(String::as_str)
+                .chain(["wss://other.example.com"]);
+            let more = Load::listed(&seeds, with_other);
+            assert_eq!((more.relays, more.known), (load.relays + 1, false));
+            assert!(
+                is_near(more.copies_per_day, load.copies_per_day + 600_000),
+                "{more:?}"
+            );
+            let events = (load.events_per_day + 600_000).min(1_000_000);
+            assert!(is_near(more.events_per_day, events), "{more:?}");
+        }
+    }
+
+    // Property: a relay outside a short list of small relays still counts as a large one. Source of truth: the largest
+    // relay of the test corpus, 17.8% of its events (docs/spec/config.md#shares).
+    #[test]
+    fn a_short_list_has_no_large_relay() {
+        let text = "# date: d\n# network_rate: 1000000\n# relays_per_event: 9.69\nwss://a.example.com  # 0.007 1\n";
+        let seeds = seeds::parse(text).unwrap_or_else(|e| panic!("{e}"));
+        let rate = |url: &str| Load::listed(&seeds, [url]).events_per_day;
+        assert_eq!(rate("wss://a.example.com"), 7_000);
+        assert_eq!(rate("wss://other.example.com"), 178_000);
     }
 
     // Property (#1917): every value that `config check` takes, 1 to 1,000, gives the census a gap of ⌈4,000 / value⌉

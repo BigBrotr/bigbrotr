@@ -28,7 +28,10 @@ fn texts(style: &Style) -> Vec<(&'static str, String)> {
     let page: EventRelaysDoc = golden("event_relays");
     vec![
         ("status", status(&golden::<StatusDoc>("status"), style)),
-        ("event", event(&golden::<EventDoc>("event"), &page, style)),
+        (
+            "event",
+            event(&golden::<EventDoc>("event"), &page.items, style),
+        ),
         ("event --relays", event_relays(&page, style)),
         ("relay list", relays(&golden::<RelaysDoc>("relays"), style)),
         ("relay show", relay(&shown(), style)),
@@ -96,7 +99,11 @@ fn pipe_is_tab_separated_words() {
         "{relays_pipe}"
     );
     // The two tags of the event of api.md are two fields.
-    let event_pipe = event(&golden("event"), &golden("event_relays"), &PIPE);
+    let event_pipe = event(
+        &golden("event"),
+        &golden::<EventRelaysDoc>("event_relays").items,
+        &PIPE,
+    );
     assert!(
         event_pipe.contains("\ntags\tt nostr\tt relays\n"),
         "{event_pipe}"
@@ -122,7 +129,7 @@ fn pipe_is_tab_separated_words() {
         "verdict\tfail\tCollectionPaused: 41 GB free, live stops below 41 GB",
         "fix\tbigbrotr status disk",
         "collect\tpaused\tlive subscriptions closed\twhat live misses now is fetched again when it goes on",
-        "stored\t857204118 events\t8301402211 sightings\ton 1702 relays\ttoday 401220\tyesterday 1104871",
+        "stored\t857204118 events on 1702 relays\ttoday 401220\tyesterday 1104871\t8301557004 sightings up to 2027-05-17",
         "backup\ts3\tlast ok 31 h ago warning:\tlast proven 12 d ago",
         "alerts\tDiskLow\twarn\tsince 2027-07-06 11:20 UTC\t41 GB free, below 62 GB",
     ] {
@@ -151,9 +158,10 @@ fn quiet_keeps_the_result() {
             text,
             status(&doc, &style).lines().next().unwrap().to_owned() + "\n"
         );
-        // The answer of a detail screen, with no way forward.
+        // The answer of a detail screen, with no way forward. It has no verdict, so it does not say that there is
+        // nothing to do.
         let answer = relay(&shown(), &quiet);
-        assert!(answer.ends_with(". Nothing to do.\n"), "{answer}");
+        assert!(answer.ends_with(", and is read live.\n"), "{answer}");
         assert!(relay(&shown(), &style).starts_with(&answer), "{answer}");
         let list = relays(&golden("relays"), &quiet);
         assert_eq!(

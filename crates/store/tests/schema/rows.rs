@@ -329,13 +329,13 @@ async fn collect_part_says_its_stop_and_start() {
             ..gov(DAY_START)
         };
         governor::upsert(pg, &g).await.unwrap();
-        governor::start_collect(pg, 7).await.unwrap();
+        governor::start_collect(pg, 7, true).await.unwrap();
         assert_eq!(stages().await, written);
         governor::stop_collect(pg).await.unwrap();
         assert_eq!(stages().await, stopped);
-        governor::start_collect(pg, 9).await.unwrap();
+        governor::start_collect(pg, 9, true).await.unwrap();
         assert_eq!(stages().await, started);
-        governor::start_collect(pg, 11).await.unwrap();
+        governor::start_collect(pg, 11, true).await.unwrap();
         assert_eq!(stages().await, started);
     }
 }

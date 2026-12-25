@@ -1,6 +1,6 @@
 $ bigbrotr relay discover
 525,000 new relay URLs in the events that arrived 2026-12-08 → 2026-12-09 UTC.
-The census checks each one next. Nothing to do.
+The census checks each one next.
   source              events read   urls found   distinct
   nip65 (10002)        41,207,000  388,912,000  9,114,000
   kind 3 content        2,016,000   21,544,000  1,903,000

@@ -8,7 +8,7 @@ use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{SearchSurface, TextIndex as Doc, TextIndexStop};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, Bulk};
-use bigbrotr_store::ops::text_index::TextIndex;
+use bigbrotr_store::ops::text_index::{MemoryErrors, TextIndex};
 use bigbrotr_store::{Error, Store};
 
 /// The time after which a run of the job ends at the next partition, so the other heavy jobs that are due go between two
@@ -36,6 +36,8 @@ struct Walk {
     /// A write of the index failed on memory: the index is out until `enabled` goes off and on or `kinds` changes
     /// (docs/spec/config.md#search-guard). The status row keeps it over a restart.
     stop: Option<TextIndexStop>,
+    /// The memory errors of the engine before the last look at its logs.
+    looked: Option<MemoryErrors>,
 }
 
 #[derive(Clone, Debug)]
@@ -65,15 +67,20 @@ impl Search {
 
     /// The stop of an earlier tick, or the first write of the index that failed on memory.
     async fn stopped(&self, index: &TextIndex<'_>) -> Result<Option<TextIndexStop>, Error> {
-        let known = self.walk().stop.clone();
+        let (known, mut looked) = {
+            let walk = self.walk();
+            (walk.stop.clone(), walk.looked)
+        };
         if known.is_some() {
             return Ok(known);
         }
-        let stop = index.failed(self.since).await?;
+        let stop = index.failed(self.since, &mut looked).await?;
         if let Some(stop) = &stop {
             tracing::warn!(step = ?stop.step, "a write of the text index failed on memory: the index goes");
-            self.walk().stop = Some(stop.clone());
         }
+        let mut walk = self.walk();
+        walk.looked = looked;
+        walk.stop.clone_from(&stop);
         Ok(stop)
     }
 
@@ -102,7 +109,10 @@ impl Search {
         let progress = match reading.state() {
             SearchSurface::Building => walk.progress,
             SearchSurface::Disabled | SearchSurface::Ready => {
-                *walk = Walk::default();
+                *walk = Walk {
+                    looked: walk.looked,
+                    ..Walk::default()
+                };
                 100
             }
         };
