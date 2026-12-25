@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio_postgres::{Client, GenericClient};
 
 use crate::pg::rows::open_epoch::BodyWriter;
+use crate::writer::Lane;
 use crate::{Error, Store, pg_error};
 
 /// An advisory lock key: the SQL of its one bigint, as `pg_advisory_lock(bigint)` takes it. `pg_locks` shows the
@@ -22,7 +23,8 @@ pub(crate) struct Key {
 }
 
 impl Key {
-    /// "bbcollec": the lock of the one collect of a database.
+    /// "bbcollec": the lock of the one collect of a database. Both lanes of its writer hold it in shared mode
+    /// (`pg::Held`); whoever may not run beside a collect takes it alone.
     pub(crate) const COLLECT: Key = Key::new("collect", "x'6262636f6c6c6563'::bigint");
     /// "bbcensus": the lock of the one census of a database.
     pub(crate) const CENSUS: Key = Key::new("census", "x'626263656e737573'::bigint");
@@ -40,8 +42,18 @@ impl Key {
     /// A collect that waits for a prune holds it in shared mode, and nothing waits for it: the session says that the
     /// process lives (`prune::Waiting`).
     pub(crate) const PRUNE_WAITS: Key = Key::new("prune_waits", "hashtext('prune_waits')::bigint");
+    /// The day job, or a rebuild of a statistics table: `day::LOCK` of `crates/jobs`.
+    pub(crate) const DAY_PASS: Key = Key::new("day_pass", "hashtext('day_pass')::bigint");
     /// One writer at the backup target (docs/spec/deploy.md#backup).
     pub(crate) const BACKUP: Key = Key::new("backup", "hashtext('backup')::bigint");
+
+    /// "bblalive" and "bblabulk": the one session of a lane of the writer of collect.
+    pub(crate) fn lane(lane: Lane) -> Key {
+        match lane {
+            Lane::Live => Key::new("live", "x'62626c616c697665'::bigint"),
+            Lane::Bulk => Key::new("bulk", "x'62626c6162756c6b'::bigint"),
+        }
+    }
 
     const fn new(name: &'static str, sql: &'static str) -> Key {
         Key {

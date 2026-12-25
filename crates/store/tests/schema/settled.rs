@@ -333,7 +333,13 @@ const V03: [&str; 15] = [
 
 /// The tables of v0.4 beside the statistics and working tables. Source of truth: the release lines of
 /// docs/spec/data.md (#transitions, #small-record, #locators).
-const V04: [&str; 4] = ["by_arrival", "imports", "prune_kept", "retention"];
+const V04: [&str; 5] = [
+    "by_arrival",
+    "imports",
+    "prune_kept",
+    "prune_stats",
+    "retention",
+];
 
 /// The tables and the column of v0.5 beside the statistics tables. Source of truth: the release lines of
 /// docs/spec/data.md (#sessions, #transitions, #census-tables, #census-derived).
@@ -686,7 +692,7 @@ async fn tables_match_data_md() {
         ),
         (
             "  ins      integer NOT NULL,             -- insert day of the epoch's sightings and samples\n  \
-             n        integer NOT NULL,             -- sightings in rows",
+             n        integer NOT NULL,             -- entries in rows",
             "  n        integer NOT NULL,\n  ins      integer NOT NULL,",
             &[
                 "epoch_journal: columns epoch, ins, n, rows, m, samples in the migrated table only",

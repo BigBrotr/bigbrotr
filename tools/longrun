@@ -123,10 +123,10 @@ MUTANT_SETS = [
     ("core", "core", ["crates/core/"], None, 15, 11),
     ("net", "net", ["crates/net/"], None, 180, 43),
     ("store-writer", "store", ["crates/store/src/writer.rs", "crates/store/src/writer/", "crates/store/src/chain.rs",
-                               "crates/store/src/chain/"], ("only", ["census_epoch", "chain_1", "chain_2", "chain_3", "chain_4", "collect_lock"]), 1178, 73),
+                               "crates/store/src/chain/"], ("only", ["census_epoch", "chain_1", "chain_2", "chain_3", "chain_4", "chain_5", "collect_lock"]), 1204, 73),
     ("store-ops", "store", ["crates/store/src/ops/"], ("only", ["ops"]), 822, 73),
     ("store-migrate", "store", ["crates/store/src/migrations/"], ("only", ["migrate", "schema"]), 464, 73),
-    ("store-rest", "store", ["crates/store/"], ("but", ["census_epoch", "chain_1", "chain_2", "chain_3", "chain_4", "migrate", "ops", "schema"]), 696, 73),
+    ("store-rest", "store", ["crates/store/"], ("but", ["census_epoch", "chain_1", "chain_2", "chain_3", "chain_4", "chain_5", "migrate", "ops", "schema"]), 696, 73),
 ]
 ENTRY_SECONDS = 36000  # an entry ends in 10 h of the 12 h of the job when each mutant runs its test set once
 ENGINE_HEALTH = ("for s in clickhouse postgres s3; do\n"  # a dead engine turns survivors into caught mutants

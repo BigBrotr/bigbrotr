@@ -470,7 +470,9 @@ async fn policy_on_each_table() {
     for (table, name, kind) in columns {
         let has = tables.entry(table).or_default();
         has.0 |= name == "kind" && kind.contains("UInt16");
-        has.1 |= kind.contains("FixedString(") && !NO_NAME.contains(&name.as_str());
+        // The column `row` of `prune_stats` is the text of a row of another table, with the keys in it.
+        has.1 |= kind.contains("FixedString(") && !NO_NAME.contains(&name.as_str())
+            || name == "row" && kind.contains("String");
         has.2 |= name == "restricted";
     }
     let (reader, public) = (db.reader().await, db.reader_public().await);

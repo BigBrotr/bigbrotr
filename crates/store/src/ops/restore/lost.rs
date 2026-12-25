@@ -220,6 +220,8 @@ pub(super) async fn settle(
             proven_at: SystemTime::now(),
             result: Outcome::Fail,
             detail: Some(d.detail.clone()),
+            record_bad: false,
+            restored: None,
         };
         backup_proof::put(pg, &proof).await?;
     }

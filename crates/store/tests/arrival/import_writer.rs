@@ -14,7 +14,7 @@ use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::ops::{Hooks, LOCATORS, repair};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
-use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportSighting, ImportWriter};
+use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportSighting, ImportWriter, Lane};
 use bigbrotr_store::{Error, Store};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
@@ -46,9 +46,14 @@ async fn import_from(db: &TempDb, store: &Store, first: &Checkpoint) -> ImportWr
 
 /// An epoch of collect sealed at `sealed` under a number that it takes, with a copy of each event at its level.
 async fn collected(db: &TempDb, copies: &[(&Event, Level)], relay: RelayId, sealed: i64) -> Epoch {
-    let number = open_epoch::take(&session(db).await, BodyWriter::Collect, sealed, &[])
-        .await
-        .unwrap();
+    let number = open_epoch::take(
+        &session(db).await,
+        BodyWriter::Collect(Lane::Live),
+        sealed,
+        &[],
+    )
+    .await
+    .unwrap();
     let mut epoch = testkit::epoch(number);
     for &(e, level) in copies {
         epoch.push(known_copy_at(e, relay, 1, level), Seen::New);
@@ -667,7 +672,7 @@ async fn open_block_keeps_its_day_open() {
             .unwrap();
         if let Some(epoch) = ahead {
             pg.execute(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)",
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'live', now(), $2, 0, 1)",
                 &[&epoch, &day],
             )
             .await
@@ -743,7 +748,7 @@ async fn block_is_an_epoch() {
     let want: Vec<(u64, String)> = epochs.iter().flat_map(|(n, e)| arrived(*n, e)).collect();
     assert!(epochs.is_sorted_by(|a, b| a.0 < b.0));
     assert_eq!(arrivals(&db).await, want);
-    assert_eq!(numbers(&db, "collect").await, [epochs[0].0, epochs[2].0]);
+    assert_eq!(numbers(&db, "live").await, [epochs[0].0, epochs[2].0]);
     assert_eq!(numbers(&db, "import:7").await, [epochs[1].0]);
     assert_eq!(open_rows(&db).await, []);
 

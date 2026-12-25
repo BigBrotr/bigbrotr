@@ -182,7 +182,7 @@ async fn asked(db: &bigbrotr_store::testkit::TempDb) -> Asked {
                   (1, now64(3), 'active', 'active', 'up'), (2, now64(3), 'active', 'active', 'down'), \
                   (3, now64(3), 'active', 'active', 'up')";
     record::ch(db, health).await;
-    let batch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now(), 0, 6, 0)";
+    let batch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'live', now(), 0, 6, 0)";
     db.postgres().execute(batch, &[]).await.unwrap();
     // on a loaded host the test outlives the sign of life of the census, and then no health is known
     let census = "UPDATE role_status SET at = now() + interval '10 minutes' WHERE role = 'census'";

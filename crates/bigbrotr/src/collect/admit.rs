@@ -35,19 +35,19 @@ use bigbrotr_net::actor::{
 use bigbrotr_net::addr;
 use bigbrotr_net::neg::ListPermit;
 use bigbrotr_store::Store;
-use bigbrotr_store::chain::{Clock, Item};
+use bigbrotr_store::chain::{Clock, Item, Rows as ToChains};
 use bigbrotr_store::dedupe::fallback::{self, Key, Stored};
 use bigbrotr_store::dedupe::known;
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
-    Ack, Change, CheckRow, ColdBytes, SampleRow, SessionMethod, SessionRow, Stream,
+    Ack, Change, CheckRow, ColdBytes, Lane, Lanes, SampleRow, SessionMethod, SessionRow, Stream,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::evidence::Evidence;
-use super::flow::{New, Shares};
+use super::flow::{New, Shares, changed};
 use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
@@ -175,8 +175,11 @@ struct Body {
 
 /// Deletes of `wanted` rows that the chain has and no acknowledged epoch is known to hold.
 struct Deletes {
-    /// The W that the stage had sent before them: an acknowledged epoch whose W is above it holds them, once their
-    /// relays have no cold row received at or before `at_ms` (`Stage::confirm`).
+    /// The lane whose acknowledgement they wait for: first that of live, which can still have the body of an id, then
+    /// that of history, which holds them (`Stage::confirm`).
+    lane: Lane,
+    /// The W that the stage had sent before that wait: an acknowledged epoch of the lane whose W is above it ends the
+    /// wait, once their relays have no cold row in the lane received at or before `at_ms`.
     w_ms: i64,
     at_ms: i64,
     relays: BTreeSet<RelayId>,
@@ -683,9 +686,9 @@ pub(super) struct Admission {
     /// The clock of the stage: the time at which it sends each copy (the tally, the seen-on-no-other shares), of its
     /// ticks (W). The wall clock in the role.
     pub(super) clock: Arc<dyn Clock>,
-    /// The cold bytes of the writer of the chain (`Writer::cold`): the `pinned` time of each relay tells which cold
+    /// The cold bytes of the writer of each lane (`Writer::cold`): the `pinned` time of each relay tells which cold
     /// rows an acknowledged epoch has written (`Stage::confirm`).
-    pub(super) cold: watch::Receiver<ColdBytes>,
+    pub(super) cold: Lanes<watch::Receiver<ColdBytes>>,
 }
 
 /// `step` until it succeeds: after each error a warning with `failed` and the wait, which doubles from
@@ -817,11 +820,13 @@ pub(super) fn one_sink(sink: mpsc::Sender<Report>) -> Sinks {
 /// Live comes first: a history report is read only when no live report waits. W speaks of live alone: every
 /// `WATERMARK_EVERY` the stage puts a mark on the channel of live, behind the reports that are on it or wait for a
 /// place, and W moves when the mark comes back. So neither a history that never pauses nor a live channel that is never
-/// empty holds it.
+/// empty holds it. The rows go to the chain of their lane (docs/spec/flow.md#lanes), and a report is read only when the
+/// lane of its channel has room: a slow chain of history holds nothing of live, and one of live stops only the sockets
+/// of live.
 pub(super) async fn stage(
     inbox: Inbox,
-    items: mpsc::Sender<Item>,
-    mut acks: watch::Receiver<Option<Ack>>,
+    rows: ToChains,
+    mut acks: Lanes<watch::Receiver<Option<Ack>>>,
     admission: Admission,
     mut stopping: oneshot::Receiver<()>,
 ) {
@@ -830,10 +835,9 @@ pub(super) async fn stage(
         mut history,
         own,
     } = inbox;
-    let mut s = Stage::new(items, admission);
+    let mut s = Stage::new(rows.clone(), admission);
     let mut own = Some(own);
     let (mut live_open, mut history_open) = (true, true);
-    let mut acks_open = true;
     let mut read: Option<InFlight> = None;
     let mut statement: Option<Statement> = None;
     let mut tick = tokio::time::interval(WATERMARK_EVERY);
@@ -875,16 +879,10 @@ pub(super) async fn stage(
             // The rest after a read is over: the loop starts the next one.
             () = tokio::time::sleep_until(s.read_at), if read.is_none() && s.rests() => Ok(()),
             // What comes at a pace of its own goes before the reports too: they can come without a pause.
-            changed = acks.changed(), if acks_open => {
-                match changed {
-                    Ok(()) => {
-                        let ack = *acks.borrow_and_update();
-                        if let Some(a) = ack {
-                            acknowledged(&s.tally, &s.metrics, s.clock.now_ms(), &a);
-                            s.confirm(a.w_ms);
-                        }
-                    }
-                    Err(_) => acks_open = false,
+            (lane, ack) = changed(&mut acks) => {
+                if let Some(a) = ack {
+                    acknowledged(&s.tally, &s.metrics, s.clock.now_ms(), lane, &a);
+                    s.confirm(lane, a.w_ms);
                 }
                 Ok(())
             }
@@ -902,7 +900,7 @@ pub(super) async fn stage(
                 mark = None;
                 Ok(())
             }
-            report = live.recv(), if live_open => match report {
+            report = async { rows.room(Lane::Live).await; live.recv().await }, if live_open => match report {
                 Some(Report::Mark { at_ms }) => {
                     marked = false;
                     s.tick(at_ms).await
@@ -913,7 +911,7 @@ pub(super) async fn stage(
                     Ok(())
                 }
             },
-            report = history.recv(), if history_open => match report {
+            report = async { rows.room(Lane::Bulk).await; history.recv().await }, if history_open => match report {
                 Some(r) => s.take(r).await,
                 None => {
                     history_open = false;
@@ -941,9 +939,15 @@ pub(super) async fn stage(
     }
 }
 
-/// An acknowledgement at `at_ms` on the tally, and on the metric the verdicts of the live copies that it brings.
-pub(super) fn acknowledged(tally: &stages::Tally, metrics: &AdmitMetrics, at_ms: i64, ack: &Ack) {
-    let (known, new) = tally.ack(at_ms, ack);
+/// An acknowledgement of `lane` at `at_ms` on the tally, and on the metric the verdicts of the copies that it brings.
+pub(super) fn acknowledged(
+    tally: &stages::Tally,
+    metrics: &AdmitMetrics,
+    at_ms: i64,
+    lane: Lane,
+    ack: &Ack,
+) {
+    let (known, new) = tally.ack(at_ms, lane, ack);
     metrics.count("known", known);
     metrics.count("new", new);
 }
@@ -1156,7 +1160,7 @@ impl Open {
 }
 
 struct Stage {
-    items: mpsc::Sender<Item>,
+    chains: ToChains,
     w_ms: i64,
     /// Final rows that wait, in report order, each with the change of its relay's live `pos` that rides with it: they
     /// end after W, a copy of their session waits for the known read, or an earlier row that changes the same
@@ -1165,11 +1169,11 @@ struct Stage {
     last_end_ms: i64,
     map: SharedMap,
     /// The tags of the new ids that no acknowledgement has confirmed yet (`Stage::confirm`), each with the receive
-    /// time of its last copy of each relay. The tag of an id is the last W that the stage sent before its copy: an
-    /// epoch that carries a higher W was sealed after the chain took the copy.
-    tags: BTreeMap<u64, HashMap<RelayId, i64>>,
+    /// time of its last copy of each relay in each lane. The tag of an id is the last W that the stage sent before its
+    /// copy: an epoch that carries a higher W was sealed after the chain took the copy.
+    tags: BTreeMap<u64, Lanes<HashMap<RelayId, i64>>>,
     /// `Admission::cold`.
-    cold: watch::Receiver<ColdBytes>,
+    cold: Lanes<watch::Receiver<ColdBytes>>,
     read: Read,
     listed: Listed,
     want: Want,
@@ -1210,9 +1214,9 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(items: mpsc::Sender<Item>, admission: Admission) -> Stage {
+    fn new(chains: ToChains, admission: Admission) -> Stage {
         Stage {
-            items,
+            chains,
             w_ms: 0,
             held: Vec::new(),
             last_end_ms: 0,
@@ -2132,10 +2136,11 @@ impl Stage {
         let tag = self.tag();
         let seen = write_map(&self.map).enter(&p.copy, tag);
         if seen == Seen::New {
-            let recv = p.copy.recv_ms();
+            let (recv, lane) = (p.copy.recv_ms(), Lane::of_pool(p.permit.kind()));
             self.tags
                 .entry(tag)
                 .or_default()
+                .of_mut(lane)
                 .entry(p.copy.relay())
                 .and_modify(|last| *last = (*last).max(recv))
                 .or_insert(recv);
@@ -2320,6 +2325,7 @@ impl Stage {
                 s.left(ids.iter());
             } else {
                 s.deletes.push(Deletes {
+                    lane: Lane::Live,
                     w_ms: self.w_ms,
                     at_ms: self.clock.now_ms(),
                     relays,
@@ -2357,25 +2363,29 @@ impl Stage {
         });
     }
 
-    /// An acknowledgement, of an epoch whose W is `w_ms`. A copy that the stage sent while the last W it had sent was
-    /// below `w_ms` came to the chain before the W of that epoch, so that epoch or an earlier one holds its row, or a
-    /// cold buffer does. The writer publishes the `pinned` time of each relay before the acknowledgement: a row of a
-    /// relay with no `pinned`, or with a `pinned` after the receive time of the row, is written too
-    /// (docs/spec/flow.md#cold-wait). So a tag below `w_ms` whose copies are all written is done, and the map may drop its
-    /// ids (`Recent::turn`). The epoch number cannot tell this: an id that enters while an epoch is in flight goes into the
-    /// next one, and the stage reads only the newest acknowledgement.
+    /// An acknowledgement, of an epoch of `lane` whose W is `w_ms`. A copy that the stage sent to that lane while the
+    /// last W it had sent was below `w_ms` came to the chain before the W of that epoch, so that epoch or an earlier
+    /// one of the lane holds its row, or a cold buffer does. The writer publishes the `pinned` time of each relay
+    /// before the acknowledgement: a row of a relay with no `pinned`, or with a `pinned` after the receive time of the
+    /// row, is written too (docs/spec/flow.md#cold-wait). So a tag below `w_ms` whose copies are written in both lanes
+    /// is done, and the map may drop its ids (`Recent::turn`). The epoch number cannot tell this: an id that enters
+    /// while an epoch is in flight goes into the next one, and the stage reads only the newest acknowledgement.
     ///
     /// The same rule tells the `wanted` deletes that the stage sent, which wait in the writer for the cold rows of
-    /// their relay sent before them (docs/spec/flow.md#wanted-delete): from then on a row that is still there is one
-    /// that the writer left or dropped, and the sweep may take it (docs/spec/collect.md#sweep).
-    fn confirm(&mut self, w_ms: i64) {
+    /// their relay sent before them (docs/spec/flow.md#wanted-delete) and for a body of their ids that live has not
+    /// acknowledged (docs/spec/flow.md#lanes): so an epoch of live ends that wait, and one of history with a W sent
+    /// after it holds the deletes. From then on a row that is still there is one that the writer left or dropped, and
+    /// the sweep may take it (docs/spec/collect.md#sweep).
+    fn confirm(&mut self, lane: Lane, w_ms: i64) {
         let below = u64::try_from(w_ms).unwrap_or(0);
-        let cold = self.cold.borrow().clone();
+        let cold = self.cold.of(lane).borrow().clone();
         let out = |relay: &RelayId, recv: i64| cold.pinned.get(relay).is_none_or(|&p| p > recv);
-        let written = |&tag: &u64, relays: &mut HashMap<RelayId, i64>| {
-            tag < below && relays.iter().all(|(r, &recv)| out(r, recv))
-        };
-        self.tags.retain(|tag, relays| !written(tag, relays));
+        self.tags.retain(|&tag, copies| {
+            if tag < below {
+                copies.of_mut(lane).retain(|r, recv| !out(r, *recv));
+            }
+            copies.both().iter().any(|of| !of.is_empty())
+        });
         // An id that came and was stored while a read ran is not in its answer: the map keeps it until the read ends.
         let rows = self.tags.first_key_value().map(|(&tag, _)| tag);
         let open = [rows, self.reading, self.listing];
@@ -2385,9 +2395,19 @@ impl Stage {
         drop(gone);
         if let Some(hub) = &self.hub {
             let mut s = hub.state();
-            let held = |d: &mut Deletes| d.w_ms < w_ms && d.relays.iter().all(|r| out(r, d.at_ms));
-            let done: Vec<Deletes> = s.deletes.extract_if(.., held).collect();
-            s.left(done.iter().flat_map(|d| &d.ids));
+            let over = |d: &mut Deletes| {
+                d.lane == lane && d.w_ms < w_ms && d.relays.iter().all(|r| out(r, d.at_ms))
+            };
+            let mut done: Vec<Deletes> = s.deletes.extract_if(.., over).collect();
+            match lane {
+                Lane::Live => {
+                    for d in &mut done {
+                        (d.lane, d.w_ms) = (Lane::Bulk, self.w_ms);
+                    }
+                    s.deletes.append(&mut done);
+                }
+                Lane::Bulk => s.left(done.iter().flat_map(|d| &d.ids)),
+            }
         }
     }
 
@@ -2558,7 +2578,7 @@ impl Stage {
         };
         let linked = matches!(item, Item::Announced { .. } | Item::Sample(_));
         if self.provenance || !linked {
-            self.items.send(item).await.map_err(|_| Closed)?;
+            self.chains.send(item).map_err(|_| Closed)?;
         }
         if let (Some((relay, id)), Some(hub)) = (sighting, &self.hub) {
             hub.state().tallies.sighted(relay, &id);

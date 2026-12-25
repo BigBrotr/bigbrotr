@@ -1,4 +1,4 @@
-//! `epoch_journal`: the sightings and the `samples` rows of one epoch of collect whose bodies are written and that is
+//! `epoch_journal`: the bodies, the sightings and the `samples` rows of one epoch of collect that is written and
 //! not acknowledged (docs/spec/flow.md#epoch, docs/spec/data.md#postgresql). The writer of collect writes the row
 //! before the `events` step, the epoch transaction deletes it, and the start of collect writes what a row that a crash
 //! left holds (docs/spec/collect.md#start-stop-crash, step 3.0).
@@ -9,7 +9,9 @@ use tokio_postgres::types::{FromSql, Type};
 use super::{BoxError, get};
 use crate::{Error, pg_error};
 
-/// One sighting of the epoch: the `events` key of its body, and its `relay`, `method` and `first_seen`.
+/// A body row of the epoch with one sighting of it: the `events` key of the body, `relay`, `method` and `first_seen` of
+/// the sighting, and the `level` at which the body arrives. A body with no sighting in the epoch (provenance `off`) has
+/// one entry with `NO_RELAY`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Entry {
     pub kind: u16,
@@ -21,6 +23,23 @@ pub struct Entry {
     pub method: i8,
     /// Milliseconds.
     pub first_seen: i64,
+    /// The `events.level` of the body when it is the first one of its id or a richer one: once `events` holds that
+    /// level, the body has arrived (docs/spec/api.md#arrival). `NO_ARRIVAL` for a body that the store held before the
+    /// epoch.
+    pub level: i8,
+}
+
+/// The `level` of an entry whose body is no arrival: the stored levels start at 10.
+pub const NO_ARRIVAL: i8 = 0;
+
+/// The `relay` of an entry with no sighting: the ids of the registry start at 1.
+pub const NO_RELAY: u32 = 0;
+
+impl Entry {
+    /// Whether the entry holds a sighting.
+    pub fn sighted(&self) -> bool {
+        self.relay != NO_RELAY
+    }
 }
 
 /// One `samples` row of the epoch (docs/spec/data.md#samples) with its stored values; its `ins` is the `ins` of the
@@ -88,7 +107,7 @@ trait Packed: Sized {
 }
 
 impl Packed for Entry {
-    const BYTES: usize = 2 + 32 + 8 + 32 + 4 + 1 + 8;
+    const BYTES: usize = 2 + 32 + 8 + 32 + 4 + 1 + 8 + 1;
 
     fn put(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.kind.to_le_bytes());
@@ -98,6 +117,7 @@ impl Packed for Entry {
         out.extend_from_slice(&self.relay.to_le_bytes());
         out.extend_from_slice(&self.method.to_le_bytes());
         out.extend_from_slice(&self.first_seen.to_le_bytes());
+        out.extend_from_slice(&self.level.to_le_bytes());
     }
 
     fn take(c: &mut Cut<'_>) -> Entry {
@@ -109,6 +129,7 @@ impl Packed for Entry {
             relay: u32::from_le_bytes(c.next()),
             method: i8::from_le_bytes(c.next()),
             first_seen: i64::from_le_bytes(c.next()),
+            level: i8::from_le_bytes(c.next()),
         }
     }
 }

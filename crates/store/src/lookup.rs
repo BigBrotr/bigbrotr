@@ -130,8 +130,8 @@ impl std::error::Error for LookupError {
     }
 }
 
-/// One event with its presence summary at `at_ms` (default: `as_of`, the W of the newest `batch` row of collect; before
-/// the first epoch of collect `now_ms`, the time of the caller).
+/// One event with its presence summary at `at_ms` (default: W, so what live brought is in it at once; before the first
+/// epoch of collect `now_ms`, the time of the caller).
 /// An id goes through `bb.event_by_id`; an address gives the current version of its coordinate
 /// (docs/spec/data.md#current-state, future rule included).
 pub async fn event(
@@ -552,7 +552,7 @@ impl<'s> Reads<'s> {
     }
 
     async fn as_of(&self) -> Result<i64, Error> {
-        Ok(self.door.store.w_ms().await?.unwrap_or(0))
+        Ok(self.door.store.as_of_ms().await?.unwrap_or(0))
     }
 
     /// The instant of an answer (`Reads::at`), and the look at `id_index` before the reads through it.

@@ -6,13 +6,14 @@ use std::future::pending;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{Event, EventId, Kind};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::disk::{DiskFreeMin, apply_engine_setting};
 use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
 use bigbrotr_store::migrations::{
@@ -28,7 +29,9 @@ use bigbrotr_store::ops::{
     repair,
 };
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
+use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::Lane;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use serde_json::Value;
@@ -41,11 +44,11 @@ use super::compact::ROOM;
 use super::governor::with_go_ahead;
 use super::prune::canon_loader;
 use super::rebuild::{actual, commit, expected, ok, states};
-use super::{clean_stop, random_rows, record};
+use super::{W_MS, clean_stop, copy, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 9] = [
+const RANDOM: [&str; 10] = [
     "checks",
     "rounds",
     "relay_state_log",
@@ -55,6 +58,7 @@ const RANDOM: [&str; 9] = [
     "headline_log",
     "kind_lists",
     "prune_kept",
+    "prune_stats",
 ];
 
 /// A folder of the test under the target folder of cargo, removed when the test ends.
@@ -484,6 +488,7 @@ async fn backup_verify_restores_counts() {
         "config_log",
         "prune_kept",
         "prune_log",
+        "prune_stats",
         "retention",
         "imports",
         "headline_log",
@@ -884,7 +889,7 @@ async fn rows_written_during_the_backup() {
         a.store(),
         &target,
         plan(start()),
-        Hooks::awaiting(Point::Counted("sessions"), plant),
+        Hooks::awaiting(Point::Listed("sessions"), plant),
     )
     .await
     .unwrap();
@@ -1938,6 +1943,69 @@ async fn old_and_new() -> (TempDb, Event, Event) {
     (a, old, new)
 }
 
+// Property: at midnight the live lane acknowledges an epoch of the new day while the lane of history has one sealed on
+// the old day, whose number it has not taken: its body can land while the backup runs, and no journal row names it. The
+// cut of the backup is the day of the lane that is behind, so the restore removes that body, as no sighting of it came.
+// After a clean stop no such epoch exists, and the cut is the newest day. Source of truth: the body planted here with
+// its insert day, the `batch` rows by hand, docs/spec/data.md#write-chain ("After a restore").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cut_is_the_day_of_the_lane_behind() {
+    let a = TempDb::new().await;
+    a.clickhouse()
+        .query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (toDateTime64('2026-01-01', 3, 'UTC'), '', 'all', '{}')")
+        .execute()
+        .await
+        .unwrap();
+    commit(&a, 1, &synthetic_at(1, NOV), CUT - 1).await;
+    commit(&a, 3, &synthetic_at(1, DEC), CUT).await;
+    // The mark as the first take of the collect lock leaves it: `migrate` sets it where collect never ran.
+    a.postgres()
+        .batch_execute(
+            "INSERT INTO batch SELECT 2, 'bulk', w, ins, 0, 1 FROM batch WHERE epoch = 1; \
+             UPDATE collect_stop SET clean = false",
+        )
+        .await
+        .unwrap();
+    a.clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex(repeat('01', 32)), ?, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), [], '', 0, 'full', ?)",
+        )
+        .bind(DEC + 50_000)
+        .bind(CUT - 1)
+        .execute()
+        .await
+        .unwrap();
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let m = manifest(&target, &backup.id).await;
+    assert_eq!(
+        (m.epoch.last_acked, m.epoch.insert_day),
+        (Some(3), Some(CUT - 1))
+    );
+    let b = TempDb::unmigrated().await;
+    assert_eq!(
+        onto(&b, &target, &backup.id).await.unwrap().orphans_removed,
+        1
+    );
+    let bodies: u64 = b
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(bodies, 2);
+
+    clean_stop(&a).await;
+    let backup = run(a.store(), &target, plan(start() + 60)).await.unwrap();
+    let m = manifest(&target, &backup.id).await;
+    assert_eq!(
+        (m.epoch.last_acked, m.epoch.insert_day),
+        (Some(3), Some(CUT))
+    );
+    clean(&target).await;
+}
+
 /// A whole rebuild of `tbl` on `db`, beside a collect that stops cleanly after it.
 pub(crate) async fn rebuilt(db: &TempDb, tbl: Locator) {
     let collect = db.store().collect_lock().await.unwrap();
@@ -2149,6 +2217,102 @@ async fn arrival_walk_waits_for_its_rebuild() {
     }
     let row = |epoch, e: &Event| (epoch, hex::encode(&e.id.0[..8]));
     assert_eq!(rows().await, [row(1, &old), row(2, &new)]);
+    clean(&target).await;
+}
+
+// Property: a backup taken while both lanes of collect have an epoch in flight, each with its bodies written and its
+// sightings not, holds two open numbers and two journal rows. The restore removes those bodies, as it brings no
+// sighting of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and
+// keeps the journal rows. The next start of collect finds no body of either row, so it writes no sighting and no
+// `by_arrival` row, and leaves no open number and no journal row: no body without a sighting and no sighting without
+// its body, in either lane. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by
+// SQL, docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_numbers_of_both_lanes() {
+    let a = TempDb::new().await;
+    let events = synthetic_at(30, DEC + 1_000);
+    let (relays, _) = record(&a, &events[..10]).await;
+    a.revoke_insert("sightings").await;
+    let mut writers = a.writers().await;
+    for (lane, writer, events) in [
+        (Lane::Live, &mut writers.live, &events[10..20]),
+        (Lane::Bulk, &mut writers.bulk, &events[20..]),
+    ] {
+        let number = open_epoch::take(a.postgres(), BodyWriter::Collect(lane), W_MS, &[]).await;
+        let mut epoch = testkit::epoch(number.unwrap());
+        for e in events {
+            epoch.push(copy(e, relays[0], W_MS), Seen::New);
+        }
+        testkit::seal(&mut epoch, W_MS + 1_000, W_MS);
+        assert!(writer.commit(&epoch).await.is_err());
+    }
+    let bodies = async |db: &TempDb| -> u64 {
+        let of = "SELECT count() FROM events";
+        db.clickhouse().query(of).fetch_one().await.unwrap()
+    };
+    assert_eq!(
+        bodies(&a).await,
+        30,
+        "the bodies of the cut epochs are stored"
+    );
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+
+    let b = TempDb::unmigrated().await;
+    onto(&b, &target, &backup.id).await.unwrap();
+    let count = async |sql: &str| -> i64 { b.postgres().query_one(sql, &[]).await.unwrap().get(0) };
+    let journals = "SELECT count(*) FROM epoch_journal";
+    let end = async || {
+        open_epoch::end_of_walk(b.postgres())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(count("SELECT count(*) FROM open_epoch").await, 2);
+    assert_eq!(count(journals).await, 2);
+    assert_eq!(bodies(&b).await, 10, "the bodies with a restored sighting");
+    assert_eq!(end().await, 1, "the epoch of `record` alone");
+
+    let freed = b.store().free_stopped_writers(SystemTime::now()).await;
+    let mut freed: Vec<(String, u64)> = freed
+        .unwrap()
+        .into_iter()
+        .map(|(w, n)| (w.to_string(), n.unwrap()))
+        .collect();
+    freed.sort();
+    assert_eq!(freed, [("bulk".to_owned(), 1), ("live".to_owned(), 1)]);
+    assert_eq!(count(journals).await, 2);
+    // An import goes on without collect, and a client follows it.
+    b.postgres()
+        .execute(
+            "INSERT INTO batch SELECT $1, 'import:9', now(), 1, 1, 1",
+            &[&(W_MS + 60_000)],
+        )
+        .await
+        .unwrap();
+    let passed = end().await;
+    assert_eq!(i64::try_from(passed).unwrap(), W_MS + 60_000);
+
+    let done = b.writer().await.complete_journal().await.unwrap();
+    let done: Vec<_> = done.iter().map(|d| (d.sightings, d.not_found)).collect();
+    assert_eq!(done, [(0, 10), (0, 10)]);
+    assert_eq!(count("SELECT count(*) FROM open_epoch").await, 0);
+    assert_eq!(count(journals).await, 0);
+    assert_eq!(bodies(&b).await, 10);
+    for (left, right) in [("events", "sightings"), ("sightings", "events")] {
+        let alone =
+            format!("SELECT count() FROM {left} LEFT ANTI JOIN {right} USING (created_at, id)");
+        let alone: u64 = b.clickhouse().query(&alone).fetch_one().await.unwrap();
+        assert_eq!(alone, 0, "{left} with none in {right}");
+    }
+    let arrived: u64 = b
+        .clickhouse()
+        .query("SELECT count() FROM by_arrival WHERE epoch > ?")
+        .bind(passed)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(arrived, 0);
     clean(&target).await;
 }
 

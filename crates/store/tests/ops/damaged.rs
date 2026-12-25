@@ -282,13 +282,14 @@ async fn one_bad_partition() {
             "{what}"
         );
         // The windows that a count takes are those of the rows after the loss.
-        let kept = spans(&b, SPANS_KEPT).await;
-        assert!(!kept.is_empty());
-        assert_eq!(kept, spans(&b, SPANS_OF_ROWS).await, "{what}");
+        let windows = spans(&b, SPANS_KEPT).await;
+        assert!(!windows.is_empty());
+        assert_eq!(windows, spans(&b, SPANS_OF_ROWS).await, "{what}");
         assert!(
-            kept.iter()
+            windows
+                .iter()
                 .all(|&(_, _, t_from, t_to, _)| t_to <= NOV || t_from >= DEC),
-            "{what}: {kept:?}"
+            "{what}: {windows:?}"
         );
 
         let proof: (String, bool) = {

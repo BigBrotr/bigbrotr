@@ -54,8 +54,8 @@ pub struct EventsDoc {
     /// Unix seconds: every event of the filter with a later `created_at` is on this page or on one before it. Null when
     /// `next` is, and on a page by arrival.
     pub read_to: Option<u64>,
-    /// Only on a page by arrival with a `next`: the milliseconds from `next` to `as_of_ms`. 0: the walk has all that is
-    /// stored now.
+    /// Only on a page by arrival with a `next`: the milliseconds from `next` to the newest acknowledged epoch. 0: the
+    /// walk has all that is stored now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
     pub behind_ms: Option<u64>,

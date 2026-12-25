@@ -255,16 +255,17 @@ async fn coverage(store: &Store) -> Coverage {
 }
 
 /// `coverage` against the fold of `rows`: of each relay of the rows, and of one that has none, and the bytes served up
-/// to `at_ms` and to 2 s after it.
+/// to `at_ms` and to 2 s after it. The later time is asked of a copy: an answer drops the sessions that have left its day,
+/// as the clock of collect goes forward, and the next step of a test asks `at_ms` again.
 fn agrees(coverage: &mut Coverage, rows: &[Row], at_ms: i64) {
     let relays: BTreeSet<u32> = rows.iter().map(|r| r.relay).chain([9_999]).collect();
     for relay in relays {
         let got = Said::from(coverage.of(RelayId(relay), []));
         assert_eq!(got, said(rows, relay), "relay {relay}");
     }
-    for at in [at_ms, at_ms + 2_000] {
-        assert_eq!(coverage.served(time(at)), served(rows, at));
-    }
+    assert_eq!(coverage.served(time(at_ms)), served(rows, at_ms));
+    let after = at_ms + 2_000;
+    assert_eq!(coverage.clone().served(time(after)), served(rows, after));
 }
 
 /// The coverage that `store` reads against the fold of `rows`.
@@ -591,6 +592,22 @@ mod ram {
         cold: bool,
     }
 
+    /// A session of history of `relay` that covers its window; `cold` as in `Draw`.
+    fn covering(relay: usize, cold: bool) -> Draw {
+        Draw {
+            relay,
+            method: SessionMethod::Req,
+            recovery: false,
+            revisit: false,
+            top: 30,
+            hours: 4,
+            reached: 4,
+            status: Status::Ok,
+            bytes: 7,
+            cold,
+        }
+    }
+
     /// What stops a step of the run.
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Stop {
@@ -716,9 +733,13 @@ mod ram {
         let (mut events, mut kills, mut prunes, mut behind) = (0, 0, 0, 0);
         let rounds = rounds::rounds(40);
         for (n, id) in (0..rounds).zip((1_000_u64..).step_by(10)) {
-            let (draws, mut stop) = steps.new_tree(&mut draws).unwrap().current();
-            // A run can draw neither: one of each is sure.
-            if n == rounds / 3 && kills == 0 {
+            let (mut draws, mut stop) = steps.new_tree(&mut draws).unwrap().current();
+            // A run can draw none of them: one of each is sure. The session that gives relay 0 its top waits for no cold
+            // row: a kill in the next step would lose it.
+            if n == 0 {
+                stop = Stop::Ack;
+                draws.extend([(covering(0, false), true), (covering(1, true), true)]);
+            } else if n == rounds / 3 && kills == 0 {
                 stop = Stop::Kill("batch");
             } else if n == rounds / 2 && prunes == 0 {
                 stop = Stop::Prune;
@@ -805,9 +826,7 @@ mod ram {
             let rows = stored(&db).await;
             behind += usize::from(!run.cold.borrow().relays.is_empty());
             agrees(&mut ram, &rows, CLOCK0);
-            let mut read = db.store().coverage(at).await.unwrap();
-            // It drops the same sessions as `ram`: those that left the day at the second time it asks.
-            agrees(&mut read, &rows, CLOCK0);
+            let read = db.store().coverage(at).await.unwrap();
             assert!(ram == read, "{at_step}");
         }
         assert!(kills > 0 && prunes > 0);

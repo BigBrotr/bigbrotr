@@ -134,7 +134,7 @@ impl Query {
         rest: Rest,
     ) -> Result<(), LookupError> {
         // before the reads: they have every request of the epochs up to there
-        let as_of = self.store.w_ms().await.map_err(LookupError::Store)?;
+        let as_of = self.store.as_of_ms().await.map_err(LookupError::Store)?;
         let stored = stored(&doc.event);
         let rows: Vec<Row> = self.read(&stored, "marks of the event", rest).await?;
         let now = self.deletion(&doc.event, rest).await?;

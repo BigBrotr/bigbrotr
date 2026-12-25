@@ -507,6 +507,7 @@ fn refused_backup() -> BackupDoc {
         used_bytes: 1_204_000_000_000,
         free_bytes: Some(12_000_000_000),
         in_30_days_bytes: Some(1_310_000_000_000),
+        kept_days: Some(35),
     });
     doc.refused = Some(RefusedRun {
         command: "backup run".to_owned(),
@@ -569,7 +570,8 @@ pub(in crate::render) fn failed_backup() -> BackupDoc {
             "waits": "events/202704 needs 26.0 GB above the history guard (100.0 GB free, history stops at 86.0 GB)"
         },
         "refused": null,
-        "room": { "used_bytes": 1_204_000_000_000_u64, "free_bytes": null, "in_30_days_bytes": 1_310_000_000_000_u64 },
+        "room": { "used_bytes": 1_204_000_000_000_u64, "free_bytes": null, "in_30_days_bytes": 1_310_000_000_000_u64,
+                  "kept_days": 90 },
         "cycle": { "cycle": 3, "done": 41, "total": 112, "unproven": 0 }, "last_failure_ms": null, "failures": 0, "failed": [],
         "fix": ["bigbrotr backup run", "bigbrotr status disk"]
     }))
