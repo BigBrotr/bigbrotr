@@ -1,7 +1,7 @@
 //! The message limit under the WebSocket layer (docs/spec/config.md#event-size, docs/spec/flow.md#path, step 2):
 //! a data message above the limit is read and dropped as its bytes arrive, and the socket stays open. tungstenite
 //! refuses such a frame at its header and leaves the payload on the stream, so a socket that met one could only
-//! close, and each new connection took one of the hourly connections of the relay (`addr::CONNECTIONS_PER_RELAY`).
+//! close, and each new connection took one of the budget of the relay (`addr::CONNECTIONS_PER_RELAY`).
 //!
 //! `Limit` reads the bytes of the relay before tungstenite does, above TLS on a `wss` socket (`dial::upgrade`).
 //!

@@ -14,7 +14,7 @@ live        socket connected · sockets live 1, history 1
             0.4 % of the new events of the last 24 h came from no other relay
 host        requests today 8,204 (at most 20 a minute) · refusals today 0
             no pause
-            new connections this hour 3 of 12 (host 7 of 60)
+            new connections left 9 of 12 (host 53 of 60)
 spot checks today 6 passed · 0 failed · 0 not checkable
 serves      broad filters served · no depth limit
 invalid     none today

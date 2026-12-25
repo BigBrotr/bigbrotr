@@ -84,8 +84,11 @@ impl<R: Resolve + Sync> Asks for Net<R> {
         let urls = sides.map(|s| s.url);
         let turn = self.pair_turn(urls).await;
         // The reference first: most tests of a host go to it, and one that finds it at its limit counts nothing.
-        for url in [urls[1], urls[0]] {
-            self.counted(url).await?;
+        let [url, reference] = urls;
+        self.counted(reference).await?;
+        if let Err(held) = self.counted(url).await {
+            turn.undialled(reference);
+            return Err(held);
         }
         // The turn holds to the end of the answers, not of the opens as that of a check: a check that opened beside
         // them would be a third connection of the census to the host (docs/spec/census.md#pace, rule 2).

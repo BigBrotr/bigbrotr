@@ -382,11 +382,11 @@ impl Inputs<'_> {
                 Coordination::connect(pg).await?,
                 Coordination::connect(pg).await?,
             );
-            let reads = async || {
-                let store = connect(ch, pg).await?;
-                Ok::<_, Error>(store.in_the_places_of(&started.store))
-            };
-            let of_stage = (reads().await?, reads().await?);
+            // The second one asks PostgreSQL alone.
+            let of_stage = (
+                known_reads(ch, pg, &handles.store).await?,
+                connect(ch, pg).await?,
+            );
             // After `start`, so only the holder of the collect lock writes the rows of the lists.
             let live_lists = lists::read(&started.store, &self.admitting.1).await?;
             // After `start`: the engines answered, so a name of the Compose network has its address now.
@@ -507,14 +507,8 @@ impl Inputs<'_> {
         )
         .await;
         // Before any actor dials too.
-        let budget = budget::Budget::start(
-            of_budget,
-            shared.table.clone(),
-            Arc::clone(&shared.clock),
-            board.clone(),
-        )
-        .await;
-        let told = budget.told();
+        let budget =
+            budget::Budget::start(of_budget, shared.table.clone(), Arc::clone(&shared.clock)).await;
         let (budget_stop, budget_stopped) = oneshot::channel();
         let budget = tokio::spawn(budget.run(budget_stopped));
         let (flow_stop, flow_stopped) = oneshot::channel();
@@ -555,7 +549,6 @@ impl Inputs<'_> {
                 spawn: {
                     let (shared, pool) = (shared.clone(), pool.clone());
                     Box::new(move |id, url, stored| {
-                        told.tell([&url]);
                         let (shared, pool, sinks) = (shared.clone(), pool.clone(), sinks.clone());
                         match stored {
                             Some(stored) => flow::Acting::with_live(actor::spawn(
@@ -1180,6 +1173,12 @@ async fn look(ch: &str, pg: &str, metrics: &StoreMetrics) -> Result<Store, Error
     Ok(store.with_places(Places::COLLECT_TICKS))
 }
 
+/// `connect` for the known reads, which wait for no read of the history runner (docs/spec/collect.md#wanted-line).
+async fn known_reads(ch: &str, pg: &str, metrics: &StoreMetrics) -> Result<Store, Error> {
+    let store = connect(ch, pg).await?.with_metrics(metrics);
+    Ok(store.with_places(Places::KNOWN_READS))
+}
+
 /// Start step 2 before the first take of the collect lock: the take writes `collect_fence` and `collect_stop`, which a
 /// database has only once `migrate` applied the files of this binary. So collect waits here on an older database and
 /// holds no lock between two reads. Each read is under the schema lock: in the middle of an apply a ledger can hold the
@@ -1593,6 +1592,33 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let errors: Vec<&str> = checked.errors.iter().map(|f| f.message.as_str()).collect();
         checked.valid.unwrap_or_else(|| panic!("{errors:?}"))
+    }
+
+    // Property: a known read waits for no read of the history runner, which can take minutes: with every place of the runner
+    // taken it answers. Source of truth: docs/spec/collect.md#wanted-line; the reads that take the places end with the
+    // test alone.
+    #[tokio::test]
+    async fn a_known_read_waits_for_no_read_of_the_runner() {
+        let db = TempDb::new().await;
+        let runner = db.store_as("collect").await;
+        let runner = runner.with_places(Places::HISTORY_READS);
+        let mut held = Vec::new();
+        for _ in 0..Places::HISTORY_READS.most {
+            let long = "SELECT number FROM numbers(1000000000000)";
+            let mut rows = runner.clickhouse().query(long).fetch::<u64>();
+            rows.next().await.unwrap();
+            held.push(rows);
+        }
+        let ch = std::env::var("BB_TEST_CLICKHOUSE")
+            .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
+        let ch = format!("{ch}/{}", db.name());
+        let (pg, metrics) = (db.postgres_url(), StoreMetrics::default());
+        let known = known_reads(&ch, &pg, &metrics);
+        let known = known.await.unwrap();
+        let ids = [bigbrotr_core::EventId([1; 32])];
+        let read = bigbrotr_store::dedupe::known::known_ids(&known, Provenance::All, &ids);
+        assert!(read.await.unwrap().is_empty());
+        assert_eq!(held.len(), Places::HISTORY_READS.most);
     }
 
     // Property: each run of the role, the first or one after a pause, starts its tally with none of the state that the

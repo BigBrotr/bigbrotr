@@ -20,8 +20,8 @@ pub const RESTARTS: usize = 3;
 /// it down, so after this time the process hangs and a restart costs less than more waiting.
 pub const LATE_MS: i64 = 600_000;
 /// `RoleDown` for a role with no row this long after the start of collect (start value): each role starts with it, and
-/// its first tick is 10 s after its start.
-const FIRST_TICK_MS: i64 = 120_000;
+/// its first tick is about 10 s after its start. The first `governor` row of its writer has the same time.
+pub(crate) const FIRST_TICK_MS: i64 = 120_000;
 /// The word of a value that names a role whose process lives: its fix follows from it.
 const LATE: &str = " late ";
 /// What holds a late collect when an epoch of it has been open for longer than 3 ticks.
@@ -209,6 +209,16 @@ fn starts(sessions: &Sessions, role: &str, at_ms: Option<i64>, now_ms: i64) -> b
     let session = sessions.live.get(role).copied().flatten().map(unix_ms);
     let recent = |at: i64| now_ms.saturating_sub(at) <= STALE_MS;
     session.is_some_and(recent) && !at_ms.is_some_and(recent)
+}
+
+/// The first `governor` row is on its way: the process of its `writer` lives, and started in the last `FIRST_TICK_MS`. A
+/// collect that waits for a prune has a new session at each look, so its session is no start.
+pub(super) fn first_row_comes(sessions: &Sessions, writer: Service, now_ms: i64) -> bool {
+    let started = sessions.live.get(writer.name()).copied().flatten();
+    let waits = writer == Service::Collect && sessions.live.contains_key(PRUNE_PAUSE);
+    // A start further ahead is of a clock that was set back since.
+    let first = -STALE_MS..=FIRST_TICK_MS;
+    !waits && started.is_some_and(|at| first.contains(&now_ms.saturating_sub(unix_ms(at))))
 }
 
 /// Every role as the rules and `status` judge it at `now_ms`: collect, where the file runs it (`collects`), from its

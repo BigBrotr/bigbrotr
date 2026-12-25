@@ -5,12 +5,13 @@
 //! wrote; the tests of one host go one after the other, at most `PARALLEL` hosts at once. Each verdict is written as
 //! soon as its test ends, on the session of the census lock, and only while its references are `active`
 //! (`store::alias`). A test that a pause, a refused answer or the budget stops (`Held`) ends the pass on its host: it
-//! runs again in the first pass after the pause, or of the next hour.
+//! runs again in the first pass after the pause, or once the budget is back.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
+use bigbrotr_core::pace::RELAY_CONNS;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Store;
@@ -32,8 +33,6 @@ use crate::validate::{LADDER_MS, Outcome};
 /// A pass on a host starts no test, and a validation pass no attempt, this much after the pass began (start value): a
 /// host with thousands of paths takes minutes for each, and the hosts of the next pass wait for this one.
 pub const PASS_MS: i64 = 300_000;
-
-const HOUR_MS: i64 = 3_600_000;
 
 /// The alias tests of a census run, and what the run keeps of them.
 pub struct Tester<'a, A> {
@@ -138,11 +137,12 @@ pub(crate) enum Entry {
 }
 
 impl Held {
-    /// When a test that was held at `at_ms` can run: after the pause, or in the next hour of the budget.
+    /// When a test that was held at `at_ms` can run: after the pause, or once the budget of a relay is back, with the
+    /// part of live that a test leaves.
     fn until_ms(self, at_ms: i64) -> i64 {
         match self {
             Held::Later(until) => unix_ms(until),
-            Held::Late => (at_ms - at_ms.rem_euclid(HOUR_MS)).saturating_add(HOUR_MS),
+            Held::Late => at_ms.saturating_add(RELAY_CONNS.whole_ms()),
         }
     }
 }

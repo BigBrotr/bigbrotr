@@ -92,8 +92,15 @@
     },
     "disk": {
       "title": "Disk",
-      "description": "The data folder's file system and the thresholds of `disk_free_min`.",
-      "$ref": "#/$defs/Disk"
+      "description": "Null until collect, or maintain where no collect is to run, has written its first row.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Disk"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "format": {
       "title": "Format",
@@ -590,12 +597,20 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "spent": {
+          "title": "Spent",
+          "description": "The relays with no new connection left in the budget that the roles share: collect connects when the next one is back.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
         "live",
         "beyond_live_budget",
         "connecting",
+        "spent",
         "backoff",
         "paused",
         "refusing",
@@ -2137,7 +2152,7 @@
         },
         "reason": {
           "title": "Reason",
-          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the verdict is `ok` or `unknown`.",
+          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the verdict is `ok`, `starting` or `unknown`.",
           "type": [
             "string",
             "null"
@@ -2145,7 +2160,7 @@
         },
         "state": {
           "title": "State",
-          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
+          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or collect started in the last 2 min and has written no row yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
           "$ref": "#/$defs/VerdictState"
         },
         "value": {
@@ -2165,7 +2180,7 @@
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or collect started in the last 2 min and has written no row yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
       "type": "string",
       "enum": [
         "ok",

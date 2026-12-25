@@ -11,7 +11,8 @@
 CREATE TABLE host (                      -- one row per host name; relay.host references it
   id      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   name    text NOT NULL UNIQUE,          -- lower case, IDN in punycode
-  network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki'))
+  network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki')),
+  conns_full timestamptz               -- when all 60 new connections of the budget of the host are back, one each minute (collect.md#limits); NULL = none taken yet
 );
 
 CREATE TABLE relay (
@@ -130,8 +131,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   outcome_reason text,                   -- check reason of census.md#check-result, or the refused answer
   outcome_at     timestamptz,
   failed_run     smallint NOT NULL DEFAULT 0,  -- failed new connections in a row; a counter for status only (the census reads the checks rows)
-  hour_start     timestamptz,            -- start of the current hour of the connection budget
-  conns_hour     smallint NOT NULL DEFAULT 0,  -- new connections and NIP-11 GETs of all roles and the CLI in that hour; per host: the sum over its relays
+  conns_full     timestamptz,            -- when all 12 new connections of the budget of the relay are back, one each 5 min; NIP-11 GETs, all roles and the CLI count (collect.md#limits)
   day            date,                   -- the UTC day of the counters below
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles

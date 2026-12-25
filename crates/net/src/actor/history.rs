@@ -1134,7 +1134,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// Sends `r` for the session `s` on the history socket, dialled when there is none (`open`), after its first take from
     /// the bandwidth budget, the bytes that `reserve` holds for its answer, and with the slot of the host ceiling. A
     /// socket that the work found open can be one that the relay closed: when this send fails, or the relay closes
-    /// before its first frame (`again`), the request goes out once more, on a new connection of this hour (`redials`).
+    /// before its first frame (`again`), the request goes out once more, on a new connection (`redials`).
     /// `Err`: nothing went out; as `open`, and `Paused` for a pause that began while the request waited for its slot (the
     /// socket stays), `Unsent` when the send failed, `Lost` at `stop`.
     async fn send(
@@ -1196,8 +1196,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok(socket)
     }
 
-    /// Whether the relay has a connection of this hour left. A request that found its socket closed, and the next request
-    /// of a session whose socket ended, go out only on such a one: the wait for the next hour would hold the session, its
+    /// Whether the relay has a new connection left for history. A request that found its socket closed, and the next request
+    /// of a session whose socket ended, go out only on such a one: the wait for the next one would hold the session, its
     /// window and its month till then (docs/spec/collect.md#history-reach).
     fn redials(&self) -> bool {
         self.ctx.shared.table.reach(&self.ctx.url) != Reach::Wait
@@ -1205,7 +1205,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// The relay closed `socket`. When the request that waits on it went out on a socket that stood without work, and no
     /// frame came since, the relay had closed it before: the request goes out once more, on a new connection that takes
-    /// the place of `socket`, when the hour has one left (`redials`). `None`: it is out again. `Some`: the read that this
+    /// the place of `socket`, when there is one left (`redials`). `None`: it is out again. `Some`: the read that this
     /// close is.
     async fn again(
         &mut self,
@@ -1443,13 +1443,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The history socket for the next request, dialled when there is none. A dial can wait long in the per-address
-    /// table, for a place of the address or for the new connections of the hour, and relays that are gone keep it
+    /// table, for a place of the address or for a new connection, and relays that are gone keep it
     /// waiting, so the actor holds no history permit while it dials (docs/spec/flow.md#idle-pools): `reserve` and the
     /// answers of the samples give their bytes back for the dial and take them again once the socket is open, so the
     /// request still goes out with the permit of its answer (docs/spec/flow.md#permits, item 3). That take is a new
     /// take under the credit (`reserve`): it ends at credit 0, so no request waits for credit there
     /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). A history session `s` that had its
-    /// `Report::Asked` waits for no next hour (`redials`). `Err` as `dial`; `Unsent` also for that; `NoPermit` at
+    /// `Report::Asked` waits for no new connection (`redials`). `Err` as `dial`; `Unsent` also for that; `NoPermit` at
     /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back, and when the socket that
     /// sent its `AUTH` is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
     async fn open(

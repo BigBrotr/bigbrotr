@@ -62,7 +62,7 @@ if [ -z "$start" ] || [ ! -s "$STAGING/secrets/ch_admin" ]; then
 fi
 [ -n "$end" ] || acc_fail "no $RUN_LOG/RUN_END: the row 1 run did not finish, and $incomplete"
 d0=$((start / 86400000)); d1=$((end / 86400000))
-ch "$STAGING" "SELECT 'total of the record', round(((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active)
+ch "$STAGING" "SELECT 'total of the record', round(((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active AND $RECORD_TABLES)
                                    - (SELECT sum(data_compressed_bytes) FROM system.data_skipping_indices WHERE database = 'bigbrotr' AND name = 'search_text')
                                    - (SELECT sum(data_compressed_bytes) FROM system.columns WHERE database = 'bigbrotr' AND name = 'search_text'))
                                    / (SELECT uniqExact(id) FROM bigbrotr.events))" || acc_fail "the total of the staging record cannot be read: $incomplete"

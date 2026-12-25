@@ -75,7 +75,7 @@ fn an_engine_is_applied_by_what_it_starts_with() {
 /// docs/spec/deploy.md#engine-settings: PostgreSQL has the same settings at every size, those of its part, ClickHouse and
 /// collect get together the cores of the installation, and each threshold of the merge tree is at most the slots of its
 /// pool, two for a thread, without which ClickHouse does not start. One core is the least; a number over the cores of
-/// the machine is refused. The statements at one time are the 34 places that no part of memory moves, with those of the
+/// the machine is refused. The statements at one time are the 40 places that no part of memory moves, with those of the
 /// two reader users: half of the part over 256 MiB, from 4 to 16, and an eighth of it over 128 MiB, from 2 to 8. Source of
 /// truth: the numbers here, computed by hand from that table.
 #[test]
@@ -99,7 +99,7 @@ fn engine_settings_follow_the_machine() {
             3,
             [3, 1, 4],
             Some(179_287_476),
-            40,
+            46,
         ),
         (
             3,
@@ -109,7 +109,7 @@ fn engine_settings_follow_the_machine() {
             4,
             [5, 2, 6],
             Some(179_287_476),
-            40,
+            46,
         ),
         (
             6,
@@ -119,11 +119,11 @@ fn engine_settings_follow_the_machine() {
             3,
             [3, 1, 4],
             Some(256 << 20),
-            43,
+            49,
         ),
-        (24, auto, 4, ["2.25", "0.75"], 3, [3, 1, 4], None, 58),
-        (24, auto, 28, ["20.25", "6.75"], 16, [20, 8, 25], None, 58),
-        (24, "2", 28, ["1.50", "0.50"], 2, [2, 1, 3], None, 58),
+        (24, auto, 4, ["2.25", "0.75"], 3, [3, 1, 4], None, 64),
+        (24, auto, 28, ["20.25", "6.75"], 16, [20, 8, 25], None, 64),
+        (24, "2", 28, ["1.50", "0.50"], 2, [2, 1, 3], None, 64),
         (
             11,
             "4",
@@ -132,7 +132,7 @@ fn engine_settings_follow_the_machine() {
             4,
             [5, 2, 6],
             Some(256 << 20),
-            52,
+            58,
         ),
         (
             11,
@@ -142,7 +142,7 @@ fn engine_settings_follow_the_machine() {
             2,
             [2, 1, 3],
             Some(256 << 20),
-            52,
+            58,
         ),
         (
             11,
@@ -152,7 +152,7 @@ fn engine_settings_follow_the_machine() {
             2,
             [2, 1, 3],
             Some(256 << 20),
-            52,
+            58,
         ),
     ] {
         let case = format!("{memory}GB, cores = {cores} of {machine}");

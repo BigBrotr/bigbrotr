@@ -368,14 +368,19 @@ fn starts(maintain: &RoleStatus, now_ms: i64) -> bool {
         && field::<i64>(maintain, EVALUATED).is_none_or(|at| at < since)
 }
 
-/// The roles have just started, and the first rules come.
-fn starting() -> Verdict {
+/// The roles have just started: `value` says what comes.
+fn starting(value: String) -> Verdict {
     Verdict {
         state: VerdictState::Starting,
         reason: None,
-        value: Some("the first check comes in the first 30 s".to_owned()),
+        value: Some(value),
         fix: Vec::new(),
     }
+}
+
+/// maintain has just started, and the first rules come.
+fn first_check() -> Verdict {
+    starting("the first check comes in the first 30 s".to_owned())
 }
 
 /// `4.1 GB free, live stops below 41 GB`: the value of `CollectionPaused`. `left`: the free space above which the guard
@@ -392,12 +397,13 @@ pub fn paused_value(free: u64, guards: Guards) -> String {
 
 /// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a disk below the collection
 /// guard (`full`), then a rule of an engine that maintain left firing, which are the cause of the rest (`CAUSES`); a
-/// role that is down; another critical rule that maintain left firing; a role that is late; `unknown` when no rule was
+/// role that is down; another critical rule that maintain left firing; `starting` while the first `governor` row of
+/// `comes` is on its way, as nothing says yet that all is well; a role that is late; `unknown` when no rule was
 /// evaluated in the last 3 ticks, because no rule that fires then means nothing, and `starting` when the roles have
 /// just started; the other rules. `migrates`: a `migrate` lives.
 fn judged(
     rules: &[Rule],
-    full: Option<String>,
+    (full, comes): (Option<String>, Option<Service>),
     lives: &[RoleRow],
     maintain: Option<&RoleStatus>,
     (rows, migrates): (&[Alert], bool),
@@ -439,6 +445,13 @@ fn judged(
     if maintain.is_some() && fired.state == VerdictState::Fail {
         return fired;
     }
+    if let Some(writer) = comes {
+        let most = age(unsigned(roles::FIRST_TICK_MS));
+        let name = writer.name();
+        return starting(format!(
+            "the first numbers of {name} come in the first {most}"
+        ));
+    }
     if let Some(value) = roles::roles_late(lives) {
         return Verdict {
             state: VerdictState::Warn,
@@ -470,7 +483,7 @@ fn judged(
             "maintain waits for the schema lock, which PostgreSQL has not given".to_owned(),
             Service::Postgres.log(),
         ),
-        Some(r) if starts(r, now_ms) => return starting(),
+        Some(r) if starts(r, now_ms) => return first_check(),
         Some(r) => (
             match field::<i64>(r, EVALUATED) {
                 Some(at) if at > now_ms => {
@@ -489,7 +502,7 @@ fn judged(
             .iter()
             .any(|r| r.role == MAINTAIN && r.no_row && r.age_ms <= STALE_MS) =>
         {
-            return starting();
+            return first_check();
         }
         // A person who stopped both starts both.
         None => {
@@ -547,7 +560,8 @@ pub struct View {
     pub doc: StatusDoc,
     /// The part of collect as read; `None` when the row has none.
     pub collect: Option<Collect>,
-    pub governor: GovernorRow,
+    /// `None` while the first row is on its way.
+    pub governor: Option<GovernorRow>,
     /// The newest epoch of collect: its number is the millisecond of its seal (docs/spec/flow.md#epoch-number).
     pub epoch: Option<i64>,
     pub marked_days: u64,
@@ -810,7 +824,7 @@ fn late_fix(rules: &[Rule], value: &str) -> Vec<String> {
 /// Why no view: the rows hold no state of collect that a reader can trust.
 #[derive(Debug, PartialEq)]
 pub enum Unread {
-    /// No governor has written its row yet.
+    /// No governor has written its row, and the first one is not on its way (`roles::first_row_comes`).
     NoRow,
     /// `stages.collect` does not parse.
     Collect(String),
@@ -920,15 +934,8 @@ pub fn collect_now(c: &Collect, role: Option<&RoleRow>, live: Live, now_ms: i64)
     }
 }
 
-/// The document and the view of `rows` at `now_ms`, with the `limits` of the file.
-pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> {
-    let g = rows.governor.as_ref().ok_or(Unread::NoRow)?;
-    // Where collect does not run, a part in the row is of a collect that an earlier file ran.
-    let mut collect = match limits.collects {
-        true => collect_part(g)?,
-        false => None,
-    };
-    let wrong_values = collect.as_mut().map(Collect::mend);
+/// The columns of the row `g` at `now_ms`, with the disk of now where this process sees it.
+fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRow, Unread> {
     let store = |key: &str| {
         g.stages
             .get("store")
@@ -947,7 +954,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         Some(own) if old || own.free <= row.free => (own, now_ms),
         _ => (row, at_ms),
     };
-    let governor = GovernorRow {
+    Ok(GovernorRow {
         at_ms,
         credit: unsigned(g.credit),
         cap: unsigned(g.cap),
@@ -969,21 +976,26 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         largest_partition: read_part(&g.stages, "store", "largest_partition"),
         most_parts: read_part(&g.stages, "store", "most_parts"),
         months: read_part(&g.stages, "store", "months"),
-    };
+    })
+}
+
+/// The document and the view of `rows` at `now_ms`, with the `limits` of the file. Before the first `governor` row there
+/// is one only while that row is on its way.
+pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> {
+    let g = rows.governor.as_ref();
+    let comes = g.is_none().then(|| limits.writer());
+    if comes.is_some_and(|writer| !roles::first_row_comes(&rows.sessions, writer, now_ms)) {
+        return Err(Unread::NoRow);
+    }
+    // Where collect does not run, a part in the row is of a collect that an earlier file ran.
+    let part = g.filter(|_| limits.collects).map(collect_part);
+    let mut collect = part.transpose()?.flatten();
+    let wrong_values = collect.as_mut().map(Collect::mend);
+    let governor = g.map(|g| governor_row(g, limits, now_ms)).transpose()?;
     let transfer = g
-        .stages
-        .get("transfer")
+        .and_then(|g| g.stages.get("transfer"))
         .and_then(|t| serde_json::from_value::<MonthCount>(t.clone()).ok())
         .map(|count| count.at(instant(now_ms)));
-    let governor_doc = GovernorDoc {
-        credit_share: governor.credit_share(),
-        parts_max: governor
-            .parts
-            .map(|p| u32::try_from(whole(p)).unwrap_or(u32::MAX)),
-        merge_pool_share: governor.merges,
-        wanted: governor.wanted,
-        delayed_inserts: governor.delayed,
-    };
     let lives = roles::roles(rows, limits.runs(), collect.as_ref(), now_ms);
     let judge = |name: &str| lives.iter().find(|r| r.role == name);
     // A chain that stands still ends no epoch, so the times of the epochs before it say nothing of now: the age of its
@@ -1008,14 +1020,24 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         derived_s: measured.and_then(|lag| lag.derived_s),
         live_p95_s: measured.and_then(|lag| longer(lag.live_p95_s, stands)),
     };
-    let role = collect.as_ref().map(|c| {
+    let row = g.zip(governor.as_ref()).zip(collect.as_ref());
+    let role = row.map(|((g, governor), c)| {
         let CollectNow {
             state,
             heartbeat_age_s,
             held_by,
         } = collect_now(c, judge("collect"), g.live, now_ms);
+        let governor_doc = GovernorDoc {
+            credit_share: governor.credit_share(),
+            parts_max: governor
+                .parts
+                .map(|p| u32::try_from(whole(p)).unwrap_or(u32::MAX)),
+            merge_pool_share: governor.merges,
+            wanted: governor.wanted,
+            delayed_inserts: governor.delayed,
+        };
         let left = work_left(&c.relays, &governor_doc);
-        let bottleneck = inputs(c, state, &governor, lag.chain_s, limits, left).bottleneck();
+        let bottleneck = inputs(c, state, governor, lag.chain_s, limits, left).bottleneck();
         CollectStatus {
             state,
             config_applied: None,
@@ -1066,12 +1088,22 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     let (firing, warnings) = firing(limits.rules, &rows.alerts);
     let migrates = rows.sessions.live.contains_key("migrate");
     let fired = (rows.alerts.as_slice(), migrates);
-    let free = governor.free_now(now_ms).filter(|_| limits.collects);
-    let guards = governor.guards();
-    let full = free
-        .filter(|free| *free < guards.collection)
-        .map(|free| paused_value(free, guards));
-    let verdict = judged(limits.rules, full, &lives, maintain_row, fired, now_ms);
+    let full = governor
+        .as_ref()
+        .filter(|_| limits.collects)
+        .and_then(|governor| {
+            let guards = governor.guards();
+            let free = governor.free_now(now_ms)?;
+            (free < guards.collection).then(|| paused_value(free, guards))
+        });
+    let verdict = judged(
+        limits.rules,
+        (full, comes),
+        &lives,
+        maintain_row,
+        fired,
+        now_ms,
+    );
     let cycle = rows.backup.cycle.as_ref();
     let part = |n: Option<u64>| u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX);
     let backup = maintain_row.and_then(|r| field::<Option<String>>(r, BACKUP_TARGET));
@@ -1113,9 +1145,10 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),
         lag,
-        disk: governor
-            .guards()
-            .status(governor.tables_bytes, governor.disk, rows.growth_per_day),
+        disk: governor.as_ref().map(|governor| {
+            let (guards, tables) = (governor.guards(), governor.tables_bytes);
+            guards.status(tables, governor.disk, rows.growth_per_day)
+        }),
         memory: Memory {
             collect: collect.as_ref().map_or(
                 MemoryUse {
@@ -1247,6 +1280,13 @@ fn inputs(
 }
 
 impl View {
+    /// The row of the governor, for what is made of it alone; while the first one comes, the error that says so.
+    pub fn row(&self) -> Result<&GovernorRow, ReadError> {
+        let (why, writer) = (Unread::NoRow, self.limits.writer());
+        let row = self.governor.as_ref();
+        row.ok_or(ReadError::Status { why, writer })
+    }
+
     /// The inputs of the rule, when collect has a part.
     pub fn inputs(&self) -> Option<Inputs> {
         let c = self.collect.as_ref()?;
@@ -1254,7 +1294,7 @@ impl View {
         Some(inputs(
             c,
             role.state,
-            &self.governor,
+            self.governor.as_ref()?,
             self.doc.lag.chain_s,
             &self.limits,
             work_left(&role.relays, &role.governor),

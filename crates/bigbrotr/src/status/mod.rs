@@ -27,10 +27,10 @@ use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
     MissingWord, Sightings, StatusDoc, Verdict, VerdictState, every_key_required,
 };
-use bigbrotr_core::pace::HOST_PER_HOUR;
+use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
+use bigbrotr_net::addr::Part as Budget;
 use bigbrotr_query::ReadError;
 pub(crate) use bigbrotr_query::status::*;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
@@ -109,14 +109,16 @@ pub(crate) struct HostDoc {
     pub(crate) requests_today: i64,
     /// The most requests to the host in a minute.
     pub(crate) requests_per_minute_max: u32,
-    /// The new connections to the relay in this UTC hour.
-    pub(crate) relay_connections_hour: i64,
-    /// The most new connections to the relay in an hour.
-    pub(crate) relay_connections_hour_max: u64,
-    /// The new connections to the host in this UTC hour.
-    pub(crate) host_connections_hour: i64,
-    /// The most new connections to the host in an hour.
-    pub(crate) host_connections_hour_max: u32,
+    /// The new connections that the relay has left now, and the most it can have: one comes back each 5 min.
+    pub(crate) relay_connections_left: usize,
+    /// The most new connections that the relay can have left.
+    pub(crate) relay_connections_max: usize,
+    /// The new connections that the host has left now, over all its relays: one comes back each minute.
+    pub(crate) host_connections_left: usize,
+    /// The most new connections that the host can have left.
+    pub(crate) host_connections_max: usize,
+    /// When the next new connection can go; null while the relay and its host have one left.
+    pub(crate) next_connection_ms: Option<i64>,
     /// The refusals of the host on this UTC day.
     pub(crate) refusals_today: i64,
     /// The end of the pause of the host; null when it is not paused.
@@ -124,16 +126,19 @@ pub(crate) struct HostDoc {
 }
 
 impl HostDoc {
-    /// `relay`: the new connections of the relay in the hour of `now_ms`.
-    fn of(host: &HostStatus, relay: i64, now_ms: i64) -> HostDoc {
+    /// `relay`: when every new connection of the relay is back.
+    fn of(host: &HostStatus, relay: Option<SystemTime>, now_ms: i64) -> HostDoc {
+        let room = |conns: Conns, full| conns.room_at(full, instant(now_ms), 0);
+        let (of_relay, of_host) = (room(RELAY_CONNS, relay), room(HOST_CONNS, host.conns_full));
         HostDoc {
             requests_today: host.requests_day,
             requests_per_minute_max: Budget::default().requests_per_minute
                 + Budget::CENSUS.requests_per_minute,
-            relay_connections_hour: relay,
-            relay_connections_hour_max: u64::try_from(CONNECTIONS_PER_RELAY).unwrap_or(u64::MAX),
-            host_connections_hour: host.conns_hour,
-            host_connections_hour_max: HOST_PER_HOUR,
+            relay_connections_left: of_relay.unwrap_or(0),
+            relay_connections_max: RELAY_CONNS.size,
+            host_connections_left: of_host.unwrap_or(0),
+            host_connections_max: HOST_CONNS.size,
+            next_connection_ms: of_relay.err().max(of_host.err()).map(unix_ms),
             refusals_today: host.refusals_day,
             paused_until_ms: host
                 .refused_until
@@ -290,7 +295,7 @@ pub(crate) async fn relay_now(
     // `None` is a host with no relay: this one left the registry between the two reads.
     let host = c.url_host(url, instant(now_ms)).await?;
     let now = host.map(|(counts, host)| {
-        let host = HostDoc::of(&host, counts.conns_hour.into(), now_ms);
+        let host = HostDoc::of(&host, counts.conns_full, now_ms);
         RelayNow::of(&row, cold_per_relay, host)
     });
     Ok((collect, now))
@@ -398,10 +403,6 @@ async fn installation(
 /// The time between two screens of `--watch`.
 const WATCH: Duration = Duration::from_secs(2);
 
-/// How long `status` waits for the first row of a new installation: collect writes it in the seconds after its start,
-/// and `init` gives `docker compose up -d` and `status` as one block. Once it is there it stays.
-const FIRST_ROW: Duration = Duration::from_secs(10);
-
 /// What a run of `status` reads again at each screen of `--watch`.
 struct Source {
     part: Option<StatusPart>,
@@ -471,8 +472,12 @@ impl Source {
         let v = view.await?;
         Ok(match self.part {
             None | Some(StatusPart::Census) => Reading::First(Box::new(v.doc)),
-            Some(StatusPart::Collect) => Reading::Collect(Box::new(v.collect_part())),
-            Some(StatusPart::History) => Reading::History(Box::new(v.history_part())),
+            Some(StatusPart::Collect) => {
+                Reading::Collect(Box::new(v.collect_part().map_err(Failed::Read)?))
+            }
+            Some(StatusPart::History) => {
+                Reading::History(Box::new(v.history_part().map_err(Failed::Read)?))
+            }
             Some(StatusPart::Relays) => {
                 let only = match &config.relays {
                     Relays::Discovered => None,
@@ -483,7 +488,10 @@ impl Source {
                 let doc = out_of_live(&self.engines.postgres, &v, only.as_ref()).await?;
                 Reading::Relays(Box::new(doc))
             }
-            Some(StatusPart::Disk) => Reading::Disk(Box::new(v.disk_part(config.disk_free_min))),
+            Some(StatusPart::Disk) => {
+                let doc = v.disk_part(config.disk_free_min);
+                Reading::Disk(Box::new(doc.map_err(Failed::Read)?))
+            }
             Some(StatusPart::Backup) => Reading::Backup(Box::new(v.backup_part())),
         })
     }
@@ -535,15 +543,8 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
     };
     let screens = async {
         let mut printed = false;
-        let start = tokio::time::Instant::now();
         loop {
             match source.read().await {
-                Err(Failed::Read(ReadError::Status {
-                    why: Unread::NoRow, ..
-                })) if start.elapsed() < FIRST_ROW => {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    continue;
-                }
                 Ok(reading) => match reading.print(out, args.watch) {
                     Ok(0) if args.watch => printed = true,
                     Ok(code) | Err(code) => return code,

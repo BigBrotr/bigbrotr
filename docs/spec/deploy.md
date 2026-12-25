@@ -39,16 +39,18 @@ Release: v0.1 (engines, migrate, collect), v0.3 (the first stage that installs),
 
 Requirements: Linux on x86_64 or aarch64 ([Platforms](#platforms)) with Docker Engine 27 or newer and the Compose v2 plugin. Docker 27 is the first engine that gives the IPv6 network of the release `compose.yaml` an address range and a NAT by itself ([The network](#network)); some distributions ship an older one (Debian 13: 26.1), so an install takes Docker's own packages (`https://docs.docker.com/engine/install/`). A laptop runs the same Compose stack as a server, with real ClickHouse and PostgreSQL: there is no embedded or lighter engine mode, so there is one code path and one test path. An idle ClickHouse uses a few hundred MB (estimate). An empty folder, no file to fetch, one command that asks four questions, one to start.
 
-What it needs and what it costs, before the first command (the numbers of [cli.md#init](cli.md#init) and [Sizing](#sizing), estimates):
+What it needs and what it costs, before the first command: estimates that `config check` prints for these answers with the seed list of 2026-12-25 ([census.md#seeds](census.md#seeds)); the months are those that `init` prints on a new disk of that size with ext4, of which 93% is free. [Sizing](#sizing) has the arithmetic, on the values of the test corpus.
 
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
-| Machine | 4 cores, 4 GB of RAM, 250 GB of SSD: the smallest supported | 7 GB of memory available to BigBrotr, and an SSD for the disk row |
-| Memory for BigBrotr | 3 GB | 7 GB |
-| Disk, the events | about 133 to 149 GB once, then about 22 to 25 GB a month | about 610 to 673 GB once, then about 40 to 44 GB a month |
-| Disk, the search in their text (`--search off`: none) | about 30 GB once, then about 5.1 GB a month | about 120 GB once, then about 7.8 GB a month |
-| Traffic | about 0.23 TB a month, and at most 1.5 to 3.0 TB once for the history | about 2.2 TB a month, and at most 37 to 74 TB once for the history, over 20 to 33 days |
+| Machine | 4 cores, 4 GB of RAM, 1 TB of SSD: room for about 5 months | the memory of the next row available to BigBrotr, and 4 TB of SSD: room for about 8 months (2 TB: less than a month) |
+| Memory for BigBrotr | 3 GB | 5 GB for the relays of the seed list, 7 GB for 2,000 relays |
+| Disk, the events | about 258 to 367 GB once, then about 47 to 67 GB a month | about 826 GB to 1.17 TB once, then about 152 to 215 GB a month |
+| Disk, the search in their text (`--search off`: none) | about 39 GB once, then about 7.1 GB a month | about 123 GB once, then about 23 GB a month |
+| Traffic | about 0.45 TB a month, and at most 10 to 11 TB once for the history, over 20 to 33 days | about 2.1 TB a month, and at most 56 to 60 TB once for the history, over 20 to 33 days |
 | The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
+
+The smallest supported machine has 250 GB of SSD and does not hold the first column. The answers of `init` that fit it: `init --yes --relays seeds:20 --since 30d --content-max 16KiB --search off`, about 47 GB once and 47 GB a month, which it holds for about 2 months.
 
 To try it first: `init --yes --relays seeds:20 --since 7d` collects within a minute; to leave: [Remove an installation](#remove).
 
@@ -625,7 +627,7 @@ Release: v0.3
 <a id="sizing"></a>
 ## Sizing
 
-Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md#init)): which relays, what to store, how far back. The inputs come from the header of the shipped `config/seeds.txt`, measured on the staging instance at each refresh ([census.md#seeds](census.md#seeds)): the network rate (new events a day), the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. `init` and `config check` print the arithmetic below with those values, never with a constant. For `seeds:N` they scale the network rate by the event share of the first N lines and take r from the same line. For a relay URL that is not in the seed list there is no rate: the estimate says "unknown until 24 h of collection", and `status` prints it then. The numbers in this section use the test corpus values and a network rate of 3 M new events a day.
+Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md#init)): which relays, what to store, how far back. The inputs come from the header of the shipped `config/seeds.txt`, measured on the staging instance at each refresh ([census.md#seeds](census.md#seeds)): the network rate (new events a day), the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. `init` and `config check` print the arithmetic below with those values, never with a constant. For `seeds:N` they scale the network rate by the event share of the first N lines and take r from the same line. For a relay URL that is not in the seed list there is no rate: the estimate says "unknown until 24 h of collection", and `status` prints it then. The numbers in this section use the test corpus values and a network rate of 3 M new events a day; the seed list of 2026-12-25 measured 8.46 M on 6 h of staging, 835 B per event at the default answers, and 31.7% of the events at 20 lines.
 
 **Bytes per kind group.** The estimate is built per kind group, not per level, because the content bytes are not spread evenly. The coefficients are those of [data.md#kind-groups](data.md#kind-groups). The `encrypted` group is the list of [config.md#encrypted](config.md#encrypted): 9.8% of events, 43.5% of the raw content bytes and 59.5% of the compressed content (measured, test corpus buckets 00 and 01).
 
@@ -682,7 +684,7 @@ So NIP-77 is the first history method on every relay that serves it, and paged R
 | `cpus` of ClickHouse and of collect | 3/4 and 1/4 of the cores | 2.25 and 0.75 | 20.25 and 6.75 |
 | ClickHouse, merge threads (`background_pool_size`) | the cores, from 2 to 16; at most 4 with a part below 10 GB | 3 | 16 |
 | ClickHouse, with a part below 10 GB | a mark cache of an eighth of the part, at most 256 MiB, no uncompressed cache | these, 179 MB of marks | the defaults of ClickHouse |
-| ClickHouse, statements at one time (`max_concurrent_queries`) | the places of every part of the program together ([below](#places)) | 40 | 58 |
+| ClickHouse, statements at one time (`max_concurrent_queries`) | the places of every part of the program together ([below](#places)) | 46 | 64 |
 | PostgreSQL `shared_buffers` | an eighth of its part ([config.md#shares](config.md#shares)): shared memory counts in the limit of the container, beside the connections | 32 MB of 256 MiB | the same |
 | PostgreSQL `work_mem`, `hash_mem_multiplier` | a 256th of its part, 1: a large sort or hash in every session at once fits the part, and what does not fit in one goes to disk | 1 MB | the same |
 | PostgreSQL `maintenance_work_mem` | a 16th of its part, for each of 2 autovacuum workers | 16 MB | the same |
@@ -696,8 +698,9 @@ The merge tree of ClickHouse counts the free slots of the pool, two for each mer
 | Part | At `"3GB"`, 4 cores | At `"24GB"`, 28 cores |
 |---|---|---|
 | collect: the chain of live | 6 | 6 |
-| collect: the chain of history | 4 | 4 |
+| collect: the chain of history | 8 | 8 |
 | collect: the reads of history | 4 | 4 |
+| collect: the known reads | 2 | 2 |
 | collect: its ticks | 2 | 2 |
 | census | 4 | 4 |
 | maintain: its ticks | 2 | 2 |
@@ -706,13 +709,13 @@ The merge tree of ClickHouse counts the free slots of the pool, two for each mer
 | serve: the requests without a token | 2 | 8 |
 | people who read as `reader` beside serve | 1 | 4 |
 | commands | 8 | 8 |
-| the sum: `max_concurrent_queries` | 40 | 58 |
+| the sum: `max_concurrent_queries` | 46 | 64 |
 
 The places of the two reader users follow the memory ([flow.md#reader-limits](flow.md#reader-limits)): serve takes three quarters of those of `reader`, and all of `reader_public`, which it alone has. The places of the commands are for a command, for the start of a role and its look at the engines, and for a statement that ClickHouse has not ended yet when its role has died.
 
-**A refusal is a wait.** With the sum as its limit, ClickHouse refuses a statement only when another program takes places. A refused statement never ran. It keeps its place in its part and goes out again after 0.1 s, then after twice as long each time, at most 2 s (start values), until ClickHouse takes it or the role stops; so it does at the start of a role too, and a stop never waits for it. Two callers do not wait that long: a request of serve gets `503 busy` at the end of its time budget ([api.md#budget](api.md#budget)), and a statement inside a transaction of PostgreSQL, whose rows hold up other roles, gives up after 5 s (start value), with nothing written, and its role makes the work again. `bb_store_statements_refused_total` counts each refusal ([flow.md#metrics](flow.md#metrics)), and the log says it after 5 s, then once a minute. After 60 s the alert `ClickHouseBusy` names the roles that wait and the users whose statements run ([flow.md#alerts](flow.md#alerts)).
+**A refusal is a wait.** With the sum as its limit, ClickHouse refuses a statement only when another program takes places. A refused statement never ran. It keeps its place in its part and goes out again after 0.1 s, then after twice as long each time, at most 2 s (start values), until ClickHouse takes it or the role stops; so it does at the start of a role too, and a stop never waits for it. Three callers do not wait that long: a request of serve, with a token or without, gets `503 busy` at the end of its time budget ([api.md#budget](api.md#budget)); a locator insert is skipped after its 2 s and its day marked ([flow.md#epoch](flow.md#epoch)); and a statement inside a transaction of PostgreSQL, whose rows hold up other roles, gives up after 5 s (start value), with nothing written, and its role makes the work again. `bb_store_statements_refused_total` counts each refusal ([flow.md#metrics](flow.md#metrics)), and the log says it after 5 s, then once a minute. After 60 s the alert `ClickHouseBusy` names the roles that wait and the users whose statements run ([flow.md#alerts](flow.md#alerts)).
 
-Tests: `places::the_table_is_the_program`, `places::a_full_part_waits_alone`, `places::a_refused_statement_goes_out_again`, `places::a_transaction_waits_five_seconds`, `stop::a_busy_engine_ends_no_collect` (at its start, in its work and at its stop), `maintain::a_busy_engine_is_named`.
+Tests: `chain::a_locator_waits_for_no_place_of_its_lane`, `walk::a_refused_read_is_busy`, `places::the_table_is_the_program`, `places::a_full_part_waits_alone`, `places::a_refused_statement_goes_out_again`, `places::a_transaction_waits_five_seconds`, `stop::a_busy_engine_ends_no_collect` (at its start, in its work and at its stop), `maintain::a_busy_engine_is_named`.
 
 Release: v0.3 (`init` and `config check` print the same arithmetic)
 
@@ -1390,7 +1393,7 @@ Release: v0.3 (`SHA256SUMS`), v0.7 (attestations and SBOM)
 
 The project runs a staging instance on the development VM, under `/data/staging`, from the first stage; its install folder (its `compose.yaml`, `.env`, `bigbrotr.toml` and `secrets/`) is `/data/staging/current`, and so for `/data/staging-2` and `/data/staging-3` at v1.0. Each install folder's `.env` sets `COMPOSE_PROJECT_NAME` (`bigbrotr-staging`, `bigbrotr-staging-2`, `bigbrotr-staging-3`), because the folder name `current` would name the project. It is test equipment, not a service: nothing on it is public and it holds no production credentials. Its data lives on `/data`, the redundant pool of the VM (two mirrors), and is still never the only copy of anything: a new build can drop it. Development may use `/data` for Docker data and test engines, and the production install moves to its own VM later (the owner, 2026-12-19; `DECISIONS.md`, the row of the scale test).
 
-**The soak.** Staging runs the newest green build of `dev` all the time, with the Compose install as a user does it, on the widest relay set the stage supports. Two keys of its `bigbrotr.toml` differ: `memory` is the staging size of the stage ("Size per stage" below), not the need that `init` writes, and `bandwidth` is `"20MB/s"`, not the default, so that the soak finds the limit that comes after it. A new build replaces the old one; the data is dropped and built again when the schema changed. A watcher (the sweeper, in its maintenance pass) reads its `status`, `doctor`, alerts and oracle results and opens one issue per defect (label `correctness`), so slow defects (memory growth, refusals, drift) are found while the code is young. The soak gates nothing: no stage waits for it. On it run:
+**The soak.** Staging runs the newest green build of `dev` all the time, with the Compose install as a user does it, on the widest relay set the stage supports. Three keys of its `bigbrotr.toml` differ: `memory` is the staging size of the stage ("Size per stage" below), not the need that `init` writes; `bandwidth` is `"20MB/s"`, not the default, so that the soak finds the limit that comes after it; and `cores` is 4, the cores that staging has ("Cores" below), because `"auto"` counts those of the host. A new build replaces the old one; the data is dropped and built again when the schema changed. A watcher (the sweeper, in its maintenance pass) reads its `status`, `doctor`, alerts and oracle results and opens one issue per defect (label `correctness`), so slow defects (memory growth, refusals, drift) are found while the code is young. The soak gates nothing: no stage waits for it. On it run:
 
 - a fresh install from the build's `compose.yaml` and image; from v0.3 the documented upgrade and the rollback on its own data when the schema allows it;
 - from v0.1: the 65-minute collect check (`tests/acceptance/v0.1-collect.sh`). It runs on this stack, not on the development stack in the worktree that `tools/gate` starts, so the gate never stops it;
@@ -1409,7 +1412,7 @@ The project runs a staging instance on the development VM, under `/data/staging`
 
 Who computes the size, and when: at v0.1 and v0.2 the relay set was a list, and its size was committed with it. From v0.3 the relay set is the registry, which changes, so `deploy/staging/install` computes `⌈1.25 × .collect.need_bytes / 10⁹⌉` GB with `config check --json` at each install, on the file that `init --yes` wrote, and writes it in place of the value of `init`.
 
-**The install and the drill.** `deploy/staging/install [SHA]` makes the installation folder of a build with the steps of a user, from the image `dev-<sha>`; an image with no Compose file in it, or no image, is refused while the old build runs on. What differs from a user's install is in `deploy/staging/compose.override.yaml` (the cores, the port of ClickHouse, the seed list as a file), in the lines of `.env` for the project name, the port of `serve` (27070) and the `edge` network, and in the two keys above. The engine data and the secrets go from build to build, because the engines keep the passwords that they started with. When `migrate` says that another build made the database ([Upgrade and migrations](#upgrade)), `install` prints its words, deletes the data folder and starts on empty engines; it deletes nothing for any other failure. The backups go to a folder on another file system than the data, as each installation needs ([Backup](#backup)): `install` refuses a folder beside the data. `deploy/staging/restore-drill` restores the newest backup by the steps of [Restore](#restore) into a second project on empty engines, ends with the exit code of `doctor` there, and removes that project. Tests: `install::install_runs_each_build_as_a_user_does`, `install::install_failure_keeps_the_old_stack`.
+**The install and the drill.** `deploy/staging/install [SHA]` makes the installation folder of a build with the steps of a user, from the image `dev-<sha>`; an image with no Compose file in it, or no image, is refused while the old build runs on. What differs from a user's install is in `deploy/staging/compose.override.yaml` (the cores, the port of ClickHouse, the seed list as a file), in the lines of `.env` for the project name, the port of `serve` (27070) and the `edge` network, and in the three keys above. The engine data and the secrets go from build to build, because the engines keep the passwords that they started with. When `migrate` says that another build made the database ([Upgrade and migrations](#upgrade)), `install` prints its words, deletes the data folder and starts on empty engines; it deletes nothing for any other failure. The backups go to a folder on another file system than the data, as each installation needs ([Backup](#backup)): `install` refuses a folder beside the data. `deploy/staging/restore-drill` restores the newest backup by the steps of [Restore](#restore) into a second project on empty engines, ends with the exit code of `doctor` there, and removes that project. Tests: `install::install_runs_each_build_as_a_user_does`, `install::install_failure_keeps_the_old_stack`.
 
 The margin covers the part of the need that moves while the soak runs: the relays of the registry. It is test room, not a product limit: it is never raised after a failure, and a check that runs out of memory on staging at its share is a product defect ([config.md#shares](config.md#shares)). The tight case has its own rows: the smallest supported memory, `"3GB"`, in the small-memory load test of v0.3 and the 72 h run of v1.0.
 

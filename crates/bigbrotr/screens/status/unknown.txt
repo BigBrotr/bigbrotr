@@ -5,7 +5,8 @@ setup     backup none · notify off · heartbeat off
           ranking off: set [rank] seeds, for example your own key
           how: https://bigbrotr.com/docs/0.3/setup
 bigbrotr 0.3.0 · up 2 min · config 5e1d07c2 applied · 2027-02-02 10:14 UTC
-collect   ● running   412 of 1,812 relays answer · 1,400 connect now
+collect   ● running   412 of 1,812 relays answer · 1,380 connect now
+                      20 have no new connection left
                       61.2 events/s stored · live 1.4 s behind
 census    ● running   no round has ended yet
 maintain  ○ stopped   last tick 1 min ago, its last numbers:

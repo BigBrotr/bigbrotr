@@ -78,7 +78,8 @@ pub struct StatusDoc {
     /// The transfer of this calendar month; null with no `transfer_per_month`.
     pub traffic: Option<Traffic>,
     pub lag: Lag,
-    pub disk: Disk,
+    /// Null until collect, or maintain where no collect is to run, has written its first row.
+    pub disk: Option<Disk>,
     pub memory: Memory,
     pub backup: Option<BackupStatus>,
     pub notify: Option<Delivery>,
@@ -105,7 +106,7 @@ format_word!(StatusFormat, "bigbrotr.status/1");
 pub struct Verdict {
     pub state: VerdictState,
     /// The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the
-    /// verdict is `ok` or `unknown`.
+    /// verdict is `ok`, `starting` or `unknown`.
     pub reason: Option<String>,
     /// What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.
     pub value: Option<String>,
@@ -125,8 +126,9 @@ impl Verdict {
 }
 
 /// `fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires;
-/// `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet; `unknown`: no rule was
-/// evaluated in the last 30 s, so nothing says that all is well. A closed list.
+/// `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or collect started in the last
+/// 2 min and has written no row yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is
+/// well. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum VerdictState {
@@ -616,6 +618,10 @@ pub struct CollectRelays {
     pub beyond_live_budget: u32,
     /// The relays that collect connects to now.
     pub connecting: u32,
+    // docs/spec/collect.md#limits.
+    /// The relays with no new connection left in the budget that the roles share: collect connects when the next one is
+    /// back.
+    pub spent: u32,
     /// The relays that collect asks again later, after a failed connection.
     pub backoff: u32,
     /// The host is paused after a refusal, in a run of refused rounds shorter than 7 days.

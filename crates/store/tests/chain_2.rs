@@ -1743,32 +1743,87 @@ mod chain {
         );
     }
 
+    // Property: the 2 s of a locator insert are the time of ClickHouse, never a wait for the places of its own lane: with
+    // each insert at 1.2 s, an epoch with a row for every table that its lane writes skips no locator. Source of truth: the
+    // table settings of ClickHouse that delay an insert, and `marked_day`.
+    #[tokio::test]
+    async fn a_locator_waits_for_no_place_of_its_lane() {
+        use bigbrotr_store::pg::rows::marked_day;
+        let db = TempDb::without_fsync().await;
+        let ch = db.clickhouse();
+        let relay = relays(&db, 1).await;
+        let writers = db.writers().await;
+        let slow = ["sightings", "id_index", "tags", "by_time", "by_author"];
+        for table in slow {
+            let sql = format!("SYSTEM STOP MERGES {table}");
+            ch.query(&sql).execute().await.unwrap();
+        }
+        let (mut live, mut bulk) = (writers.live, writers.bulk);
+        for n in 1..=2 {
+            let epoch = walk(n, &synthetic(30), &relay, 1_000 * n);
+            live.commit(&epoch).await.unwrap();
+        }
+        for table in slow {
+            let sql = format!(
+                "ALTER TABLE {table} MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
+                 max_delay_to_insert = 2, min_delay_to_insert_ms = 1200"
+            );
+            ch.query(&sql).execute().await.unwrap();
+        }
+        let events = synthetic(30);
+        live.commit(&walk(3, &events, &relay, 3_000)).await.unwrap();
+        assert!(marked_day::list(db.postgres()).await.unwrap().is_empty());
+
+        let epoch = walk(4, &events, &relay, 4_000);
+        bulk.commit(&epoch).await.unwrap();
+        let marks = marked_day::list(db.postgres()).await.unwrap();
+        assert!(marks.is_empty(), "{marks:?}");
+    }
+
     // Property: the limit of 300 parts, as the threshold of the governor, is of a partition: with 160 parts of open and
-    // 160 of restricted events in `tags` the next epoch writes its tags and marks no day, and the governor reads 160.
+    // 160 of restricted events in `tags` and in `id_index` the next epoch writes its rows of both and marks no day, and the
+    // governor reads 160.
     // Source of truth: docs/spec/data.md#restricted-partition, and the parts that the test made.
     #[tokio::test]
     async fn locator_parts_are_of_a_partition() {
         let db = TempDb::without_fsync().await;
         let ch = db.clickhouse();
-        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
-        ch.query(
-            "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
-             SELECT 'p', toString(number), number, if(number % 2 = 0, 1, 1059), 'abcd', 'abcd' FROM numbers(320) \
-             SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 1, \
-             min_insert_block_size_bytes = 0",
-        )
-        .execute()
-        .await
-        .unwrap();
-        let sizes = bigbrotr_store::disk::partitions(db.store()).await.unwrap();
-        let sizes = sizes.iter().filter(|p| p.table == "tags");
-        let sizes: Vec<_> = sizes.map(|p| (p.partition.as_str(), p.parts)).collect();
-        assert_eq!(sizes, [("0", 160), ("1", 160)]);
+        for (table, columns, row) in [
+            (
+                "tags",
+                "name, value, created_at, kind, pk4, id4",
+                "'p', toString(number), number, if(number % 2 = 0, 1, 1059), 'abcd', 'abcd'",
+            ),
+            (
+                "id_index",
+                "id8, created_at, kind, pk4",
+                "toString(number), number, if(number % 2 = 0, 1, 1059), 'abcd'",
+            ),
+        ] {
+            for sql in [
+                format!("SYSTEM STOP MERGES {table}"),
+                format!(
+                    "INSERT INTO {table} ({columns}) SELECT {row} FROM numbers(320) \
+                     SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 1, \
+                     min_insert_block_size_bytes = 0"
+                ),
+            ] {
+                ch.query(&sql).execute().await.unwrap();
+            }
+            let sizes = bigbrotr_store::disk::partitions(db.store()).await.unwrap();
+            let sizes = sizes.iter().filter(|p| p.table == table);
+            let sizes: Vec<_> = sizes.map(|p| (p.partition.as_str(), p.parts)).collect();
+            assert_eq!(sizes, [("0", 160), ("1", 160)], "{table}");
+        }
         let relay = relays(&db, 1).await;
         let epoch = walk(1, &synthetic(30), &relay, 1_000);
         db.writer().await.commit(&epoch).await.unwrap();
         let written = ch_count(&db, "SELECT count() FROM tags WHERE name = 't'").await;
         assert_eq!(written, 10);
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM id_index").await,
+            320 + 30
+        );
         let marked = bigbrotr_store::pg::rows::marked_day::list(db.postgres()).await;
         assert!(marked.unwrap().is_empty());
     }

@@ -561,6 +561,60 @@ mod counters {
             assert_eq!(day(&db, *id).await, (*requests, refused), "{mode:?}");
         }
     }
+
+    // Property: a check whose dial never reached the relay costs nothing of the budgets of the relay and its host, and
+    // stays in the count of the day: the name has no address, the dial guard refuses the address, nobody listens at the
+    // port. One that the relay answers with HTTP 502 costs its connections. Source of truth: docs/spec/collect.md#limits
+    // ("A connection whose dial never reached the relay"); the rows read with SQL, and the time of the clock.
+    #[tokio::test]
+    async fn a_dial_that_reaches_nothing_costs_nothing() {
+        let db = TempDb::new().await;
+        let bad = Hostile::Refuse(Refusal::Upgrade {
+            status: 502,
+            retry_after_s: None,
+            headers: Vec::new(),
+        });
+        let net = Server::spawn(config(0, vec![bad.clone(), bad]))
+            .await
+            .unwrap();
+        net.kill(1).await;
+        let mut hosts = Fixed::default();
+        let ip = |i: usize| net.addr(i).ip();
+        let private = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let mut ids = Vec::new();
+        for (name, ip, i) in [
+            ("answers", Some(ip(0)), 0),
+            ("closed", Some(ip(1)), 1),
+            ("private", Some(private), 0),
+            ("nowhere", None, 0),
+        ] {
+            let host = format!("{name}.test");
+            let url = format!("ws://{host}:{}", net.addr(i).port());
+            hosts.0.extend(ip.map(|ip| (host, vec![ip])));
+            ids.push(relay(&db, &url, "active", "up").await);
+        }
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let store = db.store_as("census").await;
+        Checks::new(&dialer, STILL, None)
+            .round(&store, &Going(&clock), T0, T0 + PERIOD)
+            .await
+            .unwrap();
+        dialer.write_asks().await;
+        for (id, takes) in ids.iter().zip([true, false, false, false]) {
+            let row = db
+                .postgres()
+                .query_one(
+                    "SELECT s.conns_day, s.conns_full > $2, h.conns_full > $2 FROM relay_status s \
+                     JOIN relay r ON r.id = s.relay JOIN host h ON h.id = r.host WHERE r.id = $1",
+                    &[&i32::try_from(id.0).unwrap(), &at(clock.now())],
+                )
+                .await
+                .unwrap();
+            assert!(row.get::<_, i32>(0) >= 1, "{id:?}");
+            assert_eq!((row.get(1), row.get(2)), (takes, takes), "{id:?}");
+        }
+    }
 }
 
 /// When a relay is due (docs/spec/census.md#cadence).
@@ -718,18 +772,19 @@ mod cadence {
     // Property: an `active` `down` relay that collect does not read follows the stages of the failure ladder from the
     // change that made it `down`, at its fixed offset in each stage: 4 checks in the first hour (15 min, the largest
     // wait of the first hour), one an hour from 2 h to 24 h, one in 6 h from 26 h to 50 h; a `down` relay that collect
-    // reads (socket state `backoff`) gets no census check. Source of truth: docs/spec/census.md#cadence ("An `active` ·
+    // reads (socket state `backoff`, or `spent` while its next connection attempt waits for the budget) gets no census
+    // check. Source of truth: docs/spec/census.md#cadence ("An `active` ·
     // `down` relay": "the largest wait of the stage of the retry ladder at its age: 15 min in the first hour, 1 h up to
     // 24 h, then 6 h", the age from the newest row of its state log; only for relays that collect does not read) and the
     // failure ladder of docs/spec/collect.md#backoff; the rows of the rounds, counted per stage.
     #[tokio::test]
     async fn down_ladder() {
         let db = TempDb::new().await;
-        let net = Server::spawn(config(2, Vec::new())).await.unwrap();
+        let net = Server::spawn(config(3, Vec::new())).await.unwrap();
         net.kill(0).await;
         let mut hosts = Fixed::default();
         let mut ids = Vec::new();
-        for i in 0..2 {
+        for i in 0..3 {
             let name = format!("d{i}.test");
             hosts
                 .0
@@ -737,9 +792,9 @@ mod cadence {
             let url = format!("ws://{name}:{}", net.addr(i).port());
             ids.push(relay(&db, &url, "active", "down").await);
         }
-        let (down, read) = (ids[0], ids[1]);
+        let down = ids[0];
         let pg = db.postgres();
-        for id in [down, read] {
+        for id in &ids {
             pg.execute(
                 "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round)                  VALUES ($1, $2, 'active', 'active', 'down', 'failed', 'round', 3)",
                 &[&i32::try_from(id.0).unwrap(), &at(T0)],
@@ -747,12 +802,14 @@ mod cadence {
             .await
             .unwrap();
         }
-        pg.execute(
-            "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ($1, now(), 'backoff', 1)",
-            &[&i32::try_from(read.0).unwrap()],
-        )
-        .await
-        .unwrap();
+        for (read, socket) in [(ids[1], "backoff"), (ids[2], "spent")] {
+            pg.execute(
+                "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ($1, now(), $2, 1)",
+                &[&i32::try_from(read.0).unwrap(), &socket],
+            )
+            .await
+            .unwrap();
+        }
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
         let mut census = Checks::new(&dialer, STILL, None);
@@ -788,7 +845,7 @@ mod cadence {
             (4, 22, 4),
             "{checked:?}"
         );
-        assert_eq!(net.counters(1).upgrades.len(), 0);
+        assert_eq!([1, 2].map(|i| net.counters(i).upgrades.len()), [0, 0]);
     }
 }
 
@@ -864,14 +921,15 @@ mod host {
 
     // Property: a replay host with 40 relays, both roles, 2 simulated hours of 5-min rounds, each round stored as the
     // loop of rounds stores it: in the first hour, which collect leaves alone, the census opens its part, 5 first checks
-    // and their `GET`s; in the second one collect counts 12 connections to each of the two relays that are next in the
-    // line and 1 to each of 32 others, and the census opens only what the host has left: 4, none to the two at their 12,
-    // which hold up no other relay. In each UTC clock hour the stored census `open` and `nip11` rows and the connections
-    // of collect are at most 12 per relay and 60 for the host, and together they are the hourly count of the budget.
-    // Source of truth: docs/spec/census.md#pace, rules 2 and 6 (the connections of a clock hour counted from `checks` are
-    // those of the budget) and #host-part (the part of 10), docs/spec/collect.md#limits, docs/EXIT.md#v0.3 row 11; the
-    // `checks` rows counted with SQL, the hourly counts of `relay_status` read with `Coordination::host`, and the
-    // upgrades that the replay relays counted.
+    // and their `GET`s; at the start of the second one collect takes the 60 of the host, 12 at each of the two relays that
+    // are next in the line and 1 at each of 36 others. No check goes in the next 5 min; then the first of the two has one
+    // connection back, for its `open` and not for its `GET`, and the line goes on: by the end of the hour the census has
+    // had its part again. In any time the stored census `open` and `nip11` rows and the connections of collect are at most 12 to a relay and one
+    // more each 5 min, and 60 to the host and one more each minute, and together they are the count of the budget rows.
+    // Source of truth: docs/spec/census.md#pace, rules 2 and 6 (the connections counted from `checks` are those of the
+    // budget) and #host-part (the part of 10), docs/spec/collect.md#limits, docs/EXIT.md#v0.3 row 11; the `checks` rows
+    // read with SQL, the counts of `relay_status` read with `Coordination::host`, and the upgrades that the replay relays
+    // counted.
     #[tokio::test]
     async fn budget_enforced() {
         let db = TempDb::new().await;
@@ -907,7 +965,7 @@ mod host {
             .unwrap();
         let collect = |relay: u32| match ids.iter().position(|i| i.0 == relay) {
             Some(5 | 6) => 12,
-            Some(0..34) => 1,
+            Some(0..38) => 1,
             _ => 0,
         };
         let slice = 5 * MIN;
@@ -915,7 +973,7 @@ mod host {
         for k in 0..24 {
             let started = T0 + k * slice;
             if k == 12 {
-                // The end of hour 1, as the budget columns count it: the census alone.
+                // The end of the first hour, as the rows count it: the census alone.
                 budget.push(coordination.host(host, at(started - 1)).await.unwrap());
                 // collect, in the second hour.
                 for id in &ids {
@@ -936,39 +994,48 @@ mod host {
             commit(&db, &held, checked, number, started, started + slice).await;
         }
         budget.push(coordination.host(host, at(T0 + 119 * MIN)).await.unwrap());
-        // The stored census rows: (relay, host, UTC hour, `open` rows, all `skip` rows, `read` rows, `nip11` rows).
-        let rows: Vec<(u32, u32, i64, u64, u64, u64, u64)> = db
+        // The stored census connections: (relay, instant, whether it is an `open`).
+        let rows: Vec<(u32, i64, bool)> = db
             .clickhouse()
             .query(
-                "SELECT relay, host, intDiv(toUnixTimestamp64Milli(at), 3600000) * 3600000 AS hour, \
-                   countIf(type = 'open'), countIf(status = 'skip'), countIf(type = 'read'), countIf(type = 'nip11') \
-                 FROM checks WHERE method < 128 AND relay != 0 GROUP BY relay, host, hour ORDER BY hour, relay",
+                "SELECT relay, toUnixTimestamp64Milli(at), type = 'open' FROM checks \
+                 WHERE type IN ('open', 'nip11') AND status != 'skip' AND method < 128 AND relay != 0 ORDER BY at, relay",
             )
             .fetch_all()
             .await
             .unwrap();
-        assert!(
-            rows.iter().all(|r| r.1 == host && r.4 == 0 && r.5 == r.3),
-            "{rows:?}"
-        );
-        let hour = |h: i64| rows.iter().filter(move |r| r.2 == h);
-        assert_eq!(hour(T0).count(), 5);
-        assert!(hour(T0).all(|r| r.3 == 1));
-        assert!(hour(T0 + 60 * MIN).all(|r| r.3 + r.6 + collect(r.0) <= 12));
-        let opens = |h: i64| hour(h).map(|r| r.3).sum::<u64>();
-        let made = |h: i64| hour(h).map(|r| r.3 + r.6).sum::<u64>();
-        assert_eq!((opens(T0), made(T0), made(T0 + 60 * MIN)), (5, 10, 4));
-        assert_eq!(rows.iter().map(|r| r.2).max(), Some(T0 + 60 * MIN));
-        // The host in each hour: the census rows and collect's 56 are the count of the budget, at its ceiling of 60.
-        let counted = |h: i64, collect: u64| i64::try_from(made(h) + collect).unwrap();
-        assert_eq!(
-            (budget[0].conns_hour, budget[1].conns_hour),
-            (counted(T0, 0), counted(T0 + 60 * MIN, 56))
-        );
-        assert_eq!(budget[1].conns_hour, 60);
+        let second = T0 + 60 * MIN;
+        let made = |from: i64, to: i64| rows.iter().filter(move |r| (from..to).contains(&r.1));
+        assert_eq!(made(T0, second).count(), 10);
+        assert_eq!(made(T0, second).filter(|r| r.2).count(), 5);
+        assert_eq!(made(second, second + 60 * MIN).count(), 10);
+        assert_eq!(made(second, second + slice).count(), 0);
+        let line: Vec<_> = made(second, T0 + 120 * MIN).map(|r| (r.0, r.2)).collect();
+        let (first, then) = (ids[5].0, ids[6].0);
+        assert_eq!(line[..3], [(first, true), (then, true), (then, false)]);
+        // The connections of both, in the order of their time.
+        let mut all: Vec<(i64, u32)> = rows.iter().map(|r| (r.1, r.0)).collect();
+        for id in &ids {
+            all.extend((0..collect(id.0)).map(|_| (second, id.0)));
+        }
+        all.sort_unstable();
+        for (i, first) in all.iter().enumerate() {
+            let mut of = HashMap::new();
+            for (n, (at_ms, relay)) in (1..).zip(&all[i..]) {
+                let minutes = (at_ms - first.0) / MIN;
+                assert!(n <= 60 + minutes, "{n} in {minutes} min");
+                let of_relay = of.entry(relay).or_insert(0);
+                *of_relay += 1;
+                assert!(
+                    *of_relay <= 12 + minutes / 5,
+                    "relay {relay}: {of_relay} in {minutes} min"
+                );
+            }
+        }
+        assert_eq!((budget[0].conns_day, budget[1].conns_day), (10, 80));
         // Each stored `open` and `nip11` row reached its relay once: the counts are real connections.
         let reached: usize = (0..40).map(|i| net.counters(i).http.len()).sum();
-        assert_eq!(reached, 14);
+        assert_eq!(reached, 20);
     }
 
     // Property: after a 429 with `Retry-After: 120` the census opens nothing to that host for 120 s, whatever budget is
@@ -1640,10 +1707,7 @@ mod pace {
                 let asked = RELAYS - ended.iter().filter(|e| e.is_none()).count() + waiting.len();
                 let counted: i64 = db
                     .postgres()
-                    .query_one(
-                        "SELECT count(*) FROM relay_status WHERE conns_hour > 0",
-                        &[],
-                    )
+                    .query_one("SELECT count(*) FROM relay_status WHERE conns_day > 0", &[])
                     .await
                     .unwrap()
                     .get(0);
@@ -2021,7 +2085,7 @@ mod line {
         let tester = Tester::new(&w.dialer);
         let mut census = Checks::new(&w.dialer, STILL, None);
         let mut opens: HashMap<u32, Vec<i64>> = HashMap::new();
-        let mut hours = Vec::new();
+        let (mut hours, mut counted) = (Vec::new(), 0);
         let mut tried = Vec::new();
         let (mut joined, mut joins) = (None, 0);
         for k in 0..576 {
@@ -2035,11 +2099,17 @@ mod line {
             }
             let pass = validate::pass(&tester, &w.store, held.lock(), &w.sim).await;
             tried.push(pass.unwrap().failed);
-            // Both read the hour of the simulation: a pass can end some seconds into the next one.
+            // Both read the day of the simulation: a pass can end some seconds into the next one.
             if k % 12 == 11 {
-                let hour = at(started);
                 let host = u32::try_from(host).unwrap();
-                hours.push(coordination.host(host, hour).await.unwrap().conns_hour);
+                let day = coordination.host(host, at(started)).await.unwrap();
+                hours.push(day.conns_day - counted);
+                // The count of a day begins at its midnight.
+                counted = if (started + SLICE) % (24 * HOUR) == 0 {
+                    0
+                } else {
+                    day.conns_day
+                };
             }
         }
         assert!(hours.iter().all(|n| (1..=11).contains(n)), "{hours:?}");

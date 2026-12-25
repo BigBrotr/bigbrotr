@@ -44,7 +44,8 @@ impl MethodLabel {
 }
 
 /// The label of `bb_net_sockets{state}`: the socket state of docs/spec/collect.md#backoff, `probe`, `connected`,
-/// `backoff`, `refused` or `revisit` (`actor::status::Socket::as_str`).
+/// `backoff`, `refused` or `revisit` (`actor::status::Socket::as_str`). A dial that waits for the budget (`spent`) keeps
+/// the state that it came from.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct StateLabel {
     pub state: String,

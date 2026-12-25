@@ -173,8 +173,8 @@ problem_types! {
         "The census lost its lock.",
         "Start the role again.";
     NoStatus = "no-status", 503,
-        "No role has written its status row yet.",
-        "Wait about 10 s after the start of the roles.";
+        "The role that writes the numbers of the status has written none, and does not run or has run for 2 min.",
+        "Start it, or read its log: `fix` has both commands.";
     StatusRow = "status-row", 500,
         "A status row cannot be read.",
         "Read the logs of the role that writes it.";
@@ -194,8 +194,8 @@ problem_types! {
         "The host of the relay is paused after a refusal.",
         "Wait for the end of the pause.";
     ProbeLimit = "probe-limit", 429,
-        "The connections that all checks of this hour share are used.",
-        "Wait for the next hour.";
+        "The new connections that all roles share are used.",
+        "Wait until the next one is there.";
     Interrupted = "interrupted", 499,
         "The command was stopped from the keyboard.",
         "Run it again.";

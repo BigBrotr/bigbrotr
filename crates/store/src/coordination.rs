@@ -78,8 +78,8 @@ pub struct UrlRow {
     /// The canonical URL of the relay of the row: the URL that was asked for, or that of another relay of its host.
     pub url: String,
     pub state: RelayState,
-    /// The new connections that the row counts in the UTC hour of the read.
-    pub conns_hour: i32,
+    /// When every new connection of the budget of the relay of the row is back (`pace::RELAY_CONNS`).
+    pub conns_full: Option<SystemTime>,
 }
 
 impl UrlRow {
@@ -273,8 +273,8 @@ impl Coordination {
         .await
     }
 
-    /// The end of the walk by arrival (docs/spec/flow.md#epoch-number): the last acknowledged epoch below every open one;
-    /// `None` before the first acknowledged epoch.
+    /// The end of the walk by arrival (docs/spec/flow.md#epoch-number): the last acknowledged epoch below every open
+    /// one; `None` before the first acknowledged epoch.
     pub async fn end_of_walk(&self) -> Result<Option<u64>, Error> {
         self.run(Again::Always, |c| async move {
             let end = open_epoch::end_of_walk(&c).await;
@@ -416,8 +416,8 @@ impl Coordination {
         .await
     }
 
-    /// When PostgreSQL last started to take sessions, Unix ms. The kernel that kills one backend for its memory makes the
-    /// server end them all and start again inside the same process, so the start of the server says nothing: the
+    /// When PostgreSQL last started to take sessions, Unix ms. The kernel that kills one backend for its memory makes
+    /// the server end them all and start again inside the same process, so the start of the server says nothing: the
     /// checkpointer is made anew each time.
     pub async fn postgres_started_ms(&self) -> Result<Option<i64>, Error> {
         self.run(Again::Always, |c| async move {
@@ -474,9 +474,9 @@ impl Coordination {
         .await
     }
 
-    /// Counts one new connection attempt to `relay` at `at`, in its hour and its day (docs/spec/collect.md#limits). A
-    /// count whose connection ended with no answer is not sent again: it can have counted. Its error is the answer,
-    /// and the next call opens a new connection.
+    /// Counts one new connection attempt to `relay` at `at`, in the budgets of the relay and its host and in its day
+    /// (docs/spec/collect.md#limits). A count whose connection ended with no answer is not sent again: it can have
+    /// counted. Its error is the answer, and the next call opens a new connection.
     pub async fn count_connection(&self, relay: RelayId, at: SystemTime) -> Result<(), Error> {
         let key = relay_key(relay)?;
         self.run(Again::Unless, |c| async move {
@@ -500,8 +500,8 @@ impl Coordination {
         .await
     }
 
-    /// The counts and the pause of `host` at `at`, the sums over the rows of its relays (`relay_status::read_host`):
-    /// what a new connection to the host must obey (docs/spec/collect.md#limits). A host with no relay counts 0.
+    /// The counts, the budget and the pause of `host` at `at` (`relay_status::read_host`): what a new connection to the
+    /// host must obey (docs/spec/collect.md#limits). A host with no relay counts 0.
     pub async fn host(&self, host: u32, at: SystemTime) -> Result<HostStatus, Error> {
         // An id above the range of `host.id` names no row: it reads as a host with no relay.
         let key = i32::try_from(host).unwrap_or(-1);
@@ -512,9 +512,9 @@ impl Coordination {
         .await
     }
 
-    /// The relay row that counts the dials to `url` (`count_url`), and the counts and the pause of its host at `at`: what
-    /// a dial to a URL must obey, whether a relay has it or not (a candidate, `relay add`, a redirect). `None` when the
-    /// host has no relay: nothing counts its connections yet (docs/spec/collect.md#limits).
+    /// The relay row that counts the dials to `url` (`count_url`), and the counts and the pause of its host at `at`:
+    /// what a dial to a URL must obey, whether a relay has it or not (a candidate, `relay add`, a redirect). `None`
+    /// when the host has no relay: nothing counts its connections yet (docs/spec/collect.md#limits).
     pub async fn url_host(
         &self,
         url: &RelayUrl,
@@ -522,7 +522,7 @@ impl Coordination {
     ) -> Result<Option<(UrlRow, HostStatus)>, Error> {
         self.run(Again::Always, |c| async move {
             let read = async {
-                let Some(row) = url_row(&c, url, at).await? else {
+                let Some(row) = url_row(&c, url).await? else {
                     return Ok(None);
                 };
                 let status = relay_status::read_host(&c, row.host, at).await?;
@@ -535,14 +535,13 @@ impl Coordination {
     }
 
     /// Counts one new connection attempt to `url` at `at`: in the row of its relay when the registry has it (a CLI
-    /// command), else in the row of the lowest relay id of its host (a candidate), so the sum of the host counts it
-    /// (`url_host`). `false` when the host has no relay: nothing is written. Sent again only as `count_connection`
-    /// is, but the Close of its read can wait when the count goes out (`pg::Again::Unless`): a session that ends then
-    /// gives the error of the call.
+    /// command), else in the row of the lowest relay id of its host (a candidate), as `url_host` reads it. `false` when
+    /// the host has no relay: nothing is written. Sent again only as `count_connection` is, but the Close of its read
+    /// can wait when the count goes out (`pg::Again::Unless`): a session that ends then gives the error of the call.
     pub async fn count_url(&self, url: &RelayUrl, at: SystemTime) -> Result<bool, Error> {
         self.run(Again::Unless, |c| async move {
             let counted = async {
-                let Some(row) = url_row(&c, url, at).await? else {
+                let Some(row) = url_row(&c, url).await? else {
                     return Ok(false);
                 };
                 relay_status::count_connection(&c, row.relay, at).await?;
@@ -550,6 +549,22 @@ impl Coordination {
             }
             .await;
             (c, counted)
+        })
+        .await
+    }
+
+    /// Gives back a connection that `count_url` counted and whose dial never reached the relay
+    /// (`relay_status::give_back`). Sent again as `count_url` is.
+    pub async fn give_back(&self, url: &RelayUrl) -> Result<(), Error> {
+        self.run(Again::Unless, |c| async move {
+            let given = async {
+                match url_row(&c, url).await? {
+                    Some(row) => relay_status::give_back(&c, row.relay).await,
+                    None => Ok(()),
+                }
+            }
+            .await;
+            (c, given)
         })
         .await
     }
@@ -566,7 +581,7 @@ impl Coordination {
     ) -> Result<u64, Error> {
         self.run(Again::Always, |c| async move {
             let written = async {
-                let Some(row) = url_row(&c, url, at).await? else {
+                let Some(row) = url_row(&c, url).await? else {
                     return Ok(0);
                 };
                 relay_status::pause_host(&c, row.host, at, until, wait_s).await
@@ -632,17 +647,16 @@ async fn pause(
     relay_status::pause_host(c, host, at, until, wait_s).await
 }
 
-/// The relay row that counts the dials to `url` at `at`; `None` when its host has no relay.
-async fn url_row(c: &Client, url: &RelayUrl, at: SystemTime) -> Result<Option<UrlRow>, Error> {
+/// The relay row that counts the dials to `url`; `None` when its host has no relay.
+async fn url_row(c: &Client, url: &RelayUrl) -> Result<Option<UrlRow>, Error> {
     let step = "read the relay row of a URL";
     // `host.name` and `relay.url` are unique: the relay with the URL comes first, then the lowest id.
     let row = c
         .query_opt(
-            "SELECT r.id, r.host, r.url, r.state, \
-               CASE WHEN s.hour_start = date_trunc('hour', $3::timestamptz, 'UTC') THEN s.conns_hour ELSE 0 END \
+            "SELECT r.id, r.host, r.url, r.state, s.conns_full \
              FROM host h JOIN relay r ON r.host = h.id LEFT JOIN relay_status s ON s.relay = r.id \
              WHERE h.name = $1 ORDER BY r.url = $2 DESC, r.id LIMIT 1",
-            &[&url.host(), &url.as_str(), &at],
+            &[&url.host(), &url.as_str()],
         )
         .await
         .map_err(pg_error(step))?;
@@ -654,7 +668,7 @@ async fn url_row(c: &Client, url: &RelayUrl, at: SystemTime) -> Result<Option<Ur
         host: get(&row, 1, step)?,
         url: get(&row, 2, step)?,
         state: get::<Word<RelayState>>(&row, 3, step)?.0,
-        conns_hour: get(&row, 4, step)?,
+        conns_full: get(&row, 4, step)?,
     }))
 }
 

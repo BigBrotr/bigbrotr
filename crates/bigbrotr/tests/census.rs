@@ -1395,13 +1395,13 @@ async fn round_paced() {
     );
 }
 
-// Property: at the key 1 (the census gap of 4 s), 20 relays counted in the last 10 s of a UTC clock hour open over the
-// next 76 s, past the end of that hour: no `open` or `read` row is `fail` or `skip`, and each `open` row has its `at`
-// at its start, in the hour of its count. The `GET` of each relay, 20 s after its `open` at the earliest, is a
-// connection of the next hour: PostgreSQL counts it there, and its row has its `at` in that hour. Source of truth:
-// docs/spec/census.md#pace, rule 6 ("a check that waits is late, never failed. Its row keeps the `at` of its start, the
-// instant of its count") and rule 2 (20 s); `hour_start`, `conns_hour` and `conns_day` of `relay_status`, read here
-// with SQL, and the upgrade instants of the replay relays.
+// Property: at the key 1 (the census gap of 4 s), 20 relays that are due together open over the next 76 s: no `open` or
+// `read` row is `fail` or `skip`, and each `open` row has its `at` at its start, the instant of its count. The `GET` of
+// each relay comes 20 s after its `open` at the earliest, and its row has its own `at`, the instant of its count in
+// PostgreSQL. Source of truth: docs/spec/census.md#pace, rule 6 ("a check that waits is late, never failed. Its row
+// keeps the `at` of its start, the instant of its count") and rule 2 (20 s), docs/spec/collect.md#limits (a connection
+// is back after 5 min); `conns_full` and `conns_day` of `relay_status`, read here with SQL, and the upgrade instants of
+// the replay relays.
 #[tokio::test]
 async fn late_not_failed() {
     use bigbrotr_store::writer::CheckKind;
@@ -1417,27 +1417,23 @@ async fn late_not_failed() {
     }
     assert!(
         ups[19] >= pace::HOUR + 60_000,
-        "the last open is not past the hour: {ups:?}"
+        "the last open came too early: {ups:?}"
     );
-    let counted: Vec<(i32, i64, i64, i64)> = db
+    let counted: Vec<(i32, i64, i64)> = db
         .postgres()
         .query(
-            "SELECT relay, (extract(epoch FROM hour_start) * 1000)::bigint, conns_hour::bigint, conns_day::bigint \
+            "SELECT relay, (extract(epoch FROM conns_full) * 1000)::bigint, conns_day::bigint \
              FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
             &[&paced.ids],
         )
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
         .collect();
     assert_eq!(counted.len(), 20);
-    for (relay, hour, in_hour, in_day) in &counted {
-        assert_eq!(
-            (*hour, *in_hour, *in_day),
-            (pace::HOUR, 1, 2),
-            "relay {relay}"
-        );
+    for (relay, full, in_day) in &counted {
+        assert_eq!(*in_day, 2, "relay {relay}");
         let at = |kind: CheckKind| {
             let mut rows = paced.checked.rows.iter();
             let row = rows.find(|r| r.kind == kind && r.relay == relay.cast_unsigned());
@@ -1445,10 +1441,10 @@ async fn late_not_failed() {
         };
         assert_eq!(at(CheckKind::Open), pace::HOUR - 10_000, "relay {relay}");
         let get = at(CheckKind::Nip11);
-        assert!(
-            (pace::HOUR + 10_000..pace::HOUR + 3_600_000).contains(&get),
-            "relay {relay}: at {get} not in the hour of its count"
-        );
+        assert!(get >= pace::HOUR + 10_000, "relay {relay}: at {get}");
+        // Two connections are back 10 min after the first count, or 5 min after a second one that came later than that.
+        let first = pace::HOUR - 10_000 + 300_000;
+        assert_eq!(*full, first.max(get) + 300_000, "relay {relay}");
     }
 }
 

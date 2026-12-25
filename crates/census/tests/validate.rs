@@ -641,9 +641,9 @@ async fn failure_overlapped_by_relay_add() {
 }
 
 // Property: the attempts of the census count in the budget it shares with collect: a candidate on a host that has a
-// relay row counts its dial in that host's hour, and a candidate on a host at its hourly ceiling (60) is not dialled
+// relay row counts its dial in the budget of that host, and a candidate on a host whose 60 connections are gone is not dialled
 // and keeps its row as it was. Source of truth: docs/spec/census.md#pace, rule 2 (every census connection counts in
-// the budget of docs/spec/collect.md#limits, 60 per host per hour); `Coordination::host`, the upgrades that the replay
+// the budget of docs/spec/collect.md#limits, 60 to a host, one back each minute); `Coordination::host`, the upgrades that the replay
 // relays counted, and the rows read here with SQL.
 #[tokio::test]
 async fn budget_shared() {
@@ -686,15 +686,15 @@ async fn budget_shared() {
     let census = Census::new(&db, hosts).await;
     census.candidates(&full, "test", T0).await;
     census.pass_at(T0 + 1).await;
-    let hour = |h: u32| {
+    let conns = |h: u32| {
         let coordination = &coordination;
-        async move { coordination.host(h, at(T0 + 2)).await.unwrap().conns_hour }
+        async move { coordination.host(h, at(T0 + 2)).await.unwrap().conns_day }
     };
     // The attempt, and the alias test against `/known`: each upgrade and each `GET` is a connection.
     let dials = |i: usize| net.counters(i).http.len();
     assert!(dials(0) > 1);
     assert_eq!(
-        (hour(host_ids[0]).await, hour(host_ids[1]).await),
+        (conns(host_ids[0]).await, conns(host_ids[1]).await),
         (1 + i64::try_from(dials(0)).unwrap(), 60)
     );
     assert_eq!(dials(1), 0);
@@ -988,7 +988,7 @@ enum Host {
     TwoPorts,
     /// One listener: the relays `/d` and `/e`, so step 1 of the alias test is due on their endpoint; no candidate.
     Step1,
-    /// As `TwoPorts`, with the relay at its hourly ceiling of 12 connections: its check is late, with no connection.
+    /// As `TwoPorts`, with the 12 connections of the relay gone: its check is late, with no connection.
     /// The validation pass starts once the round has ended.
     RelayFull,
 }
@@ -1037,8 +1037,8 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
         .unwrap();
     let paused = Paused::start();
     let clock: Arc<dyn Clock> = paused.turns.clone();
-    let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
-    let dials = table.new_connections();
+    let metrics = NetMetrics::default();
+    let table = Table::new(Arc::clone(&clock), &metrics);
     let dialer = Net::new(
         Guard::default(),
         hosts,
@@ -1064,7 +1064,7 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
         );
         let eoses: u64 = counted.iter().map(|c| c.eoses).sum();
         let arrived: usize = counted.iter().map(|c| c.http.len()).sum();
-        let on_the_way = dials.len() > arrived;
+        let on_the_way = metrics.connections_opened.get() > u64::try_from(arrived).unwrap();
         sleeping + usize::try_from(eoses).unwrap() >= passes
             && (!on_the_way || wait < Duration::from_secs(1))
     });
@@ -1217,10 +1217,10 @@ async fn no_socket_waits_for_room() {
     assert!((60_000..61_000).contains(&starts[2]), "{starts:?}");
 }
 
-// Property: a check that makes no connection leaves no gap on its host: with the relay at its hourly ceiling of 12, its
+// Property: a check that makes no connection leaves no gap on its host: with the 12 connections of the relay gone, its
 // check in the round is late (no row), and the validation attempt of the candidate on the same host, after it, starts at
 // once, at the start of the clock. Source of truth: docs/spec/census.md#pace, rule 2 (the gap is between two
-// connection starts; 12 new connections per relay per hour); the upgrades that the listener counted.
+// connection starts; 12 new connections to a relay, one back each 5 min); the upgrades that the listener counted.
 #[tokio::test]
 async fn no_gap_without_a_connection() {
     let (starts, opens, passed) = two_passes(Host::RelayFull).await;
@@ -1320,7 +1320,8 @@ impl Held {
             register(&db, &url(TWO, path)).await;
         }
         let candidates = [ONE, TWO].map(|i| canonical(&url(i, "/c")).unwrap());
-        let census = Census::new(&db, hosts).await;
+        let mut census = Census::new(&db, hosts.clone()).await;
+        census.net = strict(&db, hosts, &census.clock).await.0;
         Held {
             db,
             net,
@@ -1418,15 +1419,14 @@ async fn sockets_read_in_the_turn() {
 enum Meanwhile {
     /// A refused answer: it writes a pause of 10 min.
     Pauses,
-    /// The next hour begins, and its connections spend the 60 of the host in it.
+    /// 2 min go by, and then its connections spend the 60 of the host.
     Fills,
 }
 
 // Property: a pause that collect writes while a check, a validation attempt or a test of step 1 waits for the turn of
 // its host is obeyed: no connection to the host, the checks are `skip` `monitor`, the attempt comes after the pause and
-// the endpoint gets no row. So is the hourly budget: a host whose 60 connections were spent in that wait gets none, the
-// checks and the attempt are late, also when the hour of the budget began in the wait. The same passes connect to a host
-// that nothing holds. Source of truth: docs/spec/census.md#pace, rules 2 and 4 (60 new connections per host per hour
+// the endpoint gets no row. So is the budget: a host whose 60 connections were spent in that wait gets none, and the
+// checks and the attempt are late. The same passes connect to a host that nothing holds. Source of truth: docs/spec/census.md#pace, rules 2 and 4 (60 new connections to a host, one back each minute,
 // from all roles together; a refused answer always wins over the budget and pauses the host for both roles); the
 // upgrades that the replay relays counted and the rows read with SQL.
 #[tokio::test]
@@ -1437,8 +1437,8 @@ async fn budget_read_in_the_turn() {
         let collect = Coordination::connect(&held.db.postgres_url())
             .await
             .unwrap();
-        let start = T0 + 58 * MIN;
-        let hour = T0 + 60 * MIN;
+        let start = T0;
+        let filled = T0 + 2 * MIN;
         let pause_end = at(start + 10 * MIN);
         census.clock.set(start);
         let mut checks = Checks::new(&census.net, STILL, None);
@@ -1449,7 +1449,12 @@ async fn budget_read_in_the_turn() {
                 async {
                     // Boxed: the four on one stack are more than a test thread has.
                     tokio::join!(
-                        Box::pin(checks.round(&census.store, &census.clock, start, hour + 3 * MIN)),
+                        Box::pin(checks.round(
+                            &census.store,
+                            &census.clock,
+                            start,
+                            filled + 3 * MIN
+                        )),
                         Box::pin(tester.pass(&census.store, &census.lock, &census.clock)),
                         Box::pin(validate::attempt(&census.net, one, start)),
                         Box::pin(validate::attempt(&census.net, two, start)),
@@ -1466,10 +1471,10 @@ async fn budget_read_in_the_turn() {
                                 .unwrap();
                         }
                         Meanwhile::Fills => {
-                            census.clock.set(hour);
+                            census.clock.set(filled);
                             for _ in 0..60 {
                                 collect
-                                    .count_connection(held.relays[0], at(hour))
+                                    .count_connection(held.relays[0], at(filled))
                                     .await
                                     .unwrap();
                             }
@@ -1532,10 +1537,10 @@ async fn an_ended_round_waits_for_no_turn() {
     held.paused.end().await;
 }
 
-/// The clock of a table on which no dial may wait for the next hour: a sleep of 5 min or more is a `LongWait`. Each
-/// shorter one (the pace, the gap between two starts on a host, the minute of the requests) ends at once and moves the
-/// monotonic time only. The wall clock is the census clock, so the hour turns only when the test says: a test asks for
-/// a dial on a full host 5 min or more before the next hour, as a shorter wait for the hour would not end.
+/// The clock of a table on which no dial may wait for a new connection: a sleep of 1 min or more is a `LongWait`. Each
+/// shorter one (the pace, the gap between two starts on a host) ends at once and moves the monotonic time only. The wall
+/// clock is the census clock, so a connection comes back only when the test says: a host whose last one went at the time
+/// of the clock has its next in 1 min, a relay in 5.
 struct Strict {
     census: Manual,
     waited_ms: AtomicU64,
@@ -1553,7 +1558,7 @@ impl Clock for Strict {
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        if wait >= Duration::from_secs(300) {
+        if wait >= Duration::from_secs(60) {
             return Box::pin(LongWait::default());
         }
         let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
@@ -1594,7 +1599,7 @@ const NOT_FOUND: validate::Outcome = validate::Outcome::Failed(bigbrotr_net::val
 });
 
 // Property: where collect runs, an attempt on a URL that is no relay leaves the live socket of the relay whose row counts
-// it the 6 connections of the hour that are its own: with 5 in the row it dials, with 6 it is late and makes no
+// it the 6 connections that are its own: with 5 in the row it dials, with 6 it is late and makes no
 // connection. In a census with no collect there is no such socket: with 6 it dials. Source of truth:
 // docs/spec/collect.md#limits (12 to a relay, 6 of them its live socket's); the upgrades that the replay relays counted.
 #[tokio::test]
@@ -1623,14 +1628,14 @@ async fn an_attempt_leaves_a_live_socket_its_part() {
     }
 }
 
-// Property: a host with more due candidates than its hour has connections stops no pass. `one.test` has no relay and 70
+// Property: a host with more due candidates than connections stops no pass. `one.test` has no relay and 70
 // due candidates: the first passes, each other is refused with HTTP 404. The validation pass ends after 60 connections:
 // the 10 candidates left are late, with no connection and their rows as they were. The first of them is late by the
 // table of the process alone: the rows of the host count from its first relay on, so they hold 59. The round after the
 // pass ends too: `ok` for the relay of `two.test`, and no row and no connection for the new relay of `one.test`. A dial
-// that waits for the next hour, with the turn of its host, fails the test on its clock (`Strict`). Source of truth:
-// docs/spec/census.md#pace, rule 2 (60 new connections per host per hour), and docs/spec/census.md#canary ("Round": a
-// slice of 5 min, so no check of it waits for an hour); the upgrades that the replay relays counted and the rows read
+// that waits for a new connection, with the turn of its host, fails the test on its clock (`Strict`). Source of truth:
+// docs/spec/census.md#pace, rule 2 (60 new connections to a host, one back each minute; a check that would wait
+// is late); the upgrades that the replay relays counted and the rows read
 // with SQL.
 #[tokio::test]
 async fn a_full_host_stops_no_pass() {
@@ -1720,31 +1725,37 @@ impl Resolve for Turning {
     }
 }
 
-// Property: a dial that the table of the process would hold to the next hour is not made, and holds no turn, on each
-// path of the census. `one.test` got its 60 connections of the hour while it had no relay, so no row counts them. With
-// two relays on it then: a round ends with no row for them and `ok` for those of `two.test`; a pass of step 1 writes
-// the endpoint of `two.test` only; a validation attempt on `one.test` is late, and one on `two.test` passes; and
-// `one.test` gets no connection more. A late dial leaves no gap on its host: the attempt after it starts at the same
-// time of the table clock. A URL at its own ceiling, 12 in the hour, is late too, while another URL of its host
-// connects. The hour of a dial is that of its start: 6 min before the next hour an attempt on the full host is late,
-// and the same attempt connects when the hour turns between its budget and its dial, at its lookup. A dial that waits
-// for the next hour fails the test on its clock (`Strict`). Source of truth: docs/spec/census.md#pace, rule 2 (12 new
-// connections per relay and 60 per host per hour, in the UTC clock hour of docs/spec/collect.md#limits; the gap is
-// between two connection starts); the upgrades that the replay relays counted, the clock of the table and the rows
-// read with SQL.
+// Property: a dial that the table of the process would hold until a connection is back is not made, and holds no turn, on
+// each path of the census. `one.test` got its 60 connections while it had no relay, so no row counts them. With two
+// relays on it then: a round ends with no row for them and `ok` for those of the free hosts `two.test` and `four.test`; a
+// pass of step 1 writes the endpoints of these two only; a validation attempt on `one.test` is late, and one on
+// `five.test` passes; and `one.test` gets no connection more. A late dial leaves no gap on its host: the attempt after it
+// starts at the same time of the table clock. A URL whose own 12 are gone is late too, while another URL of its host
+// connects. The room of a dial is that of its start: the attempt that was late on the full host connects when a minute
+// ends between its budget and its dial, at its lookup. A dial that waits for a new
+// connection fails the test on its clock (`Strict`); a free host gets at most 2 requests, so none of them waits. Source of
+// truth: docs/spec/census.md#pace, rule 2 (12 new connections to a relay, one back each 5 min, and 60 to a host, one back
+// each minute; the gap is between two connection starts); the upgrades that the replay relays counted, the clock of the
+// table and the rows read with SQL.
 #[tokio::test]
-async fn no_dial_waits_for_the_next_hour() {
+async fn no_dial_waits_for_a_connection() {
     let db = TempDb::new().await;
-    // Relay 0 answers on every path: `two.test`. Relay 1 refuses each upgrade: `one.test` and `three.test`.
+    // Relay 0 answers on every path. Relay 1 refuses each upgrade: `one.test` and `three.test`.
     let net = Server::spawn(config(1, vec![not_found()])).await.unwrap();
     let mut hosts = Fixed::default();
-    for name in ["one.test", "two.test", "three.test"] {
+    for name in [
+        "one.test",
+        "two.test",
+        "three.test",
+        "four.test",
+        "five.test",
+    ] {
         hosts
             .0
             .insert(name.into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
     }
     let url = |host: &str, path: &str| {
-        let relay = usize::from(host != "two.test");
+        let relay = usize::from(matches!(host, "one.test" | "three.test"));
         format!("ws://{host}:{}{path}", net.addr(relay).port())
     };
     let refused = || net.counters(1).upgrades.len();
@@ -1772,7 +1783,7 @@ async fn no_dial_waits_for_the_next_hour() {
     }
     let two = [
         register(&db, &url("two.test", "/a")).await,
-        register(&db, &url("two.test", "/b")).await,
+        register(&db, &url("four.test", "/a")).await,
     ];
     let mut checks = Checks::new(&dialer, STILL, None);
     let checked = Box::pin(checks.round(&store, &clock, T0, T0 + 5 * MIN)).await;
@@ -1783,13 +1794,13 @@ async fn no_dial_waits_for_the_next_hour() {
     let tester = Tester::new(&dialer);
     let lock = store.census_lock().await.unwrap();
     Box::pin(tester.pass(&store, &lock, &clock)).await.unwrap();
-    assert_eq!(catch_all_hosts(&db).await, ["two.test"]);
+    assert_eq!(catch_all_hosts(&db).await, ["four.test", "two.test"]);
     assert_eq!(attempt("one.test", "/c", T0).await, late);
     let first = table_clock.now();
     assert_eq!(attempt("one.test", "/c", T0).await, late);
     assert_eq!(table_clock.now(), first);
     assert_eq!(
-        attempt("two.test", "/c", T0).await,
+        attempt("five.test", "/c", T0).await,
         validate::Outcome::Passed
     );
     assert_eq!(refused(), 60);
@@ -1801,11 +1812,9 @@ async fn no_dial_waits_for_the_next_hour() {
     assert_eq!(attempt("three.test", "/y", T0).await, NOT_FOUND);
     assert_eq!(refused(), 73);
 
-    let (full, next) = (T0 + 54 * MIN, T0 + 60 * MIN);
-    clock.set(full);
-    assert_eq!(attempt("one.test", "/c", full).await, late);
+    let next = T0 + MIN;
     to_ms.store(next, Ordering::SeqCst);
-    assert_eq!(attempt("one.test", "/c", full).await, NOT_FOUND);
+    assert_eq!(attempt("one.test", "/c", T0).await, NOT_FOUND);
     assert_eq!((refused(), clock.now()), (74, next));
 }
 

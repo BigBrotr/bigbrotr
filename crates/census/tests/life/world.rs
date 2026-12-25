@@ -20,11 +20,12 @@ use bigbrotr_census::nip66::Publish;
 use bigbrotr_census::own::Monitor;
 use bigbrotr_census::places::{Places, Vantage};
 use bigbrotr_census::refusal::{self, Form};
+use bigbrotr_census::validate;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::sign::Signer;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Kind, Table};
 use bigbrotr_net::dial::{self, Dns, Guard, Resolve, Socket};
 use bigbrotr_net::metrics::NetMetrics;
@@ -136,7 +137,7 @@ impl World {
         let db = TempDb::without_fsync().await;
         let clock = Manual::new(T0);
         let hosts = Hosts::default();
-        // The stand-in for collect makes more connections in an hour than the budget lets it, so it waits for the next.
+        // The stand-in for collect makes more connections than the budget has, so it waits for the next.
         let net = Virtual::new(&clock);
         let collect = Collect {
             writer: db.writer().await,
@@ -242,7 +243,7 @@ impl World {
 
     /// The dialer of a census, paced at the census gap of the default key: 200 ms (docs/spec/census.md#pace, rule 6).
     pub(crate) async fn dialer(&self) -> Net<Hosts> {
-        let clock: Arc<dyn Clock> = Arc::new(self.net.no_hour());
+        let clock: Arc<dyn Clock> = Arc::new(self.net.a_minute_at_most());
         Net::new(
             self.guard.clone(),
             self.hosts.clone(),
@@ -261,6 +262,12 @@ impl World {
             clock: Arc::new(Quick),
             ..Inputs::default()
         })
+    }
+
+    /// An attempt on `url` with the dialer of the census that runs, so on its table.
+    pub(crate) async fn attempt(&self, url: &RelayUrl) -> validate::Outcome {
+        let net = self.dials.as_ref().unwrap();
+        Box::pin(validate::attempt(net, url, self.clock.now())).await
     }
 
     /// Starts a census at the time of the clock, and returns once its first round is open with its checks ended.
@@ -387,12 +394,12 @@ impl World {
         }
     }
 
-    /// The hour of the last connection to `r` in the shared budget, and the connections in it.
-    async fn counted(&self, r: &Relay) -> Option<(Option<SystemTime>, i16)> {
+    /// The budget row of `r`: when all its connections are back, and those of the day. Each connection changes it.
+    async fn counted(&self, r: &Relay) -> Option<(Option<SystemTime>, i32)> {
         self.db
             .postgres()
             .query_opt(
-                "SELECT hour_start, conns_hour FROM relay_status WHERE relay = $1",
+                "SELECT conns_full, conns_day FROM relay_status WHERE relay = $1",
                 &[&r.id.0.cast_signed()],
             )
             .await

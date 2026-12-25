@@ -392,7 +392,9 @@ async fn marked_day_is_idempotent() {
 
 // Property: a pause written for one host is read back from each of its 3 relays, also those without a row before,
 // and from no relay of another host; conns_day of a host is the sum over its relays and starts again at 0 when the
-// UTC day changes, with the other day counters; a count with an older time never resets a newer day.
+// UTC day changes, with the other day counters; a count with an older time never resets a newer day. The budgets of the
+// relay and of its host move on by 5 min and by 1 min for each connection, from the time of the first one that is not
+// back; one given back moves them back, and leaves the day; and they are never more than an hour ahead of the newest count.
 // Source of truth: the counts made here, summed by hand, and the day counter rule of docs/spec/data.md#postgresql.
 #[tokio::test]
 async fn host_pause_reaches_every_relay() {
@@ -459,7 +461,7 @@ async fn host_pause_reaches_every_relay() {
         relay_status::HostStatus {
             refused_until: Some(until),
             refused_wait: Some(60),
-            conns_hour: 3,
+            conns_full: Some(t(noon + 3 * 60)),
             conns_day: 3,
             requests_day: 1,
             refusals_day: 3,
@@ -470,25 +472,37 @@ async fn host_pause_reaches_every_relay() {
     assert_eq!((h.refused_until, h.conns_day, h.requests_day), (None, 1, 0));
     let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
     assert_eq!(
-        (s.day, s.conns_day, s.refusals_day),
-        (Some(DAY), 2, Some(json!({"429": 1, "403": 1})))
+        (s.day, s.conns_day, s.conns_full, s.refusals_day),
+        (
+            Some(DAY),
+            2,
+            Some(t(noon + 2 * 300)),
+            Some(json!({"429": 1, "403": 1}))
+        )
     );
+    // Beside a connection that is not back yet, 2 min later.
+    relay_status::count_connection(pg, r[0], t(noon + 120))
+        .await
+        .unwrap();
+    relay_status::give_back(pg, r[0]).await.unwrap();
+    relay_status::give_back(pg, r[0]).await.unwrap();
+    let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
+    assert_eq!((s.conns_day, s.conns_full), (3, Some(t(noon + 300))));
+    let h = relay_status::read_host(pg, h1, t(noon)).await.unwrap();
+    assert_eq!((h.conns_day, h.conns_full), (4, Some(t(noon + 2 * 60))));
 
-    // The next hour of the same day: the hour starts again, the day goes on.
+    // An hour later all are back: the next one starts from its own time, and the day goes on.
     let later = noon + 3600;
     relay_status::count_connection(pg, r[1], t(later))
         .await
         .unwrap();
     let h = relay_status::read_host(pg, h1, t(later)).await.unwrap();
-    assert_eq!((h.conns_hour, h.conns_day), (1, 4));
+    assert_eq!((h.conns_full, h.conns_day), (Some(t(later + 60)), 5));
 
     // Day D + 1: nothing counted yet, so the host counts 0; one count starts the day of its relay again.
     let next = noon + 86_400;
     let h = relay_status::read_host(pg, h1, t(next)).await.unwrap();
-    assert_eq!(
-        (h.conns_hour, h.conns_day, h.requests_day, h.refusals_day),
-        (0, 0, 0, 0)
-    );
+    assert_eq!((h.conns_day, h.requests_day, h.refusals_day), (0, 0, 0));
     relay_status::count_connection(pg, r[0], t(next))
         .await
         .unwrap();
@@ -496,25 +510,37 @@ async fn host_pause_reaches_every_relay() {
     assert_eq!(
         (
             s.day,
-            s.conns_hour,
+            s.conns_full,
             s.conns_day,
             s.requests_day,
             s.refusals_day
         ),
-        (Some(DAY + 1), 1, 1, 0, None)
+        (Some(DAY + 1), Some(t(next + 300)), 1, 0, None)
     );
-    // A role whose clock is behind counts into the newer day of the row.
+    // A role whose clock is a day behind counts into the newer day of the row; the budget is an hour ahead of that clock.
     relay_status::count_connection(pg, r[0], t(later))
         .await
         .unwrap();
     let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
-    assert_eq!((s.day, s.conns_day, s.conns_hour), (Some(DAY + 1), 2, 2));
+    assert_eq!(
+        (s.day, s.conns_day, s.conns_full),
+        (Some(DAY + 1), 2, Some(t(later + 3600)))
+    );
+    for _ in 0..70 {
+        relay_status::count_connection(pg, r[2], t(next))
+            .await
+            .unwrap();
+    }
+    let s = relay_status::read(pg, r[2]).await.unwrap().unwrap();
+    let h = relay_status::read_host(pg, h1, t(next)).await.unwrap();
+    let whole = Some(t(next + 3600));
+    assert_eq!((s.conns_full, h.conns_full), (whole, whole));
     assert_eq!(
         relay_status::read_host(pg, h1, t(next))
             .await
             .unwrap()
             .conns_day,
-        2
+        72
     );
 }
 
@@ -573,7 +599,7 @@ async fn tick_writes_only_changed_rows() {
     );
     let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
     assert_eq!((s.at, &s.tick), (t(DAY_START + 10), &ticks[0]));
-    assert_eq!((s.day, s.conns_day, s.conns_hour), (Some(DAY), 1, 1));
+    assert_eq!((s.day, s.conns_day), (Some(DAY), 1));
 
     assert_eq!(
         relay_status::upsert_changed(pg, t(DAY_START + 20), &ticks)
@@ -605,8 +631,8 @@ async fn tick_writes_only_changed_rows() {
 
 // Property: the counts of a tick go on top of the day counters that other roles wrote in the same rows, each answer on
 // its own; a row whose only change is a count is written, one with no change and no count is not, and a count with no
-// tick is left out. A connection counts at its dial, so the hour and the day of a row can begin before the counts of
-// the tick come: the first of a later day starts the day again, those that memory still held of the day before count
+// tick is left out. A connection counts at its dial, so the day of a row can begin before the counts of the tick
+// come: the first of a later day starts the day again, those that memory still held of the day before count
 // nowhere, as if each had been written at once, and those of a process whose clock is behind are added. Source of
 // truth: the counters of docs/spec/data.md#postgresql, and the counts made here, summed by hand.
 #[tokio::test]
@@ -619,11 +645,10 @@ async fn tick_adds_its_counts() {
         requests,
         refusals: refusals.iter().copied().collect(),
     };
-    // (day, connections of the hour and of the day, requests, refusals)
+    // (day, connections, requests, refusals)
     let counters = async |relay: i32| {
         let s = relay_status::read(pg, relay).await.unwrap().unwrap();
-        let conns = (s.conns_hour, s.conns_day);
-        (s.day, conns, s.requests_day, s.refusals_day)
+        (s.day, s.conns_day, s.requests_day, s.refusals_day)
     };
     let connect = async |after_s: u64| {
         relay_status::count_connection(pg, r[0], t(DAY_START + after_s))
@@ -657,38 +682,38 @@ async fn tick_adds_its_counts() {
     ];
     assert_eq!(write(10, &first).await, 2);
     let sums = Some(json!({"429": 2, "notice_slow": 2}));
-    assert_eq!(counters(r[0]).await, (Some(DAY), (1, 1), 4, sums.clone()));
-    assert_eq!(counters(r[1]).await, (Some(DAY), (0, 0), 5, None));
+    assert_eq!(counters(r[0]).await, (Some(DAY), 1, 4, sums.clone()));
+    assert_eq!(counters(r[1]).await, (Some(DAY), 0, 5, None));
     assert_eq!(relay_status::read(pg, r[2]).await.unwrap(), None);
 
     assert_eq!(write(20, &[(r[1], asked(DAY, 1, &[]))]).await, 1);
-    assert_eq!(counters(r[1]).await, (Some(DAY), (0, 0), 6, None));
+    assert_eq!(counters(r[1]).await, (Some(DAY), 0, 6, None));
     let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
     assert_eq!((s.at, &s.tick), (t(DAY_START + 10), &ticks[0]));
 
-    // The next hour.
+    // An hour later.
     connect(3_605).await;
     assert_eq!(write(3_610, &[(r[0], asked(DAY, 1, &[]))]).await, 1);
-    assert_eq!(counters(r[0]).await, (Some(DAY), (1, 2), 5, sums));
+    assert_eq!(counters(r[0]).await, (Some(DAY), 2, 5, sums));
 
     // The next day, with counts of its last seconds in memory: at the dial that begins it, and with no dial.
     connect(86_402).await;
     let late = asked(DAY, 3, &[("503", 1)]);
     let both = [(r[0], late.clone()), (r[1], late.clone())];
     assert_eq!(write(86_405, &both).await, 0);
-    assert_eq!(counters(r[0]).await, (Some(DAY + 1), (1, 1), 0, None));
-    assert_eq!(counters(r[1]).await, (Some(DAY), (0, 0), 6, None));
+    assert_eq!(counters(r[0]).await, (Some(DAY + 1), 1, 0, None));
+    assert_eq!(counters(r[1]).await, (Some(DAY), 0, 6, None));
     let next = [
         (r[0], asked(DAY + 1, 2, &[])),
         (r[1], asked(DAY + 1, 4, &[])),
     ];
     assert_eq!(write(86_410, &next).await, 2);
-    assert_eq!(counters(r[0]).await, (Some(DAY + 1), (1, 1), 2, None));
-    assert_eq!(counters(r[1]).await, (Some(DAY + 1), (0, 0), 4, None));
+    assert_eq!(counters(r[0]).await, (Some(DAY + 1), 1, 2, None));
+    assert_eq!(counters(r[1]).await, (Some(DAY + 1), 0, 4, None));
     // A process whose clock is behind.
     assert_eq!(write(86_399, &[(r[0], late)]).await, 1);
     let sums = Some(json!({"503": 1}));
-    assert_eq!(counters(r[0]).await, (Some(DAY + 1), (1, 1), 5, sums));
+    assert_eq!(counters(r[0]).await, (Some(DAY + 1), 1, 5, sums));
 }
 
 // Property: a tick of 5,000 relays that all changed, the most that one installation follows, is one statement and one

@@ -1451,6 +1451,7 @@ fn from_snapshot(s: &net_status::Status) -> Vec<String> {
         net_status::Socket::Connected => "connected",
         net_status::Socket::Backoff => "backoff",
         net_status::Socket::Refused => "refused",
+        net_status::Socket::Spent => "spent",
         net_status::Socket::Revisit => "revisit",
     };
     // Each replay relay of the test answers: the words of a failure and a refusal are a case of `rows::tests`.

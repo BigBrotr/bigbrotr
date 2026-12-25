@@ -1545,8 +1545,9 @@ fn data_folder_in_env() {
 /// that flag first, then a narrower answer that fits with the index; where neither alone is enough it names the narrower
 /// answer, and the wider one that goes with the flag; a `memory` above what is there, with room for the need, is no
 /// reason to turn search off. Source of truth: the table of docs/spec/config.md#search-cost: 5.3 M events a day are 50.1
-/// GB of text of every kind a month, above its first row, whose last row takes `memory = "8GB"`; the first 300 lines are
-/// 95.7 % of them, 47.9 GB; and the arithmetic of docs/spec/config.md#init-files at 3 M events a day and the default
+/// GB of text of every kind a month, above its first row, whose last row takes `memory = "8GB"`. The first 332 lines are
+/// under it with 0.957 + 32 × 0.043 / 1512 = 95.791 % of them (the curve of the fixture from line 300 to 1,812): × 5.3 M
+/// events × 30.4 days × 311 B = 47.999 GB, and one line more has 48.0007 GB; and the arithmetic of docs/spec/config.md#init-files at 3 M events a day and the default
 /// kinds: 673 GB of history and 120 GB for the search, 1.1 G events in 365 days.
 #[test]
 fn need_of_the_text_index() {
@@ -1580,14 +1581,14 @@ fn need_of_the_text_index() {
     let says =
         "the text index can stop by itself; collection goes on. Narrower: --search off needs";
     assert!(text.contains(says), "{text}");
-    assert!(text.contains(", or --relays seeds:300 needs"), "{text}");
+    assert!(text.contains(", or --relays seeds:332 needs"), "{text}");
     let (_, text) = of(&[], 6 * GB, wide);
     let (_, narrower) = text
-        .split_once("Narrower: --relays seeds:300 needs")
+        .split_once("Narrower: --relays seeds:332 needs")
         .unwrap();
     let (_, wider) = narrower.split_once(", or --relays seeds:").unwrap();
     let (lines, rest) = wider.split_once(' ').unwrap();
-    assert!(lines.parse::<u32>().unwrap() > 300, "{text}");
+    assert!(lines.parse::<u32>().unwrap() > 332, "{text}");
     assert!(rest.starts_with("--search off needs"), "{text}");
     let (_, text) = of(&[&list[..], &["--memory", "100GB"]].concat(), large, wide);
     assert!(text.contains("100 GB of memory does not fit"), "{text}");

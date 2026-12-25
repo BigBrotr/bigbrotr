@@ -488,7 +488,7 @@ fn rules_match_spec() {
             NOW,
         )
         .unwrap();
-        view.governor.disk_free_min_bytes as f64
+        view.governor.unwrap().disk_free_min_bytes as f64
     };
     for (name, index, set) in PROBES {
         let r = rule(name);
@@ -1310,6 +1310,7 @@ async fn commit_slow_reads_the_governor_row() {
         let at_ms = status::build(&rows, &d.limits(), NOW)
             .unwrap()
             .governor
+            .unwrap()
             .at_ms;
         assert!(
             [(NOW - 10_000, Some(15_000)), (NOW, Some(5_000))]

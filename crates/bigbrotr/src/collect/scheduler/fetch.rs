@@ -478,8 +478,8 @@ impl Fetch {
 
     /// A relay that cannot be asked is asked nothing: the ids queued there take a relay again, and each session of such
     /// a relay stops as `interrupted` (docs/spec/collect.md#relays, #limits), also one added after its relay stopped.
-    /// Else its ids wait for an own relay that is not asked, up to the rest of the hour or for ever, and the session
-    /// holds its window and its month.
+    /// Else its ids wait for an own relay that is not asked, till its next connection or for ever, and the session holds
+    /// its window and its month.
     fn leave(&mut self, ways: &Ways) {
         let lost: Vec<SessionId> = self
             .sessions
@@ -1780,13 +1780,13 @@ mod tests {
         assert!(fetch.ids.is_empty() && fetch.open.is_empty());
     }
 
-    // Property: a relay that cannot be asked before the next hour is asked nothing: an id queued there goes to another
+    // Property: a relay that history has no connection for is asked nothing: an id queued there goes to another
     // holder, and its session ends `interrupted`, so it holds no month; an id that nobody else announced leaves the
     // fetch. A relay that only finds no free place keeps its ids, and is asked at the next step with one. Source of
     // truth: docs/spec/collect.md#nip77 ("Wanted rows and the body fetch") and #history-reach. Race: the last connection
-    // of the hour goes between two steps.
+    // goes between two steps.
     #[test]
-    fn relay_that_waits_for_the_next_hour() {
+    fn relay_that_waits_for_a_connection() {
         let mut fetch = Fetch::default();
         fetch.add(S1, A, &[wanted(1, &[A, B], 0), wanted(2, &[A], 0)]);
         fetch.add(S2, B, &[wanted(1, &[A, B], 0)]);
