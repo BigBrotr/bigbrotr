@@ -32,7 +32,8 @@ The step of each open PR into dev, in this order (--steps prints them as JSON; t
           and a "rewrite:" comment; the next plan PR or a Plan restructure rewrites it. Never with review "every": the
           rounds go on, from the round of the escalation row of DECISIONS.md with its model (tools/status).
   fix     the status gate/full failed on its head; or the last "Review:" comment is a must-fix and no commit came
-          after it (on a plan PR the planner fixes it).
+          after it (on a plan PR the planner fixes it). The whole first line "Review: clean" or "Review: no must-fix"
+          passes a PR; any other text after "Review:" is a must-fix.
           Or a box of the body is open and names no open issue (#N). round = the comments that started a
           fix (a must-fix review, a drop by the train). The escalation rule is one row of DECISIONS.md, read here:
           "Escalation: fix round N and later run with the ROLE model." Without that row: round 3 runs with the deep
@@ -184,8 +185,8 @@ import argparse, datetime, fcntl, functools, glob, itertools, json, os, re, shut
 FIELDS = ("number,title,body,isDraft,headRefOid,createdAt,statusCheckRollup,closingIssuesReferences,comments,commits,files,changedFiles,"
           "author,isCrossRepository,state")
 SELF_TEST = False  # GATE (a gate command in place of tools/gate full) counts only in the self-test
-PASS = ("Review: clean", "Review: no must-fix")  # the two words that pass a PR: any other text after "Review:" is a must-fix
-CAUSE = ("Review: must-fix", "The merge train dropped this PR")  # a comment that starts a fix round
+PASS = ("Review: clean", "Review: no must-fix")  # the two first lines that pass a PR: any other "Review:" is a must-fix
+DROPPED = "The merge train dropped this PR"  # with a review that does not pass: a comment that starts a fix round
 RULE = re.compile(r"Escalation: fix round (\d+) and later run with the (\w+) model")  # the one row of DECISIONS.md
 REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}  # the logins of hosted CI
 PAGE, MAX_PRS = 40, 100   # commits and their authors make GitHub count about 10,500 nodes per PR; the limit is 500,000
@@ -302,8 +303,9 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
         last = reviews[-1] if reviews else None
         pushed = after_review(p, last)
         planned = bool(last) and mode(last) and bool(re.search(r"^Head: *[0-9a-f]{7,}", last.get("body") or "", re.M))
-        must = bool(last) and not last["body"].startswith(PASS) and not pushed
-        rounds = sum((c.get("body") or "").startswith(CAUSE) for c in comments)
+        fails = lambda c: (c.get("body") or "").startswith("Review:") and c["body"].splitlines()[0].strip() not in PASS
+        must = bool(last) and fails(last) and not pushed
+        rounds = sum(fails(c) or (c.get("body") or "").startswith(DROPPED) for c in comments)
         named = lambda l: [int(n) for n in re.findall(r"#(\d+)", l)]
         open_box = not plan and any(re.match(r"\s*- \[ \]", l) and not any(open_issues is None or n in open_issues for n in named(l))
                                     for l in body.splitlines())
@@ -1364,9 +1366,10 @@ def self_test():
                  (pr(35, isDraft=True, title="Plan the wave v0.3", comments=[{"body": on_head}]), "train"),
                  (pr(36, title="Plan the wave v0.4", comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "review"),
                  (pr(37, title="Plan the wave v0.5", comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "review"),
-                 (pr(38, comments=[{"body": "Review: clean"}]), "train"), (pr(39, comments=[{"body": "Review: changes"}]), "fix")]
+                 (pr(38, comments=[{"body": "Review: clean"}]), "train"), (pr(39, comments=[{"body": "Review: changes"}] * 2), "fix"),
+                 (pr(40, comments=[{"body": "Review: clean but for one"}]), "fix")]
         got = steps([c for c, _ in every], critical=[], red=None, review="every", approved=(37,))
-        assert [r["step"] for r in got] == [w for _, w in every] and got[4]["round"] == 4, got
+        assert [r["step"] for r in got] == [w for _, w in every] and got[4]["round"] == 4 and got[9]["round"] == 2, got
         print("--- a plan PR trains after a plan-mode Review: no must-fix on its head; no owner step")
         head = prs[0]["headRefOid"]
         planned = lambda n, text, **more: pr(n, title="Plan decision: x", comments=[{"body": text, "createdAt": "2026-02-07T10:00:00Z"}], **more)
