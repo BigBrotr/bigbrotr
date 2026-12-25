@@ -41,13 +41,27 @@ const LOCK_WAIT_MS: u32 = 5_000;
 /// (`net::neg::SET_MAX`), and one statement of them would hold the one connection of the store for seconds.
 const WANT_STATEMENT_IDS: usize = 10_000;
 
-/// The settings of the PostgreSQL server of an installation from its share of `memory`, in bytes
-/// (docs/spec/deploy.md#sizing): a quarter for the buffers of every session together, a 64th for one sort or hash. The
-/// defaults are of a server of no known size: 128 MB of buffers are more than the share of `memory = "6GB"`.
-pub fn server_settings(share: u64) -> [(&'static str, String); 2] {
+/// The settings of the PostgreSQL server of an installation from its part of `memory`, in bytes
+/// (docs/spec/deploy.md#sizing): an eighth for the buffers of every session together, because each session has memory of
+/// its own beside them; a 16th for a `VACUUM`, a 256th for one sort or hash, so that a large one in every session at once
+/// fits too. The defaults are of a server of no known size: three autovacuum workers with 64 MB each, and a hundred
+/// sessions, are more than the part. A session past the last one is refused, where one more would make the kernel end
+/// them all. A session gives what it writes to the disk every 256 kB: the kernel can take a file page back only when it
+/// is on the disk, and pages that wait for a slow disk count in the part.
+pub fn server_settings(part: u64) -> [(&'static str, String); 9] {
     [
-        ("shared_buffers", format!("{}MB", share / 4 / (1 << 20))),
-        ("work_mem", format!("{}kB", share / 64 / (1 << 10))),
+        ("shared_buffers", format!("{}MB", part / 8 / (1 << 20))),
+        (
+            "maintenance_work_mem",
+            format!("{}kB", part / 16 / (1 << 10)),
+        ),
+        ("work_mem", format!("{}kB", part / 256 / (1 << 10))),
+        ("hash_mem_multiplier", "1".to_owned()),
+        ("max_connections", "50".to_owned()),
+        ("backend_flush_after", "256kB".to_owned()),
+        ("autovacuum_max_workers", "2".to_owned()),
+        ("max_parallel_workers_per_gather", "0".to_owned()),
+        ("jit", "off".to_owned()),
     ]
 }
 
@@ -1414,7 +1428,7 @@ pub(crate) async fn commit_epoch(
     lane: Lane,
     ack: &Ack,
     epoch: &Epoch,
-    journal: Option<&epoch_journal::Journal>,
+    journal: Option<&epoch_journal::Held>,
     wanted: &[wanted::Key],
     marks: &[(Locator, u16)],
     repeated: &[(repeats::Table, i32, u64)],
@@ -1518,18 +1532,17 @@ pub(crate) async fn commit_epoch(
     Ok(deleted)
 }
 
-/// Deletes `journal`, the row that this writer wrote for `epoch`: the row with the entries and samples of the epoch,
-/// none for an epoch with neither. Any other row of that epoch number is `CollectLocked` and stays: another writer took
+/// Deletes `journal`, the rows that this writer wrote for `epoch`, none for an epoch with neither entry nor sample. Any other row of that epoch number is `CollectLocked` and stays: another writer took
 /// the lock after this one opened, or while the connection of this one was down between two tries, and only the
 /// completion of collect may take its row (the caller ends the transaction that is open).
 async fn end_journal(
     pg: &tokio_postgres::Client,
     epoch: &Epoch,
-    journal: Option<&epoch_journal::Journal>,
+    journal: Option<&epoch_journal::Held>,
 ) -> Result<(), Error> {
     let own = match journal {
         None => epoch_journal::absent(pg, epoch.number()).await?,
-        Some(j) => epoch_journal::delete(pg, j.epoch, j.ins, &j.entries, &j.samples).await?,
+        Some(held) => epoch_journal::delete(pg, held).await?,
     };
     if own {
         Ok(())

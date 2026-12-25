@@ -10,6 +10,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::EventBody;
+use bigbrotr_core::{Digest, Sha256};
 use bigbrotr_query::{Budget, Party, Query};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, Ev, TWIN1, fixture, id_of};
@@ -83,6 +84,45 @@ async fn set(q: &Query, json: &str, budget: Budget) -> Vec<String> {
         .unwrap_or_else(|e| panic!("{json}: {e}"));
     ids.sort_by_key(|(at, id)| (Reverse(*at), id.0));
     ids.into_iter().map(|(_, id)| hex::encode(id.0)).collect()
+}
+
+// Property: a list of ids longer than one statement of a walk (20,000 rows) is whole, with each id once, also where a
+// statement ends inside a second; `most` cuts it one above. Source of truth: the ids that this test gives its events,
+// the SHA-256 of their numbers.
+#[tokio::test]
+async fn long_list_of_a_walk() {
+    let db = fixture().await;
+    let n = 25_000;
+    let (kind, tag) = (1, "['t', 'long']");
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT {kind}, unhex('{A1}'), {T0} + intDiv(number, 3), SHA256(toString(number)), \
+                    unhex(repeat('00', 64)), [{tag}], 'text', 4, 'full', 20000 FROM numbers({n})"
+        ),
+    )
+    .await;
+    run(
+        &db,
+        "INSERT INTO tags SELECT 't', 'long', created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
+         FROM events WHERE tags = [['t', 'long']]",
+    )
+    .await;
+    let q = query(&db).await;
+    let list = async |most| {
+        let (f, party) = (filter(r##"{"#t": ["long"]}"##), Party::default());
+        let ids = q.served_ids(&f, &party, most, ANSWER).await.unwrap();
+        let mut ids: Vec<String> = ids.iter().map(|(_, id)| hex::encode(id.0)).collect();
+        ids.sort();
+        ids
+    };
+    let mut every: Vec<String> = (0..n)
+        .map(|i| hex::encode(Sha256::digest(i.to_string())))
+        .collect();
+    every.sort();
+    assert_eq!(list(1_000_000).await, every);
+    assert_eq!(list(20_500).await.len(), 20_501);
 }
 
 // Property: the pages of a filter to their end, its count and its set of ids are one list, for the operator and for a

@@ -32,8 +32,8 @@ use crate::registry::{self, Validation};
 use crate::writer::{COLLECT_METHOD, ChainIds, Families, Form, RoundRow};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
-/// The URLs of one seed transaction: each holds its URL lock until the commit, and PostgreSQL holds 6,400 locks of all
-/// sessions by default (`max_locks_per_transaction` 64 times `max_connections` 100).
+/// The URLs of one seed transaction: each holds its URL lock until the commit, and PostgreSQL holds 3,200 locks of all
+/// sessions together (`max_locks_per_transaction` 64 times the `max_connections` of `server_settings`).
 const SEED_PART: usize = 1_000;
 
 /// The census lock of a database, held by a PostgreSQL session of its own that is never opened again: the lock ends
