@@ -60,6 +60,7 @@ pub(crate) struct Revisit {
 #[schemars(transform = every_key_required)]
 pub(crate) struct Spent {
     /// The canonical URL (URL rules v1).
+    #[serde(rename = "relay")]
     pub(crate) url: String,
     /// Its number in the registry.
     pub(crate) relay_id: i32,

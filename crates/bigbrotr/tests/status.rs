@@ -476,7 +476,7 @@ async fn spent_budget_is_named() {
     let env = [("BIGBROTR_POSTGRES_URL", url.as_str())];
     let doc = stdout(&with_file(&path, &["status", "relays", "--json"], &env));
     let doc: Value = serde_json::from_str(&doc).unwrap();
-    let want = json!([{ "url": name.as_str(), "relay_id": id, "next_attempt_ms": ms(next) }]);
+    let want = json!([{ "relay": name.as_str(), "relay_id": id, "next_attempt_ms": ms(next) }]);
     assert_eq!(doc["spent"], want, "{doc}");
     assert_eq!(doc["backoff"], json!([]), "{doc}");
     let text = stdout(&with_file(&path, &["status", "relays"], &env));
