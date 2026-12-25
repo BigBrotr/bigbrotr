@@ -54,6 +54,7 @@ pub(crate) fn collect(config: &config::Config) -> lookup::Collect {
             Relays::Discovered => lookup::Relays::Discovered,
             Relays::Listed(list) => lookup::Relays::List(list.clone()),
         },
+        own_hosts: config.own_hosts.clone(),
     }
 }
 

@@ -134,6 +134,7 @@ pub(crate) async fn query_storing(db: &TempDb, store: Store, kinds: KindPolicy) 
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: kinds != KindPolicy::all(Level::Skip),
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
     let source = Source {

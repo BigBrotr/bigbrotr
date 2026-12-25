@@ -7,6 +7,10 @@
 //! its own process, which holds it to its part of the other sockets of an address and of the requests of a host
 //! (`Part`): the parts of collect and of the census add up to the totals of the installation.
 //!
+//! On a host of the user (`Table::own_hosts`) no limit of the host and of its address holds, and what goes there counts
+//! for no other host at that address: the count of the relay in the hour, the pace of the process and the pause after a
+//! refusal stay.
+//!
 //! The opens, the requests and the pace count on sliding windows of the monotonic clock: a limit of `n` in a span
 //! holds for every span, not only for aligned ones. The new connections of a relay and of a host count in the UTC
 //! clock hour, the hour of the budget that the roles and the CLI share in `relay_status`: the table adds the
@@ -23,6 +27,7 @@ use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, reached};
@@ -555,6 +560,7 @@ struct State {
     pace: Option<Duration>,
     /// The part of the role of the process (`Table::part`).
     part: Part,
+    own: OwnHosts,
     sockets: HashMap<(IpAddr, Kind), usize>,
     /// The open sockets of each host, live and other together (`Table::host_sockets`).
     host_sockets: HashMap<String, usize>,
@@ -714,6 +720,17 @@ impl Table {
         self.inner.room.notify_waiters();
     }
 
+    /// From now on the limits of a host and of its address hold for no host of `own` (docs/spec/collect.md#own-hosts).
+    pub fn own_hosts(&self, own: OwnHosts) {
+        self.inner.state().own = own;
+        self.inner.room.notify_waiters();
+    }
+
+    /// Whether `relay` is on a host of the user.
+    pub fn is_own_host(&self, relay: &RelayUrl) -> bool {
+        self.inner.state().own.hold(relay)
+    }
+
     /// From now on at most `sockets` history sockets (`Kind::Other`) are open or in their dial at one time: a dial over
     /// it waits for a place, and the socket idle longest closes for it. Under a lower bound the idle sockets over it
     /// close now, and the others when their work ends. A relay with a socket never waits for a second one, so work on
@@ -770,6 +787,9 @@ impl Table {
         let hour = state.relays.entry(name.to_owned()).or_default();
         if waits || hour.left(unix_ms, CONNECTIONS_PER_RELAY, part) == 0 {
             return Reach::Wait;
+        }
+        if state.own.hold(relay) {
+            return Reach::Dial(usize::MAX);
         }
         let part = state.pool.leaves(kind, LIVE_PER_HOST);
         let host = state.hosts.entry(relay.host().to_owned()).or_default();
@@ -899,9 +919,11 @@ impl Table {
         Ok(())
     }
 
-    /// Waits until `ip` and the global pace have room for one more open, and counts it.
-    pub async fn open(&self, ip: IpAddr) {
-        self.wait(|| self.try_open(ip).map_err(Some)).await;
+    /// Waits until `ip`, an address of `relay`, and the global pace have room for one more open, and counts it. At a
+    /// host of the user the address has no limit.
+    pub async fn open(&self, relay: &RelayUrl, ip: IpAddr) {
+        let ip = (!self.is_own_host(relay)).then_some(ip);
+        self.wait(|| self.turn(ip).map_err(Some)).await;
     }
 
     /// `open` for a connection through a proxy, whose address at the relay's end is not known: the global pace alone.
@@ -1045,10 +1067,11 @@ impl Table {
         let (now, unix_ms) = (self.inner.clock.now(), self.inner.clock.unix_ms());
         let mut guard = self.inner.state();
         let state = &mut *guard;
-        let cap = state.cap(kind);
+        let (cap, own) = (state.cap(kind), state.own.hold(relay));
         let room = |ip: IpAddr| {
             let ip = reached(ip);
-            self.cdn(ip).is_some() || state.sockets.get(&(ip, kind)).copied().unwrap_or(0) < cap
+            own || self.cdn(ip).is_some()
+                || state.sockets.get(&(ip, kind)).copied().unwrap_or(0) < cap
         };
         let no_place = addrs.is_some_and(|addrs| !addrs.iter().any(|a| room(a.ip())));
         state.sweep(unix_ms, &self.inner.metrics);
@@ -1073,7 +1096,10 @@ impl Table {
             Kind::Other => host.live_waiting,
         };
         let live = (waiting, state.pool.leaves(kind, LIVE_PER_HOST));
-        let counted = host.connections.room(unix_ms, CONNECTIONS_PER_HOST, live);
+        let counted = match own {
+            true => Ok(()),
+            false => host.connections.room(unix_ms, CONNECTIONS_PER_HOST, live),
+        };
         if let Err(wait) = counted {
             // Only here does a live connection wait on the host count alone: here it keeps its place.
             waiter.keep(host, true, &self.inner.room);
@@ -1102,7 +1128,9 @@ impl Table {
         };
         waiter.keep(host, false, &self.inner.room);
         hour.count(kind);
-        host.connections.count(kind);
+        if !own {
+            host.connections.count(kind);
+        }
         self.inner.metrics.connections_opened.inc();
         let new = NewConnection {
             relay: relay.clone(),
@@ -1119,7 +1147,10 @@ impl Table {
             .unwrap_or_default()
             .iter()
             .filter_map(|a| {
-                let mut slot = self.place(state, a.ip(), kind)?;
+                let mut slot = match own {
+                    true => self.uncapped(),
+                    false => self.place(state, a.ip(), kind)?,
+                };
                 slot.pooled.clone_from(&pooled);
                 Some((*a, slot))
             })
@@ -1222,17 +1253,29 @@ impl Table {
     }
 
     /// Room for `n` requests to `relay` under the ceiling of its host now, or why not; `take`: they count. A ceiling
-    /// below `n` has room when nothing went out in the last minute.
+    /// below `n` has room when nothing went out in the last minute. A host of the user has a ceiling only while a refusal
+    /// holds the rate down.
     fn room_for_requests(&self, relay: &RelayUrl, n: usize, take: bool) -> Result<(), NoRequest> {
         let now = self.inner.clock.now();
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
         let max = state.part.requests_per_minute;
+        let own = state.own.hold(relay);
         let host = state.host(relay, unix_ms, &self.inner.metrics);
         if let (Some(_), Some(pause)) = (host.paused_for(unix_ms), host.pause) {
             return Err(NoRequest::Paused(pause));
         }
-        let cap = usize::try_from(host.ceiling.at(now, max)).unwrap_or(usize::MAX);
+        let rate = host.ceiling.at(now, max);
+        if own && rate == max {
+            if take {
+                self.inner
+                    .metrics
+                    .requests
+                    .inc_by(u64::try_from(n).unwrap_or(u64::MAX));
+            }
+            return Ok(());
+        }
+        let cap = usize::try_from(rate).unwrap_or(usize::MAX);
         host.requests
             .room(
                 now,

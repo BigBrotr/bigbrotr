@@ -42,7 +42,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
-use bigbrotr_core::pace::{self, HostPlan, LIVE_OPEN_READ_MS, OPEN_READ_MS, OPEN_READ_S};
+use bigbrotr_core::pace::{self, HostPlan, LIVE_OPEN_READ_MS, OPEN_READ_MS, OPEN_READ_S, OwnHosts};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::retry;
 use bigbrotr_core::sign::Signer;
@@ -244,6 +244,14 @@ impl<R> Net<R> {
         self
     }
 
+    /// The dialer of a run that holds no limit of a host at the hosts `own` of the user
+    /// (docs/spec/collect.md#own-hosts). After `in_role`, which sets the part.
+    pub fn with_own_hosts(mut self, own: OwnHosts) -> Net<R> {
+        self.table.own_hosts(own.clone());
+        self.parts = self.parts.with_own(own);
+        self
+    }
+
     /// The dialer of a run whose rounds make the write probe (`probe::Probes`) with the key of `signer`; `None`: they
     /// make none.
     pub fn with_probe(mut self, signer: Option<Signer>) -> Net<R> {
@@ -333,7 +341,7 @@ impl<R> Net<R> {
     /// host is held, and the gap has passed since the end of the last one; the opens that wait go in the order they
     /// came. The turn holds from before the waits of the table to the end of the open, so the gap between two real
     /// starts is at least that whatever those waits were. Host names are those of the URL rules. It asks for no request
-    /// room.
+    /// room. A host of the user has turns and no gap: its relays can be more than the gaps of an hour.
     pub(crate) async fn host_turn(&self, url: &RelayUrl) -> Turn {
         self.turn_after(url, self.gap).await
     }
@@ -345,6 +353,10 @@ impl<R> Net<R> {
     }
 
     async fn turn_after(&self, url: &RelayUrl, gap: Duration) -> Turn {
+        let gap = match self.table.is_own_host(url) {
+            true => Duration::ZERO,
+            false => gap,
+        };
         let host = {
             let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
             // A host that nobody holds or waits for, and whose gap has passed, has nothing left to keep.
@@ -656,7 +668,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let mut by_host: BTreeMap<u32, Vec<Due>> = BTreeMap::new();
         let mut lines: HashMap<u32, (HostPlan, Vec<Standing>)> = HashMap::new();
         for r in registry.relays {
-            let plan = parts.plan(active_on.get(&r.host).copied().unwrap_or(1));
+            let plan = parts.plan(r.url.host(), active_on.get(&r.host).copied().unwrap_or(1));
             let interval = i64::from(plan.interval_s) * 1_000;
             let get_ms = i64::from(plan.get_s) * 1_000;
             let last = self.last_open(r.id, begins);
@@ -1169,8 +1181,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             false => (kept.max(LIVE_PER_RELAY), LIVE_PER_HOST),
         };
         let conns = |n: Result<usize, _>| n.unwrap_or(usize::MAX);
+        let host_full =
+            conns(host.conns_hour.try_into()).saturating_add(of_host) >= CONNECTIONS_PER_HOST;
         if conns(row.conns_hour.try_into()).saturating_add(of_relay) >= CONNECTIONS_PER_RELAY
-            || conns(host.conns_hour.try_into()).saturating_add(of_host) >= CONNECTIONS_PER_HOST
+            || (host_full && !self.net.table.is_own_host(url))
         {
             return Ok(Err(Held::Late));
         }
@@ -1387,7 +1401,7 @@ impl<R: Resolve + Sync> Net<R> {
             return Err(Held::Paused);
         }
         let host_hour = usize::try_from(host.conns_hour).unwrap_or(usize::MAX);
-        if host_hour >= CONNECTIONS_PER_HOST
+        if (host_hour >= CONNECTIONS_PER_HOST && !self.table.is_own_host(&r.url))
             || full(status.as_deref(), at_ms, kept)
             || !self.parts.count(r.url.host(), share, at_ms)
         {

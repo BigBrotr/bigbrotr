@@ -260,7 +260,7 @@ async fn matching(
     }
     let host_s = |r: &Registered| {
         let active = active_on.get(&r.host.0).copied().unwrap_or(0);
-        collect.host_plan(active).interval_s
+        collect.host_plan(&r.host.1, active).interval_s
     };
     let facts = facts(&reads, &registry, host_s, now_ms).await?;
     let countries = evidence::countries(&reads).await?;

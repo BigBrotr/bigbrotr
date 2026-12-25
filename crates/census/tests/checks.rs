@@ -21,7 +21,7 @@ use bigbrotr_census::cycle::Held;
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health};
-use bigbrotr_core::pace::OPEN_READ_MS;
+use bigbrotr_core::pace::{OPEN_READ_MS, OwnHosts};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_net::addr::{CdnRanges, Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -2069,6 +2069,35 @@ mod line {
         for of in opens.values() {
             assert!((5..=6).contains(&of.len()), "{of:?}");
             assert!(of.windows(2).all(|t| t[1] - t[0] <= 2 * HOUR), "{of:?}");
+        }
+    }
+
+    // Property: beside a collect each of 40 `active` relays on a host of the user has a check every 30 min, as a relay
+    // alone on its host; the same 40 on another host have one in 7.5 h, so at most one each in the same 2 h. Source of
+    // truth: docs/spec/collect.md#own-hosts, the row of 40 in the table of docs/spec/census.md#host-part, and the rows
+    // of the rounds.
+    #[tokio::test]
+    async fn own_host_each_as_alone() {
+        for (own, want) in [(true, 4..=4), (false, 0..=1)] {
+            let w = Many::new(40, true).await;
+            let names = own.then(|| "many.test".to_owned());
+            let w = Many {
+                dialer: w.dialer.with_own_hosts(OwnHosts::new(names)),
+                ..w
+            };
+            for i in 0..40 {
+                w.relay(i, "active", "up").await;
+            }
+            let mut census = Checks::new(&w.dialer, STILL, None);
+            let mut opens: HashMap<u32, usize> = HashMap::new();
+            for k in 0..36 {
+                for (relay, _) in w.round(&mut census, T0 + k * SLICE, &[]).await {
+                    // From the second hour on: the first has the first check of each relay.
+                    *opens.entry(relay).or_default() += usize::from(k >= 12);
+                }
+            }
+            assert!(opens.values().all(|n| want.contains(n)), "{own}: {opens:?}");
+            assert_eq!(opens.len() == 40, own, "{opens:?}");
         }
     }
 

@@ -72,5 +72,6 @@ memory = "6GB"                       # the whole installation; computed need for
 # [resources]
 # connections = "auto"               # now 2: live first, one per active relay, then 1 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
+# own_hosts = []                     # your own machines, by name: no limit per host or address holds there
 # arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay
 # backups = "35 days"                # how long a daily backup stays at the target; the newest, and one with a tag, longer

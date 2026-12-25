@@ -181,7 +181,9 @@ pub(crate) async fn room<R>(
         true => usize::try_from(row.conns_hour).unwrap_or(usize::MAX),
         false => 0,
     };
-    if of_host.saturating_add(kept.1) >= CONNECTIONS_PER_HOST
+    // The count of a host of the user has the connections of its relays, which no limit holds: the part of the census
+    // bounds the attempts there (`part::Parts`).
+    if (of_host.saturating_add(kept.1) >= CONNECTIONS_PER_HOST && !net.table.is_own_host(url))
         || of_relay.saturating_add(kept.0) >= CONNECTIONS_PER_RELAY
     {
         return Budget::Late;

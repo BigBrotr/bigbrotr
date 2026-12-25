@@ -1,7 +1,7 @@
 //! What `config check` compares a valid file with: the registry of relays, the months of the record and the memory of
 //! this machine (docs/spec/config.md#config-check).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -270,8 +270,8 @@ pub(crate) fn applied(
 }
 
 /// The number of relays that collect reads by the registry of `postgres_url`: the active ones in `networks`, and of a
-/// list those that are active or new. Each listed relay in another state is a warning. `None`: the file has an error,
-/// or the registry was not read, which is a note.
+/// list those that are active or new. Each listed relay in another state is a warning, and so is each host of the user
+/// with no relay. `None`: the file has an error, or the registry was not read, which is a note.
 fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
     let (config, _) = checked.valid.as_ref()?;
     let read = read(async {
@@ -284,8 +284,12 @@ fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
         Err(why) => return registry_not_read(checked, &why),
     };
     let (count, warnings) = read_by(config, &registry);
+    let of_no_relay = without_relay(config, &registry);
     for message in warnings {
         warn(checked, "collect.relays", "relay-state", message);
+    }
+    for message in of_no_relay {
+        warn(checked, "resources.own_hosts", "own-host", message);
     }
     Some(count)
 }
@@ -323,6 +327,21 @@ fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {
         }
     };
     (u64::try_from(count).unwrap_or(u64::MAX), warnings)
+}
+
+/// One line for each of `own_hosts` that is the host of no relay of the registry: a name with a mistake lifts no limit.
+fn without_relay(config: &Config, registry: &[Registered]) -> Vec<String> {
+    let relays: Vec<RelayUrl> = registry
+        .iter()
+        .filter_map(|r| canonical(&r.url).ok())
+        .collect();
+    let hosts: HashSet<&str> = relays.iter().map(RelayUrl::host).collect();
+    let none = config
+        .own_hosts
+        .names()
+        .filter(|name| !hosts.contains(name));
+    none.map(|name| format!("own_hosts: no relay of the registry is on {name}, so nothing changes"))
+        .collect()
 }
 
 fn registry_not_read(checked: &mut Checked, why: &str) -> Option<u64> {

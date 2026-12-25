@@ -453,6 +453,12 @@ impl File {
                     "census_gap_ms": derived.census_gap.as_millis(),
                 }),
             ),
+        ]);
+        if set("resources.own_hosts") {
+            let hosts: Vec<&str> = config.own_hosts.names().collect();
+            values.push(plain("resources.own_hosts", json!(hosts)));
+        }
+        values.extend([
             plain("resources.quiet_hour", json!(config.quiet_hour.to_string())),
             plain(
                 "resources.arrivals",

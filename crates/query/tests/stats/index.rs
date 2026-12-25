@@ -310,6 +310,7 @@ async fn available_as_the_documents() {
     assert_eq!(missing, requests);
     let census = Collect {
         runs: false,
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
     let census = query_of(&db, census).await;

@@ -3021,6 +3021,7 @@ async fn empty_says_why() {
 
     let census = Collect {
         runs: false,
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
     let q = query_of(&db, census).await;

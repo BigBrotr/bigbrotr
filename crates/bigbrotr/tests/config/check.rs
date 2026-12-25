@@ -353,6 +353,13 @@ fn cores_and_quiet_hour_are_checked() {
         ("arrivals", "\"7 days\"", json!("7 days")),
         ("backups", "\"33 days\"", json!("33 days")),
         ("backups", "\"3650 days\"", json!("3650 days")),
+        // A host as the URL rules write it, once each.
+        (
+            "own_hosts",
+            "[\"Relays.Example.com\", \"b.example.com\", \"relays.example.com\"]",
+            json!(["b.example.com", "relays.example.com"]),
+        ),
+        ("own_hosts", "[]", json!([])),
     ]
     .into_iter()
     .enumerate()
@@ -387,6 +394,7 @@ fn cores_and_quiet_hour_are_checked() {
         ("backups", "\"3651 days\""),
         ("backups", "\"2 months\""),
         ("backups", "35"),
+        ("own_hosts", "\"relays.example.com\""),
     ]
     .into_iter()
     .enumerate()
@@ -400,6 +408,40 @@ fn cores_and_quiet_hour_are_checked() {
         let want = (
             &json!(format!("resources.{key}")),
             &json!("type"),
+            &json!(5),
+        );
+        assert_eq!(error, want, "{text}");
+    }
+}
+
+// Property: an entry of `[resources] own_hosts` that is more or less than the host of a relay URL (a URL, a port, a path,
+// a wildcard, a name that the URL rules refuse, no text) is an error at its line that names the entry, and one good
+// entry beside it does not hide it. Source of truth: the row of the key in docs/spec/config.md#resources.
+#[test]
+fn own_hosts_are_host_names() {
+    let head = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"6GB\"\n";
+    for (n, wrong) in [
+        "7",
+        "\"\"",
+        "\"wss://relays.example.com\"",
+        "\"relays.example.com:7777\"",
+        "\"relays.example.com/one\"",
+        "\"me@relays.example.com\"",
+        "\"*.example.com\"",
+        "\"localhost\"",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{head}own_hosts = [\"b.example.com\", {wrong}]\n");
+        let (code, doc) = check(&named(&format!("own-host-{n}"), &text), &[]);
+        assert_eq!(code, 2, "{text}: {doc}");
+        let errors = doc["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{text}: {doc}");
+        let error = (&errors[0]["key"], &errors[0]["rule"], &errors[0]["line"]);
+        let want = (
+            &json!("resources.own_hosts[1]"),
+            &json!("own-host"),
             &json!(5),
         );
         assert_eq!(error, want, "{text}");
@@ -2001,8 +2043,7 @@ fn registry_relays() {
         }
         db
     });
-    let check = |collect: &str, url: &str| {
-        let path = collecting("registry", collect);
+    let checked = |path: PathBuf, url: &str| {
         let env = |name: &str| (name == "BIGBROTR_POSTGRES_URL").then(|| url.to_owned());
         let doc = crate::config_check(
             &path,
@@ -2015,6 +2056,7 @@ fn registry_relays() {
         let text = text(&doc, true);
         (doc, text)
     };
+    let check = |collect: &str, url: &str| checked(collecting("registry", collect), url);
     let url = db.postgres_url();
     let (doc, text) = check("relays = \"discovered\"", &url);
     assert!(text.contains("discovered → 2 active relays "), "{text}");
@@ -2039,6 +2081,16 @@ fn registry_relays() {
             .all(|w| w.key == "collect.relays" && w.line == Some(2))
     );
     assert_eq!((doc.registry_relays, doc.exit()), (Some(2), 3));
+    // A host of the user with no relay, blocked or not, is a warning: a name with a mistake lifts no limit.
+    let own = "[resources]\nmemory = \"20GB\"\nown_hosts = [\"blocked.example.com\", \"a.exmaple.com\"]\n";
+    let (doc, _) = checked(file("registry-own", own), &url);
+    let warnings: Vec<_> = doc
+        .warnings
+        .iter()
+        .map(|w| (w.key.as_str(), w.message.as_str()))
+        .collect();
+    let none = "own_hosts: no relay of the registry is on a.exmaple.com, so nothing changes";
+    assert_eq!(warnings, [("resources.own_hosts", none)]);
 
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()

@@ -486,6 +486,7 @@ impl World {
         };
         let collect = lookup::Collect {
             runs: true,
+            own_hosts: Default::default(),
             relays: lookup::Relays::Discovered,
         };
         let url = canonical(&r.url).unwrap();

@@ -18,6 +18,7 @@ mod addr {
     use std::task::Poll;
     use std::time::Duration;
 
+    use bigbrotr_core::pace::OwnHosts;
     use bigbrotr_core::refusal::{Pause, RateWord, Refusal};
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
@@ -268,6 +269,96 @@ mod addr {
         assert_eq!(table.paused(&r), None);
         assert!(table.try_request(&r).is_ok());
         assert_eq!(table.try_admit(&r, &at(0), Kind::Live).unwrap().len(), 1);
+    }
+
+    fn own() -> OwnHosts {
+        OwnHosts::new([relay(0, 0).host().to_owned()])
+    }
+
+    /// Property: on a host of the user 100 relays at one address have a live and a history socket each, at once and in
+    /// one hour that the others spent whole, and 500 requests go out in one minute; each relay keeps its 12 new
+    /// connections of the hour. Beside them a host of somebody else at the same address has all its own limits, with
+    /// nothing of the host of the user in them. Source of truth: docs/spec/collect.md#own-hosts and #limits.
+    #[test]
+    fn own_host_has_no_limit() {
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        table.history_pool(100);
+        table.own_hosts(own());
+        table.others(&relay(0, 0), UNIX0_MS, 0, CONNECTIONS_PER_HOST);
+        let mut open = Vec::new();
+        for n in 0..100 {
+            for kind in [Kind::Live, Kind::Other] {
+                assert_eq!(table.reach(&relay(n, 0)), Reach::Dial(usize::MAX));
+                open.extend(table.try_admit(&relay(n, 0), &at(0), kind).unwrap());
+            }
+        }
+        assert_eq!(open.len(), 200);
+        for _ in 0..500 {
+            drop(table.try_request(&relay(0, 0)).unwrap());
+        }
+        assert_eq!(metrics.requests.get(), 500);
+        let left = std::iter::from_fn(|| table.try_admit(&relay(0, 0), &at(0), Kind::Live).ok());
+        assert_eq!(left.count(), CONNECTIONS_PER_RELAY - 2);
+
+        let live: Vec<_> = (0..=LIVE_SOCKETS)
+            .map(|n| table.try_admit(&relay(n, 1), &at(0), Kind::Live))
+            .collect();
+        assert!(live[..LIVE_SOCKETS].iter().all(Result::is_ok));
+        assert!(live[LIVE_SOCKETS].as_ref().unwrap().is_empty());
+        for _ in 0..table.ceiling(&relay(0, 1)) {
+            drop(table.try_request(&relay(0, 1)).unwrap());
+        }
+        assert_eq!(table.try_request(&relay(0, 1)).unwrap_err(), MINUTE);
+    }
+
+    /// Property: a refusal of a host of the user pauses it, and halves its requests as those of any host, until the
+    /// ceiling is back at its start value. Source of truth: docs/spec/collect.md#own-hosts and #backoff.
+    #[test]
+    fn own_host_that_refuses_waits() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        table.own_hosts(own());
+        let r = relay(0, 0);
+        let pause = Pause {
+            until_ms: UNIX0_MS + 120_000,
+            wait_s: 120,
+        };
+        let wait = Duration::from_secs(120);
+        table.on_refused(&r);
+        table.pause(&r, pause);
+        assert_eq!(table.try_request(&relay(1, 0)).unwrap_err(), wait);
+        assert_eq!(
+            table.try_admit(&r, &at(0), Kind::Live).unwrap_err(),
+            Some(wait)
+        );
+        clock.advance(wait);
+        for _ in 0..9 {
+            drop(table.try_request(&r).unwrap());
+        }
+        assert_eq!(table.try_request(&r).unwrap_err(), MINUTE);
+        clock.advance(9 * RISE_EVERY);
+        for _ in 0..100 {
+            drop(table.try_request(&r).unwrap());
+        }
+    }
+
+    /// Property: the opens to a host of the user wait for the pace of the process alone, and those to another host at
+    /// the same address for the 4 a second of the address too. Source of truth: the instants on the paused tokio clock,
+    /// against docs/spec/collect.md#own-hosts.
+    #[tokio::test(start_paused = true)]
+    async fn own_host_opens_at_the_pace() {
+        let gap = Duration::from_millis(10);
+        for (host, want) in [(0, gap * 7), (1, SECOND + gap * 3)] {
+            let clock = Arc::new(TokioClock::default());
+            let table = Table::new(clock.clone(), &NetMetrics::default());
+            table.pace(gap);
+            table.own_hosts(own());
+            for n in 0..8 {
+                table.open(&relay(n, host), ip(0)).await;
+            }
+            assert_eq!(clock.now(), want, "host {host}");
+        }
     }
 
     #[tokio::test]
@@ -768,7 +859,7 @@ mod addr {
         table.pace(gap);
         assert_eq!(table.try_open(ip(0)), Ok(()));
         {
-            let mut cancelled = pin!(table.open(ip(1)));
+            let mut cancelled = pin!(table.open(&relay(0, 0), ip(1)));
             let waits = poll_fn(|cx| Poll::Ready(cancelled.as_mut().poll(cx).is_pending())).await;
             assert!(waits, "an open that did not wait for its turn");
         }
@@ -776,7 +867,9 @@ mod addr {
         for n in 0..OPENS {
             let (table, clock) = (table.clone(), clock.clone());
             opens.spawn(async move {
-                table.open(ip(u8::try_from(n + 2).unwrap())).await;
+                table
+                    .open(&relay(0, 0), ip(u8::try_from(n + 2).unwrap()))
+                    .await;
                 clock.now()
             });
         }
@@ -798,7 +891,11 @@ mod addr {
         tokio::time::advance(SECOND).await;
         assert_eq!(table.try_open(ip(1)), Ok(()));
         assert_eq!(table.try_open(ip(2)), Err(Duration::MAX - SECOND));
-        assert!(tokio::time::timeout(day, table.open(ip(2))).await.is_err());
+        assert!(
+            tokio::time::timeout(day, table.open(&relay(0, 0), ip(2)))
+                .await
+                .is_err()
+        );
         assert_eq!(table.try_open(ip(2)), Err(Duration::MAX - SECOND - day));
         table.pace(Duration::ZERO);
         assert_eq!(table.try_open(ip(2)), Ok(()));

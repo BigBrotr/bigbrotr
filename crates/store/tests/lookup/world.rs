@@ -22,6 +22,7 @@ pub(crate) fn url(u: &str) -> RelayUrl {
 pub(crate) fn discovered() -> Collect {
     Collect {
         runs: true,
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     }
 }

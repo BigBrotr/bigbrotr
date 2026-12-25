@@ -122,6 +122,7 @@ async fn six(db: &TempDb) -> (Vec<RelayUrl>, Collect) {
     .await;
     let collect = Collect {
         runs: true,
+        own_hosts: Default::default(),
         relays: Relays::List([0, 2, 3].map(|i| urls[i].clone()).to_vec()),
     };
     (urls, collect)

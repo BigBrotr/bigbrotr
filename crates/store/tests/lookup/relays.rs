@@ -10,6 +10,7 @@ use bigbrotr_core::doc::{
     CheckStatus, CheckType, Health, Missing, MissingWord, Network, RelayDoc, RelayItem, RelayState,
     RelaysDoc,
 };
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::relay_state::{CheckReason, Failing, Words};
 use bigbrotr_core::session::Status as SessionStatus;
 use bigbrotr_core::time::Time;
@@ -252,6 +253,7 @@ async fn relay_twin_and_counts() {
     // collect off: no relay is collected, so no relay is counted paused or refusing either
     let off = Collect {
         runs: false,
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
     let list = lookup::relays(&store, &off, &RelayFilter::default(), 100, None, NOW)
@@ -1932,6 +1934,7 @@ async fn relay_list_filters() {
     // collect off: no relay is collected
     let off = Collect {
         runs: false,
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
     let page = lookup::relays(&store, &off, &known(RelayFilter::default()), 500, None, NOW)
@@ -1944,6 +1947,7 @@ async fn relay_list_filters() {
     // a list collects its active relays only: 3 is active, 7 dormant
     let listed = Collect {
         runs: true,
+        own_hosts: Default::default(),
         relays: Relays::List(vec![url("wss://r03.example"), url("wss://r07.example")]),
     };
     let (got, _) = walk(&store, &listed, &RelayFilter::default(), 7).await;
@@ -2411,6 +2415,7 @@ async fn sessions_page() {
 // with the part of the census; 2 h while a `live` row is in each round since the last check, and 30 min again after a
 // round with none; for a `down` relay the larger of 900 and `core::retry::failure` of its run of failed connections of
 // both writers since its last answer, or the interval of its host; `null` for a relay outside `[collect] relays`.
+// On a host of the user (docs/spec/collect.md#own-hosts) the interval is that of a relay alone, whatever their number.
 // `alerts`: `SeenOnNoOtherHigh` above a share of 25%, `ListedRelayDown` for a listed relay with no answer for 5 min
 // since a failed round. Source of truth: docs/spec/api.md#res-relay (`pace`, `alerts`), docs/spec/flow.md#alerts, the rows below.
 #[tokio::test]
@@ -2470,6 +2475,7 @@ async fn relay_pace_and_alerts() {
     let store = reader(&db).await;
     let listed = Collect {
         runs: true,
+        own_hosts: Default::default(),
         relays: Relays::List(vec![
             url("wss://big.example"),
             url("wss://down.example"),
@@ -2497,6 +2503,15 @@ async fn relay_pace_and_alerts() {
         Some((1_800, 27_000, true, 40, "big.example".to_owned()))
     );
     assert_eq!(big.pace.as_ref().map(|p| p.host_ceiling_per_h), Some(10));
+    let own = Collect {
+        own_hosts: OwnHosts::new(["big.example".to_owned()]),
+        ..listed.clone()
+    };
+    let big_own = doc("wss://big.example", own).await;
+    assert_eq!(
+        pace(&big_own),
+        Some((1_800, 1_800, false, 40, "big.example".to_owned()))
+    );
     let held = doc("wss://big.example/p43", discovered()).await;
     assert_eq!(pace(&held).map(|p| (p.0, p.1)), Some((900, 27_000)));
     let live = doc("wss://live.example", discovered()).await;
@@ -2536,6 +2551,7 @@ async fn relay_pace_and_alerts() {
     assert_eq!(pace(&doc("wss://out.example", listed.clone()).await), None);
     let off = Collect {
         runs: false,
+        own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
     let out = doc("wss://out.example", off.clone()).await;

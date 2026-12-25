@@ -90,6 +90,7 @@ pub(super) const ADVANCED: &[(&str, &[&str])] = &[
         &[
             "connections",
             "new_connections_per_second",
+            "own_hosts",
             "arrivals",
             "backups",
         ],
@@ -425,6 +426,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 thousands(collect.sockets()),
                 thousands(collect.history_pool)
             )
+        }
+        "resources.own_hosts" => {
+            of_default("your own machines, by name: no limit per host or address holds there")
         }
         "resources.arrivals" => {
             of_default("how far back sort=arrived_ms goes; the events themselves stay")

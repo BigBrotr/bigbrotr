@@ -327,6 +327,7 @@ async fn relay_list_by_events() {
 fn listed(relays: &[&str], runs: bool) -> Collect {
     Collect {
         runs,
+        own_hosts: Default::default(),
         relays: Relays::List(relays.iter().map(|u| url(u)).collect()),
     }
 }

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
@@ -258,6 +259,7 @@ struct Wiring {
     /// ends anything.
     visit: Duration,
     slow: Duration,
+    own_hosts: OwnHosts,
     /// The host names that do not resolve.
     down: BTreeSet<String>,
     /// `Tapped::hold_fetched` from before the runner starts.
@@ -362,6 +364,7 @@ impl Default for Wiring {
             every: Duration::from_millis(200),
             visit: Duration::MAX,
             slow: Duration::MAX,
+            own_hosts: OwnHosts::default(),
             down: BTreeSet::new(),
             hold_fetched: None,
             hold_from: Vec::new(),
@@ -923,6 +926,7 @@ impl Role {
             Arc::new(clock(true))
         };
         shared.table = Table::new(of_table, &NetMetrics::default());
+        shared.table.own_hosts(wiring.own_hosts.clone());
         shared.clock = Arc::new(clock(false));
         for url in &wiring.paused {
             let pause = Pause {

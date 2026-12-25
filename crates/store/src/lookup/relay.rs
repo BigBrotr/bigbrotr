@@ -93,7 +93,7 @@ pub(super) async fn relay(
     let health = health(
         &r,
         measured.facts.as_ref(),
-        collect.host_plan(host_active).interval_s,
+        collect.host_plan(&r.host.1, host_active).interval_s,
         now_ms,
     );
     let silent = health == Some(Health::Down) || r.state == RelayState::Dormant;
@@ -401,7 +401,7 @@ fn pace(
     // A dormant relay does not stand in the line of its host.
     let interval = match r.state {
         RelayState::Dormant => base,
-        _ => base.max(collect.host_plan(host_active).interval_s),
+        _ => base.max(collect.host_plan(&r.host.1, host_active).interval_s),
     };
     Pace::try_from(PaceFields {
         interval_s: interval,

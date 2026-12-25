@@ -1,6 +1,11 @@
 //! How often the census connects to the relays of one host (docs/spec/census.md#pace, rule 2; #host-part; #cadence).
 //! One rule for the census, which plans by it, and for `relay show`, which prints it.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use crate::url::RelayUrl;
+
 /// The interval of the `open` + `read` check of an `active` relay that answers, in seconds (start value).
 pub const OPEN_READ_S: u32 = 1_800;
 /// `OPEN_READ_S` in the unit of a check's time.
@@ -20,6 +25,31 @@ pub const fn host_part(collects: bool) -> u32 {
     if collects { 10 } else { 50 }
 }
 
+/// The hosts of the user, `[resources] own_hosts`: no limit of a host or of its address holds there
+/// (docs/spec/collect.md#own-hosts).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnHosts(Arc<BTreeSet<String>>);
+
+impl OwnHosts {
+    /// `names`: as `RelayUrl::host` gives them.
+    pub fn new(names: impl IntoIterator<Item = String>) -> OwnHosts {
+        OwnHosts(Arc::new(names.into_iter().collect()))
+    }
+
+    pub fn has(&self, host: &str) -> bool {
+        self.0.contains(host)
+    }
+
+    /// Whether `url` is on one of them.
+    pub fn hold(&self, url: &RelayUrl) -> bool {
+        self.has(url.host())
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+}
+
 /// What the census plans for the `active` relays of one host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostPlan {
@@ -33,6 +63,14 @@ pub struct HostPlan {
 }
 
 impl HostPlan {
+    /// The plan of a host of the user with `active` relays: no part holds them, and the whole of `part` is for the rest.
+    pub fn own(active: u64, part: u32) -> HostPlan {
+        HostPlan {
+            rest: part.max(1),
+            ..HostPlan::of(active, u32::MAX)
+        }
+    }
+
     /// The plan of a host with `active` relays, whose part is `part` connections an hour.
     pub fn of(active: u64, part: u32) -> HostPlan {
         let part = part.max(1);
@@ -124,6 +162,14 @@ mod tests {
                     "{n} relays: {plan:?}"
                 );
             }
+        }
+        // A host of the user: each relay as if it stood alone, however many there are.
+        for n in [1, 40, 1_500] {
+            let own = HostPlan::own(n, 10);
+            assert_eq!(
+                (own.interval_s, own.get_s, own.rest),
+                (OPEN_READ_S, SLOW_S, 10)
+            );
         }
         let none = HostPlan::of(0, 10);
         assert_eq!((none.interval_s, none.rest), (OPEN_READ_S, 10));
