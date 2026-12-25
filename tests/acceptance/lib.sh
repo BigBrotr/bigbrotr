@@ -416,8 +416,9 @@ no_insert_rejected() {
 # rows of checks that made a connection. In any stretch of m minutes at most 12 + m/5 of them reached one relay and
 # 60 + m one host. One line for a relay and one for a host, the fullest of each: "who id over most at": `over` is the
 # largest count of a stretch less m/5 (or m), so the budget is 12 (or 60), and `slack` = 5 s for the time between
-# the budget and the `at` of the row. Then one line "unreached relay id most": dials that reached nothing are given back,
-# so they are outside the budget; the most of them to one relay in 60 minutes is said.
+# the budget and the `at` of the row. Then one line "unreached relay id most": the most dials that reached nothing,
+# to one relay in 60 minutes. They are said and not judged: one of live or census is given back, one of history is not,
+# and their rows are the same.
 # An `open` that failed reached nothing when it has no address that answered (`ip`; empty through Tor too) and no time
 # of TLS or of the upgrade: both writers fill these. The other checks have the reason only. The rule lets a relay or a
 # host have one or two more (collect.md#limits), so the callers pass 14 and 62.
