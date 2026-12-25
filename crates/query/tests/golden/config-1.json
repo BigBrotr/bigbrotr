@@ -22,13 +22,39 @@
   ],
   "memory": {
     "memory_bytes": 16000000000,
-    "fixed_bytes": 2147483648,
-    "tor_bytes": 0,
-    "rank_bytes": 0,
-    "clickhouse_bytes": 8588560138,
-    "collect_bytes": 3878704578,
-    "serve_bytes": 969676145,
-    "postgres_bytes": 415575491
+    "parts": [
+      {
+        "service": "clickhouse",
+        "bytes": 10404299809,
+        "why": "1.34 GB to work, and 69% of what is left"
+      },
+      {
+        "service": "collect",
+        "bytes": 4857502686,
+        "why": "0.79 GB to work, and 31% of what is left"
+      },
+      {
+        "service": "postgres",
+        "bytes": 268435456,
+        "why": "buffers, connections and a health check"
+      },
+      {
+        "service": "serve",
+        "bytes": 268435456,
+        "why": "answers and the archive relay"
+      },
+      {
+        "service": "census",
+        "bytes": 134217728,
+        "why": "a round of checks"
+      },
+      {
+        "service": "maintain",
+        "bytes": 67108864,
+        "why": "its jobs"
+      }
+    ],
+    "rank_bytes": 0
   },
   "collect": {
     "discovered": true,

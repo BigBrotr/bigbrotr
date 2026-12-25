@@ -2,16 +2,18 @@
 //! `bigbrotr.config/1` of a serve, and the parts of it that `config check` prints.
 
 use bigbrotr_query::config::{
-    CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemorySplit, Threshold, TrafficPlan,
+    CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemoryPart, MemorySplit, Threshold,
+    TrafficPlan,
 };
 use bigbrotr_store::disk;
 
 use super::census;
 use super::keys::{self, KEYS};
 use super::{
-    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Relays,
-    SOCKET, TOR, WORKING_MEMORY,
+    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, Layout, MESSAGE_POOL, POOL_FLOOR, Part,
+    Relays, SOCKET, Split, WORKING_MEMORY,
 };
+use crate::render::form::gb;
 
 /// `config` and what it gives as `bigbrotr.config/1` holds them; `derived` is `None` with no seed list. A key that names
 /// a secret file gives its path, and `[census] directories` the name and the host of each entry, because a query can hold
@@ -34,13 +36,8 @@ pub(crate) fn loaded(config: &Config, keys: &FromKeys, derived: Option<&Derived>
             .collect(),
         memory: MemorySplit {
             memory_bytes: keys.memory,
-            fixed_bytes: keys.split.fixed,
-            tor_bytes: if config.tor() { TOR } else { 0 },
+            parts: parts(keys),
             rank_bytes: keys.split.rank,
-            clickhouse_bytes: keys.split.clickhouse,
-            collect_bytes: keys.split.collect,
-            serve_bytes: keys.split.serve,
-            postgres_bytes: keys.split.postgres,
         },
         collect: derived.map(|derived| collect_plan(config, derived)),
         disk: disk_plan(config.disk_free_min),
@@ -57,6 +54,53 @@ pub(crate) fn loaded(config: &Config, keys: &FromKeys, derived: Option<&Derived>
             history: keys.filters.history_text(),
         },
         history_from: keys.since.to_string(),
+    }
+}
+
+/// The part of each service that runs, with its reason (docs/spec/config.md#shares).
+fn parts(keys: &FromKeys) -> Vec<MemoryPart> {
+    let split = &keys.split;
+    let of_part = |part: Part| MemoryPart {
+        service: part.name().to_owned(),
+        bytes: split.part(part),
+        why: why(part, &keys.layout, split),
+    };
+    let tor = MemoryPart {
+        service: "tor".to_owned(),
+        bytes: split.tor,
+        why: "the Tor proxy".to_owned(),
+    };
+    let all = Part::ALL.into_iter().map(of_part).chain([tor]);
+    all.filter(|part| part.bytes > 0).collect()
+}
+
+/// What `part` is for, or the table that sets it.
+pub(crate) fn why(part: Part, layout: &Layout, split: &Split) -> String {
+    let is_set = layout.set(part).is_some();
+    let bound = match part {
+        Part::Serve => split.graph,
+        _ => split.rank,
+    };
+    let ranking = match bound {
+        _ if !layout.rank || !part.ranks() => String::new(),
+        0 => ", with no room for the ranking".to_owned(),
+        bytes if is_set => format!(", {} GB of it for the ranking", gb(bytes)),
+        bytes => format!(", and {} GB for the ranking", gb(bytes)),
+    };
+    match part {
+        _ if is_set => format!("set in [resources.memory_parts]{ranking}"),
+        Part::Collect if !layout.collects => "collect does not run".to_owned(),
+        Part::ClickHouse | Part::Collect => format!(
+            "{} GB to work, and {}% of what is left",
+            gb(layout.need(part)),
+            layout.weight(part)
+        ),
+        Part::Postgres => "buffers, connections and a health check".to_owned(),
+        Part::Serve if layout.relay => format!("answers and the archive relay{ranking}"),
+        Part::Serve => format!("answers on their way to a reader{ranking}"),
+        Part::Census if layout.places => "a round of checks and the place databases".to_owned(),
+        Part::Census => "a round of checks".to_owned(),
+        Part::Maintain => format!("its jobs{ranking}"),
     }
 }
 

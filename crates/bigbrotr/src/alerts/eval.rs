@@ -26,13 +26,13 @@ pub(crate) struct Previous {
     starts: Starts,
 }
 
-/// The starts of the roles as the ticks of this process saw them.
+/// The starts of the roles and of the engines as the ticks of this process saw them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Starts {
     /// The first reading, Unix ms: no start before it is here.
     first_ms: Option<i64>,
-    /// Per role: the start of its run at the last reading, and when each start of the last 10 min was seen.
-    roles: BTreeMap<&'static str, (i64, VecDeque<i64>)>,
+    /// Per role and engine: the start of its run at the last reading, and when each start of the last 10 min was seen.
+    seen: BTreeMap<&'static str, (i64, VecDeque<i64>)>,
 }
 
 impl Starts {
@@ -50,20 +50,24 @@ impl Starts {
     ) {
         let first = self.first(now_ms);
         for r in roles {
-            let (since, seen) = self
-                .roles
-                .entry(r.role)
-                .or_insert_with(|| (r.since_ms, VecDeque::new()));
-            if *since != r.since_ms {
-                *since = r.since_ms;
-                seen.push_back(now_ms);
-            }
-            while seen.front().is_some_and(|t| now_ms - t > RESTARTS_MS) {
-                seen.pop_front();
-            }
-            r.restarts = seen.len();
+            r.restarts = self.starts(r.role, r.since_ms, 0, now_ms);
             r.restarts_known |= now_ms - first > RESTARTS_MS;
         }
+    }
+
+    /// The starts of `name` in the last 10 min, with the one at `since_ms` when it is more than `same_ms` from the last
+    /// that was read.
+    fn starts(&mut self, name: &'static str, since_ms: i64, same_ms: i64, now_ms: i64) -> usize {
+        let none = || (since_ms, VecDeque::new());
+        let (since, seen) = self.seen.entry(name).or_insert_with(none);
+        if (since_ms - *since).abs() > same_ms {
+            *since = since_ms;
+            seen.push_back(now_ms);
+        }
+        while seen.front().is_some_and(|t| now_ms - t > RESTARTS_MS) {
+            seen.pop_front();
+        }
+        seen.len()
     }
 }
 
@@ -218,8 +222,8 @@ impl Previous {
     }
 
     /// The inputs with what only the ticks before tell, and the memory of this tick: the rejected inserts since the
-    /// last reading (a value below it is a server restart: the new value), and the starts of each role but maintain in
-    /// the last 10 min: this process sees one start of maintain, its own.
+    /// last reading (a value below it is a server restart: the new value), the starts of each role but maintain in the
+    /// last 10 min (this process sees one start of maintain, its own), and those of each engine.
     fn count(&self, i: &Inputs, now_ms: i64) -> (Inputs, Previous) {
         let mut next = self.clone();
         let mut counted = i.clone();
@@ -235,6 +239,15 @@ impl Previous {
             .iter_mut()
             .filter(|r| r.role != MAINTAIN && !r.no_row);
         next.starts.count(others, now_ms);
+        // Until this process has seen the last 10 min, a count that fires nothing ends no alert of the one before it.
+        let is_new = now_ms - next.starts.first(now_ms) <= RESTARTS_MS;
+        let mut engine = |name, started: Option<i64>, same_ms| {
+            let n = next.starts.starts(name, started?, same_ms, now_ms);
+            (n > 1 || !is_new).then_some(n)
+        };
+        // ClickHouse gives its start to the second.
+        counted.postgres_restarts = engine("postgres", i.postgres_started_ms, 0);
+        counted.clickhouse_restarts = engine("clickhouse", i.clickhouse_started_ms, 2_000);
         (counted, next)
     }
 }
