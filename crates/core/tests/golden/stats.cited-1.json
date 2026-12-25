@@ -63,5 +63,9 @@
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · cited reference any · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats cited --reference any --as-of 2026-12-09",
   "next": null,
-  "plan": "stats.cited"
+  "plan": "stats.cited",
+  "cost": {
+    "rows": 42662,
+    "ms": 138
+  }
 }

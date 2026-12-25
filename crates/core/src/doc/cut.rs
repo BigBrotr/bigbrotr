@@ -199,6 +199,39 @@ impl Cut {
     /// insert day, as any other gets `422 cut-not-kept` for it.
     pub fn cite(&self, cited: &Cited<'_>) -> String {
         let word = cited.question.word();
+        let days = match cited.oldest_run {
+            Some(first) => format!("insert days {first} to {}", self.as_of),
+            None => format!("insert day {}", self.as_of),
+        };
+        let repeat = if cited.question.per_insert_day() {
+            format!(" --as-of {}", self.as_of)
+        } else {
+            String::new()
+        };
+        let command = joined(&format!("bigbrotr stats {word}"), cited.args);
+        self.line(
+            &joined(word, cited.filter),
+            &days,
+            cited.denominator,
+            &format!("{command}{repeat}"),
+        )
+    }
+
+    /// The same line for a count of the events of `filter`, in words, as of `at`: `insert day <as_of>` from the
+    /// statistics, else the second of the newest event that it can hold, `2026-12-09 10:42:17 UTC`. The record grows, so
+    /// `command` gives the same number again only from the statistics.
+    // Not a parser: it puts the words of the core in a line, and reads nothing out of them.
+    pub fn cite_count(
+        &self,
+        filter: &str,
+        at: &str,
+        denominator: Denominator<'_>,
+        command: &str,
+    ) -> String {
+        self.line(&joined("count", filter), at, denominator, command)
+    }
+
+    fn line(&self, asked: &str, at: &str, denominator: Denominator<'_>, command: &str) -> String {
         let removed = self
             .canon_removed
             .map(|v| format!(" (removed months {v})"))
@@ -210,7 +243,7 @@ impl Cut {
             let ids: Vec<String> = self.imports.iter().map(u16::to_string).collect();
             ids.join(", ")
         };
-        let denominator = match cited.denominator {
+        let denominator = match denominator {
             Denominator::Covered { covered, collected } => format!(
                 "relays covered {} of {}",
                 thousands(covered),
@@ -219,25 +252,14 @@ impl Cut {
             Denominator::None => "denominator none".to_owned(),
             Denominator::Params(pairs) => pairs.to_owned(),
         };
-        let days = match cited.oldest_run {
-            Some(first) => format!("insert days {first} to {}", self.as_of),
-            None => format!("insert day {}", self.as_of),
-        };
-        let repeat = if cited.question.per_insert_day() {
-            format!(" --as-of {}", self.as_of)
-        } else {
-            String::new()
-        };
         format!(
-            "{source} · bigbrotr {software} · {asked} · as of {days} · map {canon}{removed} · \
-             imports {imports} · config {config} · schema {schema} · {denominator} · {command}{repeat}",
+            "{source} · bigbrotr {software} · {asked} · as of {at} · map {canon}{removed} · imports {imports} · \
+             config {config} · schema {schema} · {denominator} · {command}",
             source = self.source,
             software = self.software,
-            asked = joined(word, cited.filter),
             canon = self.canon,
             config = self.config_hash,
             schema = self.schema,
-            command = joined(&format!("bigbrotr stats {word}"), cited.args),
         )
     }
 }

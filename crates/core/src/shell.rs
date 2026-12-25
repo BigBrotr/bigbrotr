@@ -12,6 +12,30 @@ pub fn shell_word(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// The controls, and the bidirectional and invisible characters of docs/spec/security.md#output with their kin: the
+/// Arabic letter mark, the line separators, the joiners, the byte order mark. A line feed and a tab are layout.
+pub fn is_hidden(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\t'))
+        || matches!(c,
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// `json` with each hidden character as its escape of JSON, so that a person sees the whole text and a copy of it is the
+/// same value.
+// Not a parser: it writes some characters of a JSON text as their escape.
+pub fn visible_json(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if is_hidden(c) {
+            out.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

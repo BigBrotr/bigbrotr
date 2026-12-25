@@ -455,6 +455,10 @@ impl File {
                 "resources.arrivals",
                 json!(format!("{} days", config.arrivals)),
             ),
+            plain(
+                "resources.backups",
+                json!(format!("{} days", config.backups)),
+            ),
         ]);
         // The defaults of `[serve]` open nothing without a token, so a file that leaves them has no row of it.
         for (key, value) in serve::shown(&config.serve) {

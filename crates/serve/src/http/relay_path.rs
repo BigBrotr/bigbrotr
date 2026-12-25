@@ -2,12 +2,10 @@
 //! a sub-resource follows the reserved segment `-`. `url::relay_path` writes the relay part, `split` reads it back from
 //! the raw path, before any percent-decoding.
 
-use bigbrotr_core::url::{RelayUrl, canonical, relay_path};
+use bigbrotr_core::url::{RelayUrl, canonical, of_relay_path, reference, relay_path};
 
 /// The segment between a relay and its sub-resource.
 const SEPARATOR: &str = "-";
-/// A segment of the relay itself that equals the separator.
-const ESCAPED_SEPARATOR: &str = "%2D";
 
 /// The link to a relay below `prefix` (`/v1/relays`, `/v1/stats/relays`, `/relays`), or to its sub-resource `sub`
 /// (`checks`). Every link to a relay is written here.
@@ -19,24 +17,24 @@ pub fn link(prefix: &str, relay: &RelayUrl, sub: Option<&str>) -> String {
     }
 }
 
-/// The relay and the raw sub-resource of `tail`, the part of a raw path that begins with `ws/` or `wss/`. `None` when
-/// the relay part is not the path of a canonical URL, so it names no relay of the registry.
+/// The relay and the raw sub-resource of `tail`, the part of a raw path after its prefix. The path form that `link`
+/// writes has one spelling, so another one of it names no relay; a relay in another form, its host or its URL encoded,
+/// is read as every door reads it (`url::reference`).
 pub(super) fn split(tail: &str) -> Option<(RelayUrl, Option<&str>)> {
+    if !is_written(tail) {
+        let (relay, sub) = cut(tail);
+        return Some((reference(relay).ok()?, sub));
+    }
     let (scheme, rest) = tail.split_once('/')?;
     let (relay, sub) = cut(rest);
-    let relay: Vec<String> = relay
-        .split('/')
-        .map(|segment| match segment {
-            ESCAPED_SEPARATOR => SEPARATOR.to_owned(),
-            other => other
-                .replace("%5B", "[")
-                .replace("%5D", "]")
-                .replace("%25", "%"),
-        })
-        .collect();
-    let url = format!("{scheme}://{}", relay.join("/"));
+    let url = of_relay_path(&format!("{scheme}/{relay}"))?;
     let relay = canonical(&url).ok().filter(|r| r.as_str() == url)?;
     Some((relay, sub))
+}
+
+/// Whether `tail` has the form that `link` writes.
+pub(super) fn is_written(tail: &str) -> bool {
+    tail.starts_with("ws/") || tail.starts_with("wss/")
 }
 
 /// `rest` before and after its first segment that is exactly the separator.
@@ -142,6 +140,24 @@ mod tests {
             "wss/example.com?x",
             "https/example.com",
         ] {
+            assert_eq!(split(tail), None, "{tail}");
+        }
+    }
+
+    // Property: a client that writes the relay in one encoded part, as `openapi.json` says, or by its host meets the same
+    // relay and the same sub-resource. Source of truth: docs/spec/api.md#relay-path.
+    #[test]
+    fn other_forms() {
+        let relay = canonical("wss://relay.example/inbox").unwrap();
+        for tail in [
+            "wss%3A%2F%2Frelay.example%2Finbox/-/checks",
+            "wss:%2f%2frelay.example%2finbox/-/checks",
+            "relay.example/inbox/-/checks",
+            "RELAY.example/inbox/-/checks",
+        ] {
+            assert_eq!(split(tail), Some((relay.clone(), Some("checks"))), "{tail}");
+        }
+        for tail in ["counts", "count", "", "-", "https%3A%2F%2Frelay.example"] {
             assert_eq!(split(tail), None, "{tail}");
         }
     }

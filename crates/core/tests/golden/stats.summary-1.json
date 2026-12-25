@@ -174,5 +174,9 @@
   },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · summary events_total, events_month, one_relay_share · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats summary --name events_total,events_month,one_relay_share --as-of 2026-12-09",
   "next": null,
-  "plan": "stats.summary"
+  "plan": "stats.summary",
+  "cost": {
+    "rows": 52319,
+    "ms": 199
+  }
 }

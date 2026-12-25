@@ -5,6 +5,7 @@ verified ✓ id and signature · checked at admission
 author   npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6
 content  Ran the relay overlap numbers again on last month. …
 tags     2 tags: t nostr, t relays
+marks    no request of its author to delete it up to 2026-12-09 10:42:17 UTC
 
 on 3 of the author's 4 write relays
   their kind 10002 5c1e88a0…a0b2 of 2026-10-01, the list at created_at

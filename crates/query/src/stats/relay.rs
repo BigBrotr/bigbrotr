@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    DayEvents, Denominator, KindMonth, Missing, MissingWord, MonthCoverage, NoParams, Question,
-    RelayMeaning, RelayOverlap, SeenOnNoOther, StatsRelayDoc, StatsRelayFormat, YesNoUnknown,
-    share,
+    Cost, DayEvents, Denominator, KindMonth, Missing, MissingWord, MonthCoverage, NoParams,
+    Question, RelayMeaning, RelayOverlap, SeenOnNoOther, StatsRelayDoc, StatsRelayFormat,
+    YesNoUnknown, share,
 };
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
@@ -17,6 +17,7 @@ use super::frame::{
 };
 use super::overlap::{End, of_not_stored, pairs};
 use super::relay_reach;
+use crate::cost::costed;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -40,6 +41,7 @@ pub struct RelayAsk {
 
 /// The statistics of one relay.
 pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRelayDoc, ReadError> {
+    costed(q, budget, async {
     ask.range.check()?;
     let r = Reads::new(q, budget);
     let relay = canonical(r, &ask.url).await?;
@@ -177,7 +179,10 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         kept: kept_months(kept),
         citation: frame.citation(denominator),
         plan: "stats.relay".to_owned(),
+        cost: Cost::default(),
     }))
+    })
+    .await
 }
 
 /// The month of the oldest event that `relay_span` has of a relay.

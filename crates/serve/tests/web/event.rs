@@ -207,6 +207,27 @@ async fn event_presence_line() {
     let (two, next) = (leads(&two), leads(&next));
     assert_eq!(two.len(), 2);
     assert!(next.iter().all(|relay| !two.contains(relay)));
+
+    // history is a day behind live: the data are whole up to there, and the presence is of the same instant as before
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO batch SELECT epoch - 86400000, 'bulk', w - interval '1 day', ins, 0, 0 FROM batch",
+        )
+        .await
+        .unwrap();
+    let (_, behind) = page(addr, &format!("/events/{note}")).await;
+    let line = |of: &[Tag]| {
+        let from = of.iter().skip_while(|t| !t.is("ctx"));
+        let line = from.take_while(|t| t.name != "/section");
+        words(&line.cloned().collect::<Vec<_>>())
+    };
+    let (then, now) = (line(&shown), line(&behind));
+    assert!(then.contains("data as of 2026-12-09 "), "{then}");
+    assert!(now.contains("data as of 2026-12-08 "), "{now}");
+    assert_eq!(
+        words(within(&behind, "seen")),
+        words(within(&shown, "seen"))
+    );
 }
 
 // Property (`web::event_levels_and_marks`): a page says which fields are not kept and why, and shows no text that could

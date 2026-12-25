@@ -8,20 +8,27 @@ use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::proof::Trust;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::Scope;
-use bigbrotr_store::ops::backup::{Point, Report, run, run_with};
+use bigbrotr_store::ops::backup::{Point, Report, Run, run, run_with};
 use bigbrotr_store::ops::{Hooks, OpsReport};
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
 use super::backup::{
-    DEC, NOV, clean, entry, files, insert, manifest, plan, start, target, target_url,
+    DEC, NOV, clean, entry, files, ids_at, insert, manifest, plan, start, target, target_url,
 };
 use super::restore::{Folder, User, command, facts, seeded, tables};
 use super::verify::done;
 
 /// Writes passed proofs of `pieces` beside the backup `id`, as another machine left them.
 async fn proven(target: &Target, id: &str, pieces: &[&str]) {
-    let proof = |p: &&str| serde_json::json!({"piece": p, "at_ms": 1, "ok": true, "detail": null});
+    proofs(target, id, pieces, (1, true)).await;
+}
+
+/// Writes the proofs of `pieces`, made at `at_ms`, beside the backup `id`: they passed, or failed.
+async fn proofs(target: &Target, id: &str, pieces: &[&str], (at_ms, ok): (i64, bool)) {
+    let detail = (!ok).then_some("count: 1 rows restored, the manifest names 4");
+    let proof =
+        |p: &&str| serde_json::json!({"piece": p, "at_ms": at_ms, "ok": ok, "detail": detail});
     let doc = serde_json::json!({
         "format": "bigbrotr.backup.proof/1", "id": id, "proofs": pieces.iter().map(proof).collect::<Vec<_>>(),
     });
@@ -176,6 +183,57 @@ async fn list_reads_manifests() {
         );
     }
     target.remove("backups/notes").await.unwrap();
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#proofs): expiry takes no knowledge away. The proofs beside the newest backup alone say that
+// a month which it shares with an older, tagged one is damaged, and that its own piece on the December of that one failed
+// after that December passed. Once the newest is 36 days old and gone, the list says the same of the tagged one: November
+// damaged, December not proven, the rest proven. The run that removes it has no mark in PostgreSQL, as after
+// `--take-over`, and copies both months whole all the same. Source of truth: the proofs written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proof_outlives_its_backup() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, NOV, 4, 0).await;
+    insert(&db, DEC, 4, 0).await;
+    let t0 = start();
+    let tagged = Run {
+        tag: Some("mine".to_owned()),
+        ..plan(t0)
+    };
+    let first = run(db.store(), &target, tagged).await.unwrap().id;
+    insert(&db, DEC, 2, 100).await;
+    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap().id;
+    let (m1, m2) = (
+        manifest(&target, &first).await,
+        manifest(&target, &second).await,
+    );
+    let nov = &entry(&m2, "events", "202411").piece;
+    let dec = &entry(&m2, "events", "202412").piece;
+    assert_eq!(nov, &entry(&m1, "events", "202411").piece);
+    let passed: Vec<String> = m1.pieces().map(|(_, piece)| piece).collect();
+    let passed: Vec<&str> = passed.iter().map(String::as_str).collect();
+    let all = u64::try_from(passed.len()).unwrap();
+    proofs(&target, &first, &passed, (1, true)).await;
+    proofs(&target, &second, &[nov, dec], (2, false)).await;
+    let says = async || {
+        let doc = list::page(&target, usize::MAX, None).await.unwrap();
+        let item = doc.items.into_iter().find(|i| i.id == first).unwrap();
+        let damaged: Vec<String> = item.damaged.into_iter().map(|d| d.name).collect();
+        (item.trust, item.proven, damaged)
+    };
+    let bad = vec!["events November 2024".to_owned()];
+    let known = (Trust::Damaged, all - 2, bad);
+    assert_eq!(says().await, known);
+
+    let later = plan(t0 + 36 * 86_400);
+    let doc = run(db.store(), &target, later).await.unwrap();
+    assert_eq!(doc.expiry_after.backups, 1, "{doc:?}");
+    let events = doc.tables.iter().find(|t| t.table == "events").unwrap();
+    assert_eq!(events.bases, ["202411", "202412"]);
+    assert_eq!(ids_at(&target).await, [first.clone(), doc.id]);
+    assert_eq!(says().await, known);
     clean(&target).await;
 }
 

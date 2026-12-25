@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
-use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::doc::{ProblemField, quoted};
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::time::{self, Axis, End, Time};
 use bigbrotr_core::url::{self, RelayUrl};
@@ -253,7 +253,11 @@ impl Filter {
             };
             seen.insert(key, reason.is_some());
             if let Some(reason) = reason {
-                errors.push(ProblemField::new(key, reason));
+                let of_value = reason.starts_with("not ").then(|| shown(value)).flatten();
+                errors.push(match of_value {
+                    Some(value) => ProblemField::new(key, format!("{value} is {reason}")),
+                    None => ProblemField::new(key, reason),
+                });
             }
         }
         let is_given = |key: &str| seen.contains_key(key);
@@ -368,8 +372,10 @@ impl Filter {
             }
             "relay" => {
                 let text = value.as_str().ok_or("not a string")?;
-                self.relay =
-                    Some(url::canonical(text).map_err(|e| format!("not a relay URL: {e}"))?);
+                self.relay = Some(
+                    url::reference(text)
+                        .map_err(|e| format!("not a relay, as nos.lol or wss://nos.lol: {e}"))?,
+                );
             }
             "with" => {
                 list(value, |v| (v.as_str() == Some(RELAYS)).then_some(()))
@@ -384,8 +390,7 @@ impl Filter {
                     .ok_or("created_at or arrived_ms")?;
             }
             _ => {
-                let letter =
-                    tag_letter(key).ok_or("an unknown field; a tag is # and one letter")?;
+                let letter = tag_letter(key).ok_or(UNKNOWN)?;
                 let values = list(value, |v| v.as_str().map(str::to_owned))
                     .map_err(|e| e.words("a string"))?;
                 self.tags.insert(letter, values);
@@ -625,6 +630,19 @@ fn too_many() -> String {
     "more than 1,000 values".to_owned()
 }
 
+/// A key that is no field. A client cuts a URL at a plain `#`, so the filter of a tag never arrives.
+const UNKNOWN: &str =
+    "an unknown field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin";
+
+/// A string or a number of a filter as an error shows it (`quoted`).
+fn shown(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => quoted(text),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 /// The letter of a tag key `#x`.
 fn tag_letter(key: &str) -> Option<char> {
     let mut chars = key.strip_prefix('#')?.chars();
@@ -664,8 +682,8 @@ enum ListError {
     NotAList,
     Empty,
     TooMany,
-    /// The index of the first value of the wrong form.
-    Value(usize),
+    /// The index of the first value of the wrong form, and the value when it can be shown.
+    Value(usize, Option<String>),
 }
 
 impl ListError {
@@ -675,7 +693,8 @@ impl ListError {
             ListError::NotAList => "not a list".to_owned(),
             ListError::Empty => "an empty list matches nothing: leave the field out".to_owned(),
             ListError::TooMany => too_many(),
-            ListError::Value(i) => format!("value {i} is not {what}"),
+            ListError::Value(_, Some(value)) => format!("{value} is not {what}"),
+            ListError::Value(i, None) => format!("value {i} is not {what}"),
         }
     }
 }
@@ -692,7 +711,7 @@ fn list<T>(value: &Value, one: impl Fn(&Value) -> Option<T>) -> Result<Vec<T>, L
     items
         .iter()
         .enumerate()
-        .map(|(i, v)| one(v).ok_or(ListError::Value(i)))
+        .map(|(i, v)| one(v).ok_or_else(|| ListError::Value(i, shown(v))))
         .collect()
 }
 
@@ -729,5 +748,6 @@ impl<'de> Deserialize<'de> for Entries {
     }
 }
 
+mod said;
 #[cfg(test)]
 mod tests;

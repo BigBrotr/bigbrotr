@@ -352,6 +352,17 @@ pub(crate) fn span(ms: u64) -> String {
     }
 }
 
+/// The first `most` of `names`, and how many more there are: `tags, id_index and 4 more`.
+pub(crate) fn few<S: Into<String>>(names: impl ExactSizeIterator<Item = S>, most: usize) -> String {
+    let more = names.len().saturating_sub(most);
+    let named = names.take(most).map(Into::into);
+    let named = named.collect::<Vec<String>>().join(", ");
+    match more {
+        0 => named,
+        n => format!("{named} and {n} more"),
+    }
+}
+
 /// `age` from `from` to `to`, both ms; `0 s` when `to` is earlier.
 pub(crate) fn age_between(from: i64, to: i64) -> String {
     age(u64::try_from(to.saturating_sub(from)).unwrap_or(0))

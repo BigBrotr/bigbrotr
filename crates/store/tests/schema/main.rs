@@ -309,6 +309,7 @@ async fn every_column_names_a_codec() {
             "kind_lists",
             "prune_kept",
             "prune_log",
+            "prune_stats",
             "rank",
             "rank_edges",
             "rank_runs",

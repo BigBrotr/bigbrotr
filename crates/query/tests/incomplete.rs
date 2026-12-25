@@ -349,8 +349,8 @@ async fn looks(db: &TempDb) -> i64 {
 // Property (race): a rebuild that begins after the first look of a request, and a whole one that runs between two looks,
 // give `503 index-incomplete` for a walk, its count and a miss, never a page that lacks events and never `404`. A walk
 // looks twice, a request that finds every asked id once, and one that reads no locator only once at each locator that
-// could have been its path. The document of an event
-// that is found looks twice more, at `tags`, and has no `references` then. A view in place of the table `derived` plays
+// could have been its path. The document of an event that is found looks four times more at `tags`, twice for the request
+// to delete it and twice for its `references`, and does not say either then. A view in place of the table `derived` plays
 // the rebuild: it counts the looks, and the state or the time that a rebuild writes changes from one look to the next.
 // Source of truth: docs/spec/statistics.md#rebuild (the state is written before the table is emptied, and after its last
 // row), the count of PostgreSQL.
@@ -436,8 +436,12 @@ async fn rebuild_during_a_request() {
         };
         assert_eq!((got, looks(&db).await), (want, n), "{state}: {gone}");
         let hit = q.event(&id(new), None, ANSWER).await.unwrap();
-        assert_eq!(hit.references.is_none(), is_rebuilt, "{state}");
-        assert_eq!(looks(&db).await, 3, "a hit");
+        let is_told = [
+            hit.marks.deletion_requested.is_some(),
+            hit.references.is_some(),
+        ];
+        assert_eq!(is_told, [!is_rebuilt; 2], "{state}");
+        assert_eq!(looks(&db).await, 5, "a hit");
         let status = q
             .event(&id(MISSING), None, ANSWER)
             .await

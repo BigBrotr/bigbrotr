@@ -24,7 +24,7 @@ use bigbrotr_query::{
 };
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, Collections};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{TempDb, without_cost};
 use serde::Serialize;
 
 use common::{
@@ -40,8 +40,12 @@ fn now_ms() -> i64 {
     i64::try_from(common::now()).unwrap() * 1000
 }
 
+/// `doc` in JSON, without what its read cost: the lookup alone counts nothing.
 fn text<T: Serialize>(doc: &T) -> String {
-    serde_json::to_string(doc).unwrap()
+    let doc = serde_json::to_value(doc).unwrap();
+    let has_cost = doc.get("cost").is_some();
+    let doc = if has_cost { without_cost(doc) } else { doc };
+    doc.to_string()
 }
 
 fn at(ms: i64) -> Option<Time> {
@@ -180,7 +184,7 @@ async fn relay_doors_equal_lookup() {
     for scope in [Scope::Collected, Scope::Known] {
         for sort in [
             Sort::Events30d,
-            Sort::Url,
+            Sort::Relay,
             Sort::OpenP50Ms,
             Sort::LastCheckMs,
         ] {
@@ -450,7 +454,7 @@ async fn relay_list_walk_takes_a_new_relay() {
     let q = Arc::new(query(&db).await);
     let by_url = RelayFilter {
         scope: Scope::Known,
-        sort: Sort::Url,
+        sort: Sort::Relay,
         ..RelayFilter::default()
     };
     let page = async |after: Option<String>| {
@@ -634,7 +638,7 @@ async fn doors_have_the_budget() {
     assert!(doors(fits).await.iter().all(Option::is_none));
     let sent = statements(&db, &reader, before + 10).await;
     for table in [
-        "bb_event_by_id",
+        ".event_found(",
         "bb_sightings_of",
         "FROM checks",
         "bb_session",

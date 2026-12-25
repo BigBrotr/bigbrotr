@@ -8,9 +8,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AnalyticsError, Items, PageItem, SpotChecksMeaning, same_share, share};
+use crate::doc::page::costed;
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(SpotChecksFormat, "bigbrotr.stats.spot_checks/1");
+costed!(SpotChecksDoc: 0.page.cost);
 
 /// A page of the answers to id checks per relay and month, as given; `SpotChecksDoc::try_from` checks each rate
 /// against its counts and `params.min_answers`.

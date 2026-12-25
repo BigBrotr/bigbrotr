@@ -6,7 +6,8 @@ use std::time::SystemTime;
 use bigbrotr_core::unix_ms;
 
 use super::{BackupState, Finding, Severity, VerifyState};
-use crate::ops::backup::manifests;
+use crate::ops::backup::Backups;
+use crate::ops::backup::list::Unreadable;
 use crate::ops::backup::owner::Own;
 use crate::ops::backup::piece::Pieces;
 use crate::ops::backup::target::Target;
@@ -16,7 +17,8 @@ use crate::{Error, Store, pg_error};
 
 /// What `doctor` read of the backup: the section, and the first of these: the target cannot be read, it is of another
 /// installation (a warning: every record is in that state after a restore, until a person chooses), the newest backup
-/// lacks a file there, a proof failed, a proof is late.
+/// lacks a file there, a proof failed, a proof is late, the manifest of a backup does not read (a warning: the others are
+/// whole).
 pub(super) struct Read {
     pub(super) state: BackupState,
     pub(super) finding: Option<Finding>,
@@ -41,8 +43,9 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
             unproven: 0,
         },
     };
+    let mut damaged = None;
     let filled = match target {
-        Ok(target) => fill(store, &target, &mut state).await,
+        Ok(target) => fill(store, &target, &mut state, &mut damaged).await,
         Err(e) => Err(e),
     };
     let finding = match filled {
@@ -66,7 +69,8 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
                         .to_owned(),
                     "then bigbrotr backup verify proves it".to_owned(),
                 ],
-            }),
+            })
+            .or(damaged),
         Err(e) => Some(Finding {
             key: "backup".to_owned(),
             severity: Severity::Problem,
@@ -84,12 +88,30 @@ const NOT_OURS: &str = "backup.installation";
 /// The key, the detail and the fix of a finding.
 type Problem = (&'static str, String, Vec<String>);
 
-/// Fills `state`; returns the first problem of the target or of the newest backup, if any, and what the proofs say of
-/// it.
+/// The warning of the backups whose manifest does not read, of which `newest` is the newest one.
+fn unreadable(newest: &Unreadable, all: usize) -> Finding {
+    let more = match all {
+        1 => String::new(),
+        n => format!(" ({} more backups are so)", n - 1),
+    };
+    Finding {
+        key: "backup.manifest".to_owned(),
+        severity: Severity::Warning,
+        detail: format!(
+            "{}{more}. The other backups are whole. While the target keeps this one, no older piece there is deleted",
+            newest.what()
+        ),
+        fix: vec![newest.fix()],
+    }
+}
+
+/// Fills `state`, and `damaged` with the finding of a manifest that does not read; returns the first problem of the target
+/// or of the newest backup, if any, and what the proofs say of it.
 async fn fill(
     store: &Store,
     target: &Target,
     state: &mut BackupState,
+    damaged: &mut Option<Finding>,
 ) -> Result<(Option<Problem>, Option<Cycle>), Error> {
     let pg = store.postgres();
     state.verify.last_failure_ms = pg
@@ -106,7 +128,12 @@ async fn fill(
         (NOT_OURS, detail, vec![fix])
     });
     // Read through this process alone: no write of the named collection, which only a holder of the job lock writes.
-    let (all, _) = manifests(target).await?;
+    let Backups {
+        all,
+        unreadable: bad,
+        ..
+    } = Backups::read(target).await?;
+    *damaged = bad.values().last().map(|e| unreadable(e, bad.len()));
     let Some(m) = all.last().filter(|_| not_ours.is_none()) else {
         return Ok((not_ours, None));
     };
@@ -141,9 +168,9 @@ async fn fill(
     }
     // A failed proof of a piece or a file that the newest backup still names: a restore of it would fail there.
     let named: Vec<((String, String), String)> = m.pieces().collect();
-    let failed: Vec<String> = pg
+    let failed: Vec<(String, bool)> = pg
         .query(
-            "SELECT tbl, partition, piece, coalesce(detail, '') FROM backup_proof WHERE result = 'fail' \
+            "SELECT tbl, partition, piece, coalesce(detail, ''), record_bad FROM backup_proof WHERE result = 'fail' \
              ORDER BY tbl, partition",
             &[],
         )
@@ -160,17 +187,27 @@ async fn fill(
             } else {
                 format!("{}/{partition}", r.get::<_, String>(0))
             };
-            format!("{name} ({})", r.get::<_, String>(3))
+            (format!("{name} ({})", r.get::<_, String>(3)), r.get(4))
         })
         .collect();
     let failed = (!failed.is_empty()).then(|| {
+        let names: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
         let detail = format!(
             "backup {} does not restore: the proof of {} failed: {}",
             m.id,
             failed.len(),
-            failed.join(", ")
+            names.join(", ")
         );
-        ("backup.verify", detail, again())
+        let fix = match failed.iter().any(|(_, record_bad)| *record_bad) {
+            true => vec![
+                "delete nothing: a new backup copies the damaged part of the record again".to_owned(),
+                "bigbrotr backup list: an older backup with that partition whole is its last good copy; restore it into \
+                 a new data folder, on another disk"
+                    .to_owned(),
+            ],
+            false => again(),
+        };
+        ("backup.verify", detail, fix)
     });
     Ok((failed, now))
 }

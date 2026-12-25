@@ -32,6 +32,7 @@ use bigbrotr_store::writer::{
 use bigbrotr_store::{Error, Store};
 
 mod marked;
+mod statistics;
 
 use super::doctor::{DAY_MS, within};
 use super::{SEAL_MS, W_MS, another_store, copy, end_session, random_rows, record, session};
@@ -332,6 +333,7 @@ async fn plan_names_the_backup() {
         let partitions = u64::try_from(m.tables.len()).unwrap();
         let held = HeldDoc {
             id,
+            kept_days: 35,
             until_ms: (at - at % 60 + 35 * 86_400) * 1000,
             partitions,
             unproven: partitions,
