@@ -27,8 +27,8 @@ v0.1 to v0.10 are build stages; v1.0 "validate" is the harden phase and ends wit
 ## How the work is ordered
 
 - Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed. Two phases (`phase` of `tools/project.json`; `DECISIONS.md`, "Build first, harden after").
-- **Build**: every feature up to v0.10 starts when it is ready and its lanes and locks are free, the longest chain first, then the earlier stage. A feature is done when it works in normal use and its main tests pass. The milestones v0.2 to v0.10 hold only build work; the owner closes one when it has no open issue: no close pass, no exit exam, no tag.
-- **Harden** (the milestone v1.0), after the last feature: the reviews per lane, the long proofs, the extreme cases, every exit table, then the one close: the run reports, the owner tags `0.1.0`. Every parked issue is there, not started in the build phase: one "Hardening v1.0: <lane>" per lane, "Close v1.0", the `Run:` and `Study:` issues, the label `harden`. The order of starts is at the head of `tools/next`.
+- **Build**: every feature up to v0.10 starts when it is ready and its lanes and locks are free, the longest chain first, then the earlier stage. A feature is done when it works in normal use and its main tests pass. The milestone v0.10 holds all the build work that is left, of every stage; the owner closes it when it has no open issue: no close pass, no exit exam, no tag.
+- **Harden** (the milestone v1.0), after the last feature: the reviews per lane, the long proofs, the extreme cases, every exit table, then the one close: the run reports, the owner tags `0.1.0`. Every parked issue is there, not started in the build phase: one "Hardening v1.0: <lane>" per lane, the `Run:` and `Study:` issues, the label `harden`. The order of starts is at the head of `tools/next`.
 - The planner writes each decided stage's issues; the coordinator publishes them.
 - The soak: staging runs the newest green `dev` build; the lead reads it in the build phase, after it the sweeper opens one `correctness` issue per defect. It gates nothing.
 - A longer proof is a v1.0 row ([early proofs](docs/EXIT.md#early-proofs)).
@@ -52,12 +52,10 @@ v0.1 to v0.10 are build stages; v1.0 "validate" is the harden phase and ends wit
 
 ## Studies
 
-Each is a `Study:` issue of v1.0, but #2114, a box of a hardening issue; a result that changes a decision is a plan PR.
+#955 is an issue of v1.0, and the codecs are a box of #2114; a result that changes a decision is a plan PR.
 
 | Study | Question | Informs |
 |---|---|---|
-| #949 | what one census pass over the 19,286 relays of the test corpus costs | the pace of the census |
-| #954 | whether the CPU limits of the readers keep reads from slowing the writer | the reader limits |
 | #955 | how many bytes of `sessions` a day the soak writes (estimate 15 B per event) | codecs, the size budget |
 | #2114 | which codec of `first_seen` is smallest at every relay | codecs |
 
@@ -116,12 +114,8 @@ Each is an open `needs-owner` issue.
 
 | Step | Issue | Stage |
 |---|---|---|
-| Read and merge the drafted held-out scripts | #1976, #2077 to #2081, #2083, #2129 | v1.0 |
 | Public visibility of the `ghcr.io/bigbrotr/bigbrotr` image | #566 | v0.3 |
-| The old site redirects [`/docs/<version>/`](docs/spec/product.md#smaller-outputs) to the built documentation, so every link that the binary prints opens | #2473 | v0.3 |
-| The first install of the new staging stack, with a file system for its backups | #2654 | v0.3 |
-| The small upstream NIP-66 pull request | #1187 | v0.6 |
+| The two proposals upstream: the small NIP-66 pull request, and the NIP-85 tags that only an archive can measure | #1187 | later |
 | The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | #2085 | v1.0 |
-| Propose archive facts to NIP-85 (tags only an archive can measure) | #916 | v1.0 |
 | Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | #784 | v1.0 |
 | The production install and its `identity_key` | #927 | v1.0 |
