@@ -132,7 +132,8 @@ The ranking takes an eighth of `memory`, beside what the services need: raise `m
 Apply it as [every change of the file](operate.md#change-what-is-collected). The ranking is made once a day, after midnight
 UTC, from the follow lists that you have by then. `./bigbrotr rank` prints it, `./bigbrotr rank npub1…` the place of one
 key, and `./bigbrotr rank --from npub1…` the keys closest to any key, your seeds or not. Until the first run they say that
-there is none yet. The first 20 in SQL:
+there is none yet. From the day after it, `./bigbrotr stats cited` says how many of the authors of each most cited event
+stand in this ranking. The first 20 keys in SQL:
 
 <!-- test: run:install -->
 ```sh
