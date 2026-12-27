@@ -165,10 +165,10 @@ fn reads_at_once(release: &Release, made: &mut Made) {
     );
 }
 
-/// Property: an answer about as large as the memory of the service goes through it as it comes, beside other reads.
-/// Source of truth: the bytes that came and the exit codes.
+/// Property: an answer larger than the memory of the service goes through it as it comes, beside other reads. Source of
+/// truth: the bytes that came, `mem_limit` of its container and the exit codes.
 fn a_large_answer_goes_through(release: &Release) {
-    let rows = "SELECT number, repeat('x', 1000) AS x FROM numbers(240000)";
+    let rows = "SELECT number, repeat('x', 1000) AS x FROM numbers(300000)";
     let mut read = release.command("./bigbrotr", &["sql", rows]);
     let mut read = read.stdout(Stdio::piped()).spawn().unwrap();
     std::thread::scope(|threads| {
@@ -176,7 +176,7 @@ fn a_large_answer_goes_through(release: &Release) {
         threads.spawn(|| release.bigbrotr(&["relay", "list"]));
         let mut answer = read.stdout.take().unwrap();
         let bytes = std::io::copy(&mut answer, &mut std::io::sink()).unwrap();
-        assert!(bytes > 240_000_000, "{bytes}");
+        assert!(bytes > 300_000_000, "{bytes}");
     });
     assert!(read.wait().unwrap().success());
 }
