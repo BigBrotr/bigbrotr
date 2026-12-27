@@ -176,7 +176,7 @@ def spread_table(bands=BANDS):
                    rows, size="wide", dense=True)
 
 
-SPREAD_Q = "How long from the first relay to the last?"
+SPREAD_Q = "How long until an event is on more relays?"
 SPREAD_CLI = "arrival-spread --month 2026-11 --kinds 1"
 SPREAD_MEANING = ("For one event, the time between its first and its last local live arrival on distinct relays within 7 "
                   "days of the first one.")
@@ -192,8 +192,8 @@ SPREAD_HOW = [
     "same width on a log scale. Each band is drawn on its own scale: compare the shapes, not the bar lengths.",
     "Another host sees other spreads.",
 ]
-SPREAD_RELATED = [("How fast does an event arrive?", "/stats/delay"), ("Which relays deliver first?", "/stats/first-arrival"),
-                  ("On how many relays was each event seen?", "/stats/replication")]
+SPREAD_RELATED = [("How late does an event arrive here?", "/stats/delay"), ("Which relays deliver first?", "/stats/first-arrival"),
+                  ("What share is on one relay only?", "/stats/replication")]
 SPREAD_FACTS = [f"kind {d(1)}", d(S.MONTH), "live arrivals at this host only"]
 
 
@@ -295,7 +295,7 @@ def idc_table(rows):
             + W.pager(f"relays {d(1)} to {d(len(rows))} of {n(IDC_RELAYS)} with spot checks in {d(S.MONTH)}", nxt))
 
 
-IDC_Q = "What do relays answer when asked again by id?"
+IDC_Q = "Do relays serve what they announce?"
 IDC_MEANING = "What a relay did when a spot check asked it for an id by id."
 IDC_HOW = [
     "A spot check is a request by id that tests a claim of a history session. Its outcome is <code>served</code>, "
@@ -310,8 +310,8 @@ IDC_HOW = [
     "The month is the month in which the check asked. No spot check asks for an event of a restricted kind.",
     "The checks are those of this installation: another installation asks other ids.",
 ]
-IDC_RELATED = [("What do relays do with a deletion request?", "/stats/deletion-compliance"),
-               ("Which events does no audited holder still have?", "/stats/no-holder-left"),
+IDC_RELATED = [("Do relays remove what authors delete?", "/stats/deletion-compliance"),
+               ("How many events has no audited holder left?", "/stats/no-holder-left"),
                ("Why did events go from relays?", "/stats/gone")]
 
 
@@ -368,7 +368,7 @@ def dc_form():
             W.field("kinds", "Only these", placeholder="1,7", hint="the kind of the target")]
 
 
-DC_Q = "What do relays do with a deletion request?"
+DC_Q = "Do relays remove what authors delete?"
 DC_CLI = "deletion-compliance --month 2026-11"
 DC_MEANING = ("For each valid deletion request and each relay that held a target before the request reached it: what "
               "the relay did after it.")
@@ -387,9 +387,9 @@ DC_HOW = [
     LAST_STATE,
     "The relays are those that this installation collects from, as it saw them.",
 ]
-DC_RELATED = [("How many deletion requests are there?", "/stats/deletions"),
-              ("What do relays answer when asked again by id?", "/stats/spot-checks"),
-              ("Which events does no audited holder still have?", "/stats/no-holder-left")]
+DC_RELATED = [("How many deletions do authors ask for?", "/stats/deletions"),
+              ("Do relays serve what they announce?", "/stats/spot-checks"),
+              ("How many events has no audited holder left?", "/stats/no-holder-left")]
 DC_FACTS = [f"targets of {d(S.MONTH)}", f"requests of kinds {d(5)} and {d(62)}", LATEST]
 
 
@@ -473,7 +473,7 @@ def nhl_form():
             W.field("month", "Only one", placeholder="2026-11"), W.field("kinds", "Only these", value="1")]
 
 
-NHL_Q = "Which events does no audited holder still have?"
+NHL_Q = "How many events has no audited holder left?"
 NHL_CLI = "no-holder-left --since 2026-06 --until 2026-11 --kinds 1"
 NHL_FACTS = [f"kind {d(1)}", f"{d('2026-06')} to {d(S.MONTH)}", LATEST]
 NHL_HOW = [
@@ -487,14 +487,14 @@ NHL_HOW = [
     "The month is the month of <code>created_at</code>. " + LAST_STATE,
     OUTSIDE + " The holders are relays that this installation collects from.",
 ]
-NHL_RELATED = [("Why did events go from relays?", "/stats/gone"), ("What do relays do with a deletion request?", "/stats/deletion-compliance"),
-               ("On how many relays was each event seen?", "/stats/replication")]
+NHL_RELATED = [("Why did events go from relays?", "/stats/gone"), ("Do relays remove what authors delete?", "/stats/deletion-compliance"),
+               ("What share is on one relay only?", "/stats/replication")]
 
 
 def nhl_answer():
     m11, m10 = NHL[S.MONTH], NHL[ST.PREV]
     return ST.answer([
-        dict(label=f"No audited holder still has it, {d(S.MONTH)}", num=n(m11[3]),
+        dict(label=f"Events that no audited holder still has, {d(S.MONTH)}", num=n(m11[3]),
              lines=[f"of {n(m11[0])} kind {d(1)} events with a holder", ST.before(n(m10[3]))]),
         dict(label="Not audited", num=n(m11[1]), lines=["a holder had no audit after its first sighting", "unknown, not held"]),
         dict(label="Gone for a stated cause", num=n(m11[2]), lines=["retention, superseded, deleted, expired", "out of the set"]),
@@ -649,7 +649,7 @@ def sa_form():
             W.field("relay_share", "Relay share, below", placeholder="0.1")]
 
 
-SA_Q = "Author-selective absence"
+SA_Q = "Whose events are missing on a relay?"
 SA_CLI = "selective-absence --month 2026-11"
 SA_FACTS = [d(S.MONTH), LATEST]
 SA_HOW = [
@@ -666,8 +666,8 @@ SA_HOW = [
     "This measurement cannot show why the events are missing: the other explanations stand under the title. "
     "BigBrotr never sends another person's event to a relay to learn its answer.",
 ]
-SA_RELATED = [("What do relays answer when asked again by id?", "/stats/spot-checks"),
-              ("What do relays do with a deletion request?", "/stats/deletion-compliance"),
+SA_RELATED = [("Do relays serve what they announce?", "/stats/spot-checks"),
+              ("Do relays remove what authors delete?", "/stats/deletion-compliance"),
               ("Which relays do authors declare?", "/stats/relay-lists")]
 
 
@@ -767,15 +767,15 @@ def v08_rows():
     d11 = next(r for r in DC if r[0] == S.RELAY and r[1] == 1)
     m = d(S.MONTH)
     return [
-        ("speed", "/stats/arrival-spread", "How long from the first relay to the last?",
+        ("speed", "/stats/arrival-spread", "How long until an event is on more relays?",
          f"kind {d(1)}, {m}, {d(3)} to {d(4)} relays: half of the events within {bound_cell(nearest(SPREAD[3], .5))}", None, "", None),
-        ("removal", "/stats/spot-checks", "What do relays answer when asked again by id?",
+        ("removal", "/stats/spot-checks", "Do relays serve what they announce?",
          f"asked in {m}: {n(IDC_RELAYS)} relays with spot checks", None, "", None),
-        ("removal", "/stats/deletion-compliance", "What do relays do with a deletion request?",
+        ("removal", "/stats/deletion-compliance", "Do relays remove what authors delete?",
          f"{m}, {host(S.RELAY)}, kind {d(1)}: {n(d11[5])} removed of {n(d11[2])} told", None, "", None),
-        ("removal", "/stats/no-holder-left", "Which events does no audited holder still have?",
+        ("removal", "/stats/no-holder-left", "How many events has no audited holder left?",
          f"{m}, kind {d(1)}: {n(NHL[S.MONTH][3])}; not audited {n(NHL[S.MONTH][1])}", None, "", None),
-        ("removal", "/stats/selective-absence", "Author-selective absence",
+        ("removal", "/stats/selective-absence", "Whose events are missing on a relay?",
          f"{m}: {n(len(SA_AUTH))} author cells pass the thresholds", None, "", None),
         ("protocol", "/stats/clients", "Which clients and bridges sign the events?",
          f"{W.pct(0.412)} of the notes of {m} state a client", None, "", "q-124"),
@@ -841,7 +841,7 @@ def relay_sa_block():
         + cell
         + W.cap(f"Stated limits: none. The NIP-11 document of {W.at(NIP11_AT)} states no payment, restricted "
                 "writes, proof of work or size limit.")
-        + W.more(a("/stats/selective-absence", "Author-selective absence of every relay")),
+        + W.more(a("/stats/selective-absence", "Whose events are missing on a relay?")),
         aside=f"created {d(S.MONTH)}", span=12,
         source=W.src(["bb.selective_absence", "bb.selective_absence_author"],
                      json="/v1/stats/selective-absence?relay=wss://relay.damus.io&month=2026-11",

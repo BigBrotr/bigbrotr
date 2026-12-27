@@ -2,9 +2,11 @@
 //! `templates/blocks.html`.
 
 use askama::Template;
+use bigbrotr_query::ReadError;
 
 use super::fmt::{self, To};
 use super::html::Html;
+use crate::http::Problem;
 
 /// What a number is, in one or two short sentences, behind the "i" of a title (docs/spec/web.md#text). A popover of the
 /// browser: no script, and it opens with the keyboard and with a tap.
@@ -54,6 +56,25 @@ pub struct Choice {
 pub struct Choices {
     /// What a group chooses, "Period", and its values.
     pub groups: Vec<(&'static str, Vec<Choice>)>,
+}
+
+/// One field of a form whose fields are the parameters of a document.
+#[derive(Clone, Debug, Template)]
+#[template(
+    source = r#"<div class="f{% if is_wide %} wide{% endif %}"><label for="{{ id }}">{{ label }}</label><input class="field" id="{{ id }}" name="{{ name }}" type="text" value="{{ fmt::field(value) }}" placeholder="{{ hint }}" spellcheck="false" autocomplete="off"{% if note.is_some() %} aria-describedby="n-{{ id }}"{% endif %}>{% if let Some(note) = note %}<span class="cap" id="n-{{ id }}">{{ note }}</span>{% endif %}</div>"#,
+    ext = "html"
+)]
+pub struct Field {
+    /// Its own in the page.
+    pub id: String,
+    pub name: String,
+    pub label: &'static str,
+    pub value: String,
+    /// An example.
+    pub hint: &'static str,
+    pub is_wide: bool,
+    /// What the reader has to know before he fills it.
+    pub note: Option<Html>,
 }
 
 /// The title line of a page: the kind of thing in words, then its id, and short facts under it.
@@ -124,6 +145,21 @@ pub struct Notice {
     pub ways: Vec<String>,
 }
 
+/// In the place of a block whose read failed or was refused, so that the rest of the page answers: the words of the problem
+/// that a request for the document of the block would get.
+pub(super) fn failed(of: &str, e: &ReadError) -> Html {
+    let doc = Problem::of(e).doc("");
+    let mut lines = vec![Html::text(&fmt::visible(&doc.title))];
+    lines.extend(doc.fix.first().map(|fix| fmt::said(&fmt::visible(fix))));
+    Notice {
+        tone: Tone::Warning,
+        lead: format!("{of}: not read this time"),
+        lines,
+        ..Notice::default()
+    }
+    .into()
+}
+
 /// Where the numbers of a page come from: the views, "as of", and the same numbers as JSON and as SQL, where there are
 /// some. The lines of a page stand together in "Cite, download, query" (`templates/folds.html`), one for each document.
 #[derive(Clone, Debug, Default, Template)]
@@ -176,4 +212,4 @@ macro_rules! as_html {
         }
     )+};
 }
-as_html!(Title, Notice, Source, Info, Answer, Choices, Pager);
+as_html!(Title, Notice, Source, Info, Answer, Choices, Field, Pager);
