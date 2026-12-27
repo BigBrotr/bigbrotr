@@ -212,7 +212,7 @@ impl App {
     }
 
     pub(crate) async fn has_search(&self) -> Result<bool, Problem> {
-        Ok(self.read.search_state().await? != SearchSurface::Disabled)
+        Ok(self.read.search_state().await?.0 != SearchSurface::Disabled)
     }
 
     pub(crate) fn limits(&self) -> Limits {

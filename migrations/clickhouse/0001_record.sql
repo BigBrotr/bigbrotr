@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS relays (
 ) ENGINE = ReplacingMergeTree ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- One row per collect start or configuration reload
+-- One row per collect start, and one when the bottom of history moves
 CREATE TABLE IF NOT EXISTS config_log (
   at          DateTime64(3) CODEC(LZ4),
   config_hash FixedString(32) CODEC(LZ4),  -- sha256 of the normalized [collect] table
