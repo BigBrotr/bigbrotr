@@ -12,6 +12,7 @@ mod author;
 pub mod avatar;
 pub mod blocks;
 pub mod chart;
+mod compare;
 mod config;
 mod coverage;
 mod crawl;
@@ -19,6 +20,7 @@ pub(crate) mod error;
 mod event;
 mod event_relays;
 mod events;
+mod filters;
 pub mod fmt;
 mod go;
 mod head;
@@ -29,8 +31,14 @@ mod map;
 mod movement;
 mod page;
 mod person;
+mod question;
 mod reference;
 mod relay;
+mod relay_cells;
+mod relay_facts;
+mod relay_page;
+mod relay_tabs;
+mod relays;
 pub mod state;
 pub mod status;
 
@@ -44,7 +52,7 @@ use crate::http::{OwnPage, Pages};
 pub(crate) use crawl::tag as robots_tag;
 pub use head::{Context, Share, Visit};
 pub use html::Html;
-pub use page::{Page, Place, Reader};
+pub use page::{Cited, Page, Place, Reader};
 
 /// The routes of the web interface.
 pub fn pages() -> Pages {
@@ -56,9 +64,13 @@ pub fn pages() -> Pages {
         .public(about::PATH, get(about::about))
         .public(author::PATH, get(author::author))
         .public(map::PATH, get(map::map))
+        .public(relays::PATH, get(relays::relays))
+        .public(compare::PATH, get(compare::compare))
+        .public(relay_page::PATH, get(relay_page::relay))
         .public(coverage::PATH, get(coverage::coverage))
         .public(events::PATH, get(events::events).post(events::ask))
         .public(event::PATH, get(event::event))
+        .public(question::EVENTS, get(question::events))
         .ops(status::PATH, get(status::status))
         .ops(config::PATH, get(config::config))
         .public("/robots.txt", get(crawl::robots))

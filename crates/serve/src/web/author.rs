@@ -28,7 +28,7 @@ use super::html::Html;
 use super::page::{Page, Place};
 use super::person::Person;
 use super::state;
-use super::{event, events, fmt, relay};
+use super::{about, event, events, fmt, relay};
 use crate::http::api::authors::key;
 use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
@@ -276,12 +276,7 @@ impl<'a> AuthorPage<'a> {
     }
 
     fn contact_href(&self) -> Option<&str> {
-        let contact = self.operator.contact.as_deref()?;
-        let opens = ["https:", "mailto:"];
-        opens
-            .iter()
-            .any(|s| contact.starts_with(s))
-            .then_some(contact)
+        about::contact_href(self.operator.contact.as_deref()?)
     }
 
     fn counted(&self, counts: &AuthorCounts, field: &str) -> Html {

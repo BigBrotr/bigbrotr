@@ -217,16 +217,16 @@ impl Answer {
 
 /// A URL rule that changed the address (docs/spec/census.md#url-rules).
 #[derive(Debug, PartialEq, Eq)]
-struct Rule {
-    name: &'static str,
-    what: &'static str,
+pub(super) struct Rule {
+    pub(super) name: &'static str,
+    pub(super) what: &'static str,
     /// The part of the input, and what became of it.
     from: String,
     to: String,
 }
 
 /// The parts of `input` that the rules wrote in another way in `url`.
-fn rules(input: &str, url: &RelayUrl) -> Vec<Rule> {
+pub(super) fn rules(input: &str, url: &RelayUrl) -> Vec<Rule> {
     let mut rules = Vec::new();
     let mut rule = |name, what, from: &str, to: &str| {
         if from != to {
@@ -354,15 +354,13 @@ impl GoPage {
         Kind(*kind).name()
     }
 
-    /// The search of the known relays for the host of `url`, where the list of relays is a page.
-    fn known(&self, url: &RelayUrl) -> Option<String> {
-        const LIST: &str = "/relays";
+    /// The search of the known relays for the host of `url`.
+    fn known(&self, url: &RelayUrl) -> String {
         let address = Address(vec![
             ("scope".to_owned(), "known".to_owned()),
             ("q".to_owned(), url.host().to_owned()),
         ]);
-        let is_there = self.page.context.leads(LIST);
-        is_there.then(|| address.to(LIST, &[], &[]))
+        address.to("/relays", &[], &[])
     }
 
     /// The command of the operator for the relay of `url`.

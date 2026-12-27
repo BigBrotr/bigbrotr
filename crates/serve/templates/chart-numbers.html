@@ -11,7 +11,7 @@
 {%- for cell in row -%}
 {%- match cell -%}
 {%- when Cell::Text(text) -%}<td>{{ text }}</td>
-{%- when Cell::Name(name) -%}<td class="wrap">{{ name }}</td>
+{%- when Cell::Name(name, rows) -%}<td class="wrap"{% if *rows > 1 %} rowspan="{{ rows }}"{% endif %}>{{ name }}</td>
 {%- when Cell::Number(number) -%}<td class="num">{{ number }}</td>
 {%- when Cell::Quantity(quantity) -%}<td class="num">{{ quantity }}</td>
 {%- when Cell::Missing(words) -%}<td class="w unk">{{ words }}</td>

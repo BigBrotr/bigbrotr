@@ -29,7 +29,8 @@ use bigbrotr_store::testkit::{self, Manual};
 use bigbrotr_store::writer::{Epoch, Lanes, Writer};
 use tokio_postgres::{Client, NoTls};
 
-use crate::rig::{A, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
+use crate::rig::{A, D, DAY, Ev, ONE, Rig, T, TABLES, WORKING, after, hex32};
+use crate::run::killed;
 
 /// Every table at `day` with the state `ok`.
 pub(crate) fn all_at(day: i32) -> Vec<(String, i32, String)> {
@@ -369,7 +370,7 @@ async fn slices_equal_one_pass() {
     }
     let day = u16::try_from(D).unwrap();
     let session = Session::open(rig.job()).await.unwrap();
-    day::pass(rig.job(), &session, (day, day), ONE)
+    day::pass(rig.job(), &session, &WORKING, (day, day), ONE)
         .await
         .unwrap();
     let one = working(&rig).await;
@@ -378,7 +379,8 @@ async fn slices_equal_one_pass() {
                   ORDER BY query_start_time_microseconds";
     let logged: Vec<(String, String)> = rig.db.query_log(slices, 4).await;
     assert_eq!(logged.len(), 4, "one statement per slice and table");
-    day::pass(rig.job(), &session, (day, day), K).await.unwrap();
+    let pass = day::pass(rig.job(), &session, &WORKING, (day, day), K);
+    pass.await.unwrap();
     assert_eq!(working(&rig).await, one);
 
     let new = "SELECT count(), uniqExact(id), countIf(level = 'full'), countIf(kind = 30023 AND length(tags) = 2) \
@@ -633,6 +635,34 @@ async fn a_table_that_waits_holds_the_export() {
         .await;
     rig.run(D + 1).await;
     assert_eq!(cut().await, "2026-12-10");
+}
+
+// Property: maintain that is killed in the middle of a day goes on from the last table that ended: the next run makes
+// each other table and none of those again, and fills only the working tables that these need. Source of truth: the
+// checkpoints at the kill, and the steps of the next run.
+#[tokio::test]
+async fn a_killed_day_goes_on() {
+    let rig = Rig::new().await;
+    rig.write(&one_of_each(D, 1)).await;
+    let reached = format!("SELECT done_ins = {D} FROM derived WHERE tbl = 'cited_day'");
+    killed(&rig, day::run(rig.job(), after(D), ONE), &reached).await;
+    let left: Vec<_> = (rig.checkpoints().await.into_iter())
+        .filter(|(_, done, _)| *done < D)
+        .map(|(table, ..)| table)
+        .collect();
+    let last = TABLES.iter().position(|t| *t == "cited_day").unwrap() + 1;
+    assert!(TABLES[last..].ends_with(&left.iter().map(String::as_str).collect::<Vec<_>>()));
+
+    let report = rig.run(D).await;
+    assert_eq!(
+        steps(&report).last().map(|(day, made)| (*day, made.len())),
+        Some((D, left.len()))
+    );
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    let filled = "SELECT (SELECT count() FROM day_pairs), (SELECT count() FROM day_tags), \
+                  (SELECT count() > 0 FROM day_new)";
+    assert_eq!(rig.read(filled).await, ["0 0 1"]);
+    assert_eq!(rig.read("SELECT sum(n) FROM author_kind").await, ["6"]);
 }
 
 async fn queued(rig: &Rig) -> Vec<String> {

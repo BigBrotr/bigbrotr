@@ -214,6 +214,11 @@ impl Params {
 
     /// Ends the reading of the parameters: the refusal of every one that was not taken or not read.
     pub fn done(self) -> Result<(), Problem> {
+        Ok(self.read()?)
+    }
+
+    /// `done` for a page that keeps its form beside what is wrong.
+    pub fn read(self) -> Result<(), ReadError> {
         let Params { pairs, mut errors } = self;
         for (name, _) in pairs {
             if !errors.iter().any(|e| e.field == name) {
@@ -226,7 +231,7 @@ impl Params {
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(ReadError::InvalidFilter { errors }.into())
+            Err(ReadError::InvalidFilter { errors })
         }
     }
 
@@ -245,6 +250,16 @@ impl Params {
 pub struct Page {
     pub limit: u16,
     cursor: Option<String>,
+}
+
+impl Default for Page {
+    /// The first page of a request that names none.
+    fn default() -> Page {
+        Page {
+            limit: DEFAULT_LIMIT,
+            cursor: None,
+        }
+    }
 }
 
 impl Page {

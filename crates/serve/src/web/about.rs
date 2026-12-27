@@ -39,6 +39,18 @@ pub(super) async fn about(
     Ok(Html::of(&AboutPage::new(base, &doc, agent)))
 }
 
+/// The page of the project for the operators of relays, which each connection names (docs/spec/config.md#identity).
+pub(super) fn operators(agent: &str) -> Option<&str> {
+    let (_, names) = agent.split_once("(+")?;
+    names.split([';', ')']).next()
+}
+
+/// The target of a link to `contact`: a `nostr:` contact is text, no browser opens it.
+pub(super) fn contact_href(contact: &str) -> Option<&str> {
+    let mut opens = ["https:", "mailto:"].iter();
+    opens.any(|s| contact.starts_with(s)).then_some(contact)
+}
+
 /// A period of provenance: the days from the first to the last, `None` while it goes on.
 struct Period {
     from: String,
@@ -117,20 +129,12 @@ impl<'a> AboutPage<'a> {
         self.doc.collection.scope == CollectionOf::Registry
     }
 
-    /// The page of the project for the operators of relays, which each connection names (docs/spec/config.md#identity).
     fn operators(&self) -> Option<&str> {
-        let (_, names) = self.agent.split_once("(+")?;
-        names.split([';', ')']).next()
+        operators(self.agent)
     }
 
-    /// The target of a link to the contact: a `nostr:` contact is text, no browser opens it.
     fn contact_href(&self) -> Option<&str> {
-        let contact = self.doc.identity.contact.as_deref()?;
-        let opens = ["https:", "mailto:"];
-        opens
-            .iter()
-            .any(|s| contact.starts_with(s))
-            .then_some(contact)
+        contact_href(self.doc.identity.contact.as_deref()?)
     }
 
     /// The levels: the default first, then the encrypted kinds, then the others and the limit of a large content.
