@@ -153,6 +153,7 @@ const TYPES: &[(&str, &str)] = &[
     ("method", "String"),
     ("metric", "String"),
     ("missing_share", "Nullable(Float64)"),
+    ("moved_months", "Array(Date)"),
     ("month", "Date"),
     ("ms", "Nullable(UInt32)"),
     ("msat", "UInt64"),
@@ -515,9 +516,10 @@ async fn no_sentinel() {
     fixture::write(&db).await;
     db.clickhouse()
         .query(
-            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-             VALUES ('kind_day', 0, 1, 1, NULL, [0, 1, 202610], 'rebuilding', now64(3)), \
-                    ('relay_day', 20788, 2, 1, 0, [], 'ok', now64(3))",
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, moved_months, \
+               state, updated) \
+             VALUES ('kind_day', 0, 1, 1, NULL, [0, 1, 202610], [202609], 'rebuilding', now64(3)), \
+                    ('relay_day', 20788, 2, 1, 0, [], [], 'ok', now64(3))",
         )
         .execute()
         .await
@@ -572,11 +574,11 @@ async fn no_sentinel() {
     );
     assert_eq!(
         null(
-            "SELECT concat(table_name, ' ', toString(kept_months)) FROM bb.derived_state \
+            "SELECT concat(table_name, ' ', toString(kept_months), ' ', toString(moved_months)) FROM bb.derived_state \
              WHERE as_of IS NULL AND canon_removed IS NULL"
         )
         .await,
-        text(&["kind_day ['1970-01-01','2040-01-01','2026-10-01']"])
+        text(&["kind_day ['1970-01-01','2040-01-01','2026-10-01'] ['2026-09-01']"])
     );
     assert_eq!(
         null("SELECT table_name FROM bb.derived_state WHERE canon_removed = 0").await,

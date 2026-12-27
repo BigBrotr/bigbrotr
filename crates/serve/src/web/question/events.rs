@@ -11,7 +11,7 @@ use super::count::{
     Denominator, LastMonth, Months, Point, Said, Then, against, coverage_of, heads, kind_said,
     of_which, reading, then_said,
 };
-use super::over_time::{Line, OverTime, is_long, most_days};
+use super::over_time::{Line, MOST_DAYS, OverTime, is_long, most_days};
 use super::own::{Own, word};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -45,7 +45,7 @@ pub(super) struct Events {
     ask: EventsAsk,
     /// What the answer is split by.
     parts: By,
-    /// The days of the chart at most.
+    /// The days or months of the chart at most.
     days: u16,
 }
 
@@ -109,7 +109,8 @@ impl Asks for Events {
         if self.is_side_by_side() {
             all().limit
         } else {
-            self.days
+            // also for a long filter: the document starts at the oldest day, and the chart takes its last ones
+            MOST_DAYS
         }
     }
 

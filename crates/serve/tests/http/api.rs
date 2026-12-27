@@ -48,20 +48,24 @@ fn event_id(n: u32) -> EventId {
     EventId(hex::decode(id(n)).unwrap().try_into().unwrap())
 }
 
-/// `text` without the time of its data, the last `as_of_ms`, and without what its read cost.
+/// `text` without the time of its data, the last `as_of_ms`, without that of the coverage of a count, and without what its
+/// read cost.
 pub(crate) fn timeless(text: &str) -> String {
     const KEY: &str = "\"as_of_ms\":";
-    let text = &match text.split_once("\"cost\":{") {
+    let text = match text.split_once("\"cost\":{") {
         Some((head, tail)) => head.to_owned() + tail.split_once('}').unwrap().1,
         None => text.to_owned(),
     };
-    text.rfind(KEY).map_or_else(
-        || text.to_owned(),
-        |at| {
-            let (head, tail) = text.split_at(at + KEY.len());
-            head.to_owned() + tail.trim_start_matches(|c: char| c.is_ascii_digit())
-        },
-    )
+    let without = |text: String, at: Option<usize>| {
+        let Some(at) = at else { return text };
+        let (head, tail) = text.split_at(at + KEY.len());
+        head.to_owned() + tail.trim_start_matches(|c: char| c.is_ascii_digit())
+    };
+    const COVERAGE: &str = "\"coverage\":{";
+    let of_coverage = text.find(&format!("{COVERAGE}{KEY}"));
+    let text = without(text, of_coverage.map(|at| at + COVERAGE.len()));
+    let last = text.rfind(KEY);
+    without(text, last)
 }
 
 /// `answer_to` the token `ops`.
