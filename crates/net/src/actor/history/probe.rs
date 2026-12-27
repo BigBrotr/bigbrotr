@@ -67,10 +67,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// cut of the pages, so the next walk asks for more again; without one, `reply` drops and the actor keeps what it
     /// had. The live part comes back when a step 1 passed: the relay refuses it no more.
     pub(super) async fn probe(&mut self, ids: &[EventId], reply: oneshot::Sender<Probed>) {
-        let measured = self.steps(ids).await;
-        // Also with no result: the next request reads anonymously.
-        self.leave_auth().await;
-        let Ok((steps, stored)) = measured else {
+        let Ok((steps, stored)) = self.steps(ids).await else {
             return;
         };
         if let Some(stored) = stored {

@@ -338,6 +338,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Work::Fetch { ids, session } => self.fetch(&ids, session).await,
                 Work::Probe { ids, reply } => self.probe(&ids, reply).await,
             }
+            // Here, for every work and however it ended: the next one reads anonymously.
+            self.leave_auth().await;
             // Between two items the actor holds no history permit, and collect has the deliveries of the item.
             self.credit(&None);
             self.deliveries_done().await;
@@ -446,9 +448,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// (docs/spec/collect.md#auth), with `Shared::auth` and a challenge of the relay on the socket, the socket sends its
     /// one `AUTH`, and after its `OK true` the window is walked once more from its top, as a new session with the next
     /// id and `access = auth`: the refused session covers nothing, so its pages before the refusal count for no
-    /// session. No other `AUTH` and no other walk follow, whatever the second walk ends with. A socket that sent an
-    /// `AUTH` closes at the end of the window, so every later request reads anonymously on a new one. The walks
-    /// of a revisit ask no page after `revisit` requests together.
+    /// session. No other `AUTH` and no other walk follow, whatever the second walk ends with. The walks of a revisit ask
+    /// no page after `revisit` requests together.
     async fn window(&mut self, w: Window, session: SessionId, revisit: Option<u64>) {
         let mut first = self.walk(w, session, None, revisit).await;
         let left = revisit.map(|pages| pages.saturating_sub(first.s.cost.pages));
@@ -461,7 +462,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let second = self.walk(w, next, Some(session), left).await;
             self.ctx.end(second.s, second.status, second.ended).await;
         }
-        self.leave_auth().await;
     }
 
     /// Whether the window that the relay refused for AUTH is asked again: after the `AUTH` of the socket, or by a later
