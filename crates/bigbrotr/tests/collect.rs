@@ -43,6 +43,7 @@ mod relays;
 mod restored;
 #[path = "collect/served.rs"]
 mod served;
+#[allow(dead_code, reason = "the tests of `net` use the rest of it")]
 #[path = "../../net/tests/common/socks.rs"]
 mod socks;
 #[path = "collect/start.rs"]

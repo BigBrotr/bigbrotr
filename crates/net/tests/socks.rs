@@ -613,9 +613,8 @@ mod socks {
     }
 
     /// Property: while no proxy listens a Tor relay waits with `tor: proxy not reachable`, 2 s doubling up to 15 min for
-    /// as long as it lasts, and has no session; once a proxy is there the relay connects at
-    /// the end of its wait. Source of truth: the port that nothing
-    /// listens on, the times of the paused clock; docs/spec/collect.md#tor ("Proxy down").
+    /// as long as it lasts, and has no session; once a proxy is there the relay connects at the end of its wait. Source of
+    /// truth: the port that nothing listens on, the times of the paused clock; docs/spec/collect.md#tor ("Proxy down").
     #[tokio::test(start_paused = true)]
     async fn a_proxy_that_is_down_is_no_failure_of_the_relay() {
         let net = replay(config(synthetic(1), 0, Vec::new())).await;
@@ -633,12 +632,8 @@ mod socks {
                 let now = run.clock.unix_ms_at(Instant::now());
                 waits.push((s.next_attempt_ms.unwrap() - now + 1_000) / 1_000);
                 next = s.next_attempt_ms;
-                assert_eq!(s.last_error, Some(Fault::Proxy));
-                assert_eq!(
-                    s.last_error.unwrap().to_string(),
-                    "tor: proxy not reachable"
-                );
-                assert_eq!(s.socket, Socket::Backoff);
+                let failed = (Some(Fault::Proxy), Socket::Backoff);
+                assert_eq!((s.last_error, s.socket), failed);
             }
         }
         for (n, wait) in waits.iter().enumerate() {

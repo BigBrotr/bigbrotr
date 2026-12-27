@@ -1430,7 +1430,7 @@ fn refused_neg() {
     let mut corpus = fixtures::synthetic(3);
     corpus.push(sign(9, fixtures::SYNTHETIC_BASE, 4, &[], "message"));
     let handle = spawn_hostile(&rt, corpus, vec![Hostile::AuthReadOwn, Hostile::RefuseOpen]);
-    let mut neg = |ws: &mut Ws, filter: &Value| {
+    let neg = |ws: &mut Ws, filter: &Value| {
         let got = reconcile(ws, "n", filter, &[]);
         got.map(|s| s.need.len())
             .map_err(|e| e[2].as_str().unwrap().split(':').next().unwrap().to_owned())
