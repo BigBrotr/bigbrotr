@@ -35,7 +35,7 @@ async fn no_chart_reads_raw_events() {
     let latest = format!("/v1/events?authors={AUTHOR}&limit=10");
     // Four statements of a relay document, and three of the list, are the facts of a choice (docs/spec/api.md#relay-facts):
     // the authors that name the relay, its horizon, its direct messages without AUTH and its first arrivals. They read
-    // small tables of the statistics alone.
+    // `retention` and tables of the statistics.
     let doors = [
         ("/", 17),
         ("/coverage", 13),
