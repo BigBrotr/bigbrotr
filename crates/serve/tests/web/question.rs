@@ -588,6 +588,19 @@ async fn a_question_with_absurd_dates_is_one_page() {
         let most = if query.len() > 5_000 { 95_000 } else { 91_000 };
         assert!(bytes < most, "{query}: {bytes}");
     }
+    // a filter that is short without its cursor has the same row of choices on each page
+    let near = kinds(1..=170).replace("2025-12", "2020-12");
+    let mut at = format!("/stats/events?{near}");
+    for _ in 0..2 {
+        let page = asked(addr, &at, OPS).await;
+        let page = tags(page.text());
+        let text = words(within(&page, "over-time"));
+        assert!(text.contains("by dayby month"), "{at}: {text}");
+        let next = links(&page)
+            .into_iter()
+            .find(|link| link.contains("cursor="));
+        next.unwrap().clone_into(&mut at);
+    }
     // back to the first event, one page after the other
     let mut at = "/stats/events?since=1970-01&until=2106-02-07&kinds=9999".to_owned();
     let mut ends = Vec::new();
