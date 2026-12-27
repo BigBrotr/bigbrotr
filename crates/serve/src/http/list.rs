@@ -35,8 +35,16 @@ const RELAYS: [&str; 3] = ["relay", "relay_a", "relay_b"];
 
 const SHARES: [&str; 3] = ["author_share", "group_containment", "relay_share"];
 
-/// The parameters that take any text.
-const ANY_TEXT: [&str; 5] = ["q", "relay", "relay_a", "relay_b", "software"];
+/// The parameters that take any text, or words that differ in their case alone (`p` and `P`).
+const ANY_TEXT: [&str; 7] = [
+    "q",
+    "relay",
+    "relay_a",
+    "relay_b",
+    "software",
+    "target",
+    "target_type",
+];
 
 /// The page of a list, in the form that its request asks for.
 pub struct List<T> {

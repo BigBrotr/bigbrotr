@@ -110,7 +110,7 @@ impl fmt::Display for LevelRule {
 pub struct RecordSpan {
     /// The first insert day of the closed days, `YYYY-MM-DD`; null before the first one.
     pub first_insert_day: Option<String>,
-    /// The last insert day whose statistics are complete, `YYYY-MM-DD`; null before the first one.
+    /// The last insert day of the statistics (`statistics.complete_to`), `YYYY-MM-DD`; null before the first one.
     pub complete_to: Option<String>,
     /// The first and the last month of `created_at` that a session read to its end, `YYYY-MM`; null before the first.
     pub covered_months: Option<[String; 2]>,
@@ -214,7 +214,8 @@ pub enum CollectionOf {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct StatisticsState {
-    /// The last insert day that every daily table has, `YYYY-MM-DD`; null before the first one.
+    /// The smallest of the last insert days of the daily tables, `YYYY-MM-DD`; null before the first one. A table that
+    /// has no day yet is not in it: `/v1/stats` says `not_yet` of its question.
     pub complete_to: Option<String>,
 }
 
