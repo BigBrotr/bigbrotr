@@ -19,7 +19,7 @@ use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
 use bigbrotr_census::nip66::Publish;
 use bigbrotr_census::own::Monitor;
 use bigbrotr_census::places::{Places, Vantage};
-use bigbrotr_census::refusal::{self, Form};
+use bigbrotr_core::relay_lines::{self, Form};
 use bigbrotr_census::validate;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
@@ -499,7 +499,7 @@ impl World {
         let url = canonical(&r.url).unwrap();
         let store = self.db.store_as(&self.db.reader().await).await;
         let doc = lookup::relay(&store, &url, &collect, self.clock.now()).await;
-        refusal::refused(&doc.unwrap().refused, &form)
+        relay_lines::refused(&doc.unwrap().refused, &form)
     }
 
     /// The socket state of `r` as the tick of collect writes it.

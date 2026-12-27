@@ -12,6 +12,7 @@ mod author;
 pub mod avatar;
 pub mod blocks;
 pub mod chart;
+mod compare;
 mod config;
 mod coverage;
 mod crawl;
@@ -19,6 +20,7 @@ pub(crate) mod error;
 mod event;
 mod event_relays;
 mod events;
+mod filters;
 pub mod fmt;
 mod go;
 mod head;
@@ -31,6 +33,8 @@ mod page;
 mod person;
 mod reference;
 mod relay;
+mod relay_cells;
+mod relays;
 pub mod state;
 pub mod status;
 
@@ -56,6 +60,7 @@ pub fn pages() -> Pages {
         .public(about::PATH, get(about::about))
         .public(author::PATH, get(author::author))
         .public(map::PATH, get(map::map))
+        .public(relays::PATH, get(relays::relays))
         .public(coverage::PATH, get(coverage::coverage))
         .public(events::PATH, get(events::events).post(events::ask))
         .public(event::PATH, get(event::event))

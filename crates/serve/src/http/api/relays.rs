@@ -28,7 +28,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
 }
 
 /// The parameters that say which relays, in every resource that lists or counts them.
-fn matching(p: &mut Params) -> RelayFilter {
+pub(crate) fn matching(p: &mut Params) -> RelayFilter {
     let text = |text: &str| Ok(text.to_owned());
     let scope = p.one("scope", params::word);
     let mut filter = RelayFilter {

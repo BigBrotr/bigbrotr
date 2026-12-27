@@ -18,6 +18,7 @@
   ],
   "twin": "ws://relay.example.com",
   "alias_of": null,
+  "alias_at_ms": null,
   "discovered": {
     "at_ms": 1710144171000,
     "source": "event"

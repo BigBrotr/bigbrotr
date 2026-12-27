@@ -1,0 +1,868 @@
+//! The list of relays (docs/spec/web.md#relay-list), in two views of one document: `directory`, for a person who chooses
+//! a relay, and `collection`, what this installation has from each. The parameters are those of `/v1/relays`.
+
+use askama::Template;
+use axum::extract::RawQuery;
+use bigbrotr_core::doc::{
+    CollectionRole, CollectionScope, Health, RelayItem, RelayScope, RelayState, RelaysDoc,
+};
+use bigbrotr_core::{relay_state, shell_word};
+use bigbrotr_query::{RelayFilter, Requires, Sort, missing};
+use serde::Deserialize;
+
+use super::address::Address;
+use super::blocks::{Answer, Notice, Source, Title};
+use super::filters::Filters;
+use super::fmt;
+use super::head::{Context, Share, Visit};
+use super::html::Html;
+use super::page::{Page, Place, Reader};
+use super::relay;
+use super::relay_cells as cells;
+use super::state;
+use crate::http::Problem;
+use crate::http::api::now_ms;
+use crate::http::api::relays::matching;
+use crate::http::params::{self, Params};
+
+pub(super) const PATH: &str = "/relays";
+const JSON: &str = "/v1/relays";
+/// The sizes of a page; the first is that of a request that names none.
+const SIZES: [u16; 3] = [50, 100, 500];
+/// The parameters of the page alone.
+const OWN: [&str; 1] = ["view"];
+
+/// A ready filter: its words, and the parameter that it is.
+const PRESETS: [(&str, &str, &str); 5] = [
+    ("Tor", "network", "tor"),
+    ("NIP-77 tested", "nip", "77"),
+    ("Search (NIP-50)", "nip", "50"),
+    ("Paid", "requires", "payment"),
+    ("Largest", "sort", "events_30d"),
+];
+const NETWORKS: [&str; 4] = ["clearnet", "tor", "i2p", "loki"];
+const HEALTH: [&str; 3] = ["up", "down", "unknown"];
+const STATES: [&str; 4] = ["active", "dormant", "alias", "blocked"];
+const NIPS: [(&str, &str); 4] = [
+    ("77", "77 tested"),
+    ("42", "42 tested"),
+    ("50", "50 declared"),
+    ("45", "45 declared"),
+];
+const SOFTWARE: [&str; 3] = ["strfry", "khatru", "nostr-rs-relay"];
+
+/// What the list answers (docs/spec/web.md#relay-list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum View {
+    Directory,
+    Collection,
+}
+
+impl View {
+    fn word(self) -> &'static str {
+        match self {
+            View::Directory => "directory",
+            View::Collection => "collection",
+        }
+    }
+}
+
+/// Whether the list answers a filter on `name`: one that asks for the NIP-11 document of each relay is refused while the
+/// list does not read it, and no link leads to a refusal.
+fn is_answered(name: &str, value: &str) -> bool {
+    let filter = match name {
+        "nip" => RelayFilter {
+            nip: value.parse().ok(),
+            ..RelayFilter::default()
+        },
+        "software" => RelayFilter {
+            software: Some(value.to_owned()),
+            ..RelayFilter::default()
+        },
+        "requires" => RelayFilter {
+            requires: (value == "payment").then_some(Requires::Payment),
+            ..RelayFilter::default()
+        },
+        _ => return true,
+    };
+    filter.of_the_document().is_empty()
+}
+
+pub(super) async fn relays(
+    visit: Visit,
+    RawQuery(query): RawQuery,
+    mut p: Params,
+) -> Result<Html, Problem> {
+    let view: Option<View> = p.one("view", params::word);
+    let mut filter = matching(&mut p);
+    let sort: Option<Sort> = p.one("sort", params::word);
+    let asked = p.page();
+    p.done()?;
+    // the form of a part of a host sends its fields, also the empty one
+    let address = Address::of(&params::pairs(query.as_deref().unwrap_or_default())?);
+    let (q, budget) = (visit.query(), visit.budget());
+    let here = q.collection().await?;
+    let view = view.unwrap_or(match visit.context().reader {
+        Reader::Token { .. } => View::Collection,
+        Reader::Visitor | Reader::Stranger => View::Directory,
+    });
+    let collects = here.roles.contains(&CollectionRole::Collect);
+    if !collects && !address.has("scope") {
+        // the scope of what is collected holds no relay here
+        filter.scope = RelayScope::Known;
+    }
+    let limit = if address.has("limit") {
+        asked.limit
+    } else {
+        SIZES[0]
+    };
+    let read = async |filter: &RelayFilter| q.relays(filter, limit, asked.after(), budget).await;
+    let by_reach = view == View::Directory && sort.is_none() && asked.after().is_none();
+    filter.sort = sort.unwrap_or(if by_reach {
+        Sort::ReachableShare
+    } else {
+        Sort::Events30d
+    });
+    let mut doc = read(&filter).await?;
+    // the relays with a reach come first: with none here, no relay has one
+    if by_reach && doc.items.first().is_some_and(|item| item.reach.is_none()) {
+        filter.sort = Sort::Events30d;
+        doc = read(&filter).await?;
+    }
+    let asked = Asked {
+        view,
+        limit,
+        address,
+        filter,
+        here,
+    };
+    Ok(Html::of(&ListPage::new(
+        visit.page("Relays"),
+        &asked,
+        &doc,
+        now_ms(),
+    )))
+}
+
+/// The request of a page, with what it leaves to the page.
+struct Asked {
+    view: View,
+    limit: u16,
+    address: Address,
+    filter: RelayFilter,
+    /// What this installation collects from.
+    here: CollectionScope,
+}
+
+impl Asked {
+    fn scope(&self) -> &'static str {
+        match self.filter.scope {
+            RelayScope::Collected => "collected",
+            RelayScope::Known => "known",
+        }
+    }
+
+    fn sort(&self) -> &'static str {
+        match self.filter.sort {
+            Sort::Events30d => "events_30d",
+            Sort::Relay => "relay",
+            Sort::OpenP50Ms => "open_p50_ms",
+            Sort::LastCheckMs => "last_check_ms",
+            Sort::ReachableShare => "reachable_share",
+        }
+    }
+
+    fn runs(&self, role: CollectionRole) -> bool {
+        self.here.roles.contains(&role)
+    }
+
+    /// The document of this page.
+    fn json(&self) -> String {
+        let limit = self.limit.to_string();
+        let own = [
+            ("scope", self.scope()),
+            ("sort", self.sort()),
+            ("limit", &limit),
+        ];
+        self.address.to(JSON, &OWN, &own)
+    }
+
+    /// The command that prints the same list.
+    fn cli(&self) -> String {
+        let mut words = vec![
+            "bigbrotr relay list".to_owned(),
+            format!("--scope {}", self.scope()),
+        ];
+        for name in ["state", "health", "network", "nip", "software", "requires", "country", "q"] {
+            let given: Vec<&str> = self.address.values(name).collect();
+            if !given.is_empty() {
+                words.push(format!("--{name} {}", shell_word(&given.join(","))));
+            }
+        }
+        words.push(format!("--sort {}", self.sort()));
+        words.join(" ")
+    }
+}
+
+/// A column of the table: its head, and its cell in each row.
+struct Column {
+    /// The label of a cell where the table is a list, on a phone.
+    label: &'static str,
+    /// The head in two lines: a table of numbers is as wide as its longest word.
+    head: [String; 2],
+    title: Option<&'static str>,
+    /// The classes of a cell.
+    class: &'static str,
+    sort: Option<Sorting>,
+    cells: Vec<Html>,
+    /// What the column counts.
+    method: &'static str,
+}
+
+/// The link that sorts by a column.
+struct Sorting {
+    href: String,
+    /// The list is sorted by it.
+    is_here: bool,
+    /// The least value comes first.
+    is_up: bool,
+}
+
+impl Column {
+    fn is_number(&self) -> bool {
+        self.class == "num"
+    }
+}
+
+/// A row of the table: its relay, and the value of its box in the form that compares.
+struct Row {
+    relay: Html,
+    /// The whole URL; `None` where a document hides the path, which no form can send.
+    url: Option<String>,
+    /// The name of the box.
+    host: String,
+}
+
+/// The columns of the view in their order, each with a value or the word for none in every row. A column that says
+/// nothing at all is not one: `is_said`.
+struct Columns<'a> {
+    items: &'a [RelayItem],
+    asked: &'a Asked,
+    all: Vec<Column>,
+}
+
+impl Columns<'_> {
+    fn sort(&self, by: Option<&str>) -> Option<Sorting> {
+        let by = by?;
+        Some(Sorting {
+            href: self.asked.address.to(PATH, &["cursor"], &[("sort", by)]),
+            is_here: self.asked.sort() == by,
+            is_up: by == "open_p50_ms",
+        })
+    }
+
+    /// The column of the field `path`: `cell` of each item, else the word that its document gives for it.
+    fn push(
+        &mut self,
+        path: &str,
+        column: (&'static str, [String; 2], &'static str, &'static str),
+        sort: Option<&str>,
+        cell: impl Fn(&RelayItem) -> Option<Html>,
+    ) {
+        let (label, head, class, method) = column;
+        let cells: Vec<Option<Html>> = self.items.iter().map(cell).collect();
+        if cells.iter().all(Option::is_none) && self.asked.view == View::Directory {
+            return;
+        }
+        let shown = cells.into_iter().zip(self.items);
+        let shown = shown.map(|(cell, item)| state::value(cell, path, &item.missing));
+        self.all.push(Column {
+            label,
+            head,
+            title: (path == "health").then_some(cells::HEALTH),
+            class,
+            sort: self.sort(sort),
+            cells: shown.collect(),
+            method,
+        });
+    }
+}
+
+fn one_line(head: &str) -> [String; 2] {
+    [head.to_owned(), String::new()]
+}
+
+fn two_lines(first: &str, second: &str) -> [String; 2] {
+    [first.to_owned(), second.to_owned()]
+}
+
+fn columns(items: &[RelayItem], asked: &Asked, now_ms: i64) -> Vec<Column> {
+    let mut c = Columns {
+        items,
+        asked,
+        all: Vec::new(),
+    };
+    let checks = asked.runs(CollectionRole::Census);
+    let collects = asked.runs(CollectionRole::Collect);
+    let is_directory = asked.view == View::Directory;
+    if asked.filter.scope == RelayScope::Known || !asked.filter.state.is_empty() {
+        let about = "State: active, or dormant after 7 days without an answer or 30 days of refusals; an alias is \
+                     another address of a relay; the operator of this installation blocks a relay.";
+        let column = ("state", one_line("State"), "w", about);
+        c.push("state", column, None, |item| Some(state_of(item)));
+    }
+    if checks {
+        let column = ("health", one_line("Health"), "w r hc", cells::HEALTH);
+        c.push("health", column, None, |item| health(item, now_ms));
+    }
+    if is_directory {
+        let about = "Reachable, 30 d: the reachable time over the time with a result, from the census, in the last 30 \
+                     closed days; under it the hours that it rests on. The hours with no result are unknown, and are in \
+                     neither part.";
+        let head = two_lines("Reachable,", "30 d");
+        c.push(
+            "reach",
+            ("reachable, 30 d", head, "num", about),
+            Some("reachable_share"),
+            |item| item.reach.as_ref().map(cells::reach),
+        );
+    }
+    if is_directory || !collects {
+        let about = "Open, median 24 h: the median of the open checks of 24 h, from the TCP connect to the open \
+                     WebSocket. A time compares only inside one network: \"edge\" is the time to the edge of a CDN, not \
+                     to the relay, and a Tor relay is reached through a circuit.";
+        let head = two_lines("Open,", "median 24 h");
+        // a list sorted by a time of two networks would compare them
+        let by = (asked.filter.network.len() == 1).then_some("open_p50_ms");
+        c.push(
+            "open_p50_ms",
+            ("open, median 24 h", head, "num", about),
+            by,
+            |item| {
+                let ms = cells::latency(item.open_p50_ms?);
+                let path = cells::path_of(item.network, item.cdn.as_deref());
+                Some(match path {
+                    Some(path) => cells::based(ms, Html::text(path), None),
+                    None => ms,
+                })
+            },
+        );
+    }
+    // in the directory it stands in the place of the reach, by which the list is sorted
+    if collects && (!is_directory || c.all.iter().all(|column| column.label != "reachable, 30 d")) {
+        let about = "Events seen, 30 d: the events of the last 30 days, by their own date, that this installation saw on \
+                     the relay.";
+        let head = two_lines("Events seen,", "30 d");
+        c.push(
+            "events_30d",
+            ("events seen, 30 d", head, "num", about),
+            Some("events_30d"),
+            |item| item.events_30d.map(fmt::rounded),
+        );
+    }
+    if !is_directory && collects {
+        record(&mut c);
+    }
+    if !is_directory && checks {
+        let about = "Last check: how long ago the census checked the relay last, and why that check failed. A relay \
+                     whose host is paused after a refusal shows its last check before the pause.";
+        let column = ("last check", one_line("Last check"), "w lc", about);
+        c.push("last_check_ms", column, Some("last_check_ms"), |item| {
+            last_check(item, now_ms)
+        });
+    }
+    if is_directory || !collects {
+        let about = "Software, NIPs: as the relay declares them. A NIP in the strong weight was seen to work here.";
+        c.push(
+            "software",
+            ("software, NIPs", one_line("Software, NIPs"), "w", about),
+            None,
+            |item| {
+                let nips = cells::nips(item.declared_nips.as_deref(), &item.tested_nips);
+                match cells::software(item.software.as_deref(), item.version.as_deref()) {
+                    Some(software) => Some(match nips {
+                        Some(nips) => cells::based(software, nips, None),
+                        None => software,
+                    }),
+                    None => nips,
+                }
+            },
+        );
+    }
+    c.all
+}
+
+/// The columns of what the record has of each relay.
+fn record(c: &mut Columns<'_>) {
+    let no_other = c.items.iter().find_map(|i| i.seen_on_no_other.as_ref());
+    let head = match no_other {
+        None => two_lines("On no", "other relay"),
+        Some(o) => {
+            // every row has this number: the rule of the month is one for all relays
+            let among = o.relays_covered.map_or(String::new(), |n| {
+                format!("among {} covering", fmt::count(n))
+            });
+            [format!("On no other relay, {},", o.month), among]
+        }
+    };
+    let about = "On no other relay: the share of the events of the last complete month on the relay that were seen on no \
+                 other collected relay, among the relays that covered the month. Kinds that are shown only with a token \
+                 are left out.";
+    c.push(
+        "seen_on_no_other",
+        ("on no other relay", head, "num", about),
+        None,
+        |item| item.seen_on_no_other.as_ref().map(cells::no_other),
+    );
+    let month = c.items.iter().find_map(|i| i.removals.as_ref());
+    let month = month.map_or("last month".to_owned(), |r| r.month.clone());
+    let about = "Gone with no cause: the events that the relay did not return to an audit in the month, with no cause in \
+                 the record, as a share of the ids that the audit asked for. A removal that the NIPs allow is not here: \
+                 the page of the relay has each cause.";
+    c.push(
+        "removals",
+        (
+            "gone with no cause",
+            two_lines("Gone with no cause,", &month),
+            "num",
+            about,
+        ),
+        None,
+        |item| item.collected.then(|| cells::gone(item.removals.as_ref())),
+    );
+    let about = "History covered: the part of the wanted past that history sessions covered, and the oldest month. It says \
+                 nothing about the events that the relay has.";
+    c.push(
+        "history",
+        ("history covered", one_line("History covered"), "num", about),
+        None,
+        |item| {
+            if !item.collected {
+                return None;
+            }
+            let Some(history) = &item.history else {
+                return Some(state::unknown("not asked"));
+            };
+            let share = history.covered_share.map(fmt::share)?;
+            let from = history.t_from.map(bigbrotr_core::time::created_day);
+            let from = from.map(|day| {
+                let month = day.get(..7).unwrap_or(&day);
+                cells::with("from {}", fmt::said(month))
+            });
+            Some(match from {
+                Some(from) => cells::based(share, from, None),
+                None => share,
+            })
+        },
+    );
+}
+
+fn state_of(item: &RelayItem) -> Html {
+    let day = |ms: Option<i64>| ms.map(fmt::day_of);
+    let why = match item.state {
+        RelayState::Dormant if item.state_reason.starts_with("refused") => {
+            let since = item.live.as_ref().and_then(|live| live.refused_since_ms);
+            Some(day(since).map_or("refused".to_owned(), |day| format!("refused since {day}")))
+        }
+        RelayState::Dormant => Some(
+            day(item.down_since_ms).map_or("down".to_owned(), |day| format!("down since {day}")),
+        ),
+        _ => None,
+    };
+    let word = Html::text(match item.state {
+        RelayState::Active => "active",
+        RelayState::Dormant => "dormant",
+        RelayState::Alias => "alias",
+        RelayState::Blocked => "blocked",
+    });
+    match why {
+        Some(why) => cells::based(word, fmt::said(&why), None),
+        None => word,
+    }
+}
+
+/// The first refused round of a run of refusals that goes on.
+fn refused_since(item: &RelayItem) -> Option<i64> {
+    let live = item.live.as_ref().filter(|_| item.state == RelayState::Active);
+    live.and_then(|live| live.refused_since_ms)
+}
+
+/// The health word, or in its place that the relay refuses this installation, from the seventh day of a run on
+/// (docs/spec/census.md#refusals).
+fn health(item: &RelayItem, now_ms: i64) -> Option<Html> {
+    let health = item.health?;
+    if let Some(since) = refused_since(item).filter(|since| relay_state::refuses(*since, now_ms)) {
+        let words = format!("refuses this installation since {}", fmt::day_of(since));
+        return Some(state::unknown(&words));
+    }
+    let word = cells::health(health, item.failing);
+    let under = match (health, item.failing, item.last_check_ms) {
+        (Health::Up, Some(failing), _) => Some(cells::failing(&failing, now_ms)),
+        (Health::Unknown, _, Some(at)) if item.state == RelayState::Active => {
+            let at = format!("last check at {}", cells::time_of(at, now_ms));
+            Some(fmt::said(&at))
+        }
+        _ => None,
+    };
+    Some(match under {
+        Some(under) => cells::based(word, under, None),
+        None => word,
+    })
+}
+
+/// How long ago the relay was checked, and why that check failed; the pause of a run of refusals under 7 days.
+fn last_check(item: &RelayItem, now_ms: i64) -> Option<Html> {
+    let at = item.last_check_ms?;
+    let ago = cells::age(now_ms - at);
+    let reason = item.last_check_reason.as_deref().map(fmt::visible);
+    let ago = match reason {
+        Some(reason) => cells::joined(&[ago, Html::text(&format!(" · {reason}"))]),
+        None => ago,
+    };
+    let waits = refused_since(item).filter(|since| !relay_state::refuses(*since, now_ms));
+    if waits.is_none() {
+        return Some(ago);
+    }
+    let live = item.live.as_ref();
+    let until = live.and_then(|live| live.next_attempt_ms).filter(|t| *t > now_ms);
+    let words = until.map_or("waiting (rate limit)".to_owned(), |until| {
+        format!("waiting (rate limit) until {}", cells::time_of(until, now_ms))
+    });
+    Some(cells::based(ago, fmt::said(&words), None))
+}
+
+/// One link of the sizes of a page.
+struct Size {
+    rows: u16,
+    href: String,
+    is_here: bool,
+}
+
+#[derive(Template)]
+#[template(path = "relays.html")]
+struct ListPage {
+    page: Page,
+    title: Html,
+    answer: Html,
+    /// The other totals of the registry, each a link where its relays are a list.
+    totals: Vec<(Html, Option<String>)>,
+    /// Why this list has no column that a reader may look for.
+    notices: Vec<Html>,
+    presets: Vec<(&'static str, String)>,
+    /// The filters in force, in words.
+    in_force: String,
+    filters: Html,
+    head: &'static str,
+    order: &'static str,
+    matching: u64,
+    csv: Option<String>,
+    columns: Vec<Column>,
+    rows: Vec<Row>,
+    /// The page that puts relays side by side; `None` for a view with no form.
+    compare: Option<&'static str>,
+    /// The list with no filter.
+    whole: String,
+    sizes: Vec<Size>,
+    first: Option<String>,
+    next: Option<String>,
+}
+
+impl ListPage {
+    fn new(base: Page, asked: &Asked, doc: &RelaysDoc, now_ms: i64) -> ListPage {
+        let context = &base.context;
+        let is_directory = asked.view == View::Directory;
+        let columns = columns(&doc.items, asked, now_ms);
+        let own = |with: &[(&str, &str)]| asked.address.to(PATH, &["cursor"], with);
+        let json = asked.json();
+        let size = |rows: &u16| Size {
+            rows: *rows,
+            href: own(&[("limit", &rows.to_string())]),
+            is_here: *rows == asked.limit,
+        };
+        // the next page is one of this order, whatever the order of a request that names none
+        let next = doc.next.as_deref().map(|next| {
+            let order = [("sort", asked.sort()), ("cursor", next)];
+            asked.address.to(PATH, &[], &order)
+        });
+        let is_first = !asked.address.has("cursor");
+        ListPage {
+            title: Title {
+                kind: "Relays".to_owned(),
+                ..Title::default()
+            }
+            .into(),
+            answer: answer(doc, asked),
+            totals: totals(doc),
+            notices: notices(asked),
+            presets: presets(asked),
+            in_force: in_force(asked),
+            filters: filters(asked, doc),
+            head: match (is_directory, asked.runs(CollectionRole::Collect)) {
+                (true, _) => "What each relay offers",
+                (false, true) => "What this installation has from each relay",
+                (false, false) => "The relays that the census checks",
+            },
+            order: match asked.filter.sort {
+                Sort::Events30d => "events seen, 30 d",
+                Sort::Relay => "address",
+                Sort::OpenP50Ms => "open time, the shortest first",
+                Sort::LastCheckMs => "last check",
+                Sort::ReachableShare => "reachable, 30 d",
+            },
+            matching: doc.matching,
+            csv: context.json(format!("{json}&format=csv")),
+            rows: doc.items.iter().map(|item| row(context, item)).collect(),
+            compare: {
+                let compare = super::compare::PATH;
+                (is_directory && context.leads(compare)).then_some(compare)
+            },
+            whole: PATH.to_owned(),
+            sizes: SIZES.iter().map(size).collect(),
+            first: (!is_first).then(|| own(&[])),
+            next,
+            page: Page {
+                as_of_ms: Some(doc.as_of_ms),
+                place: Some(Place::Relays),
+                method: columns.iter().map(|c| fmt::said(c.method)).collect(),
+                sources: vec![Source {
+                    json: context.json(json),
+                    sql: Some(sql(asked)),
+                    ..Source::new(&["bb.relay", "bigbrotr.relays/1"], doc.as_of_ms)
+                }],
+                cli: Some(asked.cli()),
+                share: Some(Share {
+                    path: PATH.to_owned(),
+                    description: format!(
+                        "{} relays collected and {} known: does each answer, how fast from here, and what this \
+                         installation has from it.",
+                        fmt::count(doc.counts.collected),
+                        fmt::count(doc.counts.known)
+                    ),
+                }),
+                ..base
+            },
+            columns,
+        }
+    }
+
+    /// The columns that a link sorts by, for a list that has no heads.
+    fn sorts(&self) -> Vec<(&'static str, &Sorting)> {
+        let sorted = self.columns.iter().filter_map(|c| Some((c.label, c.sort.as_ref()?)));
+        sorted.collect()
+    }
+
+    fn cells(&self, row: &usize) -> Vec<(&Column, &Html)> {
+        let cells = self.columns.iter().filter_map(|c| Some((c, c.cells.get(*row)?)));
+        cells.collect()
+    }
+
+    fn many(&self, n: &u64) -> &'static str {
+        if *n == 1 { "relay matches" } else { "relays match" }
+    }
+}
+
+fn row(context: &Context, item: &RelayItem) -> Row {
+    let whole = relay::whole(&item.url);
+    let host = whole.as_ref().map_or(item.url.as_str(), |url| {
+        url.as_str().split_once("://").map_or(url.as_str(), |(_, rest)| rest)
+    });
+    Row {
+        relay: relay::link(context, &item.url),
+        host: fmt::visible(host),
+        url: whole.map(|url| url.as_str().to_owned()),
+    }
+}
+
+/// How many relays are collected and how many are known, each with its addresses beside it.
+fn answer(doc: &RelaysDoc, asked: &Asked) -> Html {
+    let c = &doc.counts;
+    let on = |addresses: Option<u64>, cdn: Option<u64>| {
+        let addresses = addresses.zip(cdn);
+        addresses.map_or("on addresses that are not checked yet".to_owned(), |(n, cdn)| {
+            format!(
+                "on {} {} and {} CDN {}",
+                fmt::count(n),
+                if n == 1 { "address" } else { "addresses" },
+                fmt::count(cdn),
+                if cdn == 1 { "address" } else { "addresses" }
+            )
+        })
+    };
+    let collected = on(c.addresses.collected, c.addresses.collected_cdn);
+    let known = on(c.addresses.known, c.addresses.known_cdn);
+    let answer = if asked.runs(CollectionRole::Collect) {
+        Answer {
+            value: fmt::number(c.collected),
+            words: fmt::said(&format!("collected, {collected}")),
+            change: None,
+            also: vec![(fmt::number(c.known), format!("known, {known}"))],
+        }
+    } else {
+        let checked = if asked.runs(CollectionRole::Census) {
+            ", checked by the census"
+        } else {
+            ""
+        };
+        Answer {
+            value: fmt::number(c.known),
+            words: fmt::said(&format!("known, {known}{checked}")),
+            ..Answer::default()
+        }
+    };
+    answer.into()
+}
+
+fn totals(doc: &RelaysDoc) -> Vec<(Html, Option<String>)> {
+    let c = &doc.counts;
+    let aliases = Address(vec![
+        ("view".to_owned(), "collection".to_owned()),
+        ("scope".to_owned(), "known".to_owned()),
+        ("state".to_owned(), "alias".to_owned()),
+    ]);
+    let aliases = (c.aliases > 0).then(|| aliases.to(PATH, &[], &[]));
+    let total = |n: u64, words: &str| fmt::said(&format!("{} {words}", fmt::count(n)));
+    vec![
+        (total(c.candidates, "candidates"), None),
+        (total(c.aliases, "aliases"), aliases),
+        (total(c.paused, "waiting (rate limit)"), None),
+        (total(c.refusing, "refuse this installation"), None),
+    ]
+}
+
+/// What this installation does not do, with the way to change it.
+fn notices(asked: &Asked) -> Vec<Html> {
+    let mut notices = Vec::new();
+    if !asked.runs(CollectionRole::Collect) {
+        let (lead, line) = if asked.runs(CollectionRole::Census) {
+            (
+                "Not collected: this installation runs only the census",
+                "Collect reads no relay, so no relay is collected. The list opens on the known ones, which the census \
+                 checks.",
+            )
+        } else {
+            (
+                "Not collected: this installation asks no relay",
+                "No role reads or checks a relay here: the known relays are those of the imported data.",
+            )
+        };
+        notices.push((lead, line, Vec::new()));
+    }
+    if !asked.runs(CollectionRole::Census) {
+        notices.push((
+            "Health, open time and checks: not measured by this installation",
+            "The census does not run, so no relay is checked from here. What was collected stays.",
+            vec![missing::START_CENSUS.to_owned()],
+        ));
+    }
+    let notice = |(lead, line, ways): (&str, &str, Vec<String>)| {
+        Notice {
+            lead: lead.to_owned(),
+            lines: vec![Html::text(line)],
+            ways,
+            ..Notice::default()
+        }
+        .into()
+    };
+    notices.into_iter().map(notice).collect()
+}
+
+/// The ready filters that the list answers, each in the view of the page.
+fn presets(asked: &Asked) -> Vec<(&'static str, String)> {
+    let view = asked.address.values("view");
+    let view = Address(view.map(|v| ("view".to_owned(), v.to_owned())).collect());
+    let answered = PRESETS.iter().filter(|(_, name, value)| is_answered(name, value));
+    let link = |(words, name, value): &(&'static str, &str, &str)| {
+        (*words, view.to(PATH, &[], &[(name, value)]))
+    };
+    answered.map(link).collect()
+}
+
+/// The view, the scope and the filters of the request, for a phone, where the filters stand after the list.
+fn in_force(asked: &Asked) -> String {
+    let mut words = vec![asked.view.word().to_owned(), asked.scope().to_owned()];
+    for name in ["network", "health", "state", "requires", "software", "nip", "country", "q"] {
+        let given = asked.address.values(name).map(fmt::visible);
+        words.extend(given.filter(|value| !value.is_empty()).map(|value| match name {
+            "nip" => format!("NIP-{value}"),
+            _ => value.replace(',', ", "),
+        }));
+    }
+    words.join(", ")
+}
+
+fn filters(asked: &Asked, doc: &RelaysDoc) -> Html {
+    let mut f = Filters::new(&asked.address, PATH, &["cursor"]).two();
+    // each view has an order of its own
+    let views = [("directory", "Directory", None), ("collection", "Collection", None)];
+    f.choice_without("view", &["sort"], asked.view.word(), &views);
+    let c = &doc.counts;
+    let scopes = [
+        ("collected", "collected", Some(c.collected)),
+        ("known", "known", Some(c.known)),
+    ];
+    f.choice("scope", asked.scope(), &scopes);
+    if let Some(url) = &asked.filter.url {
+        f.only("relay", &url.shown());
+    }
+    f.several("network", &NETWORKS);
+    if asked.runs(CollectionRole::Census) {
+        f.several("health", &HEALTH);
+    }
+    if asked.filter.scope == RelayScope::Known || asked.address.has("state") {
+        f.several("state", &STATES);
+    }
+    let answered = |name: &'static str| move |value: &&str| is_answered(name, value);
+    let requires: Vec<&str> = ["auth", "payment"].into_iter().filter(answered("requires")).collect();
+    f.one("requires", &requires);
+    let software: Vec<&str> = SOFTWARE.into_iter().filter(answered("software")).collect();
+    if !software.is_empty() {
+        f.one("software", &software);
+    }
+    let nips: Vec<(&str, &str)> = NIPS.into_iter().filter(|(nip, _)| is_answered("nip", nip)).collect();
+    f.named("NIP", "nip", &nips);
+    for country in &asked.filter.country {
+        f.only("country", country);
+    }
+    let own = asked.address.0.iter();
+    let is_kept = |(name, _): &&(String, String)| name != "q" && name != "cursor";
+    let form = Find {
+        kept: own.filter(is_kept).cloned().collect(),
+        given: fmt::field(asked.filter.q.as_deref().unwrap_or_default()),
+    };
+    f.ending(Html::of(&form)).into()
+}
+
+/// The form of a part of a host, among the filters. It sends the other ones along.
+#[derive(Template)]
+#[template(
+    source = r#"<dt><label for="f-q">host</label></dt><dd><form class="fq" action="/relays" role="search" aria-label="Find a relay in the list">{% for (name, value) in kept %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}<input class="field" id="f-q" name="q" type="search" value="{{ given }}" placeholder="a part of the host" spellcheck="false" autocomplete="off"><button>Find</button></form></dd>"#,
+    ext = "html"
+)]
+struct Find {
+    kept: Vec<(String, String)>,
+    given: Html,
+}
+
+/// The relays of the registry with the state and the health that the page prints.
+fn sql(asked: &Asked) -> String {
+    let words = |values: Vec<String>| values.join(", ");
+    let of = |name: &str| -> Vec<String> {
+        let given = asked.address.values(name).flat_map(|value| value.split(','));
+        given.map(fmt::sql_text).collect()
+    };
+    let mut conditions = vec!["url = relay".to_owned()];
+    if asked.filter.scope == RelayScope::Collected && of("state").is_empty() {
+        conditions.push("state = 'active'".to_owned());
+    }
+    for name in ["state", "network", "health"] {
+        let given = of(name);
+        if !given.is_empty() {
+            conditions.push(format!("{name} IN ({})", words(given)));
+        }
+    }
+    format!(
+        "SELECT url, network, state, state_reason, health\nFROM bb.relay\nWHERE {}\nORDER BY url",
+        conditions.join(" AND ")
+    )
+}

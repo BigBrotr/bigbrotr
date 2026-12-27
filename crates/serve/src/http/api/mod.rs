@@ -8,8 +8,8 @@ mod given;
 mod index;
 mod installation;
 mod rank;
-mod relays;
-mod stats;
+pub(crate) mod relays;
+pub(crate) mod stats;
 
 use std::time::SystemTime;
 
