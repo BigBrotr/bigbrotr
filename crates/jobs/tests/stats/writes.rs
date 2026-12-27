@@ -2,11 +2,12 @@
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::sql;
+use bigbrotr_store::Store;
 
-use crate::moved::{Drawn, registry};
+use crate::moved::{Drawn, only, registry};
 use crate::rebuild::{prune_before, rig as whole_rig, trigger};
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, after, hex32};
-use crate::run::sent;
+use crate::run::{limited, sent};
 
 const NONE: u64 = u64::MAX;
 
@@ -346,6 +347,63 @@ FROM pairs GROUP BY relay ORDER BY relay"
     )
 }
 
+// Property: the count over all authors has the same rows when it does not fit: it goes in halves of the authors, in the
+// same run. Source of truth: the pairs and the lists written here, five relays for an author who lists four of them, and
+// the codes in `system.query_log`.
+#[tokio::test]
+async fn relay_declared_that_does_not_fit_is_cut() {
+    const AUTHORS: u64 = 100_000;
+    let rig = whole_rig().await;
+    rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(2, 1), D)])
+        .await;
+    for sql in [
+        "INSERT INTO relays (id, url, network, host) SELECT number, concat('wss://r', toString(number), '.example'), \
+         'clearnet', number FROM numbers(5, 100)"
+            .to_owned(),
+        format!(
+            "INSERT INTO author_relay SELECT toFixedString(substring(SHA256(toString(number)), 1, 8), 8), \
+             5 + (number + r) % 100, {D}, 0, 1 + r FROM numbers({AUTHORS}) ARRAY JOIN range(5) AS r"
+        ),
+        format!(
+            "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known, ins) \
+             SELECT SHA256(toString(number)) AS author, \
+                    if(r = 4, '', concat('wss://r', toString(5 + (number + r) % 100), '.example')), '', {T}, author, \
+                    {NONE}, 1, {D} FROM numbers({AUTHORS}) ARRAY JOIN range(5) AS r"
+        ),
+        format!("SYSTEM RELOAD DICTIONARY {}.canon", rig.db.name()),
+    ] {
+        rig.ch(&sql).await;
+    }
+    rig.pg(&format!("UPDATE derived SET done_ins = {D}")).await;
+    let made = async |store: &Store| {
+        let run = rebuild::run(
+            rig.job_on(store),
+            &["relay_declared"],
+            Removed::Keep,
+            after(D),
+            ONE,
+        );
+        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        let each = AUTHORS / 100;
+        // A relay is the first of a thousand authors, the second of another thousand, and the fifth, whom no list names.
+        let row = format!("100 {} {} {} {}", 15 * each, 10 * each, 5 * each, 4 * each);
+        let rows = "SELECT count(), events, declared, authors_seen, declared_authors FROM relay_declared GROUP BY ALL";
+        assert_eq!(rig.read(rows).await, [row]);
+    };
+    made(&limited(&rig, "max_memory_usage = 0").await).await;
+    let peak: Vec<u64> = (rig.db)
+        .query_log(
+            "SELECT max(memory_usage) AS peak FROM system.query_log WHERE type = 'QueryFinish' \
+             AND current_database = ? AND query_id LIKE 'bulk:%:relay_declared.%' HAVING peak > 0",
+            1,
+        )
+        .await;
+    made(&limited(&rig, &format!("max_memory_usage = {}", peak[0] / 4 * 3)).await).await;
+    let sent = sent(&rig, "relay_declared", 4).await;
+    assert!(sent.iter().any(|s| matches!(s.code, 241 | 734)), "{sent:?}");
+}
+
 // Property: a day adds to `relay_declared` what its authors change, and no more is read: after each of eight days it is
 // what the record says, with lists that come after a newer one, authors with two lists in a day, a list with no relay and
 // rows written after midnight. A run that stopped between the rows and their checkpoint counts them once, and so does the
@@ -356,6 +414,11 @@ async fn relay_declared_by_the_authors_of_a_day() {
     const ROWS: &str = "SELECT relay, events, declared, authors_seen, declared_authors FROM relay_declared ORDER BY relay";
     let rig = whole_rig().await;
     registry(&rig).await;
+    only(
+        &rig,
+        &[&["author_relay", "relay_declared", "write_relay_span"]],
+    )
+    .await;
     let mut drawn = Drawn::new(3, 100);
     let rebuilt = async |table: &'static str, day: i32| {
         let tables = [table];

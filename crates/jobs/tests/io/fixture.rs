@@ -441,7 +441,7 @@ pub(crate) async fn close_day(db: &TempDb, day: u16) {
         exec(
             db,
             &format!(
-                "INSERT INTO derived_state VALUES ('{tbl}', {done}, 1, 1, NULL, [], 'ok', now64(3))"
+                "INSERT INTO derived_state VALUES ('{tbl}', {done}, 1, 1, NULL, [], [], 'ok', now64(3))"
             ),
         )
         .await;
@@ -542,7 +542,7 @@ pub(crate) async fn put_graph(db: &TempDb, spans: &[Span], day: u16) {
 /// The state of the table of the follow lists: its last insert day and the rebuilds so far.
 pub(crate) async fn lists_at(db: &TempDb, day: u16, rebuilds: u32) {
     let sql = format!(
-        "INSERT INTO derived_state VALUES ('list_span', {day}, {rebuilds}, 1, NULL, [], 'ok', now64(3))"
+        "INSERT INTO derived_state VALUES ('list_span', {day}, {rebuilds}, 1, NULL, [], [], 'ok', now64(3))"
     );
     exec(db, &sql).await;
 }

@@ -221,9 +221,9 @@ async fn one_second_is_cut_by_id() {
     }
 }
 
-// Property: the events that a day cites, the requests of its events, its relay lists and the relays that the authors
-// declare have the same rows when their statements do not fit: each goes in parts of its targets, its events or its
-// authors, and an event that has a place in one part alone is in no row. Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
+// Property: the events that a day cites, the requests of its events and its relay lists have the same rows when their
+// statements do not fit: each goes in parts of its targets, its events and its authors, and an event that has a place in
+// one part alone is in no row. Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
 #[tokio::test]
 async fn a_statement_that_does_not_fit_is_cut() {
     let rig = Rig::new().await;
@@ -251,19 +251,11 @@ async fn a_statement_that_does_not_fit_is_cut() {
         let run = rebuild::run(rig.job_on(store), &names, Removed::Keep, after(D), ONE);
         let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} SETTINGS final = 1");
+        let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
         rig.read(&of).await
     };
-    // `relay_declared` reads this table and the last one before it.
-    let free = limited(&rig, "max_memory_usage = 0").await;
-    made("author_relay", &free).await;
-    for table in [
-        "cited_day",
-        "deletion",
-        "write_relay_span",
-        "relay_declared",
-    ] {
-        let whole = made(table, &free).await;
+    for table in ["cited_day", "deletion", "write_relay_span"] {
+        let whole = made(table, &limited(&rig, "max_memory_usage = 0").await).await;
         // `cited_day` keeps 1,000 events by all references, the replies, the quotes and the reactions.
         assert!(
             table != "cited_day" || whole[0].starts_with("4000 "),

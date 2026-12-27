@@ -168,7 +168,7 @@ pub(crate) async fn registry(rig: &Rig) {
 }
 
 /// Leaves the jobs no work but for the tables of `of`: every other one has the days up to one that never comes.
-async fn only(rig: &Rig, of: &[&[&str]]) {
+pub(crate) async fn only(rig: &Rig, of: &[&[&str]]) {
     rig.pg(&format!(
         "UPDATE derived SET done_ins = {NEVER} WHERE tbl NOT IN ('{}')",
         of.concat().join("', '")
