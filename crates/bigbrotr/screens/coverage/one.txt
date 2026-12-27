@@ -1,0 +1,9 @@
+$ bigbrotr coverage --relay wss://relay.nostr.bg
+RELAY                 COVERED  REFUSED
+wss://relay.nostr.bg  100.0 %        4
+  2024-01-01 to 2026-12-10 ok
+  by neg                0.0 %        4
+  2024-01-01 to 2026-12-10 refused
+  by req              100.0 %        0
+  2024-01-01 to 2026-12-10 ok
+complete to insert day 2026-12-09

@@ -684,7 +684,7 @@ A row begins with the id of the event, which `event` takes, and its author: in a
 
 `coverage` reads the coverage tables `coverage_month` and `coverage_span` ([statistics.md](statistics.md)), the same core function as `GET /v1/coverage` ([api.md#res-coverage](api.md#res-coverage)), with the same filters: `--by relay|month`, `--relay`, `--network`, `--state`, `--method`, `--status`, `--since`, `--until`, `--month`, `--limit`, `--cursor`. `--json` prints a `bigbrotr.coverage/1` page.
 
-Screens: [coverage/month.txt](../../crates/bigbrotr/screens/coverage/month.txt), [coverage/relay.txt](../../crates/bigbrotr/screens/coverage/relay.txt).
+Screens: [coverage/month.txt](../../crates/bigbrotr/screens/coverage/month.txt), [coverage/relay.txt](../../crates/bigbrotr/screens/coverage/relay.txt), [coverage/one.txt](../../crates/bigbrotr/screens/coverage/one.txt).
 
 The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` or `weighted_share` is below `low_coverage_ratio` (0.8) has a line "low coverage" under its row, with the weighted share. Without `--by month` the command prints one row per relay, with its newest windows under it; a pipe has all of them in the last column. An answer with one relay has a row for each of its methods under that of the relay. A pipe has the shares of the document in place of the percent.
 

@@ -194,6 +194,20 @@ fn by_relay() -> CoverageDoc {
     })
 }
 
+/// One relay, which one method read whole and the other one not at all.
+fn of_one_relay() -> CoverageDoc {
+    changed("coverage", |doc| {
+        let window = |status: &str| json!([{ "t_from": 1_704_067_200, "t_to": 1_796_860_800, "status": status }]);
+        doc["items"] = json!([{
+            "relay": "wss://relay.nostr.bg", "covered_share": 1.0, "windows": window("ok"), "refused": 4,
+            "methods": [
+                { "method": "neg", "covered_share": 0.0, "windows": window("refused"), "refused": 4 },
+                { "method": "req", "covered_share": 1.0, "windows": window("ok"), "refused": 0 },
+            ],
+        }]);
+    })
+}
+
 // Property (`render::v010_words`): the author text keeps its measured counts whatever the state of the ranking, says that
 // only the stored lists count, and has the words of the state in place of a rank; a count that is not known is on the
 // line of its word and is no 0. Source of truth: the sentences of docs/spec/web.md#states, and the document.
@@ -557,6 +571,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "coverage/relay",
             "bigbrotr coverage",
             &by_relay(),
+            of_coverage,
+        ),
+        Reference::new(
+            "coverage/one",
+            "bigbrotr coverage --relay wss://relay.nostr.bg",
+            &of_one_relay(),
             of_coverage,
         ),
         Reference::new(
