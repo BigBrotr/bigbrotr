@@ -132,6 +132,8 @@ async fn home_numbers_are_fields() {
                 health("down"),
                 health("unknown")
             ),
+            // the record ends some time before the clock of the host
+            "days behind: complete to 9 December 2026".to_owned(),
             "Events seen by day".to_owned(),
             "Events by family of kinds, November 2026".to_owned(),
             family["family"].as_str().unwrap().to_owned(),
@@ -165,6 +167,15 @@ async fn home_numbers_are_fields() {
         answered.contains("2026-12-083") && answered.contains("2026-12-092"),
         "{answered}"
     );
+
+    // a month that few relays gave stands with its value and no change
+    let low = format!(
+        "INSERT INTO headline_log VALUES ({D}, 'events_month', '2026-10-01', 8, 1, 2, 1, now64(3) + INTERVAL 1 SECOND)"
+    );
+    ch(&db, &low).await;
+    let again = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let text = words(&tags(asked(again, "/", OPS).await.text()));
+    assert!(text.contains("October: 8, low coverage"), "{text}");
 
     // the box: a text that is two things gives the choice, and each of them alone its page
     let choice = get(addr, &format!("/go?q={AUTHOR}")).await;
