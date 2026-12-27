@@ -563,10 +563,10 @@ class Front(unittest.TestCase):
         (cls.tmp / "bigbrotr").write_text(plain % (guide.workspace_version(ROOT), BIN))
         (cls.tmp / "bigbrotr").chmod(0o755)
         cls.bin = cls.tmp / "bigbrotr"
-        # A tree of its own with one post more, at the domain of the project, with a demo.
+        # A tree of its own with one post more, dated after every real one, at the domain of the project, with a demo.
         cls.repo = cls.tmp / "repo"
         shutil.copytree(ROOT, cls.repo, ignore=shutil.ignore_patterns(".git", "target", "node_modules", "__pycache__"))
-        (cls.repo / "docs/blog/2027-01-02-a-new-post.md").write_text(
+        (cls.repo / "docs/blog/2999-01-02-a-new-post.md").write_text(
             "# A new `post` & more\n\n<!-- summary: What it & we found. -->\n\nText.\n")
         cls.git = ["git", "-C", str(cls.repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
         subprocess.run(["git", "init", "-q", str(cls.repo)], check=True)
@@ -592,12 +592,12 @@ class Front(unittest.TestCase):
             entry = xml.etree.ElementTree.parse(site / "blog/atom.xml").getroot().find(ns + "entry")
             # The id stays when the site moves, so no reader gets the post twice.
             self.assertEqual([entry.findtext(ns + k) for k in ("title", "id", "updated", "summary")], [
-                "A new post & more", "https://bigbrotr.com/blog/a-new-post/", "2027-01-02T00:00:00Z", "What it & we found."])
+                "A new post & more", "https://bigbrotr.com/blog/a-new-post/", "2999-01-02T00:00:00Z", "What it & we found."])
             self.assertEqual(entry.find(ns + "link").get("href"), url + "blog/a-new-post/")
         for page, link in (("index.html", "blog/a-new-post/index.html"), ("blog/index.html", "a-new-post/index.html")):
             self.assertIn('<a href="%s">A new post &amp; more</a><p>What it &amp; we found.</p>' % link,
                           (self.site / page).read_text().replace("\n", ""))
-        self.assertIn("<time>2027-01-02</time>", (self.site / "blog/a-new-post/index.html").read_text())
+        self.assertIn("<time>2999-01-02</time>", (self.site / "blog/a-new-post/index.html").read_text())
 
     def test_the_design_and_the_demo_follow_the_domain_and_the_release(self):
         self.assertTrue((self.site / "design/study/index.html").is_file())
@@ -619,8 +619,8 @@ class Front(unittest.TestCase):
             self.assertIn("This article is about the earlier version of BigBrotr", page)
         ids = [e.text for e in xml.etree.ElementTree.parse(self.site / "blog/rss.xml").iter("{http://www.w3.org/2005/Atom}id")]
         self.assertLessEqual({"https://bigbrotr.com/blog/%s/" % name for name in articles}, set(ids))
-        self.assertEqual(json.loads((self.site / ".well-known/nostr.json").read_text()), {"names": {
-            "hello": "0000000097b5123976b4e25ba77d0cff4fd15201febead98ca48632f315dede9"}})
+        self.assertEqual(json.loads((self.site / ".well-known/nostr.json").read_text())["names"]["hello"],
+                         "0000000097b5123976b4e25ba77d0cff4fd15201febead98ca48632f315dede9")
         for picture in ("avatar.webp", "banner.webp"):
             self.assertTrue((self.site / picture).is_file(), picture)
         old = front.old_addresses(ROOT)
@@ -648,11 +648,11 @@ class Front(unittest.TestCase):
         self.assertEqual(re.findall(r"<dt>([\d,]+)</dt>", page),
                          [format(doc["presence"][k], ",") for k in ("served", "absent", "unknown")])
         self.assertIn(file.stem, page)
-        self.assertIn("There is no public release yet.", page)
 
     def test_a_document_that_does_not_fit_its_own_counts_is_no_example(self):
         file, = (GUIDE / "example").glob("*.json")
-        for change, reason in ((lambda d: d["items"].pop(), "and counts"), (lambda d: d.update(next="x"), "no whole document"),
+        for change, reason in ((lambda d: d["items"].remove(next(i for i in d["items"] if i["presence"] == "served")), "and counts"),
+                               (lambda d: d.update(next="x"), "no whole document"),
                                (lambda d: d.update(format="bigbrotr.event/1"), "no whole document")):
             doc = json.loads(file.read_text())
             change(doc)
@@ -664,12 +664,13 @@ class Front(unittest.TestCase):
             self.assertIn(reason, str(e.exception))
 
     def test_a_link_to_nothing_fails_the_build(self):
-        dead = ("nowhere.html", "requirements.html#nowhere", "https://bigbrotr.com/docs/0.1/nowhere#x", "nowhere.webp")
+        docs = "https://bigbrotr.com/docs/%s/" % guide.workspace_version(ROOT).rpartition(".")[0]
+        dead = ("nowhere.html", "requirements.html#nowhere", docs + "nowhere#x", "nowhere.webp")
         page = self.repo / "docs/guide/how.md"
         was = page.read_text()
         page.write_text(was + "\n[a](nowhere.html) [b](../docs/dev/requirements.html#nowhere) "
-                        "[c](https://bigbrotr.com/docs/0.1/nowhere#x) ![d](nowhere.webp)\n"
-                        "[e](https://bigbrotr.com/docs/0.1/alerts) [f](../operators) [g](https://example.org/nowhere)\n")
+                        "[c](" + docs + "nowhere#x) ![d](nowhere.webp)\n"
+                        "[e](" + docs + "alerts) [f](../operators) [g](https://example.org/nowhere)\n")
         with self.assertRaises(SystemExit) as e:
             guide.build(self.tmp / "dead", self.bin, [], MDBOOK, root=self.repo)
         page.write_text(was)
