@@ -648,9 +648,9 @@ mod auth {
     }
 
     /// Property: a probe behind a login takes one new connection of the budget of its relay, whether the relay takes the key
-    /// or answers `OK false`, and one `AUTH`. With the login it gives the place of its socket back at its end, and the next
-    /// window asks anonymously first on a new one. Source of truth: the connections and the frames of the tap; the table
-    /// that every dial goes through; docs/spec/collect.md#auth, #limits.
+    /// or answers `OK false`, and one `AUTH`. At its end it gives the place of its socket back, and the next window asks
+    /// anonymously first on a new one, with an `AUTH` of its own. Source of truth: the connections and the frames of the
+    /// tap; the table that every dial goes through; docs/spec/collect.md#auth, #limits.
     #[tokio::test(start_paused = true)]
     async fn a_probe_behind_a_login_takes_one_connection() {
         for taken in [true, false] {
@@ -670,20 +670,89 @@ mod auth {
             let mut run = spawn_history_identity(tap.addr, Some(identity(signer(), None)));
             let counted = run.table.new_connections();
             let got = run.actor.probe(Vec::new()).await.unwrap().probe;
-            let class = if taken { Class::Paged } else { Class::Live };
+            // The relay asks no login for NIP-77, and only a probe that the login lets in leaves that step out.
+            let class = if taken { Class::Paged } else { Class::Nip77 };
             assert_eq!((got.class, got.auth_required), (class, true));
             assert_eq!(run.metrics.connections_opened.get(), 1, "taken {taken}");
             assert_eq!(counted.len(), 1, "taken {taken}");
             assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "taken {taken}");
 
+            // A fetch of nothing asks nothing, and its report comes when the probe is done with its socket.
+            run.actor.fetch(Vec::new(), SessionId(99));
+            let next = run.next().await;
+            assert!(matches!(next, Report::Fetched { .. }), "{taken}: {next:?}");
+            assert_eq!(run.table.host_sockets(&run.url), 0, "taken {taken}");
+
             run.actor
                 .history(WINDOW, Class::Paged, SessionId(100), None);
             let window = run.open().await;
             assert_eq!(window.access, Access::Anon, "taken {taken}");
-            assert_eq!(run.table.host_sockets(&run.url), 1, "taken {taken}");
-            let opened = run.metrics.connections_opened.get();
-            assert_eq!(opened, 1 + u64::from(taken), "taken {taken}");
+            let end = run.end().await;
+            ended(&end, &window, Status::RefusedAuth);
+            assert_eq!(end.retry.is_some(), taken, "{:?}", end.retry);
+            assert_eq!(run.metrics.connections_opened.get(), 2, "taken {taken}");
+            assert_eq!(sent(&tap, 1, "AUTH").len(), 1, "taken {taken}");
         }
+    }
+
+    /// Property: a login that the relay does not take once ends the window that asked for it and no other. A range of
+    /// several months gets `OK false`; the single month after it goes out on a new socket with an `AUTH` of its own, and the
+    /// relay, which takes that one, gives the month. Source of truth: the corpus, all in that month; the frames of the
+    /// tap; docs/spec/collect.md#auth.
+    #[tokio::test(start_paused = true)]
+    async fn a_login_refused_once_is_tried_by_the_next_window() {
+        // November 2023, which holds every synthetic event, and the range that starts three months before it.
+        let month = Window {
+            t_from: 1_698_796_800,
+            t_to: 1_701_388_800,
+        };
+        let range = Window {
+            t_from: 1_690_848_000,
+            ..month
+        };
+        let corpus = synthetic(3);
+        let mut want: Vec<[u8; 32]> = corpus.iter().map(|e| e.id.0).collect();
+        want.sort_unstable();
+        let net = replay(Config {
+            classes: vec![Serves::Paged],
+            ..config(corpus, 0, vec![Hostile::AuthRead])
+        })
+        .await;
+        let refused = AtomicBool::new(false);
+        let play = Play {
+            up: Box::new(move |text| {
+                if text.starts_with(r#"["AUTH""#) && !refused.swap(true, Ordering::Relaxed) {
+                    let no = ok(text, false, "error: try again later");
+                    return Up::Later(vec![(Duration::ZERO, no)]);
+                }
+                Up::Pass(text.to_owned())
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_history_auth(tap.addr, Some(signer()));
+
+        run.actor.history(range, Class::Paged, SessionId(100), None);
+        let several = run.open().await;
+        let end = run.end().await;
+        ended(&end, &several, Status::RefusedAuth);
+        assert_eq!(end.retry, None);
+
+        run.actor.history(month, Class::Paged, SessionId(101), None);
+        let first = run.open().await;
+        is(&first, Method::Req, Access::Anon);
+        let end = run.end().await;
+        ended(&end, &first, Status::RefusedAuth);
+        assert_eq!(sent(&tap, 1, "AUTH").len(), 1, "a login of its own");
+        let second = run.open().await;
+        assert_eq!(end.retry, Some(Retry::Auth(second.session)));
+        is(&second, Method::Req, Access::Auth);
+        let (mut ids, end) = walked(&mut run, &second).await;
+        ids.sort_unstable();
+        assert_eq!(ids, want);
+        ended(&end, &second, Status::Ok);
+        assert_eq!(end.window, month);
+        assert_eq!(sent(&tap, 0, "AUTH").len(), 1);
     }
 
     /// Property: what the relay serves to the key only is never an anonymous copy, also after a probe that ended with no

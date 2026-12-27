@@ -342,8 +342,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Work::Fetch { ids, session } => self.fetch(&ids, session).await,
                 Work::Probe { ids, reply } => self.probe(&ids, reply).await,
             }
-            // Here, for every work and however it ended: the next one reads anonymously.
-            self.leave_auth().await;
+            // Here, for every work and however it ended: the next one reads anonymously, and has an `AUTH` of its own
+            // also after one that the relay did not take.
+            if self.nip42.sent() {
+                self.leave_auth().await;
+            }
             // Between two items the actor holds no history permit, and collect has the deliveries of the item.
             self.credit(&None);
             self.deliveries_done().await;
@@ -480,13 +483,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// A socket that is or can be authenticated closes: the next request reads anonymously on a new one. One whose `AUTH`
-    /// the relay did not take stays: a second connection would tell nothing more.
+    /// The socket that sent an `AUTH` closes: the next request reads anonymously on a new one.
     async fn leave_auth(&mut self) {
-        if self.nip42.may_be_in() {
-            self.close().await;
-            self.nip42 = Nip42::default();
-        }
+        self.close().await;
+        self.nip42 = Nip42::default();
     }
 
     /// The one `AUTH` of the history socket, which the walk that the relay refused for AUTH left open: with

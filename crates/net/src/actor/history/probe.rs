@@ -177,7 +177,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Authenticated::Unsigned | Authenticated::Unread => return Err(NoResult),
             Authenticated::No => {}
         }
-        self.leave_auth().await;
+        // After `OK false` the socket reads as before: the steps that are left go out on it, with no second connection.
+        if self.nip42.may_be_in() {
+            self.leave_auth().await;
+        }
         Ok(stored)
     }
 

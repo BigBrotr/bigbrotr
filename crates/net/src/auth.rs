@@ -169,7 +169,7 @@ impl Nip42 {
     }
 
     /// An `AUTH` went out on the socket, whatever its answer.
-    fn sent(&self) -> bool {
+    pub(crate) fn sent(&self) -> bool {
         self.sent != Sent::None
     }
 }
