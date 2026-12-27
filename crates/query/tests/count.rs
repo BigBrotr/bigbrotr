@@ -959,6 +959,56 @@ async fn one_read_of_the_windows_for_all() {
     }
 }
 
+// Property: a list of kinds that history asked many relays for is in the memory of the windows once, so they stay inside its
+// bound; with a list for each relay they pass it, and each count reads for itself. Each time the relays covered a kind of
+// their list, and neither a kind beside it nor every kind. Source of truth: docs/spec/api.md#count-windows, the lists
+// written here, and `system.query_log`.
+#[tokio::test]
+async fn a_list_of_many_relays_is_kept_once() {
+    let db = database().await;
+    run(&db, "TRUNCATE TABLE config_log").await;
+    let config = "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)";
+    run(&db, config).await;
+    let (until, started) = (NOV + 30 * DAY - 1, NOV + 40 * DAY);
+    // the odd kinds below 2000 and `last`, as 1,001 runs of one kind
+    let relays = async |first: u32, last: &str| {
+        let runs = format!("arrayMap(k -> [k, k], arrayPushBack(range(1, 2000, 2), {last}))");
+        run(
+            &db,
+            &format!(
+                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, status) \
+                 SELECT {first} + number, {first} + number, 'anon', 'neg', \
+                        concat('{{\"since\":{NOV},\"until\":{until},\"listed\":\"l\",\"kept\":', toString({runs}), '}}'), \
+                        {NOV}, {until} + 1, {started}, {started} + 10, 1, 'ok' FROM numbers(1500)"
+            ),
+        )
+        .await;
+    };
+    let q = query(&db).await.keeping(LOOK);
+    let of = async |kinds: &str| {
+        let json = format!(r#"{{{kinds}"since": {NOV}, "until": {until}}}"#);
+        let doc = q.count(&filter(&json), None, ANSWER).await.unwrap();
+        let of = doc.coverage.unwrap();
+        (of.relays_covered, of.relays_collected)
+    };
+    let counts = async || {
+        [
+            of(r#""kinds": [1], "#).await,
+            of(r#""kinds": [2], "#).await,
+            of("").await,
+        ]
+    };
+    relays(1_000, "3000").await;
+    assert_eq!(counts().await, [(1_500, 1_500), (0, 1_500), (0, 1_500)]);
+    assert_eq!(window_reads(&db, 1).await.len(), 1);
+
+    relays(10_000, "3001 + number").await;
+    done(&db, "relay_span", 0, "ok").await;
+    assert_eq!(counts().await, [(3_000, 3_000), (0, 3_000), (0, 3_000)]);
+    // the one for the memory, which passes the bound, and that of each count
+    assert_eq!(window_reads(&db, 5).await.len(), 5);
+}
+
 // Property: a count from the kept windows says to each class of callers, word for word, what a read of the same class says:
 // of a relay with a secret path nothing by its URL to those who may not see it, of a restricted kind no number and no
 // coverage to a visitor, of the other kinds the same coverage; and each class has read its own windows, so none learns

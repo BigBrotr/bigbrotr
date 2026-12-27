@@ -2,7 +2,8 @@
 //! month (docs/spec/statistics.md#coverage), for the time that a count asks for. The rule is here and not in the
 //! statement, as the engine takes longer to plan it than to read the rows, and `serve` answers many counts from one read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::time::SystemTime;
 
 use bigbrotr_core::{Kind, Window};
@@ -45,18 +46,18 @@ struct Part {
 }
 
 impl Part {
-    /// About what it takes in memory: with its share of the entry of its relay.
+    /// About what it takes in memory: with its share of the entry of its relay, and without its set of skipped kinds.
     fn bytes(&self) -> usize {
-        128 + self.skipped.len() * size_of::<Run>() + self.starts.len() * size_of::<Range>()
+        128 + self.starts.len() * size_of::<Range>()
     }
 }
 
 /// The windows that the sessions of one access and method covered, sorted and apart, all of which did not ask for the
-/// kinds of `skipped`.
+/// kinds of one set of `CoverageAt::skipped`, by its number.
 #[derive(Debug)]
 struct Spans {
     way: (u8, u8),
-    skipped: Vec<Run>,
+    skipped: usize,
     windows: Vec<Range>,
 }
 
@@ -96,17 +97,17 @@ fn seconds(mut windows: Vec<Range>) -> u64 {
 
 impl Relay {
     /// Its sessions gave the history of `asked`: those of one access and method covered 90% of it for every kind that is
-    /// asked for. `is_let_out`: whether the count does not ask for a kind of the run. A relay whose oldest event is
+    /// asked for. `let_out`: the sets of skipped kinds of which the count asks for none. A relay whose oldest event is
     /// younger than the window held nothing of it; one that `relay_span` does not have yet held what the sessions since
     /// then found. A relay that lost what is below a horizon still gave the window when that is at most 10% of it.
-    fn gave(&self, asked: Window, is_let_out: impl Fn(Run) -> bool) -> bool {
+    fn gave(&self, asked: Window, let_out: &BTreeSet<usize>) -> bool {
         let whole = u128::from(asked.t_to - asked.t_from);
         let is_whole = |of_way: &[Spans]| {
             let mut covered = Vec::new();
             for spans in of_way {
                 let before = covered.len();
                 covered.extend(inside(&spans.windows, asked));
-                if covered.len() > before && !spans.skipped.iter().all(|&run| is_let_out(run)) {
+                if covered.len() > before && !let_out.contains(&spans.skipped) {
                     return false;
                 }
             }
@@ -117,7 +118,8 @@ impl Relay {
         held && kept && self.spans.chunk_by(|a, b| a.way == b.way).any(is_whole)
     }
 
-    fn add(&mut self, part: Part) {
+    /// `skipped`: the number of the set of `part`.
+    fn add(&mut self, part: Part, skipped: usize) {
         let windows = part.starts.into_iter().zip(part.ends).collect();
         match part.part.as_str() {
             "read" => self.read_ms = Some(part.n),
@@ -129,7 +131,6 @@ impl Relay {
                 }
                 let way = (part.access, part.method);
                 let at = self.spans.partition_point(|s| s.way < way);
-                let skipped = part.skipped;
                 self.spans.insert(
                     at,
                     Spans {
@@ -151,6 +152,9 @@ pub struct CoverageAt {
     /// What history asks for; `None`: collect never started.
     asked: Option<Asked>,
     relays: BTreeMap<u32, Relay>,
+    /// The different sets of skipped kinds, each with its number. A set can have 2,000 runs, and hundreds of relays have
+    /// the same one: those that refuse a filter with no kinds get one list (docs/spec/collect.md#second-filter).
+    skipped: BTreeMap<Vec<Run>, usize>,
     bytes: usize,
 }
 
@@ -183,8 +187,7 @@ impl CoverageAt {
                 .param("to", window.t_to)
                 .param("relay", relay.unwrap_or(0))
                 .fetch_each(|part: Part| {
-                    of.bytes += part.bytes();
-                    of.relays.entry(part.canonical).or_default().add(part);
+                    of.add(part);
                     of.bytes <= most
                 });
             read.await
@@ -192,6 +195,19 @@ impl CoverageAt {
             Ok((of.bytes <= most).then_some(of))
         })
         .await
+    }
+
+    fn add(&mut self, mut part: Part) {
+        self.bytes += part.bytes();
+        let next = self.skipped.len();
+        let set = mem::take(&mut part.skipped);
+        let bytes = 64 + set.len() * size_of::<Run>();
+        let skipped = *self.skipped.entry(set).or_insert_with(|| {
+            self.bytes += bytes;
+            next
+        });
+        let relay = self.relays.entry(part.canonical).or_default();
+        relay.add(part, skipped);
     }
 
     /// The instant up to which it is true, Unix ms.
@@ -236,6 +252,9 @@ impl CoverageAt {
             [] => asked.skipped.iter().any(|&(c, d)| c <= a && b <= d),
             kinds => !kinds.iter().any(|k| (a..=b).contains(k)),
         };
+        let let_out = self.skipped.iter();
+        let let_out = let_out.filter(|(set, _)| set.iter().all(|&run| is_let_out(run)));
+        let let_out = let_out.map(|(_, &number)| number).collect();
         let from_ms = window.t_from.saturating_mul(1000);
         let (mut relays_collected, mut relays_covered) = (0, 0);
         // No session gives every event of a restricted kind (docs/spec/data.md#silence).
@@ -244,7 +263,7 @@ impl CoverageAt {
         for (_, relay) in self.relays.range(first..=last) {
             if relay.read_ms.is_some_and(|at| at >= from_ms) {
                 relays_collected += 1;
-                relays_covered += u64::from(is_provable && relay.gave(window, is_let_out));
+                relays_covered += u64::from(is_provable && relay.gave(window, &let_out));
             }
         }
         Some(Covered {
