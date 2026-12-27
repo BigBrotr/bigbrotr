@@ -498,6 +498,9 @@ async fn told(
         }
     }
     let report = report?;
+    if let Some(day) = day {
+        day::open_log(job, &session, now, day).await?;
+    }
     // The end of the session frees the locks too, but some moments after the return.
     session.unlock(LOCK).await?;
     for table in &wanted {

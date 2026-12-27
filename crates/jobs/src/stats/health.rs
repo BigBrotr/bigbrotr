@@ -17,7 +17,6 @@ use bigbrotr_store::pg::rows::job;
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
-use super::day::step;
 use super::run::{self, Job, Session};
 use super::sql;
 use crate::Error;
@@ -172,7 +171,13 @@ async fn write(job: Job<'_>, session: &Session, day: Day, first: bool) -> Result
         },
         rounds,
     }));
-    step::insert(job, session, "relay_health_day_rows", &rows).await
+    let into = "relay_health_day_rows";
+    let mut text = format!("{} FORMAT JSONEachRow\n", sql::load(into)?);
+    for row in &rows {
+        text += &serde_json::to_string(row).map_err(Error::Json)?;
+        text.push('\n');
+    }
+    run::statement(job, session, &text, &[], into).await
 }
 
 /// A time from which the rows of a relay are evidence of it (`sql/relay_state_since.sql`).

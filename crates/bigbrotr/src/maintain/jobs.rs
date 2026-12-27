@@ -34,6 +34,7 @@ use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
 use bigbrotr_store::ops::{
     Checked, Facts, Hooks, OpsCmd, bulk, compact, repair, scrub, text_index,
 };
+use bigbrotr_store::pg::rows::job::STARTS;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
@@ -354,6 +355,21 @@ impl With {
 
     async fn session(&self) -> Result<Session, Error> {
         Session::open(self.job(&self.store)).await
+    }
+
+    /// Writes that this maintain ended the runs of the `job` rows `rows` itself, so their starts count no more (`begin`).
+    async fn stopped(&self, rows: &[String], now_ms: i64) {
+        let written = async {
+            let session = self.session().await?;
+            for row in rows {
+                let ended = json!({ "started_ms": now_ms, "done": false });
+                session.set_position(row, &ended).await?;
+            }
+            Ok::<_, Error>(())
+        };
+        if let Err(e) = written.await {
+            tracing::warn!(error = %e, "the stop of the jobs was not written: their runs count as cut ones");
+        }
     }
 
     /// Where the ranking stands, read on `store`.
@@ -811,16 +827,17 @@ impl Jobs {
         false
     }
 
-    /// Stops the jobs that run; each is due again. Returns whether one was heavy: the engine goes on with the
-    /// statement of a task that stopped, until a cancel.
-    async fn halt(&mut self, now_ms: i64) -> bool {
+    /// Stops the jobs that run; each is due again. Returns their `job` rows, for `With::stopped`, and whether one was
+    /// heavy: the engine goes on with the statement of a task that stopped, until a cancel.
+    async fn halt(&mut self, now_ms: i64) -> (Vec<String>, bool) {
         let running = std::mem::take(&mut self.running);
+        let rows = running.iter().map(|r| r.job.row()).collect();
         let heavy = running.iter().any(|r| r.job.heavy);
         for r in running {
             r.task.abort();
             self.take(r, now_ms).await;
         }
-        heavy
+        (rows, heavy)
     }
 
     /// A `migrate` waits for `lock` (`announced`; docs/spec/deploy.md#upgrade, step 2), or its session may be lost: the
@@ -834,10 +851,13 @@ impl Jobs {
         now_ms: i64,
         wait: Duration,
     ) {
-        let heavy = self.halt(now_ms).await;
+        let (halted, heavy) = self.halt(now_ms).await;
         let with = Arc::clone(&self.with);
         let tries = if announced || heavy { CANCEL_TRIES } else { 0 };
         let mut cancel = tokio::spawn(async move {
+            if !halted.is_empty() {
+                with.stopped(&halted, now_ms).await;
+            }
             for _ in 0..tries {
                 let Err(e) = with.cancel().await else {
                     break;
@@ -861,10 +881,12 @@ impl Jobs {
 
     /// The clean stop, before the last status row: no job runs after it.
     pub(crate) async fn stop(&mut self, now_ms: i64) {
-        if self.halt(now_ms).await {
+        let (halted, heavy) = self.halt(now_ms).await;
+        if !halted.is_empty() {
             let with = Arc::clone(&self.with);
             self.cancel = Some(tokio::spawn(async move {
-                if let Err(e) = with.cancel().await {
+                with.stopped(&halted, now_ms).await;
+                if heavy && let Err(e) = with.cancel().await {
                     tracing::warn!(error = %e, "the bulk statements were not cancelled");
                 }
             }));
@@ -949,6 +971,7 @@ async fn locked(
             }
         }
         _ => {
+            begin(&session, job, started_ms).await?;
             let ran = match run(job.work, with, now).await {
                 Ok(end) => Ran { started_ms, end },
                 Err(e) => failed(job, now, &e),
@@ -969,6 +992,16 @@ async fn locked(
         tracing::warn!(job = job.name, error = %e, "the lock of a job ended with its session");
     }
     Ok(ran)
+}
+
+/// Writes the start of a run of `job` in its `job` row, with the starts since the last run that ended: maintain was
+/// killed in the middle of each of them but the last one. The row of the end has none (`Ran::row`, `With::stopped`).
+async fn begin(session: &Session, job: &Job, started_ms: i64) -> Result<(), Error> {
+    let name = job.row();
+    let last = session.position(&name).await?.unwrap_or_default();
+    let starts = last[STARTS].as_i64().unwrap_or(0) + 1;
+    let row = json!({ "started_ms": started_ms, "done": false, STARTS: starts });
+    session.set_position(&name, &row).await
 }
 
 /// One run of `work` at `now`.

@@ -29,7 +29,7 @@ use bigbrotr_store::testkit::{self, Manual};
 use bigbrotr_store::writer::{Epoch, Lanes, Writer};
 use tokio_postgres::{Client, NoTls};
 
-use crate::rig::{A, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
+use crate::rig::{A, D, DAY, Ev, ONE, Rig, T, TABLES, WORKING, after, hex32};
 
 /// Every table at `day` with the state `ok`.
 pub(crate) fn all_at(day: i32) -> Vec<(String, i32, String)> {
@@ -369,7 +369,7 @@ async fn slices_equal_one_pass() {
     }
     let day = u16::try_from(D).unwrap();
     let session = Session::open(rig.job()).await.unwrap();
-    day::pass(rig.job(), &session, (day, day), ONE)
+    day::pass(rig.job(), &session, &WORKING, (day, day), ONE)
         .await
         .unwrap();
     let one = working(&rig).await;
@@ -378,7 +378,8 @@ async fn slices_equal_one_pass() {
                   ORDER BY query_start_time_microseconds";
     let logged: Vec<(String, String)> = rig.db.query_log(slices, 4).await;
     assert_eq!(logged.len(), 4, "one statement per slice and table");
-    day::pass(rig.job(), &session, (day, day), K).await.unwrap();
+    let pass = day::pass(rig.job(), &session, &WORKING, (day, day), K);
+    pass.await.unwrap();
     assert_eq!(working(&rig).await, one);
 
     let new = "SELECT count(), uniqExact(id), countIf(level = 'full'), countIf(kind = 30023 AND length(tags) = 2) \

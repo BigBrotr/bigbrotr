@@ -137,6 +137,21 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     Ok(waits || Mark::read(&session).await?.open || deletion_log::due(&session).await?)
 }
 
+/// A rebuild that brought its tables to the closed insert day `day` ends, under the job lock of the working tables: gives
+/// the day its headlines when no job of a day had opened it, as on the first closed day of an installation. The next run
+/// of the day job writes them. Not while a table lacks the day: the pass that brings it opens the day.
+pub(super) async fn open_log(
+    job: Job<'_>,
+    session: &Session,
+    now: SystemTime,
+    day: Day,
+) -> Result<(), Error> {
+    if !tables(job, session, now, &[]).await?.starts_by(day) {
+        Mark::read(session).await?.begin(session, day).await?;
+    }
+    Ok(())
+}
+
 /// Brings the statistics tables and the checks forward by one pass, up to the last closed insert day at `now`, within
 /// `limits`, and by one more after a pass that left a table out; `Report::waits`: another run goes on. `None`: another
 /// run or a rebuild holds the working tables, and nothing changed. A step that fails is in the report, and the tables
@@ -228,23 +243,13 @@ pub(super) async fn days(
             steps: Vec::new(),
         };
         let mut slices = Vec::new();
-        let steps = tables.needs_pass(first);
-        if steps || checks {
+        let mut wanted = tables.wanted(first);
+        if checks {
+            wanted.push(pass::FAULTS);
+        }
+        if !wanted.is_empty() {
             let start = Instant::now();
-            slices = if steps {
-                pass(job, session, days, limits.k).await?
-            } else {
-                pass::fill(
-                    job,
-                    session,
-                    &[pass::FAULTS],
-                    &[],
-                    days,
-                    0..=u64::MAX,
-                    limits.k,
-                )
-                .await?
-            };
+            slices = pass(job, session, &wanted, days, limits.k).await?;
             if checks {
                 let found = pass::faults(job, days, &slices).await?;
                 // With a prune that began since the start of the run, also one that has ended: left to the next run.
@@ -490,11 +495,19 @@ impl Tables {
         })
     }
 
-    /// Whether a step of the days from `first` on reads the working tables.
-    fn needs_pass(&self, first: Day) -> bool {
-        self.by_day().any(|(step, at)| {
-            step.reads_pass() && at.next() == Some(first) && self.reaches(step.table, first)
-        })
+    /// Whether a table of insert days gets the day `day`, or one before it, in this run.
+    fn starts_by(&self, day: Day) -> bool {
+        self.by_day()
+            .any(|(step, at)| !step.of_census() && at.next().is_some_and(|next| next <= day))
+    }
+
+    /// What the steps of the days from `first` on read in the working tables: after a run that stopped, only what the
+    /// tables that lack these days need.
+    fn wanted(&self, first: Day) -> Vec<&'static str> {
+        self.by_day()
+            .filter(|(step, at)| at.next() == Some(first) && self.reaches(step.table, first))
+            .flat_map(|(step, _)| step.pass.iter().copied())
+            .collect()
     }
 
     /// Whether `step` runs now for the days `first` to `last`: each table that it reads holds them.

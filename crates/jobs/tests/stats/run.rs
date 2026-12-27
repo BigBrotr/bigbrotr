@@ -16,7 +16,7 @@ use crate::authors::three_days;
 use crate::day_job::{all_at, bounds, session as pg, working};
 use crate::monthly::{self as months, TABLE};
 use crate::overlap::{REPLICATION, REPLICATION_DIRECT};
-use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, WORKING, after, hex32};
 
 const LOWEST: [u8; 32] = [0; 32];
 const HIGHEST: [u8; 32] = [0xff; 32];
@@ -138,7 +138,7 @@ async fn heavy(rig: &Rig, n: u64, second: &str, author: &str) {
 async fn pass(rig: &Rig, store: &Store) -> Result<(), bigbrotr_jobs::Error> {
     let session = Session::open(rig.job()).await.unwrap();
     let day = u16::try_from(D).unwrap();
-    day::pass(rig.job_on(store), &session, (day, day), ONE)
+    day::pass(rig.job_on(store), &session, &WORKING, (day, day), ONE)
         .await
         .map(|_| ())
 }
