@@ -355,7 +355,7 @@ async fn facets_of_each_event() {
 async fn day_new_reads_winner() {
     let rig = Rig::new().await;
     rig.ch("SYSTEM STOP MERGES events").await;
-    let of = |n: u64| Ev::new(30_023, &me(), T + n, &hex32(0xf0, n), D).tag(&["d", "a"]);
+    let of = |n: u64| Ev::new(5, &me(), T + n, &hex32(0xf0, n), D).tag(&["d", "a"]);
     let full: Vec<Ev> = (1..=2)
         .map(|n| of(n).tag(&["t", "x"]).text("text"))
         .collect();

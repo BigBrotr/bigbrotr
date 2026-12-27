@@ -2,7 +2,7 @@
 -- slice reads events again: its key begins with the kind and the author, and a slice is a range {a} to {b} of
 -- created_at with the ids {i} to {j}. A statement copies whole months, or the authors {p} to {q} of one
 -- (docs/spec/statistics.md#one-copy). No grouping: each row of a key is a row here. {bodies}: with false the tags are
--- not read. With {facets} true each row has its facets (docs/spec/statistics.md#day-tags), and the copy takes two
+-- not read; with true the requests to delete keep them, and an addressable event its d tag. With {facets} true each row has its facets (docs/spec/statistics.md#day-tags), and the copy takes two
 -- sends: with {content} true the kinds whose content is read, with {content} false every other kind, and then no
 -- content is read. With {receipts} true a zap receipt has what it states. {kinds}: only these kinds; none: every kind.
 -- {restricted}: the kinds that a relay serves only to a party: a facet table names no word of them. {events}: the table
@@ -50,8 +50,8 @@ WITH
       invoice, head, if(tenths % 10 = 0 AND tenths <= 21000000000000000000, toUInt64(intDiv(tenths, 10)), 0),
       matches, request_amounts, p, e, sender), receipt_4) AS receipt_5
 SELECT kind, pubkey, created_at, id, content_len, level,
-       if({bodies:Bool} AND (kind IN (0, 3, 5, 62) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999),
-          tags, []),
+       if({bodies:Bool} AND kind IN (5, 62), tags, []),
+       arrayFirst(t -> t[1] = 'd', if({bodies:Bool} AND kind BETWEEN 30000 AND 39999, tags, []))[2],
        if(level = 'meta', [], arrayConcat(
      -- the facets of the tags
      if(NOT {facets:Bool} OR kind IN one_time_kinds OR has({restricted:Array(UInt16)}, kind), [], arrayDistinct(arrayConcat(

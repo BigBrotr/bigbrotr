@@ -185,6 +185,63 @@ async fn slice_over_the_limit_is_cut() {
     );
 }
 
+// Property: a day whose authors do not fit one statement ends in one pass: each step that holds them is cut, the spill
+// that would hide it off, and the tables are those of a run with no limit. Source of truth: that run, and
+// `system.query_log`, where each of these steps was refused its memory.
+#[tokio::test]
+async fn a_day_of_many_authors_is_cut() {
+    const STEPS: [&str; 5] = [
+        "author_day",
+        "author_kind",
+        "current",
+        "author_relay",
+        "author_counts",
+    ];
+    let rig = Rig::new().await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+         SELECT 30078, SHA256(toString(number)), {T} + number % 7200, SHA256(concat('id', toString(number))), \
+                [['d', hex(SHA256(toString(number)))]], 1, 'full', {D} FROM numbers(200000)"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, 1, 'live', 0, toDateTime64({T}, 3, 'UTC'), {D}, kind FROM events"
+    ))
+    .await;
+    let sums = async || {
+        let mut sums = Vec::new();
+        for table in STEPS {
+            let sum = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
+            sums.extend(rig.read(&sum).await);
+            rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+        }
+        sums
+    };
+    rig.run(D).await;
+    let whole = sums().await;
+
+    for table in rig::TABLES {
+        rig.checkpoint(table, D - 1, "ok").await;
+    }
+    rig.ch("TRUNCATE TABLE day_new").await;
+    let limit = "max_memory_usage = 30000000, max_bytes_before_external_group_by = 0, \
+                 max_bytes_ratio_before_external_group_by = 0";
+    let store = limited(&rig, limit).await;
+    let report = day::run(rig.job_on(&store), after(D), ONE).await;
+    let report = report.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let passes = report.days.iter().filter(|done| done.pass.is_some());
+    assert_eq!(passes.count(), 1);
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    assert_eq!(sums().await, whole);
+    for table in STEPS {
+        let sent = sent(&rig, table, 4).await;
+        assert!(sent.iter().all(Sent::whole_or_cut), "{table}: {sent:?}");
+        assert!(sent.iter().any(|sent| sent.code != 0), "{table}: {sent:?}");
+    }
+}
+
 // Property: 40,000 events with one `created_at`, the last one that a relay can send, give the rows of one slice when that
 // slice does not fit: its parts are ranges of the ids that leave none between them. Source of truth: the pass with no
 // limit, and `system.query_log`.

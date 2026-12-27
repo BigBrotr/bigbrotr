@@ -40,6 +40,8 @@ Release: v0.4
 
 **Failure.** A step that fails sets `state = 'failed'` on its table and keeps its `done_ins`; the steps that come after it in the order of dependencies wait for it, and the other tables go on. The run then makes one more pass, so a table that fails at every try is the oldest one in each run and still holds back no other one. `maintain` tries the failed table again at the next check; a failed `author_kind` or `current` is rebuilt instead ([#sum-once](#sum-once)). Its delay grows and the `DerivedLag` alert fires after 24 h ([flow.md#alerts](flow.md#alerts)). A table without a `derived` row is new (a migration added it): `maintain` builds it with a rebuild ([#rebuild](#rebuild)), which creates the row.
 
+<a id="pass-kept"></a>**A pass is kept until the next one.** The working tables stay after a run, and the position of the job `day_pass` says what they hold: the days, the tables that were filled and the rows in each, the version of the relay map, the last removal and a hash of the statements. The pass writes it at its end, not when a removal or a new map came meanwhile, and the next fill, of a day or of a rebuild, takes it away before it makes the first table new. A run that needs working tables for the same days, with all of this as it was, reads them as they are. So a step that failed costs the next run that step alone, and so does a run that `maintain` had to stop after its pass (tests `day::a_failed_step_needs_no_second_pass`, `day::a_killed_day_goes_on`). When other days wait too, the run that met the failure takes them, and the pass of the table left behind is made again.
+
 <a id="slices"></a><a id="day-slices"></a><a id="wide-day"></a>**Slices.** The job never holds the keys of a whole day in memory. A slice is a range of `created_at` with at most K rows of day *d*, counted in the tables that the fill reads: the `sightings` rows and the `events` rows of the two counts below together for the day job, the `events` rows alone for a fill that reads only `events` (the rebuild of `kind_day`, `author_kind`, `author_day`, `deletion` or `facet_month`); K is the jobs memory divided by 400 B (start value): 5.8 M rows at `memory = "11GB"`, 1.2 M at `"3GB"` ([#limits](#limits)); the statements that hold no key take 4 K ([#streams](#streams)); a slice that does not fit is cut in two ([#slice-cut](#slice-cut)). One query per record table counts the rows of day *d* per `created_at` hour:
 
 ```sql
@@ -74,7 +76,7 @@ With 1 and with 28 threads, and with 4 and with 28 insert threads, the first two
 
 A day costs what it changed. Live data touches the newest one or two months and a few late rows: the late-row test read one month in 0.67 s (measured). A day with rows spread over every month (a history import, from v0.5 every audit day) reads every granule that holds one of its keys, at most the whole `sightings` table: 3.23 G rows in 20.9 s per test corpus day (measured), about 10.5 to 22 min at 10 G events (estimate, linear). The job cannot skip old months: a late row in any month changes its statistics.
 
-**The day pass.** Working tables, made new at the start of each pass ([#working-new](#working-new)) and filled slice by slice; each step reads them once. After a crash the next run fills again those that the steps left read. Two lists from `prune_log` enter the pass as parameters: `{removed_ev}`, the partition values (`mon(created_at)`, [data.md#conventions](data.md#conventions)) of the months removed as a whole from `events` (`what` = `months` or `keep`), and `{removed_sg}`, the same for `sightings` (`months`, `keep` or `provenance`). A row of a removed month is marked `readded` and counts only there ([#rules](#rules)).
+**The day pass.** Working tables, made new at the start of each pass ([#working-new](#working-new)) and filled slice by slice; each step reads them once. They hold no tag that a step does not read: those of a request to delete, and the `d` of an addressable event. Two lists from `prune_log` enter the pass as parameters: `{removed_ev}`, the partition values (`mon(created_at)`, [data.md#conventions](data.md#conventions)) of the months removed as a whole from `events` (`what` = `months` or `keep`), and `{removed_sg}`, the same for `sightings` (`months`, `keep` or `provenance`). A row of a removed month is marked `readded` and counts only there ([#rules](#rules)).
 
 The pass and every step file take a range of insert days `{d1}` to `{d2}`. The day job runs them with the days of the pass and the key filter `{keys}`; a rebuild runs the same files with `d1 = 0`, `d2 = D` and no key filter ([#rebuild](#rebuild)), so the two cannot differ in a count. Where an example of this file names one day `{d}`, its file takes the first insert day of the row (`mi` of a pair, `fi` of an event, `x` of a change). A step that joins a table of the current state (`write_relay_span` in `relay_lag`, `current` and `deletion` in `relay_removal_month`) reads it as of the last day of the pass, as a rebuild does.
 
@@ -86,7 +88,8 @@ The pass and every step file take a range of insert days `{d1}` to `{d2}`. The d
 CREATE TABLE bigbrotr.day_bodies (
   kind UInt16, pubkey FixedString(32), created_at UInt64, id FixedString(32), content_len UInt32,
   level Enum8('meta' = 10, 'lean' = 20, 'full' = 30),
-  tags Array(Array(String)),   -- only for kinds 0, 3, 5, 62, 10000-19999, 30000-39999; else []
+  tags Array(Array(String)),   -- only for kinds 5 and 62; else []
+  d String,                    -- the value of the first d tag, only for kinds 30000-39999; else ''
   facets Array(Tuple(String, String)),  -- the (facet, value) pairs of the row (#day-tags); [] at meta, and in a rebuild whose tables read none
   receipt Array(Tuple(          -- what a zap receipt states, one element (#zap-month); [] for every other event, at meta, and when no table asks for it
     class   Enum8('counts' = 1, 'invalid' = 2, 'implausible' = 3, 'self' = 4, 'receiver_signed' = 5),
@@ -128,7 +131,8 @@ CREATE TABLE bigbrotr.day_events (
 CREATE TABLE bigbrotr.day_new (
   kind UInt16, pubkey FixedString(32), created_at UInt64, id FixedString(32),
   content_len UInt32, level Enum8('meta' = 10, 'lean' = 20, 'full' = 30),
-  tags Array(Array(String)),   -- only for kinds 0, 3, 5, 62, 10000-19999, 30000-39999; else []
+  tags Array(Array(String)),   -- only for kinds 5 and 62; else []
+  d String,                    -- the value of the first d tag, only for kinds 30000-39999; else ''
   fi UInt16,                   -- the first insert day of the event
   arrival DateTime64(3),       -- first sighting among the pairs with mi <= fi, or the end of day fi when there is none
   readded UInt8,               -- 1: the created_at month of the key is in {removed_ev}
@@ -152,7 +156,7 @@ First the copy, for all `created_at` at once, and its old rows for the slices of
 ```sql
 INSERT INTO bigbrotr.day_bodies
 SELECT kind, pubkey, created_at, id, content_len, level,
-       if(kind IN (0, 3, 5, 62) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999, tags, []),
+       if(kind IN (5, 62), tags, []), if(kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', tags)[2], ''),
        if(level = 'meta', [], arrayConcat({facets}, if({content} AND level = 'full', {content_facets}, []))),   -- #day-tags
        {receipt},   -- of a kind 9735 with its tags, by the rules of #zap-month; else []
        ver, ins
@@ -212,12 +216,12 @@ SETTINGS optimize_aggregation_in_order = 1;
 
 -- New in d1..d2: the first body row of the key has ins = fi. Checked on the body store, never on sightings
 INSERT INTO bigbrotr.day_new
-SELECT e.kind, e.pubkey, e.created_at, e.id, e.content_len, e.level, e.tags, e.fi,
+SELECT e.kind, e.pubkey, e.created_at, e.id, e.content_len, e.level, e.tags, e.d, e.fi,
        if(de.x = 0, toDateTime64(toDate(e.fi) + 1, 3, 'UTC'), de.fs),
        has({removed_ev}, mon(e.created_at)), e.facets, e.receipt
 FROM (SELECT kind, pubkey, created_at, id, any(content_len) AS content_len,      -- the file groups only the keys with two rows
-             argMax(level, ver) AS level, argMax(tags, ver) AS tags, argMax(facets, ver) AS facets,
-             argMax(receipt, ver) AS receipt,                 -- of the row that FINAL keeps
+             argMax(level, ver) AS level, argMax(tags, ver) AS tags, argMax(d, ver) AS d,
+             argMax(facets, ver) AS facets, argMax(receipt, ver) AS receipt,                 -- of the row that FINAL keeps
              min(ins) AS fi
       FROM bigbrotr.day_bodies
       WHERE created_at >= {a} AND created_at <= {b}
@@ -245,7 +249,7 @@ Run on a fixture (ClickHouse 26.8.59.11; 60,000 events, 83,741 sighting rows, 11
 
 A failure before that statement leaves the table as it was, and the step runs again from the drop. A `<table>_next` kept from before a migration would not match the table: an attach from it is refused (code 122), and an exchange swaps the old columns in with no error (measured). An attach from an empty `<table>_next` changes nothing. `ALL` and not `tuple()`: the engine refuses that one on a table with a partition key, as `author_relay` (code 248, measured). Measured on ClickHouse 26.8.59.11: 3,000 reads during 300 partition replaces saw each time one whole version, and 3,000 reads during 300 attaches of a source of 3 parts never saw a part of it. So it is with two partitions, as `author_kind` and `author_relay` have them: 223 reads during 600 attaches of 3 parts in each saw no attach by half (26.8.73).
 
-<a id="parts"></a>**A step in slices.** `delay_first` and `relay_lag` join two working tables, and that join of a whole day does not fit one statement, no more than the authors of every cited event of a day do (`cited_day`). So their file runs once per slice of the pass, cut as [#slice-cut](#slice-cut) says; that of `zap_month` and of `zap_signer_month`, whose rows are few beside those that a slice counts, runs once for all of them, and is cut in the same way. Two slices can have rows of one key, and the engine of the table would keep one of the two. So the slices go into `<table>_part`, a plain `MergeTree` that no migration holds and that each run makes new as it makes `<table>_next`; then `<table>_sum.sql` writes `<table>_next` from it, and `<table>_part` is dropped. The parts that a merge of it replaced go at once (`old_parts_lifetime = 0`). `author_dist` has such a table for its lists ([#lists-once](#lists-once)). A rebuild does the same over all of its months ([#rebuild](#rebuild), step 4). <a id="range-slices"></a>`arrival_spread` and `relay_removal_month` read the record itself and no working table. Their slices count the rows that the step starts from, so a day of few rows is one statement and a cut halves what the statement holds: for `arrival_spread` the sightings with an insert day 8 to 7 days before the pass, for `relay_removal_month` the `transitions` of its days (test `range::cut_by_the_day`). Their rows go the same way. The horizons and the audits of `relay_removal_month` are windows, which no id cuts: a second statement, `relay_removal_month_windows.sql`, adds them once.
+<a id="parts"></a>**A step in slices.** `delay_first` and `relay_lag` join two working tables, and that join of a whole day does not fit one statement, no more than the authors of every cited event of a day do (`cited_day`). And a statement that groups by the author holds a row for each author of its events, so its memory grows with the day: `author_day`, `author_kind`, `author_relay`, `author_counts` and `current`. The spill does not hold it: each spilled part has a buffer in the merge (on staging `current` failed at 1.30 GiB after 167 spills). So the file of each of these runs once per slice of the pass, cut as [#slice-cut](#slice-cut) says; that of `zap_month` and of `zap_signer_month`, whose rows are few beside those that a slice counts, runs once for all of them, and is cut in the same way. Two slices can have rows of one key. The engines of `author_day`, `author_kind` and `current` make the right one of the two, so their slices go into `<table>_next`; that of any other table would keep one of the two. So the slices go into `<table>_part`, a plain `MergeTree` that no migration holds and that each run makes new as it makes `<table>_next`; then `<table>_sum.sql` writes `<table>_next` from it, and `<table>_part` is dropped. The parts that a merge of it replaced go at once (`old_parts_lifetime = 0`). `author_dist` has such a table for its lists ([#lists-once](#lists-once)). A rebuild does the same over all of its months ([#rebuild](#rebuild), step 4). <a id="range-slices"></a>`arrival_spread` and `relay_removal_month` read the record itself and no working table. Their slices count the rows that the step starts from, so a day of few rows is one statement and a cut halves what the statement holds: for `arrival_spread` the sightings with an insert day 8 to 7 days before the pass, for `relay_removal_month` the `transitions` of its days (test `range::cut_by_the_day`). Their rows go the same way. The horizons and the audits of `relay_removal_month` are windows, which no id cuts: a second statement, `relay_removal_month_windows.sql`, adds them once.
 
 <a id="working-new"></a>**A working table is made new, never truncated.** A statement whose client is gone runs on in the engine, and `TRUNCATE` does not stop it: its later blocks land in the truncated table, and the next run counts them with its own rows. Measured on ClickHouse 26.8.59.11: a fill of 400 rows whose client was killed after 40 rows, then `TRUNCATE`, wrote the other 360 rows into the table; into a table made new it wrote none. So a run makes each working table new before its first fill, as a `<table>_next`: it makes `<table>_next` new, then `EXCHANGE TABLES <table>_next AND <table>`, then `DROP TABLE <table>_next`, with the drop settings of [data.md#drop-limits](data.md#drop-limits). The late blocks follow the old table, which is dropped, and the schema file stays the one place of the columns. The day job does it at the start of each pass, a rebuild before each month, a monthly run at its start: `day_bodies`, `day_pairs`, `day_events`, `day_new`, `day_tags`, `day_faults`, `list_versions`, `month_bodies`, `month_events`, `author_month_work`, `holder_groups` and `absence_pairs`; the ranking at the start and the end of a run: `rank_seeds`, `rank_targets`, `rank_follows`, `rank_nodes` and `rank_scores` ([#rank-steps](#rank-steps)).
 
@@ -898,10 +902,13 @@ SELECT 'month', toStartOfMonth(day) AS start, uniqExact(pk8), {d2}
 FROM bigbrotr.author_day
 WHERE toStartOfMonth(day) IN (SELECT DISTINCT toStartOfMonth(toDate(toDateTime(least(created_at, 4294967295))))
                               FROM bigbrotr.day_new WHERE readded = 0 AND kind NOT IN bigbrotr.one_time_kinds)
-GROUP BY start;                          -- the same for 'day' (start = day) and 'week' (start = toMonday(day))
+GROUP BY start                           -- the same for 'day' (start = day) and 'week' (start = toMonday(day))
+SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1000000;
 ```
 
 An author is active on day D when it has a stored event with `created_at` on D whose kind is not one that one-time keys sign ([#author-kind](#author-kind)): every key in `author_day` is an author ([README.md#vocabulary](README.md#vocabulary)), and no one-time key is. Why: one NIP-17 message makes two or more gift wraps, each with its own key. On the test corpus the monthly active keys of April 2026 are 2,141,660 with the kind 1059 events and 302,262 authors without them (measured with DuckDB), so a count with the wraps is 7.1 times the authors. The active-authors document carries `one_time_keys`, the keys whose every stored event is of such a kind: it reads the count from `author_dist` ([#author-dist](#author-dist)), which is computed at each month end, so the count is as of the last month end and not of the cut of the answer.
+
+A day can touch every period, so a statement that held all of them would grow with the archive. The key of `author_day` begins with the day, and in its order the statement holds the authors of one period at a time. Measured on 72 M rows, 180 days of 400,000 authors, with a limit of 454 MiB (ClickHouse 26.8.73, 2 threads): the days and the weeks failed with a hash table, spill and all, and took 170 and 169 MiB in the order; the months took 198.
 
 Questions: q-74, q-75 (retention cohorts: entry by the first `created_at` of the author from `author_kind`, activity from `author_day`, one axis). Needs: any level, any provenance. Measured `author_day`: 274 MB, 8 B per row, with the kind 1059 rows (measured on the earlier definition); without them 25,751,235 rows of (day, key) in place of 34,327,850 (measured with DuckDB on the test corpus), about 206 MB (estimate at 8 B per row); 0.47 s per day; DAU of a month 5 ms (direct 88 ms); MAU over all months 0.60 s (direct 1.07 s) (times measured on the earlier definition). `pk8` collisions at 16.1 M authors: about 7.0 × 10⁻⁶ pairs (estimate). `active_authors` exists because MAU computed with `uniqExact` at read time slowed the writer at 32 clients (measured); a read of `active_authors` is one row. Neither table keeps `ins`, so active authors at an earlier cut cannot be computed again (a late event adds an author to an old day for ever): a request with `as_of` gets `422 cut-not-kept`, and a SQL recipe gives the number at a cut from the record ([api.md#cut](api.md#cut)).
 
@@ -923,14 +930,13 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 
 INSERT INTO bigbrotr.current          -- a sum: written once (#sum-once)
 SELECT kind, pubkey,
-       if(kind >= 30000, arrayElement(arrayFilter(t -> t[1] = 'd', tags), 1)[2], '') AS dt,
-       max((created_at, bitNot(id))), count()
+       d, max((created_at, bitNot(id))), count()
 FROM bigbrotr.day_new
 WHERE (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999
        OR kind BETWEEN 30000 AND 39999)
   AND created_at <= toUInt64(toUnixTimestamp(arrival)) + 86400     -- the future rule
   AND readded = 0
-GROUP BY kind, pubkey, dt;
+GROUP BY kind, pubkey, d;
 ```
 
 The rules (winner, future rule, marks) are in [data.md#current-state](data.md#current-state). Questions: q-23, q-24, q-25 (also direct), q-26, q-29 (with `deletion`). Needs: any level. Measured: 20,993,745 winners (kind 0: 6,778,477; kind 3: 6,410,641; kind 10002: 1,879,050; addressable: 5,683,855) of 25,652,715 versions; 1.46 GB; 1.31 s per day; rebuild 70.1 s, 38.6 GB; kind 3 equal to the record over all time; latest kind 0 of 10,000 pubkeys 22–26 ms (direct 33–36 ms). Exit test: the latest kind 0 of one author reads in less than 20 ms (start value).
