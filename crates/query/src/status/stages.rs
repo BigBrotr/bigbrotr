@@ -1,7 +1,7 @@
 //! `stages.collect` of the `governor` row: the part that collect gives the governor at its own 10 s tick, and the
 //! bottleneck rule that reads it (docs/spec/flow.md#status). `status` owns this shape; collect fills it (#1416).
 
-use bigbrotr_core::doc::{CollectRelays, Ingest, every_key_required};
+use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, every_key_required};
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +94,36 @@ pub struct History {
     /// The memory of collect is short: no session of history starts until it is below 3/4 of its limit.
     #[serde(default)]
     pub memory_hold: bool,
+    /// What it received since the first start; `None` before the read of the sessions.
+    pub received: Option<Received>,
+    /// The bytes that all but live received in a second, in the last hour.
+    #[serde(default)]
+    pub bytes_per_s_1h: f64,
+    /// `HistoryLeft::reached`.
+    pub reached: Option<String>,
+    #[serde(default)]
+    pub waits: HistoryWaits,
+    /// `None` while no pace is known.
+    pub ends: Option<Ends>,
+}
+
+/// The sums of the closed history sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Received {
+    pub events: u64,
+    pub bytes: u64,
+}
+
+/// When history ends at the pace of the last 24 h, in days (docs/spec/flow.md#history-days).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ends {
+    /// The host that ends last at its own pace.
+    pub host: String,
+    pub host_days: f64,
+    /// All that is left at the pace of all.
+    pub all_days: f64,
 }
 
 /// The rows of `status collect` that collect measures, with each value of the bottleneck rule. The rows of the
@@ -372,6 +402,56 @@ impl Stage {
     }
 }
 
+/// What holds history (docs/spec/flow.md#history-limit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    Disk,
+    Transfer,
+    Memory,
+    /// The engine takes the writes no faster, or answers the reads of history no faster.
+    Database,
+    Processor,
+    Bandwidth,
+    Sockets,
+    HostPace,
+    HourlyConnections,
+    RelayWait,
+    /// The relays are asked now and answer no faster.
+    Answers,
+}
+
+impl Limit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Limit::Disk => "disk",
+            Limit::Transfer => "transfer",
+            Limit::Memory => "memory",
+            Limit::Database => "database",
+            Limit::Processor => "processor",
+            Limit::Bandwidth => "bandwidth",
+            Limit::Sockets => "sockets",
+            Limit::HostPace => "host_pace",
+            Limit::HourlyConnections => "hourly_connections",
+            Limit::RelayWait => "relay_wait",
+            Limit::Answers => "answers",
+        }
+    }
+
+    /// What most of the relays of `waits` wait for. Of two that hold as many, the one that a person can change less.
+    pub fn of_most(waits: &HistoryWaits) -> Limit {
+        let counts = [
+            (Limit::Answers, waits.asked),
+            (Limit::HostPace, waits.host_pace),
+            (Limit::HourlyConnections, waits.hourly_connections),
+            (Limit::RelayWait, waits.relay_wait),
+            (Limit::Memory, waits.memory),
+            (Limit::Sockets, waits.sockets),
+        ];
+        let most = counts.into_iter().rev().max_by_key(|(_, relays)| *relays);
+        most.map_or(Limit::Answers, |(limit, _)| limit)
+    }
+}
+
 /// Every value that the bottleneck rule reads, from the governor row, `stages.collect` and the limits of the file.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Inputs {
@@ -403,7 +483,9 @@ pub struct Inputs {
     /// The history credit of collect, bytes; `None` while its part is stale: the tick of a job writes credit 0 then
     /// (docs/spec/flow.md#governor).
     pub credit: Option<u64>,
-    pub hosts_holding: u32,
+    /// What stops all of history: the disk, the traffic of the day or the memory of collect.
+    pub stopped: Option<Limit>,
+    pub waits: HistoryWaits,
 }
 
 /// `a` is at least 90% of `b`.
@@ -476,11 +558,29 @@ impl Inputs {
         if let Some(stage) = self.at_limit() {
             return stage;
         }
-        match (self.work_left, self.hosts_holding > 0) {
-            (true, true) => Stage::Hosts,
-            (true, false) => Stage::Sockets,
-            (false, _) => Stage::None,
+        if !self.work_left {
+            return Stage::None;
         }
+        match Limit::of_most(&self.waits) {
+            Limit::HostPace | Limit::HourlyConnections => Stage::Hosts,
+            _ => Stage::Sockets,
+        }
+    }
+
+    /// What holds history, by the rule of docs/spec/flow.md#history-limit; `None` with nothing left.
+    pub fn held_by(&self) -> Option<Limit> {
+        if !self.work_left {
+            return None;
+        }
+        let of_all = self.stopped.or(match self.bottleneck() {
+            Stage::Engine | Stage::Chain | Stage::Writer | Stage::Dedupe => Some(Limit::Database),
+            Stage::Admission => Some(Limit::Processor),
+            Stage::Permits | Stage::Wanted => Some(Limit::Memory),
+            Stage::Sockets | Stage::Hosts | Stage::Bandwidth | Stage::None => {
+                at_bandwidth(self.history_bytes_60s, self.bandwidth).then_some(Limit::Bandwidth)
+            }
+        });
+        Some(of_all.unwrap_or_else(|| Limit::of_most(&self.waits)))
     }
 }
 
@@ -512,7 +612,11 @@ mod tests {
             live_pool: 152 * MB,
             history_bytes: 100 * MB,
             credit: Some(640 * MB),
-            hosts_holding: 0,
+            stopped: None,
+            waits: HistoryWaits {
+                asked: 214,
+                ..HistoryWaits::default()
+            },
         }
     }
 
@@ -734,18 +838,48 @@ mod tests {
                 false,
             ),
             (
-                "a host holds a due request",
+                "most relays wait for the pace of their host",
                 Inputs {
-                    hosts_holding: 1,
+                    waits: HistoryWaits {
+                        host_pace: 215,
+                        ..calm().waits
+                    },
                     ..calm()
                 },
                 Stage::Hosts,
                 false,
             ),
             (
-                "a host holds, no work left",
+                "most relays wait for a new connection",
                 Inputs {
-                    hosts_holding: 1,
+                    waits: HistoryWaits {
+                        hourly_connections: 215,
+                        ..calm().waits
+                    },
+                    ..calm()
+                },
+                Stage::Hosts,
+                false,
+            ),
+            (
+                "one relay waits for the pace of its host",
+                Inputs {
+                    waits: HistoryWaits {
+                        host_pace: 1,
+                        ..calm().waits
+                    },
+                    ..calm()
+                },
+                Stage::Sockets,
+                false,
+            ),
+            (
+                "a relay waits for its host, no work left",
+                Inputs {
+                    waits: HistoryWaits {
+                        host_pace: 1,
+                        ..HistoryWaits::default()
+                    },
                     ..none_left
                 },
                 Stage::None,
@@ -771,6 +905,97 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    // status::names_what_holds_history. Property: what holds all of history is named before what holds a relay; else the
+    // limit that holds the most relays with history left is, not the first one that holds any; with nothing left none is.
+    // One case for each word. Source of truth: docs/spec/flow.md#history-limit, the counts written here by hand.
+    #[test]
+    fn names_what_holds_history() {
+        let waits = HistoryWaits {
+            asked: 5,
+            host_pace: 4,
+            host_pace_at_key: 0,
+            hourly_connections: 3,
+            relay_wait: 2,
+            memory: 1,
+            sockets: 1,
+        };
+        let of = |change: fn(&mut HistoryWaits)| {
+            let mut i = Inputs { waits, ..calm() };
+            change(&mut i.waits);
+            i
+        };
+        let calm = of(|_| {});
+        let cases = [
+            ("answers", calm),
+            ("host_pace", of(|w| w.host_pace = 6)),
+            ("hourly_connections", of(|w| w.hourly_connections = 6)),
+            ("relay_wait", of(|w| w.relay_wait = 6)),
+            ("sockets", of(|w| w.sockets = 6)),
+            ("memory", of(|w| w.memory = 6)),
+            // As many: the one that no key changes.
+            ("host_pace", of(|w| (w.host_pace, w.sockets) = (6, 6))),
+            (
+                "bandwidth",
+                Inputs {
+                    history_bytes_60s: 60 * 60 * MB,
+                    ..of(|w| w.host_pace = 6)
+                },
+            ),
+            (
+                "database",
+                Inputs {
+                    parts: Some(301.0),
+                    ..calm
+                },
+            ),
+            (
+                "database",
+                Inputs {
+                    waiting: DEDUPE_WAITING,
+                    ..calm
+                },
+            ),
+            (
+                "processor",
+                Inputs {
+                    verify_busy: Some(0.95),
+                    ..calm
+                },
+            ),
+            (
+                "memory",
+                Inputs {
+                    history_bytes: 640 * MB,
+                    ..calm
+                },
+            ),
+            // What stops history comes before what makes it slow.
+            (
+                "disk",
+                Inputs {
+                    stopped: Some(Limit::Disk),
+                    parts: Some(301.0),
+                    ..calm
+                },
+            ),
+            (
+                "transfer",
+                Inputs {
+                    stopped: Some(Limit::Transfer),
+                    ..calm
+                },
+            ),
+        ];
+        for (want, input) in cases {
+            assert_eq!(input.held_by().map(Limit::as_str), Some(want), "{input:?}");
+        }
+        let done = Inputs {
+            work_left: false,
+            ..calm
+        };
+        assert_eq!(done.held_by(), None);
     }
 
     fn inputs() -> impl Strategy<Value = Inputs> {
@@ -821,7 +1046,12 @@ mod tests {
                 live_pool: d.1,
                 history_bytes: d.2,
                 credit: d.3,
-                hosts_holding: d.4,
+                stopped: None,
+                waits: HistoryWaits {
+                    asked: 1,
+                    host_pace: d.4,
+                    ..HistoryWaits::default()
+                },
             })
     }
 

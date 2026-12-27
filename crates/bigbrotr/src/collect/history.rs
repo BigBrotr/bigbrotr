@@ -60,6 +60,8 @@
 //! asks them and those of them that are done; and of the body fetch, the bodies that came and since when the oldest
 //! session waits on its wanted ids (docs/spec/flow.md#status).
 
+mod progress;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
@@ -1536,6 +1538,7 @@ impl Runner {
         // (`Inputs::nip77`; docs/spec/flow.md#neg).
         let mut asked = HashSet::new();
         let mut held_hosts = HashMap::new();
+        let mut waits = HashMap::new();
         if let Some(coverage) = &mut self.coverage {
             self.served = coverage.served(now);
         }
@@ -1559,7 +1562,12 @@ impl Runner {
                 .filter(|u| self.parts.table.paused(u).is_some() || !(can || self.down(relay)));
             if let Some(u) = &held {
                 held_hosts.insert(relay, u.host().to_owned());
-            } else if can
+            }
+            if let Some(wait) = self.wait_of(relay, can, held.as_ref(), now_ms) {
+                waits.insert(relay, wait);
+            }
+            if held.is_none()
+                && can
                 && !(self.probing.contains(&relay)
                     || self.asked.get(&relay).is_some_and(|a| a.late)
                     || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
@@ -1613,16 +1621,7 @@ impl Runner {
             .keys()
             .filter_map(|r| held_hosts.get(r).cloned())
             .collect();
-        let mut months = plan::Months::default();
-        for relay in &inputs.relays {
-            months += plan::months(relay, &inputs);
-        }
-        self.parts.tally.history(
-            inputs.relays.iter().map(|r| r.id).collect(),
-            left.keys().copied().collect(),
-            holding,
-            months,
-        );
+        let mut progress = self.progress(&inputs, &left, holding, now_ms);
         let of_revisits = self.revisit(&mut inputs, &live, &left, &mut asked);
         let mut relays = std::mem::take(&mut inputs.relays);
         relays.retain(|r| asked.contains(&r.id));
@@ -1646,6 +1645,11 @@ impl Runner {
         }
         lacks.extend(of_revisits);
         self.lacks = lacks;
+        let class = |r: &RelayId| probes.get(r).and_then(|p| p.probe.class);
+        progress.left = (left.into_keys())
+            .map(|r| (r, self.wait(r, &waits, class(&r), inputs.nip77)))
+            .collect();
+        self.parts.tally.history(progress);
         Ok(())
     }
 
@@ -2317,6 +2321,7 @@ impl Runner {
                 window: e.window,
                 started_ms: e.started_ms,
                 ended_ms: e.ended_ms,
+                found: e.found,
                 bytes: e.bytes,
             };
             self.sent.insert(session, sent);

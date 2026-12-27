@@ -11,6 +11,7 @@ use super::super::form::{
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
+use super::history::why_no_faster;
 use super::{
     LABEL, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use, reads_nothing,
     relay_facts, runs, state_mark,
@@ -19,7 +20,7 @@ use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
 use crate::status::stages::{
-    DEDUPE_WAITING, LIVE_LAG_S, PARTS_HOT, PARTS_STOP, Stages, at_bandwidth,
+    DEDUPE_WAITING, LIVE_LAG_S, PARTS_HOT, PARTS_STOP, Stages,
 };
 
 /// The columns of the table: the stage, what is in flight, the oldest item, the rate; the use takes the rest.
@@ -92,7 +93,7 @@ fn answer(doc: &CollectDoc) -> (String, Next) {
             Next::Run(vec!["bigbrotr status relays".to_owned()]),
         );
     }
-    let (speed, cause, fix) = limit(doc, c);
+    let (speed, cause, fix) = limit(doc, c, style);
     let Some(lag) = doc.lag.live_p95_s else {
         let why = "Collect waits for new events: none came in the last minute.";
         return (format!("{why} {speed}"), Next::Nothing);
@@ -106,62 +107,32 @@ fn answer(doc: &CollectDoc) -> (String, Next) {
     (format!("Collect keeps up: {after}. {speed}"), Next::Nothing)
 }
 
-/// What limits collect now, by the stage of the bottleneck rule: the sentence while live keeps up, the one while it
-/// does not, and then the command to go on with.
-fn limit(doc: &CollectDoc, c: &CollectStatus) -> (String, String, &'static str) {
+/// What limits collect now: how fast history is, while live keeps up; else why live is late, by the stage of the
+/// bottleneck rule, and then the command to go on with.
+fn limit(doc: &CollectDoc, c: &CollectStatus, style: &Style) -> (String, String, &'static str) {
     const TABLE: &str = "bigbrotr status collect -v";
     const CHECK: &str = "bigbrotr config check";
-    if let Some(b) = own_bandwidth(doc, c) {
-        let b = size::text(b);
-        return (
-            format!("History is as fast as your limit allows: bandwidth, {b}/s."),
-            format!("History takes all of your limit: bandwidth, {b}/s."),
-            TABLE,
-        );
+    let bandwidth = doc.limits.bandwidth_bytes_per_s;
+    let speed = why_no_faster(c, bandwidth, style);
+    if let Some(b) = bandwidth.filter(|_| c.history.held_by.as_deref() == Some("bandwidth")) {
+        let cause = format!("History takes all of your limit: bandwidth, {}/s.", size::text(b));
+        return (speed, cause, TABLE);
     }
-    let (speed, cause, fix) = match c.bottleneck.as_str() {
-        "sockets" => (
-            "History is as fast as the relays answer.",
-            "The relays answer slowly.",
-            TABLE,
-        ),
-        "hosts" => (
-            "History is as fast as the relays let it ask.",
-            "The relays limit how often they are asked.",
-            TABLE,
-        ),
-        "permits" => (
-            "History is as fast as the memory allows.",
-            "The memory for the events on their way is full.",
-            CHECK,
-        ),
+    let (cause, fix) = match c.bottleneck.as_str() {
+        "sockets" => ("The relays answer slowly.", TABLE),
+        "hosts" => ("The relays limit how often they are asked.", TABLE),
+        "permits" => ("The memory for the events on their way is full.", CHECK),
         "admission" => (
-            "History is as fast as the processor checks signatures.",
             "The processor cannot check the signatures faster.",
             CHECK,
         ),
         "dedupe" | "writer" | "chain" | "engine" | "wanted" => (
-            "History is as fast as the database writes.",
             "The database writes too slowly, mostly because of a slow disk or too little memory.",
             CHECK,
         ),
-        _ => (
-            "No history is left to fetch.",
-            "Nothing here is at its limit.",
-            TABLE,
-        ),
+        _ => ("Nothing here is at its limit.", TABLE),
     };
-    (speed.to_owned(), cause.to_owned(), fix)
-}
-
-/// The limit of `bandwidth`, bytes a second, while history takes all of it: the person set it.
-fn own_bandwidth(doc: &CollectDoc, c: &CollectStatus) -> Option<u64> {
-    let limit = doc.limits.bandwidth_bytes_per_s;
-    let stages = doc.stages.as_ref()?;
-    limit.filter(|_| {
-        matches!(c.bottleneck.as_str(), "sockets" | "bandwidth")
-            && at_bandwidth(stages.sockets.history_bytes_60s, limit)
-    })
+    (speed, cause.to_owned(), fix)
 }
 
 /// The state of collect; that of one that gives no tick has the age of its numbers.
@@ -607,7 +578,9 @@ fn bottleneck(doc: &CollectDoc) -> String {
     let Some(c) = &doc.collect else {
         return "not known, collect has no state".to_owned();
     };
-    own_bandwidth(doc, c).map_or_else(
+    let ours = c.bottleneck == "bandwidth" || c.history.held_by.as_deref() == Some("bandwidth");
+    let bandwidth = doc.limits.bandwidth_bytes_per_s.filter(|_| ours);
+    bandwidth.map_or_else(
         || inert_line(&c.bottleneck),
         |b| format!("history bandwidth ({}/s)", size::text(b)),
     )

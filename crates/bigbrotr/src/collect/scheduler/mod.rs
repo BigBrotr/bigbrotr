@@ -8,6 +8,7 @@
 //!   relay is not in the plan's relays (docs/spec/collect.md#history-wait).
 //! - `samples`: the ids of each spot check, never of a kind of the restricted set, and the class after a run of
 //!   failed sessions (docs/spec/collect.md#spot-checks, #restricted).
+//! - `ends`: when history ends (docs/spec/flow.md#history-days).
 //! - `fetch`: which relay each wanted body is asked of, when an id has failed, and when a session that waits on its
 //!   wanted ids ends (docs/spec/collect.md#nip77).
 //! - `unserved`: how a NIP-77 session ends by the ids that its relay announced and never served
@@ -20,6 +21,7 @@
 //! - `ways`: which relays can get work now, and what each new work takes of the history pool and of the connections of
 //!   the hour (docs/spec/collect.md#limits, "History sockets").
 
+pub(crate) mod ends;
 pub(crate) mod fetch;
 pub(crate) mod ladder;
 pub(crate) mod plan;
