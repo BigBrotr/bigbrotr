@@ -887,14 +887,21 @@ pub(in crate::stats) async fn fill(
     }
 }
 
-/// The rebuilds of the tables that `step` reads, one number for each.
-async fn sources(session: &Session, step: &Step) -> Result<Value, Error> {
+/// The rebuilds of the tables that `step` reads, one number for each. `None`: one of them waits for its rebuild or is
+/// rebuilt now. It has the number of that rebuild already, and still the rows from before it, or not all of them.
+async fn sources(session: &Session, step: &Step) -> Result<Option<Value>, Error> {
     let mut epochs = Vec::new();
     for table in step.after {
         let row = derived::get(&session.pg, table).await?;
+        if row
+            .as_ref()
+            .is_some_and(|row| row.state == State::Rebuilding)
+        {
+            return Ok(None);
+        }
         epochs.push(row.map_or(0, |row| row.epoch));
     }
-    Ok(epochs.into())
+    Ok(Some(epochs.into()))
 }
 
 fn sources_of(step: &Step) -> String {
@@ -903,7 +910,7 @@ fn sources_of(step: &Step) -> String {
 
 /// Keeps the rebuilds of the tables that the rows of `step`, all of them counted now, rest on.
 pub(in crate::stats) async fn keep_sources(session: &Session, step: &Step) -> Result<(), Error> {
-    let sources = sources(session, step).await?;
+    let sources = sources(session, step).await?.unwrap_or(Value::Null);
     session.set_position(&sources_of(step), &sources).await
 }
 
@@ -912,8 +919,8 @@ pub(in crate::stats) async fn stands_on_sources(
     session: &Session,
     step: &Step,
 ) -> Result<bool, Error> {
-    let kept = session.position(&sources_of(step)).await?;
-    Ok(kept == Some(sources(session, step).await?))
+    let sources = sources(session, step).await?;
+    Ok(sources.is_some() && session.position(&sources_of(step)).await? == sources)
 }
 
 /// Fills `relay_declared_next`: the rows that the table has, and what the authors with a new pair or a new list since its

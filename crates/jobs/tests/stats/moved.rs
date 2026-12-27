@@ -580,6 +580,23 @@ async fn a_list_that_lost_its_relays() {
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
 }
 
+// Property: so it does when the lists lost rows and wait for their rebuild, as after a part of them that was broken: the map
+// that comes before it moves no event by lists that are not there. Source of truth: `rebuild::run`.
+#[tokio::test]
+async fn lists_that_wait_for_their_rebuild() {
+    let rig = five(true, &[&SUMS, &READ_BY_SUMS]).await;
+    let author = hex32(0xa1, 1);
+    let list = Ev::new(10_002, &author, T - 10 * DAY, &hex32(0xc0, 1), D).tag(&["r", &url(5)]);
+    rig.write(&[list, on(5, &author, T, 1)]).await;
+    rig.run(D).await;
+    rebuilt(&rig, &OF_LISTS, D).await;
+    rig.ch("TRUNCATE TABLE write_relay_span").await;
+    rig.checkpoint("write_relay_span", D, "rebuilding").await;
+    map(&rig, &[(5, 5)], 2).await;
+    repaired(&rig, D).await;
+    assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
+}
+
 // Property: the tables that a repair made for itself and that a kill left are gone after the next run of the day job,
 // and no other table is. Source of truth: the names of the tables before.
 #[tokio::test]

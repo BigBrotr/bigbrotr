@@ -5,7 +5,7 @@ use bigbrotr_jobs::stats::sql;
 use bigbrotr_store::Store;
 
 use crate::moved::{Drawn, only, registry};
-use crate::rebuild::{prune_before, rig as whole_rig, trigger};
+use crate::rebuild::{prune_before, rig as whole_rig, rows, trigger};
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, after, hex32};
 use crate::run::{limited, sent};
 
@@ -279,6 +279,39 @@ async fn a_list_that_came_again_has_its_spans() {
     }
 }
 
+// Property: the lists of removed months end where the author's next one begins also after a rebuild that finds no list in
+// the record: the copy of a month was made before that next list came. Each author is in it, whatever the parts. Source of
+// truth: the two lists of each author written here, one of September and one of October.
+#[tokio::test]
+async fn the_lists_of_removed_months_alone_have_their_ends() {
+    let rig = whole_rig().await;
+    only(&rig, &[&["write_relay_span"]]).await;
+    let lists = |at: u64, ins: i32, url: &str| -> Vec<Ev> {
+        let list = |n: u8| Ev::new(10_002, &hex32(n * 60, 1), at, &hex32(n, at), ins);
+        (0..4).map(|n| list(n).tag(&["r", url])).collect()
+    };
+    let (september, october) = (T - 80 * DAY, T - 50 * DAY);
+    rig.write(&lists(september, D, A)).await;
+    rig.run(D).await;
+    prune_before(&rig, "2026-10").await;
+    rig.write(&lists(october, D + 1, B)).await;
+    rig.run(D + 1).await;
+    prune_before(&rig, "2026-11").await;
+    let ends = "SELECT t_from, t_to, url, count() FROM write_relay_span FINAL WHERE url != '' GROUP BY ALL ORDER BY ALL";
+    let expected = [
+        format!("{september} {october} {A} 4"),
+        format!("{october} {NONE} {B} 4"),
+    ];
+    assert_eq!(rig.read(ends).await, expected);
+    for k in [1_u64, 1_000] {
+        let tables = ["write_relay_span"];
+        let run = rebuild::run(rig.job(), &tables, Removed::Keep, after(D + 1), k);
+        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(rig.read(ends).await, expected, "{k}");
+    }
+}
+
 /// Four authors with three notes each on relay 1, copied by relay 2, and their lists: three name relay 1 in some way, and
 /// one of them relay 2 too. The author 5 has a list and no event on a relay.
 fn declared() -> Vec<Ev> {
@@ -458,6 +491,36 @@ async fn relay_declared_by_the_authors_of_a_day() {
     let of_day = rig.read(ROWS).await;
     rebuilt("relay_declared", day).await;
     assert_eq!(of_day, rig.read(ROWS).await);
+}
+
+// Property: a day that a rebuild of `author_relay` counts beside itself has the pairs of before it, so the next day counts
+// every author again, and no pair stays that the rebuild left out. The run of that day had stopped before
+// `relay_declared`. Source of truth: a rebuild.
+#[tokio::test]
+async fn relay_declared_beside_the_rebuild_of_its_source() {
+    let rig = whole_rig().await;
+    registry(&rig).await;
+    let tables = ["author_relay", "relay_declared", "write_relay_span"];
+    only(&rig, &[&tables]).await;
+    let rebuilt = async |tables: &[&str], day: i32| {
+        let run = rebuild::run(rig.job(), tables, Removed::Keep, after(day), ONE);
+        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+    };
+    let mut drawn = Drawn::new(3, 100);
+    rig.write(&drawn.day(D)).await;
+    rig.run(D).await;
+    rebuilt(&tables, D).await;
+    rig.checkpoint("relay_declared", D - 1, "failed").await;
+    prune_before(&rig, "2026-11").await;
+    rebuilt(&["author_relay"], D).await;
+    let beside = "SELECT done_ins, state FROM derived_state FINAL WHERE tbl = 'relay_declared'";
+    assert_eq!(rig.read(beside).await, [format!("{D} ok")]);
+    rig.write(&drawn.day(D + 1)).await;
+    rig.run(D + 1).await;
+    let of_day = rows(&rig, "relay_declared").await;
+    rebuilt(&["relay_declared"], D + 1).await;
+    assert_eq!(of_day, rows(&rig, "relay_declared").await);
 }
 
 // Property: `authors_seen` is the authors with an event seen on the relay, and `declared_authors` those of them whose
