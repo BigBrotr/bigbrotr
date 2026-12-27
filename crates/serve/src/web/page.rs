@@ -101,6 +101,25 @@ pub struct Page {
     pub instant: Option<String>,
     /// The command that prints the same.
     pub cli: Option<String>,
+    /// Of a page of the statistics.
+    pub cited: Option<Cited>,
+}
+
+/// How to cite the numbers of a statistics page and how to keep them (docs/spec/web.md#stats-page).
+#[derive(Clone, Debug)]
+pub struct Cited {
+    /// The field `cite` of the document, unchanged.
+    pub line: String,
+    /// The address that gives the same numbers later too; `None` for a table that keeps only its last state.
+    pub link: Option<String>,
+}
+
+impl Cited {
+    /// The command that gives the numbers again: the last part of the line.
+    pub(super) fn command(&self) -> Option<String> {
+        let (_, command) = self.line.rsplit_once(" · ")?;
+        Some(command.to_owned())
+    }
 }
 
 impl Page {
@@ -131,7 +150,7 @@ impl Page {
     }
 
     pub fn is_cited(&self) -> bool {
-        let is_known = self.instant.is_some() || self.cli.is_some();
+        let is_known = self.instant.is_some() || self.cli.is_some() || self.cited.is_some();
         is_known || !self.sources.is_empty() || !self.other_json().is_empty()
     }
 

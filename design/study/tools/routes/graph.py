@@ -117,7 +117,7 @@ def reach_sql(network="clearnet"):
 
 
 REACH_PARAMS = "days 30 · min_checks 5 · network clearnet"     # params of the answer, every read parameter (api.md#cut)
-REACH_Q = "How reachable are the relays?"
+REACH_Q = "Which relays can be reached, how fast?"
 REACH_RELATED = [("How many relays answer, over time?", "/stats/relay-census"), ("Where do the relays answer from?", "/map"),
                  ("How long do relays keep events?", "/stats/retention")]
 
@@ -285,7 +285,7 @@ ZAPS_SQL = ("SELECT target, receipts, msat, msat_p50, self_n, self_msat, recv_n,
             "WHERE month = '2026-11-01' AND target_type = 'p'\nORDER BY receipts DESC, target\nLIMIT 50;")
 
 
-ZAPS_Q = "Receipt amounts (unverified)"
+ZAPS_Q = "How much do zap receipts state?"
 ZAPS_HOW = [
     "A receipt counts once per invoice, in the month of its <code>created_at</code>, with a valid amount and a zap "
     "request that matches it. The sum and the median count only the receipts that pass every check and fall in no "
@@ -299,8 +299,8 @@ ZAPS_HOW = [
     f"Needs kind {d(9735)} at <code>lean</code> or <code>full</code>: the amount and the zap request are in its tags.",
     "Another installation collects from other relays and sees other receipts.",
 ]
-ZAPS_RELATED = [("The ranking", "/rank"), ("How many events were seen?", "/stats/events"), ("Which kinds are in use?", "/kinds")]
-ZAPS_FACTS = [f"kind {d(9735)}", d(S.MONTH), '<code>"verified": false</code>']
+ZAPS_RELATED = [("The ranking", "/rank"), ("How many events were published?", "/stats/events"), ("Which kinds are in use?", "/kinds")]
+ZAPS_FACTS = [f"kind {d(9735)}", d(S.MONTH), "unverified"]
 ZAPS_CLAIM = ('<p class="say claim">A receipt is a claim of its publisher: BigBrotr does not ask the receiver\'s LNURL server '
               "and does not check the signature of the zap request inside it.</p>")
 
@@ -461,9 +461,9 @@ def author_over_bound_page():
 def v010_rows():
     """The rows that v0.10 adds to the index of /stats, after those of v0.8."""
     top = reach_order(S.REACH)[0]
-    return [("relays", "/stats/relay-reach", "How reachable are the relays?",
+    return [("relays", "/stats/relay-reach", "Which relays can be reached, how fast?",
              f"30 days, clearnet: {n(MEASURED)} relays measured; {AN.host(top[0])} reachable {share(top)}", None, "", None),
-            ("money", "/stats/zaps", "Receipt amounts (unverified)",
+            ("money", "/stats/zaps", "How much do zap receipts state?",
              f"{d(S.MONTH)}: {W.pct(TOP10)} of the receipts signed by {n(10)} servers", None, "", None),
             ("money", "/rank", "The ranking", "the newest converged run of the personalized PageRank, from the seeds of this installation",
              None, "", None)]
