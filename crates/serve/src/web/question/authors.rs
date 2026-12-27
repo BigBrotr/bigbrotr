@@ -1,7 +1,7 @@
 //! `/stats/authors`: how many keys signed an event, by day, week or month (`bigbrotr.stats.authors/1`). Each period is a
 //! count of its own: a month is not the sum of its days.
 
-use bigbrotr_core::doc::{AuthorsDoc, AuthorsPerPeriod, AuthorsThen, Compare, Period};
+use bigbrotr_core::doc::{AuthorsDoc, AuthorsPerPeriod, AuthorsThen, Compare, MissingWord, Period};
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, AuthorsAsk, insert_day};
@@ -9,7 +9,7 @@ use bigbrotr_query::stats::{self, AuthorsAsk, insert_day};
 use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::{Own, month_of, word};
-use super::periods::{AFTER_END, Periods, Point, State};
+use super::periods::{Periods, Point, State};
 use super::{Asks, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
@@ -197,7 +197,10 @@ impl Authors {
         if has_two_days && self.ask.compare.is_none() {
             let of = |(point, item): (&Point, &AuthorsPerPeriod)| {
                 let value = item.two_days.map(|n| point.state.drawn(fmt::float(n)));
-                (point.start, value.unwrap_or(Value::None(AFTER_END)))
+                (
+                    point.start,
+                    value.unwrap_or(Value::None(MissingWord::NotYet.label())),
+                )
             };
             if let [all] = lines.as_mut_slice() {
                 "signed an event".clone_into(&mut all.name);

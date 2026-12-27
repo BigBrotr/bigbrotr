@@ -132,7 +132,7 @@ pub async fn spot_checks(
         };
         let items = found.into_iter().map(item).collect();
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", &[]), &mut missing);
+        let items = frame.known(q, items, ("items", &[]), &mut missing)?;
         let params = SpotChecksParams { min_answers: min };
         let page = frame.page(next);
         let doc = SpotChecksDoc::try_from(SpotChecksDocFields {

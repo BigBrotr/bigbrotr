@@ -104,29 +104,30 @@ impl Own {
         as_of.map_or(self.today - 1, Date::days)
     }
 
-    /// Over the chart: so many months, the one that still runs with them. The one with no start is what a request with none
-    /// has.
+    /// Over the chart: so many months, the one that still runs with them: the same start by day and by month.
     pub(super) fn spans(&self, period: Period) -> Vec<Choice> {
-        let back = |months: i64| Some(month_of(month_before(self.newest(), months - 1)));
-        let every = Some(EVERY.to_owned());
-        let spans = match period {
-            Period::Day => [
-                ("30 days", None),
-                ("3 months", back(3)),
-                ("12 months", back(12)),
-            ],
+        let back = |months: i64| month_of(month_before(self.newest(), months - 1));
+        let year = ("12 months", back(12));
+        // `unnamed`: what a request with no start has
+        let (spans, unnamed) = match period {
+            Period::Day => {
+                let days = ("30 days", fmt::day(self.newest() - 29));
+                ([days, ("3 months", back(3)), year], "30 days")
+            }
             Period::Week | Period::Month => {
-                [("3 months", back(3)), ("12 months", None), ("all", every)]
+                let every = ("all", EVERY.to_owned());
+                ([("3 months", back(3)), year, every], "12 months")
             }
         };
         let since = self.given("since");
         let has_end = self.address.has("until") || self.address.has("month");
         let spans = spans.map(|(text, start)| {
-            let start = start.as_deref();
+            let is_unnamed = text == unnamed;
+            let given = if is_unnamed { "" } else { &*start };
             Choice {
                 text: text.to_owned(),
-                href: self.to(&TIMES, &[("since", start.unwrap_or_default())]),
-                is_here: !has_end && start == since,
+                href: self.to(&TIMES, &[("since", given)]),
+                is_here: !has_end && since.map_or(is_unnamed, |since| since == start),
             }
         });
         spans.into()

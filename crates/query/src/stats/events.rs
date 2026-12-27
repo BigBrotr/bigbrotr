@@ -161,7 +161,7 @@ pub async fn events(
                 compare: ask.compare,
             },
             range: frame.range(),
-            items: frame.known(q, items.collect(), ("items", &groups.asked()), &mut missing),
+            items: frame.known(q, items.collect(), ("items", &groups.asked()), &mut missing)?,
             skipped_kinds: q.skipped_of(&groups.kinds),
             coverage: coverage.months,
             missing,

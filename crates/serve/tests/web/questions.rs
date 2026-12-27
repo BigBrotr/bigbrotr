@@ -384,7 +384,7 @@ async fn questions_equal_documents() {
         .map(|item| {
             let month = &item["start"].as_str().unwrap()[..7];
             let days = match &item["two_days"] {
-                Value::Null => "not yet: after the end of the month".to_owned(),
+                Value::Null => "not yet: after the next count".to_owned(),
                 days => count(days),
             };
             [month.to_owned(), count(&item["authors"]), days]
@@ -1154,6 +1154,7 @@ async fn the_first_month_has_its_answer() {
         "active_authors",
         "author_volume_month",
         "replication",
+        "replication_month",
         "delay_first",
     ] {
         ch(&db, &format!("TRUNCATE TABLE {table}")).await;
@@ -1209,8 +1210,8 @@ async fn the_first_month_has_its_answer() {
             "half of the notes of December 2026 so far that came live had arrived here",
         ),
         (
-            "/stats/author-volume",
-            "None has a date from 1 January 2026 to 30 November 2026. December 2026 is counted after its end.",
+            "/stats/author-volume?month=2026-11",
+            "None has a date from 1 November 2026 to 30 November 2026.",
         ),
         (
             "/stats/delay?kinds=7",
@@ -1222,6 +1223,22 @@ async fn the_first_month_has_its_answer() {
     }
     let delay = page(addr, "/stats/delay").await;
     assert!(!rows(&delay, "nums-delay").is_empty());
+
+    // a table that has a month after its end has no document yet: one word and its hour, and no second one for the month
+    for target in [
+        "/stats/author-volume",
+        "/stats/replication?count_by=content_groups",
+    ] {
+        let text = words(&page(addr, target).await);
+        for part in [
+            "not yet: after the next count",
+            "a month is counted after its end, at the earliest at ",
+        ] {
+            assert!(text.contains(part), "{target}: {part}: {text}");
+        }
+        assert_eq!(text.matches("not yet:").count(), 1, "{target}: {text}");
+        assert!(!text.contains("seen"), "{target}: {text}");
+    }
 }
 
 // Property (`web::a_period_says_its_state`): only a counted 0 reads as "none seen": a kind that the question leaves out, one
@@ -1281,7 +1298,7 @@ async fn a_period_says_its_state() {
     let (rows, _) = cells("/stats/author-volume").await;
     assert_eq!(
         rows.last().unwrap()[..],
-        ["2026-12", "not yet: after the end of the month"]
+        ["2026-12", "not yet: after the next count"]
     );
     // a kind that is collected and has nothing
     let (rows, text) = cells("/stats/events?period=month&kinds=9").await;

@@ -18,8 +18,9 @@ want to change something.
 ./bigbrotr config check
 ```
 
-Each first line is the answer. When something is wrong, the command to type stands under it. `status` has parts for more:
-`./bigbrotr status collect`, `history`, `relays`, `census`, `disk` and `backup`. `-v` shows the numbers behind an answer.
+Each first line is the answer. When something is wrong, the command to type stands under it: one after `fix:` changes
+something, one after `more:` only looks. `status` has parts for more: `./bigbrotr status collect`, `history`, `relays`,
+`census`, `disk` and `backup`. `-v` shows the numbers behind an answer.
 
 For a script or a monitor of your own, `./bigbrotr health` ends with 0 while the verdict is `ok` or `warn`, and else with 1
 and the reason: also right after a start, when it is `starting`. `./bigbrotr status --json` has the verdict in

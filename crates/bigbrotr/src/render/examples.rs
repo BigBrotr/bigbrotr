@@ -3,7 +3,7 @@
 //! api.md).
 
 use bigbrotr_core::doc::{ChecksDoc, EventRelaysDoc, RelaysDoc, SessionsDoc};
-use bigbrotr_store::lookup::Candidates;
+use bigbrotr_store::lookup::{Candidates, EventRelayFilter};
 use bigbrotr_store::ops::backup::list::ListDoc;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -34,7 +34,14 @@ pub(super) fn checks(doc: &ChecksDoc, style: &Style) -> String {
 }
 
 pub(super) fn event_relays(page: &EventRelaysDoc, style: &Style) -> String {
-    event::relays(page, style, &mut Listing::default())
+    // asked with the words that it has
+    let words = page.items.iter().map(|item| item.presence).collect();
+    event::relays(
+        page,
+        &EventRelayFilter::Words(words),
+        style,
+        &mut Listing::default(),
+    )
 }
 
 pub(super) fn backups(doc: &ListDoc, style: &Style) -> String {

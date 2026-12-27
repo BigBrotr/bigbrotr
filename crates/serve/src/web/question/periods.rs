@@ -9,9 +9,6 @@ use crate::web::chart::Value;
 use crate::web::fmt;
 use crate::web::home::{last_month, month_said};
 
-/// In the place of a month whose table counts it after its end.
-pub(super) const AFTER_END: &str = "not yet: after the end of the month";
-
 /// How much of a period its number is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
@@ -72,14 +69,19 @@ pub(super) struct Periods<'a> {
 }
 
 impl Periods<'_> {
-    /// The period that starts on `start` has ended.
+    /// The period that starts on `start` has ended, and its table has it: the job of the months counts one when the first
+    /// day after it is closed (docs/spec/statistics.md#monthly).
     pub(super) fn is_closed(&self, start: &str) -> bool {
         let end = Date::parse_day(self.as_of).map_or(0, Date::days);
         match self.period {
             Period::Day => true,
             Period::Week => Date::parse_day(start).is_some_and(|day| day.days() + 6 <= end),
             Period::Month => {
-                let last = last_month(self.as_of);
+                let counted = Date::parse_day(self.as_of).map(|day| match self.is_after_end {
+                    true => fmt::day(day.days() - 1),
+                    false => self.as_of.to_owned(),
+                });
+                let last = last_month(&counted.unwrap_or_default());
                 start
                     .get(..7)
                     .zip(last.as_deref())
@@ -128,7 +130,7 @@ impl Periods<'_> {
         } else if is_in(self.skipped) {
             MissingWord::NotCollected.label()
         } else if self.is_after_end && !self.is_closed(&fmt::day(start)) {
-            AFTER_END
+            MissingWord::NotYet.label()
         } else {
             self.none
         }
@@ -184,4 +186,38 @@ pub(super) fn coverage_of<'a>(
 ) -> Option<&'a MonthCoverage> {
     let month = start.get(..7).unwrap_or(start);
     coverage.iter().find(|of| of.month == month)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a table that has a month after its end has it once the first day after the month is closed; until then the
+    // month waits, also on the evening of its last day, and is never "none seen". A table of days has a month with its last
+    // day. Source of truth: docs/spec/statistics.md#monthly, "when `relay_day` holds an insert day after the last day of M".
+    #[test]
+    fn a_month_waits_for_the_day_after_it() {
+        let of = |as_of, is_after_end| Periods {
+            period: Period::Month,
+            as_of,
+            coverage: &[],
+            is_after_end,
+            skipped: &[],
+            left_out: &[],
+            none: "no key seen",
+        };
+        let november = fmt::first_of("2026-11").unwrap();
+        let waits = "not yet: after the next count";
+        for (as_of, is_after_end, is_closed, none) in [
+            ("2026-11-29", true, false, waits),
+            ("2026-11-30", true, false, waits),
+            ("2026-12-01", true, true, "no key seen"),
+            ("2026-11-29", false, false, "no key seen"),
+            ("2026-11-30", false, true, "no key seen"),
+        ] {
+            let periods = of(as_of, is_after_end);
+            assert_eq!(periods.is_closed("2026-11"), is_closed, "{as_of}");
+            assert_eq!(periods.none(Some(1), november), none, "{as_of}");
+        }
+    }
 }
