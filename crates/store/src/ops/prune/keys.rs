@@ -58,7 +58,7 @@ impl Select {
         .unwrap_or_default()
     }
 
-    pub(super) fn parse(what: &str, arg: &str) -> Option<Select> {
+    pub(crate) fn parse(what: &str, arg: &str) -> Option<Select> {
         let bytes = |text: &str| -> Option<[u8; 32]> { hex::decode(text).ok()?.try_into().ok() };
         match what {
             "kind" => {

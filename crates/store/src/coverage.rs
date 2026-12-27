@@ -20,12 +20,14 @@ mod window;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::SystemTime;
 
-use bigbrotr_core::policy::RESTRICTED;
+use bigbrotr_core::policy::{RESTRICTED, Removed};
 use bigbrotr_core::session::Status;
 pub(crate) use bigbrotr_core::unix_ms;
-use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
+use bigbrotr_core::{Access, EventId, Kind, Method, RelayId, Window};
 use serde::Deserialize;
 
+use crate::ops::prune::Select;
+use crate::writer::AUTHENTICATED;
 use crate::{Error, Store, ch_error};
 
 pub use deletion::Target;
@@ -263,14 +265,20 @@ impl Store {
     }
 
     /// Those of `ids`, each with its `created_at`, that `relay` gave this installation (`src = 0`) at `by_ms` or before,
-    /// with their kinds. One that `sightings` does not hold of the relay is not in the answer. The statement names the
-    /// seconds of the ids, so it reads the key head of those seconds alone; none for no id.
+    /// with their kinds: to a session of `access`, as an anonymous one says nothing of what only an authenticated one got.
+    /// One that `sightings` does not hold of the relay is not in the answer. The statement names the seconds of the ids, so
+    /// it reads the key head of those seconds alone; none for no id.
     pub async fn given_by(
         &self,
         relay: RelayId,
         ids: &[(u64, EventId)],
         by_ms: i64,
+        access: Access,
     ) -> Result<Vec<(u64, EventId, Kind)>, Error> {
+        let closed: &[i8] = match access {
+            Access::Anon => &AUTHENTICATED,
+            Access::Auth => &[],
+        };
         let asked: HashSet<&(u64, EventId)> = ids.iter().collect();
         let mut seconds: Vec<u64> = ids.iter().map(|(at, _)| *at).collect();
         seconds.sort_unstable();
@@ -281,12 +289,14 @@ impl Store {
                 .clickhouse()
                 .query(
                     "SELECT created_at, id, any(kind) AS held_kind FROM sightings \
-                     WHERE created_at IN ? AND relay = ? AND src = 0 GROUP BY created_at, id \
+                     WHERE created_at IN ? AND relay = ? AND src = 0 AND NOT has(?, toInt8(method)) \
+                     GROUP BY created_at, id \
                      HAVING min(first_seen) <= fromUnixTimestamp64Milli(toInt64(?)) \
                      ORDER BY created_at, id SETTINGS optimize_aggregation_in_order = 1",
                 )
                 .bind(seconds)
                 .bind(relay.0)
+                .bind(closed)
                 .bind(by_ms)
                 .fetch_all()
                 .await
@@ -401,6 +411,32 @@ impl Store {
             .await
             .map_err(ch_error("read the months that a prune took"))?;
         Ok((months.into_iter().collect(), below))
+    }
+
+    /// The events that a `prune` by author or by id took (docs/spec/data.md#stays-removed): of a row in any state, as the
+    /// row is there before the first of them goes.
+    pub async fn removed(&self) -> Result<Removed, Error> {
+        let rows: Vec<(String, String, u32)> = self
+            .clickhouse()
+            .query(
+                "SELECT toString(what), arg, toUnixTimestamp(at) FROM prune_log FINAL \
+                 WHERE what IN ('author', 'id')",
+            )
+            .fetch_all()
+            .await
+            .map_err(ch_error("read what a prune took by name"))?;
+        let mut removed = Removed::default();
+        for (what, arg, at) in rows {
+            match Select::parse(&what, &arg) {
+                Some(Select::Author(author)) => {
+                    let last = removed.authors.entry(author).or_default();
+                    *last = u64::from(at).max(*last);
+                }
+                Some(Select::Id(id)) => _ = removed.ids.insert(id),
+                Some(Select::Kind { .. }) | None => {}
+            }
+        }
+        Ok(removed)
     }
 
     /// The start of the newest history session of `relay` that ended `ok` and started before the second `before`, in Unix

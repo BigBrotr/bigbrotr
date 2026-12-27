@@ -2648,8 +2648,15 @@ fn access_value(access: Access) -> i8 {
     }
 }
 
+/// The `method` of the sightings that an authenticated session gave.
+pub(crate) const AUTHENTICATED: [i8; 3] = [
+    sighting_method(Method::Live, Access::Auth),
+    sighting_method(Method::Req, Access::Auth),
+    sighting_method(Method::Neg, Access::Auth),
+];
+
 /// The `method` of a sighting. Access `auth` of a copy (`live_auth`, `req_auth`) comes with AUTH (v0.5).
-fn sighting_method(m: Method, access: Access) -> i8 {
+const fn sighting_method(m: Method, access: Access) -> i8 {
     match (m, access) {
         (Method::Live, Access::Anon) => 1,
         (Method::Req, Access::Anon) => 2,

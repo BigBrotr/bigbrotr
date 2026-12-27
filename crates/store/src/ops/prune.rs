@@ -33,7 +33,7 @@ use bigbrotr_core::{EventId, Level, PubKey};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use self::keys::Select;
+pub(crate) use self::keys::Select;
 use self::statistics::Seen;
 use super::backup::manifest;
 use super::{APPLY, Hooks, LOCATORS, bulk};

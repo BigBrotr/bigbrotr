@@ -1564,6 +1564,7 @@ fn november(relay: RelayId, named: HashMap<EventId, u64>, full: u64) -> admit::S
     admit::SpotCheck {
         session: SessionId(7),
         relay,
+        access: Access::Anon,
         stretch: Stretch {
             window: Window {
                 t_from: NOV_1,

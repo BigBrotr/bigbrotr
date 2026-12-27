@@ -151,6 +151,7 @@ pub(super) enum Toward {
 pub(super) struct SpotCheck {
     pub(super) session: SessionId,
     pub(super) relay: RelayId,
+    pub(super) access: Access,
     pub(super) stretch: Stretch,
     /// `None` for a walk (`Handle::check`).
     pub(super) of_neg: Option<NegCheck>,
@@ -1151,6 +1152,7 @@ struct Open {
     /// Its row is open. Else a body made this entry: of the sweep, which has no row, or of a NIP-77 session whose final
     /// row went before it came (docs/spec/flow.md#history-memory, "The hold"), as one whose relay has no connection left.
     opened: bool,
+    access: Access,
     asked: Asked,
     /// The row at open of a history session that asked its relay nothing yet (`Report::Asked`).
     row: Option<SessionRow>,
@@ -1190,6 +1192,7 @@ impl Open {
             relay,
             stream,
             opened: false,
+            access: Access::Anon,
             asked: Asked::default(),
             row: None,
             started_ms: 0,
@@ -1442,6 +1445,7 @@ impl Stage {
                     let check = SpotCheck {
                         session,
                         relay: open.relay,
+                        access: open.access,
                         stretch: open.stretch(window, Vec::new(), named),
                         of_neg: Some(NegCheck {
                             sampled,
@@ -1513,6 +1517,7 @@ impl Stage {
                     .or_insert_with(|| Open::new(o.relay, runner));
                 open.opened = true;
                 open.asked = Asked::parse(&o.filter);
+                open.access = o.access;
                 open.started_ms = o.started_ms;
                 if let Some(hub) = &self.hub {
                     let of = match o.method {
@@ -1933,6 +1938,7 @@ impl Stage {
         Some(SpotCheck {
             session,
             relay: open.relay,
+            access: open.access,
             stretch: open.stretch(window, saturated, named),
             of_neg: None,
         })

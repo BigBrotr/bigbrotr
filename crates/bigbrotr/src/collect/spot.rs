@@ -43,6 +43,18 @@ pub(super) struct AskedKinds {
 }
 
 impl AskedKinds {
+    /// The kinds that the session says nothing of, as runs `[first, last]`.
+    pub(super) fn not_claimed(&self) -> Vec<(u16, u16)> {
+        let mut runs: Vec<(u16, u16)> = Vec::new();
+        for kind in (0..=u16::MAX).filter(|k| !self.claimed(Kind(*k))) {
+            match runs.last_mut() {
+                Some((_, last)) if last.checked_add(1) == Some(kind) => *last = kind,
+                _ => runs.push((kind, kind)),
+            }
+        }
+        runs
+    }
+
     pub(super) fn claimed(&self, kind: Kind) -> bool {
         self.asked.as_ref().is_none_or(|k| k.contains(&kind.0))
             && !self

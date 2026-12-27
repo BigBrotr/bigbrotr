@@ -2,7 +2,7 @@
 //! kinds that the requests of collect ask for by a policy. The encrypted group and the restricted set are lines of the
 //! kind registry (`kinds`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, LazyLock};
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kinds::LINES;
 pub use crate::kinds::{ENCRYPTED, READABLE, RESTRICTED};
-use crate::{Digest, Kind, Level, Sha256};
+use crate::{Digest, Event, EventId, Kind, Level, PubKey, Sha256};
 
 /// The ephemeral kinds of NIP-01.
 pub const EPHEMERAL: RangeInclusive<u16> = 20000..=29999;
@@ -118,13 +118,35 @@ pub enum PolicyError {
     Repeated(Selector),
 }
 
-/// The level of each kind, resolved once for all 65,536 kinds, so `level` is one lookup.
+/// The events that a person removed by name, which no copy brings back (docs/spec/data.md#stays-removed).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// The last second of `created_at` that `prune --author` took, by author.
+    pub authors: HashMap<PubKey, u64>,
+    pub ids: HashSet<EventId>,
+}
+
+impl Removed {
+    pub fn is_empty(&self) -> bool {
+        self.authors.is_empty() && self.ids.is_empty()
+    }
+
+    /// `event` is one of them.
+    pub fn names(&self, event: &Event) -> bool {
+        self.ids.contains(&event.id)
+            || (self.authors.get(&event.pubkey)).is_some_and(|until| event.created_at <= *until)
+    }
+}
+
+/// The level of each kind, resolved once for all 65,536 kinds, so `level` is one lookup; and the events that a person
+/// removed, which are not stored at any level.
 #[derive(Clone, PartialEq, Eq)]
 pub struct KindPolicy {
     levels: Box<[Level; 1 << 16]>,
     /// `levels` as `runs` gives them.
     runs: Vec<(RangeInclusive<u16>, Level)>,
     content_max: Option<u32>,
+    removed: Arc<Removed>,
 }
 
 /// The kinds of each class, as runs.
@@ -159,6 +181,7 @@ impl KindPolicy {
             levels,
             runs,
             content_max: None,
+            removed: Arc::default(),
         }
     }
 
@@ -180,6 +203,22 @@ impl KindPolicy {
             content_max: most,
             ..self
         }
+    }
+
+    /// This policy where the events of `removed` are not stored.
+    pub fn with_removed(self, removed: Removed) -> Self {
+        Self {
+            removed: Arc::new(removed),
+            ..self
+        }
+    }
+
+    /// Some copy of a kind that is not ephemeral is not stored: of a kind at `skip`, or of an event that a person removed.
+    pub fn leaves_out(&self) -> bool {
+        let skips = |(run, level): (RangeInclusive<u16>, Level)| {
+            level == Level::Skip && !EPHEMERAL.contains(run.start())
+        };
+        !self.removed.is_empty() || self.runs().any(skips)
     }
 
     /// The most specific rule wins: a kind, then a narrower range, then a wider range, then the encrypted group, then
@@ -246,6 +285,14 @@ impl KindPolicy {
     /// The level of the kind: the highest that an event of it can have.
     pub fn level(&self, kind: Kind) -> Level {
         self.levels[usize::from(kind.0)]
+    }
+
+    /// The level that `event` is stored at with `content_len` bytes of content: `skip` for one that a person removed.
+    pub fn level_for(&self, event: &Event, content_len: usize) -> Level {
+        if self.removed.names(event) {
+            return Level::Skip;
+        }
+        self.level_of(event.kind, content_len)
     }
 
     /// The level of an event of `kind` with `content_len` bytes of content: that of its kind, but `lean` for one at

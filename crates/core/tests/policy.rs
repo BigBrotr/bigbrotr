@@ -12,11 +12,13 @@
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::collections::{HashMap, HashSet};
+
 use bigbrotr_core::policy::{
     ENCRYPTED, KindClass, KindList, Kinds, LISTED_MAX, LiveLists, PolicyError, RESTRICTED,
-    RUNS_MAX, Selector,
+    RUNS_MAX, Removed, Selector,
 };
-use bigbrotr_core::{Kind, KindPolicy, Level};
+use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, PubKey};
 
 use KindClass::{Addressable, Ephemeral, Regular, Replaceable};
 use Level::{Full, Lean, Meta, Skip};
@@ -367,6 +369,40 @@ fn content_max_limits_what_nobody_reads() {
         [30_078, 1, 7, 6_300].map(has_limit),
         [true, false, false, false]
     );
+}
+
+/// What a person removed by name (docs/spec/data.md#stays-removed) is stored at no level: the events of an author up to
+/// the second of the removal, and an id, whatever its author and its time. Every other event keeps its level, and the
+/// levels of the kinds do not change. Source of truth: the events written here.
+#[test]
+fn what_a_person_removed_is_skip() {
+    let event = |id: u8, author: u8, created_at: u64| Event {
+        id: EventId([id; 32]),
+        pubkey: PubKey([author; 32]),
+        created_at,
+        kind: Kind(1),
+        tags: Vec::new(),
+        content: String::new(),
+        sig: [0; 64],
+    };
+    let plain = KindPolicy::new(&[(k(7), Lean)], Full).unwrap();
+    assert!(!plain.leaves_out());
+    let p = plain.clone().with_removed(Removed {
+        authors: HashMap::from([(PubKey([1; 32]), 100)]),
+        ids: HashSet::from([EventId([9; 32])]),
+    });
+    assert!(p.leaves_out());
+    for (e, want) in [
+        (event(1, 1, 0), Skip),
+        (event(2, 1, 100), Skip),
+        (event(3, 1, 101), Full),
+        (event(4, 2, 50), Full),
+        (event(9, 2, u64::MAX), Skip),
+    ] {
+        assert_eq!(p.level_for(&e, 0), want, "{e:?}");
+        assert_eq!(plain.level_for(&e, 0), Full, "{e:?}");
+    }
+    assert_eq!(p.level(Kind(7)), Lean);
 }
 
 /// The kinds of the table of config.md#encrypted.

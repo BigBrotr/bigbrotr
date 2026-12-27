@@ -404,7 +404,7 @@ fn seconds(d: Date) -> u64 {
 
 /// The starts of the months that `w` touches. It stops where the calendar of `Date` ends (year 9999): a month that
 /// does not follow the one before ends the list rather than repeat it.
-fn months(w: Window) -> impl Iterator<Item = u64> {
+pub(crate) fn months(w: Window) -> impl Iterator<Item = u64> {
     let mut at = (!w.is_empty()).then(|| month(w.t_from));
     std::iter::from_fn(move || {
         let m = at?;

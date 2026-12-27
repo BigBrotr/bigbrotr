@@ -121,7 +121,8 @@ CREATE TABLE IF NOT EXISTS retention (
   access  Enum8('anon' = 1, 'auth' = 2) COMMENT 'Access of the session.' CODEC(LZ4),
   t_from  UInt64         COMMENT 'Start of the audited window.' CODEC(ZSTD(3)),
   t_min   UInt64         COMMENT 'The relay holds nothing with created_at in [t_from, t_min).' CODEC(ZSTD(3)),
-  n       UInt64         COMMENT 'Ids of the local set in [t_from, t_min): gone since the last horizon.' CODEC(ZSTD(3)),
+  n       UInt64         COMMENT 'Ids of the local set in [t_from, t_min) that the session proves gone: since the last horizon.' CODEC(ZSTD(3)),
+  skipped Array(Tuple(UInt16, UInt16)) COMMENT 'The runs of kinds that the session did not ask: the row says nothing of them.' CODEC(ZSTD(3)),
   ins     UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) COMMENT 'Insert day.' CODEC(ZSTD(3))
 ) ENGINE = MergeTree ORDER BY (relay, at)
 SETTINGS non_replicated_deduplication_window = 10000,  -- the chain inserts with token 'retention:<epoch>'
@@ -4005,6 +4006,7 @@ WITH
   sight AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
                    countIf(method NOT IN ('neg', 'neg_auth')) AS served,
                    countIf(method IN ('neg', 'neg_auth')) AS announced,
+                   countIf(NOT endsWith(toString(method), '_auth')) AS open,
                    argMin(tuple(replaceOne(toString(method), '_auth', ''),
                                 if(endsWith(toString(method), '_auth'), 'auth', 'anon'), nullIf(src, 0),
                                 toUnixTimestamp64Milli(first_seen)),
@@ -4018,10 +4020,10 @@ WITH
   -- no session proves the absence of a restricted kind (docs/spec/collect.md#restricted). With no row in kinds, which
   -- no migrate leaves, every kind counts as one: never an absence that is not proven.
   (SELECT count() = 0 OR countIf(kind = k AND has(marks, 'restricted')) > 0 FROM bigbrotr.kinds) AS restricted,
-  -- the newest gone row, back and horizon above created_at of each relay, up to the instant
+  -- the newest gone row and back, and the horizons above created_at of each relay, up to the instant
   removals AS (SELECT c, maxIf(at, what = 'back') AS back_at,
                       argMaxIf(tuple(at, session), tuple(at, session), what = 'gone') AS gone_row,
-                      argMaxIf(tuple(at, session, access, t_from, t_min), tuple(at, session), what = 'below') AS horizon
+                      arraySort(groupArrayIf(tuple(at, session, access, t_from, t_min), what = 'below')) AS horizons
                FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
                             toString(state) AS what, at, session, '' AS access, toUInt64(0) AS t_from, toUInt64(0) AS t_min
                      FROM bigbrotr.transitions FINAL
@@ -4100,6 +4102,7 @@ WITH
                    maxIf(ended, proves) AS absent_at,
                    argMaxIf(tuple(id, toString(method), toString(access), t_from, t_to, toString(status),
                                   toUnixTimestamp64Milli(ended)), ended, proves) AS proving_session,
+                   groupArrayIf(id, method = 'neg' AND NOT proves) AS silent,
                    countIf(asked AND (status = 'inconsistent' OR skipped OR saturated OR unserved_e)) AS unprovable,
                    argMaxIf(tuple(id, toString(method), toString(access), t_from, t_to, toString(status),
                                   toUnixTimestamp64Milli(ended)), ended,
@@ -4118,16 +4121,19 @@ WITH
   'Tuple(at_ms Int64, session UInt64, access String, t_from UInt64, t_min UInt64, cause String)' AS retention_json,
   -- the relay has given or announced the event up to the instant, by a row that no prune removes
   g.served + g.announced > 0 AS seen,
+  -- the newest horizon whose own audit proves something of the event: it asked the kind, and did not name the event with
+  -- no body; and an anonymous one says nothing of an event that only authenticated sessions got
+  arrayLast(h -> NOT has(f.silent, h.2) AND (h.3 = 'auth' OR g.open > 0 OR NOT seen), n.horizons) AS horizon,
   -- the removal in force: no back comes after it and no sighting is at or after it (docs/spec/data.md#presence). A
   -- horizon comes before a gone row: it is the first cause. With no sighting left a gone row proves nothing.
-  multiIf(n.horizon.1 > g.last AND n.back_at <= n.horizon.1 AND (seen OR removed = 0), 'below',
+  multiIf(horizon.1 > g.last AND n.back_at <= horizon.1 AND (seen OR removed = 0) AND NOT stale, 'below',
           n.gone_row.1 > g.last AND n.back_at <= n.gone_row.1 AND seen, 'gone', '') AS removed_by
 SELECT lower({id:String}) AS id, u.url AS relay,
        multiIf(removed_by != '', 'absent', g.served > 0, 'served', g.announced > 0, 'announced',
                removed > 0 OR restricted, 'unknown', f.proving > 0 AND NOT stale, 'absent', 'unknown') AS presence,
        multiIf(presence != 'unknown', NULL, removed > 0, 'removed', restricted, 'restricted_kind',
                f.unprovable > 0 OR f.proving > 0, 'not_provable', f.refusals > 0, 'refused', 'not_asked') AS reason,
-       multiIf(removed_by = 'below', n.horizon.1, removed_by = 'gone', n.gone_row.1, presence = 'absent', f.absent_at, NULL)
+       multiIf(removed_by = 'below', horizon.1, removed_by = 'gone', n.gone_row.1, presence = 'absent', f.absent_at, NULL)
          AS absent_as_of,
        multiIf(removed_by = 'below', 'retention', removed_by != 'gone', NULL,
                replaced, 'superseded',
@@ -4142,8 +4148,8 @@ SELECT lower({id:String}) AS id, u.url AS relay,
                                   toJSONString(CAST(tuple('gone', toUnixTimestamp64Milli(n.gone_row.1), n.gone_row.2,
                                                           assumeNotNull(cause)), gone_json))),
                            concat('{"retention":',
-                                  toJSONString(CAST(tuple(toUnixTimestamp64Milli(n.horizon.1), n.horizon.2, n.horizon.3,
-                                                          n.horizon.4, n.horizon.5, 'retention'), retention_json)))),
+                                  toJSONString(CAST(tuple(toUnixTimestamp64Milli(horizon.1), horizon.2, horizon.3,
+                                                          horizon.4, horizon.5, 'retention'), retention_json)))),
                         ',"served_before":',
                         if(seen, toJSONString(CAST(tuple(g.first.1, g.first.4),
                                                    'Tuple(method String, first_seen_ms Int64)')), 'null'), '}'),

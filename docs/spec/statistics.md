@@ -1302,7 +1302,7 @@ A relay may drop events that the NIPs let it drop: an older version of a replace
 
 | Cause | When |
 |---|---|
-| `retention` | the id is below a horizon of the relay: a `retention` row |
+| `retention` | the id is below a horizon of the relay that says something of it ([data.md#transitions](data.md#transitions), "Horizon"): not of a kind that its audit did not ask, nor of a replaced version |
 | `superseded` | the event is a version of a replaceable kind (0, 3, 10000 to 19999) or an addressable kind (30000 to 39999, with its `d` tag), and not the current one: `current` holds a winner after (`created_at`, id) of the event, or the event is dated more than 86,400 s after its arrival, so it never wins ([data.md#current-state](data.md#current-state)) |
 | `deleted` | a kind 5 of the same author names the id (`e`), and the event is no kind 5 itself; or it names the coordinate (`a`) of a replaceable or addressable event, with a `created_at` at or after the event's; or a kind 62 of the author, at or after the event, is scoped to `ALL_RELAYS` or to any address of this relay (`deletion`); or the event is a kind 62 itself |
 | `expired` | the event has an `expiration` tag (NIP-40) that is not after the end of the audit session (`at`) |
@@ -2142,7 +2142,7 @@ What each relay did with the published events that a deletion request of their a
 |---|---|
 | `still_served` | a spot check of claim `deleted_target` served the target ([collect.md#spot-checks](collect.md#spot-checks)), or a `req` session got it: a `back` row of a walk |
 | `still_announced` | a `back` row of a NIP-77 session, or an `ok` audit of R whose window holds the target, that did not skip its kind and that ended with no removal of it in force ([data.md#presence](data.md#presence)): the target is still in R's NIP-77 set. Not of a replaced version, of which the silence of an audit says nothing ([data.md#silence](data.md#silence)) |
-| `removed` | the check was not served; a `gone` row or a horizon of R covers the target; or such an audit ended with a removal of it in force: the audit did not find it again, and it writes no second row. None of the three counts when a sighting of the target on R is at or after it: R then gave the target again |
+| `removed` | the check was not served; a `gone` row of the target on R, or a horizon of R that says something of it ([data.md#transitions](data.md#transitions), "Horizon"); or such an audit ended with a removal of it in force: the audit did not find it again, and it writes no second row. None of the three counts when a sighting of the target on R is at or after it: R then gave the target again |
 | unknown | no evidence |
 
 ```sql

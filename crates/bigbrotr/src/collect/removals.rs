@@ -5,7 +5,7 @@
 
 use bigbrotr_core::doc::TransitionState;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{EventId, RelayId, Window};
+use bigbrotr_core::{Access, EventId, RelayId, Window};
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::writer::{Retention, SessionRow, Transition};
 use bigbrotr_store::{Error, Store};
@@ -55,13 +55,14 @@ impl Audited {
     }
 }
 
-/// The relay holds nothing with a `created_at` in `[t_from, t_min)`, where the local set had `n` ids that a session can
-/// prove gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The relay holds nothing with a `created_at` in `[t_from, t_min)`, where the local set had `n` ids that the session
+/// proves gone; it says nothing of the kinds `skipped`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Horizon {
     pub(super) t_from: u64,
     pub(super) t_min: u64,
     pub(super) n: u64,
+    pub(super) skipped: Vec<(u16, u16)>,
 }
 
 /// What the final row of a session says of the ids that its relay gave before.
@@ -104,6 +105,7 @@ impl Proved {
                 t_from: h.t_from,
                 t_min: h.t_min,
                 n: h.n,
+                skipped: h.skipped,
             })
         }));
         rows
@@ -113,43 +115,38 @@ impl Proved {
 /// What an `ok` audit of `window` proves gone (docs/spec/collect.md#audit), by the rule of
 /// docs/spec/data.md#silence: `have` are the ids that the relay no longer lists, and `oldest` is the oldest `created_at` that
 /// it holds there, `None` when it holds nothing. An id at or above that second is gone from a range that the relay
-/// serves; those below it are one horizon, when one of them can be proven gone: a replaced version alone shows none.
+/// serves; those below it are one horizon.
 pub(super) async fn gone(
     store: &Store,
     relay: RelayId,
     window: Window,
     have: &[(u64, EventId)],
     oldest: Option<u64>,
-    kinds: &AskedKinds,
+    (access, kinds): (Access, &AskedKinds),
 ) -> Result<Proved, Error> {
     let t_min = oldest.unwrap_or(window.t_to).min(window.t_to);
     let mut proved = Proved::default();
-    let (mut n, mut is_proven) = (0, false);
+    let mut n = 0;
     for ids in have.chunks(STEP) {
-        let (mut versions, mut gone) = (Vec::new(), Vec::new());
-        for (created_at, id, kind) in store.given_by(relay, ids, i64::MAX).await? {
-            if kind.is_restricted() || !kinds.claimed(kind) {
-                continue;
-            }
-            let below = created_at < t_min;
-            n += u64::from(below);
-            match (kind.has_versions(), below) {
-                (true, true) if is_proven => {}
-                (true, _) => versions.push((created_at, id)),
-                (false, true) => is_proven = true,
-                (false, false) => gone.push((created_at, id)),
+        let mut given = store.given_by(relay, ids, i64::MAX, access).await?;
+        given.retain(|(.., kind)| !kind.is_restricted() && kinds.claimed(*kind));
+        let versions = given.iter().filter(|(.., kind)| kind.has_versions());
+        let versions: Vec<(u64, EventId)> = versions.map(|&(at, id, _)| (at, id)).collect();
+        let newest = store.newest_versions(&versions).await?;
+        given.retain(|(_, id, kind)| !kind.has_versions() || newest.contains(id));
+        for (created_at, id, _) in given {
+            if created_at < t_min {
+                n += 1;
+            } else {
+                proved.gone.push((created_at, id));
             }
         }
-        let newest = store.newest_versions(&versions).await?;
-        versions.retain(|(_, id)| newest.contains(id));
-        is_proven |= versions.iter().any(|(at, _)| *at < t_min);
-        gone.extend(versions.into_iter().filter(|(at, _)| *at >= t_min));
-        proved.gone.append(&mut gone);
     }
-    proved.horizon = is_proven.then_some(Horizon {
+    proved.horizon = (n > 0).then(|| Horizon {
         t_from: window.t_from,
         t_min,
         n,
+        skipped: kinds.not_claimed(),
     });
     Ok(proved)
 }

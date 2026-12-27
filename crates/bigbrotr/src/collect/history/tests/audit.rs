@@ -573,16 +573,20 @@ async fn what_auth_alone_gave_is_not_gone() {
     assert_eq!(transitions(&db, r, "gone").await, vec![]);
 }
 
-// Property: what `prune --author` removed does not come back by an audit. Oracle: `events`, read with SQL of this test.
+// Property: an audit does not bring back what `prune --author` and `prune --id` removed, and does not count it as lost by
+// the relay, which still lists it: no body, no sighting, no `gone` row, no horizon. The audit ends `ok` over its month,
+// and an event of another author that the relay got since then comes in. Source of truth: docs/spec/data.md#stays-removed;
+// `events` and `sightings`, read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pruned_author_stays_removed() {
     let db = TempDb::new().await;
     let at = |i: u64| DEC_1 + DAY_S + 60 * i;
     let author = &fixtures::keys()[1];
     let of = |i: u64| fixtures::signed(author, at(i), Kind(1), Vec::new(), format!("bad {i}"));
-    let bad: Vec<Event> = (0..5).map(of).collect();
+    let mut bad: Vec<Event> = (0..5).map(of).collect();
     let holds: Vec<Event> = (10..22).map(|i| shown_at(at(i))).collect();
-    let corpus: Vec<Event> = holds.iter().chain(&bad).cloned().collect();
+    let named = shown_at(at(30));
+    let corpus: Vec<Event> = holds.iter().chain(&bad).chain([&named]).cloned().collect();
     let net = replay(corpus, Vec::new(), ReplayClass::Nip77(Nip77::default())).await;
     let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
     let r = relays[0].0;
@@ -590,29 +594,35 @@ async fn a_pruned_author_stays_removed() {
     covered(&mut role, &db, r, DEC_1).await;
     let first_step = role.steps();
     role.stop().await;
-    let pubkey = hex::encode(author.x_only_public_key().0.to_byte_array());
-    let count = async || -> u64 {
+    let pubkey = hex::encode(bad[0].pubkey.0);
+    bad.push(named);
+    let ids: Vec<String> = bad.iter().map(|e| hex::encode(e.id.0)).collect();
+    let held = async |table: &str, ids: &[String]| -> u64 {
         db.clickhouse()
             .query(&format!(
-                "SELECT uniqExact(id) FROM events WHERE pubkey = unhex('{pubkey}')"
+                "SELECT uniqExact(id) FROM {table} WHERE has(?, lower(hex(id)))"
             ))
+            .bind(ids)
             .fetch_one()
             .await
             .unwrap()
     };
-    assert_eq!(count().await, 5);
+    let of_bad = async || (held("events", &ids).await, held("sightings", &ids).await);
+    assert_eq!(of_bad().await, (6, 6));
+    let (list, of_id) = (ids.join("','"), &ids[5]);
     for sql in [
         format!(
-            "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES (1, now64(3), 'author', '\"{pubkey}\"', 'done', now64(3))"
+            "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES \
+             (1, now64(3), 'author', '\"{pubkey}\"', 'done', now64(3)), \
+             (2, now64(3), 'id', '[\"{of_id}\"]', 'done', now64(3))"
         ),
-        format!(
-            "DELETE FROM sightings WHERE id IN (SELECT id FROM events WHERE pubkey = unhex('{pubkey}'))"
-        ),
-        format!("DELETE FROM events WHERE pubkey = unhex('{pubkey}')"),
+        format!("DELETE FROM sightings WHERE lower(hex(id)) IN ('{list}')"),
+        format!("DELETE FROM events WHERE lower(hex(id)) IN ('{list}')"),
     ] {
         db.clickhouse().query(&sql).execute().await.unwrap();
     }
-    assert_eq!(count().await, 0);
+    let late = shown_at(at(31));
+    net.publish(0, late.clone());
     let wiring = Wiring {
         first_step: first_step + DAY,
         ..on_the_plan()
@@ -620,5 +630,11 @@ async fn a_pruned_author_stays_removed() {
     let mut role = Role::start_with(&db, &relays, DEC_1, wiring).await;
     audited(&mut role, &db, r, 1).await;
     role.stop().await;
-    assert_eq!(count().await, 0);
+    assert_eq!(of_bad().await, (0, 0));
+    assert_eq!(held("events", &[hex::encode(late.id.0)]).await, 1);
+    let gone = transitions(&db, r, "gone").await;
+    assert_eq!((gone, horizons(&db, r).await), (vec![], vec![]));
+    let audits = audits(&db, r).await;
+    let first = (audits[0].status.as_str(), audits[0].compared);
+    assert_eq!((first, audits[0].covered.0), (("ok", 12), DEC_1));
 }

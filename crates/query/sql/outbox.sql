@@ -130,7 +130,7 @@ WITH
       AND (w.session, d.created_at) NOT IN (SELECT session, arrayJoin(saturated) FROM walks)
       AND (w.session, d.id) NOT IN (SELECT session, arrayJoin(unserved) FROM walks)),
   horizons AS (
-    SELECT toString(a.relay) AS name, groupArray((r.t_from, r.t_min)) AS ranges
+    SELECT toString(a.relay) AS name, groupArray((r.t_from, r.t_min, r.skipped)) AS ranges
     FROM bigbrotr.retention AS r INNER JOIN addr AS a ON a.id = r.relay
     WHERE r.relay IN (SELECT id FROM addr) GROUP BY name),
   held AS (     -- any method and source
@@ -142,7 +142,8 @@ WITH
   passed AS (
     SELECT d.name AS name, d.is_recorded AS is_recorded, d.is_kept AS is_kept,
            (d.created_at, d.id, d.name) IN (SELECT created_at, event, name FROM covered) AS is_covered,
-           NOT arrayExists(r -> r.1 <= d.created_at AND d.created_at < r.2, h.ranges) AS is_retained,
+           NOT arrayExists(r -> r.1 <= d.created_at AND d.created_at < r.2
+                                AND NOT arrayExists(k -> d.kind BETWEEN k.1 AND k.2, r.3), h.ranges) AS is_retained,
            (d.created_at, d.id, d.name) IN (SELECT created_at, event, name FROM held) AS is_seen
     FROM declared AS d LEFT JOIN horizons AS h ON h.name = d.name
     WHERE NOT d.is_expired AND d.id NOT IN (SELECT id FROM deleted) AND d.created_at > d.until

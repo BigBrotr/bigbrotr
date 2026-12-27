@@ -88,7 +88,7 @@ WITH
       AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
     GROUP BY created_at, id, r),
   horizons AS (
-    SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, groupArray((at, t_from, t_min)) AS rows
+    SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, groupArray((at, t_from, t_min, skipped)) AS rows
     FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND ins <= {d:UInt16} GROUP BY r),
   audits AS (
     SELECT relay AS r, groupArray((ended, t_from, t_to, skipped)) AS rows
@@ -97,7 +97,9 @@ SELECT {m:UInt32}, r, kind, count(), countIf(class = 1), countIf(class = 2), cou
 FROM (
   WITH at -> arrayLast(k -> k.1 <= at, marks).2 = 1 AS in_force
   SELECT h.r AS r, h.kind AS kind, h.t_req AS t_req, h.created_at AS ca,
-         arrayMap(z -> z.1, arrayFilter(z -> z.2 <= ca AND ca < z.3, horizons.rows)) AS below,
+         -- the horizons that prove something of the target (docs/spec/data.md#silence)
+         arrayMap(z -> z.1, arrayFilter(z -> z.2 <= ca AND ca < z.3 AND NOT h.superseded
+                                             AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, z.4), horizons.rows)) AS below,
          -- 2 a sighting, 1 a removal, 0 a back: a removal is in force at a time when the last mark up to it is 1
          arraySort(arrayConcat(arrayMap(t -> (t, 2), h.seen), arrayMap(t -> (t.1, if(t.2 = 'gone', 1, 0)), moves.rows),
                                arrayMap(t -> (t, 1), below))) AS marks,

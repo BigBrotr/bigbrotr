@@ -618,7 +618,7 @@ def sessions_view():
                       W.table(cols, rows, form="list", size="wide", dense=True)
                       + W.cap("A <code>req</code> or <code>neg</code> window is a span of <code>created_at</code>; a live session "
                               f"covers the time it read the socket. The hourly <code>neg</code> revisit reads the last {q(48, 'h')}; the <code>neg</code> audit <span class=\"d\">{AUDIT_ID}</span> ended <code>inconsistent</code>: "
-                              "a spot check found an id it called absent, so it covers nothing and is asked again.")
+                              "two answers of the relay do not agree: it served by id one that its list left out, so the session covers nothing and is asked again.")
                       + W.pager(f"1–{len(items)}{SEP}newest first", f"{BASE}?view=sessions&limit=10&cursor=" + W.cursor([ms_of(items[-1][5]), items[-1][0]], "7c40")),
                       source=W.src(["bb.session"], json=f"{JSON}/-/sessions",
                                    sql="SELECT id, method, access, t_from, t_to, started, ended, found, missing, status\n"

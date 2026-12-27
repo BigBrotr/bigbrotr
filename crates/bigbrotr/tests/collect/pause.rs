@@ -293,6 +293,79 @@ async fn copy_after_prune_stores_its_body() {
     assert_eq!(sightings(&db, &e, b, "live").await, 1);
 }
 
+// collect::a_removed_author_stays_away. Property: what `prune --author` removed beside a running collect does not come back
+// by a copy of a relay, whoever sends it and when: before the pause, while collect stops, and after the resume from
+// another relay. What the author dates after the removal is stored as before, and so is the event of another author. Relay
+// A sends E and F every 100 ms from before the prune to the end. B's copy of E comes on the same socket before G, so when
+// G is in the record the copy was judged. Sources of truth: docs/spec/data.md#stays-removed; `events` and `sightings` by
+// SQL; `doctor --json`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_author_stays_away() {
+    let db = TempDb::new().await;
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let of = |author: usize, created_at: u64, content: &str| {
+        let text = content.to_owned();
+        signed(&keys()[author], created_at, Kind(1), Vec::new(), text)
+    };
+    let e = of(0, now() - 60, "of the removed author");
+    let f = of(1, now() - 60, "of another author");
+    let net = Arc::new(replay(2, Vec::new(), Rate::off()).await);
+    let c = live_only_ticking(&db, &urls(&net));
+    live_open(&db, &c, 2).await;
+    let ids = super::relay_ids(&db, &net).await;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let resend = {
+        let (net, both) = (Arc::clone(&net), [e.clone(), f.clone()]);
+        tokio::spawn(async move {
+            let mut stop = stopped;
+            loop {
+                both.iter().for_each(|e| {
+                    net.publish(0, e.clone());
+                });
+                tokio::select! {
+                    _ = &mut stop => return,
+                    () = tokio::time::sleep(Duration::from_millis(100)) => {}
+                }
+            }
+        })
+    };
+    wait_until("E and F acknowledged", &c, || async {
+        bodies(&db, &e).await == 1 && bodies(&db, &f).await == 1
+    })
+    .await;
+
+    let action = prune::Action::Author(e.pubkey);
+    let (ch, pg) = (clickhouse_admin_url(&db), postgres_url(&db));
+    let run = tokio::spawn(async move {
+        let store = Store::connect(&ch, &pg).await?;
+        let name = action.name();
+        prune::apply(&store, action, Some(&name), false).await
+    });
+    assert_eq!(done(&db, run).await.events, Some(1));
+    logged(&c, "collect starts", 2).await;
+    live_open(&db, &c, 2).await;
+    let g = of(0, now() + 1, "of the author, after the removal");
+    net.publish(1, e.clone());
+    net.publish(1, g.clone());
+    wait_until("G acknowledged", &c, || async {
+        sightings(&db, &g, ids[1], "live").await == 1
+    })
+    .await;
+    let _ = stop.send(());
+    resend.await.unwrap();
+    stop_clean(&db, c).await;
+    assert_eq!(bodies(&db, &e).await, 0);
+    for relay in ids {
+        assert_eq!(sightings(&db, &e, relay, "live").await, 0);
+    }
+    assert_eq!((bodies(&db, &f).await, bodies(&db, &g).await), (1, 1));
+}
+
 // collect::cold_rows_go_before_the_drop. Property: a `Known` copy of E that waits in the cold buffer of 2024-11 when the
 // prune asks is written before the drop, so the drop removes it with its month and no sighting without its body is
 // left. E's body and a `req` sighting are in the record before the start; relay A's live copy of E is known by the

@@ -9,12 +9,13 @@ mod chain_common;
 #[path = "../../replay/tests/common/rounds.rs"]
 mod rounds;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::policy::Removed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
+use bigbrotr_core::{Access, EventId, Kind, Method, PubKey, RelayId, Window};
 use bigbrotr_store::Store;
 use bigbrotr_store::coverage::{Coverage, Cut, History, HistorySum, Refused};
 use bigbrotr_store::testkit::TempDb;
@@ -1166,7 +1167,8 @@ const HELD_TO: u64 = HELD_FROM + 86_400;
 
 // Property: `given_by` gives the kind of each id asked that the relay gave this installation, once whatever the number
 // of its methods and epochs, and no other id of its second: not of another relay, not of an import, none that is not
-// asked, none that the relay gave first after the instant asked. 10,001 ids of as many seconds need two statements.
+// asked, none that the relay gave first after the instant asked. One that only an authenticated session got is in the
+// answer to such a session alone. 10,001 ids of as many seconds need two statements.
 // Read as the SQL user `collect`. Source of truth: the rows by hand (`sight` writes each half a second after its
 // `created_at`).
 #[tokio::test]
@@ -1199,10 +1201,25 @@ async fn ids_that_a_relay_gave_by_an_instant() {
         (given_ms(t) - 1, 0),
         (0, 0),
     ] {
-        let got = collect.given_by(relay, &asked, by_ms).await.unwrap();
+        let got = collect
+            .given_by(relay, &asked, by_ms, Access::Anon)
+            .await
+            .unwrap();
         assert_eq!(got, want[..n], "{by_ms}");
     }
-    let none = collect.given_by(relay, &[], i64::MAX).await.unwrap();
+    sight(&db, 3, t, 7, ASKED, "live_auth", 0).await;
+    sight(&db, 7, t, 1, ASKED, "live_auth", 0).await;
+    sight(&db, 7, t, 1, ASKED, "neg_auth", 0).await;
+    let closed = [(t, id(3)), (t, id(7))];
+    let both = [(t, id(3), Kind(7)), (t, id(7), Kind(1))];
+    for (access, n) in [(Access::Anon, 1), (Access::Auth, 2)] {
+        let got = collect.given_by(relay, &closed, i64::MAX, access).await;
+        assert_eq!(got.unwrap(), both[..n], "{access:?}");
+    }
+    let none = collect
+        .given_by(relay, &[], i64::MAX, Access::Anon)
+        .await
+        .unwrap();
     assert!(none.is_empty());
 }
 
@@ -2081,6 +2098,42 @@ async fn pruned_partitions_by_form() {
     assert_eq!(below, 202_604);
     write(&[(7, "kind", r#"{"kinds":[7]}"#)]).await;
     assert_eq!(collect.pruned_partitions().await.unwrap().1, 202_701);
+}
+
+// Property: `removed` names what a prune by author took, up to the second of the newest one, and what one by id took, of a
+// row in each state; no other form names an event. Read as the user `collect`. Source of truth: the rows written here;
+// docs/spec/data.md#small-record (the `arg` of each form) and #stays-removed.
+#[tokio::test]
+async fn removed_by_name() {
+    let db = TempDb::new().await;
+    let collect = db.store_as("collect").await;
+    assert!(collect.removed().await.unwrap().is_empty());
+    let hex = |n: u8| hex::encode([n; 32]);
+    let author = |n: u8| format!("\"{}\"", hex(n));
+    for (id, later_s, what, arg, state) in [
+        (1, 50, "author", author(1), "done"),
+        (2, 10, "author", author(1), "done"),
+        (3, 0, "author", author(2), "running"),
+        (4, 0, "id", format!("[{}]", author(3)), "done"),
+        (5, 0, "id", format!("[{}]", author(4)), "running"),
+        (6, 0, "months", "[202601]".to_owned(), "done"),
+        (7, 0, "kind", r#"{"kinds":[7]}"#.to_owned(), "done"),
+    ] {
+        db.clickhouse()
+            .query_raw(&format!(
+                "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES \
+                 ({id}, fromUnixTimestamp64Milli({AT} + 1000 * {later_s}), '{what}', '{arg}', '{state}', now64(3))"
+            ))
+            .execute()
+            .await
+            .unwrap();
+    }
+    let at = u64::try_from(AT / 1_000).unwrap();
+    let want = Removed {
+        authors: HashMap::from([(PubKey([1; 32]), at + 50), (PubKey([2; 32]), at)]),
+        ids: HashSet::from([EventId([3; 32]), EventId([4; 32])]),
+    };
+    assert_eq!(collect.removed().await.unwrap(), want);
 }
 
 // Property: of the asked ids of replaceable and addressable events `newest_versions` gives those with no newer version in

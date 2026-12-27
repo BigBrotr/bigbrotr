@@ -1,7 +1,7 @@
 //! What the silence of a relay proves is one rule (docs/spec/data.md#silence), and each place that uses it gives the
 //! same answer.
 
-use bigbrotr_core::Kind;
+use bigbrotr_core::{Access, Kind};
 use bigbrotr_replay::fixtures;
 use bigbrotr_store::coverage::{self, Held};
 
@@ -125,8 +125,8 @@ async fn collect_says(store: &Store, holder: RelayId, case: &Case, e: &Event) ->
     }];
     stretch.absent(&mut held);
     let ids: Vec<(u64, EventId)> = held.iter().map(|h| (h.created_at, h.id)).collect();
-    let kinds = &stretch.kinds;
-    let proved = removals::gone(store, holder, window, &ids, Some(window.t_from), kinds);
+    let claims = (Access::Anon, &stretch.kinds);
+    let proved = removals::gone(store, holder, window, &ids, Some(window.t_from), claims);
     let says = !proved.await.unwrap().gone.is_empty();
     assert!(
         says || held.iter().all(|h| !samples::checked(h.kind)),

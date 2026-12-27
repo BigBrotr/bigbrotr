@@ -895,6 +895,9 @@ impl Role {
                 }
             })
         };
+        let policy = super::super::admitting(&store, &wiring.policy)
+            .await
+            .unwrap();
         let writer_ids = db.writer().await;
         let ids: Arc<dyn Ids> = Arc::new(StoreIds {
             block: tokio::sync::Mutex::new(writer_ids.session_ids()),
@@ -903,10 +906,7 @@ impl Role {
             Arc::new(Loopback { down: wiring.down }),
             Guard::default(),
             Arc::clone(&ids),
-            (
-                (Limits::start(512 << 10), Arc::new(wiring.policy.clone())),
-                None,
-            ),
+            ((Limits::start(512 << 10), policy), None),
             admit::fingerprints(&map),
             (
                 None,

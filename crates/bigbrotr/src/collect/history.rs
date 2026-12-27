@@ -1984,8 +1984,9 @@ impl Runner {
 
     /// Starts the revisits that are due, then the audits, before the sessions of the plan: each takes its place in
     /// `inputs`, its memory and its relay out of `asked`, as does one that runs. `live` holds the relays of class `live`,
-    /// `left` what history still asks. The relays come in the order of the plan, and one that waits for its turn waits for
-    /// the next step. Returns the methods that had no memory for one.
+    /// `left` what history still asks: while there is some, the audits take at most half of the history pool. The relays
+    /// come in the order of the plan, and one that waits for its turn waits for the next step. Returns the methods that had
+    /// no memory for one.
     fn revisit(
         &mut self,
         inputs: &mut Inputs,
@@ -2052,7 +2053,18 @@ impl Runner {
             .collect();
         self.audits = audits;
         due.sort_by_key(|(r, _, audit)| (*audit, !inputs.ways.visits(r.id), r.served, r.id));
+        // Every month can be due at once, on every relay: while history has a backlog on one, it keeps half of its pool.
+        let mut free = if left.is_empty() {
+            usize::MAX
+        } else {
+            (self.history_pool() / 2)
+                .max(1)
+                .saturating_sub(self.auditing())
+        };
         for (r, window, audit) in due {
+            if audit && free == 0 {
+                break;
+            }
             let host = (r.class != Class::Nip77)
                 .then(|| self.parts.board.url(r.id))
                 .flatten()
@@ -2078,6 +2090,7 @@ impl Runner {
                 continue;
             };
             inputs.ways.take(r.id);
+            free = free.saturating_sub(usize::from(audit));
             asked.remove(&r.id);
             hosts.extend(host.clone());
             let revisit = Revisit {
@@ -2095,6 +2108,14 @@ impl Runner {
             self.prepare(r.id, coming, charge, most);
         }
         lacks
+    }
+
+    /// The audits that have a place of the history pool, or wait for their local set with one.
+    fn auditing(&self) -> usize {
+        let coming = self.coming.values().filter_map(|c| c.revisit.as_ref());
+        let runs = self.runs.values().filter(|r| r.ended.is_none());
+        let of_runs = runs.filter_map(|r| r.revisit.as_ref());
+        coming.chain(of_runs).filter(|r| r.audit).count()
     }
 
     /// Whether live brings the recent events of `relay`: it has a live place, and as a `paged` relay it does not ignore
@@ -2264,16 +2285,15 @@ impl Runner {
         }
     }
 
-    /// A NIP-77 session of the history of `relay` that ended `ok` compared `window`: down to the bottom of a month it is a
-    /// pass over this month.
+    /// A NIP-77 session of the history of `relay` that ended `ok` compared `window`: it is a pass over each month down to
+    /// whose bottom it went.
     fn compared(&mut self, relay: RelayId, window: Window, started: u64) {
-        let month = plan::month(window.t_from);
         let now = unix_s(self.now);
-        if window.t_from <= self.bottom(month)
-            && let Some(plan) = &mut self.audits
-        {
+        let mut months: Vec<Window> = plan::months(window).map(plan::month).collect();
+        months.retain(|m| window.contains(self.bottom(*m)));
+        if let Some(plan) = &mut self.audits {
             let audits = plan.of_relay.entry(relay).or_default();
-            audits.passed(month, started, now);
+            months.iter().for_each(|m| audits.passed(*m, started, now));
         }
     }
 
@@ -2630,12 +2650,13 @@ impl Runner {
         (audited, came): (Audited, Option<u64>),
     ) {
         let (store, reads) = (Arc::clone(&self.parts.store), Arc::clone(&self.gone_reads));
-        let (relay, window, done) = (end.relay, end.window, self.gone_tx.clone());
+        let (relay, access) = (end.relay, end.access);
+        let (window, done) = (end.window, self.gone_tx.clone());
         let oldest = audited.oldest.into_iter().chain(came).min();
         let read = tokio::spawn(async move {
             let _read = reads.acquire().await;
-            let (have, kinds) = (&audited.have, &audited.kinds);
-            let proved = removals::gone(&store, relay, window, have, oldest, kinds).await;
+            let (have, claims) = (&audited.have, (access, &audited.kinds));
+            let proved = removals::gone(&store, relay, window, have, oldest, claims).await;
             let proved = match proved {
                 Ok(p) => Some(Proved {
                     compared: audited.compared,
@@ -3468,7 +3489,10 @@ impl Checker {
         };
         // The ids of a local set were read before its session began.
         let by_ms = of_neg.map_or_else(|| check.stretch.given_by(), |_| i64::MAX);
-        let gone = self.store.given_by(check.relay, &gone, by_ms).await?;
+        let gone = self
+            .store
+            .given_by(check.relay, &gone, by_ms, check.access)
+            .await?;
         let gone = gone.into_iter().map(|(created_at, id, kind)| Known {
             id,
             kind,
