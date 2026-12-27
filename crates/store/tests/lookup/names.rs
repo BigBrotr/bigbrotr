@@ -244,6 +244,6 @@ async fn documents_with_vocabulary_names() {
     );
     assert_eq!(
         dormant["missing"],
-        json!({ "live": "not_collected", "collection": "not_collected" })
+        json!({ "live": "not_collected", "collection": "not_collected", "access": "not_measured", "writes": "not_tested" })
     );
 }

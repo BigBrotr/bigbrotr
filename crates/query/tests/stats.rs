@@ -32,6 +32,7 @@ use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::pg::rows::marked_day::Locator;
+use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use bigbrotr_store::testkit::{self, TempDb};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
@@ -2929,7 +2930,8 @@ async fn cited_events_of_a_day() {
     ];
     let q = query_storing(&db, KindPolicy::new(&levels, Level::Full).unwrap()).await;
     let any = whole(&db, &q, "cited").await;
-    let words = json!({"items.reactions": "not_measured", "items.zaps": "not_collected"});
+    let words = json!({"items.reactions": "not_measured", "items.zaps": "not_collected",
+                       "items.ranked": "not_measured"});
     assert_eq!(any["missing"], words);
     let want = json!([id("c2"), 9, 2, 0, null, 1, null]);
     assert_eq!(items(&any, &counts)[0], want);
@@ -2938,6 +2940,68 @@ async fn cited_events_of_a_day() {
         let doc = whole(&db, &q, &command).await;
         let (list, missing) = (&doc["items"], &doc["missing"]);
         assert_eq!((list, missing), (&Value::Null, &json!({"items": word})));
+    }
+}
+
+// Property: a count of a day has beside it the authors that the ranking of its rows puts above the floor, with that run,
+// also when a newer one has other keys and its own keys are gone. A day counted with no ranking says so, and so does an
+// installation with no seeds, whatever the rows hold. The order stays that of all authors. Source of truth: the rows of
+// `cited_day` and `rank_runs` written by hand; docs/spec/api.md#res-stats.
+#[tokio::test]
+async fn cited_by_ranked_authors() {
+    let db = world().await;
+    let row =
+        |ins: u16, id: &str, n: &str| format!("{ins}, 'quote', unhex(repeat('{id}', 32)), {n}");
+    insert(
+        &db,
+        "cited_day",
+        "ins, ref, target, authors, ranked, replies, quotes, reactions, reposts, zaps, run",
+        &[
+            &row(D, "c1", "3, 0, 0, 3, 0, 0, 0, 5"),
+            &row(D, "c2", "2, 2, 0, 2, 0, 0, 0, 5"),
+            &row(D - 1, "c1", "1, 0, 0, 1, 0, 0, 0, 0"),
+        ],
+    )
+    .await;
+    bodies(&db, &[("c2", 1, AUTHOR, 1_795_824_000, "")]).await;
+    let key = |n: u8| Ranked {
+        pubkey: [n; 32],
+        score: 0.5,
+        rank: 100,
+    };
+    for (run, as_of) in [(5, D - 1), (6, D)] {
+        let keys = vec![key(1), key(2)];
+        let ranking = Ranking::of(run, keys, vec![([1; 32], [2; 32])]);
+        Ranking { as_of, ..ranking }.write(&db).await;
+    }
+    run(&db, "ALTER TABLE rank DROP PARTITION 5").await;
+    let q = query(&db).await;
+    let ranks = query(&db).await.ranking(true);
+    let command = "cited --reference quote";
+    let day = whole(&db, &ranks, command).await;
+    let id = |byte: &str| byte.repeat(32);
+    let fields = ["id", "authors", "ranked"];
+    assert_eq!(
+        items(&day, &fields),
+        json!([[id("c1"), 3, 0], [id("c2"), 2, 2]])
+    );
+    assert_eq!(day["missing"], json!({}));
+    let ranking = &day["ranking"];
+    let run = (&ranking["run"], &ranking["as_of"], &ranking["nodes"]);
+    assert_eq!(run, (&json!(5), &json!("2026-12-08"), &json!(2)));
+    assert_eq!(ranking["seeds"].as_array().unwrap().len(), 1);
+    // the events of the record alone have the same numbers, of the same run
+    let own = whole(&db, &ranks, &format!("{command} --only stored")).await;
+    assert_eq!(items(&own, &fields), json!([[id("c2"), 2, 2]]));
+    assert_eq!((&own["ranking"], &own["missing"]), (ranking, &json!({})));
+
+    let before = whole(&db, &ranks, &format!("{command} --as-of 2026-12-08")).await;
+    let unseeded = whole(&db, &q, command).await;
+    let word = json!({"items.ranked": "not_measured"});
+    for (doc, authors) in [(&before, vec![1]), (&unseeded, vec![3, 2])] {
+        let want: Vec<Value> = authors.iter().map(|n| json!([n, null])).collect();
+        assert_eq!(items(doc, &["authors", "ranked"]), json!(want));
+        assert_eq!((&doc["ranking"], &doc["missing"]), (&Value::Null, &word));
     }
 }
 

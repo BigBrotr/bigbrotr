@@ -513,6 +513,49 @@ SELECT ins AS day, relay, access, method,
 FROM sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
 GROUP BY day, relay, access, method;
 
+-- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
+-- relay list and the document of a relay read their last 30 days here and no row of checks, which has a hundred for each
+-- of these (docs/spec/data.md#check-day). Written and computed again as collect_span; maintain drops the old months.
+CREATE TABLE IF NOT EXISTS check_day (
+  day   Date   CODEC(LZ4),
+  relay UInt32 CODEC(LZ4),                                                  -- the address, as checks.relay
+  -- the newest open or read of the census that ran, of two at one time the read; http_status 0: none
+  last  SimpleAggregateFunction(max, Tuple(at DateTime64(3), type Int8, status String, reason String,
+          http_status UInt16)) CODEC(ZSTD(3)),
+  -- the newest open of the census that is ok or fail; ip ::: it reached no address
+  address    SimpleAggregateFunction(max, Tuple(at DateTime64(3), ip IPv6, cdn String)) CODEC(ZSTD(3)),
+  challenged SimpleAggregateFunction(max, DateTime64(3)) CODEC(LZ4),        -- the newest read with an AUTH challenge, also of collect
+  -- the newest nip11 that ran; doc of zeros: it gave no document
+  nip11 SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, doc FixedString(32))) CODEC(ZSTD(3)),
+  write SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, reason String)) CODEC(ZSTD(3)), -- the newest that is ok or fail
+  -- the stored and retained checks that say whether the relay gave the event of the write probe
+  read_backs SimpleAggregateFunction(groupUniqArrayArray,
+               Array(Tuple(at DateTime64(3), type String, event FixedString(32), found Bool))) CODEC(ZSTD(3)),
+  -- the open and read checks of the census that ran; waits: the answer had a retry-after
+  runs  SimpleAggregateFunction(groupUniqArrayArray,
+          Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
+                      waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
+) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
+SETTINGS index_granularity = 256, storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS check_day_of_checks TO check_day SQL SECURITY NONE AS
+SELECT toDate(at, 'UTC') AS day, relay,
+       maxIf((at, toInt8(type), toString(status), toString(reason), ifNull(http_status, 0)), census) AS last,
+       maxIf((at, ifNull(ip, toIPv6('::')), toString(cdn)), type = 'open' AND ended) AS address,
+       maxIf(at, type = 'read' AND auth_challenge = 1) AS challenged,
+       maxIf((at, toString(status), ifNull(doc, toFixedString('', 32))), type = 'nip11' AND method < 128 AND status != 'skip') AS nip11,
+       maxIf((at, toString(status), toString(reason)), type = 'write' AND ended) AS write,
+       groupUniqArrayIf((at, toString(type), assumeNotNull(probe_event), status = 'ok'),
+                        type IN ('stored', 'retained') AND method < 128 AND probe_event IS NOT NULL
+                          AND (status = 'ok' OR reason = 'missing')) AS read_backs,
+       groupUniqArrayIf((at, toString(type), toString(status), toString(reason), http_status, retry_after IS NOT NULL,
+                         auth_challenge = 1, ms), census) AS runs
+FROM (SELECT *, method < 128 AND type IN ('open', 'read') AND status != 'skip' AS census,
+             method < 128 AND status IN ('ok', 'fail') AS ended
+      FROM checks WHERE relay != 0 AND type IN ('open', 'read', 'write', 'nip11', 'stored', 'retained')
+                    AND (method < 128 OR auth_challenge = 1))
+GROUP BY day, relay;
+
 -- NIP-11 documents, once per content: checks.doc and relay_health_day.doc name a row. The row with the highest
 -- rule_version wins, so the facts of newer rules replace those of older ones
 CREATE TABLE IF NOT EXISTS docs (
@@ -1090,11 +1133,13 @@ CREATE TABLE IF NOT EXISTS cited_day (
   ref       Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5) COMMENT 'The kind of reference that gives the event its place; any: all of them.',
   target    FixedString(32) COMMENT 'The id that the references name; the event can be unknown here.',
   authors   UInt64          COMMENT 'Different authors of the references of any kind or of the kind ref, the author of the event left out.',
+  ranked    UInt64          COMMENT 'Of authors, those above 1 / nodes in the ranking of run.',
   replies   UInt64          COMMENT 'Different authors who replied to it.',
   quotes    UInt64          COMMENT 'Different authors who quoted it.',
   reactions UInt64          COMMENT 'Different authors who reacted to it.',
   reposts   UInt64          COMMENT 'Different authors who reposted it.',
-  zaps      UInt64          COMMENT 'Different keys that signed a zap receipt for it: services, not payers.'
+  zaps      UInt64          COMMENT 'Different keys that signed a zap receipt for it: services, not payers.',
+  run       UInt32          COMMENT 'The newest run of the ranking when the row was written (rank_runs); 0: there was none.'
 ) ENGINE = ReplacingMergeTree ORDER BY (ins, ref, target)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
@@ -1546,9 +1591,10 @@ GRANT SELECT, INSERT ON * TO collect;
 -- included, but never inserts a relay_state_log row (docs/spec/code.md#roles).
 REVOKE INSERT ON relay_state_log FROM collect;
 
--- Their views alone write these two.
+-- Their views alone write these three.
 REVOKE INSERT ON collect_span FROM collect;
 REVOKE INSERT ON session_span FROM collect;
+REVOKE INSERT ON check_day FROM collect;
 
 -- collect inserts into no table of the questions either: maintain fills them, and migrate fills kinds.
 REVOKE INSERT ON kinds FROM collect;
@@ -1772,7 +1818,8 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
     SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
-    SELECT ON bigbrotr.session_span
+    SELECT ON bigbrotr.session_span, SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
+    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day
   TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
 
@@ -2659,17 +2706,19 @@ CREATE OR REPLACE VIEW bb.cited_day (
   reference  Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5) COMMENT 'The kind of reference that authors counts; any: all of them, each author once.',
   id         String         COMMENT 'The event that the references name, lower-case hex; it can be missing from this record.',
   authors    UInt64         COMMENT 'Different authors of these references, the author of the event left out. Authors are keys: one person can hold many.',
+  ranked     Nullable(UInt64) COMMENT 'Of authors, those that the ranking of rank_run puts closer to its seeds than a key picked at random; NULL: there was no ranking.',
   replies    UInt64         COMMENT 'Different authors who replied to it (kinds 1 and 1111).',
   quotes     UInt64         COMMENT 'Different authors who quoted it (a q tag in kinds 1 and 1111).',
   reactions  UInt64         COMMENT 'Different authors who reacted to it (kind 7).',
   reposts    UInt64         COMMENT 'Different authors who reposted it (kinds 6 and 16).',
   zaps       UInt64         COMMENT 'Different keys that signed a zap receipt for it (kind 9735): the services, not the payers that a receipt names.',
+  rank_run   Nullable(UInt32) COMMENT 'The newest run of the ranking when the day was counted; a rebuild counts with the newest run of that time.',
   as_of      Nullable(Date) COMMENT 'The last insert day in the table, UTC.'
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'cited_day') AS done
 SELECT toDate(t.ins) AS insert_day, t.ref AS reference, lower(hex(t.target)) AS id, t.authors AS authors,
-       t.replies AS replies, t.quotes AS quotes, t.reactions AS reactions, t.reposts AS reposts, t.zaps AS zaps,
-       toDate(nullIf(done, 0)) AS as_of
+       if(t.run = 0, NULL, t.ranked) AS ranked, t.replies AS replies, t.quotes AS quotes, t.reactions AS reactions,
+       t.reposts AS reposts, t.zaps AS zaps, nullIf(t.run, 0) AS rank_run, toDate(nullIf(done, 0)) AS as_of
 FROM bigbrotr.cited_day AS t FINAL WHERE t.ins <= done
 COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time. A removed month leaves it at the next rebuild.';
 
@@ -4398,7 +4447,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
   ('bb.cited_day', 'statistics', NULL,
    'Which events did the most different authors reply to, quote, react to, repost or zap on a day?',
    'ms with a day and a reference: at most 1,000 rows',
-   'SELECT id, authors, replies, quotes, reactions, reposts, zaps FROM bb.cited_day WHERE insert_day = today() - 1 AND reference = ''any'' ORDER BY authors DESC, id LIMIT 20'),
+   'SELECT id, authors, ranked, replies, quotes, reactions, reposts, zaps FROM bb.cited_day WHERE insert_day = today() - 1 AND reference = ''any'' ORDER BY authors DESC, id LIMIT 20'),
   ('bb.author_volume_month', 'statistics', NULL,
    'How many authors signed an event of a kind, a NIP or a family in a month, and how many events did the most active ones sign?',
    'ms: some thousand rows per month',

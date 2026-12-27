@@ -4,7 +4,7 @@
 use askama::Template;
 use bigbrotr_core::doc::{
     CheckStatus, Health, History, KindRange, Network, OpenSuccess, Reach, RelayReach, Removals,
-    RetentionEntry, SeenOnNoOther, Vantage, WriteProbe,
+    RetentionEntry, SeenOnNoOther, Vantage, WriteProbe, software_name,
 };
 use bigbrotr_core::relay_lines::Form;
 use bigbrotr_core::relay_state::Failing;
@@ -214,14 +214,7 @@ pub(super) fn software(name: Option<&str>, version: Option<&str>) -> Option<Html
         short: String,
     }
     let name = name.filter(|name| !name.trim().is_empty())?;
-    let last = |url: &str| {
-        let part = url.trim_end_matches('/').rsplit('/').next();
-        part.map(|part| part.trim_end_matches(".git").to_owned())
-    };
-    let is_url = name.contains("://");
-    let short = is_url.then(|| last(name)).flatten();
-    let short = short.unwrap_or_else(|| name.to_owned());
-    let parts: Vec<&str> = [short.as_str()].into_iter().chain(version).collect();
+    let parts: Vec<&str> = [software_name(name)].into_iter().chain(version).collect();
     Some(Html::of(&Software {
         whole: fmt::visible(name),
         short: cut(&fmt::visible(&parts.join(" ")), 48),
@@ -407,6 +400,9 @@ mod tests {
         assert_eq!(text(strfry), "strfry 1.0.4");
         assert_eq!(text(shown("khatru", None)), "khatru");
         assert_eq!(text(shown("https://example.org/", None)), "example.org");
+        for nameless in ["https://example.org/.git", "https://example.org/ "] {
+            assert_eq!(text(shown(nameless, Some("1"))), format!("{nameless} 1"));
+        }
         let long = text(shown(&"x".repeat(500), None));
         assert_eq!(long.chars().count(), 49);
         assert!(!shown("<b>", None).contains("<b>"));

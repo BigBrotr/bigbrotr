@@ -84,6 +84,7 @@ Release: v0.1
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
 | `collect_span` | ClickHouse | derived | the first and the last time that collect read one address, and its newest sessions ([#collect-span](#collect-span)) | — | — | v0.6 |
 | `session_span` | ClickHouse | derived | the windows that the history sessions of one day covered ([#session-span](#session-span)) | — | 0.6 M rows, 9 MB for 2.4 M sessions of a year (synthetic, measured) | v0.6 |
+| `check_day` | ClickHouse | derived | what the checks of one day say of a relay ([#check-day](#check-day)) | — | 155,000 rows, 81 MB for 5,000 relays and 30 days (synthetic, measured) | v0.10 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
 | `rank_runs` | ClickHouse | record | one computation of the ranking ([statistics.md#rank](statistics.md#rank)) | — | — | v0.10 |
 | `rank`, `rank_edges` | ClickHouse | derived, synced | one key, and one follow, of one of the two newest converged runs: no backup holds them, and the next run makes them again ([statistics.md#rank](statistics.md#rank)) | — | — | v0.10 |
@@ -1204,6 +1205,62 @@ GROUP BY day, relay, access, method;
 
 Release: v0.6
 
+<a id="check-day"></a>
+## check_day: what the checks of a day say of a relay
+
+One row per relay and UTC day, with the newest check of each kind and the runs of that day. The relay list and the document of a relay need the newest check of 30 days, and the median and the failures of 24 h; `checks` has a hundred rows for each relay and day, in the order of the relays, so a read of the newest ones reads them all.
+
+```sql
+CREATE TABLE bigbrotr.check_day (
+  day   Date   CODEC(LZ4),
+  relay UInt32 CODEC(LZ4),                                                  -- the address, as checks.relay
+  -- the newest open or read of the census that ran, of two at one time the read; http_status 0: none
+  last  SimpleAggregateFunction(max, Tuple(at DateTime64(3), type Int8, status String, reason String,
+          http_status UInt16)) CODEC(ZSTD(3)),
+  -- the newest open of the census that is ok or fail; ip ::: it reached no address
+  address    SimpleAggregateFunction(max, Tuple(at DateTime64(3), ip IPv6, cdn String)) CODEC(ZSTD(3)),
+  challenged SimpleAggregateFunction(max, DateTime64(3)) CODEC(LZ4),        -- the newest read with an AUTH challenge, also of collect
+  -- the newest nip11 that ran; doc of zeros: it gave no document
+  nip11 SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, doc FixedString(32))) CODEC(ZSTD(3)),
+  write SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, reason String)) CODEC(ZSTD(3)), -- the newest that is ok or fail
+  -- the stored and retained checks that say whether the relay gave the event of the write probe
+  read_backs SimpleAggregateFunction(groupUniqArrayArray,
+               Array(Tuple(at DateTime64(3), type String, event FixedString(32), found Bool))) CODEC(ZSTD(3)),
+  -- the open and read checks of the census that ran; waits: the answer had a retry-after
+  runs  SimpleAggregateFunction(groupUniqArrayArray,
+          Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
+                      waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
+) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
+SETTINGS index_granularity = 256, storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW bigbrotr.check_day_of_checks TO bigbrotr.check_day SQL SECURITY NONE AS
+SELECT toDate(at, 'UTC') AS day, relay,
+       maxIf((at, toInt8(type), toString(status), toString(reason), ifNull(http_status, 0)), census) AS last,
+       maxIf((at, ifNull(ip, toIPv6('::')), toString(cdn)), type = 'open' AND ended) AS address,
+       maxIf(at, type = 'read' AND auth_challenge = 1) AS challenged,
+       maxIf((at, toString(status), ifNull(doc, toFixedString('', 32))), type = 'nip11' AND method < 128 AND status != 'skip') AS nip11,
+       maxIf((at, toString(status), toString(reason)), type = 'write' AND ended) AS write,
+       groupUniqArrayIf((at, toString(type), assumeNotNull(probe_event), status = 'ok'),
+                        type IN ('stored', 'retained') AND method < 128 AND probe_event IS NOT NULL
+                          AND (status = 'ok' OR reason = 'missing')) AS read_backs,
+       groupUniqArrayIf((at, toString(type), toString(status), toString(reason), http_status, retry_after IS NOT NULL,
+                         auth_challenge = 1, ms), census) AS runs
+FROM (SELECT *, method < 128 AND type IN ('open', 'read') AND status != 'skip' AS census,
+             method < 128 AND status IN ('ok', 'fail') AS ended
+      FROM bigbrotr.checks WHERE relay != 0 AND type IN ('open', 'read', 'write', 'nip11', 'stored', 'retained')
+                    AND (method < 128 OR auth_challenge = 1))
+GROUP BY day, relay;
+```
+
+- **Kept at insert.** Its view `check_day_of_checks` writes it at each insert into `checks`, by the census and by collect. Of a check of collect it takes one thing, the AUTH challenge of a `read`; a `skip` says nothing. Each value is the greatest one or a set, so rows in another order, a row that comes twice, or unmerged rows change no answer. What [#collect-span](#collect-span) says of the writers and of a view that fails holds here too.
+- **It keeps the rows and not the rules.** Which answer refuses, asks for a login or fails is judged by the reader, with the functions of the census ([census.md#failing](census.md#failing)): a changed rule needs no new table.
+- **A read** takes the days of its window, `max` of the newest checks and the union of the sets, and leaves out what is older than its first millisecond: the greatest row of a day is in the window, or no row of that day is.
+- **What it costs.** Measured on 26.8.77 with 5,000 relays, 30 days of `open` and `read` rows (14.4 M), 1.05 M rows of the other checks and 20,000 documents: the statement of the relay list reads 0.34 M rows, and 0.99 M before a merge, 90 MB, in 0.6 s with 2 threads; from `checks` it read 15.5 M rows, 1.69 GB, in 2.1 s. A visitor has 20 M rows a statement ([api.md#sql-limits](api.md#sql-limits)), so this statement ends at about 100,000 relays in place of 6,500. One relay takes 28,000 to 63,000 rows. An insert of 200 checks takes 19 to 23 ms in place of 11 to 17.
+- **It has a window.** `maintain` drops, once a day, each month that ended 40 days ago or earlier ([code.md#maintain-jobs](code.md#maintain-jobs), `keep`): no reader looks back further than 30 days. So it does not grow with the record. `checks` keeps every row.
+- **Computed again** by `maintain` at the start of ClickHouse or of the host ([#unclean-stop](#unclean-stop)), and by `restore` before it ends, from the checks of the last 40 days: a backup does not hold the table. Each statement has the limits of a job ([flow.md#jobs-limits](flow.md#jobs-limits)) and reads the checks of one day: 40 days of 1,800 relays, 3.0 M `open` and `read` rows as staging has them, take 39 MB of memory at most, and of 5,000 relays 164 MB (measured), where one statement for all the days fails at the 477 MB of a job on the smallest machine.
+
+Release: v0.10
+
 <a id="postgresql"></a>
 ## PostgreSQL: registry, cursors, epochs, jobs
 
@@ -1478,6 +1535,9 @@ CREATE TABLE own_events (                -- events this installation signs for t
   send_until timestamptz,                -- a 30166: created + 28,800 s, then undelivered sends give up; NULL: no limit
   PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
 );
+
+-- The events of a key in the order of a NIP-01 answer: a floor set of 82,000 leaves in pages, each one range of it.
+CREATE INDEX own_events_newest ON own_events (pubkey, (-created_at), id);
 
 CREATE TABLE own_event_send (            -- one row per (event, listed relay)
   event       bytea REFERENCES own_events(id) ON DELETE CASCADE,
@@ -1758,7 +1818,7 @@ The locators other than `by_arrival` are not synced, but the epoch that wrote th
 
 1. writes a `marked_day` row for each insert day of the last 24 h for each locator, so those days are rebuilt from `events` (seconds per day; an open mark answers "index incomplete", never "not found", [#locators](#locators));
 2. reads `system.detached_parts`: a broken part of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)) and writes its state `rebuilding` in the same transaction, because the part can hold rows of any insert day: until the whole rebuild ends, a miss in a locator answers "index incomplete", and a statistics table gets no day ([statistics.md#lost-rows](statistics.md#lost-rows)); a run of the ranking with a broken part in `rank` or `rank_edges` is dropped whole from both, with one line in the log that names it, and the next run follows ([statistics.md#rank](statistics.md#rank)); a broken part of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts));
-3. fills `collect_span` and `session_span` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span), [#session-span](#session-span)).
+3. fills `collect_span`, `session_span` and `check_day` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span), [#session-span](#session-span), [#check-day](#check-day)).
 
 The steps are idempotent, and they cost seconds. No statistics table is rebuilt for a restart alone: a `sum` table whose step was cut is found by its mark at the next run of the day job, and rebuilt then ([statistics.md#sum-once](statistics.md#sum-once), with the cost of that rebuild). The engine keeps the source parts of a merge for 480 s (the 26.8 default of the MergeTree setting for the lifetime of merged-away parts) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
 
@@ -1967,7 +2027,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.seen_day` | scan | `insert_day, month, events, received_bytes, events_on_relays, as_of` | what each insert day brought ([statistics.md#seen-day](statistics.md#seen-day)) (v0.4) |
 | `bb.facet_month` | scan | `facet, month, kind, value, received_bytes_min, received_bytes_max, events, uses, as_of` | the events by a property of the event ([statistics.md#facet-month](statistics.md#facet-month)); the two bounds are those of the bucket of `size`, NULL for any other facet; in the row of the values that the bound left out, `value` and `events` are NULL and `uses` holds the number (v0.4) |
 | `bb.facet_day` | scan | `facet, day, value, events, uses, keys_min, keys_max, insert_days, as_of` | the same per day, with two bounds of the keys: the most keys of one insert day, and their sum over the insert days, both NULL in the row of the values left out ([statistics.md#facet-day](statistics.md#facet-day)) (v0.8) |
-| `bb.cited_day` | scan | `insert_day, reference, id, authors, replies, quotes, reactions, reposts, zaps, as_of` | the 1,000 events that the most different authors referred to on an insert day, per kind of reference and for `any` ([statistics.md#cited-day](statistics.md#cited-day)); read one `reference` at a time (v0.8) |
+| `bb.cited_day` | scan | `insert_day, reference, id, authors, ranked, replies, quotes, reactions, reposts, zaps, rank_run, as_of` | the 1,000 events that the most different authors referred to on an insert day, per kind of reference and for `any` ([statistics.md#cited-day](statistics.md#cited-day)); read one `reference` at a time (v0.8) |
 | `bb.author_volume_month` | scan | `month, scope, kind, nip, family, events_min, events_max, authors, events, in_no_other, top10, top100, top1000, as_of` | one row per month, group and bucket, and one with both bounds NULL for every author of the group, which alone has the three sums ([statistics.md#author-volume-month](statistics.md#author-volume-month)); `kind`, `nip` and `family` are NULL but in their scope, and `nip` also for the kinds that no NIP defines (v0.4) |
 | `bb.author_cohort` | scan | `class, month, key, authors, as_of` | [statistics.md#author-cohort](statistics.md#author-cohort) (v0.4) |
 | `bb.author_dist` | scan | `metric, value_min, value_max, insert_month, authors, as_of` | the authors whose metric is from `value_min` to `value_max`, both included; `value_max` is NULL for the last row of a metric that ends with "or more" ([statistics.md#author-dist](statistics.md#author-dist)); the metric `first_ins` is a month, in `insert_month` (v0.4); `followers`, `follows`, `list_age`, `mutual`, `muted_by` and `reports_recd` (v0.10) |

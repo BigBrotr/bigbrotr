@@ -192,6 +192,8 @@ const TYPES: &[(&str, &str)] = &[
     ("pubkey_prefix", "String"),
     ("quotes", "UInt64"),
     ("rank", "UInt8"),
+    ("rank_run", "Nullable(UInt32)"),
+    ("ranked", "Nullable(UInt64)"),
     ("reachable_s", "UInt64"),
     ("reachable_share", "Nullable(Float64)"),
     ("reactions", "UInt64"),
